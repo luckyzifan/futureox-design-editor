@@ -85,6 +85,19 @@ pub struct NativeGpu {
     solid_over: wgpu::RenderPipeline,
     /// One solid batch writing all four coherent sample planes as MRT targets.
     solid_planes: wgpu::RenderPipeline,
+    /// Byte module shared by every fused coherent-plane program (one draw per
+    /// non-batched operation instead of four). Lazily compiled per program.
+    plane_module: wgpu::ShaderModule,
+    /// Texture-only bind group layout for a plane set's second and third input
+    /// (mask, snapshot or destination surfaces), one texture per sample plane.
+    plane_layout: wgpu::BindGroupLayout,
+    /// Pipeline layouts with one, two and three coherent-plane input groups.
+    plane_layouts: [wgpu::PipelineLayout; 3],
+    plane_programs: PlanePrograms,
+    /// Diagnostic switch for the fused plane programs. On keeps one MRT draw
+    /// per operation; off keeps the historical per-plane draws so byte-parity
+    /// gates can render the same scene both ways.
+    plane_fusion: std::cell::Cell<bool>,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
     compile_journal: Option<PipelineCompileJournal>,
@@ -225,6 +238,12 @@ fn gpu_timestamps_from_env() -> bool {
 
 fn pipelined_readback_from_env() -> bool {
     env_switch("FUTUREOX_PIPELINED_READBACK")
+}
+
+/// Fused coherent-plane programs are opt-in. Read the trusted launch switch
+/// once when constructing the GPU, and use per-plane passes by default.
+fn plane_fusion_from_env() -> bool {
+    env_switch("DESIGN_GPU_PLANE_FUSION")
 }
 
 /// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
@@ -437,33 +456,56 @@ fn create_planes_pipeline(
     batch: bool,
     mode: Option<f64>,
 ) -> wgpu::RenderPipeline {
+    create_planes_entry(
+        device,
+        module,
+        layout,
+        if batch { "solidQuad" } else { "quad" },
+        if batch {
+            "solidPlanesFragment"
+        } else {
+            "fragmentPlanes"
+        },
+        batch,
+        mode,
+    )
+}
+
+/// One MRT program writing the four coherent sample planes with the given
+/// vertex/fragment entries. `blend` selects the premultiplied source-over
+/// destination blend (in-place merge) instead of a full overwrite.
+fn create_planes_entry(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    vertex: &str,
+    fragment: &str,
+    blend: bool,
+    mode: Option<f64>,
+) -> wgpu::RenderPipeline {
     let target = wgpu::ColorTargetState {
         format: wgpu::TextureFormat::Rgba8Unorm,
-        blend: batch.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        blend: blend.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     };
     let constants = mode.map(|mode| [("COMPOSITOR_MODE", mode)]);
     let constants: &[(&str, f64)] = constants.as_ref().map_or(&[], |c| c.as_slice());
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if batch {
-            "Vector solid sample planes"
+        label: Some(if blend {
+            "Vector fused sample planes"
         } else {
             "Vector sample plane seeds"
         }),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(if batch { "solidQuad" } else { "quad" }),
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some(if batch {
-                "solidPlanesFragment"
-            } else {
-                "fragmentPlanes"
-            }),
+            entry_point: Some(fragment),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants,
                 ..Default::default()
@@ -519,6 +561,52 @@ fn parse_gpu_preference(raw: Option<&str>) -> Result<GpuPreference, String> {
         Some("discrete") => Ok(GpuPreference::Discrete),
         Some("integrated") => Ok(GpuPreference::Integrated),
         Some(_) => Err("CORE_GPU_PREFERENCE must be auto, integrated or discrete".into()),
+    }
+}
+
+/// Fused coherent-plane programs: one MRT draw writes the same per-plane
+/// fragment expression the four single-plane draws encoded, at the same stream
+/// position, with the same uniform block. `input_groups` is how many extra
+/// per-plane texture groups the shader reads (1 = second input, 2 = third).
+#[derive(Clone, Copy)]
+enum PlaneProgram {
+    Copy,
+    Merge15,
+    SolidOver,
+    Compose3,
+    Replace,
+}
+
+struct PlanePrograms {
+    copy: OnceCell<wgpu::RenderPipeline>,
+    merge15: OnceCell<wgpu::RenderPipeline>,
+    solid_over: OnceCell<wgpu::RenderPipeline>,
+    compose3: OnceCell<wgpu::RenderPipeline>,
+    replace: OnceCell<wgpu::RenderPipeline>,
+}
+
+impl PlaneProgram {
+    fn entry(self) -> &'static str {
+        match self {
+            PlaneProgram::Copy => "fragmentPlanesCopy",
+            PlaneProgram::Merge15 => "fragmentPlanesMerge15",
+            PlaneProgram::SolidOver => "fragmentPlanesSolidOver",
+            PlaneProgram::Compose3 => "fragmentPlanesCompose3",
+            PlaneProgram::Replace => "fragmentPlanesReplace",
+        }
+    }
+    /// Index into `NativeGpu::plane_layouts`: the copy program reads only the
+    /// primary `Vector inputs` group, the others add per-plane input groups.
+    fn input_groups(self) -> usize {
+        match self {
+            PlaneProgram::Copy => 0,
+            PlaneProgram::Merge15 | PlaneProgram::SolidOver => 1,
+            PlaneProgram::Compose3 | PlaneProgram::Replace => 2,
+        }
+    }
+    /// Premultiplied source-over destination attachment (in-place merge).
+    fn blend(self) -> bool {
+        matches!(self, PlaneProgram::Merge15)
     }
 }
 
@@ -909,6 +997,40 @@ impl NativeGpu {
                 wgpu::ShaderStages::VERTEX_FRAGMENT,
             )],
         });
+        // One texture per coherent sample plane for a plane set's second and
+        // third logical input. The slots mirror `Vector inputs` so the fused
+        // fragment reads planeA<i>/planeB<i> exactly where the single-plane
+        // draw read sourceA..sourceD.
+        let plane_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Coherent plane inputs"),
+            entries: &[1, 2, 3, 5].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }),
+        });
+        let plane_layouts = [
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Coherent plane primary inputs"),
+                bind_group_layouts: &[Some(&layout)],
+                ..Default::default()
+            }),
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Coherent plane two input sets"),
+                bind_group_layouts: &[Some(&layout), Some(&plane_layout)],
+                ..Default::default()
+            }),
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Coherent plane three input sets"),
+                bind_group_layouts: &[Some(&layout), Some(&plane_layout), Some(&plane_layout)],
+                ..Default::default()
+            }),
+        ];
         let pipeline = |solid: bool,
                         over: bool,
                         format: wgpu::TextureFormat,
@@ -1132,6 +1254,17 @@ impl NativeGpu {
             solid,
             solid_over,
             solid_planes,
+            plane_module: byte_module.clone(),
+            plane_layout,
+            plane_layouts,
+            plane_programs: PlanePrograms {
+                copy: OnceCell::new(),
+                merge15: OnceCell::new(),
+                solid_over: OnceCell::new(),
+                compose3: OnceCell::new(),
+                replace: OnceCell::new(),
+            },
+            plane_fusion: std::cell::Cell::new(plane_fusion_from_env()),
             slide_layout,
             slide_box,
             compile_journal,
@@ -1439,6 +1572,42 @@ impl NativeGpu {
     pub fn surface_budget_bytes(&self) -> u64 {
         self.surface_budget_bytes
     }
+    /// Enables or disables the fused coherent-plane programs (one MRT draw and
+    /// pass per non-batched operation instead of four). Disabled keeps the
+    /// historical per-plane draws; exactness gates render one scene both ways
+    /// and require identical bytes with fewer passes when enabled.
+    pub fn set_plane_fusion(&mut self, enabled: bool) {
+        self.plane_fusion.set(enabled);
+    }
+    pub fn plane_fusion(&self) -> bool {
+        self.plane_fusion.get()
+    }
+    /// Fused coherent-plane program for `program`, compiled on first use. DX12
+    /// compiles on first draw; Metal and Vulkan also pay only if a scene uses
+    /// the program, so untouched frames keep today's init cost.
+    fn plane_program(&self, program: PlaneProgram) -> Result<&wgpu::RenderPipeline, String> {
+        let slot = match program {
+            PlaneProgram::Copy => &self.plane_programs.copy,
+            PlaneProgram::Merge15 => &self.plane_programs.merge15,
+            PlaneProgram::SolidOver => &self.plane_programs.solid_over,
+            PlaneProgram::Compose3 => &self.plane_programs.compose3,
+            PlaneProgram::Replace => &self.plane_programs.replace,
+        };
+        if let Some(pipeline) = slot.get() {
+            return Ok(pipeline);
+        }
+        let pipeline = create_planes_entry(
+            &self.device,
+            &self.plane_module,
+            &self.plane_layouts[program.input_groups()],
+            "quad",
+            program.entry(),
+            program.blend(),
+            None,
+        );
+        self.check_errors()?;
+        Ok(slot.get_or_init(|| pipeline))
+    }
     /// Surface for the tile cache to observe asynchronous device errors after
     /// sub-frame compositions without re-entering the device borrow.
     pub(crate) fn check_public_errors(&self) -> Result<(), String> {
@@ -1686,6 +1855,9 @@ pub(crate) struct Frame<'a> {
     instance_data: Vec<f32>,
     instance_uploaded: usize,
     bind_groups: HashMap<[usize; 4], wgpu::BindGroup>,
+    /// Second/third per-plane input sets (mask, snapshot or destination
+    /// surfaces) keyed by the four sample-plane texture ids.
+    plane_binds: HashMap<[usize; 4], wgpu::BindGroup>,
     solid_bind: OnceCell<wgpu::BindGroup>,
     pending_target: Option<usize>,
     pending_draws: Vec<PendingDraw<'a>>,
@@ -1850,6 +2022,25 @@ fn planes_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachmen
         },
     }
 }
+/// Attachment for one coherent sample plane a fused program overwrites
+/// completely: the transparent clear the four single-target passes opened with.
+fn clear_planes_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            store: wgpu::StoreOp::Store,
+        },
+    }
+}
+fn plane_bind_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    }
+}
 pub(crate) fn parameters(output: Rect, inputs: &[Surface]) -> [f32; 256] {
     let mut u = [0.; 256];
     for i in 0..4 {
@@ -1931,6 +2122,7 @@ impl<'a> Frame<'a> {
             instance_data: Vec::new(),
             instance_uploaded: 0,
             bind_groups: HashMap::new(),
+            plane_binds: HashMap::new(),
             solid_bind: OnceCell::new(),
             pending_target: None,
             pending_draws: Vec::with_capacity(gpu.commands_per_submission),
@@ -2779,6 +2971,352 @@ impl<'a> Frame<'a> {
         } else {
             pass.draw(0..3, 0..1);
         }
+        self.draw_calls += 1;
+        Ok(())
+    }
+    /// Whether the fused coherent-plane programs are enabled.
+    pub fn plane_fusion(&self) -> bool {
+        self.gpu.plane_fusion.get()
+    }
+    /// A four-surface plane set with one shared rectangle: the invariant every
+    /// fused program replays. `None` keeps the caller's per-plane loop.
+    pub fn plane_set(surfaces: &[Surface]) -> Option<[Surface; 4]> {
+        let planes: [Surface; 4] = surfaces.try_into().ok()?;
+        let rect = planes[0].rect;
+        planes.iter().all(|s| s.rect == rect).then_some(planes)
+    }
+    /// Transparent placeholder for a plane input group a program will not read
+    /// (for example the mask of an unmasked merge).
+    pub fn blank_planes(&self) -> [Surface; 4] {
+        [self.blank; 4]
+    }
+    fn ensure_plane_bind(&mut self, inputs: &[Surface; 4]) -> [usize; 4] {
+        let key: [usize; 4] = [inputs[0].id, inputs[1].id, inputs[2].id, inputs[3].id];
+        if !self.plane_binds.contains_key(&key) {
+            let bind = self
+                .gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Coherent plane inputs"),
+                    layout: &self.gpu.plane_layout,
+                    entries: &[
+                        plane_bind_entry(1, &self.textures[key[0]].view),
+                        plane_bind_entry(2, &self.textures[key[1]].view),
+                        plane_bind_entry(3, &self.textures[key[2]].view),
+                        plane_bind_entry(5, &self.textures[key[3]].view),
+                    ],
+                });
+            self.plane_binds.insert(key, bind);
+        }
+        key
+    }
+    /// Four transparent new planes cleared by one MRT pass. The four clears it
+    /// replaces stored the same transparent bytes at the same stream position.
+    pub fn empty_planes(&mut self, rect: Rect) -> Result<[Surface; 4], String> {
+        if self.floating {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        let targets = [
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+        ];
+        self.flush_pending_draws();
+        self.passes += 1;
+        let _pass = self
+            .encoder
+            .as_mut()
+            .unwrap()
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Clear sample planes"),
+                color_attachments: &[
+                    Some(clear_planes_attachment(&self.textures[targets[0].id].view)),
+                    Some(clear_planes_attachment(&self.textures[targets[1].id].view)),
+                    Some(clear_planes_attachment(&self.textures[targets[2].id].view)),
+                    Some(clear_planes_attachment(&self.textures[targets[3].id].view)),
+                ],
+                ..Default::default()
+            });
+        Ok(targets)
+    }
+    /// Copy one rectangle out of each coherent plane in a single MRT pass.
+    /// Mode 0 stores each plane's own sampled source, which is exactly what
+    /// the four per-plane copies read and wrote; every plane shares the one
+    /// uniform block those copies encoded.
+    pub fn copy_planes(
+        &mut self,
+        sources: [Surface; 4],
+        rect: Rect,
+    ) -> Result<[Surface; 4], String> {
+        if self.floating
+            || sources
+                .iter()
+                .any(|s| self.textures.get(s.id).is_none_or(|t| t.floating))
+        {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        let mut u = parameters(rect, &[sources[0]]);
+        u[16] = 0.;
+        let targets = [
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+        ];
+        self.plane_pass(
+            "Copy sample planes",
+            targets,
+            &sources,
+            None,
+            None,
+            u,
+            PlaneProgram::Copy,
+            true,
+            None,
+        )?;
+        Ok(targets)
+    }
+    /// Mode-35 premultiplied source-over of one constant paint onto each
+    /// coherent plane in a single MRT pass. `destinations[i]` and `masks[i]`
+    /// are plane i's background and coverage, exactly the pair the four
+    /// single-plane `run(35., …)` draws bound.
+    pub fn solid_over_planes(
+        &mut self,
+        destinations: [Surface; 4],
+        masks: [Surface; 4],
+        u: [f32; 256],
+    ) -> Result<[Surface; 4], String> {
+        if self.floating {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        let rect = destinations[0].rect;
+        let targets = [
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+        ];
+        self.plane_pass(
+            "Solid paint over sample planes",
+            targets,
+            &destinations,
+            Some(&masks),
+            None,
+            u,
+            PlaneProgram::SolidOver,
+            true,
+            None,
+        )?;
+        Ok(targets)
+    }
+    /// Mode-15 in-place merge of each coherent plane's layer into its
+    /// destination attachment with the premultiplied source-over blend.
+    pub fn merge15_planes(
+        &mut self,
+        sources: [Surface; 4],
+        masks: [Surface; 4],
+        targets: [Surface; 4],
+        u: [f32; 256],
+        scissor: Option<Rect>,
+    ) -> Result<(), String> {
+        if self.floating {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        self.plane_pass(
+            "Merge sample planes",
+            targets,
+            &sources,
+            Some(&masks),
+            None,
+            u,
+            PlaneProgram::Merge15,
+            false,
+            scissor,
+        )
+    }
+    /// Mode-3 compose of each coherent plane (source over destination, through
+    /// the plane's own mask) in a single MRT pass.
+    pub fn compose3_planes(
+        &mut self,
+        sources: [Surface; 4],
+        destinations: [Surface; 4],
+        masks: [Surface; 4],
+        u: [f32; 256],
+    ) -> Result<[Surface; 4], String> {
+        if self.floating {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        let rect = destinations[0].rect;
+        let targets = [
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+        ];
+        self.plane_pass(
+            "Compose sample planes",
+            targets,
+            &sources,
+            Some(&destinations),
+            Some(&masks),
+            u,
+            PlaneProgram::Compose3,
+            true,
+            None,
+        )?;
+        Ok(targets)
+    }
+    /// Mode-28/29 region replacement: each coherent plane lerps its own source
+    /// over its own snapshot inside one shared scissor, in a single MRT pass.
+    pub fn replace_planes(
+        &mut self,
+        sources: [Surface; 4],
+        snapshots: [Surface; 4],
+        masks: [Surface; 4],
+        targets: [Surface; 4],
+        u: [f32; 256],
+        scissor: Rect,
+    ) -> Result<(), String> {
+        if self.floating {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        self.plane_pass(
+            "Replace sample planes",
+            targets,
+            &sources,
+            Some(&snapshots),
+            Some(&masks),
+            u,
+            PlaneProgram::Replace,
+            false,
+            Some(scissor),
+        )
+    }
+    /// One fused coherent-plane pass. The uniform block, blend state, load op
+    /// and draw order reproduce the four single-plane draws at this stream
+    /// position; only the pass boundaries disappear.
+    #[allow(clippy::too_many_arguments)]
+    fn plane_pass(
+        &mut self,
+        label: &'static str,
+        targets: [Surface; 4],
+        primary: &[Surface; 4],
+        secondary: Option<&[Surface; 4]>,
+        tertiary: Option<&[Surface; 4]>,
+        mut u: [f32; 256],
+        program: PlaneProgram,
+        clear: bool,
+        scissor: Option<Rect>,
+    ) -> Result<(), String> {
+        if targets.iter().any(|t| t.rect != targets[0].rect) {
+            return Err("MRT sample planes must share one rectangle".into());
+        }
+        if primary.iter().any(|s| s.rect != primary[0].rect)
+            || secondary.is_some_and(|s| s.iter().any(|p| p.rect != s[0].rect))
+            || tertiary.is_some_and(|s| s.iter().any(|p| p.rect != s[0].rect))
+        {
+            return Err("Fused plane inputs must share one rectangle".into());
+        }
+        let feedback = |set: &[Surface; 4]| {
+            set.iter().any(|s| targets.iter().any(|t| s.id == t.id))
+        };
+        if feedback(primary)
+            || secondary.is_some_and(feedback)
+            || tertiary.is_some_and(feedback)
+        {
+            return Err("GPU texture feedback loop".into());
+        }
+        // The fused fragments carry the byte path's terminal rounding, which
+        // only matches the single-plane pipelines on byte surfaces.
+        let byte = |set: &[Surface; 4]| {
+            set.iter()
+                .all(|s| self.textures.get(s.id).is_some_and(|t| !t.floating))
+        };
+        if !byte(primary)
+            || !byte(&targets)
+            || secondary.is_some_and(|s| !byte(s))
+            || tertiary.is_some_and(|s| !byte(s))
+        {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        let pipeline = self.gpu.plane_program(program)?;
+        u[240] = f32::from(self.floating);
+        u[253] = f32::from(self.software_raster);
+        u[254] = 9.;
+        u[255] = 19.;
+        self.commands += 1;
+        if self.commands > self.command_limit {
+            return Err("GPU command work budget exceeded".into());
+        }
+        if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
+            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
+        {
+            self.submit();
+        }
+        self.flush_pending_draws();
+        let offset = self.uniforms.len() as u32;
+        extend_floats(&mut self.uniforms, &u);
+        let primary_bind = self.ensure_bind_group(primary);
+        let secondary_bind = secondary.map(|s| self.ensure_plane_bind(s));
+        let tertiary_bind = tertiary.map(|s| self.ensure_plane_bind(s));
+        let scissor = scissor.map(|r| {
+            [
+                (r.x - targets[0].rect.x) as u32,
+                (r.y - targets[0].rect.y) as u32,
+                r.w,
+                r.h,
+            ]
+        });
+        let views = [
+            &self.textures[targets[0].id].view,
+            &self.textures[targets[1].id].view,
+            &self.textures[targets[2].id].view,
+            &self.textures[targets[3].id].view,
+        ];
+        self.passes += 1;
+        let mut pass =
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[
+                        Some(if clear {
+                            clear_planes_attachment(views[0])
+                        } else {
+                            planes_attachment(views[0])
+                        }),
+                        Some(if clear {
+                            clear_planes_attachment(views[1])
+                        } else {
+                            planes_attachment(views[1])
+                        }),
+                        Some(if clear {
+                            clear_planes_attachment(views[2])
+                        } else {
+                            planes_attachment(views[2])
+                        }),
+                        Some(if clear {
+                            clear_planes_attachment(views[3])
+                        } else {
+                            planes_attachment(views[3])
+                        }),
+                    ],
+                    ..Default::default()
+                });
+        if let Some(scissor) = scissor {
+            pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.bind_groups[&primary_bind], &[offset]);
+        if let Some(bind) = &secondary_bind {
+            pass.set_bind_group(1, &self.plane_binds[bind], &[]);
+        }
+        if let Some(bind) = &tertiary_bind {
+            pass.set_bind_group(2, &self.plane_binds[bind], &[]);
+        }
+        pass.draw(0..3, 0..1);
         self.draw_calls += 1;
         Ok(())
     }

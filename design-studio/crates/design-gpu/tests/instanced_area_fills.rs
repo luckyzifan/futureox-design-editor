@@ -277,3 +277,288 @@ async fn clipped_fractional_rectangles_batch_with_identical_bytes() {
     assert_eq!(differ, 0, "clipped batch differs on {differ} pixels");
     assert!(batched.draw_calls < old.draw_calls);
 }
+
+/// The layer-assembly classes the fused coherent-plane programs replace: an
+/// in-place clipped frame fill, a plain group, a translucent group (mode 29),
+/// a multiply group (mode 3), a pass-through group (mode 0 copy + mode 28),
+/// general-paint leaves (mode 2), a group that carries its own constant fill
+/// (mode 35 inside the layer path), a masked group (content clear + mode-3
+/// combine through the mask) and an empty group (no-op cull).
+fn fused_layer_scene() -> (Value, Value) {
+    let mut nodes = serde_json::Map::new();
+    let mut roots = Vec::new();
+    let mut push = |id: &str, node: Value, root: bool| {
+        nodes.insert(id.to_owned(), node);
+        if root {
+            roots.push(Value::String(id.to_owned()));
+        }
+    };
+    let mut frame_children = Vec::new();
+    for i in 0..3 {
+        let id = format!("f{i}");
+        push(
+            &id,
+            solid(&id, 14. + i as f64 * 44., 14.25, 34., 26., "#336699"),
+            false,
+        );
+        frame_children.push(Value::String(id));
+    }
+    push(
+        "frame",
+        json!({"id":"frame","kind":"frame","clip":true,"transform":[1,0,0,1,6,6],
+            "width":180.,"height":110.,
+            "fills":[{"kind":"solid","color":"#ffffff","opacity":0.6}],
+            "children":frame_children}),
+        true,
+    );
+    let group = |name: &str, y: f64, opacity: f64, blend: &str, children: Vec<Value>| {
+        json!({"id":name,"kind":"group","transform":[1,0,0,1,6,y],"width":200.,"height":90.,
+            "opacity":opacity,"blend":blend,"children":children})
+    };
+    let mut plain_children = Vec::new();
+    for i in 0..2 {
+        let id = format!("p{i}");
+        let mut node = solid(&id, 12. + i as f64 * 46.5, 140.25, 36., 28., "#cc5533");
+        if i == 1 {
+            node["radii"] = json!([6, 6, 6, 6]);
+        }
+        push(&id, node, false);
+        plain_children.push(Value::String(id));
+    }
+    push(
+        "plain",
+        group("plain", 128., 1., "normal", plain_children),
+        true,
+    );
+    let mut faded_children = Vec::new();
+    for i in 0..2 {
+        let id = format!("t{i}");
+        push(
+            &id,
+            solid(&id, 12. + i as f64 * 40., 236.5, 32., 24., "#228855"),
+            false,
+        );
+        faded_children.push(Value::String(id));
+    }
+    push(
+        "faded",
+        group("faded", 220., 0.5, "normal", faded_children),
+        true,
+    );
+    let mut multiply_children = Vec::new();
+    for i in 0..2 {
+        let id = format!("m{i}");
+        push(
+            &id,
+            solid(&id, 12. + i as f64 * 40., 324.5, 32., 24., "#665588"),
+            false,
+        );
+        multiply_children.push(Value::String(id));
+    }
+    push(
+        "multiply",
+        group("multiply", 306., 1., "multiply", multiply_children),
+        true,
+    );
+    let mut pass_children = Vec::new();
+    for i in 0..2 {
+        let id = format!("q{i}");
+        push(
+            &id,
+            solid(&id, 12. + i as f64 * 40., 416.5, 32., 24., "#996633"),
+            false,
+        );
+        pass_children.push(Value::String(id));
+    }
+    push(
+        "pass",
+        group("pass", 398., 1., "pass-through", pass_children),
+        true,
+    );
+    // General-paint leaves: a translucent solid and a linear gradient keep the
+    // per-plane mask and paint draws and exercise the fused merge behind them.
+    let mut translucent = solid("translucent", 210., 140., 44., 30., "#333333");
+    translucent["fills"] = json!([{"kind":"solid","color":"#333333","opacity":0.45}]);
+    push("translucent", translucent, true);
+    let mut gradient = solid("gradient", 210., 236., 44., 30., "#4455dd");
+    gradient["fills"] = json!([{"kind":"linear","color":"#4455dd","angle":0.,
+        "stops":[{"offset":0.,"color":"#4455dd"},{"offset":1.,"color":"#dd7744"}]}]);
+    push("gradient", gradient, true);
+    // A leaf that paints nothing at all: the empty group must cost no pass.
+    push(
+        "empty",
+        json!({"id":"empty","kind":"group","transform":[1,0,0,1,210,320],
+            "width":44.,"height":30.,"children":[]}),
+        true,
+    );
+    // A group with a constant fill and one child: the fill goes through the
+    // fused mode-35 MRT inside the layer path (not the in-place frame branch),
+    // then through the fused merge. A masked group: its content clear plus the
+    // mode-3 combine read the drawn mask targets. Only the groups are roots;
+    // the mask node is never painted standalone.
+    push(
+        "maskedmask",
+        {
+            // Narrower than the child: the combine reads both covered and
+            // uncovered mask bytes over the content.
+            let mut mask = solid("maskedmask", 214., 284., 40., 40., "#ffffff");
+            mask["mask"] = json!(true);
+            mask
+        },
+        false,
+    );
+    push(
+        "maskedchild",
+        solid("maskedchild", 218., 288., 50., 28., "#227799"),
+        false,
+    );
+    push(
+        "masked",
+        json!({"id":"masked","kind":"group","transform":[1,0,0,1,210,280],
+            "width":100.,"height":60.,"children":["maskedmask","maskedchild"]}),
+        true,
+    );
+    push(
+        "filledchild",
+        solid("filledchild", 220., 360., 40., 20., "#227755"),
+        false,
+    );
+    push(
+        "filled",
+        json!({"id":"filled","kind":"group","transform":[1,0,0,1,210,350],
+            "width":100.,"height":60.,
+            "fills":[{"kind":"solid","color":"#774411","opacity":0.8}],
+            "children":["filledchild"]}),
+        true,
+    );
+    (Value::Object(nodes), Value::Array(roots))
+}
+
+fn differ(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+#[tokio::test]
+async fn fused_plane_programs_match_the_per_plane_bytes() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let opts = options(320, 480);
+    let (nodes, roots) = fused_layer_scene();
+    let mut engine = Engine::new();
+    engine
+        .load_document(&document(nodes, roots))
+        .unwrap();
+    let scene = engine.compile_gpu(&opts).unwrap();
+
+    gpu.set_plane_fusion(false);
+    let old = gpu.render(&scene).unwrap();
+    let old_passes = gpu.last_render_passes();
+    gpu.set_plane_fusion(true);
+    let fused = gpu.render(&scene).unwrap();
+    let fused_passes = gpu.last_render_passes();
+
+    let changed = differ(&old.rgba, &fused.rgba);
+    println!(
+        "fused layers: old draws={} passes={old_passes}; fused draws={} passes={fused_passes}; differ_px={changed}",
+        old.draw_calls, fused.draw_calls,
+    );
+    assert_eq!(changed, 0, "fused plane programs differ on {changed} pixels");
+    assert!(
+        fused_passes < old_passes,
+        "fusion must cut passes: {} vs {old_passes}",
+        fused_passes
+    );
+    assert!(
+        fused.draw_calls < old.draw_calls,
+        "fusion must cut draws: {} vs {}",
+        fused.draw_calls, old.draw_calls
+    );
+    // Secondary evidence only: wall time on a shared, heavily loaded host is
+    // not a stable gate, so report five fused samples and their median.
+    let mut samples = Vec::new();
+    for _ in 0..5 {
+        samples.push(gpu.render(&scene).unwrap().render_ms);
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "fused layers render_ms samples={samples:?} p50={:.2} (host load dependent)",
+        samples[2]
+    );
+}
+
+#[tokio::test]
+async fn empty_leaf_costs_no_passes() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let opts = options(200, 160);
+    let build = |with_empties: bool| {
+        let mut nodes = serde_json::Map::new();
+        let mut roots = Vec::new();
+        nodes.insert("a".into(), solid("a", 8., 8., 60., 40., "#336699"));
+        roots.push(json!("a"));
+        if with_empties {
+            for i in 0..4 {
+                let id = format!("empty{i}");
+                // Only an invisible fill: the node survives compilation but
+                // paints nothing, so the historical path still pays its eight
+                // plane passes and the exact skip must drop them.
+                nodes.insert(
+                    id.clone(),
+                    json!({"id":id,"kind":"rectangle","transform":[1,0,0,1,8,60],
+                        "width":60.,"height":40.,
+                        "fills":[{"kind":"solid","color":"#336699","visible":false}]}),
+                );
+                roots.push(json!(id));
+            }
+        }
+        nodes.insert("b".into(), solid("b", 80., 60., 60., 40., "#cc5533"));
+        roots.push(json!("b"));
+        document(nodes.into(), roots.into())
+    };
+    let render_doc = |gpu: &mut NativeGpu, doc: &str| {
+        let mut engine = Engine::new();
+        engine.load_document(doc).unwrap();
+        let scene = engine.compile_gpu(&opts).unwrap();
+        (
+            gpu.render(&scene).unwrap(),
+            gpu.last_render_passes(),
+            scene.nodes.len(),
+        )
+    };
+    // Negative control: with fusion off the invisible-fill leaves keep their
+    // eight plane passes, which proves the scene really carries them into the
+    // compositor.
+    gpu.set_plane_fusion(false);
+    let (old_with, old_with_passes, old_nodes) = render_doc(&mut gpu, &build(true));
+    let (old_without, old_without_passes, without_nodes) = render_doc(&mut gpu, &build(false));
+    assert!(
+        old_nodes > without_nodes,
+        "invisible-fill leaves must survive compilation ({old_nodes} vs {without_nodes} nodes)"
+    );
+    assert!(
+        old_with_passes > old_without_passes,
+        "the no-op leaves must cost passes on the old path ({} vs {old_without_passes})",
+        old_with_passes
+    );
+    // With fusion on the exact no-op skip must make the groups invisible: the
+    // scene with them renders the same bytes at the same pass and draw counts.
+    gpu.set_plane_fusion(true);
+    let (with, with_passes, _) = render_doc(&mut gpu, &build(true));
+    let (without, without_passes, _) = render_doc(&mut gpu, &build(false));
+    println!(
+        "empty groups: old passes={old_with_passes}; fused with/without passes={with_passes}/{without_passes}; draws={}/{}",
+        with.draw_calls, without.draw_calls,
+    );
+    assert_eq!(differ(&with.rgba, &without.rgba), 0, "empty leaves changed bytes");
+    assert_eq!(differ(&old_with.rgba, &old_without.rgba), 0, "old path bytes");
+    assert_eq!(
+        with_passes, without_passes,
+        "a no-op group must cost no pass once fused"
+    );
+    assert_eq!(
+        with.draw_calls, without.draw_calls,
+        "a no-op group must cost no draw once fused"
+    );
+}

@@ -1837,3 +1837,111 @@ struct SolidPlanes { @location(0) plane0:vec4<f32>, @location(1) plane1:vec4<f32
  out.plane0=value;out.plane1=value;out.plane2=value;out.plane3=value;
  return out;
 }
+// Fused coherent sample-plane programs. The four bindings of each extra group
+// address the same logical input of one sample plane: group 0 keeps its usual
+// sourceA..sourceD slots, group 1 carries each plane's second input and group 2
+// its third. Every attachment is a verbatim copy of the single-plane expression
+// for that plane (mode 0/3/15/28/29/35 in this file) with the plane's own
+// textures substituted; the uniform block is the one the four single-plane
+// draws shared, so the premultiplied blend, load ops and arithmetic are the
+// same and only the pass boundaries disappear. `planeFinish` mirrors
+// composedFragment's terminal behaviour for byte surfaces (display transform,
+// then round-to-byte unless the mode keeps unrounded values).
+struct PlaneOutputs { @location(0) plane0:vec4<f32>, @location(1) plane1:vec4<f32>, @location(2) plane2:vec4<f32>, @location(3) plane3:vec4<f32> }
+@group(1) @binding(1) var planeA0:texture_2d<f32>;
+@group(1) @binding(2) var planeA1:texture_2d<f32>;
+@group(1) @binding(3) var planeA2:texture_2d<f32>;
+@group(1) @binding(5) var planeA3:texture_2d<f32>;
+@group(2) @binding(1) var planeB0:texture_2d<f32>;
+@group(2) @binding(2) var planeB1:texture_2d<f32>;
+@group(2) @binding(3) var planeB2:texture_2d<f32>;
+@group(2) @binding(5) var planeB3:texture_2d<f32>;
+fn planeFinish(value:vec4<f32>)->vec4<f32>{
+ if(u(60).z>0.5){return displayColor(value);}
+ return round(clamp(value,vec4<f32>(0),vec4<f32>(1))*255.)/255.;
+}
+fn planeFinishUnrounded(value:vec4<f32>)->vec4<f32>{
+ if(u(60).z>0.5){return displayColor(value);}
+ return value;
+}
+fn planeCopy(tex:texture_2d<f32>,p:vec2<f32>)->vec4<f32>{return planeFinish(smp(tex,p,u(1)));}
+fn planeMerge15(srcTex:texture_2d<f32>,maskTex:texture_2d<f32>,p:vec2<f32>)->vec4<f32>{
+ let a=smp(srcTex,p,u(1));var src=a*u(4).z;if(u(4).w>0.5){src=src*at(maskTex,p,u(3)).a;}return planeFinishUnrounded(src);
+}
+fn planeSolidOver(dstTex:texture_2d<f32>,coverTex:texture_2d<f32>,p:vec2<f32>)->vec4<f32>{
+ let dst:vec4<f32>=at(dstTex,p,u(1));let coverage:f32=at(coverTex,p,u(2)).a;
+ var value:vec4<f32>;
+ if(coverage==0.){value=dst;}else{
+  let src:vec4<f32>=mulRN4(u(7),vec4<f32>(coverage));let factor:f32=addRN(1.,-src.a);
+  if(softwareRasterByte()){value=softwareOver(dst,src);}else{
+   let blended:vec4<f32>=clamp(vec4<f32>(positiveFmaRN(dst.x,factor,src.x),positiveFmaRN(dst.y,factor,src.y),positiveFmaRN(dst.z,factor,src.z),positiveFmaRN(dst.w,factor,src.w)),vec4<f32>(0),vec4<f32>(1));
+   value=vec4<f32>(f32(figmaEncodeUnorm8(blended.x)),f32(figmaEncodeUnorm8(blended.y)),f32(figmaEncodeUnorm8(blended.z)),f32(figmaEncodeUnorm8(blended.w)))/255.;
+  }
+ }
+ return planeFinish(value);
+}
+fn planeCompose3(srcTex:texture_2d<f32>,dstTex:texture_2d<f32>,maskTex:texture_2d<f32>,p:vec2<f32>)->vec4<f32>{
+ var value:vec4<f32>;
+ if(u(4).z<1.&&(u(4).y==1.||u(4).y==2.)){
+  let a=smp(srcTex,p,u(1));let dst=vec4<u32>(round(smp(dstTex,p,u(2))*255.));let src=vec4<u32>(round(a*255.));var opacity=u(4).z;
+  if(u(4).w>0.5){opacity=opacity*at(maskTex,p,u(3)).a;}
+  let weight=u32(round(clamp(opacity,0.,1.)*65535.));let denominator=16711425u;
+  var sum=dst*(denominator-src.a*weight)+src*(255u*weight);
+  if(u(4).y==1.){sum=vec4<u32>(src.rgb*weight*(vec3<u32>(255u-dst.a)+dst.rgb)+dst.rgb*(denominator-src.a*weight),sum.a);}
+  else{sum=vec4<u32>(src.rgb*weight*(vec3<u32>(255)-dst.rgb)+dst.rgb*denominator,sum.a);}
+  let q=sum/vec4<u32>(denominator);let rem=sum-q*denominator;
+  value=vec4<f32>(q+select(vec4<u32>(0),vec4<u32>(1),rem*2u>vec4<u32>(denominator)))/255.;
+ }else{
+  let a=smp(srcTex,p,u(1));var opacity=u(4).z;var src=a*opacity;
+  if(u(4).w>0.5){let coverage=at(maskTex,p,u(3)).a;src=src*coverage;opacity=opacity*coverage;}
+  value=over(smp(dstTex,p,u(2)),src,clippedBlend(u(4).y,opacity));
+ }
+ return planeFinish(value);
+}
+fn planeReplace(srcTex:texture_2d<f32>,snapTex:texture_2d<f32>,maskTex:texture_2d<f32>,p:vec2<f32>)->vec4<f32>{
+ var value:vec4<f32>;
+ if(i32(u(4).x)==29){
+  let a=smp(srcTex,p,u(1));let dst=vec4<u32>(round(smp(snapTex,p,u(2))*255.));let src=vec4<u32>(round(a*255.));var opacity=u(4).z;
+  if(u(4).w>0.5){opacity=opacity*at(maskTex,p,u(3)).a;}
+  let weight=u32(round(clamp(opacity,0.,1.)*65535.));let denominator=16711425u;
+  let numerator=dst*(denominator-src.a*weight)+src*(255u*weight);let q=numerator/vec4<u32>(denominator);let rem=numerator-q*denominator;
+  value=vec4<f32>(q+select(vec4<u32>(0),vec4<u32>(1),rem*2u>vec4<u32>(denominator)))/255.;
+ }else{
+  let dst=smp(snapTex,p,u(2));
+  if(any(p<u(1).xy)||any(p>=u(1).xy+u(1).zw)){value=dst;}else{
+   let a=smp(srcTex,p,u(1));var opacity=u(4).z;
+   if(u(4).w>0.5){opacity=opacity*at(maskTex,p,u(3)).a;}
+   if(u(4).y>0.5){
+    let d=vec4<u32>(round(dst*255.));let s=vec4<u32>(round(a*255.));let weight=u32(round(clamp(opacity,0.,1.)*65535.));let denominator=65535u;
+    let numerator=d*(denominator-weight)+s*weight;let q=numerator/vec4<u32>(denominator);let rem=numerator-q*denominator;
+    value=vec4<f32>(q+select(vec4<u32>(0),vec4<u32>(1),rem*2u>vec4<u32>(denominator)))/255.;
+   }else{value=dst*(1.-opacity)+a*opacity;}
+  }
+ }
+ return planeFinish(value);
+}
+@fragment fn fragmentPlanesCopy(@builtin(position) p:vec4<f32>)->PlaneOutputs{
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
+ out.plane0=planeCopy(sourceA,q);out.plane1=planeCopy(sourceB,q);out.plane2=planeCopy(sourceC,q);out.plane3=planeCopy(sourceD,q);
+ return out;
+}
+@fragment fn fragmentPlanesMerge15(@builtin(position) p:vec4<f32>)->PlaneOutputs{
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
+ out.plane0=planeMerge15(sourceA,planeA0,q);out.plane1=planeMerge15(sourceB,planeA1,q);out.plane2=planeMerge15(sourceC,planeA2,q);out.plane3=planeMerge15(sourceD,planeA3,q);
+ return out;
+}
+@fragment fn fragmentPlanesSolidOver(@builtin(position) p:vec4<f32>)->PlaneOutputs{
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
+ out.plane0=planeSolidOver(sourceA,planeA0,q);out.plane1=planeSolidOver(sourceB,planeA1,q);out.plane2=planeSolidOver(sourceC,planeA2,q);out.plane3=planeSolidOver(sourceD,planeA3,q);
+ return out;
+}
+@fragment fn fragmentPlanesCompose3(@builtin(position) p:vec4<f32>)->PlaneOutputs{
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
+ out.plane0=planeCompose3(sourceA,planeA0,planeB0,q);out.plane1=planeCompose3(sourceB,planeA1,planeB1,q);out.plane2=planeCompose3(sourceC,planeA2,planeB2,q);out.plane3=planeCompose3(sourceD,planeA3,planeB3,q);
+ return out;
+}
+@fragment fn fragmentPlanesReplace(@builtin(position) p:vec4<f32>)->PlaneOutputs{
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
+ out.plane0=planeReplace(sourceA,planeA0,planeB0,q);out.plane1=planeReplace(sourceB,planeA1,planeB1,q);out.plane2=planeReplace(sourceC,planeA2,planeB2,q);out.plane3=planeReplace(sourceD,planeA3,planeB3,q);
+ return out;
+}

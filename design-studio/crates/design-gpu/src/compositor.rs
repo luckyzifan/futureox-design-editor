@@ -1873,6 +1873,144 @@ impl Compositor<'_, '_, '_> {
         self.frame.release(&[snapshot]);
         Ok(dst)
     }
+    // ---- Fused coherent-plane assembly ------------------------------------
+    // Every helper below replays four per-plane draws that shared one
+    // rectangle, one uniform block and one stream position with a single MRT
+    // draw. `plane_set` returns `None` whenever that invariant does not hold,
+    // and the caller keeps the historical per-plane loop.
+    fn plane_fusion(&self) -> bool {
+        self.frame.plane_fusion()
+    }
+    fn plane_set(surfaces: &[Surface]) -> Option<[Surface; 4]> {
+        Frame::plane_set(surfaces)
+    }
+    /// Mode-35 constant-paint over for four coherent planes. `None` keeps the
+    /// historical per-plane `paint_over` sequence.
+    fn paint_over_planes(
+        &mut self,
+        paint: &GpuPaint,
+        masks: &[Surface; 4],
+        planes: [Surface; 4],
+    ) -> Result<Option<[Surface; 4]>, String> {
+        if self.scene.float_compositing || paint.blend != "normal" {
+            return Ok(None);
+        }
+        let Some(color) = paint.constant_color() else {
+            return Ok(None);
+        };
+        let rgb = rgb(self.scene, color)?;
+        let alpha = self.scene.colors.get(color).map_or(1., |c| c[3]);
+        let source = Pixel::rgba(rgb[0], rgb[1], rgb[2], alpha).opacity(paint.opacity as f32);
+        let mut u = parameters(planes[0].rect, &[planes[0], masks[0]]);
+        u[16] = 35.;
+        u[28..32].copy_from_slice(&source.0);
+        Ok(Some(self.frame.solid_over_planes(planes, *masks, u)?))
+    }
+    /// Mode-3 compose of four coherent planes.
+    fn compose_planes(
+        &mut self,
+        sources: [Surface; 4],
+        destinations: [Surface; 4],
+        mode: &str,
+        opacity: f64,
+        masks: Option<[Surface; 4]>,
+    ) -> Result<[Surface; 4], String> {
+        let b = blend(mode)?;
+        let mut inputs = vec![sources[0], destinations[0]];
+        inputs.extend(masks.map(|masks| masks[0]));
+        let mut u = parameters(destinations[0].rect, &inputs);
+        u[16] = 3.;
+        u[17] = b;
+        u[18] = opacity as f32;
+        u[19] = f32::from(masks.is_some());
+        let masks = masks.unwrap_or_else(|| self.frame.blank_planes());
+        self.frame.compose3_planes(sources, destinations, masks, u)
+    }
+    /// Mode-28/29 region replacement of four coherent planes: one fused copy
+    /// of the backdrop snapshots, then one fused replace draw.
+    fn replace_region_planes(
+        &mut self,
+        mode: f32,
+        sources: [Surface; 4],
+        destinations: [Surface; 4],
+        opacity: f64,
+        masks: Option<[Surface; 4]>,
+    ) -> Result<[Surface; 4], String> {
+        let mut region = sources[0].rect.intersect(destinations[0].rect);
+        if let Some(masks) = masks {
+            region = region.intersect(masks[0].rect);
+        }
+        if region.empty() || opacity <= 0. {
+            return Ok(destinations);
+        }
+        let snapshots = self.frame.copy_planes(destinations, region)?;
+        let mut inputs = vec![sources[0], snapshots[0]];
+        inputs.extend(masks.map(|masks| masks[0]));
+        let mut u = parameters(destinations[0].rect, &inputs);
+        u[16..20].copy_from_slice(&[
+            mode,
+            if mode == 28. { 1. } else { 0. },
+            opacity as f32,
+            f32::from(masks.is_some()),
+        ]);
+        let masks = masks.unwrap_or_else(|| self.frame.blank_planes());
+        self.frame
+            .replace_planes(sources, snapshots, masks, destinations, u, region)?;
+        self.frame.release(&snapshots);
+        Ok(destinations)
+    }
+    fn interpolate_planes(
+        &mut self,
+        sources: [Surface; 4],
+        destinations: [Surface; 4],
+        opacity: f64,
+        masks: Option<[Surface; 4]>,
+    ) -> Result<[Surface; 4], String> {
+        self.replace_region_planes(28., sources, destinations, opacity, masks)
+    }
+    /// Same decision tree as `merge`, replayed as one MRT draw. `None` keeps
+    /// the historical per-plane loop (float surfaces).
+    fn merge_planes(
+        &mut self,
+        sources: [Surface; 4],
+        destinations: [Surface; 4],
+        mode: &str,
+        opacity: f64,
+        masks: Option<[Surface; 4]>,
+    ) -> Result<Option<[Surface; 4]>, String> {
+        if self.scene.float_compositing {
+            return Ok(None);
+        }
+        if self.scene.integrated_blur && mode == "normal" {
+            return Ok(Some(self.replace_region_planes(
+                29.,
+                sources,
+                destinations,
+                opacity,
+                masks,
+            )?));
+        }
+        if mode != "normal" {
+            return Ok(Some(
+                self.compose_planes(sources, destinations, mode, opacity, masks)?,
+            ));
+        }
+        let mut inputs = vec![sources[0], sources[0]];
+        inputs.extend(masks.map(|masks| masks[0]));
+        let mut u = parameters(destinations[0].rect, &inputs);
+        u[16..20].copy_from_slice(&[15., 0., opacity as f32, f32::from(masks.is_some())]);
+        let mut region = sources[0].rect.intersect(destinations[0].rect);
+        if let Some(masks) = masks {
+            region = region.intersect(masks[0].rect);
+        }
+        if region.empty() {
+            return Ok(Some(destinations));
+        }
+        let mask_planes = masks.unwrap_or_else(|| self.frame.blank_planes());
+        self.frame
+            .merge15_planes(sources, mask_planes, destinations, u, Some(region))?;
+        Ok(Some(destinations))
+    }
     fn configure_paint(
         &self,
         u: &mut [f32; 256],
@@ -2295,6 +2433,31 @@ impl Compositor<'_, '_, '_> {
             if n.opacity <= 0. {
                 continue;
             }
+            // A leaf that paints nothing cannot change any sample plane: every
+            // write the historical path makes for it is an exact no-op (four
+            // clears of fresh layers, then a source-over of the all-zero layer
+            // onto the backdrop, which keeps the destination bit for bit at
+            // any opacity because both mode 15 and mode 29 are premultiplied
+            // over). Skip the eight passes. Nodes that fade an empty layer
+            // through mode 28 (pass-through interpolation), blend something
+            // other than normal, or composite floats keep the old path.
+            if self.plane_fusion()
+                && !scene.float_compositing
+                && n.opacity == 1.
+                && n.blend == "normal"
+                && !n.passthrough
+                && !n.mask
+                && n.mask_id.is_none()
+                && n.tint.is_none()
+                && !n.clip
+                && n.texture_replay.is_none()
+                && n.children.is_empty()
+                && n.effects.is_empty()
+                && n.strokes.is_empty()
+                && n.fills.iter().all(|paint| !paint.visible)
+            {
+                continue;
+            }
             let has_prior=optical_prefix.is_some();
             if !omit_optics && let Some(next)=n.optical_prefix_next.as_deref().filter(|next|ids.get(at).is_some_and(|id|id==next)) {
                 if let Some(prefix)=&mut optical_prefix { prefix.0=next; }
@@ -2536,24 +2699,58 @@ impl Compositor<'_, '_, '_> {
                             .all(|s| scene.colors.get(&s.color).is_none_or(|c| c[3] == 1.))
                 });
             if in_place {
-                for i in 0..4 {
-                    for p in &n.fills {
-                        targets[i] = self.paint_over(n, p, masks[i], targets[i], i)?;
+                let fused_in_place = self.plane_fusion()
+                    && !scene.float_compositing
+                    && n.fills
+                        .iter()
+                        .all(|p| p.blend == "normal" && p.constant_color().is_some())
+                    && Self::plane_set(&targets).is_some()
+                    && Self::plane_set(&masks).is_some();
+                if fused_in_place {
+                    let mut planes = Self::plane_set(&targets).unwrap();
+                    let mask_planes = Self::plane_set(&masks).unwrap();
+                    for paint in &n.fills {
+                        let Some(next) = self.paint_over_planes(paint, &mask_planes, planes)? else {
+                            return Err("Fused paint lost its constant colour".into());
+                        };
+                        self.frame.release(&planes);
+                        planes = next;
+                    }
+                    targets = planes.to_vec();
+                } else {
+                    for i in 0..4 {
+                        for p in &n.fills {
+                            targets[i] = self.paint_over(n, p, masks[i], targets[i], i)?;
+                        }
                     }
                 }
                 targets = self.draw_list(&n.children, targets, Some(&masks), depth + 1)?;
                 continue;
             }
-            let mut layers = targets
-                .iter()
-                .map(|s| {
-                    if n.passthrough {
-                        self.copy(*s, n.rect)
-                    } else {
-                        self.frame.empty(n.rect)
+            let mut layers = if self.plane_fusion() && !scene.float_compositing && targets.len() == 4 {
+                if n.passthrough {
+                    match Self::plane_set(&targets) {
+                        Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
+                        None => targets
+                            .iter()
+                            .map(|s| self.copy(*s, n.rect))
+                            .collect::<Result<Vec<_>, _>>()?,
                     }
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                } else {
+                    self.frame.empty_planes(n.rect)?.to_vec()
+                }
+            } else {
+                targets
+                    .iter()
+                    .map(|s| {
+                        if n.passthrough {
+                            self.copy(*s, n.rect)
+                        } else {
+                            self.frame.empty(n.rect)
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            };
             let mut coverage: Option<Vec<Surface>> = None;
             if !omit_optics && let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
                 let cropped = fx.kind == "background-blur";
@@ -2628,25 +2825,63 @@ impl Compositor<'_, '_, '_> {
                     layers[i] = filled;
                 }
                 self.frame.release(&[background]);
-                coverage = Some(
+                coverage = Some(if self.plane_fusion() && !scene.float_compositing {
+                    match Self::plane_set(&masks) {
+                        Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
+                        None => masks
+                            .iter()
+                            .map(|m| self.copy(*m, n.rect))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    }
+                } else {
                     masks
                         .iter()
                         .map(|m| self.copy(*m, n.rect))
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
+                        .collect::<Result<Vec<_>, _>>()?
+                });
             }
-            for i in 0..4 {
-                for paint in &n.fills {
-                    if !paint.visible {
-                        continue;
+            let visible_fills: Vec<&GpuPaint> =
+                n.fills.iter().filter(|paint| paint.visible).collect();
+            let fused_fills = self.plane_fusion()
+                && !scene.float_compositing
+                && !visible_fills.is_empty()
+                && visible_fills
+                    .iter()
+                    .all(|paint| paint.blend == "normal" && paint.constant_color().is_some())
+                && Self::plane_set(&layers).is_some()
+                && Self::plane_set(&masks).is_some();
+            if fused_fills {
+                // The same paints, in the same order, on all four planes: each
+                // plane's chain is independent, so a single MRT draw per paint
+                // reproduces every per-plane sequence byte for byte.
+                let mut planes = Self::plane_set(&layers).unwrap();
+                let mask_planes = Self::plane_set(&masks).unwrap();
+                for paint in visible_fills {
+                    let Some(next) = self.paint_over_planes(paint, &mask_planes, planes)? else {
+                        return Err("Fused paint lost its constant colour".into());
+                    };
+                    self.frame.release(&planes);
+                    planes = next;
+                }
+                layers = planes.to_vec();
+            } else {
+                for i in 0..4 {
+                    for paint in &n.fills {
+                        if !paint.visible {
+                            continue;
+                        }
+                        layers[i] = self.paint_over(n, paint, masks[i], layers[i], i)?;
                     }
-                    layers[i] = self.paint_over(n, paint, masks[i], layers[i], i)?;
                 }
             }
             if let Some(mask_id) = mask_id {
-                let empties = (0..4)
-                    .map(|_| self.frame.empty(n.rect))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let empties = if self.plane_fusion() && !scene.float_compositing {
+                    self.frame.empty_planes(n.rect)?.to_vec()
+                } else {
+                    (0..4)
+                        .map(|_| self.frame.empty(n.rect))
+                        .collect::<Result<Vec<_>, _>>()?
+                };
                 let mut mask_targets =
                     self.draw_list(std::slice::from_ref(mask_id), empties, None, depth + 1)?;
                 if self
@@ -2661,16 +2896,30 @@ impl Compositor<'_, '_, '_> {
                         *target = next;
                     }
                 }
-                let content = layers
-                    .iter()
-                    .map(|s| {
-                        if n.passthrough {
-                            self.copy(*s, n.rect)
-                        } else {
-                            self.frame.empty(n.rect)
+                let content = if self.plane_fusion() && !scene.float_compositing && layers.len() == 4 {
+                    if n.passthrough {
+                        match Self::plane_set(&layers) {
+                            Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
+                            None => layers
+                                .iter()
+                                .map(|s| self.copy(*s, n.rect))
+                                .collect::<Result<Vec<_>, _>>()?,
                         }
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    } else {
+                        self.frame.empty_planes(n.rect)?.to_vec()
+                    }
+                } else {
+                    layers
+                        .iter()
+                        .map(|s| {
+                            if n.passthrough {
+                                self.copy(*s, n.rect)
+                            } else {
+                                self.frame.empty(n.rect)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                };
                 let children: Vec<_> = n
                     .children
                     .iter()
@@ -2679,16 +2928,43 @@ impl Compositor<'_, '_, '_> {
                     .collect();
                 let content =
                     self.draw_list(&children, content, n.clip.then_some(&masks[..]), depth + 1)?;
-                for i in 0..4 {
+                let fused_combine = self.plane_fusion()
+                    && !scene.float_compositing
+                    && Self::plane_set(&content).is_some()
+                    && Self::plane_set(&layers).is_some()
+                    && Self::plane_set(&mask_targets).is_some();
+                if fused_combine {
+                    let content_planes = Self::plane_set(&content).unwrap();
+                    let mask_planes = Self::plane_set(&mask_targets).unwrap();
+                    let current = Self::plane_set(&layers).unwrap();
                     let combined = if n.passthrough {
-                        self.interpolate(content[i], layers[i], 1., Some(mask_targets[i]))?
+                        self.interpolate_planes(
+                            content_planes,
+                            current,
+                            1.,
+                            Some(mask_planes),
+                        )?
                     } else {
-                        self.compose(content[i], layers[i], "normal", 1., Some(mask_targets[i]))?
+                        self.compose_planes(content_planes, current, "normal", 1., Some(mask_planes))?
                     };
-                    if combined.id != layers[i].id {
-                        self.frame.release(&[layers[i]]);
+                    for i in 0..4 {
+                        if combined[i].id != current[i].id {
+                            self.frame.release(&[current[i]]);
+                        }
                     }
-                    layers[i] = combined;
+                    layers = combined.to_vec();
+                } else {
+                    for i in 0..4 {
+                        let combined = if n.passthrough {
+                            self.interpolate(content[i], layers[i], 1., Some(mask_targets[i]))?
+                        } else {
+                            self.compose(content[i], layers[i], "normal", 1., Some(mask_targets[i]))?
+                        };
+                        if combined.id != layers[i].id {
+                            self.frame.release(&[layers[i]]);
+                        }
+                        layers[i] = combined;
+                    }
                 }
                 self.frame.release(&content);
                 self.frame.release(&mask_targets);
@@ -2740,20 +3016,49 @@ impl Compositor<'_, '_, '_> {
                 }
                 self.frame.release(&shadow_planes);
             }
-            for i in 0..4 {
-                let old = targets[i];
-                let mask = clip.map(|c| c[i]);
-                targets[i] = if n.passthrough {
-                    self.interpolate(layers[i], old, n.opacity, mask)?
-                } else if let Some(coverage) = &coverage {
-                    self.replace_backdrop(layers[i], old, n, mask, coverage[i])?
+            let fused_merge = self.plane_fusion()
+                && !scene.float_compositing
+                && coverage.is_none()
+                && Self::plane_set(&targets).is_some()
+                && Self::plane_set(&layers).is_some()
+                && clip.is_none_or(|c| Self::plane_set(c).is_some());
+            let merged = if fused_merge {
+                let current = Self::plane_set(&targets).unwrap();
+                let source = Self::plane_set(&layers).unwrap();
+                let clip_planes = clip.and_then(Self::plane_set);
+                if n.passthrough {
+                    Some(self.interpolate_planes(source, current, n.opacity, clip_planes)?)
                 } else if n.blend == "normal" && n.opacity < 1. {
-                    self.replace_region(29., layers[i], old, n.opacity, mask)?
+                    Some(self.replace_region_planes(29., source, current, n.opacity, clip_planes)?)
                 } else {
-                    self.merge(layers[i], old, &n.blend, n.opacity, mask)?
-                };
-                if targets[i].id != old.id {
-                    self.frame.release(&[old]);
+                    self.merge_planes(source, current, &n.blend, n.opacity, clip_planes)?
+                }
+            } else {
+                None
+            };
+            if let Some(next) = merged {
+                for i in 0..4 {
+                    if next[i].id != targets[i].id {
+                        self.frame.release(&[targets[i]]);
+                    }
+                }
+                targets = next.to_vec();
+            } else {
+                for i in 0..4 {
+                    let old = targets[i];
+                    let mask = clip.map(|c| c[i]);
+                    targets[i] = if n.passthrough {
+                        self.interpolate(layers[i], old, n.opacity, mask)?
+                    } else if let Some(coverage) = &coverage {
+                        self.replace_backdrop(layers[i], old, n, mask, coverage[i])?
+                    } else if n.blend == "normal" && n.opacity < 1. {
+                        self.replace_region(29., layers[i], old, n.opacity, mask)?
+                    } else {
+                        self.merge(layers[i], old, &n.blend, n.opacity, mask)?
+                    };
+                    if targets[i].id != old.id {
+                        self.frame.release(&[old]);
+                    }
                 }
             }
             self.frame.release(&layers);
