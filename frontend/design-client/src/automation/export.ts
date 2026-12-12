@@ -638,11 +638,17 @@ export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeId
     if (node.kind === 'ellipse') lines.push('border-radius: 50%;')
     else if (node.radii.some(v=>v>0)) {
       const radii = node.radii.every(n=>n===node.radii[0]) ? [node.radii[0]] : node.radii
-      lines.push('border-radius: '+radii.map(px).join(' ')+';')
-      if (node.cornerStyle) lines.push('corner-shape: '+({
-        angled:'bevel','inside-square':'notch','inside-arc':'scoop',
-      }[node.cornerStyle])+';')
-      else if (node.smoothing) lines.push('/* Smoothing '+number(node.smoothing*100)+'% */')
+      const cornerShapes = { angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
+      // The document stores physical corners clockwise from the top left.
+      const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cornerShapes[style] : 'round')
+      const smooth = node.smoothing && shapes.includes('round')
+        ? ` /* Smooth: ${number(Math.round(node.smoothing * 10_000) / 100)}% */`
+        : ''
+      lines.push(`border-radius: ${radii.map(px).join(' ')};${smooth}`)
+      if (shapes.some(shape => shape !== 'round')) {
+        const values = shapes.every(shape => shape === shapes[0]) ? [shapes[0]] : shapes
+        lines.push(`corner-shape: ${values.join(' ')};`)
+      }
     }
     // Comments may include user-chosen names. Never allow a closing comment
     // or HTML style boundary to turn a name into executable syntax.
