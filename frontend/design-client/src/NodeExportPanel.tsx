@@ -20,6 +20,7 @@ import {
   pdfVectorIssues,
   readSketchExportAffixMode,
   removeSketchExportFormatIndex,
+  clearSketchExportFormats,
   setSketchExportAffixMode,
   setSketchFrameFillIncludedInExport,
   sketchGroupPngBounds,
@@ -55,12 +56,14 @@ import { validColor } from './color'
 import { commitExportEdits, ExportOwner } from './export-ownership'
 import { figReceipt } from './fig-document'
 import { commitPendingEdits } from './pending-edits'
+import { useSketchStyleOptions } from './StylePropertyRow'
 import { download } from './persistence'
 import { usePropertyText } from './property-interface-messages'
 import { breakOpenPageMaskChain } from './shape-creation'
 
 type Preview = { name: string; url: string; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
 export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
+  const removeFormats = useSketchStyleOptions(!figmaMode)
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
   const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[previews,setPreviews]=useState<Preview[]>([])
@@ -286,7 +289,14 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             {en ? 'Slice' : '创建切片'}
           </button>
         )}
-        <button type="button" aria-label={tr('添加图层导出设置')} disabled={busy || (node.exportSettings?.length||0)>=16} onClick={()=>{if(commitPendingEdits(editor))update(s=>s.push(defaultLayerExportSetting()))}}>＋</button>
+        <button type="button" aria-label={removeFormats ? (en ? 'Remove all export settings' : '移除全部导出设置') : tr('添加图层导出设置')}
+          disabled={busy || (removeFormats ? exportLocked || !hasSettings : (node.exportSettings?.length ?? 0) >= 16)}
+          onClick={() => {
+            if (!commitPendingEdits(editor)) return
+            if (removeFormats) editor.updateProperties([node.id],
+              (target, document) => clearSketchExportFormats(document, target), '移除全部导出设置')
+            else update(settings => settings.push(defaultLayerExportSetting()))
+          }}>{removeFormats ? '−' : '＋'}</button>
       </span>
     </div>
     {!figmaMode && node.kind === 'frame' && !node.graphic && (

@@ -14,7 +14,7 @@ import { useColorSample } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
 import { normalizePaintHex } from './color-field'
 import { clearWholeTextRunColor } from './text'
-import { styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
+import { clearStyleStack, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
 import {
   clearIndividualStrokeBindings,
   INDIVIDUAL_STROKE_SIDE_LABELS,
@@ -27,7 +27,9 @@ import {
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
 const paintNames: Record<string, string> = {solid:'纯色',linear:'线性渐变',radial:'径向渐变',angular:'角度渐变',diamond:'菱形渐变',mesh:'网格渐变',image:'图片'}
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
-export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnitReader(editor.state.doc) }: { editor: Editor; nodes: DesignNode[]; field: StyleField; readUnits?: PropertyUnitReader }) {
+export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnitReader(editor.state.doc), removeStacks = false }: {
+  editor: Editor; nodes: DesignNode[]; field: StyleField; readUnits?: PropertyUnitReader; removeStacks?: boolean
+}) {
   const { locale, tr } = usePropertyText()
   const sketch = useInterfacePreferences().uiMode === 'sketch'
   const [customSidesOpen, setCustomSidesOpen] = useState(false)
@@ -38,7 +40,14 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
     else n.effects.push(effect(kind))
   }, `批量添加${names[field]}`)
   return <section aria-label={locale === 'en' ? `Multi-selection ${tr(names[field]).toLowerCase()}` : `多选${names[field]}`}><h3>{tr(names[field])}
-    {field === 'effects' ? <select aria-label={tr("添加效果")} value="" onChange={e => { if (e.target.value) add(e.target.value as Effect['kind']) }}>
+    {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${names[field]}`)}
+      disabled={!nodes.some(node => node[field].length || node.styleRefs?.[field])}
+      onClick={() => {
+        if (commitPendingEdits(editor))
+          editor.updateProperties(nodes.map(node => node.id), node => {
+            if (node[field].length || node.styleRefs?.[field]) clearStyleStack(node, field)
+          }, `移除全部${names[field]}`)
+      }}>−</button> : field === 'effects' ? <select aria-label={tr("添加效果")} value="" onChange={e => { if (e.target.value) add(e.target.value as Effect['kind']) }}>
       <option value="">{tr("＋ 添加")}</option>{Object.entries(effectNames).map(([kind, label]) => <option key={kind} value={kind}>{tr(label)}</option>)}
     </select> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(names[field]).toLowerCase()} to selection` : `批量添加${names[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
   </h3>{styleSlots(nodes, field).map(slot => {

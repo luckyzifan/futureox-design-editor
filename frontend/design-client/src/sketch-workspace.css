@@ -613,6 +613,22 @@
       background-color: var(--workspace-field); font-size: 11px; letter-spacing: normal; }
     .selection-color-count { min-width: 15px; max-width: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
+  .sketch-selection-color-previews {
+    display: flex; align-items: center; gap: 3px; padding-block: 4px; overflow-x: auto;
+  }
+  .sketch-selection-color-previews span {
+    flex: 0 0 13px; height: 13px; border-radius: 50%; border: 1px solid var(--workspace-border);
+  }
+  .sketch-selection-color-settings { position: relative; }
+  .sketch-selection-color-settings summary { display: flex; align-items: center; cursor: pointer; list-style: none; }
+  .sketch-selection-color-settings label {
+    position: absolute; z-index: 10; right: 0; top: calc(100% + 4px); padding: 7px 8px;
+    display: flex; align-items: center; gap: 6px; white-space: nowrap;
+    background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 7px;
+  }
+  .sketch-selection-colors-show-all {
+    padding: 4px 0; border: 0; background: transparent; color: var(--workspace-accent); cursor: pointer;
+  }
   .sketch-style-disclosure { color: var(--workspace-muted); font-size: 11px; }
   .sketch-style-header button { min-height: 19px; }
   .sketch-style-row:has(.paint-color-row[data-inline-solid]) .sketch-style-header { min-height: 22px; }
@@ -662,6 +678,22 @@
   .sketch-page-properties h3 button { display: grid; place-items: center; margin-left: auto; }
 }
 .sketch-command-pref { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sketch-style-grip, .sketch-style-blend-badge {
+  display: inline-flex; align-items: center; color: var(--workspace-muted); flex: 0 0 auto;
+}
+.sketch-style-grip { cursor: grab; }
+.sketch-style-grip:active { cursor: grabbing; }
+.gradient-stop-context-menu {
+  position: fixed; z-index: 12; width: 194px; display: grid; gap: 1px; padding: 4px;
+  border: 1px solid var(--workspace-border); border-radius: 8px;
+  background: var(--workspace-panel); color: var(--workspace-text); box-shadow: var(--workspace-shadow);
+}
+.gradient-stop-context-menu button {
+  text-align: start; padding: 4px 8px; min-height: 25px; border: 0; border-radius: 4px; background: transparent;
+  color: inherit; white-space: nowrap;
+}
+.gradient-stop-context-menu button:hover:not(:disabled),
+.gradient-stop-context-menu button:focus-visible { background: var(--workspace-selected); }
 .sketch-command-pref label { margin-right: auto; }
 .sketch-command-pref input { width: 105px; height: 27px; text-align: center; cursor: pointer; }
 :root[data-sketch-appearance=dark] .settings-dialog {

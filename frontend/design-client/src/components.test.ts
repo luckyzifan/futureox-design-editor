@@ -6,7 +6,9 @@ import { componentFixture, originNode } from './component-fixtures'
 import { Editor } from './engine'
 import { dispatchEditorCommand } from './editor-commands'
 import { blank, node, paint, validateDocument } from './model'
-import { detachMissing, family } from './components'
+import { detachMissing, family, insertInstance } from './components'
+import { interfacePreference } from './interface-preference'
+import { setSketchNodeBinding } from './sketch-node-bindings'
 import { worldMatrix } from './geometry'
 import { produceDraft } from './draft'
 beforeAll(async () => {
@@ -18,6 +20,37 @@ beforeAll(async () => {
       await readFile(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url)),
     ),
   })
+})
+
+test('a disabled Sketch source override rejects an instance property write', () => {
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('Source override'), source = node('frame', 10, 10, 100, 60)
+  const label = node('text', 10, 10, 80, 30)
+  source.children = [label.id]
+  source.component = { variants: {}, properties: {
+    label: { name: 'Label', kind: 'text', targetKey: label.id, defaultValue: label.text },
+  } }
+  doc.nodes[source.id] = source
+  doc.nodes[label.id] = label
+  doc.pages[0].children = [source.id]
+  const override = { _class: 'overrideProperty', overrideName: `${label.id}_stringValue`, canOverride: false }
+  setSketchNodeBinding(doc, source, 'sketchOverrideProperties', JSON.stringify([override]))
+  const instance = insertInstance(doc, source.id, doc.pages[0].id, { x: 160, y: 10 })
+  const editor = new Editor(doc)
+  try {
+    const before = editor.authoredDocument
+    editor.setComponentProperty(instance, 'label', 'A disabled property')
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    editor.updateProperties([source.id], (layer, draft) =>
+      setSketchNodeBinding(draft, layer, 'sketchOverrideProperties', JSON.stringify([{ ...override, canOverride: true }])))
+    editor.setComponentProperty(instance, 'label', 'An enabled property')
+    expect(editor.authoredDocument.nodes[instance].instance?.propertyValues.label).toBe('An enabled property')
+  } finally {
+    editor.dispose()
+    interfacePreference.set(previous)
+  }
 })
 function setup() {
   const { doc, ids } = componentFixture()

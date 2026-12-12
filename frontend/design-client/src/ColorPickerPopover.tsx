@@ -18,6 +18,9 @@ import { useInterfacePreferences } from './interface-preference'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
+import { useSketchStyleOptions } from './StylePropertyRow'
+import { sketchGradientStopOffset } from './canvas-material-handles'
+import { desktopBridge } from './desktop'
 
 type KindChoice = Paint['kind'] | 'none'
 type KindPatch = { color?: string; opacity?: number; keepOpen?: boolean }
@@ -710,7 +713,10 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   onVideo?: () => void
   onClose: () => void
 }) {
-  const { tr } = usePropertyText()
+  const { tr, locale } = usePropertyText()
+  const sketch = useInterfacePreferences().uiMode === 'sketch'
+  const spread = useSketchStyleOptions(sketch)
+  const en = locale === 'en'
   const editor = useContext(PendingEditContext)
   const managed = !!editor?.state.doc.colorManagement
   const paintRef = useRef(source)
@@ -719,7 +725,9 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   stopsRef.current = source.stops
   const [stopAt, setStopAt] = useState(0)
   const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
-  const stopDrag = useRef<{ index: number; pointer: number } | null>(null)
+  const stopDrag = useRef<{ index: number; pointer: number; origin: number; moved: boolean } | null>(null)
+  const [stopMenu, setStopMenu] = useState<{ index: number; stop: Paint['stops'][number]; x: number; y: number } | null>(null)
+  const menu = useRef<HTMLDivElement>(null)
   const gestureOwner = useRef<number | null>(null)
   const sampling = useRef<AbortController | null>(null)
   useEffect(() => () => {
@@ -732,9 +740,24 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   const stop = source.stops[selected] ?? { offset: 0, color: source.color }
   useEffect(() => { setDraft({}) }, [selected, source.kind])
   const color = draft.color ?? stop.color
+  const menuIndex = stopMenu ? [...source.stops].sort((a, b) => a.offset - b.offset).indexOf(stopMenu.stop) : -1
   const opacity = draft.opacity ?? opacityDraft(source.opacity)
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const bar = useRef<HTMLDivElement>(null)
+  const hideStopMenu = (focus = false) => {
+    if (focus && stopMenu) bar.current?.querySelectorAll<HTMLElement>('.gradient-stop-thumb')[stopMenu.index]
+      ?.focus({ preventScroll: true })
+    setStopMenu(null)
+  }
+  useEffect(() => {
+    if (!stopMenu) return
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) setStopMenu(null)
+    }
+    document.addEventListener('pointerdown', dismiss, true)
+    menu.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    return () => document.removeEventListener('pointerdown', dismiss, true)
+  }, [stopMenu])
   const offsetAt = (clientX: number) => {
     const rect = bar.current?.getBoundingClientRect()
     if (!rect?.width) return 0
@@ -745,6 +768,48 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     const chosen = stops[index]
     const ordered = [...stops].sort((a, b) => a.offset - b.offset)
     return { ordered, index: Math.max(0, chosen ? ordered.indexOf(chosen) : Math.min(index, ordered.length - 1)) }
+  }
+  const updateStops = (stops: Paint['stops'], index: number) => {
+    const current = paintRef.current
+    if (stops.length === current.stops.length && stops.every((entry, i) => entry === current.stops[i])) return
+    setStopAt(index)
+    setDraft({})
+    write({ ...current, stops, color: stops[0]?.color ?? current.color })
+  }
+  const placeStop = (index: number, key: string) => {
+    const { ordered, index: at } = sortedStops(stopsRef.current, index)
+    const offset = sketchGradientStopOffset(ordered, at, key)
+    if (offset === undefined || offset === ordered[at].offset) return
+    updateStops(ordered.map((entry, i) => i === at ? { ...entry, offset } : entry), at)
+  }
+  const distribute = (index: number) => {
+    const { ordered, index: at } = sortedStops(stopsRef.current, index)
+    if (ordered.length < 3) return
+    const last = ordered.length - 1, start = ordered[0].offset, distance = ordered[last].offset - start
+    updateStops(ordered.map((entry, i) => {
+      if (i === 0 || i === last) return entry
+      const offset = start + distance * i / last
+      return offset === entry.offset ? entry : { ...entry, offset }
+    }), at)
+  }
+  const removeStop = (index: number) => {
+    const stops = stopsRef.current
+    if (stops.length > 2) updateStops(stops.filter((_, i) => i !== index), Math.max(0, index - 1))
+  }
+  const openStopMenu = (index: number, x: number, y: number) => {
+    const stop = stopsRef.current[index]
+    if (!stop) return
+    setStopAt(index)
+    setStopMenu({ index, stop, x: Math.max(8, Math.min(x, window.innerWidth - 202)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 140)) })
+  }
+  const copyStopColor = async (text: string) => {
+    try {
+      const clipboard = desktopBridge()?.clipboard
+      if (clipboard) {
+        if ((await clipboard.write({ text })).status !== 'ok') throw new Error('Copy failed')
+      } else await navigator.clipboard.writeText(text)
+    } catch { editor?.notify(en ? 'Could not copy color' : '无法拷贝颜色') }
   }
   const finishGesture = (action: 'commit' | 'cancel', pointerId?: number) => {
     if (pointerId !== undefined && stopDrag.current !== null && stopDrag.current.pointer !== pointerId) return
@@ -762,6 +827,10 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     if (!active || active.index !== index || active.pointer !== pointer) return
     stopDrag.current = null
     if (editor && (editor.sessionGeneration !== gestureOwner.current || !editor.interactionActive)) return
+    if (sketch && !active.moved && (clientX === undefined || Math.abs(clientX - active.origin) < 1)) {
+      finishGesture('commit')
+      return
+    }
     const stops = stopsRef.current.map((entry, at) =>
       at === index && clientX !== undefined ? { ...entry, offset: offsetAt(clientX) } : entry)
     const placed = sortedStops(stops, index)
@@ -837,12 +906,14 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return
             if (editor && gestureOwner.current === null) return
-            stopDrag.current = { index, pointer: event.pointerId }
+            stopDrag.current = { index, pointer: event.pointerId, origin: event.clientX, moved: false }
             setStopAt(index)
             event.currentTarget.setPointerCapture?.(event.pointerId)
           }}
           onPointerMove={event => { if (event.isPrimary && stopDrag.current?.index === index && stopDrag.current.pointer === event.pointerId) {
             if (editor && (editor.sessionGeneration !== gestureOwner.current || !editor.interactionActive)) return
+            if (sketch && !stopDrag.current.moved && Math.abs(event.clientX - stopDrag.current.origin) < 1) return
+            stopDrag.current.moved = true
             const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
             write({ ...paintRef.current, stops })
           } }}
@@ -858,23 +929,60 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           }}
           onLostPointerCapture={event => {
             if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) commitStop(index, event.pointerId)
-          }} />)}
+          }}
+          onDoubleClick={sketch ? () => placeStop(index, '=') : undefined}
+          onContextMenu={sketch ? event => {
+            event.preventDefault()
+            event.stopPropagation()
+            openStopMenu(index, event.clientX, event.clientY)
+          } : undefined}
+          onKeyDown={sketch ? event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+              event.preventDefault()
+              const anchor = event.currentTarget.getBoundingClientRect()
+              openStopMenu(index, anchor.left, anchor.bottom)
+            } else if (!event.altKey && !event.ctrlKey && !event.metaKey && /^[=0-9]$/.test(event.key)) {
+              event.preventDefault()
+              event.stopPropagation()
+              placeStop(index, event.key)
+            }
+          } : undefined} />)}
       </div>
-      <button type="button" aria-label={tr('翻转渐变')} onClick={() => {
+      <button type="button" aria-label={spread ? (en ? 'Distribute Stops' : '均匀分布色标') : tr('翻转渐变')}
+        disabled={spread && source.stops.length < 3} onClick={() => {
+        if (spread) { distribute(selected); return }
         const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
         const colors = ordered.map(item => item.color).reverse()
         const stops = ordered.map((item, index) => ({ ...item, color: colors[index] }))
         setDraft({})
         write({ ...source, stops, color: stops[0]?.color ?? source.color })
-      }}>⇄</button>
+      }}>{spread ? '↔' : '⇄'}</button>
       <button type="button" aria-label={tr('旋转渐变 90°')} onClick={() => write({ ...source, angle: ((source.angle + 90) % 360 + 360) % 360 })}>↻</button>
-      <button type="button" aria-label={tr('删除色标')} disabled={source.stops.length <= 2} onClick={() => {
-        if (source.stops.length <= 2) return
-        const stops = source.stops.filter((_, index) => index !== selected)
-        setStopAt(Math.max(0, selected - 1))
-        setDraft({})
-        write({ ...source, stops, color: stops[0]?.color ?? source.color })
-      }}>–</button>
+      <button type="button" aria-label={tr('删除色标')} disabled={source.stops.length <= 2}
+        onClick={() => removeStop(selected)}>–</button>
+      {stopMenu && <div ref={menu} role="menu" aria-label={en ? 'Gradient stop' : '渐变色标'}
+        className="gradient-stop-context-menu" style={{ left: stopMenu.x, top: stopMenu.y }}
+        onKeyDown={event => {
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); hideStopMenu(true); return }
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+          const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+          const from = buttons.indexOf(document.activeElement as HTMLButtonElement)
+          event.preventDefault()
+          event.stopPropagation()
+          buttons[(from + buttons.length + (event.key === 'ArrowUp' ? -1 : 1)) % buttons.length]?.focus()
+        }}>
+        {([
+          [en ? 'Place at Midpoint' : '放在中点', menuIndex <= 0 || menuIndex >= source.stops.length - 1, () => placeStop(stopMenu.index, '=')],
+          [en ? 'Distribute Stops' : '均匀分布色标', source.stops.length < 3, () => distribute(stopMenu.index)],
+          [en ? 'Copy Color Value' : '拷贝颜色值', false, () => void copyStopColor(stopMenu.stop.color)],
+          [tr('删除色标'), source.stops.length <= 2, () => removeStop(stopMenu.index)],
+        ] as const).map(([label, disabled, action]) => <button key={label} type="button" role="menuitem"
+          disabled={disabled} onClick={() => {
+            hideStopMenu(true)
+            if (stopsRef.current[stopMenu.index] === stopMenu.stop) action()
+          }}>{label}</button>)}
+      </div>}
     </div>}
   />
 }

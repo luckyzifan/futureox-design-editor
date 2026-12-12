@@ -164,6 +164,12 @@ export function removeSketchExportFormatIndex(doc: DesignDocument, node: DesignN
   commitSketchExportFormatEntries(doc, node, entries)
 }
 
+export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) {
+  if (!node.exportSettings?.length) return
+  node.exportSettings = []
+  commitSketchExportFormatEntries(doc, node, [])
+}
+
 export function applySketchExportPreset(doc: DesignDocument, node: DesignNode, presetId: SketchExportPresetId) {
   const specs = SKETCH_EXPORT_PRESETS[presetId]
   node.exportSettings = specs.map(spec => ({
