@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
-import { multiply, translate } from './geometry'
+import { edgePoints, multiply, strokeWalks, translate } from './geometry'
 import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
 import { splitEdge } from './vector'
 import { lockedSelectionIds } from './canvas-menu-model'
@@ -312,52 +312,134 @@ export function validFigmaVectorValue(target: FigmaVectorOperationTarget, raw: n
   return Number.isFinite(raw) && Math.abs(raw) <= (target.kind === 'simplify' ? 100 : 10000)
 }
 
-function simplifyNetwork(network: Network, tolerance: number) {
+type SimplifiedSample = { x: number; y: number; id?: string }
+
+function lineDistance(point: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x, dy = b.y - a.y
+  const length = Math.hypot(dx, dy)
+  if (length <= 1e-12) return Math.hypot(point.x - a.x, point.y - a.y)
+  return Math.abs(dy * (point.x - a.x) - dx * (point.y - a.y)) / length
+}
+
+/** Ramer–Douglas–Peucker over flattened samples. Curve samples participate, so
+ * pencil and pen cubics simplify to a shorter approximation instead of being
+ * ignored wholesale. Endpoints are always kept. */
+function simplifySamples(samples: readonly SimplifiedSample[], tolerance: number): SimplifiedSample[] {
+  if (samples.length <= 2) return [...samples]
+  const keep = new Uint8Array(samples.length)
+  keep[0] = 1; keep[samples.length - 1] = 1
+  const stack: [number, number][] = [[0, samples.length - 1]]
+  while (stack.length) {
+    const [start, end] = stack.pop()!
+    if (end <= start + 1) continue
+    let best = -1, furthest = tolerance
+    for (let index = start + 1; index < end; index++) {
+      const distance = lineDistance(samples[index], samples[start], samples[end])
+      if (distance > furthest) { furthest = distance; best = index }
+    }
+    if (best >= 0) {
+      keep[best] = 1
+      stack.push([start, best], [best, end])
+    }
+  }
+  return samples.filter((_, index) => keep[index] === 1)
+}
+
+function networkSignature(network: Network): string {
+  const points = new Map(network.vertices.map(vertex => [vertex.id, `${vertex.x.toFixed(9)},${vertex.y.toFixed(9)}`]))
+  return `${JSON.stringify(network.vertices.map(vertex => `${vertex.id}:${points.get(vertex.id)}`))}|` +
+    `${JSON.stringify(network.curveModes ?? null)}|` + network.edges.map(edge =>
+    `${points.get(edge.from)}>${points.get(edge.to)}:${edge.c1 ? `${edge.c1.x.toFixed(9)},${edge.c1.y.toFixed(9)}` : ''}:${edge.c2 ? `${edge.c2.x.toFixed(9)},${edge.c2.y.toFixed(9)}` : ''}`).join(';')
+}
+
+function simplifyNetwork(network: Network, tolerance: number): boolean {
   if (network.filledFaces?.length) return false
   const limit = Math.max(0, Math.min(100, tolerance))
   if (limit <= 0) return false
-  let changed = false, guard = 0
-  while (guard++ < network.vertices.length * 2) {
-    const degrees = degree(network)
-    const point = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
-    let removed = false
-    for (const vertex of [...network.vertices]) {
-      if ((degrees.get(vertex.id) ?? 0) !== 2) continue
-      const incident = network.edges.filter(edge => edge.from === vertex.id || edge.to === vertex.id)
-      if (incident.length !== 2 || incident.some(edge => edge.c1 || edge.c2)) continue
-      const [first, second] = incident
-      const a = first.from === vertex.id ? first.to : first.from
-      const b = second.from === vertex.id ? second.to : second.from
-      if (a === b || a === vertex.id || b === vertex.id) continue
-      const pa = point.get(a), pb = point.get(b)
-      if (!pa || !pb) continue
-      const dx = pb.x - pa.x, dy = pb.y - pa.y
-      const length = Math.hypot(dx, dy)
-      if (length <= 1e-9) continue
-      const distance = Math.abs(dy * (vertex.x - pa.x) - dx * (vertex.y - pa.y)) / length
-      if (distance > limit) continue
-      const outgoing = first.from === vertex.id ? first : second.from === vertex.id ? second : undefined
-      if (!outgoing) continue
-      const incoming = outgoing === first ? second : first
-      const from = incoming.from === vertex.id ? incoming.to : incoming.from
-      const to = outgoing.from === vertex.id ? outgoing.to : outgoing.from
-      network.edges = network.edges.filter(edge => edge !== first && edge !== second)
-      network.edges.push({ id: first.id, from, to })
-      network.vertices = network.vertices.filter(item => item !== vertex)
-      if (network.curveModes) delete network.curveModes[vertex.id]
-      removed = changed = true
-      break
+  // Rebuilding walks cannot preserve a branch junction's shared anchor; leave
+  // those networks unchanged instead of splitting the topology.
+  if ([...degree(network).values()].some(value => value > 2)) return false
+  const before = networkSignature(network)
+  const vertices = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
+  const used = new Set<string>()
+  const verticesNext: Network['vertices'] = []
+  const added = new Set<string>()
+  const edgesNext: Network['edges'] = []
+  for (const walk of strokeWalks(network)) {
+    const samples: SimplifiedSample[] = []
+    let usable = true
+    for (let index = 0; index < walk.edges.length; index++) {
+      const step = walk.edges[index]
+      const points = edgePoints(network, step.edge, step.reverse, 0.25)
+      if (points.length < 2) { usable = false; break }
+      for (let at = index ? 1 : 0; at < points.length; at++) {
+        const endpoint = at === points.length - 1
+        const id = at === 0 ? (step.reverse ? step.edge.to : step.edge.from)
+          : endpoint ? (step.reverse ? step.edge.from : step.edge.to) : undefined
+        samples.push({ x: points[at].x, y: points[at].y, ...(id ? { id } : {}) })
+      }
     }
-    if (!removed) break
+    if (!usable || samples.length < 2) {
+      // Keep the authored walk verbatim rather than dropping geometry.
+      for (const step of walk.edges) {
+        const edge = step.edge
+        if (!used.has(edge.id)) {
+          used.add(edge.id)
+          edgesNext.push({ ...edge })
+          for (const id of [edge.from, edge.to]) {
+            const vertex = vertices.get(id)
+            if (vertex && !added.has(id)) { added.add(id); verticesNext.push({ ...vertex }) }
+          }
+        }
+      }
+      continue
+    }
+    if (walk.closed && samples.length > 1 &&
+        samples[0].x === samples.at(-1)!.x && samples[0].y === samples.at(-1)!.y) samples.pop()
+    const closed = walk.closed
+    const simplified = simplifySamples(closed ? [...samples, samples[0]] : samples, limit)
+    if (closed && simplified.length < 4) {
+      // A closed loop needs at least three distinct anchors.
+      for (const step of walk.edges) {
+        const edge = step.edge
+        if (!used.has(edge.id)) {
+          used.add(edge.id)
+          edgesNext.push({ ...edge })
+          for (const id of [edge.from, edge.to]) {
+            const vertex = vertices.get(id)
+            if (vertex && !added.has(id)) { added.add(id); verticesNext.push({ ...vertex }) }
+          }
+        }
+      }
+      continue
+    }
+    const ring = closed ? simplified.slice(0, -1) : simplified
+    const ids: string[] = []
+    for (const sample of ring) {
+      let id = sample.id && !added.has(sample.id) ? sample.id : undefined
+      if (!id) id = uid()
+      added.add(id)
+      ids.push(id)
+      verticesNext.push({ id, x: sample.x, y: sample.y })
+    }
+    for (let index = 0; index < ids.length - (closed ? 0 : 1); index++) {
+      const from = ids[index], to = ids[(index + 1) % ids.length]
+      if (from !== to) edgesNext.push({ id: uid(), from, to })
+    }
   }
-  if (network.curveModes && !Object.keys(network.curveModes).length) delete network.curveModes
-  return changed
+  if (!edgesNext.length || verticesNext.length < 2) return false
+  const next: Network = { ...network, vertices: verticesNext, edges: edgesNext }
+  delete next.curveModes
+  if (networkSignature(next) === before) return false
+  network.vertices = next.vertices
+  network.edges = next.edges
+  delete network.curveModes
+  return true
 }
 
 export function applyFigmaVectorOperation(editor: Editor, target: FigmaVectorOperationTarget, raw: number) {
   if (!figmaVectorOperationIsCurrent(editor, target) || !validFigmaVectorValue(target, raw)) return
   if (target.kind === 'simplify') {
-    if (raw <= 0) return
     return editor.change('简化矢量', draft => {
       const node = draft.nodes[target.id]
       if (node?.network) simplifyNetwork(node.network, raw)

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { geometry_json } from './generated/design-kernel/design_kernel'
-import { blank, node } from './model'
+import { blank, node, paint, stroke } from './model'
 import { contours, inverse, pointInContours, worldMatrix } from './geometry'
 
 const editors: Editor[] = []
@@ -168,4 +168,41 @@ test('flatten refuses text and reports an empty shape selection', async () => {
   await editor.flattenSelection()
   expect(editor.state.doc).toBe(before)
   expect(editor.state.message).toContain('不能展平')
+})
+
+test('#2618 flattening a subtract boolean keeps the group fill instead of the subtracted hole', async () => {
+  const base = node('rectangle', 0, 0, 80, 80)
+  base.fills = [paint('#ef4444')]
+  const hole = node('ellipse', 20, 10, 30, 30)
+  hole.fills = [paint('#3b82f6')]
+  const editor = editorWithGeometry([base, hole])
+  editor.select([base.id, hole.id])
+  editor.group(false, 'subtract')
+  const booleanId = editor.state.selection[0]
+  expect(editor.state.doc.nodes[booleanId].fills[0].color).toBe('#ef4444')
+  await editor.flattenSelection()
+  const vector = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(vector.kind).toBe('vector')
+  expect(vector.fills.map(fill => fill.color)).toEqual(['#ef4444'])
+  expect(vector.strokes).toEqual([])
+})
+
+test('#2618 flattening one open stroked vector outlines its stroke instead of reporting no contours', async () => {
+  const line = node('vector', 10, 10, 100, 40)
+  line.fills = []
+  line.strokes = [{ ...stroke('#2563eb', 4), cap: 'round', join: 'round' }]
+  line.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 50, y: 40 }, { id: 'c', x: 100, y: 0 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }],
+  }
+  const editor = editorWithGeometry([line])
+  editor.select([line.id])
+  await editor.flattenSelection()
+  expect(editor.state.message).not.toContain('展平没有产生轮廓')
+  const vector = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(vector.kind).toBe('vector')
+  expect(vector.network!.vertices.length).toBeGreaterThan(2)
+  expect(vector.fills.map(fill => fill.color)).toEqual(['#2563eb'])
+  expect(vector.strokes).toEqual([])
 })

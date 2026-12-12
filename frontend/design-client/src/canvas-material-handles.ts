@@ -50,6 +50,13 @@ export function cornerHandlePoint(width: number, height: number, radii: readonly
   }
 }
 
+/** A corner radius never exceeds half the shorter side, matching Figma and
+ * Sketch. The authored maximum is independent of the fitted shared-edge limit. */
+export function maxCornerRadius(width: number, height: number): number {
+  if (!(width > 0) || !(height > 0)) return 0
+  return Math.min(width, height) / 2
+}
+
 /** Authored radius from the pointer, before the kernel fits it against the neighbouring corners. */
 export function cornerRadiusAtPointer(width: number, height: number, index: CornerIndex, local: Point): number {
   const inset = index === 0 ? Math.min(local.x, local.y)
@@ -57,18 +64,19 @@ export function cornerRadiusAtPointer(width: number, height: number, index: Corn
       : index === 2 ? Math.min(width - local.x, height - local.y)
         : Math.min(local.x, height - local.y)
   if (!Number.isFinite(inset)) return 0
-  return Math.max(0, Math.min(inset, 1e7))
+  return Math.max(0, Math.min(inset, maxCornerRadius(width, height)))
 }
 
 export function cornerRadiiAfterDrag(
   width: number, height: number, radii: readonly number[], index: CornerIndex, local: Point, uniform: boolean, start?: Point,
 ): [number, number, number, number] {
+  const limit = maxCornerRadius(width, height)
   let next = cornerRadiusAtPointer(width, height, index, local)
   if (start) {
     const dx = (local.x - start.x) * (index === 0 || index === 3 ? 1 : -1)
     const dy = (local.y - start.y) * (index < 2 ? 1 : -1)
     const change = Math.abs(dx) >= Math.abs(dy) ? dx : dy
-    next = Number.isFinite(change) ? Math.max(0, Math.min(1e7, radii[index] + change)) : radii[index]
+    next = Number.isFinite(change) ? Math.max(0, Math.min(limit, radii[index] + change)) : radii[index]
   }
   if (uniform) return [next, next, next, next]
   const copy: [number, number, number, number] = [

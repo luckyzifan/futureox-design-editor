@@ -1,4 +1,4 @@
-import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
+import type { Bounds, CurveCommand, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { numericExpression } from './numeric-expression'
@@ -46,20 +46,97 @@ export function scaleSelectionTransforms(doc: DesignDocument, ids: string[], fac
   return result
 }
 
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+/** Dash lengths are authored in local pixels. Keep every entry inside the
+ * document's admitted range instead of emitting a value validation rejects. */
+function scaleDash(dash: string, factor: number): string {
+  if (!dash.trim()) return dash
+  return dash.split(/([\s,]+)/).map(part => {
+    if (!part || /^[\s,]+$/.test(part)) return part
+    const value = Number(part)
+    if (!Number.isFinite(value)) return part
+    const scaled = clamp(value * factor, 0, 1e7)
+    return String(scaled > 0 && scaled < 1e-6 ? 0 : scaled)
+  }).join('')
+}
+function scaleCurveCommands(commands: readonly CurveCommand[], factor: number): CurveCommand[] {
+  return commands.map(command => {
+    if (command === 'close') return command
+    const scaled = (values: number[]) => values.map(value => value * factor)
+    if ('move' in command) return { move: scaled(command.move) as [number, number] }
+    if ('line' in command) return { line: scaled(command.line) as [number, number] }
+    if ('quad' in command) return { quad: scaled(command.quad) as [number, number, number, number] }
+    return { cubic: scaled(command.cubic) as [number, number, number, number, number, number] }
+  })
+}
+function scaleNetwork(network: NonNullable<DesignNode['network']>, factor: number): NonNullable<DesignNode['network']> {
+  return {
+    ...network,
+    vertices: network.vertices.map(vertex => ({ ...vertex, x: vertex.x * factor, y: vertex.y * factor })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: { x: edge.c1.x * factor, y: edge.c1.y * factor } } : {}),
+      ...(edge.c2 ? { c2: { x: edge.c2.x * factor, y: edge.c2.y * factor } } : {}),
+    })),
+  }
+}
 /** Sketch-style baked scale: sizes and style metrics change, transforms stay
  * rigid. A `.sketch` container rejects a non-unit scale matrix, so the K tool
  * must never write one; it bakes the factor into width/height, corner radii,
- * stroke widths, effect distances and text metrics instead. */
+ * stroke widths, effect distances and text metrics instead.
+ * Dimensionless ratios stay untouched: `innerRadius` is a 0–1 star/ellipse
+ * ratio and a width profile is a multiple of the base stroke width. */
 function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(value => value * factor) as DesignNode['radii']
   if (n.cornerRadius) patch.cornerRadius = n.cornerRadius * factor
-  if (n.innerRadius) patch.innerRadius = n.innerRadius * factor
+  if (n.strokeWeights) patch.strokeWeights = n.strokeWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<DesignNode['strokeWeights']>
+  if (n.network) patch.network = scaleNetwork(n.network, factor)
+  if (n.vectorGeometry) {
+    const geometry = n.vectorGeometry
+    patch.vectorGeometry = {
+      ...geometry,
+      fill: scaleCurveCommands(geometry.fill, factor),
+      ...(geometry.stroke ? { stroke: scaleCurveCommands(geometry.stroke, factor) } : {}),
+      ...(geometry.cornerSource ? {
+        cornerSource: {
+          ...geometry.cornerSource,
+          network: scaleNetwork(geometry.cornerSource.network, factor),
+          radii: geometry.cornerSource.radii.map(radius => radius * factor),
+        },
+      } : {}),
+    }
+  }
+  if (n.layout) {
+    const layout = n.layout
+    const track = (value: number) => clamp(value * factor, 0, 1e5)
+    const scaleTracks = (tracks: NonNullable<typeof layout.gridColumns> | undefined) => tracks?.map(item =>
+      item.mode === 'fixed' ? { ...item, value: track(item.value) } : item)
+    patch.layout = {
+      ...layout,
+      gap: clamp(layout.gap * factor, -1e5, 1e5),
+      lineGap: clamp(layout.lineGap * factor, -1e5, 1e5),
+      padding: layout.padding.map(value => clamp(value * factor, 0, 1e5)) as [number, number, number, number],
+      ...(layout.gridColumns ? { gridColumns: scaleTracks(layout.gridColumns) } : {}),
+      ...(layout.gridRows ? { gridRows: scaleTracks(layout.gridRows) } : {}),
+    }
+  }
+  if (n.sizing) {
+    const sizing = n.sizing
+    const minWidth = clamp(sizing.minWidth * factor, 0.01, 1e7)
+    const minHeight = clamp(sizing.minHeight * factor, 0.01, 1e7)
+    patch.sizing = {
+      ...sizing,
+      minWidth, minHeight,
+      maxWidth: clamp(sizing.maxWidth * factor, minWidth, 1e7),
+      maxHeight: clamp(sizing.maxHeight * factor, minHeight, 1e7),
+    }
+  }
   if (n.strokes.length) patch.strokes = n.strokes.map(stroke => ({
-    ...stroke, width: stroke.width * factor,
-    ...(stroke.sideWeights ? { sideWeights: stroke.sideWeights.map(value => value * factor) as NonNullable<typeof stroke.sideWeights> } : {}),
-    ...(stroke.dashOffset !== undefined ? { dashOffset: stroke.dashOffset * factor } : {}),
-    ...(stroke.widthProfile ? { widthProfile: stroke.widthProfile.map(point => ({ ...point, left: point.left * factor, right: point.right * factor })) } : {}),
+    ...stroke, width: clamp(stroke.width * factor, 0, 10000),
+    ...(stroke.sideWeights ? { sideWeights: stroke.sideWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<typeof stroke.sideWeights> } : {}),
+    ...(stroke.dash ? { dash: scaleDash(stroke.dash, factor) } : {}),
+    ...(stroke.dashOffset !== undefined ? { dashOffset: clamp(stroke.dashOffset * factor, -1e7, 1e7) } : {}),
   }))
   if (n.effects.length) patch.effects = n.effects.map(effect => ({
     ...effect, radius: effect.radius * factor, x: effect.x * factor, y: effect.y * factor, spread: effect.spread * factor,

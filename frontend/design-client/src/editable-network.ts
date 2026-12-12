@@ -34,8 +34,9 @@ export function editableNetwork(source: DesignNode, sketch = false): Network {
       fillRule: 'evenodd',
     }
   }
-  const paths = source.arc || source.cornerRadius ? kernelSvgPaths(source) : null
-  if ((source.arc || source.cornerRadius) && !paths) throw new Error('参数化图形需要已就绪的矢量内核')
+  const rounded = source.arc !== undefined || !!source.cornerRadius || source.radii.some(radius => radius > 0)
+  const paths = rounded ? kernelSvgPaths(source) : null
+  if (rounded && !paths) throw new Error('参数化图形需要已就绪的矢量内核')
   // An explicitly edited vector uses cubic control points. Until the first real
   // vector edit the retained native arc remains authoritative for every render.
   const draft = paths ? pathNetwork(paths.stroke) : toNetwork(source)

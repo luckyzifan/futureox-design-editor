@@ -11,7 +11,7 @@ use crate::math::{Point, Transform};
 use crate::path::{Command, Path};
 use crate::prototype::{Action, Interaction};
 use crate::prototype_logic::Expr;
-use crate::scene::{Document, Effect, Network, Node, Paint};
+use crate::scene::{Document, Edge, Effect, Network, Node, Paint, Vertex};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use futureox_design_formats::fig::{OPEN_TYPE_FEATURES, encode_snapshot};
 use serde_json::{Map, Value, json};
@@ -690,6 +690,9 @@ struct FigExporter<'a> {
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
     omitted_preset_formats: BTreeSet<String>,
+    /// Sketch re-export keeps the historical LINE records byte-for-byte; the
+    /// legacy 117 fixture is a wire-compatibility oracle for that path.
+    legacy_sketch_lines: bool,
 }
 
 impl<'a> FigExporter<'a> {
@@ -712,6 +715,12 @@ impl<'a> FigExporter<'a> {
             images: BTreeMap::new(),
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
+            legacy_sketch_lines: doc.design_system.as_ref().is_some_and(|system| {
+                system
+                    .sketch_containers
+                    .keys()
+                    .any(|key| key.starts_with("sketch") || key == "currentPageIndex")
+            }),
         };
         let wants_internal_assets = doc
             .design_system
@@ -1850,12 +1859,26 @@ impl<'a> FigExporter<'a> {
             m.insert("overrideKey".into(), guid_json(gid));
         }
 
+        let line_needs_vector = !self.legacy_sketch_lines
+            && n.kind == "line"
+            && (n.network.as_ref().is_some_and(|net| {
+                net.vertices.len() >= 2
+                    && !net.edges.is_empty()
+                    && net.vertices.iter().any(|vertex| vertex.y.abs() > 1e-6)
+            }) || n.height > 0.01);
         let fig_type = if n.component.is_some() {
             "SYMBOL"
         } else if n.instance.is_some() {
             "INSTANCE"
         } else if n.boolean_operation.is_some() || n.kind == "boolean" {
             "BOOLEAN_OPERATION"
+        } else if line_needs_vector {
+            // An authored non-horizontal line keeps its real endpoints in the
+            // network. A FIG LINE record always runs from the origin along +x
+            // and would flatten vertical or diagonal arrows, so export the
+            // exact path as a vector. Pure horizontal lines keep the compact
+            // LINE record because it already round-trips their endpoints.
+            "VECTOR"
         } else {
             match n.kind.as_str() {
                 "frame" => "FRAME",
@@ -1995,7 +2018,19 @@ impl<'a> FigExporter<'a> {
 
         // Vector geometry / network blobs
         if fig_type == "VECTOR" {
-            if let Some(net) = &n.network {
+            // Legacy diagonal line nodes without a network still need their
+            // real box diagonal instead of becoming a horizontal 0-height line.
+            let synthetic_line = (n.kind == "line" && n.network.is_none() && n.height > 0.01).then(|| Network {
+                filled_faces: None,
+                curve_modes: None,
+                vertices: vec![
+                    Vertex { id: "v0".into(), x: 0., y: 0. },
+                    Vertex { id: "v1".into(), x: n.width.max(0.), y: n.height.max(0.) },
+                ],
+                edges: vec![Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None }],
+                fill_rule: "evenodd".into(),
+            });
+            if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
                 let blob_id = self.push_blob(encode_network_blob(net)?);
                 m.insert(
                     "vectorData".into(),
@@ -3728,6 +3763,12 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
         return Err(Error::Unsupported(format!(
             "FIG export cannot preserve editable vector brush on layer `{}`",
+            node.id
+        )));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.text_path.is_some()) {
+        return Err(Error::Unsupported(format!(
+            "FIG export cannot preserve path text on layer `{}`",
             node.id
         )));
     }

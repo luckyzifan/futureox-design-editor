@@ -208,3 +208,61 @@ function shape(edit: { id: string; kind: 'delete' } | { id: string; kind: 'updat
     edges: network?.edges.map(edge => `${points.get(edge.from)}->${points.get(edge.to)}`) ?? [],
   }
 }
+
+test('#2618 the eraser skips hidden subtrees, instance internals and boolean operands', () => {
+  const doc = blank('eraser hidden')
+  const group = node('group', 0, 0, 100, 100)
+  const hidden = node('rectangle', 0, 0, 80, 80)
+  group.visible = false
+  group.children = [hidden.id]
+  hidden.fills = [paint('#ff0000')]
+  const instance = node('frame', 200, 0, 100, 100)
+  instance.instance = { componentId: 'component', overrides: {}, propertyValues: {} }
+  const instanceChild = node('rectangle', 210, 10, 60, 60)
+  instance.children = [instanceChild.id]
+  instanceChild.fills = [paint('#00ff00')]
+  const boolean = node('vector', 400, 0, 100, 100)
+  boolean.booleanOperation = 'subtract'
+  const operand = node('rectangle', 410, 10, 60, 60)
+  boolean.children = [operand.id]
+  operand.fills = [paint('#0000ff')]
+  for (const item of [group, hidden, instance, instanceChild, boolean, operand]) doc.nodes[item.id] = item
+  doc.pages[0].children = [group.id, instance.id, boolean.id]
+  const plan = planVectorEraser(doc, doc.pages[0].id, [{ x: 40, y: 40 }], 20)
+  expect(plan.edits).toEqual([])
+  expect(plan.rejected).toBe(0)
+})
+
+test('#2618 eraser bounds include cubic controls so a bulge outside the anchors is reachable', () => {
+  const doc = blank('eraser curve bounds')
+  const curve = node('vector', 0, 0, 100, 1)
+  curve.fills = []
+  curve.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b', c1: { x: 0, y: 100 }, c2: { x: 100, y: 100 } }],
+  }
+  doc.nodes[curve.id] = curve
+  doc.pages[0].children = [curve.id]
+  const plan = planVectorEraser(doc, doc.pages[0].id, [{ x: 50, y: 75 }], 8)
+  expect(plan.edits).toHaveLength(1)
+  expect(plan.edits[0].kind).toBe('update')
+})
+
+test('#2618 erasing an untouched face keeps paint-bucket faces instead of clearing every region', () => {
+  const network: Network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }, { id: 'c', x: 100, y: 100 }, { id: 'd', x: 0, y: 100 }],
+    edges: [
+      { id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' },
+      { id: 'cd', from: 'c', to: 'd' }, { id: 'da', from: 'd', to: 'a' },
+    ],
+    filledFaces: [['ab', 'bc', 'cd', 'da']],
+  }
+  const cut = eraseStrokeNetwork(network, [{ c: { x: 50, y: 0 }, r: 10 }])
+  expect(cut).not.toBe('unchanged')
+  expect(cut).not.toBeNull()
+  if (cut === 'unchanged' || !cut) return
+  expect(cut.filledFaces).toHaveLength(1)
+  expect(cut.filledFaces![0].every(id => cut.edges.some(edge => edge.id === id))).toBe(true)
+})

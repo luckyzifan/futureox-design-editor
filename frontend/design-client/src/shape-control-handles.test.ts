@@ -1,5 +1,8 @@
 import { expect, test } from 'vitest'
 import {
+  beginArcDrag,
+  cornerRadiusAfterScreenDrag,
+  dragEllipseArc,
   ellipseArcClosed,
   ellipseHandlePoints,
   rectangleCornerIndices,
@@ -62,4 +65,50 @@ test('drag captions use the live count, ratio, radius, and arc values', () => {
   expect(shapeParameterCaption('arcSweep', { arc: { startAngle: 0, sweepAngle: Math.PI * 1.5, innerRadius: 0.4 } }, undefined, 'en')).toBe('Sweep: 270°')
   expect(shapeParameterCaption('arcInner', { arc: { startAngle: 0, sweepAngle: Math.PI, innerRadius: 0.4 } }, undefined, 'zh-CN')).toBe('内径 40%')
   expect(shapeParameterCaption('gradientAngle', star, undefined, 'en')).toBeNull()
+})
+
+function onEllipse(width: number, height: number, degrees: number) {
+  const angle = degrees * Math.PI / 180
+  return { x: width / 2 + Math.cos(angle) * width / 2, y: height / 2 + Math.sin(angle) * height / 2 }
+}
+
+test('#2619 a downward polygon-corner drag grows the radius instead of sticking at zero', () => {
+  expect(cornerRadiusAfterScreenDrag(8, 10, 2)).toBe(13)
+  expect(cornerRadiusAfterScreenDrag(8, -20, 2)).toBe(0)
+  expect(cornerRadiusAfterScreenDrag(8, -20, 0)).toBe(8)
+})
+
+test('#2619 closed ellipse sweep opens clockwise and crosses 180° without folding back', () => {
+  const width = 200, height = 100
+  const full = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 }
+  let state = beginArcDrag(full, width, height, onEllipse(width, height, 0))
+  state = dragEllipseArc(state, width, height, onEllipse(width, height, 10), 'arcSweep', false)
+  expect(state.arc.sweepAngle).toBeCloseTo(-(Math.PI * 2 - 10 * Math.PI / 180), 8)
+  state = dragEllipseArc(state, width, height, onEllipse(width, height, 179), 'arcSweep', false)
+  expect(state.arc.sweepAngle).toBeCloseTo(-(Math.PI * 2 - 179 * Math.PI / 180), 8)
+  state = dragEllipseArc(state, width, height, onEllipse(width, height, 181), 'arcSweep', false)
+  expect(state.arc.sweepAngle).toBeCloseTo(-(Math.PI * 2 - 181 * Math.PI / 180), 8)
+  let counter = beginArcDrag(full, width, height, onEllipse(width, height, 0))
+  counter = dragEllipseArc(counter, width, height, onEllipse(width, height, -90), 'arcSweep', false)
+  counter = dragEllipseArc(counter, width, height, onEllipse(width, height, -181), 'arcSweep', false)
+  expect(counter.arc.sweepAngle).toBeCloseTo(Math.PI * 2 - 181 * Math.PI / 180, 8)
+  expect(counter.arc.sweepAngle).toBeGreaterThan(0)
+})
+
+test('#2619 an open arc keeps its sweep while crossing the atan2 fold', () => {
+  const width = 200, height = 100
+  const initial = { startAngle: 0, sweepAngle: Math.PI * 1.5, innerRadius: 0 }
+  let state = beginArcDrag(initial, width, height, onEllipse(width, height, 170))
+  state = dragEllipseArc(state, width, height, onEllipse(width, height, 190), 'arcSweep', false)
+  expect(state.arc.sweepAngle).toBeCloseTo(Math.PI * 1.5 + 20 * Math.PI / 180, 6)
+})
+
+test('#2619 dragging the start handle rotates the start angle without touching sweep', () => {
+  const width = 200, height = 100
+  const initial = { startAngle: 0, sweepAngle: Math.PI, innerRadius: 0.2 }
+  const state = dragEllipseArc(beginArcDrag(initial, width, height, onEllipse(width, height, 0)), width, height,
+    onEllipse(width, height, 30), 'arcStart', false)
+  expect(state.arc.startAngle).toBeCloseTo(Math.PI / 6, 8)
+  expect(state.arc.sweepAngle).toBe(Math.PI)
+  expect(state.arc.innerRadius).toBe(0.2)
 })

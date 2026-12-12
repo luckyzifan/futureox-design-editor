@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { effect, node, paint } from './model'
 import { apply, inverse } from './commands/affine'
 import {
-  toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, editableGradient, ellipseTransformMatches, firstGlass, fittedCornerRadii,
+  toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, cornerRadiusAtPointer, maxCornerRadius, canvasGradientEdit, editableGradient, ellipseTransformMatches, firstGlass, fittedCornerRadii,
   glassHandleLocal, glassLightAngle, glassLightDirection, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle,
   gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget,
 } from './canvas-material-handles'
@@ -116,4 +116,12 @@ test('Sketch corner drag matches equal corners, Command isolates one and Option 
     .toEqual([26, 26, 26, 26])
   toggleSketchMaxRadius(box)
   expect(box.radii).toEqual([0, 0, 0, 0])
+})
+
+test('#2619 authored corner radii stop at half the shorter side', () => {
+  expect(maxCornerRadius(100, 60)).toBe(30)
+  expect(cornerRadiusAtPointer(100, 60, 0, { x: 500, y: 500 })).toBe(30)
+  expect(cornerRadiusAtPointer(100, 60, 2, { x: -500, y: -500 })).toBe(30)
+  expect(cornerRadiiAfterDrag(100, 60, [0, 0, 0, 0], 0, { x: 900, y: 900 }, true, { x: 0, y: 0 }))
+    .toEqual([30, 30, 30, 30])
 })

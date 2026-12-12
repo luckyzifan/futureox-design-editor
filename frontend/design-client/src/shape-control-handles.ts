@@ -1,5 +1,5 @@
 import type { InterfaceLocale } from './interface-preference'
-import type { Point } from './model'
+import type { EllipseArc, Point } from './model'
 
 /** Full turn. A closed ellipse is this sweep with no inner hole. */
 const TAU = Math.PI * 2
@@ -60,6 +60,54 @@ export function ellipseHandlePoints(
     { field: 'arcInner', point: innerPoint },
   ]
 }
+
+/** Polygon/star corner handle: the point moves down as the radius grows, so a
+ * downward screen drag must increase it. */
+export function cornerRadiusAfterScreenDrag(radius: number, screenDeltaY: number, zoom: number): number {
+  if (!Number.isFinite(radius) || !Number.isFinite(screenDeltaY) || !Number.isFinite(zoom) || zoom <= 0) return radius
+  return Math.max(0, Math.min(1e7, radius + screenDeltaY / zoom))
+}
+
+function ellipsePointerAngle(width: number, height: number, point: Point): number {
+  const rx = width / 2, ry = height / 2
+  const x = rx > 1e-9 ? (point.x - rx) / rx : 0
+  const y = ry > 1e-9 ? (point.y - ry) / ry : 0
+  return Math.atan2(y, x)
+}
+
+/** Unwrapped drag state. Comparing each sample with the previous angle avoids
+ * the ±π `atan2` fold that used to snap a sweep past 180° back to a full ring. */
+export type ArcDragState = {
+  arc: EllipseArc
+  baseStart: number
+  baseSweep: number
+  lastAngle: number
+  accumulated: number
+}
+
+export function beginArcDrag(arc: EllipseArc, width: number, height: number, at: Point): ArcDragState {
+  return { arc: { ...arc }, baseStart: arc.startAngle, baseSweep: arc.sweepAngle,
+    lastAngle: ellipsePointerAngle(width, height, at), accumulated: 0 }
+}
+
+/** A closed ellipse starts from ±2π. Dragging clockwise opens the gap from the
+ * start edge with a negative sweep; counter-clockwise keeps a positive sweep. */
+export function dragEllipseArc(state: ArcDragState, width: number, height: number, at: Point,
+  field: 'arcStart' | 'arcSweep', shift: boolean): ArcDragState {
+  const angle = ellipsePointerAngle(width, height, at)
+  let step = angle - state.lastAngle
+  step = Math.atan2(Math.sin(step), Math.cos(step))
+  let accumulated = state.accumulated + step
+  if (shift) accumulated = Math.round(accumulated / (Math.PI / 12)) * (Math.PI / 12)
+  const arc = { ...state.arc }
+  if (field === 'arcStart') arc.startAngle = state.baseStart + accumulated
+  else if (Math.abs(Math.abs(state.baseSweep) - TAU) <= 1e-3) {
+    const delta = Math.max(-TAU, Math.min(TAU, accumulated))
+    arc.sweepAngle = Math.abs(delta) >= TAU - 1e-9 ? 0 : (delta >= 0 ? -1 : 1) * (TAU - Math.abs(delta))
+  } else arc.sweepAngle = Math.max(-TAU, Math.min(TAU, state.baseSweep + accumulated))
+  return { ...state, arc, lastAngle: angle, accumulated }
+}
+
 
 /** Closed arc chrome waits for hover or an in-progress drag. An opened arc
  * keeps its three points so they can be grabbed again. */

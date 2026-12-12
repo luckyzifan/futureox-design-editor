@@ -1,5 +1,6 @@
 import type { Tool } from './engine'
 import type { DesignNode } from './model'
+import { editablePointNetwork } from './editable-network'
 
 /** Tools that stay inside an entered vector-edit session. A normal pen
  * session never latches, so the design toolbar stays in place. */
@@ -9,6 +10,18 @@ export function vectorEditChrome(tool: Tool, latched: boolean) {
   const active = tool === 'vector' || (latched && VECTOR_EDIT_CHROME_TOOLS.has(tool))
   const nextLatched = tool === 'vector' || (active && VECTOR_EDIT_CHROME_TOOLS.has(tool))
   return { active, latched: nextLatched }
+}
+
+/** Figma ⌘A inside vector edit selects every anchor, not every page layer. */
+export function selectAllVectorAnchors(node: DesignNode | undefined, sketch = false): string[] | null {
+  if (!node || ['frame', 'group', 'section', 'text', 'slice'].includes(node.kind) ||
+      node.booleanOperation || node.children.length || node.instance || node.instanceOrigin || node.component) return null
+  try {
+    const ids = editablePointNetwork(node, sketch).vertices.map(vertex => vertex.id)
+    return ids.length ? ids : null
+  } catch {
+    return null
+  }
 }
 
 /** Rectangle corner order matches `radii`: top-left, top-right, bottom-right, bottom-left. */

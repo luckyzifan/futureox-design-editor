@@ -1,10 +1,10 @@
 import { useMemo } from 'react'
 import type { Editor } from './engine'
 import type { CurveMode, DesignNode, Network } from './model'
-import { editableNetwork, applyEditableNetwork } from './editable-network'
+import { applyEditableNetwork, editablePointNetwork } from './editable-network'
+import { editablePointCorner, setEditablePointCorner } from './vector-point-corners'
 import { changeCurveModes, explicitCurveMode } from './pen-geometry'
 import { UnitNumberField } from './UnitNumberField'
-import { rectangleAnchorCorner } from './figma-vector-edit'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
 
@@ -24,7 +24,7 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   const { locale } = usePropertyText()
   const en = locale === 'en'
   const network = useMemo(() => {
-    try { return editableNetwork(node, false) } catch { return undefined }
+    try { return editablePointNetwork(node, false) } catch { return undefined }
   }, [node])
   if (!network) return null
   const { editingVertex, editingVertices } = editor.state
@@ -32,8 +32,10 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   const points = network.vertices.filter(point => ids.includes(point.id))
   const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive
     && editor.state.tool === 'vector'
-  const corner = points.length === 1 && node.kind === 'rectangle' && !node.network
-    ? rectangleAnchorCorner(node, points[0]) : null
+  // A sharp rectangle anchor and a closed straight contour anchor both expose
+  // a per-vertex radius. Curved/open anchors have no authored corner radius.
+  const corner = points.length === 1 ? editablePointCorner(node, network, points[0].id) : undefined
+  const cornerValue = corner ? (corner.kind === 'rectangle' ? corner.radius : corner.radius * corner.scale) : 0
   const session = editor.sessionGeneration
   const radiusLabel = en ? 'Radius' : '顶点圆角'
   function edit(label: string, applyEdit: (net: Network) => Network | undefined) {
@@ -45,18 +47,15 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   return <section className="vector-point-controls" data-testid="vector-point-controls" data-property-section="vector-anchors">
     <h3>{en ? 'Vector anchors' : '矢量锚点'}</h3>
     {points.length !== 1 ? <p className="vector-point-empty">{en ? 'Select an anchor' : '选择一个锚点'}</p> : null}
-    {corner === null ? <label className="number-field">
+    {corner === undefined ? <label className="number-field">
       <span>{radiusLabel}</span>
-      <input aria-label={radiusLabel} disabled value="" placeholder={points.length === 1 ? (en ? 'Corner' : '角点') : (en ? 'Select an anchor' : '选择锚点')} />
+      <input aria-label={radiusLabel} disabled value="" placeholder={points.length === 1 ? (en ? 'No corner' : '无圆角') : (en ? 'Select an anchor' : '选择锚点')} />
     </label> : <UnitNumberField historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={styleScale}
-      label={radiusLabel} value={node.radii[corner]} min={0} max={1e7}
+      label={radiusLabel} value={cornerValue} min={0} max={1e7}
       onChange={value => {
         if (!enabled || editor.sessionGeneration !== session || editor.state.tool !== 'vector') return
         editor.update([node.id], draft => {
-          if (draft.kind !== 'rectangle' || draft.network) return
-          const radii = [...draft.radii] as [number, number, number, number]
-          radii[corner] = value
-          draft.radii = radii
+          setEditablePointCorner(draft, corner, corner.kind === 'rectangle' ? value : value / corner.scale)
         }, '修改顶点圆角')
       }} />}
     <div className="vector-point-modes" role="group" aria-label={en ? 'Anchor handles' : '锚点手柄'}>

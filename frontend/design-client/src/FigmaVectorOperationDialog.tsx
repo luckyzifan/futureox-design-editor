@@ -53,7 +53,7 @@ function VectorOperation({ editor, target, onClose }: { editor: Editor; target: 
         else setFailure(result?.status === 'rejected' ? result.message : label('无法应用该矢量命令。', 'Could not apply the vector command.'))
       }}>
         <p className="dialog-status-note">{target.kind === 'simplify'
-          ? label('移除偏离相邻直线小于该距离的中间锚点。曲线段保持不动。', 'Removes interior anchors within this distance of the straight line between their neighbors. Curves stay unchanged.')
+          ? label('移除偏离相邻锚点连线小于该距离的采样点；曲线按该公差折线近似。', 'Removes samples within this distance of the line between their neighbors; curves are approximated within this tolerance.')
           : label('正值向外偏移，负值向内偏移。路径偏移会随图层一起保存。', 'Positive values offset outward; negative values offset inward. The offset is saved with the layer.')}</p>
         <label>{target.kind === 'simplify' ? label('简化程度：', 'Simplify:') : label('偏移距离：', 'Offset:')}
           <input ref={first} type="number" step={target.kind === 'simplify' ? 1 : 0.5}

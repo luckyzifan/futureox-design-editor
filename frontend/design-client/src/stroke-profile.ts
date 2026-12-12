@@ -128,6 +128,30 @@ export function profilePreset(name: string, closed: boolean): WidthPoint[] | und
   if (name === 'custom') return [p(0, 1), p(0.5, 1), p(1, 1)]
   return undefined
 }
+
+/** Which dropdown entry the authored profile currently represents. Editing the
+ * `custom` preset must not look like a preset-choice reset. */
+export function profilePresetName(points: readonly WidthPoint[] | undefined, closed: boolean): string {
+  if (!points?.length) return 'uniform'
+  const names = closed ? ['spindle', 'wave', 'one-side', 'custom'] : ['spindle', 'wave', 'one-side', 'taper', 'grow', 'custom']
+  for (const name of names) {
+    const preset = profilePreset(name, closed)
+    if (preset && preset.length === points.length && preset.every((point, index) => {
+      const actual = points[index]
+      return Math.abs(point.position - actual.position) <= 1e-9 &&
+        Math.abs(point.left - actual.left) <= 1e-9 && Math.abs(point.right - actual.right) <= 1e-9
+    })) return name
+  }
+  return 'custom'
+}
+
+/** A closed profile's seam is one control point drawn twice at positions 0 and
+ * 1. Editing either end must update the twin so validProfiles keeps it valid. */
+export function syncProfileSeamAt(points: WidthPoint[], index: number): void {
+  if (points.length < 2 || points[0].position !== 0 || points[points.length - 1].position !== 1) return
+  if (index === 0) points[points.length - 1] = { ...points[0], position: 1 }
+  else if (index === points.length - 1) points[0] = { ...points[points.length - 1], position: 0 }
+}
 export function maximumStrokeWidth(s: Stroke): number {
   return (
     s.width *

@@ -271,10 +271,14 @@ export function splitEdge(g: Network, id: string, t = 0.5): string {
   const v = { ...middle, id: uid() }
   g.vertices.push(v)
   const curved = !!(edge.c1 || edge.c2)
+  const first = uid(), second = uid()
   g.edges = g.edges.filter((e) => e.id !== id)
   g.edges.push(
-    { id: uid(), from: a.id, to: v.id, ...(curved ? { c1: ab, c2: abc } : {}) },
-    { id: uid(), from: v.id, to: d.id, ...(curved ? { c1: bcd, c2: cd } : {}) },
+    { id: first, from: a.id, to: v.id, ...(curved ? { c1: ab, c2: abc } : {}) },
+    { id: second, from: v.id, to: d.id, ...(curved ? { c1: bcd, c2: cd } : {}) },
   )
+  // Paint-bucket regions reference edge IDs. Replace the split edge with its
+  // two halves in place so the filled face stays a valid closed loop.
+  if (g.filledFaces) g.filledFaces = g.filledFaces.map(face => face.flatMap(edgeId => edgeId === id ? [first, second] : [edgeId]))
   return v.id
 }

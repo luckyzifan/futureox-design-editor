@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, paint, stroke, effect, validateDocument } from './model'
+import { blank, node, paint, stroke, effect, validateDocument, defaultLayout, defaultSizing, type DesignDocument, type DesignNode } from './model'
 import { scaleAnchor, scaleInputFactor, selectionScaleFrame } from './selection-scale'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 const editors: Editor[] = []
@@ -83,4 +83,114 @@ test('Scale uses the same CPU material, stroke and gradient algorithm as an equi
     expect(Math.abs(a.count - b.count) / Math.max(1, a.count)).toBeLessThan(0.01)
     expect(Math.abs(a.sum - b.sum) / Math.max(1, a.sum)).toBeLessThan(0.01)
   } finally { kernel.free() }
+})
+
+function single(node: DesignNode, schemaVersion: DesignDocument['schemaVersion'] = 38): Editor {
+  const doc = blank('scale invariants')
+  doc.schemaVersion = schemaVersion
+  doc.nodes[node.id] = node
+  doc.pages[0].children = [node.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([node.id])
+  return editor
+}
+
+test('#2620 dimensionless ratios stay fixed so 3x/4x presets pass validation', () => {
+  for (const [kind, preset] of [['rectangle', 0.45], ['star', (3 - Math.sqrt(5)) / 2]] as const) {
+    for (const factor of [3, 4]) {
+      const shape = node(kind, 10, 20, 80, 80)
+      shape.innerRadius = preset
+      const editor = single(shape)
+      expect(editor.scaleSelection(factor)).toBe(true)
+      const scaled = editor.state.doc.nodes[shape.id]
+      expect(scaled.innerRadius).toBe(preset)
+      expect(scaled.width).toBeCloseTo(80 * factor, 8)
+      expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+    }
+  }
+})
+
+test('#2620 bakes vector networks, curve geometry, layout metrics, sizing, side weights and dashes', () => {
+  const vector = node('vector', 0, 0, 100, 50)
+  vector.fills = [paint('#ff0000')]
+  vector.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 50 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b', c1: { x: 20, y: 10 }, c2: { x: 80, y: 40 } }],
+  }
+  let editor = single(vector)
+  expect(editor.scaleSelection(2)).toBe(true)
+  let scaled = editor.state.doc.nodes[vector.id]
+  expect(scaled.width).toBe(200); expect(scaled.height).toBe(100)
+  expect(scaled.network!.vertices.map(({ x, y }) => [x, y])).toEqual([[0, 0], [200, 100]])
+  expect(scaled.network!.edges[0].c1).toEqual({ x: 40, y: 20 })
+  expect(scaled.network!.edges[0].c2).toEqual({ x: 160, y: 80 })
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+
+  const curved = node('vector', 0, 0, 100, 50)
+  curved.kind = 'vector'
+  curved.network = undefined
+  curved.vectorGeometry = {
+    fillRule: 'evenodd',
+    fill: [{ move: [0, 0] }, { line: [100, 0] }, { line: [100, 50] }, 'close'],
+    stroke: [{ move: [0, 0] }, { cubic: [10, 10, 20, 20, 100, 50] }],
+    cornerSource: {
+      network: {
+        fillRule: 'evenodd',
+        vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }, { id: 'c', x: 100, y: 50 }],
+        edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+      },
+      radii: [4, 8, 12],
+      smoothing: 0.5,
+      scale: [2, 2],
+    },
+  }
+  curved.fills = [paint('#00ff00')]
+  editor = single(curved)
+  expect(editor.scaleSelection(2)).toBe(true)
+  scaled = editor.state.doc.nodes[curved.id]
+  expect(scaled.vectorGeometry!.fill).toEqual([{ move: [0, 0] }, { line: [200, 0] }, { line: [200, 100] }, 'close'])
+  expect(scaled.vectorGeometry!.stroke).toEqual([{ move: [0, 0] }, { cubic: [20, 20, 40, 40, 200, 100] }])
+  const source = scaled.vectorGeometry!.cornerSource!
+  expect(source.network.vertices.map(({ x, y }) => [x, y])).toEqual([[0, 0], [200, 0], [200, 100]])
+  expect(source.radii).toEqual([8, 16, 24])
+  expect(source.scale).toEqual([2, 2])
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+
+  const frame = node('frame', 0, 0, 120, 80)
+  frame.layout = { ...defaultLayout(), mode: 'grid', gap: 12, lineGap: 8, padding: [16, 10, 14, 6], columns: 2,
+    gridColumns: [{ mode: 'fixed', value: 60 }, { mode: 'flex', value: 1 }],
+    gridRows: [{ mode: 'fixed', value: 30 }] }
+  frame.sizing = { ...defaultSizing(), minWidth: 40, minHeight: 20, maxWidth: 1000, maxHeight: 800 }
+  frame.strokeWeights = [1, 2, 3, 4]
+  frame.strokes = [{ ...stroke('#000000', 2), dash: '4 2', dashOffset: 3,
+    widthProfile: [{ position: 0, left: 1.5, right: 0.35 }, { position: 1, left: 1.5, right: 0.35 }] }]
+  editor = single(frame)
+  expect(editor.scaleSelection(2)).toBe(true)
+  scaled = editor.state.doc.nodes[frame.id]
+  expect(scaled.layout).toMatchObject({ gap: 24, lineGap: 16, padding: [32, 20, 28, 12] })
+  expect(scaled.layout!.gridColumns).toEqual([{ mode: 'fixed', value: 120 }, { mode: 'flex', value: 1 }])
+  expect(scaled.layout!.gridRows).toEqual([{ mode: 'fixed', value: 60 }])
+  expect(scaled.sizing).toMatchObject({ minWidth: 80, minHeight: 40, maxWidth: 2000, maxHeight: 1600 })
+  expect(scaled.strokeWeights).toEqual([2, 4, 6, 8])
+  expect(scaled.strokes[0].width).toBe(4)
+  expect(scaled.strokes[0].dash).toBe('8 4')
+  expect(scaled.strokes[0].dashOffset).toBe(6)
+  // Width-profile entries are half-width multipliers, not pixel distances.
+  expect(scaled.strokes[0].widthProfile).toEqual([{ position: 0, left: 1.5, right: 0.35 }, { position: 1, left: 1.5, right: 0.35 }])
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})
+
+test('#2620 fractional scaling keeps sizing admissible instead of writing sub-minimum constraints', () => {
+  const shape = node('rectangle', 0, 0, 40, 40)
+  shape.sizing = { ...defaultSizing(), minWidth: 0.01, minHeight: 0.02, maxWidth: 0.02, maxHeight: 0.02 }
+  const editor = single(shape)
+  expect(editor.scaleSelection(0.01)).toBe(true)
+  const scaled = editor.state.doc.nodes[shape.id]
+  expect(scaled.sizing!.minWidth).toBeGreaterThanOrEqual(0.01)
+  expect(scaled.sizing!.minHeight).toBeGreaterThanOrEqual(0.01)
+  expect(scaled.sizing!.maxWidth).toBeGreaterThanOrEqual(scaled.sizing!.minWidth)
+  expect(scaled.sizing!.maxHeight).toBeGreaterThanOrEqual(scaled.sizing!.minHeight)
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
 })

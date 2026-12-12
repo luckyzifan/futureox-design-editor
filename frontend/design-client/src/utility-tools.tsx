@@ -264,19 +264,25 @@ export function useUtilityTools(
         return true
       }
       if (tool === 'bend' || tool === 'cut' || tool === 'offset-path') {
-        const id =
-            tool === 'offset-path' && editor.state.selection.length === 1
-              ? editor.state.selection[0]
-              : hit(p, true),
+        // A selected vector owns bend/cut even when a frame background sits
+        // under the pointer; only fall back to a fresh hit for an empty or
+        // non-editable selection.
+        const chosen = editor.state.selection.length === 1 ? editor.state.doc.nodes[editor.state.selection[0]] : undefined
+        const editable = chosen && !['frame', 'group', 'section', 'text', 'slice'].includes(chosen.kind) &&
+          (!!chosen.network || !!chosen.vectorGeometry || ['vector', 'line', 'rectangle', 'ellipse', 'polygon', 'star'].includes(chosen.kind))
+          ? chosen : undefined
+        const id = editable?.id ?? hit(p, true, item => !['frame', 'group', 'section', 'text', 'slice'].includes(item.kind)),
           n = id && editor.state.doc.nodes[id]
         if (!n || n.locked || ['frame', 'group', 'section', 'text', 'slice'].includes(n.kind)) {
           action.block(ActionReason.noTarget)
           editor.notify('请在可编辑矢量线段上操作')
           return true
         }
-        const local = apply(inverse(worldMatrix(editor.state.doc, n.id)), p),
+        const matrix = worldMatrix(editor.state.doc, n.id)
+        const local = apply(inverse(matrix), p),
           pick = vectorTool(n, 'nearest', local)
-        if (tool !== 'offset-path' && pick.distance > 8 / displayZoom) {
+        const localScale = ((Math.hypot(matrix[0], matrix[1]) + Math.hypot(matrix[2], matrix[3])) / 2) || 1
+        if (tool !== 'offset-path' && pick.distance * localScale > 8 / displayZoom) {
           action.block(ActionReason.noTarget)
           editor.notify('请靠近路径线段')
           return true

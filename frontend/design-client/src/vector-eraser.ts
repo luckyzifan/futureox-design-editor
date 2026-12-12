@@ -137,6 +137,7 @@ export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network
   const brushBox = circlesBounds(circles)
   const next: Network = { vertices: [], edges: [], fillRule: network.fillRule }
   const keep = new Map<string, string>()
+  const faceEdges = new Map<string, string[]>()
   let changed = false
   const reuse = (id: string, at: Point) => {
     const existing = keep.get(id)
@@ -153,7 +154,9 @@ export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network
     if (!cuts.length) {
       const from = reuse(edge.from, cubic[0])
       const to = reuse(edge.to, cubic[3])
-      next.edges.push({ id: uid(), from, to, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) })
+      const id = uid()
+      next.edges.push({ id, from, to, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) })
+      faceEdges.set(edge.id, [id])
       continue
     }
     changed = true
@@ -165,22 +168,36 @@ export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network
     }
     if (1 - cursor > 1e-4) outside.push([cursor, 1])
     const curved = !!(edge.c1 || edge.c2)
+    const pieces: string[] = []
     for (const [a, b] of outside) {
       const piece = sliceCubic(cubic, a, b)
       const from = a <= 1e-4 ? reuse(edge.from, piece[0]) : (() => { const id = uid(); next.vertices.push({ id, x: piece[0].x, y: piece[0].y }); return id })()
       const to = b >= 1 - 1e-4 ? reuse(edge.to, piece[3]) : (() => { const id = uid(); next.vertices.push({ id, x: piece[3].x, y: piece[3].y }); return id })()
       if (from === to) continue
+      const id = uid()
       next.edges.push({
-        id: uid(), from, to,
+        id, from, to,
         ...(curved ? { c1: { x: piece[1].x, y: piece[1].y }, c2: { x: piece[2].x, y: piece[2].y } } : {}),
       })
+      pieces.push(id)
     }
+    if (pieces.length) faceEdges.set(edge.id, pieces)
   }
   if (!changed) return 'unchanged'
   if (!next.edges.length) return null
   if (network.filledFaces) {
-    const edges = new Set(next.edges.map(edge => edge.id))
-    next.filledFaces = network.filledFaces.filter(face => face.every(id => edges.has(id)))
+    // Keep paint-bucket regions whose edges survived. A cut edge contributes
+    // both halves in order; a fully erased edge drops the face instead of
+    // clearing every region on the layer.
+    next.filledFaces = network.filledFaces.flatMap(face => {
+      const mapped: string[] = []
+      for (const id of face) {
+        const edges = faceEdges.get(id)
+        if (!edges) return []
+        mapped.push(...edges)
+      }
+      return mapped.length ? [mapped] : []
+    })
   }
   return next
 }
@@ -321,25 +338,37 @@ function lockedNode(doc: DesignDocument, id: string, parents: ReturnType<typeof 
   return false
 }
 
+/** Visible, independently authored geometry only. Hidden subtrees, component
+ * instance internals and live boolean operands are derived or invisible to the
+ * user; the eraser must never rewrite them silently. */
 function pageNodeIds(doc: DesignDocument, pageId: string) {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return []
   const ids: string[] = []
-  const visit = (id: string) => {
-    ids.push(id)
-    doc.nodes[id]?.children.forEach(visit)
+  const visit = (id: string, ancestorsVisible: boolean) => {
+    const node = doc.nodes[id]
+    if (!node) return
+    const visible = ancestorsVisible && node.visible
+    if (!node.booleanOperation && visible) ids.push(id)
+    if (node.instance || node.instanceOrigin || node.booleanOperation) return
+    node.children.forEach(child => visit(child, visible))
   }
-  page.children.forEach(visit)
+  page.children.forEach(id => visit(id, true))
   return ids
 }
 
 function expandedBounds(doc: DesignDocument, id: string, radius: number) {
   const node = doc.nodes[id]
   const matrix = worldMatrix(doc, id)
-  const local = node.network?.vertices.length
-    ? node.network.vertices
-    : [{ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: node.width, y: node.height }, { x: 0, y: node.height }]
-  const box = bounds(local.map(point => apply(matrix, point)))
+  const points: Point[] = []
+  if (node.network?.vertices.length) {
+    for (const vertex of node.network.vertices) points.push(vertex)
+    for (const edge of node.network.edges) {
+      if (edge.c1) points.push(edge.c1)
+      if (edge.c2) points.push(edge.c2)
+    }
+  } else points.push({ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: node.width, y: node.height }, { x: 0, y: node.height })
+  const box = bounds(points.map(point => apply(matrix, point)))
   return { x: box.x - radius, y: box.y - radius, width: box.width + radius * 2, height: box.height + radius * 2 }
 }
 

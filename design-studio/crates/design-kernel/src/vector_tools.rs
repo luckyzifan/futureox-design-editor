@@ -159,7 +159,11 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
     match r.action.as_str() {
         "nearest" => {}
         "bend" => {
-            let t = parameter.clamp(0.01, 0.99);
+            // Moving both controls by `delta / (3 t (1-t))` moves B(t) exactly.
+            // Near an endpoint that factor explodes (33x at t=0.01); keep the
+            // bent point inside the middle of the span so handle motion stays
+            // proportional to the pointer.
+            let t = parameter.clamp(0.1, 0.9);
             let shift = r.delta * (1. / (3. * t * (1. - t)));
             let edge = &mut r.network.edges[i];
             edge.c1 = Some(c[1] + shift);
@@ -375,6 +379,18 @@ mod tests {
         assert!((at(c, 0.5) - Point::new(50., 30.)).length() < 1e-9);
         assert_eq!(c[0], Point::new(0., 0.));
         assert_eq!(c[3], Point::new(100., 0.));
+    }
+    #[test]
+    fn bend_near_an_endpoint_bounds_handle_amplification() {
+        let mut r = request("bend");
+        r.parameter = Some(0.0);
+        r.delta = Point::new(0., 30.);
+        let out = apply(r).unwrap();
+        let c = controls(&out.network, &out.network.edges[0]).unwrap();
+        // The bent point stays at 10% of the span and moves by the pointer
+        // delta; handles move at most ~3.7x the pointer instead of 33x.
+        assert!((at(c, 0.1) - Point::new(10., 30.)).length() < 1e-9);
+        assert!((c[1].y - c[0].y) <= 30. * 4.);
     }
     #[test]
     fn cut_cubic_retains_the_curve_exactly() {

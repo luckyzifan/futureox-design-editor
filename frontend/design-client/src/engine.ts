@@ -124,6 +124,7 @@ import {
   preciseHit,
   contains,
   pointInContours,
+  strokeWalks,
 } from './geometry'
 import { pathNetwork } from './path-network'
 import {
@@ -4046,8 +4047,19 @@ export class Editor {
     try {
       if (!current()) return
       const nestedSingle = !!only?.booleanOperation && only.children.some(child => this.containsBoolean(doc, child))
+      // Flattening one open stroked path outlines that stroke. A boolean fill
+      // has no closed contour to union, so the kernel's fill pass alone fails.
+      const openStroke = ordered.length === 1 && only && !only.booleanOperation &&
+        (only.kind === 'line' || (!!only.network && strokeWalks(only.network).some(walk => !walk.closed))) &&
+        !only.fills.some(fill => fill.visible)
+        ? only.strokes.find(item => item.visible && item.width > 0) : undefined
       let results: Point[][][]
-      if (mixed || nestedSingle) {
+      if (openStroke) {
+        results = await this.runGeometry({
+          operation: 'outline',
+          nodes: [{ ...only!, children: [], transform: worldMatrix(doc, only!.id, parents) }],
+        })
+      } else if (mixed || nestedSingle) {
         const inputs = await this.flattenMixedOperands(doc, ordered, parents)
         if (!current()) return
         if (!inputs.length || inputs.length > 64) {
@@ -4076,8 +4088,14 @@ export class Editor {
       const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
       vector.name = named.name
       vector.network = contoursToNetwork(contours.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
-      vector.fills = cloneValue(front.fills.length ? front.fills : named.fills)
-      vector.strokes = cloneValue(front.strokes.length ? front.strokes : named.strokes)
+      // A live boolean owns its appearance: subtracting a blue hole from a red
+      // base must stay red. For an ordinary mixed selection the front-most
+      // operand keeps the historical style source.
+      const styled = only?.booleanOperation && only.children.length ? only : undefined
+      const styledFills = styled?.fills.length ? styled.fills : undefined
+      const styledStrokes = styled?.strokes.length ? styled.strokes : undefined
+      vector.fills = cloneValue(openStroke ? [{ ...openStroke.paint, visible: true }] : styledFills ?? (front.fills.length ? front.fills : named.fills))
+      vector.strokes = cloneValue(openStroke ? [] : styledStrokes ?? (front.strokes.length ? front.strokes : named.strokes))
       vector.opacity = named.opacity
       vector.blend = named.blend
       vector.effects = cloneValue(named.effects)
