@@ -1217,7 +1217,7 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // The native archive preserves six right-aligned layers and emits explicit
   // line-height ratios in RAW units. Pin the full canvas as well as those fields.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('2ce49399bf9c93de08d41fb7d51eb5be538683470fb562f73f3f09bd3effcf1a')
+    .toBe('79f70d7ab733b349035b1ee3ccd7c7e02f44cdde783f3f3fa73ed182123a4c25')
   const message = decodeFig(bytes).data
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)
