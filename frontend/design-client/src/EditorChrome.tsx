@@ -10,8 +10,12 @@ type F6Region = { root: HTMLElement; target: HTMLElement }
 const F6_FOCUSABLE = 'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]:not([tabindex="-1"])'
 function f6Visible(element: HTMLElement) {
   if (element.closest('[hidden],[inert],[aria-hidden="true"],details:not([open])') || element.getAttribute('aria-disabled') === 'true') return false
-  const style = window.getComputedStyle(element)
-  return style.display !== 'none' && style.visibility !== 'hidden'
+  const visibility = window.getComputedStyle(element).visibility
+  if (visibility === 'hidden' || visibility === 'collapse') return false
+  for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+    if (window.getComputedStyle(ancestor).display === 'none') return false
+  }
+  return true
 }
 function f6Focusable(element: HTMLElement) {
   return (element.dataset.testid === 'canvas' || element.matches(F6_FOCUSABLE)) && f6Visible(element)
@@ -22,7 +26,7 @@ function figmaF6Regions(toolbar: HTMLDivElement): F6Region[] {
   const regions: F6Region[] = []
   const add = (root: HTMLElement | null, preferred?: string) => {
     if (!root || !f6Visible(root)) return
-    const selected = preferred ? [...root.querySelectorAll<HTMLElement>(preferred)].find(f6Visible) : undefined
+    const selected = preferred ? [...root.querySelectorAll<HTMLElement>(preferred)].find(f6Focusable) : undefined
     const target = selected ?? (f6Focusable(root) ? root : [...root.querySelectorAll<HTMLElement>(F6_FOCUSABLE)].find(f6Focusable))
     if (target) regions.push({ root, target })
   }

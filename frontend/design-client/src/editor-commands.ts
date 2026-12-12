@@ -43,7 +43,11 @@ import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type Sket
 import { fitSelectedBounds, fitSketchTopLevelFrameBounds, zoomAt, zoomStep } from './canvas-camera'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
-import { allParents, around, apply, bounds, inverse, multiply, unionBounds, worldMatrix } from './geometry'
+import { allParents, around, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix, type SceneEntry } from './geometry'
+import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
+import { SELECTION_HANDLE_PX } from './selection-blue'
+import { selectionChromeChipWidth } from './canvas-measurements'
+import { selectionSizeLabel } from './selection-size-label'
 import { selectionParentBounds } from './canvas-view'
 import { sketchAutoPin } from './sketch-auto-pin'
 import { swapSelectionPaints, toggleSketchPaintVisibility } from './sketch-paint-commands'
@@ -250,24 +254,54 @@ function sketchToolbarInset(mode: UiMode) {
   if (!canvas || !header) return 0
   return Math.max(0, header.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top)
 }
-function figmaFloatingToolbarInset(mode: UiMode) {
-  if (mode !== 'figma' || typeof document === 'undefined') return 0
-  const canvas = document.querySelector('[data-testid="canvas"]')
+function fitFigmaEditorCamera(editor: Editor, box: Bounds, size: { width: number; height: number }, selected: readonly SceneEntry[]) {
+  const canvas = typeof document === 'undefined' ? null : document.querySelector('[data-testid="canvas"]')
   const toolbar = canvas?.closest('.editor-shell')?.querySelector('.floating-toolbar')
-  if (!canvas || !toolbar) return 0
+  if (!canvas || !toolbar) return fitSelectedBounds(box, size, 'figma')
   const canvasRect = canvas.getBoundingClientRect(), toolbarRect = toolbar.getBoundingClientRect()
-  if (toolbarRect.width <= 0 || toolbarRect.height <= 0 || toolbarRect.bottom <= canvasRect.top || toolbarRect.top >= canvasRect.bottom) return 0
-  return Math.max(0, Math.min(canvasRect.height, canvasRect.bottom - toolbarRect.top))
+  if (toolbarRect.width <= 0 || toolbarRect.height <= 0 || toolbarRect.bottom <= canvasRect.top || toolbarRect.top >= canvasRect.bottom) {
+    return fitSelectedBounds(box, size, 'figma')
+  }
+  const available = { ...size, height: size.height - Math.min(canvasRect.height, canvasRect.bottom - toolbarRect.top) }
+  const view = fitSelectedBounds(box, available, 'figma')
+  const controls = toolbar.querySelector('[data-testid="figma-view-tools"]')?.getBoundingClientRect()
+  if (!controls || !selected.length || controls.width <= 0 || controls.height <= 0 || controls.top <= canvasRect.top || controls.top >= toolbarRect.top) return view
+
+  const doc = editor.state.doc
+  const spatial = selected.some(entry => [entry.id, ...entry.ancestors].some(id =>
+    doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d))
+  const oriented = spatial ? null : selected.length === 1
+    ? selectionMemberCorners(doc, selected[0].id, selected[0].matrix)
+    : sharedRotationFrame(selectionOutlineMembers(doc, selected))?.corners
+  const corners = oriented ?? boxPoints(unionBounds(selected.map(entry => entry.bounds)))
+  const projected = corners.map(({ x, y }) => ({ x: canvasRect.left + view.x + x * view.zoom, y: canvasRect.top + view.y + y * view.zoom }))
+  const overlaps = (left: number, top: number, right: number, bottom: number) =>
+    right > controls.left && left < controls.right && bottom > controls.top && top < controls.bottom
+  const handleBlocked = projected.some(({ x, y }) =>
+    overlaps(x - SELECTION_HANDLE_PX, y - SELECTION_HANDLE_PX, x + SELECTION_HANDLE_PX, y + SELECTION_HANDLE_PX))
+  const selection = bounds(projected)
+  const labelWidth = canvas.querySelector('[data-testid="canvas-selection-size"]')?.getBoundingClientRect().width ||
+    selectionChromeChipWidth(selectionSizeLabel(null, bounds(corners)), 10) + 12
+  const labelX = selection.x + selection.width / 2, labelY = selection.y + selection.height
+  // Keep the standard fit clearance below the selection where its size chip sits.
+  const labelBlocked = overlaps(labelX - labelWidth / 2, labelY, labelX + labelWidth / 2, labelY + 40)
+  return handleBlocked || labelBlocked
+    ? fitSelectedBounds(box, { ...size, height: size.height - (canvasRect.bottom - controls.top) }, 'figma')
+    : view
 }
 
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode) {
-  const selected = onlySelection ? new Set(editor.state.selection) : undefined
-  const entries = editor.entries().filter(entry => selected ? selected.has(entry.id) : entry.depth === 0)
+  const selected = new Set(editor.state.selection)
+  const scene = editor.entries()
+  const entries = scene.filter(entry => onlySelection ? selected.has(entry.id) : entry.depth === 0)
   if (!entries.length) return
   const box = unionBounds(entries.map(entry => entry.bounds))
-  const inset = sketchToolbarInset(uiMode), bottomInset = figmaFloatingToolbarInset(uiMode)
-  const available = { ...size, height: size.height - inset - bottomInset }
-  const view = fitSelectedBounds(box, available, uiMode)
+  if (uiMode === 'figma') {
+    editor.setViewFromCommand(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : scene.filter(entry => selected.has(entry.id))))
+    return
+  }
+  const inset = sketchToolbarInset(uiMode)
+  const view = fitSelectedBounds(box, { ...size, height: size.height - inset }, uiMode)
   editor.setViewFromCommand({ ...view, y: view.y + inset })
 }
 
