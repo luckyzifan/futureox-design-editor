@@ -42,7 +42,7 @@ import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { prepareSelectionScale } from './selection-scale'
-import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
@@ -3671,7 +3671,8 @@ export class Editor {
       (receipt.allowOversize ?? false)===allowOversize&&
       receipt.point.x===point.x&&receipt.point.y===point.y&&receipt.ids.length===roots.length&&
       receipt.ids.every((id,i)=>id===roots[i])
-    const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force, undefined, { allowOversize })
+    const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
+      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize })
     const target = frame || this.state.page
     const relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)
