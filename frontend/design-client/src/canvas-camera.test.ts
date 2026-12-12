@@ -411,6 +411,18 @@ test('keyboard zoom stops step through the Figma ladder and stay inside the came
   expect(zoomStep(Number.NaN, 1)).toBe(1)
 })
 
+test('Sketch steps honor actual size and round high zooms', () => {
+  for (const [start, next, previous] of [
+    [.38, .76, .19], [.74, 1, .37], [.82, 1, .41], [1, 2, .5],
+    [1.42, 3, 1], [2, 4, 1], [2.24, 4, 1], [2.53, 5, 1], [3, 6, 2], [5, 10, 3],
+  ]) {
+    expect(zoomStep(start, 1, 'sketch')).toBeCloseTo(next, 12)
+    expect(zoomStep(start, -1, 'sketch')).toBeCloseTo(previous, 12)
+  }
+  expect(zoomStep(.01, -1, 'sketch')).toBe(.01)
+  expect(zoomStep(256, 1, 'sketch')).toBe(256)
+})
+
 test('requestReveal publishes a discrete signal the canvas can consume and filters unknown ids', () => {
   const editor = new Editor()
   const seen: (string[] | null)[] = []
