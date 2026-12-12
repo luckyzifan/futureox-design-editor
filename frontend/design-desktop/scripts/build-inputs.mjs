@@ -169,6 +169,10 @@ function isExcludedBuildInput(name) {
   )
 }
 
+export function renderExperiments(env = process.env) {
+  return env.VITE_DESIGN_ADAPTIVE_PAN_TILES === '1' ? ['VITE_DESIGN_ADAPTIVE_PAN_TILES'] : []
+}
+
 export async function buildInputs(core) {
   const files = []
   async function visit(relative) {
@@ -214,6 +218,7 @@ export async function assertCurrentDesktopBuild(
     expectedProfile,
     expectedTarget,
     expectedNativeFeatures,
+    expectedRenderExperiments,
     expectedInputs,
   } = {},
 ) {
@@ -248,6 +253,8 @@ export async function assertCurrentDesktopBuild(
     reject('Desktop build target mismatch')
   if (expectedNativeFeatures !== undefined && !isDeepStrictEqual(manifest.nativeFeatures ?? [], expectedNativeFeatures))
     reject('Desktop build native feature mismatch')
+  if (expectedRenderExperiments !== undefined && !isDeepStrictEqual(manifest.renderExperiments ?? [], expectedRenderExperiments))
+    reject('Desktop build render experiment mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)
   const inputs = expectedInputs ?? await buildInputs(core)
   if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')

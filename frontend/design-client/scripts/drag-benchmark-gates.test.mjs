@@ -334,3 +334,15 @@ test('the benchmark entry point prints usage and exits non-zero without running 
   assert.match(help.stdout, /NOT_ASSERTED/)
   assert.equal(DRAG_BENCHMARK_USAGE.includes('thresholds'), true)
 })
+
+test('the 25% pan uses new camera positions and gates both cold and warm release', () => {
+  const scenario = buildDragScenario({ variant: 'hand-pan-25', count: 20000 })
+  assert.equal(scenario.startZoom, .25)
+  assert.equal(scenario.selectionCount, 0)
+  assert.deepEqual(scenario.rounds.map(round => round.dxScreen), [64, 64, 64])
+  const compare = (firstReleaseMs, releases) =>
+    evaluateDragGates({ variant: 'hand-pan-25', count: 20000, tierHz: 120, raf: rafSummary([]), firstReleaseMs, releases })
+  assert.equal(compare(400, [400, 399]).verdict, 'PASS')
+  assert.equal(compare(401, [100, 110]).verdict, 'FAIL')
+  assert.equal(compare(100, [390, 401]).verdict, 'FAIL')
+})
