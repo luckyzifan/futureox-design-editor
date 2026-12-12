@@ -33,6 +33,8 @@
   }
   .editor-header .header-divider { display: none; }
   .canvas-workspace { grid-row: 1 / 4; }
+  /* The camera owns panning; the canvas element must not scroll when controls receive focus. */
+  .canvas-workspace > .canvas { overflow: clip; }
   &:not(.chrome-hide-inspector,.chrome-hidden,.chrome-minimized) .editor-workspace > .canvas-workspace { margin-right: 1px; }
   .canvas-workspace:has(.source-document-status) { grid-row: 3; }
   /* The canvas starts under the 52px window toolbar. Keep the horizontal

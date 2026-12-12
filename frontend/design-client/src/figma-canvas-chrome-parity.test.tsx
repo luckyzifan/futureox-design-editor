@@ -569,7 +569,7 @@ test('same-rotation multi-select draws that oriented box, and mixed rotations st
   })
 })
 
-test('group click, empty arrows, and Space-pan stay as they were', async () => {
+test('group click, empty arrow panning, and Space panning preserve the document', async () => {
   const group = node('group', 40, 40, 160, 80)
   const child = node('rectangle', 10, 10, 30, 30)
   group.children = [child.id]
@@ -579,9 +579,12 @@ test('group click, empty arrows, and Space-pan stay as they were', async () => {
   expect(editor.state.selection).toEqual([group.id])
   expect(editor.state.doc).toBe(before)
   await act(async () => editor.select([]))
-  const view = { ...editor.state.view }
+  const view = editor.state.view
   await act(async () => { key('ArrowRight'); key('ArrowDown', { shiftKey: true }) })
-  expect(editor.state.view).toEqual(view)
+  const arrowPan = { ...view, x: view.x - 10, y: view.y - 100 }
+  expect(editor.state.view).toEqual(arrowPan)
+  expect(editor.state.selection).toEqual([])
+  expect(editor.state.doc).toBe(before)
   await act(async () => editor.select([child.id]))
   await act(async () => key(' ', { code: 'Space' }))
   await act(async () => pointer('pointerdown', 60, 60))
@@ -589,8 +592,7 @@ test('group click, empty arrows, and Space-pan stay as they were', async () => {
   await act(async () => pointer('pointerup', 100, 90))
   await act(async () => key(' ', { code: 'Space' }, 'keyup'))
   expect(editor.state.doc.nodes[child.id].transform).toEqual(before.nodes[child.id].transform)
-  expect(editor.state.view.x).toBe(view.x + 40)
-  expect(editor.state.view.y).toBe(view.y + 30)
+  expect(editor.state.view).toEqual({ ...arrowPan, x: arrowPan.x + 40, y: arrowPan.y + 30 })
   expect(editor.canUndo).toBe(false)
 })
 

@@ -258,6 +258,11 @@ try {
         right: inspector?.getBoundingClientRect().width || 0,
       },
       toolbarHits, headerHits, overlaps,
+      toolbarPillCenters: toolbar.filter(button => !button.closest('[data-testid="figma-view-tools"]'))
+        .map(button => {
+          const box = boxOf(button)
+          return box.y + box.h / 2
+        }),
       ruler,
     }
   })
@@ -308,6 +313,9 @@ try {
           : [locale.arrange, locale.region, locale.text, locale.utility]
         await expect(page.getByRole('button', { name: required[0], exact: true })).toBeVisible()
         await page.mouse.move(2, 2)
+        // Wait for the sidebar entrance before measuring its final grid position.
+        await page.locator('.adaptive-layers-shell').evaluate(layers =>
+          Promise.allSettled(layers.getAnimations().map(animation => animation.finished)))
         // Let both the layout switch and ResizeObserver placement reach paint.
         await page.evaluate(() => new Promise<void>(resolve =>
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
@@ -372,7 +380,7 @@ try {
         }
         if (mode === 'figma') {
           const tools = hit.geometry.toolbar
-          const centers = hit.toolbarHits.map(button => button.y)
+          const centers = hit.toolbarPillCenters
           if (!centers.length || Math.max(...centers) - Math.min(...centers) > 8)
             failures.push(`${size.width} Figma toolbar spans multiple rows`)
           if (hit.toolbarInHeader || !tools || tools.y + tools.h < size.height - 40)
