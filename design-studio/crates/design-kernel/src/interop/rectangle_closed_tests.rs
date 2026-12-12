@@ -378,3 +378,67 @@ fn rounded_rectangles_export_a_closed_contour_and_open_paths_stay_open() {
     assert_eq!(layer(&again_layers, OPEN)["isClosed"], false);
     assert_eq!(layer(&again_layers, CLOSED_PATH)["isClosed"], true);
 }
+
+#[test]
+fn legacy_fixed_radius_renders_with_the_same_coverage_as_style_corners() {
+    let bytes = export_sketch(&composite()).unwrap();
+    let modern = import_sketch_report(&bytes).unwrap().document;
+    let mut entries: Vec<_> = read_zip(&bytes).unwrap().into_iter().collect();
+    let page_file = entries
+        .iter()
+        .position(|(name, _)| name.starts_with("pages/") && name.ends_with(".json"))
+        .unwrap();
+    let mut page: Value = serde_json::from_slice(&entries[page_file].1).unwrap();
+    let layers = page["layers"][0]["layers"].as_array_mut().unwrap();
+    let rounded = layers
+        .iter_mut()
+        .find(|layer| layer["do_objectID"] == ROUNDED)
+        .unwrap();
+    assert_eq!(rounded["fixedRadius"], 20.);
+    assert!(
+        rounded["style"]
+            .as_object_mut()
+            .unwrap()
+            .remove("corners")
+            .is_some()
+    );
+    entries[page_file].1 = serde_json::to_vec(&page).unwrap();
+    let legacy = import_sketch_report(&write_zip(&entries).unwrap())
+        .unwrap()
+        .document;
+    let receipt = crate::sketch_round::RECEIPT;
+    assert_eq!(
+        sketch_binding(&legacy, &legacy.nodes[ROUNDED], receipt),
+        Some("true")
+    );
+    let render = |document: &Document| {
+        let mut engine = crate::Engine::new();
+        engine
+            .load_document(&serde_json::to_string(document).unwrap())
+            .unwrap();
+        let request = serde_json::from_value(json!({
+            "pageId": document.pages[0].id, "nodeIds": [FRAME], "scale": 1,
+            "bounds": {"x": 0, "y": 0, "width": 480, "height": 150},
+        }))
+        .unwrap();
+        let png = engine.render_region_png(&request).unwrap();
+        image::load_from_memory(&png).unwrap().into_rgba8()
+    };
+    assert_eq!(render(&legacy), render(&modern));
+
+    let rounded = page["layers"][0]["layers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|layer| layer["do_objectID"] == ROUNDED)
+        .unwrap();
+    rounded["fixedRadius"] = json!(21.);
+    entries[page_file].1 = serde_json::to_vec(&page).unwrap();
+    let inconsistent = import_sketch_report(&write_zip(&entries).unwrap())
+        .unwrap()
+        .document;
+    assert_eq!(
+        sketch_binding(&inconsistent, &inconsistent.nodes[ROUNDED], receipt),
+        None
+    );
+}
