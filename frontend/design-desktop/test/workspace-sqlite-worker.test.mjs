@@ -60,10 +60,12 @@ test('large workspace commit frames are built off the caller and reject invalid 
 test('large SQLite responses expose documentJson without a caller-side parse', async () => {
   const codec = createWorkspaceSqliteCodec()
   const source = document(2000)
+  const documentJson = JSON.stringify(source).replace('{"schemaVersion":', '{ "schemaVersion": ')
   const payload = JSON.stringify({
     id: 'open-1',
-    result: { id: source.id, name: source.name, revision: 2, deleted: false, document: source },
-  })
+    result: { id: source.id, name: source.name, revision: 2, deleted: false,
+      metadata: { document: { name: 'unrelated' } }, document: '__TEST_RAW_DOCUMENT__' },
+  }).replace('"__TEST_RAW_DOCUMENT__"', documentJson)
   assert.ok(Buffer.byteLength(payload) >= SQLITE_OFFTHREAD_BYTES)
   const process = new EventEmitter()
   process.stdin = new PassThrough()
@@ -82,7 +84,8 @@ test('large SQLite responses expose documentJson without a caller-side parse', a
   try {
     const opened = await sidecar.requestFrame('workspace.open', 'open-1', Buffer.from('{"id":"open-1","method":"workspace.open","params":{},"scheduling":true}'), 80)
     assert.equal(opened.document, undefined)
-    assert.deepEqual(JSON.parse(opened.documentJson), source)
+    assert.equal(opened.documentJson, documentJson)
+    assert.deepEqual(opened.metadata.document, { name: 'unrelated' })
     assert.equal(opened.revision, 2)
   } finally {
     await sidecar.stop()

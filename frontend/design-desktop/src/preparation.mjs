@@ -1,4 +1,5 @@
 import { MessageChannel, MessagePort as ThreadMessagePort, Worker } from 'node:worker_threads'
+import { fileURLToPath } from 'node:url'
 import { documentChildEnvironment, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -27,13 +28,29 @@ export class NativePreparation {
   sourceSnapshotRequests.add(request)
   return this.request(request)
  }
- constructor(binary,font,codecOnly=false,admission=sharedAdmission){
+ constructor(binary,font,codecOnly=false,admission=sharedAdmission,utilityFork=null){
   this.codecOnly=codecOnly
   this.pending=new Map();this.sequence=0;this.closed=false;this.admission=admission;this.reservations=new Set();this.sourceLanes=new Set()
   // Host has its own clock/session/sequence. Correlation uses preparationId and
   // requestId only; never subtract host timestamps from renderer performance.now.
   this.diagnostics=createRenderDiagnostics({enabled:['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS),detail:process.env.CORE_RENDER_DIAGNOSTICS==='detail',source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
-  this.worker=new Worker(new URL(codecOnly?'./document-codec-worker.mjs':'./preparation-worker.mjs',import.meta.url),{workerData:{binary,font},env:documentChildEnvironment(process.env)})
+  const scriptUrl=new URL(codecOnly?'./document-codec-worker.mjs':'./preparation-worker.mjs',import.meta.url)
+  const env=documentChildEnvironment(process.env)
+  // The design-prepare host runs as a supervised Electron utilityProcess so its
+  // framing/JSON encoding and owned Rust child live outside the main process.
+  // Plain Node (tests) and the lightweight codec keep the worker_threads path.
+  this.utility=!codecOnly&&!!utilityFork&&!!process.versions.electron
+  if(this.utility){
+   const child=utilityFork(fileURLToPath(scriptUrl),[],{env:{...env,FUTUREOX_PREP_BINARY:binary??'',FUTUREOX_PREP_FONT:font??''},serviceName:'design-prepare'})
+   this.worker={
+    postMessage:(message,transfer)=>child.postMessage(message,transfer),
+    on:(event,handler)=>{child.on(event,handler)},
+    once:(event,handler)=>{child.once(event,handler)},
+    terminate:()=>child.kill(),
+   }
+  }else{
+   this.worker=new Worker(scriptUrl,{workerData:{binary,font},env})
+  }
   this.done=new Promise(resolve=>this.worker.once('exit',()=>{this.releaseAll();resolve()}))
   this.worker.on('message',message=>{
    if(message.fatal){this.close(Error(message.fatal));return}
@@ -287,7 +304,8 @@ export function bindCanvasCompilePort(port,worker,current,retire){
  port.start();movesBuffers=portMovesArrayBuffers(port,{canvasCompileReady:true})
 }
 
-export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps}){
+export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess}){
+ const utilityFork=utilityProcess?.fork?(modulePath,args,options)=>utilityProcess.fork(modulePath,args,options):null
  const sessions=new Map(),owners=new Set(),retiring=new Set(),codecs=new Map()
  const close=worker=>{const done=worker.close();retiring.add(done);void done.finally(()=>retiring.delete(done));return done}
  const retireSession=s=>{s.terminal?.close();s.canvasPatch?.close();s.canvasCompile?.close();return close(s.worker)}
@@ -320,7 +338,7 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
  ipcMain.handle('native-preparation:open',event=>{
   assertSender(event)
   if(sessions.size>=4)throw Error('Native preparation session limit exceeded')
-  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'))
+  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,sharedAdmission,utilityFork)
   const owner=observeOwner(event)
   sessions.set(id,{owner,worker})
   return id

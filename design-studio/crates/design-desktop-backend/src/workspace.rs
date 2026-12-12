@@ -230,6 +230,19 @@ pub(crate) fn journal_unavailable() -> BackendError {
         "This location cannot provide the write-ahead journal the local document library requires. Move the library to a local disk and reopen it.",
     )
 }
+/// Read-side performance pragmas applied to every pooled connection. A bounded
+/// 256 MiB memory map lets SQLite serve hot pages without a read syscall per
+/// page, and an in-memory temp store keeps sort/scratch work off disk. Neither
+/// changes durability: `synchronous=FULL` and the WAL remain authoritative.
+async fn performance_pragmas(connection: &mut sqlx::SqliteConnection) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("PRAGMA mmap_size=268435456")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("PRAGMA temp_store=MEMORY")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
 fn migration_failure(error: BackendError) -> BackendError {
     match error.code {
         "WORKSPACE_STORAGE_FULL" | "WORKSPACE_WRITE_FAILED" | "WORKSPACE_BUSY" | "WORKSPACE_FUTURE_SCHEMA" | "WORKSPACE_MIGRATION" => error,
@@ -385,7 +398,15 @@ async fn opened_with_assets(
         entry.revision,
     )
     .await?;
-    let restored_hash = document_hash(&document, "WORKSPACE_CORRUPT")
+    // Canonical re-hash + Document::deserialize validation run on the blocking
+    // pool, off the SQLite driver thread. The owned tree moves in and back out.
+    let (document, restored_hash) = tokio::task::spawn_blocking(move || {
+        let restored_hash = document_hash(&document, "WORKSPACE_CORRUPT");
+        (document, restored_hash)
+    })
+    .await
+    .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
+    let restored_hash = restored_hash
         .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
     if restored_hash != entry.hash {
         return Err(corrupt(
@@ -423,7 +444,13 @@ async fn opened_for_delta(
         entry.revision,
     )
     .await?;
-    let (_, restored_hash) = crate::bounded_json_hash(&document, crate::document_byte_limit(), "WORKSPACE_CORRUPT")
+    let (document, restored_hash) = tokio::task::spawn_blocking(move || {
+        let restored_hash = crate::bounded_json_hash(&document, crate::document_byte_limit(), "WORKSPACE_CORRUPT");
+        (document, restored_hash)
+    })
+    .await
+    .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
+    let (_, restored_hash) = restored_hash
         .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
     if restored_hash != entry.hash {
         return Err(corrupt(
@@ -821,6 +848,7 @@ impl WorkspaceStore {
                     sqlx::query("PRAGMA wal_autocheckpoint=1000")
                         .execute(&mut *connection)
                         .await?;
+                    performance_pragmas(connection).await?;
                     // No product-size ceiling. SQLite's own representable-page
                     // limit and actual disk errors remain authoritative; failed
                     // writes roll back under the existing immediate transaction.
@@ -860,6 +888,9 @@ impl WorkspaceStore {
             .max_connections(1)
             .min_connections(1)
             .acquire_timeout(Duration::from_secs(5))
+            .after_connect(|connection, _| {
+                Box::pin(async move { performance_pragmas(connection).await })
+            })
             .connect_with(options.immutable(true))
             .await
             .map_err(db)?;
@@ -881,6 +912,9 @@ impl WorkspaceStore {
             .max_connections(1)
             .min_connections(1)
             .acquire_timeout(Duration::from_secs(5))
+            .after_connect(|connection, _| {
+                Box::pin(async move { performance_pragmas(connection).await })
+            })
             .connect_with(options)
             .await
             .map_err(db)?;
@@ -1104,6 +1138,7 @@ impl WorkspaceStore {
                     sqlx::query("PRAGMA wal_autocheckpoint=1000")
                         .execute(&mut *connection)
                         .await?;
+                    performance_pragmas(connection).await?;
                     Ok(())
                 })
             })
@@ -1496,14 +1531,34 @@ impl WorkspaceStore {
         expected: Option<i64>,
         mutation: &str,
     ) -> Result<Entry> {
+        self.commit_owned(document.clone(), expected, mutation).await
+    }
+
+    /// Production commit path. The document arrives owned (parsed once from the
+    /// raw RPC params), so validation/hashing and snapshot encoding move to the
+    /// blocking pool without a second tree clone on the SQLite driver thread.
+    pub(crate) async fn commit_owned(
+        &self,
+        document: Value,
+        expected: Option<i64>,
+        mutation: &str,
+    ) -> Result<Entry> {
         validate_mutation(mutation)?;
         if let Some(revision) = expected {
             validate_revision(revision)?;
         }
-        let digest = document_digest(document)?;
+        // Document::deserialize validation + canonical SHA-256 run off the
+        // single SQLite driver thread. The owned tree moves in and back out.
+        let (digest, document) = tokio::task::spawn_blocking(move || -> Result<(String, Value)> {
+            let digest = document_digest(&document)?;
+            Ok((digest, document))
+        })
+        .await
+        .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Document validation task failed: {e}")))??;
         let id = document["id"]
             .as_str()
-            .ok_or_else(|| invalid("Missing document ID"))?;
+            .ok_or_else(|| invalid("Missing document ID"))?
+            .to_owned();
         let request_hash = hash(
             serde_json::to_string(&json!(["commit", expected, &digest]))
                 .unwrap()
@@ -1516,7 +1571,7 @@ impl WorkspaceStore {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
-        let (old, verified_assets) = Self::head_with_assets(&mut tx, id, expected).await?;
+        let (old, verified_assets) = Self::head_with_assets(&mut tx, &id, expected).await?;
         #[cfg(test)]
         let old = lifetime_tests::TrackedHead::new(old);
         if old.as_ref().is_some_and(|r| r.entry.deleted) {
@@ -1530,7 +1585,15 @@ impl WorkspaceStore {
         tx.commit().await.map_err(db)?;
         // Expensive snapshot preparation runs after releasing the read
         // transaction. Publication rechecks the admitted head under the writer.
-        let staged = StagedRevision::new(document, digest)?;
+        // The production path encodes on the blocking pool; the scoped unit
+        // ownership probe keeps encoding on its own thread so it can observe the
+        // exact old-head release ordering.
+        #[cfg(not(test))]
+        let staged = tokio::task::spawn_blocking(move || StagedRevision::new(&document, digest))
+            .await
+            .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Snapshot encode task failed: {e}")))??;
+        #[cfg(test)]
+        let staged = StagedRevision::new(&document, digest)?;
         self.publish_staged(staged, head, expected, mutation, &request_hash, &verified_assets).await
     }
 
@@ -1556,7 +1619,7 @@ impl WorkspaceStore {
             .as_ref()
             .map(entry)
             .transpose()?;
-        let (mut base, mut verified_assets, pointer_assets) = match (cached_head, head_meta) {
+        let (base, verified_assets, pointer_assets) = match (cached_head, head_meta) {
             (Some(cached), Some(current))
                 if cached.opened.entry == current && current.revision == expected && !current.deleted =>
             {
@@ -1568,37 +1631,48 @@ impl WorkspaceStore {
             return Err(BackendError::new("WORKSPACE_DELETED", "Restore this deleted document before editing it"));
         }
         tx.commit().await.map_err(db)?;
-        let mut touched_node_segments = std::collections::HashSet::new();
-        for node_id in delta.nodes.keys() {
-            touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
-        }
-        if let Some(upserted) = &delta.upserted_nodes {
-            for node_id in upserted.keys() {
-                touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
-            }
-        }
-        if let Some(deleted) = &delta.deleted_nodes {
-            for node_id in deleted {
-                touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
-            }
-        }
-        delta.apply(&mut base.document)?;
-        let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
-        let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-            &mut base.document,
-            digest,
-            &pointer_assets,
-            &verified_assets,
-            |pointer| {
-                !pointer
-                    .strip_prefix("/nodes/")
-                    .and_then(|rest| rest.split('/').next())
-                    .is_some_and(|seg| touched_node_segments.contains(seg))
-            },
-        )?;
+        // Delta application, canonical hashing and in-place snapshot encoding
+        // are CPU-heavy; run them on the blocking pool, off the SQLite driver
+        // thread. The owned base document moves in and back out for the cache.
+        let (staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets) =
+            tokio::task::spawn_blocking(move || {
+                let mut base = base;
+                let mut touched_node_segments = std::collections::HashSet::new();
+                for node_id in delta.nodes.keys() {
+                    touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                }
+                if let Some(upserted) = &delta.upserted_nodes {
+                    for node_id in upserted.keys() {
+                        touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                    }
+                }
+                if let Some(deleted) = &delta.deleted_nodes {
+                    for node_id in deleted {
+                        touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                    }
+                }
+                delta.apply(&mut base.document)?;
+                let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
+                let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
+                    &mut base.document,
+                    digest,
+                    &pointer_assets,
+                    &verified_assets,
+                    |pointer| {
+                        !pointer
+                            .strip_prefix("/nodes/")
+                            .and_then(|rest| rest.split('/').next())
+                            .is_some_and(|seg| touched_node_segments.contains(seg))
+                    },
+                )?;
+                Ok::<_, BackendError>((staged, base.entry, base.document, doc_bytes, next_pointers, verified_assets))
+            })
+            .await
+            .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}")))??;
         let committed = self
-            .publish_staged(staged, Some(base.entry), Some(expected), mutation, &request_hash, &verified_assets)
+            .publish_staged(staged, Some(base_entry), Some(expected), mutation, &request_hash, &verified_assets)
             .await?;
+        let mut verified_assets = verified_assets;
         for (asset_hash, kind) in next_pointers.values() {
             verified_assets.insert((asset_hash.clone(), *kind));
         }
@@ -1606,7 +1680,7 @@ impl WorkspaceStore {
             *self.delta_head.lock().await = Some(CachedDeltaHead {
                 opened: Opened {
                     entry: committed.clone(),
-                    document: base.document,
+                    document: base_document,
                 },
                 verified_assets,
                 pointer_assets: next_pointers,
@@ -1662,7 +1736,11 @@ impl WorkspaceStore {
         }
         let (old, verified_assets) = Self::head_with_assets(&mut tx, id, Some(expected)).await?;
         let old = old.ok_or_else(not_found)?;
-        let staged = StagedRevision::from_owned(old.document, old.entry.hash)?;
+        // Snapshot re-encoding for the trash/undelete revision runs on the
+        // blocking pool, off the SQLite driver thread.
+        let staged = tokio::task::spawn_blocking(move || StagedRevision::from_owned(old.document, old.entry.hash))
+            .await
+            .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Snapshot encode task failed: {e}")))??;
         let entry = Self::write_revision(
             &mut tx,
             staged,
@@ -1712,7 +1790,14 @@ impl WorkspaceStore {
             .ok_or_else(not_found)?;
         let (source, source_assets) = opened_with_assets(&mut tx, &row).await?;
         verified_assets.extend(source_assets);
-        let staged = StagedRevision::new(&source.document, source.entry.hash)?;
+        // Re-encode the restored revision on the blocking pool; the owned source
+        // document moves in and back out for the reply.
+        let (staged, source_document) = tokio::task::spawn_blocking(move || {
+            let staged = StagedRevision::new(&source.document, source.entry.hash)?;
+            Ok::<_, BackendError>((staged, source.document))
+        })
+        .await
+        .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Snapshot encode task failed: {e}")))??;
         let entry = Self::write_revision(
             &mut tx,
             staged,
@@ -1727,7 +1812,7 @@ impl WorkspaceStore {
         let _ = self.fold_wal().await;
         Ok(Opened {
             entry,
-            document: source.document,
+            document: source_document,
         })
     }
 }

@@ -201,6 +201,16 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       decryptString() { throw new Error('unavailable') },
     },
     shell: { showItemInFolder(target) { state.revealed.push(target) } },
+    // The Node host test never sets process.versions.electron, so NativePreparation
+    // keeps the worker_threads path; this stub only satisfies the named import.
+    utilityProcess: {
+      fork() {
+        const child = new EventEmitter()
+        child.postMessage = () => {}
+        child.kill = () => setImmediate(() => child.emit('exit', 0))
+        return child
+      },
+    },
     clipboard: {
       read: async()=>state.clipboardItems||[],
       write: async items=>{
@@ -278,6 +288,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
         return { entries: [...state.recoveries.values()], issues: state.recoveryIssues }
       if (method === 'recovery.read') return this.reply(state.recoveries.get(params.recoveryId))
       if (method === 'recovery.write') {
+        if (state.recoveryWriteWait) await state.recoveryWriteWait
         if (state.recoveries.size >= state.maxRecovery && !state.recoveries.has(params.recoveryId))
           throw Object.assign(new Error('full'), { code: 'RECOVERY_LIMIT' })
         state.recoveries.set(params.recoveryId, { ...params, hash: 'snapshot-hash' })
@@ -299,8 +310,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("from './render-terminal-diagnostics.mjs'", `from ${JSON.stringify(new URL('../src/render-terminal-diagnostics.mjs', import.meta.url).href)}`)
   source = source.replace("from './pet/host.mjs'", `from ${JSON.stringify(new URL('../src/pet/host.mjs', import.meta.url).href)}`)
@@ -671,6 +682,38 @@ test('catalog, pending file and recovery publish documents decoded by the real w
       assert.equal(result.documentJson, JSON.stringify(document), name)
     }
   } finally { await state.dispose() }
+})
+
+test('recovery writes allow file saves and fence workspace and recovery transitions', async () => {
+  const state = await host()
+  let release
+  try {
+    state.open.push({ canceled: false, filePaths: ['/tmp/active.fd'] })
+    const current = await state.invoke('open')
+    assert.equal((await state.invoke('document-accept', { handle: current.handle })).status, 'ok')
+    state.recoveryWriteWait = new Promise(resolve => { release = resolve })
+    const write = state.invoke('recovery-write', { handle: current.handle, documentJson: '{}' })
+    await state.waitFor(() => state.requests.some(r => r.method === 'recovery.write'))
+
+    state.save.push({ canceled: false, filePath: '/tmp/active-copy.fd' })
+    const saved = await state.invoke('save', { handle: current.handle, documentJson: '{"name":"active"}' })
+    assert.equal(saved.status, 'ok')
+    assert.equal((await state.invoke('workspace-root-default')).code, 'BUSY')
+    assert.equal((await state.invoke('recovery-read')).code, 'BUSY')
+
+    // A trusted submission can still become obsolete while waiting for its lane.
+    const stale = state.invoke('recovery-write', { handle: current.handle, documentJson: '{}' })
+    const contents = state.window.webContents
+    const frame = contents.mainFrame
+    contents.mainFrame = { ...frame }
+    release()
+    assert.equal((await write).status, 'ok')
+    assert.equal((await stale).status, 'error')
+    assert.equal(state.requests.filter(r => r.method === 'recovery.write').length, 1)
+  } finally {
+    release?.()
+    await state.dispose()
+  }
 })
 
 test('accepted active capability survives many cancelled renderer-open replacements', async () => {

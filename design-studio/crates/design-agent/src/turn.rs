@@ -39,7 +39,7 @@ pub async fn run_turn(
     cancel: &AtomicBool,
     use_local_rules: bool,
 ) -> Result<TurnOutcome, String> {
-    run_turn_db(http, provider, message, earlier, ctx, prior, cancel, &crate::ccswitch::default_db(), use_local_rules).await
+    run_turn_db(http, provider, message, earlier, ctx, prior, cancel, &crate::ccswitch::default_db().await, use_local_rules).await
 }
 
 pub async fn run_turn_db(

@@ -42,7 +42,9 @@ use crate::usage::{estimate_cost_usd, now_ms, UsageCallRecord, UsageLedger};
 pub struct ImageAttachment {
     pub mime_type: String,
     /// Raw base64 payload (without `data:...;base64,` prefix) or full data URL.
-    pub data: String,
+    /// Shared behind an `Arc` so masking/failover clones of a request never copy
+    /// a multi-megabyte image payload; only the refcount moves.
+    pub data: Arc<str>,
 }
 
 impl ImageAttachment {
@@ -54,12 +56,12 @@ impl ImageAttachment {
             }
         }
         let mime = if self.mime_type.is_empty() { "image/png" } else { self.mime_type.as_str() };
-        (mime, self.data.as_str())
+        (mime, self.data.as_ref())
     }
 
     fn as_data_url(&self) -> String {
         if self.data.starts_with("data:") {
-            self.data.clone()
+            self.data.to_string()
         } else {
             let (mime, b64) = self.clean_base64();
             format!("data:{mime};base64,{b64}")
@@ -342,6 +344,9 @@ pub async fn run_routed_stream_step(
 
     let primary_name = candidates[0].name.clone();
     let total_candidates = candidates.len();
+    // Share one request across every fallback candidate. Image payloads live
+    // behind `Arc<str>`, so masking clones never copy the base64 bytes.
+    let request = Arc::new(request);
 
     for (cand_idx, candidate) in candidates.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -359,8 +364,26 @@ pub async fn run_routed_stream_step(
             || (config.privacy.skip_localhost && is_local_url(&candidate.base_url));
 
         let (effective_req, restore_map, redacted_count) = if config.privacy.enabled && !is_local_target {
-            let (masked_req, rmap, rcount, blocked) =
-                mask_request_for_cloud(&request, &config.privacy, &known_secrets, privacy_salt);
+            // Secret-redaction scanning is CPU-heavy (it walks every outbound
+            // string); run it on the blocking pool, off the async workers.
+            let req = Arc::clone(&request);
+            let cfg = config.privacy.clone();
+            let secrets = known_secrets.clone();
+            let masked = tokio::task::spawn_blocking(move || {
+                mask_request_for_cloud(&req, &cfg, &secrets, privacy_salt)
+            })
+            .await;
+            let (masked_req, rmap, rcount, blocked) = match masked {
+                Ok(out) => out,
+                Err(e) => {
+                    let _ = emit_sse(&tx, &StreamEvent::Error {
+                        code: "internal".into(),
+                        status: None,
+                        message: format!("外发保护处理失败：{e}"),
+                    }).await;
+                    return;
+                }
+            };
             if !blocked.is_empty() {
                 let msg = format!(
                     "外发保护已拦截：检测到设为拦截的敏感凭据（{}），请求未发往云端。可在「设置 → 路由与外发保护」调整动作。",
@@ -393,9 +416,9 @@ pub async fn run_routed_stream_step(
                 }).await;
                 return;
             }
-            (masked_req, rmap, rcount)
+            (Arc::new(masked_req), rmap, rcount)
         } else {
-            (request.clone(), HashMap::new(), 0)
+            (Arc::clone(&request), HashMap::new(), 0)
         };
 
         let (inner_tx, mut inner_rx) = mpsc::channel::<StreamEvent>(64);
@@ -584,7 +607,7 @@ pub async fn run_stream_step(
 ) {
     let (inner_tx, mut inner_rx) = mpsc::channel::<StreamEvent>(64);
     tokio::spawn(async move {
-        run_provider_events(http, provider, request, cancel, switch_db, inner_tx).await;
+        run_provider_events(http, provider, Arc::new(request), cancel, switch_db, inner_tx).await;
     });
     while let Some(ev) = inner_rx.recv().await {
         if !emit_sse(&tx, &ev).await {
@@ -596,7 +619,7 @@ pub async fn run_stream_step(
 async fn run_provider_events(
     http: reqwest::Client,
     provider: Provider,
-    request: ChatStreamRequest,
+    request: Arc<ChatStreamRequest>,
     cancel: Arc<AtomicBool>,
     switch_db: std::path::PathBuf,
     tx: mpsc::Sender<StreamEvent>,

@@ -7,6 +7,7 @@ import { inflateSync } from 'node:zlib'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
 
 const STREAM_VALIDATE_BYTES = 4 * 1024 * 1024
+const RAW_RESPONSE_BYTES = 32 * 1024
 
 function isHex(b) {
   return (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
@@ -65,9 +66,9 @@ function scanJsonNumber(buf, i) {
   return i
 }
 
-function assertValidJsonObjectBytes(buf, limit) {
+function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false) {
   if (buf.length > limit) throw Error('Document exceeds the available working-memory allowance')
-  if (buf.length < STREAM_VALIDATE_BYTES) {
+  if (!locateResponseDocument && buf.length < STREAM_VALIDATE_BYTES) {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf)
     let parsed
     try { parsed = JSON.parse(text) } catch { throw Error('Invalid document') }
@@ -91,18 +92,42 @@ function assertValidJsonObjectBytes(buf, limit) {
   const stack = [1]
   // 0: obj first key or '}', 1: obj key, 2: obj ':', 3: arr first val or ']', 4: val, 5: after val
   let state = 0
+  // Only the envelope's result and that object's document can select a span.
+  // Duplicate keys retain the ordinary decoder's behavior.
+  let nextField, resultObject = false, seenResult = false, seenDocument = false, duplicate = false
+  let documentStart = -1, documentEnd = -1
+  const closeContainer = () => {
+    if (stack.length === 3 && documentStart >= 0 && documentEnd < 0) documentEnd = i + 1
+    if (stack.length === 2) resultObject = false
+    i++
+    stack.pop()
+    state = 5
+  }
   i++
   while (stack.length > 0) {
     i = skipWs(i)
     if (i >= len) throw Error('Invalid document')
     const c = buf[i]
     if (state === 0) {
-      if (c === 0x7d) { i++; stack.pop(); state = 5; continue }
+      if (c === 0x7d) { closeContainer(); continue }
       state = 1
     }
     if (state === 1) {
       if (c !== 0x22) throw Error('Invalid document')
+      const start = i
       i = scanJsonString(buf, i + 1)
+      if (locateResponseDocument && (stack.length === 1 || (stack.length === 2 && resultObject))) {
+        const key = JSON.parse(buf.toString('utf8', start, i))
+        if (stack.length === 1 && key === 'result') {
+          duplicate ||= seenResult
+          seenResult = true
+          nextField = 'result'
+        } else if (stack.length === 2 && key === 'document') {
+          duplicate ||= seenDocument
+          seenDocument = true
+          nextField = 'document'
+        }
+      }
       state = 2
       continue
     }
@@ -113,10 +138,13 @@ function assertValidJsonObjectBytes(buf, limit) {
       continue
     }
     if (state === 3) {
-      if (c === 0x5d) { i++; stack.pop(); state = 5; continue }
+      if (c === 0x5d) { closeContainer(); continue }
       state = 4
     }
     if (state === 4) {
+      if (nextField === 'result' && c === 0x7b) resultObject = true
+      if (nextField === 'document' && c === 0x7b && documentStart < 0) documentStart = i
+      nextField = undefined
       if (c === 0x7b) {
         if (stack.length >= 2048) throw Error('Invalid document')
         stack.push(1); i++; state = 0; continue
@@ -145,15 +173,16 @@ function assertValidJsonObjectBytes(buf, limit) {
     const top = stack[stack.length - 1]
     if (top === 1) {
       if (c === 0x2c) { i++; state = 1; continue }
-      if (c === 0x7d) { i++; stack.pop(); state = 5; continue }
+      if (c === 0x7d) { closeContainer(); continue }
       throw Error('Invalid document')
     } else {
       if (c === 0x2c) { i++; state = 4; continue }
-      if (c === 0x5d) { i++; stack.pop(); state = 5; continue }
+      if (c === 0x5d) { closeContainer(); continue }
       throw Error('Invalid document')
     }
   }
   if (skipWs(i) !== len) throw Error('Invalid document')
+  if (!duplicate && documentEnd > documentStart) return { start: documentStart, end: documentEnd }
 }
 
 function postOwnedFrame(id, wireBytes, frame) {
@@ -221,8 +250,20 @@ parentPort.on('message', (message) => {
       const bytes = parts.length === 1
         ? Buffer.from(parts[0].buffer, parts[0].byteOffset, total)
         : Buffer.concat(parts, total)
-      const text = bytes.toString('utf8')
-      const response = JSON.parse(text)
+      const span = bytes.length >= RAW_RESPONSE_BYTES
+        ? assertValidJsonObjectBytes(bytes, DOCUMENT_TRANSFER_BYTES, true)
+        : null
+      if (span) {
+        if (span.end - span.start > DOCUMENT_BYTE_LIMIT)
+          throw Error('Document exceeds the available working-memory allowance')
+        const shell = bytes.toString('utf8', 0, span.start) + 'null' + bytes.toString('utf8', span.end)
+        const response = JSON.parse(shell)
+        response.result.documentJson = bytes.toString('utf8', span.start, span.end)
+        delete response.result.document
+        parentPort.postMessage({ id: message.id, response })
+        return
+      }
+      const response = JSON.parse(bytes.toString('utf8'))
       const document = response?.result?.document
       if (document && typeof document === 'object' && !Array.isArray(document)) {
         response.result.documentJson = JSON.stringify(document)

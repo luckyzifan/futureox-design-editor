@@ -10,14 +10,101 @@
 //! Reads go through the bundled SQLite library in this process, so no host has
 //! to ship a `sqlite3` command-line tool.
 
+#[cfg(unix)]
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+#[cfg(any(test, not(unix)))]
+use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
-use sqlx::{AssertSqlSafe, Column, Connection, Row, Sqlite, TypeInfo, ValueRef};
+#[cfg(unix)]
+use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::{AssertSqlSafe, Column, Row, Sqlite, TypeInfo, ValueRef};
 
 use crate::providers::{Provider, ProviderKind, Wire};
+
+/// Warm connections can only be reused while the database still has the same file identity.
+#[cfg(unix)]
+struct CachedPool {
+    identity: (u64, u64),
+    pool: SqlitePool,
+}
+
+#[cfg(unix)]
+static POOL_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedPool>>> = OnceLock::new();
+#[cfg(unix)]
+const MAX_CACHED_POOLS: usize = 4;
+
+#[cfg(unix)]
+async fn database_identity(db: &Path) -> Result<(u64, u64), String> {
+    let path = db.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        std::fs::metadata(path).map(|metadata| (metadata.dev(), metadata.ino()))
+    })
+    .await
+    .map_err(|error| format!("sqlite: {error}"))?
+    .map_err(|error| format!("sqlite: {error}"))
+}
+
+#[cfg(unix)]
+async fn read_pool(db: &Path) -> Result<SqlitePool, String> {
+    let identity = database_identity(db).await?;
+    let cache = POOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(existing) = cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(db)
+        && existing.identity == identity
+    {
+        return Ok(existing.pool.clone());
+    }
+    let options = SqliteConnectOptions::new()
+        .filename(db)
+        .read_only(true)
+        .create_if_missing(false);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(2)
+        .min_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_with(options)
+        .await
+        .map_err(|error| format!("sqlite: {error}"))?;
+    if database_identity(db).await? != identity {
+        return Ok(pool);
+    }
+    let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(existing) = guard.get(db)
+        && existing.identity == identity
+    {
+        return Ok(existing.pool.clone());
+    }
+    let replaced = guard.remove(db);
+    let evicted = if guard.len() >= MAX_CACHED_POOLS {
+        let key = guard.keys().next().cloned();
+        key.and_then(|path| guard.remove(&path))
+    } else {
+        None
+    };
+    guard.insert(
+        db.to_path_buf(),
+        CachedPool {
+            identity,
+            pool: pool.clone(),
+        },
+    );
+    drop(guard);
+    // Active snapshots keep their pool alive until the current read completes.
+    drop((replaced, evicted));
+    Ok(pool)
+}
 
 #[derive(Clone)]
 pub struct Profile {
@@ -112,7 +199,7 @@ impl Catalog {
     }
 }
 
-pub fn default_db() -> PathBuf {
+pub async fn default_db() -> PathBuf {
     if let Ok(path) = std::env::var("CCSWITCH_DB") {
         return PathBuf::from(path);
     }
@@ -140,16 +227,26 @@ pub fn default_db() -> PathBuf {
                 .join("cc-switch.db"),
         );
     }
-    candidates
-        .iter()
-        .find(|path| path.exists())
-        .cloned()
-        .unwrap_or(legacy)
+    // Filesystem existence probing is blocking I/O; keep it off the async workers.
+    let fallback = legacy.clone();
+    tokio::task::spawn_blocking(move || {
+        candidates
+            .iter()
+            .find(|path| path.exists())
+            .cloned()
+            .unwrap_or(legacy)
+    })
+    .await
+    .unwrap_or(fallback)
 }
 
 pub async fn load_catalog(db: &Path) -> Catalog {
     let database = db.display().to_string();
-    if !db.exists() {
+    let owned = db.to_path_buf();
+    let exists = tokio::task::spawn_blocking(move || owned.exists())
+        .await
+        .unwrap_or(false);
+    if !exists {
         return Catalog {
             database,
             detail: format!("CC Switch database is not at {}", db.display()),
@@ -201,11 +298,15 @@ pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> 
 async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
     // Inspect and query the same read-only snapshot, even if CC Switch updates
     // the schema or replaces the database while a catalog is loading.
+    #[cfg(unix)]
+    let pool = read_pool(db).await?;
+    #[cfg(not(unix))]
     let mut connection = open(db).await?;
-    let mut snapshot = connection
-        .begin()
-        .await
-        .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    let transaction = pool.begin().await;
+    #[cfg(not(unix))]
+    let transaction = connection.begin().await;
+    let mut snapshot = transaction.map_err(|error| error.to_string())?;
     let columns =
         sqlx::query_scalar::<Sqlite, String>("SELECT name FROM pragma_table_info('providers')")
             .fetch_all(&mut *snapshot)
@@ -405,6 +506,7 @@ async fn sqlite_json(connection: &mut SqliteConnection, sql: &str) -> Result<Vec
 }
 
 /// Read the existing catalog without creating or changing its database.
+#[cfg(any(test, not(unix)))]
 async fn open(db: &Path) -> Result<SqliteConnection, String> {
     let options = SqliteConnectOptions::new()
         .filename(db)
@@ -579,6 +681,27 @@ mod tests {
         assert_eq!(profiles[0].name, "Legacy");
         assert!(!profiles[0].current);
         assert!(!profiles[0].routed());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cached_catalog_reads_the_replaced_database() {
+        let dir = std::env::temp_dir().join(format!("ccswitch-replace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("cc-switch.db");
+        let replacement = dir.join("replacement.db");
+        write_test_db(
+            &db,
+            "CREATE TABLE providers (id TEXT, name TEXT); INSERT INTO providers VALUES ('a', 'First');",
+        ).await;
+        write_test_db(
+            &replacement,
+            "CREATE TABLE providers (id TEXT, name TEXT); INSERT INTO providers VALUES ('b', 'Second');",
+        ).await;
+        assert_eq!(read_rows(&db).await.unwrap()[0].id, "a");
+        std::fs::rename(&replacement, &db).unwrap();
+        assert_eq!(read_rows(&db).await.unwrap()[0].id, "b");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
