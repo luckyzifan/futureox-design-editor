@@ -3,7 +3,7 @@ import { Editor } from './engine'
 import { blank, node, defaultSizing, defaultTextStyle } from './model'
 import { dispatchEditorCommand } from './editor-commands'
 import { dispatchEditorShortcut } from './editor-shortcuts'
-import { rulersToggleEvent, selectAllCanvasIds, selectAllForceCanvasIds, selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
+import { rotateSelectionShortcutEvent, rulersToggleEvent, selectAllCanvasIds, selectAllForceCanvasIds, selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { selectionMetric } from './selection-properties'
 import { resolveShortcut, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { shortcutPreference } from './shortcut-preference'
@@ -167,5 +167,24 @@ describe('ruler toggle key follows the active preset (Figma ⇧R, Sketch ⌃R)',
   })
   test.each(['windows', 'linux'] as const)('Control+R on %s remains available to the host', platform => {
     expect(rulersToggleEvent({ code: 'KeyR', metaKey: false, ctrlKey: true, shiftKey: false, altKey: false }, { profile: 'sketch-like', platform })).toBe(false)
+  })
+})
+
+describe('Sketch rotation shortcut', () => {
+  const event = { code: 'KeyR', metaKey: true, ctrlKey: true, shiftKey: false, altKey: false }
+  test('macOS Sketch owns Ctrl+Cmd+R', () => {
+    expect(rotateSelectionShortcutEvent(event, { profile: 'sketch-like', platform: 'mac' })).toBe(true)
+  })
+  test.each([
+    [{ profile: 'figma-like', platform: 'mac' }, event],
+    [{ profile: 'sketch-like', platform: 'windows' }, event],
+    [{ profile: 'sketch-like', platform: 'linux' }, event],
+    [{ profile: 'sketch-like', platform: 'mac' }, { ...event, metaKey: false }],
+    [{ profile: 'sketch-like', platform: 'mac' }, { ...event, ctrlKey: false }],
+    [{ profile: 'sketch-like', platform: 'mac' }, { ...event, altKey: true }],
+    [{ profile: 'sketch-like', platform: 'mac' }, { ...event, shiftKey: true }],
+    [{ profile: 'sketch-like', platform: 'mac' }, { ...event, code: 'KeyT' }],
+  ] as const)('other layouts, modifiers and keys stay unclaimed', (context, input) => {
+    expect(rotateSelectionShortcutEvent(input, context)).toBe(false)
   })
 })
