@@ -299,7 +299,10 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
     row('toggle-pixel-grid', '像素网格', 'Pixel grid', 'view', { checked: !!editor.state.pixelGrid }),
-    row('toggle-outlines', '轮廓', 'Outlines', 'view', { checked: !!editor.state.outlines, shortcut: menuShortcut('toggle-outlines', context, 'Mod+Y') }),
+    row('toggle-outlines', '轮廓', 'Outlines', 'view', {
+      checked: !!editor.state.outlines,
+      shortcut: menuShortcut('toggle-outlines', context, context.platform === 'mac' ? 'Mod+Shift+O' : 'Mod+Y'),
+    }),
     row('toggle-pixel-snapping', '对齐像素网格', 'Snap to pixel grid', 'view', { checked: !!editor.state.snapPixels }),
     row('zoom-fit', '缩放至全部', 'Zoom to fit', 'zoom'),
     row('zoom-100', '缩放至 100%', 'Zoom to 100%', 'zoom'),
