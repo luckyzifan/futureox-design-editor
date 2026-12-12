@@ -33,6 +33,21 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     }
     assert_eq!(nodes[1]["parentIndex"]["position"], "!");
     nodes[1]["parentIndex"]["position"] = json!("p000000");
+    // dbbf3187b gives these eight nested artboards their default white
+    // background. Verify each field before restoring its historical value.
+    let white = json!([{
+        "type": "SOLID", "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
+        "opacity": 1.0, "visible": true, "blendMode": "NORMAL"
+    }]);
+    for id in [76, 106, 158, 225, 265, 348, 526, 554] {
+        let frame = nodes
+            .iter_mut()
+            .find(|node| node["guid"] == json!({"sessionID": 1, "localID": id}))
+            .expect("nested artboard");
+        assert_eq!(frame["type"], "FRAME");
+        assert_eq!(frame["fillPaints"], white);
+        frame["fillPaints"] = json!([]);
+    }
     let mut legacy =
         include_bytes!("../../../../testing/fixtures/regression/fig-v106-schema-1cf04ce62.bin")
             .to_vec();

@@ -127,6 +127,22 @@ test('the panel exposes the four new optional fields and stays minimal until edi
   expect(JSON.parse(JSON.stringify(f.editor.state.doc.nodes[f.text.id].textStyle ?? {}))).not.toHaveProperty('features')
 })
 
+test('the wrap selector authors Pretty on a fixed-width layer and undo restores its original policy', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.update([f.text.id], { textStyle: { ...defaultTextStyle(), wrap: true } })
+  const before = f.editor.state.doc
+  const select = find(panel(f, h), byLabel('换行方式'))
+  expect(find(select, option => option.type === 'option' && option.props.value === 'pretty')).toBeTruthy()
+  select.props.onChange({ currentTarget: { value: 'pretty' } })
+  const updated = f.editor.state.doc
+  expect(updated.schemaVersion).toBeGreaterThanOrEqual(37)
+  expect(updated.nodes[f.text.id].textStyle?.wrapStyle).toBe('pretty')
+  expect(find(panel(f, h), byLabel('换行方式')).props.value).toBe('pretty')
+  f.editor.undo()
+  expect(f.editor.state.doc).toEqual(before)
+})
+
 test('features commits trimmed non-empty toggles and flags over-limit drafts inline', async () => {
   await loadFontFixture()
   const f = fixture(), h = harness()

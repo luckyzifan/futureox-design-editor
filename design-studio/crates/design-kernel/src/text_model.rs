@@ -42,7 +42,8 @@ pub struct TextStyle {
     pub line_height_auto: bool,
     pub letter_spacing: f64,
     pub wrap: bool,
-    /// Empty and `auto` keep greedy wrapping. `balance` evens line lengths
+    /// Empty and `auto` keep greedy wrapping. `pretty` avoids a lone final
+    /// word when it fits. `balance` evens line lengths
     /// the way Figma Wrap → Balance does, without changing the line count.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wrap_style: String,
@@ -182,7 +183,8 @@ impl Default for TextParagraph {
 }
 impl TextParagraph {
     pub fn fixed_line_height(&self) -> Option<f64> {
-        (self.minimum_line_height > 0. && (self.minimum_line_height - self.maximum_line_height).abs() <= 1e-9)
+        (self.minimum_line_height > 0.
+            && (self.minimum_line_height - self.maximum_line_height).abs() <= 1e-9)
             .then_some(self.minimum_line_height)
     }
 
@@ -236,7 +238,11 @@ pub struct TextRun {
     pub weight: Option<f32>,
     /// Schema 38. None inherits the layer axes. An explicit empty list
     /// disables inherited axes in this UTF-16 range. Weight stays separate.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_run_variations")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_run_variations"
+    )]
     pub variations: Option<Vec<TextVariation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
@@ -286,7 +292,11 @@ impl SketchSourceNames {
 pub fn sketch_source_names_by_node(document: &Document) -> BTreeMap<String, SketchSourceNames> {
     let mut names = BTreeMap::new();
     if let Some(system) = &document.design_system {
-        if let Some(metadata) = system.sketch_containers.get("nodeMetadata").and_then(serde_json::Value::as_object) {
+        if let Some(metadata) = system
+            .sketch_containers
+            .get("nodeMetadata")
+            .and_then(serde_json::Value::as_object)
+        {
             for (id, entry) in metadata {
                 let raw = entry
                     .get("bindings")
@@ -317,7 +327,11 @@ pub fn sketch_source_names_by_node(document: &Document) -> BTreeMap<String, Sket
             }
             names.insert(
                 id.clone(),
-                SketchSourceNames { style, runs, fallbacks: Vec::new() },
+                SketchSourceNames {
+                    style,
+                    runs,
+                    fallbacks: Vec::new(),
+                },
             );
         }
     }
@@ -342,8 +356,9 @@ impl TextStyle {
     }
 
     pub fn has_fixed_line_height(&self) -> bool {
-        !self.line_height_auto && (self.line_height_pixels.is_some()
-            || (self.line_height > 0. && (self.line_height - 1.35).abs() > 1e-9))
+        !self.line_height_auto
+            && (self.line_height_pixels.is_some()
+                || (self.line_height > 0. && (self.line_height - 1.35).abs() > 1e-9))
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -355,20 +370,33 @@ impl TextStyle {
             || !(1. ..=1000.).contains(&self.weight)
             || !self.line_height.is_finite()
             || !(0.1..=10.).contains(&self.line_height)
-            || self.line_height_pixels.is_some_and(|height| !(0.1..=40960.).contains(&height))
-            || !["", "nearest-point", "sketch-font-leading", "sketch-fixed-advance", "figma-pixel-leading", "figma-font-metrics"]
-                .contains(&self.line_box_baseline.as_str())
+            || self
+                .line_height_pixels
+                .is_some_and(|height| !(0.1..=40960.).contains(&height))
+            || ![
+                "",
+                "nearest-point",
+                "sketch-font-leading",
+                "sketch-fixed-advance",
+                "figma-pixel-leading",
+                "figma-font-metrics",
+            ]
+            .contains(&self.line_box_baseline.as_str())
             || !self.letter_spacing.is_finite()
             || self.letter_spacing.abs() > 1000.
             || !self.paragraph_spacing.is_finite()
             || !(0. ..=10000.).contains(&self.paragraph_spacing)
-            || self.list_spacing.is_some_and(|spacing| !(0. ..=10000.).contains(&spacing))
+            || self
+                .list_spacing
+                .is_some_and(|spacing| !(0. ..=10000.).contains(&spacing))
             || !self.paragraph_indent.is_finite()
             || self.paragraph_indent.abs() > 10000.
             || !["start", "center", "end", "justify"].contains(&self.align.as_str())
-            || !["", "auto", "balance"].contains(&self.wrap_style.as_str())
+            || !["", "auto", "balance", "pretty"].contains(&self.wrap_style.as_str())
             || !["", "none", "ending"].contains(&self.truncation.as_str())
-            || self.max_lines.is_some_and(|lines| !(1..=10_000).contains(&lines))
+            || self
+                .max_lines
+                .is_some_and(|lines| !(1..=10_000).contains(&lines))
             || !["auto", "ltr", "rtl"].contains(&self.direction.as_str())
             || !["horizontal", "vertical"].contains(&self.writing_mode.as_str())
             || self.features.len() > 16
@@ -395,20 +423,28 @@ impl TextStyle {
         Ok(())
     }
 }
-fn read_run_variations<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Vec<TextVariation>>, D::Error> {
+fn read_run_variations<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<TextVariation>>, D::Error> {
     let axes = Vec::<TextVariation>::deserialize(input)?;
     if !valid_run_variations(&axes) {
-        return Err(serde::de::Error::custom("Invalid font variations in text range"));
+        return Err(serde::de::Error::custom(
+            "Invalid font variations in text range",
+        ));
     }
     Ok(Some(axes))
 }
 
 pub fn valid_run_variations(axes: &[TextVariation]) -> bool {
-    axes.len() <= 16 && axes.iter().enumerate().all(|(i, v)| {
-        v.tag.len() == 4 && v.tag.bytes().all(|b| b.is_ascii_alphanumeric()) && v.tag != "wght"
-            && v.value.is_finite() && v.value.abs() <= 10_000.
-            && !axes[..i].iter().any(|other| other.tag == v.tag)
-    })
+    axes.len() <= 16
+        && axes.iter().enumerate().all(|(i, v)| {
+            v.tag.len() == 4
+                && v.tag.bytes().all(|b| b.is_ascii_alphanumeric())
+                && v.tag != "wght"
+                && v.value.is_finite()
+                && v.value.abs() <= 10_000.
+                && !axes[..i].iter().any(|other| other.tag == v.tag)
+        })
 }
 
 pub fn validate_node(node: &Node) -> Result<(), String> {
@@ -433,7 +469,10 @@ pub fn validate_node(node: &Node) -> Result<(), String> {
             p.validate()?;
         }
         if run.start < end
-            || run.variations.as_deref().is_some_and(|axes| !valid_run_variations(axes))
+            || run
+                .variations
+                .as_deref()
+                .is_some_and(|axes| !valid_run_variations(axes))
             || run.features.as_deref().is_some_and(|fs| {
                 fs.len() > 16 || fs.iter().any(|f| rustybuzz::Feature::from_str(f).is_err())
             })

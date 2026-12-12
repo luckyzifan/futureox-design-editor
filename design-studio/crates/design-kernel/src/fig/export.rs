@@ -117,6 +117,14 @@ fn guid_json(pair: (u32, u32)) -> Value {
     json!({ "sessionID": pair.0, "localID": pair.1 })
 }
 
+fn fig_wrap_style(style: &str) -> Option<&'static str> {
+    match style {
+        "balance" => Some("BALANCE"),
+        "pretty" => Some("PRETTY"),
+        _ => None,
+    }
+}
+
 fn unrepresentable_text_style(style: &crate::font::TextStyle) -> Option<&'static str> {
     if !style.writing_mode.is_empty() && style.writing_mode != "horizontal" {
         return Some("vertical writing mode");
@@ -136,7 +144,10 @@ fn unrepresentable_text_style(style: &crate::font::TextStyle) -> Option<&'static
     if !style.list.is_empty() && style.list != "none" {
         return Some("a text list");
     }
-    if !matches!(style.wrap_style.as_str(), "" | "auto" | "balance") {
+    if !matches!(
+        style.wrap_style.as_str(),
+        "" | "auto" | "balance" | "pretty"
+    ) {
         return Some("this text wrap");
     }
     if !matches!(style.truncation.as_str(), "" | "none" | "ending") {
@@ -1716,8 +1727,8 @@ impl<'a> FigExporter<'a> {
             };
             node.insert("textCase".into(), json!(case));
         }
-        if style.wrap_style == "balance" {
-            node.insert("textWrapStyle".into(), json!("BALANCE"));
+        if let Some(wrap) = fig_wrap_style(&style.wrap_style) {
+            node.insert("textWrapStyle".into(), json!(wrap));
         }
         if style.truncation == "ending" || style.max_lines.is_some() {
             node.insert("textTruncation".into(), json!("ENDING"));
@@ -2684,8 +2695,8 @@ impl<'a> FigExporter<'a> {
         if style.truncation == "ending" || style.max_lines.is_some() {
             m.insert("textTruncation".into(), json!("ENDING"));
         }
-        if style.wrap_style == "balance" {
-            m.insert("textWrapStyle".into(), json!("BALANCE"));
+        if let Some(wrap) = fig_wrap_style(&style.wrap_style) {
+            m.insert("textWrapStyle".into(), json!(wrap));
         }
         if let Some(spacing) = style.list_spacing {
             m.insert("listSpacing".into(), json!(spacing));
@@ -3196,22 +3207,27 @@ impl<'a> FigExporter<'a> {
         }
     }
 
-    fn resolve_override_guid_path(&self, root_comp_id: &str, key_path: &str) -> Option<Vec<Value>> {
+    fn resolve_override_guid_path(
+        &self,
+        root_comp_id: &str,
+        key_path: &str,
+    ) -> Option<(Vec<Value>, &'a Node)> {
+        let mut target = self.doc.nodes.get(root_comp_id)?;
         if key_path == "$root" {
-            return Some(Vec::new());
+            return Some((Vec::new(), target));
         }
         let mut cur_comp = root_comp_id;
         let segments: Vec<&str> = key_path.split('/').collect();
         let mut out = Vec::with_capacity(segments.len());
         for (idx, seg) in segments.iter().enumerate() {
-            let found = self.find_template_member(cur_comp, seg)?;
-            let gid = *self.node_guids.get(&found.id)?;
+            target = self.find_template_member(cur_comp, seg)?;
+            let gid = *self.node_guids.get(&target.id)?;
             out.push(guid_json(gid));
             if idx + 1 < segments.len() {
-                cur_comp = &found.instance.as_ref()?.component_id;
+                cur_comp = &target.instance.as_ref()?.component_id;
             }
         }
-        Some(out)
+        Some((out, target))
     }
 
     fn find_template_member(&self, comp_id: &str, key: &str) -> Option<&'a Node> {
@@ -3236,15 +3252,21 @@ impl<'a> FigExporter<'a> {
     ) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for (path, fields) in overrides {
-            let guids = self
-                .resolve_override_guid_path(comp_id, path)
-                .ok_or_else(|| {
-                    Error::Unsupported(format!("FIG cannot locate component override {path}"))
-                })?;
+            let (guids, target) =
+                self.resolve_override_guid_path(comp_id, path)
+                    .ok_or_else(|| {
+                        Error::Unsupported(format!("FIG cannot locate component override {path}"))
+                    })?;
             if let Some(key) = fields.keys().find(|k| {
                 !matches!(
                     k.as_str(),
-                    "name" | "visible" | "opacity" | "text" | "swapComponent" | "fills"
+                    "name"
+                        | "visible"
+                        | "opacity"
+                        | "text"
+                        | "swapComponent"
+                        | "fills"
+                        | "textStyle"
                 )
             }) {
                 return Err(Error::Unsupported(format!(
@@ -3264,6 +3286,24 @@ impl<'a> FigExporter<'a> {
             }
             if let Some(txt) = fields.get("text").and_then(Value::as_str) {
                 ov.insert("textData".into(), json!({ "characters": txt }));
+            }
+            if let Some(value) = fields.get("textStyle") {
+                let unsupported = || {
+                    Error::Unsupported(format!(
+                        "FIG cannot preserve component override {path}.textStyle"
+                    ))
+                };
+                let mut style: crate::font::TextStyle =
+                    serde_json::from_value(value.clone()).map_err(|_| unsupported())?;
+                style.validate().map_err(|_| unsupported())?;
+                let mut base = target.text_style.as_deref().cloned().unwrap_or_default();
+                let wrap = fig_wrap_style(&style.wrap_style).unwrap_or("AUTO");
+                style.wrap_style.clear();
+                base.wrap_style.clear();
+                if target.kind != "text" || style != base {
+                    return Err(unsupported());
+                }
+                ov.insert("textWrapStyle".into(), json!(wrap));
             }
             if let Some(swap) = fields
                 .get("swapComponent")

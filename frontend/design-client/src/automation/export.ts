@@ -356,6 +356,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     parts.push({ css: `text-align:${style?.align ?? 'start'}`, scss: `text-align:${style?.align ?? 'start'}` })
     const white = `white-space:${style?.wrap ? 'pre-wrap' : 'pre'}`
     parts.push({ css: white, scss: white })
+    if (style?.wrap && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty')) {
+      const wrapping = `text-wrap:${style.wrapStyle}`
+      parts.push({ css: wrapping, scss: wrapping })
+    }
     if (style?.direction && style.direction !== 'auto') parts.push({ css: `direction:${style.direction}`, scss: `direction:${style.direction}` })
     if (style?.writingMode === 'vertical') parts.push({ css: 'writing-mode:vertical-rl', scss: 'writing-mode:vertical-rl' })
     if (style?.textCase && style.textCase !== 'original') {

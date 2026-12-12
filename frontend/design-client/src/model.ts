@@ -217,7 +217,7 @@ export function hasSchema22Features(d: DesignDocument): boolean {
 }
 export function hasSchema37Features(d: DesignDocument): boolean {
   const marked = (style: { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | null | undefined) =>
-    !!style && (style.wrapStyle === 'balance' || style.truncation === 'ending' || style.maxLines !== undefined)
+    !!style && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)
   return Object.values(d.nodes).some(node => marked(node.textStyle) ||
     Object.values(node.instance?.overrides || {}).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | undefined)))
     || Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked(style.value as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }))
@@ -593,8 +593,8 @@ export type TextStyle = {
   lineHeightAuto?: boolean
   letterSpacing: number
   wrap: boolean
-  /** Absent and `auto` keep greedy wrapping. `balance` evens the lines. */
-  wrapStyle?: 'auto' | 'balance'
+  /** Pretty keeps the paragraph prefix full and avoids a lone final word when it fits. */
+  wrapStyle?: 'auto' | 'balance' | 'pretty'
   /** Absent and `none` paint every line. `ending` draws a trailing ellipsis. */
   truncation?: 'none' | 'ending'
   /** Optional line-count cap when `truncation === 'ending'` (1..10000). */
@@ -1126,7 +1126,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   if (d.schemaVersion < 8 && (hasStrokeMarkers(featureDoc) || hasLayerExports(featureDoc))) throw new Error('描边端点需要设计文件版本 8')
   if (d.schemaVersion < 21 && hasSchema21Features(featureDoc)) throw new Error('片段字距或行高需要设计文件版本 21')
   if (d.schemaVersion < 33 && hasSchema33Features(featureDoc)) throw new Error('文字列表需要设计文件版本 33')
-  if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('平衡换行和末尾截断需要设计文件版本 37')
+  if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('文字换行样式和末尾截断需要设计文件版本 37')
   for (const style of Object.values(featureDoc.designSystem?.styles ?? {})) {
     if (style.sketchCorners !== undefined &&
         (d.schemaVersion < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners)))
@@ -1265,10 +1265,10 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (style.lineHeightPixels !== undefined && !finite(style.lineHeightPixels, 0.1, 40960)) ||
         !finite(style.letterSpacing, -1000, 1000) ||
         typeof style.wrap !== 'boolean' ||
-        (style.wrapStyle !== undefined && style.wrapStyle !== 'auto' && style.wrapStyle !== 'balance') ||
+        (style.wrapStyle !== undefined && style.wrapStyle !== 'auto' && style.wrapStyle !== 'balance' && style.wrapStyle !== 'pretty') ||
         (style.truncation !== undefined && style.truncation !== 'none' && style.truncation !== 'ending') ||
         (style.maxLines !== undefined && (!Number.isInteger(style.maxLines) || style.maxLines < 1 || style.maxLines > 10000)) ||
-        (d.schemaVersion < 37 && (style.wrapStyle === 'balance' || style.truncation === 'ending' || style.maxLines !== undefined)) ||
+        (d.schemaVersion < 37 && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)) ||
         !['start', 'center', 'end', 'justify'].includes(style.align) ||
         !['top','center','bottom'].includes(style.verticalAlign ?? 'top') ||
         !['auto', 'ltr', 'rtl'].includes(style.direction) ||

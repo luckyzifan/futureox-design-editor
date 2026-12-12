@@ -406,13 +406,17 @@ export function TextStylePanel({
               checked={style.wrap}
               onChange={(e) => update({ wrap: e.target.checked })}
             />{tr("按文本框宽度换行")}</label>
-          {(uiMode === 'figma' || style.wrapStyle === 'balance') && style.wrap && <label className="labeled-select">{tr('换行方式')}<select
+          {(uiMode === 'figma' || style.wrapStyle === 'balance' || style.wrapStyle === 'pretty') && style.wrap && <label className="labeled-select">{tr('换行方式')}<select
             aria-label={tr('换行方式')}
-            value={style.wrapStyle === 'balance' ? 'balance' : 'auto'}
-            onChange={(event) => update({ wrapStyle: event.target.value === 'balance' ? 'balance' : undefined })}
+            value={style.wrapStyle ?? 'auto'}
+            onChange={(event) => {
+              const value = event.currentTarget.value
+              update({ wrapStyle: value === 'balance' || value === 'pretty' ? value : undefined })
+            }}
           >
             <option value="auto">{tr('自动')}</option>
             <option value="balance">{tr('平衡')}</option>
+            <option value="pretty">{tr('避免末行孤词')}</option>
           </select></label>}
           {(uiMode === 'figma' || style.truncation === 'ending') && <label className="check-row">
             <input

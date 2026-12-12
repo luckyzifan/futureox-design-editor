@@ -17,13 +17,12 @@ use std::{
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
+mod pretty_wrap;
 pub use crate::text_model::{
-    valid_run_variations, validate_node, FontResource, SketchSourceNames, TextCase, TextParagraph,
-    TextRun, TextStyle, TextVariation, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID,
+    FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
+    TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
 };
-use crate::text_model::{
-    sketch_source_names_by_node, valid_font_id, TextMetrics, TextSize,
-};
+use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
 
 /// Inspect only the selected file. Browser/local file imports use these face
 /// indices instead of assuming a collection's first face matches its name.
@@ -141,7 +140,10 @@ struct LocalFonts {
 }
 
 fn host_font_id(digest: [u8; 32], index: u32) -> String {
-    let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     format!("{HOST_FONT_ID_PREFIX}{hex}-{index}")
 }
 
@@ -175,8 +177,12 @@ pub(crate) fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Optio
     for id in ids {
         let mut fallback = None;
         for name in face.names().into_iter().filter(|name| name.name_id == *id) {
-            let Some(text) = name.to_string() else { continue };
-            let Some(text) = checked_face_name(&text) else { continue };
+            let Some(text) = name.to_string() else {
+                continue;
+            };
+            let Some(text) = checked_face_name(&text) else {
+                continue;
+            };
             if name.language_id == 0x0409 {
                 return Some(text.into());
             }
@@ -191,7 +197,9 @@ pub(crate) fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Optio
     for id in ids {
         let mut fallback = None;
         for name in face.names().into_iter().filter(|name| name.name_id == *id) {
-            let Some(text) = ascii_mac_roman_name(name) else { continue };
+            let Some(text) = ascii_mac_roman_name(name) else {
+                continue;
+            };
             if name.language_id == 0 {
                 return Some(text.into());
             }
@@ -233,11 +241,17 @@ fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
     face_name_key_set(
         face_name_value(
             face,
-            &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+            &[
+                ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                ttf_parser::name_id::FAMILY,
+            ],
         ),
         face_name_value(
             face,
-            &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+            &[
+                ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY,
+                ttf_parser::name_id::SUBFAMILY,
+            ],
         ),
         face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME]),
     )
@@ -288,7 +302,9 @@ fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
     let mut cursor = 6usize;
     if version == 1 {
         let languages = usize::from(read_be_u16(table, cursor)?);
-        cursor = cursor.checked_add(2)?.checked_add(languages.checked_mul(4)?)?;
+        cursor = cursor
+            .checked_add(2)?
+            .checked_add(languages.checked_mul(4)?)?;
         if cursor > table.len() {
             return None;
         }
@@ -316,8 +332,12 @@ fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
         let name_id = read_be_u16(table, at + 6)?;
         let length = usize::from(read_be_u16(table, at + 8)?);
         let offset = usize::from(read_be_u16(table, at + 10)?);
-        let Some(end) = offset.checked_add(length) else { break };
-        let Some(raw) = storage.get(offset..end) else { break };
+        let Some(end) = offset.checked_add(length) else {
+            break;
+        };
+        let Some(raw) = storage.get(offset..end) else {
+            break;
+        };
         records.push(NameTableRecord {
             language,
             name_id,
@@ -328,7 +348,11 @@ fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
     Some(records)
 }
 
-fn pick_name_table_value(records: &[NameTableRecord], ids: &[u16], mac_roman: bool) -> Option<String> {
+fn pick_name_table_value(
+    records: &[NameTableRecord],
+    ids: &[u16],
+    mac_roman: bool,
+) -> Option<String> {
     for id in ids {
         let mut fallback = None;
         for record in records.iter().filter(|record| record.name_id == *id) {
@@ -359,8 +383,14 @@ pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
     let Some(records) = name_table_records(table) else {
         return BTreeSet::new();
     };
-    let family_ids = [ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY];
-    let style_ids = [ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY];
+    let family_ids = [
+        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+        ttf_parser::name_id::FAMILY,
+    ];
+    let style_ids = [
+        ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY,
+        ttf_parser::name_id::SUBFAMILY,
+    ];
     let postscript_ids = [ttf_parser::name_id::POST_SCRIPT_NAME];
     face_name_key_set(
         pick_name_table_value(&records, &family_ids, false)
@@ -379,7 +409,10 @@ pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
 fn bold_or_italic_style(face: &ttf_parser::Face<'_>) -> bool {
     face_name_value(
         face,
-        &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+        &[
+            ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY,
+            ttf_parser::name_id::SUBFAMILY,
+        ],
     )
     .map(|name| compact_font_name(&name))
     .is_some_and(|style| {
@@ -395,12 +428,18 @@ fn bold_or_italic_style(face: &ttf_parser::Face<'_>) -> bool {
 fn source_face_rank(face: &ttf_parser::Face<'_>, wanted: &str) -> Option<u8> {
     let family = face_name_value(
         face,
-        &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+        &[
+            ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+            ttf_parser::name_id::FAMILY,
+        ],
     )
     .map(|name| compact_font_name(&name));
     let style = face_name_value(
         face,
-        &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+        &[
+            ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY,
+            ttf_parser::name_id::SUBFAMILY,
+        ],
     )
     .map(|name| compact_font_name(&name));
     let postscript = face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME])
@@ -421,7 +460,6 @@ fn source_face_rank(face: &ttf_parser::Face<'_>, wanted: &str) -> Option<u8> {
     }
     face_name_keys(face).contains(wanted).then_some(4)
 }
-
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -450,10 +488,10 @@ struct PlatformFallbackSpec {
 
 // Internal shaping IDs cannot be stored as document font resources. The
 // locally installed typeface never joins the document's transferable fonts.
-#[cfg(target_os = "macos")]
-mod macos_outlines;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_sources;
+#[cfg(target_os = "macos")]
+mod macos_outlines;
 
 const HOST_FONT_ID_PREFIX: &str = "\0host:";
 const MAX_HOST_FONT_BYTES: usize = 20 * 1024 * 1024;
@@ -480,46 +518,63 @@ fn system_sketch_ui_face(id: &str) -> Option<&'static FontData> {
     if !matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
         return None;
     }
-    let faces = FACES.get_or_init(|| {
-        use std::io::Read as _;
-        if !macos_outlines::available() { return None; }
-        // CoreText resolves regular Simplified Chinese to these two UI
-        // optical faces at 16 and 46 pt. Discover their active collection
-        // indices at runtime because the order can change with macOS.
-        let mut data = Vec::new();
-        let limit = 96 * 1024 * 1024;
-        let mut source = std::fs::File::open(PATH).ok()?.take(limit + 1);
-        source.read_to_end(&mut data).ok()?;
-        if data.len() as u64 > limit { return None; }
-        let find = |instance: &str, variable_face: &str| (0..ttf_parser::fonts_in_collection(&data)?).find(|&index| {
-            ttf_parser::Face::parse(&data, index).is_ok_and(|face| {
-                let regular_axis = face.variation_axes().into_iter().any(|axis| {
-                    axis.tag == ttf_parser::Tag::from_bytes(b"wght") &&
-                        axis.min_value <= 400. && axis.max_value >= 400.
-                });
-                face.names().into_iter().any(|item| {
-                    if item.name_id != ttf_parser::name_id::POST_SCRIPT_NAME { return false; }
-                    let name = item.to_string();
-                    name.as_deref() == Some(instance) || regular_axis && name.as_deref() == Some(variable_face)
+    let faces = FACES
+        .get_or_init(|| {
+            use std::io::Read as _;
+            if !macos_outlines::available() {
+                return None;
+            }
+            // CoreText resolves regular Simplified Chinese to these two UI
+            // optical faces at 16 and 46 pt. Discover their active collection
+            // indices at runtime because the order can change with macOS.
+            let mut data = Vec::new();
+            let limit = 96 * 1024 * 1024;
+            let mut source = std::fs::File::open(PATH).ok()?.take(limit + 1);
+            source.read_to_end(&mut data).ok()?;
+            if data.len() as u64 > limit {
+                return None;
+            }
+            let find = |instance: &str, variable_face: &str| {
+                (0..ttf_parser::fonts_in_collection(&data)?).find(|&index| {
+                    ttf_parser::Face::parse(&data, index).is_ok_and(|face| {
+                        let regular_axis = face.variation_axes().into_iter().any(|axis| {
+                            axis.tag == ttf_parser::Tag::from_bytes(b"wght")
+                                && axis.min_value <= 400.
+                                && axis.max_value >= 400.
+                        });
+                        face.names().into_iter().any(|item| {
+                            if item.name_id != ttf_parser::name_id::POST_SCRIPT_NAME {
+                                return false;
+                            }
+                            let name = item.to_string();
+                            name.as_deref() == Some(instance)
+                                || regular_axis && name.as_deref() == Some(variable_face)
+                        })
+                    })
                 })
-            })
-        });
-        // Modern macOS exposes Regular as the wght=400 instance of
-        // -Default. Some older installations expose it as a static face.
-        let text = find(".PingFangUITextSC-Regular", ".PingFangUITextSC-Default")?;
-        let display = find(".PingFangUIDisplaySC-Regular", ".PingFangUIDisplaySC-Default")?;
-        let digest = Sha256::digest(&data).into();
-        let bytes = Arc::new(data);
-        Some([
-            FontData::new(bytes.clone(), digest, text, None),
-            FontData::new(bytes, digest, display, None),
-        ])
-    }).as_ref()?;
+            };
+            // Modern macOS exposes Regular as the wght=400 instance of
+            // -Default. Some older installations expose it as a static face.
+            let text = find(".PingFangUITextSC-Regular", ".PingFangUITextSC-Default")?;
+            let display = find(
+                ".PingFangUIDisplaySC-Regular",
+                ".PingFangUIDisplaySC-Default",
+            )?;
+            let digest = Sha256::digest(&data).into();
+            let bytes = Arc::new(data);
+            Some([
+                FontData::new(bytes.clone(), digest, text, None),
+                FontData::new(bytes, digest, display, None),
+            ])
+        })
+        .as_ref()?;
     Some(&faces[usize::from(id == SKETCH_UI_DISPLAY_ID)])
 }
 
 #[cfg(not(target_os = "macos"))]
-fn system_sketch_ui_face(_: &str) -> Option<&'static FontData> { None }
+fn system_sketch_ui_face(_: &str) -> Option<&'static FontData> {
+    None
+}
 
 #[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
 fn sfnt_checksum(bytes: &[u8]) -> u32 {
@@ -536,11 +591,14 @@ fn sfnt_checksum(bytes: &[u8]) -> u32 {
 #[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
 fn extract_ttc_face_sfnt(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
     const MAX_COLLECTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
-    if !bytes.starts_with(b"ttcf") || bytes.len() > MAX_COLLECTION_SOURCE_BYTES || bytes.len() < 12 {
+    if !bytes.starts_with(b"ttcf") || bytes.len() > MAX_COLLECTION_SOURCE_BYTES || bytes.len() < 12
+    {
         return None;
     }
     let u32_be = |at: usize| -> Option<u32> {
-        Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+        Some(u32::from_be_bytes(
+            bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
     };
     let version = u32_be(4)?;
     if !matches!(version, 0x0001_0000 | 0x0002_0000) {
@@ -662,7 +720,9 @@ fn macos_sketch_system_fallback_faces() -> &'static [(Arc<Vec<u8>>, u32)] {
             out.push((Arc::new(extracted), 0));
         }
 
-        let mut pingfang_paths = vec![std::path::PathBuf::from("/System/Library/Fonts/PingFang.ttc")];
+        let mut pingfang_paths = vec![std::path::PathBuf::from(
+            "/System/Library/Fonts/PingFang.ttc",
+        )];
         for asset_root in [
             "/System/Library/AssetsV2/com_apple_MobileAsset_Font8",
             "/System/Library/AssetsV2/com_apple_MobileAsset_Font7",
@@ -678,11 +738,15 @@ fn macos_sketch_system_fallback_faces() -> &'static [(Arc<Vec<u8>>, u32)] {
             }
         }
         for path in pingfang_paths {
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
             if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
             let count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1).min(64);
             let Some(face_index) = (0..count).find(|&idx| {
                 ttf_parser::Face::parse(&bytes, idx).is_ok_and(|face| {
@@ -994,7 +1058,10 @@ pub struct Glyph {
 
 impl Glyph {
     pub(crate) fn has_variations(&self) -> bool {
-        !self.vars.is_empty() || self.width_scale != 1. || self.height_scale != 1. || self.ink_offset != Point::default()
+        !self.vars.is_empty()
+            || self.width_scale != 1.
+            || self.height_scale != 1.
+            || self.ink_offset != Point::default()
     }
 }
 #[derive(Clone, Serialize)]
@@ -1034,9 +1101,12 @@ pub struct TextVerticalMeasurement {
 }
 
 fn capital_height(face: &ttf_parser::Face<'_>) -> Option<i16> {
-    face.capital_height().or_else(|| {
-        face.glyph_bounding_box(face.glyph_index('H')?).map(|rect| rect.y_max)
-    }).filter(|&height| height > 0)
+    face.capital_height()
+        .or_else(|| {
+            face.glyph_bounding_box(face.glyph_index('H')?)
+                .map(|rect| rect.y_max)
+        })
+        .filter(|&height| height > 0)
 }
 #[derive(Clone, Serialize)]
 pub struct TextSpan {
@@ -1183,7 +1253,10 @@ fn sketch_quartz_advances(style: &TextStyle) -> bool {
 
 fn uses_figma_line_metrics(style: &TextStyle) -> bool {
     style.writing_mode == "horizontal"
-        && matches!(style.line_box_baseline.as_str(), "figma-pixel-leading" | "figma-font-metrics")
+        && matches!(
+            style.line_box_baseline.as_str(),
+            "figma-pixel-leading" | "figma-font-metrics"
+        )
 }
 
 /// Fixed-height text with Figma ending truncation. Hug height must keep every
@@ -1228,11 +1301,7 @@ fn greedy_wrap_ranges(
                 && !hanging
                 && advance + entries[end].1 - tracking
                     + list_indent
-                    + if begin == 0 {
-                        first_indent
-                    } else {
-                        0.
-                    }
+                    + if begin == 0 { first_indent } else { 0. }
                     > maximum
             {
                 break;
@@ -1347,7 +1416,13 @@ fn sketch_fallback_ascent(character: char, size: f64) -> Option<f64> {
     // The simplified Chinese UI fallback switches to its display face at 20 pt.
     // These ascenders were measured with CoreText at 16, 20, 26 and 46 pt.
     if is_sketch_han(character) {
-        Some(size * if size < 20. { SKETCH_SYSTEM_TEXT_ASCENT } else { SKETCH_HAN_DISPLAY_ASCENT })
+        Some(
+            size * if size < 20. {
+                SKETCH_SYSTEM_TEXT_ASCENT
+            } else {
+                SKETCH_HAN_DISPLAY_ASCENT
+            },
+        )
     } else if character.is_ascii_graphic() {
         Some(size * SKETCH_SYSTEM_TEXT_ASCENT)
     } else {
@@ -1363,7 +1438,10 @@ fn sketch_han_scale(size: f64) -> (f64, f64) {
         (0.9922178988326848, 0.955)
     } else {
         let optical = (size.clamp(20., 46.) - 20.) / 26.;
-        (0.9577067669172932 + optical * (0.9445488721804511 - 0.9577067669172932), 0.93)
+        (
+            0.9577067669172932 + optical * (0.9445488721804511 - 0.9577067669172932),
+            0.93,
+        )
     }
 }
 
@@ -1426,22 +1504,22 @@ const SKETCH_UI_FIGURES: [[[f64; 4]; 14]; 3] = [
 // proportional Latin letters and spaces in the same optical sizes as figures.
 const SKETCH_UI_LATIN_ADVANCES: [[u16; 53]; 3] = [
     [
-        1340, 1306, 1426, 1448, 1180, 1132, 1489, 1480, 508, 1062, 1309, 1123, 1750,
-        1480, 1540, 1261, 1540, 1298, 1265, 1258, 1470, 1340, 1942, 1350, 1302, 1315,
-        1090, 1218, 1106, 1218, 1130, 701, 1208, 1165, 466, 465, 1072, 478, 1742,
-        1155, 1170, 1210, 1208, 740, 1032, 704, 1155, 1070, 1546, 1034, 1072, 1064, 536,
+        1340, 1306, 1426, 1448, 1180, 1132, 1489, 1480, 508, 1062, 1309, 1123, 1750, 1480, 1540,
+        1261, 1540, 1298, 1265, 1258, 1470, 1340, 1942, 1350, 1302, 1315, 1090, 1218, 1106, 1218,
+        1130, 701, 1208, 1165, 466, 465, 1072, 478, 1742, 1155, 1170, 1210, 1208, 740, 1032, 704,
+        1155, 1070, 1546, 1034, 1072, 1064, 536,
     ],
     [
-        1315, 1274, 1406, 1419, 1153, 1104, 1464, 1453, 481, 1035, 1275, 1096, 1723,
-        1453, 1515, 1227, 1515, 1266, 1238, 1226, 1444, 1313, 1915, 1323, 1275, 1287,
-        1060, 1183, 1072, 1183, 1095, 667, 1173, 1135, 440, 439, 1038, 448, 1704,
-        1122, 1135, 1174, 1173, 699, 998, 668, 1122, 1035, 1511, 1001, 1039, 1023, 493,
+        1315, 1274, 1406, 1419, 1153, 1104, 1464, 1453, 481, 1035, 1275, 1096, 1723, 1453, 1515,
+        1227, 1515, 1266, 1238, 1226, 1444, 1313, 1915, 1323, 1275, 1287, 1060, 1183, 1072, 1183,
+        1095, 667, 1173, 1135, 440, 439, 1038, 448, 1704, 1122, 1135, 1174, 1173, 699, 998, 668,
+        1122, 1035, 1511, 1001, 1039, 1023, 493,
     ],
     [
-        1325, 1265, 1428, 1416, 1156, 1106, 1471, 1457, 485, 1039, 1258, 1099, 1727,
-        1457, 1522, 1211, 1522, 1254, 1240, 1217, 1451, 1317, 1917, 1325, 1279, 1288,
-        1054, 1162, 1054, 1162, 1077, 650, 1152, 1130, 447, 445, 1022, 444, 1674,
-        1107, 1115, 1153, 1152, 662, 981, 646, 1107, 1017, 1493, 986, 1024, 988, 451,
+        1325, 1265, 1428, 1416, 1156, 1106, 1471, 1457, 485, 1039, 1258, 1099, 1727, 1457, 1522,
+        1211, 1522, 1254, 1240, 1217, 1451, 1317, 1917, 1325, 1279, 1288, 1054, 1162, 1054, 1162,
+        1077, 650, 1152, 1130, 447, 445, 1022, 444, 1674, 1107, 1115, 1153, 1152, 662, 981, 646,
+        1107, 1017, 1493, 986, 1024, 988, 451,
     ],
 ];
 
@@ -1454,35 +1532,53 @@ fn sketch_optical_sizes(size: f64) -> (usize, usize, f64) {
 }
 
 /// Advance, horizontal scale, vertical scale and horizontal ink displacement.
-fn sketch_latin_metrics(character: char, size: f64, weight: f32, face: &ttf_parser::Face<'_>,
-    id: ttf_parser::GlyphId) -> Option<(f64, f64, f64, f64)> {
+fn sketch_latin_metrics(
+    character: char,
+    size: f64,
+    weight: f32,
+    face: &ttf_parser::Face<'_>,
+    id: ttf_parser::GlyphId,
+) -> Option<(f64, f64, f64, f64)> {
     let index = match character {
         'A'..='Z' => (character as u8 - b'A') as usize,
         'a'..='z' => 26 + (character as u8 - b'a') as usize,
         ' ' => 52,
         _ => return sketch_figure_metrics(character, size, face, id),
     };
-    if weight != 400. { return None; }
+    if weight != 400. {
+        return None;
+    }
     let (lower, upper, blend) = sketch_optical_sizes(size);
     let a = f64::from(SKETCH_UI_LATIN_ADVANCES[lower][index]);
     let b = f64::from(SKETCH_UI_LATIN_ADVANCES[upper][index]);
     let advance = (a + blend * (b - a)) / 2048.;
     let natural = f64::from(face.glyph_hor_advance(id)?) / f64::from(face.units_per_em());
-    if natural <= 0. { return None; }
+    if natural <= 0. {
+        return None;
+    }
     // Match the observed x-height or cap height while keeping the fallback's
     // outline and letting the shaper supply pair positioning.
     let (height, target) = if "acegmnopqrsuvwxyz".contains(character) {
         let optical_x_height = [0.5264, 0.5225, 0.5098];
-        (face.x_height(), optical_x_height[lower] + blend * (optical_x_height[upper] - optical_x_height[lower]))
+        (
+            face.x_height(),
+            optical_x_height[lower] + blend * (optical_x_height[upper] - optical_x_height[lower]),
+        )
     } else {
         (face.capital_height(), 0.7046)
     };
-    let vertical = height.filter(|h| *h > 0).map_or(1., |h| target * f64::from(face.units_per_em()) / f64::from(h));
+    let vertical = height.filter(|h| *h > 0).map_or(1., |h| {
+        target * f64::from(face.units_per_em()) / f64::from(h)
+    });
     Some((advance * size, advance / natural, vertical, 0.))
 }
 
-fn sketch_figure_metrics(character: char, size: f64, face: &ttf_parser::Face<'_>,
-    id: ttf_parser::GlyphId) -> Option<(f64, f64, f64, f64)> {
+fn sketch_figure_metrics(
+    character: char,
+    size: f64,
+    face: &ttf_parser::Face<'_>,
+    id: ttf_parser::GlyphId,
+) -> Option<(f64, f64, f64, f64)> {
     let index = match character {
         '0'..='9' => (character as u8 - b'0') as usize,
         ':' => 10,
@@ -1501,9 +1597,16 @@ fn sketch_figure_metrics(character: char, size: f64, face: &ttf_parser::Face<'_>
     let min = f64::from(bounds.x_min) / unit;
     let width = (f64::from(bounds.x_max) - f64::from(bounds.x_min)) / unit;
     let top = f64::from(bounds.y_max) / unit;
-    if width <= 0. || top <= 0. { return None; }
+    if width <= 0. || top <= 0. {
+        return None;
+    }
     let scale = (right - left) / width;
-    Some((advance * size, scale, ascent / top, (left - min * scale) * size))
+    Some((
+        advance * size,
+        scale,
+        ascent / top,
+        (left - min * scale) * size,
+    ))
 }
 
 fn is_sketch_han(character: char) -> bool {
@@ -1513,7 +1616,9 @@ fn is_sketch_han(character: char) -> bool {
 fn is_noto_sans_sc(face: &ttf_parser::Face<'_>) -> bool {
     face.names().into_iter().any(|name| {
         name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME
-            && name.to_string().is_some_and(|name| name.starts_with("NotoSansSC-"))
+            && name
+                .to_string()
+                .is_some_and(|name| name.starts_with("NotoSansSC-"))
     })
 }
 
@@ -1529,18 +1634,26 @@ fn aat_zero_track_units(face: &ttf_parser::Face<'_>, size_pt: f64) -> Option<f64
     if !size_pt.is_finite() || size_pt <= 0. {
         return None;
     }
-    let table = face.raw_face().table(ttf_parser::Tag::from_bytes(b"trak"))?;
+    let table = face
+        .raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"trak"))?;
     if table.len() < 12 {
         return None;
     }
     let u32_be = |at: usize| -> Option<u32> {
-        Some(u32::from_be_bytes(table.get(at..at.checked_add(4)?)?.try_into().ok()?))
+        Some(u32::from_be_bytes(
+            table.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
     };
     let i32_be = |at: usize| -> Option<i32> {
-        Some(i32::from_be_bytes(table.get(at..at.checked_add(4)?)?.try_into().ok()?))
+        Some(i32::from_be_bytes(
+            table.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
     };
     let i16_be = |at: usize| -> Option<i16> {
-        Some(i16::from_be_bytes(table.get(at..at.checked_add(2)?)?.try_into().ok()?))
+        Some(i16::from_be_bytes(
+            table.get(at..at.checked_add(2)?)?.try_into().ok()?,
+        ))
     };
     if u32_be(0)? != 0x0001_0000 || read_be_u16(table, 4)? != 0 {
         return None;
@@ -1602,7 +1715,11 @@ fn pingfang_ui_track_units(size_pt: f64) -> (f64, f64) {
             let (x1, y1) = pair[1];
             if x <= x1 {
                 let span = x1 - x0;
-                return if span <= 1e-9 { y1 } else { y0 + ((x - x0) / span) * (y1 - y0) };
+                return if span <= 1e-9 {
+                    y1
+                } else {
+                    y0 + ((x - x0) / span) * (y1 - y0)
+                };
             }
         }
         knots[knots.len() - 1].1
@@ -1626,7 +1743,10 @@ fn pingfang_ui_track_units(size_pt: f64) -> (f64, f64) {
 fn cluster_line_height(runs: &[TextRun], cluster: usize, size: f64, style: &TextStyle) -> f64 {
     run_covering(runs, cluster)
         .and_then(|run| run.line_height)
-        .map_or_else(|| style.line_height_at(size), |multiplier| size * multiplier)
+        .map_or_else(
+            || style.line_height_at(size),
+            |multiplier| size * multiplier,
+        )
 }
 impl Fonts {
     pub fn new() -> Self {
@@ -1699,7 +1819,9 @@ impl Fonts {
         self.local_source_fonts
     }
     fn local_sketch_ui(&self, id: &str) -> Option<&'static FontData> {
-        self.local_sketch_ui.then(|| system_sketch_ui_face(id)).flatten()
+        self.local_sketch_ui
+            .then(|| system_sketch_ui_face(id))
+            .flatten()
     }
     fn shaping_face_data(&self, id: &str) -> Option<&FontData> {
         self.named
@@ -1711,7 +1833,10 @@ impl Fonts {
         if !self.local_source_fonts {
             return None;
         }
-        self.local.names.get(&compact_font_name(name)).map(String::as_str)
+        self.local
+            .names
+            .get(&compact_font_name(name))
+            .map(String::as_str)
     }
     /// Toggle rendering-side glyph-origin quantisation (see the field
     /// documentation); layout and caret geometry never move.
@@ -1738,20 +1863,38 @@ impl Fonts {
         Some((Arc::clone(&data.bytes), data.index, data.digest))
     }
     pub(crate) fn source_stamp(&self) -> FontSourceStamp {
-        FontSourceStamp { default:self.data_digest, quantized:self.quantize_glyph_origins, local_sketch_ui: self.local_sketch_ui,
+        FontSourceStamp {
+            default: self.data_digest,
+            quantized: self.quantize_glyph_origins,
+            local_sketch_ui: self.local_sketch_ui,
             local_source_fonts: self.local_source_fonts,
             sketch_system_fallbacks: self.local.sketch_system_fallbacks.clone(),
             platform_fallbacks: self.local.platform_fallbacks.clone(),
-            local:self.local.faces.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect(),
-            named:self.named.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect() }
+            local: self
+                .local
+                .faces
+                .iter()
+                .map(|(id, font)| (id.clone(), (font.digest, font.index)))
+                .collect(),
+            named: self
+                .named
+                .iter()
+                .map(|(id, font)| (id.clone(), (font.digest, font.index)))
+                .collect(),
+        }
     }
     pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
         check_font(data)?;
-        let (is_variable, noto, pingfang) = ttf_parser::Face::parse(data, 0)
-            .ok()
-            .map_or((false, false, false), |face| {
-                (face.is_variable(), is_noto_sans_sc(&face), is_pingfang_sc(&face))
-            });
+        let (is_variable, noto, pingfang) =
+            ttf_parser::Face::parse(data, 0)
+                .ok()
+                .map_or((false, false, false), |face| {
+                    (
+                        face.is_variable(),
+                        is_noto_sans_sc(&face),
+                        is_pingfang_sc(&face),
+                    )
+                });
         self.data = Arc::new(data.to_vec());
         self.data_digest = Sha256::digest(data).into();
         self.default_is_variable = is_variable;
@@ -1797,7 +1940,10 @@ impl Fonts {
         for input in inputs {
             if input.family.trim().is_empty()
                 || input.family.chars().count() > 200
-                || input.postscript.as_deref().is_some_and(|name| name.is_empty() || name.chars().count() > 200)
+                || input
+                    .postscript
+                    .as_deref()
+                    .is_some_and(|name| name.is_empty() || name.chars().count() > 200)
             {
                 return Err("Invalid host font identity".into());
             }
@@ -1892,7 +2038,12 @@ impl Fonts {
                 },
             );
         }
-        if !self.local.sketch_system_fallbacks.iter().any(|existing| existing == &id) {
+        if !self
+            .local
+            .sketch_system_fallbacks
+            .iter()
+            .any(|existing| existing == &id)
+        {
             self.local.sketch_system_fallbacks.push(id.clone());
         }
         self.clear_derived_path_caches();
@@ -1935,7 +2086,10 @@ impl Fonts {
         if self.document_face_count() >= MAX_HOST_FONTS {
             return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
         }
-        let total = self.local.total_bytes.checked_add(bytes.len())
+        let total = self
+            .local
+            .total_bytes
+            .checked_add(bytes.len())
             .ok_or_else(|| "Host font budget overflow".to_string())?;
         if total > MAX_HOST_FONT_TOTAL_BYTES {
             return Err("Host fonts exceed their total byte budget".into());
@@ -1987,7 +2141,12 @@ impl Fonts {
         for key in keys {
             self.local.names.entry(key).or_insert_with(|| id.clone());
         }
-        if !self.local.platform_fallbacks.iter().any(|existing| existing == &id) {
+        if !self
+            .local
+            .platform_fallbacks
+            .iter()
+            .any(|existing| existing == &id)
+        {
             self.local.platform_fallbacks.push(id.clone());
         }
         self.clear_derived_path_caches();
@@ -2090,18 +2249,27 @@ impl Fonts {
             if entries.len() >= MAX_HOST_FONTS || name.is_empty() || name.chars().count() > 200 {
                 continue;
             }
-            let Some(id) = self.local_face_id(name).map(str::to_owned) else { continue };
+            let Some(id) = self.local_face_id(name).map(str::to_owned) else {
+                continue;
+            };
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let Some(face) = self.local.faces.get(&id) else { continue };
+            let Some(face) = self.local.faces.get(&id) else {
+                continue;
+            };
             if total + face.bytes.len() > MAX_PAYLOAD_BYTES {
                 continue;
             }
-            let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else { continue };
+            let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
+                continue;
+            };
             let family = face_name_value(
                 &parsed,
-                &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+                &[
+                    ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                    ttf_parser::name_id::FAMILY,
+                ],
             )
             .unwrap_or_else(|| name.clone());
             let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
@@ -2112,7 +2280,9 @@ impl Fonts {
             }
             entry.insert(
                 "data".into(),
-                serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+                serde_json::json!(
+                    base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())
+                ),
             );
             entry.insert("index".into(), serde_json::json!(face.index));
             total += face.bytes.len();
@@ -2123,14 +2293,21 @@ impl Fonts {
                 if entries.len() >= MAX_HOST_FONTS || !seen.insert(id.clone()) {
                     continue;
                 }
-                let Some(face) = self.local.faces.get(id) else { continue };
+                let Some(face) = self.local.faces.get(id) else {
+                    continue;
+                };
                 if total + face.bytes.len() > MAX_PAYLOAD_BYTES {
                     continue;
                 }
-                let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else { continue };
+                let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
+                    continue;
+                };
                 let family = face_name_value(
                     &parsed,
-                    &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+                    &[
+                        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                        ttf_parser::name_id::FAMILY,
+                    ],
                 )
                 .unwrap_or_else(|| "System Font".into());
                 let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
@@ -2141,7 +2318,9 @@ impl Fonts {
                 }
                 entry.insert(
                     "data".into(),
-                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+                    serde_json::json!(
+                        base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())
+                    ),
                 );
                 entry.insert("index".into(), serde_json::json!(face.index));
                 entry.insert("sketchSystemFallback".into(), serde_json::json!(true));
@@ -2162,7 +2341,12 @@ impl Fonts {
         self.host_platform_font_payload_json_within(MAX_PLATFORM_PAYLOAD_BYTES)
     }
     fn host_platform_font_payload_json_within(&self, limit: usize) -> PlatformFontPayload {
-        let mut report = PlatformFontPayload { json: "[]".into(), faces: 0, dropped: 0, bytes: 0 };
+        let mut report = PlatformFontPayload {
+            json: "[]".into(),
+            faces: 0,
+            dropped: 0,
+            bytes: 0,
+        };
         if !self.local_source_fonts || self.local.platform_fallbacks.is_empty() {
             return report;
         }
@@ -2190,7 +2374,10 @@ impl Fonts {
             };
             let family = face_name_value(
                 &parsed,
-                &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+                &[
+                    ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                    ttf_parser::name_id::FAMILY,
+                ],
             )
             .unwrap_or_else(|| "System Font".into());
             let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
@@ -2201,7 +2388,9 @@ impl Fonts {
             }
             entry.insert(
                 "data".into(),
-                serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+                serde_json::json!(
+                    base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())
+                ),
             );
             entry.insert("index".into(), serde_json::json!(face.index));
             entry.insert("platformFallback".into(), serde_json::json!(true));
@@ -2218,7 +2407,10 @@ impl Fonts {
     }
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn resolve_sketch_source_fonts_from_dirs(&mut self, dirs: &[std::path::PathBuf]) -> usize {
+    pub(crate) fn resolve_sketch_source_fonts_from_dirs(
+        &mut self,
+        dirs: &[std::path::PathBuf],
+    ) -> usize {
         if !self.local_source_fonts {
             return 0;
         }
@@ -2228,7 +2420,8 @@ impl Fonts {
                 if !referenced.contains(&id)
                     && let Some(removed) = self.local.faces.remove(&id)
                 {
-                    self.local.total_bytes = self.local.total_bytes.saturating_sub(removed.bytes.len());
+                    self.local.total_bytes =
+                        self.local.total_bytes.saturating_sub(removed.bytes.len());
                 }
             }
             self.clear_derived_path_caches();
@@ -2260,7 +2453,12 @@ impl Fonts {
         if spec.families.is_empty() || spec.families.len() > 8 {
             return 0;
         }
-        let dirs: Vec<PathBuf> = spec.dirs.into_iter().filter(|dir| dir.is_absolute()).take(8).collect();
+        let dirs: Vec<PathBuf> = spec
+            .dirs
+            .into_iter()
+            .filter(|dir| dir.is_absolute())
+            .take(8)
+            .collect();
         if dirs.is_empty() {
             return 0;
         }
@@ -2359,14 +2557,18 @@ impl Fonts {
         names: &BTreeSet<String>,
         platform_fallback: bool,
     ) -> usize {
-        let mut installed = self.install_source_candidates_mode(index.candidates(names), platform_fallback);
+        let mut installed =
+            self.install_source_candidates_mode(index.candidates(names), platform_fallback);
         let missing: BTreeSet<String> = names
             .iter()
             .filter(|name| self.local_face_id(name).is_none())
             .cloned()
             .collect();
         if !missing.is_empty() {
-            installed += self.install_source_candidates_mode(index.name_table_candidates(&missing), platform_fallback);
+            installed += self.install_source_candidates_mode(
+                index.name_table_candidates(&missing),
+                platform_fallback,
+            );
         }
         installed
     }
@@ -2411,11 +2613,15 @@ impl Fonts {
                 if read_bytes >= READ_BUDGET {
                     continue;
                 }
-                let Ok(metadata) = std::fs::metadata(&path) else { continue };
+                let Ok(metadata) = std::fs::metadata(&path) else {
+                    continue;
+                };
                 if !metadata.is_file() || metadata.len() > MAX_HOST_FONT_BYTES as u64 {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(&path) else { continue };
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
                 if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > READ_BUDGET {
                     continue;
                 }
@@ -2427,8 +2633,12 @@ impl Fonts {
             let wanted = compact_font_name(&name);
             let faces = ttf_parser::fonts_in_collection(&data).unwrap_or(1).min(256);
             for index in 0..faces {
-                let Ok(face) = ttf_parser::Face::parse(&data, index) else { continue };
-                let Some(rank) = source_face_rank(&face, &wanted) else { continue };
+                let Ok(face) = ttf_parser::Face::parse(&data, index) else {
+                    continue;
+                };
+                let Some(rank) = source_face_rank(&face, &wanted) else {
+                    continue;
+                };
                 // A bare family request must not be satisfied by a bold/italic
                 // sibling: platform fallbacks are regular text, and letting a
                 // bold face register the family key paints body text bold.
@@ -2439,16 +2649,20 @@ impl Fonts {
                     None => true,
                     Some(choice) => {
                         rank < choice.rank
-                            || (rank == choice.rank && (&path, index) < (&choice.path, choice.index))
+                            || (rank == choice.rank
+                                && (&path, index) < (&choice.path, choice.index))
                     }
                 };
                 if replace {
-                    best.insert(name.clone(), Choice {
-                        rank,
-                        path: path.clone(),
-                        index,
-                        keys: face_name_keys(&face),
-                    });
+                    best.insert(
+                        name.clone(),
+                        Choice {
+                            rank,
+                            path: path.clone(),
+                            index,
+                            keys: face_name_keys(&face),
+                        },
+                    );
                 }
             }
             // Reading a file that no chosen face will use must not spend the
@@ -2462,7 +2676,9 @@ impl Fonts {
         }
         let mut installed = 0usize;
         for (_, choice) in best {
-            let Some(data) = files.get(&choice.path).cloned() else { continue };
+            let Some(data) = files.get(&choice.path).cloned() else {
+                continue;
+            };
             let installed_face = if platform_fallback {
                 self.install_platform_fallback_face(data, choice.index, choice.keys)
             } else {
@@ -2550,10 +2766,7 @@ impl Fonts {
                     // Validate the exact face the index selects: a collection with
                     // a stale index must fail at install, not on first glyph.
                     let parsed = ttf_parser::Face::parse(&bytes, resource.index).map_err(|_| {
-                        format!(
-                            "Font face {} missing from resource {id}",
-                            resource.index
-                        )
+                        format!("Font face {} missing from resource {id}", resource.index)
                     })?;
                     let is_variable = parsed.is_variable();
                     let pingfang = is_pingfang_sc(&parsed);
@@ -2625,7 +2838,8 @@ impl Fonts {
         let (bytes, digest, index, is_variable) = if id == "default" {
             (&self.data, self.data_digest, 0, self.default_is_variable)
         } else {
-            let font = self.shaping_face_data(id)
+            let font = self
+                .shaping_face_data(id)
                 .ok_or_else(|| format!("Missing font resource: {id}"))?;
             (&font.bytes, font.digest, font.index, font.is_variable)
         };
@@ -2748,7 +2962,14 @@ impl Fonts {
             face: face.borrow_key().clone(),
             features: features
                 .iter()
-                .map(|feature| (feature.tag.to_bytes(), feature.value, feature.start, feature.end))
+                .map(|feature| {
+                    (
+                        feature.tag.to_bytes(),
+                        feature.value,
+                        feature.start,
+                        feature.end,
+                    )
+                })
                 .collect(),
             direction: buffer.direction(),
             script,
@@ -2894,7 +3115,13 @@ impl Fonts {
     /// Per-pixel smear for fake bold on static faces (see the outline loop).
     /// Zero when the face already exposes a `wght` axis or the weight does
     /// not ask for bold at all.
-    fn synthetic_bold_delta(&self, has_weight_axis: bool, face_weight: f32, weight: f32, size: f64) -> f64 {
+    fn synthetic_bold_delta(
+        &self,
+        has_weight_axis: bool,
+        face_weight: f32,
+        weight: f32,
+        size: f64,
+    ) -> f64 {
         if weight <= 550. || !(weight.is_finite() && size.is_finite() && size > 0.) {
             return 0.;
         }
@@ -2916,7 +3143,10 @@ impl Fonts {
         }
     }
     #[cfg(test)]
-    fn glyph_outline(&self, glyph: &Glyph) -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
+    fn glyph_outline(
+        &self,
+        glyph: &Glyph,
+    ) -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
         self.outline_for_id(&glyph.font_id, glyph.id, glyph.weight, &glyph.vars)
     }
     fn outline_key_for_id(
@@ -2973,8 +3203,12 @@ impl Fonts {
         };
         #[cfg(target_os = "macos")]
         if matches!(font_id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
-            let (commands, advance) = macos_outlines::outline(font_id == SKETCH_UI_DISPLAY_ID, glyph, face.units_per_em())
-                .ok_or_else(|| "Local CoreText outline unavailable".to_string())?;
+            let (commands, advance) = macos_outlines::outline(
+                font_id == SKETCH_UI_DISPLAY_ID,
+                glyph,
+                face.units_per_em(),
+            )
+            .ok_or_else(|| "Local CoreText outline unavailable".to_string())?;
             outline.commands = commands;
             outline.local_advance = Some(advance);
         } else {
@@ -3095,20 +3329,35 @@ impl Fonts {
         self.node_outline_layout(node, width, OutlineOutput::Svg)
     }
     pub(crate) fn first_text_baseline(&self, node: &Node) -> Result<Option<f64>, String> {
-        if node.kind != "text" || node.text_path.is_some()
-            || node.text_style.as_ref().is_some_and(|s| s.writing_mode == "vertical")
+        if node.kind != "text"
+            || node.text_path.is_some()
+            || node
+                .text_style
+                .as_ref()
+                .is_some_and(|s| s.writing_mode == "vertical")
         {
             return Ok(None);
         }
-        Ok(self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?.first_baseline)
+        Ok(self
+            .node_outline_layout(node, Some(node.width), OutlineOutput::None)?
+            .first_baseline)
     }
-    pub fn node_text_measurement(&self, node: &Node) -> Result<Option<TextVerticalMeasurement>, String> {
-        if node.kind != "text" || node.text_path.is_some()
-            || node.text_style.as_ref().is_some_and(|style| style.writing_mode == "vertical")
+    pub fn node_text_measurement(
+        &self,
+        node: &Node,
+    ) -> Result<Option<TextVerticalMeasurement>, String> {
+        if node.kind != "text"
+            || node.text_path.is_some()
+            || node
+                .text_style
+                .as_ref()
+                .is_some_and(|style| style.writing_mode == "vertical")
         {
             return Ok(None);
         }
-        Ok(self.node_outline_layout(node, Some(node.width), OutlineOutput::Measurement)?.measurement)
+        Ok(self
+            .node_outline_layout(node, Some(node.width), OutlineOutput::Measurement)?
+            .measurement)
     }
     fn local_source_style(
         &self,
@@ -3153,7 +3402,9 @@ impl Fonts {
         }
         let mut resolved_runs = None;
         for (index, name) in &source.runs {
-            let Ok(index) = index.parse::<usize>() else { continue };
+            let Ok(index) = index.parse::<usize>() else {
+                continue;
+            };
             let Some(run) = runs.get(index) else { continue };
             if run.font_id.as_deref().unwrap_or(&style.font_id) != "default" {
                 continue;
@@ -3188,7 +3439,12 @@ impl Fonts {
         if !self.local_source_fonts || self.local.faces.is_empty() {
             return String::new();
         }
-        let Some(source) = self.source_names.get(&node.id).cloned().or_else(|| SketchSourceNames::from_node(node)) else {
+        let Some(source) = self
+            .source_names
+            .get(&node.id)
+            .cloned()
+            .or_else(|| SketchSourceNames::from_node(node))
+        else {
             return String::new();
         };
         let fallback_tag = if self.local.sketch_system_fallbacks.is_empty() {
@@ -3205,9 +3461,7 @@ impl Fonts {
             );
         }
         for (index, name) in &source.runs {
-            let token = self
-                .local_face_id(name)
-                .unwrap_or(fallback_tag.as_str());
+            let token = self.local_face_id(name).unwrap_or(fallback_tag.as_str());
             parts.push(format!("{index}:{token}"));
         }
         parts.join("\u{1}")
@@ -3602,16 +3856,30 @@ impl Fonts {
                 // NotoSansSC resource the host installs): a Latin-only system
                 // font must still render CJK instead of failing the canvas.
                 chain.clear();
-                if self.local_sketch_ui && sketch_display_fallback && matches!(font_id, "" | "default") &&
-                    style.fallbacks.is_empty() && features.is_empty() && variations.is_empty() &&
-                    weight == 400. && cluster.chars().all(is_sketch_han) {
-                    let id = if size < 20. { SKETCH_UI_TEXT_ID } else { SKETCH_UI_DISPLAY_ID };
+                if self.local_sketch_ui
+                    && sketch_display_fallback
+                    && matches!(font_id, "" | "default")
+                    && style.fallbacks.is_empty()
+                    && features.is_empty()
+                    && variations.is_empty()
+                    && weight == 400.
+                    && cluster.chars().all(is_sketch_han)
+                {
+                    let id = if size < 20. {
+                        SKETCH_UI_TEXT_ID
+                    } else {
+                        SKETCH_UI_DISPLAY_ID
+                    };
                     // Admission includes the outline, not just cmap coverage.
                     // Apple UI faces can expose metrics without portable
                     // outlines; in that case leave the bundled path in place.
-                    if self.face(id, weight).ok().is_some_and(|face| cluster.chars().all(|ch|
-                        face.borrow_face().glyph_index(ch).is_some_and(|glyph|
-                            self.outline_for_id(id, glyph.0, weight, &[]).is_ok()))) {
+                    if self.face(id, weight).ok().is_some_and(|face| {
+                        cluster.chars().all(|ch| {
+                            face.borrow_face().glyph_index(ch).is_some_and(|glyph| {
+                                self.outline_for_id(id, glyph.0, weight, &[]).is_ok()
+                            })
+                        })
+                    }) {
                         chain.push(id);
                     }
                 }
@@ -3679,15 +3947,22 @@ impl Fonts {
             for (start, end, id, size, weight, _) in pieces {
                 let run = run_covering(runs, utf16[base + start]);
                 let case = run.and_then(|r| r.text_case).unwrap_or(style.text_case);
-                let range_axes = run.and_then(|r| r.variations.as_deref())
-                    .map(Self::variations).transpose()?;
+                let range_axes = run
+                    .and_then(|r| r.variations.as_deref())
+                    .map(Self::variations)
+                    .transpose()?;
                 let variations = range_axes.as_ref().unwrap_or(&variations);
-                let run_feature_list = run.and_then(|r| r.features.as_deref()).filter(|fs| !fs.is_empty());
+                let run_feature_list = run
+                    .and_then(|r| r.features.as_deref())
+                    .filter(|fs| !fs.is_empty());
                 let mut merged_run_features: Option<Vec<rustybuzz::Feature>> = None;
                 if let Some(raw_run_feats) = run_feature_list {
                     let parsed_run: Vec<rustybuzz::Feature> = raw_run_feats
                         .iter()
-                        .map(|s| rustybuzz::Feature::from_str(s).map_err(|_| "Invalid OpenType feature".to_owned()))
+                        .map(|s| {
+                            rustybuzz::Feature::from_str(s)
+                                .map_err(|_| "Invalid OpenType feature".to_owned())
+                        })
                         .collect::<Result<_, _>>()?;
                     let mut combined: Vec<rustybuzz::Feature> = features
                         .iter()
@@ -3703,7 +3978,8 @@ impl Fonts {
                     }
                     merged_run_features = Some(combined);
                 }
-                let features: &[rustybuzz::Feature] = if let Some(ref custom) = merged_run_features {
+                let features: &[rustybuzz::Feature] = if let Some(ref custom) = merged_run_features
+                {
                     custom
                 } else {
                     match case {
@@ -3712,12 +3988,14 @@ impl Fonts {
                             features.push(rustybuzz::Feature::from_str("smcp").unwrap());
                             features
                         }),
-                        TextCase::SmallCapsForced => forced_caps_features.get_or_insert_with(|| {
-                            let mut features = features.clone();
-                            features.push(rustybuzz::Feature::from_str("smcp").unwrap());
-                            features.push(rustybuzz::Feature::from_str("c2sc").unwrap());
-                            features
-                        }),
+                        TextCase::SmallCapsForced => {
+                            forced_caps_features.get_or_insert_with(|| {
+                                let mut features = features.clone();
+                                features.push(rustybuzz::Feature::from_str("smcp").unwrap());
+                                features.push(rustybuzz::Feature::from_str("c2sc").unwrap());
+                                features
+                            })
+                        }
                         _ => &features,
                     }
                 };
@@ -3725,7 +4003,9 @@ impl Fonts {
                     self.local.sketch_system_fallbacks.iter().any(|fb| fb == id);
                 let mut system_variations: Option<Vec<rustybuzz::Variation>> = None;
                 if is_system_fallback
-                    && !variations.iter().any(|v| v.tag == ttf_parser::Tag::from_bytes(b"opsz"))
+                    && !variations
+                        .iter()
+                        .any(|v| v.tag == ttf_parser::Tag::from_bytes(b"opsz"))
                     && let Ok(base_face) = self.face(id, weight)
                     && let Some(opsz_axis) = base_face
                         .borrow_face()
@@ -3753,21 +4033,20 @@ impl Fonts {
                 } else {
                     rustybuzz::Direction::LeftToRight
                 });
-                let split_figma_advance = figma_advances && buffer.script() == rustybuzz::script::LATIN
+                let split_figma_advance = figma_advances
+                    && buffer.script() == rustybuzz::script::LATIN
                     && face.borrow_face().is_variable();
                 let figma_grid = |value: f64| (value * 1024. / em).round_ties_even();
                 let shaped = self.shape_run(&face, &text[start..end], features, buffer)?;
                 let system_pingfang_ui = is_system_fallback
                     && sketch_quartz_advances(style)
                     && self.font_is_pingfang_sc(id);
-                let system_aat_track_units = if is_system_fallback
-                    && !system_pingfang_ui
-                    && sketch_quartz_advances(style)
-                {
-                    aat_zero_track_units(face.borrow_face(), size)
-                } else {
-                    None
-                };
+                let system_aat_track_units =
+                    if is_system_fallback && !system_pingfang_ui && sketch_quartz_advances(style) {
+                        aat_zero_track_units(face.borrow_face(), size)
+                    } else {
+                        None
+                    };
                 for (index, (glyph, p)) in shaped.infos.iter().zip(&shaped.positions).enumerate() {
                     let last_in_cluster = shaped
                         .infos
@@ -3780,7 +4059,9 @@ impl Fonts {
                         // Figma's Latin variable-font layout rounds the nominal
                         // advance and the positioning adjustment individually.
                         let grid_advance = if split_figma_advance
-                            && let Some(nominal) = face.borrow_face().glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
+                            && let Some(nominal) = face
+                                .borrow_face()
+                                .glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
                         {
                             let nominal = f64::from(nominal);
                             figma_grid(nominal) + figma_grid(advance - nominal)
@@ -3791,8 +4072,13 @@ impl Fonts {
                     } else {
                         advance * scale
                     };
-                    if self.local_sketch_ui && matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
-                        if let Some(advance) = self.outline_for_id(id, glyph.glyph_id as u16, weight, active_variations)?.local_advance {
+                    if self.local_sketch_ui
+                        && matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID)
+                    {
+                        if let Some(advance) = self
+                            .outline_for_id(id, glyph.glyph_id as u16, weight, active_variations)?
+                            .local_advance
+                        {
                             raw_advance = advance * scale;
                         }
                     }
@@ -3822,29 +4108,57 @@ impl Fonts {
                             // Native PNGs put the fallback ink below the SVG
                             // baseline. Fixed display-size line boxes add more
                             // space above the ink. Keep the caret and line box.
-                            let drop = if size >= 20. && style.line_box_baseline == "sketch-fixed-advance" {
+                            let drop = if size >= 20.
+                                && style.line_box_baseline == "sketch-fixed-advance"
+                            {
                                 0.064
                             } else {
                                 0.019
                             };
-                            (width, height, Point::new(0., size * drop), raw_advance * width)
+                            (
+                                width,
+                                height,
+                                Point::new(0., size * drop),
+                                raw_advance * width,
+                            )
                         } else if p.x_advance > 0
-                            && style.features.is_empty() && run_feature_list.is_none() && active_variations.is_empty()
-                            && face.borrow_face().glyph_index(character) == Some(ttf_parser::GlyphId(glyph.glyph_id as u16))
-                            && let Some((target, width, height, left)) = sketch_latin_metrics(character, size, weight, face.borrow_face(), ttf_parser::GlyphId(glyph.glyph_id as u16))
+                            && style.features.is_empty()
+                            && run_feature_list.is_none()
+                            && active_variations.is_empty()
+                            && face.borrow_face().glyph_index(character)
+                                == Some(ttf_parser::GlyphId(glyph.glyph_id as u16))
+                            && let Some((target, width, height, left)) = sketch_latin_metrics(
+                                character,
+                                size,
+                                weight,
+                                face.borrow_face(),
+                                ttf_parser::GlyphId(glyph.glyph_id as u16),
+                            )
                         {
                             // Keep any pair positioning from the shaper. Only
                             // replace the advance of the unpositioned glyph.
-                            let natural = face.borrow_face().glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
-                                .map(|units| f64::from(units) * scale).unwrap_or(raw_advance);
-                            (width, height, Point::new(left, 0.), (target + raw_advance - natural).max(0.))
+                            let natural = face
+                                .borrow_face()
+                                .glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
+                                .map(|units| f64::from(units) * scale)
+                                .unwrap_or(raw_advance);
+                            (
+                                width,
+                                height,
+                                Point::new(left, 0.),
+                                (target + raw_advance - natural).max(0.),
+                            )
                         } else {
                             (1., 1., Point::default(), raw_advance)
                         }
                     } else {
                         (1., 1., Point::default(), raw_advance)
                     };
-                    let tracking = if last_in_cluster { cluster_tracking(runs, cluster, style) } else { 0. };
+                    let tracking = if last_in_cluster {
+                        cluster_tracking(runs, cluster, style)
+                    } else {
+                        0.
+                    };
                     raw_advance += tracking;
                     glyphs.push(Glyph {
                         path_transform: None,
@@ -3888,10 +4202,16 @@ impl Fonts {
             if glyph.byte < base || next.byte <= glyph.byte {
                 continue;
             }
-            let Some(current) = text.get(glyph.byte - base..).and_then(|rest| rest.chars().next()) else {
+            let Some(current) = text
+                .get(glyph.byte - base..)
+                .and_then(|rest| rest.chars().next())
+            else {
                 continue;
             };
-            let Some(following) = text.get(next.byte - base..).and_then(|rest| rest.chars().next()) else {
+            let Some(following) = text
+                .get(next.byte - base..)
+                .and_then(|rest| rest.chars().next())
+            else {
                 continue;
             };
             let units = match (current, following) {
@@ -4031,7 +4351,8 @@ impl Fonts {
             return Err("Invalid text layout inputs".into());
         }
         let baseline = text_path.map(crate::text_path::Baseline::new).transpose()?;
-        let snap_figma_ink = uses_figma_line_metrics(style) && style.vertical_align == "top" && baseline.is_none();
+        let snap_figma_ink =
+            uses_figma_line_metrics(style) && style.vertical_align == "top" && baseline.is_none();
         let width = baseline.as_ref().map(|b| b.length).or(width);
         // Wrapping engages for both writing modes: horizontally the `width`
         // parameter is the line budget; vertically it is the COLUMN HEIGHT
@@ -4071,16 +4392,21 @@ impl Fonts {
             }
         }
         paragraphs.push(start..text.len());
-        let paragraph_at = |start: usize| run_covering(runs, utf16[start]).and_then(|run| run.paragraph.as_ref());
-        let first_line_height = paragraph_at(paragraphs[0].start).and_then(TextParagraph::fixed_line_height);
+        let paragraph_at =
+            |start: usize| run_covering(runs, utf16[start]).and_then(|run| run.paragraph.as_ref());
+        let first_line_height =
+            paragraph_at(paragraphs[0].start).and_then(TextParagraph::fixed_line_height);
         let uniform_sketch_line_height = style.line_box_baseline == "sketch-fixed-advance"
             && first_line_height.is_some()
             && paragraphs.iter().all(|p| {
-                paragraph_at(p.start).and_then(TextParagraph::fixed_line_height) == first_line_height
+                paragraph_at(p.start).and_then(TextParagraph::fixed_line_height)
+                    == first_line_height
             });
-        let sketch_spacing = uniform_sketch_line_height || style.line_box_baseline == "sketch-font-leading";
+        let sketch_spacing =
+            uniform_sketch_line_height || style.line_box_baseline == "sketch-font-leading";
         let use_builtin_text_metrics = sketch_spacing && self.default_is_noto_sans_sc;
-        let sketch_display_fallback = use_builtin_text_metrics && style.writing_mode == "horizontal";
+        let sketch_display_fallback =
+            use_builtin_text_metrics && style.writing_mode == "horizontal";
         // A paragraph is a list item when its own or the layer's list style says
         // so. Its marker is shaped like text and painted in a gutter before the
         // first line; every line of the item starts after that gutter, so a
@@ -4098,7 +4424,9 @@ impl Fonts {
             && style.direction != "rtl"
             && (is_list(&style.list)
                 || runs.iter().any(|run| {
-                    run.paragraph.as_ref().is_some_and(|paragraph| is_list(&paragraph.list))
+                    run.paragraph
+                        .as_ref()
+                        .is_some_and(|paragraph| is_list(&paragraph.list))
                 }));
         if list_layout {
             list_items.resize_with(paragraph_count, || None);
@@ -4111,13 +4439,21 @@ impl Fonts {
                 let attributes = paragraph_at(paragraph.start);
                 // An empty paragraph list inherits the layer's list style.
                 let own = attributes.map(|p| p.list.as_str()).unwrap_or("");
-                let kind = if own.is_empty() { style.list.as_str() } else { own };
+                let kind = if own.is_empty() {
+                    style.list.as_str()
+                } else {
+                    own
+                };
                 if !is_list(kind) {
                     ordinals = [0; 5];
                     prepared.push(None);
                     continue;
                 }
-                let level = attributes.and_then(|p| p.list_level).or(style.list_level).unwrap_or(0).min(4) as usize;
+                let level = attributes
+                    .and_then(|p| p.list_level)
+                    .or(style.list_level)
+                    .unwrap_or(0)
+                    .min(4) as usize;
                 for deeper in ordinals.iter_mut().skip(level + 1) {
                     *deeper = 0;
                 }
@@ -4135,7 +4471,9 @@ impl Fonts {
             let mut widths = vec![0f64; paragraph_count];
             let mut texts = vec![String::new(); paragraph_count];
             for (index, (paragraph, item)) in paragraphs.iter().zip(&prepared).enumerate() {
-                let Some((level, marker)) = item else { continue };
+                let Some((level, marker)) = item else {
+                    continue;
+                };
                 texts[index] = marker.clone();
                 let first = utf16[paragraph.start];
                 let mut utf16_marker = vec![0; marker.len() + 1];
@@ -4157,7 +4495,15 @@ impl Fonts {
                     Some(run) => std::slice::from_ref(run),
                     None => &[],
                 };
-                let mut glyphs = self.shape(marker, 0, size, style, marker_runs, &utf16_marker, sketch_display_fallback)?;
+                let mut glyphs = self.shape(
+                    marker,
+                    0,
+                    size,
+                    style,
+                    marker_runs,
+                    &utf16_marker,
+                    sketch_display_fallback,
+                )?;
                 // Run and metric lookups answer for the item's first character.
                 for glyph in &mut glyphs {
                     glyph.cluster = paragraph.start;
@@ -4173,7 +4519,9 @@ impl Fonts {
             for (index, item) in list_items.iter_mut().enumerate() {
                 if let Some((level, _)) = &prepared[index] {
                     *item = Some(ListItem {
-                        indent: LIST_LEVEL_INDENT * *level as f64 * size + columns[*level] + LIST_MARKER_GAP * size,
+                        indent: LIST_LEVEL_INDENT * *level as f64 * size
+                            + columns[*level]
+                            + LIST_MARKER_GAP * size,
                         gap: LIST_MARKER_GAP * size,
                         marker_width: widths[index],
                         text: texts[index].clone(),
@@ -4183,31 +4531,42 @@ impl Fonts {
         }
         let nearest_point = style.line_box_baseline == "nearest-point"
             || (style.line_box_baseline == "sketch-fixed-advance" && !uniform_sketch_line_height);
-        let sketch_baseline = if paragraphs.len() > 1 && nearest_point && style.writing_mode != "vertical" {
-            let mut heights = paragraphs.iter().map_while(|range| paragraph_at(range.start)?.fixed_line_height());
-            heights.next().and_then(|first| {
-                let (count, minimum) = heights.fold((1, first), |(count, min), h| (count + 1, min.min(h)));
-                if count < 2 { return None; }
-                let last = utf16[paragraphs[count - 1].end];
-                let cap_height = |font: &str, weight, size| {
-                    let parsed = self.face(font, weight).ok()?;
-                    let face = parsed.borrow_face();
-                    let cap = capital_height(face)?;
-                    Some(f64::from(cap) * size / f64::from(face.units_per_em()))
-                };
-                let mut cap = cap_height(&style.font_id, style.weight, size)?;
-                for run in runs.iter().take_while(|run| run.start < last) {
-                    cap = cap.max(cap_height(run.font_id.as_deref().unwrap_or(&style.font_id),
-                        run.weight.unwrap_or(style.weight), run.font_size.unwrap_or(size))?);
-                }
-                // Sketch anchors consecutive fixed line boxes to one baseline.
-                // The smallest box and largest cap in that range determine the
-                // whole-point space below the cap; advances keep their own
-                // line heights and paragraph gaps, including blank paragraphs.
-                let below_cap = ((minimum - cap) / 2.).floor().max(0.);
-                Some((count, first - below_cap))
-            })
-        } else { None };
+        let sketch_baseline =
+            if paragraphs.len() > 1 && nearest_point && style.writing_mode != "vertical" {
+                let mut heights = paragraphs
+                    .iter()
+                    .map_while(|range| paragraph_at(range.start)?.fixed_line_height());
+                heights.next().and_then(|first| {
+                    let (count, minimum) =
+                        heights.fold((1, first), |(count, min), h| (count + 1, min.min(h)));
+                    if count < 2 {
+                        return None;
+                    }
+                    let last = utf16[paragraphs[count - 1].end];
+                    let cap_height = |font: &str, weight, size| {
+                        let parsed = self.face(font, weight).ok()?;
+                        let face = parsed.borrow_face();
+                        let cap = capital_height(face)?;
+                        Some(f64::from(cap) * size / f64::from(face.units_per_em()))
+                    };
+                    let mut cap = cap_height(&style.font_id, style.weight, size)?;
+                    for run in runs.iter().take_while(|run| run.start < last) {
+                        cap = cap.max(cap_height(
+                            run.font_id.as_deref().unwrap_or(&style.font_id),
+                            run.weight.unwrap_or(style.weight),
+                            run.font_size.unwrap_or(size),
+                        )?);
+                    }
+                    // Sketch anchors consecutive fixed line boxes to one baseline.
+                    // The smallest box and largest cap in that range determine the
+                    // whole-point space below the cap; advances keep their own
+                    // line heights and paragraph gaps, including blank paragraphs.
+                    let below_cap = ((minimum - cap) / 2.).floor().max(0.);
+                    Some((count, first - below_cap))
+                })
+            } else {
+                None
+            };
         for (paragraph_index, paragraph) in paragraphs.into_iter().enumerate() {
             let attributes = paragraph_at(paragraph.start);
             let mut paragraph_style;
@@ -4224,7 +4583,15 @@ impl Fonts {
             let list_item = list_items.get(paragraph_index).and_then(Option::as_ref);
             let list_indent = list_item.map_or(0., |item| item.indent);
             let value = &text[paragraph.clone()];
-            let initial = self.shape(value, paragraph.start, size, style, runs, &utf16, sketch_display_fallback)?;
+            let initial = self.shape(
+                value,
+                paragraph.start,
+                size,
+                style,
+                runs,
+                &utf16,
+                sketch_display_fallback,
+            )?;
             // A fallback preview may be narrower while keeping the authored
             // wrap decisions. Fit against the advances of the unscaled face.
             let mut clusters = BTreeMap::<usize, f64>::new();
@@ -4240,14 +4607,19 @@ impl Fonts {
                 let insets = [list_indent, style.paragraph_indent.max(0.)];
                 let measure = |index: usize| {
                     let byte = entries[index].0;
-                    let hanging = text[byte..].chars().next().is_some_and(|ch| matches!(ch, ' ' | '\t'));
+                    let hanging = text[byte..]
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| matches!(ch, ' ' | '\t'));
                     (hanging, cluster_tracking(runs, utf16[byte], style))
                 };
                 let can_break = |index| {
-                    let byte = entries.get(index).map_or(paragraph.end, |entry: &(usize, f64)| entry.0);
+                    let byte = entries
+                        .get(index)
+                        .map_or(paragraph.end, |entry: &(usize, f64)| entry.0);
                     breaks.contains(&byte)
                 };
-                let greedy = greedy_wrap_ranges(
+                let mut greedy = greedy_wrap_ranges(
                     &entries,
                     paragraph.clone(),
                     maximum,
@@ -4255,6 +4627,17 @@ impl Fonts {
                     &measure,
                     &can_break,
                 );
+                if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
+                    pretty_wrap::avoid_orphan(
+                        text,
+                        &entries,
+                        &mut greedy,
+                        maximum,
+                        insets,
+                        measure,
+                        &breaks,
+                    );
+                }
                 ranges = if style.wrap_style == "balance"
                     && style.writing_mode != "vertical"
                     && greedy.len() > 1
@@ -4263,15 +4646,19 @@ impl Fonts {
                     // positions. Only the floating-point width comparison varies.
                     let measurements: Vec<_> = (0..entries.len()).map(measure).collect();
                     let break_positions: Vec<_> = (0..=entries.len()).map(can_break).collect();
-                    let wrap_at = |width| greedy_wrap_ranges(
-                        &entries,
-                        paragraph.clone(),
-                        width,
-                        insets,
-                        |index| measurements[index],
-                        |index| break_positions[index],
-                    );
-                    let balanced = balanced_wrap_width(&entries, maximum, greedy.len(), |width| wrap_at(width).len());
+                    let wrap_at = |width| {
+                        greedy_wrap_ranges(
+                            &entries,
+                            paragraph.clone(),
+                            width,
+                            insets,
+                            |index| measurements[index],
+                            |index| break_positions[index],
+                        )
+                    };
+                    let balanced = balanced_wrap_width(&entries, maximum, greedy.len(), |width| {
+                        wrap_at(width).len()
+                    });
                     let balanced_ranges = if (balanced - maximum).abs() <= 1e-4 {
                         greedy.clone()
                     } else {
@@ -4293,7 +4680,15 @@ impl Fonts {
                 let mut shaped = if range == paragraph {
                     initial.take().expect("whole paragraph is one line")
                 } else {
-                    self.shape(&text[range.clone()], range.start, size, style, runs, &utf16, sketch_display_fallback)?
+                    self.shape(
+                        &text[range.clone()],
+                        range.start,
+                        size,
+                        style,
+                        runs,
+                        &utf16,
+                        sketch_display_fallback,
+                    )?
                 };
                 if style.writing_mode == "vertical" {
                     // Conventional mixed vertical layout: CJK stays upright in
@@ -4401,19 +4796,25 @@ impl Fonts {
                     }
                     continue;
                 }
-                let figma_auto = style.line_height_auto && style.line_box_baseline == "figma-font-metrics";
+                let figma_auto =
+                    style.line_height_auto && style.line_box_baseline == "figma-font-metrics";
                 // An empty list item has no text to give its line a font
                 // metric, so its marker stands in for the text of the item.
-                let metrics: &[Glyph] = if list_item.is_some() && shaped.is_empty() && range.start == paragraph.start {
-                    &list_glyphs[paragraph_index]
-                } else {
-                    &shaped
-                };
+                let metrics: &[Glyph] =
+                    if list_item.is_some() && shaped.is_empty() && range.start == paragraph.start {
+                        &list_glyphs[paragraph_index]
+                    } else {
+                        &shaped
+                    };
                 let mut ascent = if figma_auto
                     || metrics.is_empty()
                     || attributes.is_some()
                     || (sketch_quartz_advances(style)
-                        && self.local.sketch_system_fallbacks.iter().any(|fb| fb == &style.font_id))
+                        && self
+                            .local
+                            .sketch_system_fallbacks
+                            .iter()
+                            .any(|fb| fb == &style.font_id))
                 {
                     0.
                 } else {
@@ -4440,25 +4841,37 @@ impl Fonts {
                 // Figma centers the ascent and descent inside an explicit
                 // line box. Its Auto line advance also includes the font gap.
                 let explicit_figma_box = style.line_box_baseline == "figma-pixel-leading"
-                    && attributes.is_none() && !font_line_box;
+                    && attributes.is_none()
+                    && !font_line_box;
                 let line_uses_system_fallback = !self.local.sketch_system_fallbacks.is_empty()
-                    && (self.local.sketch_system_fallbacks.iter().any(|fb| fb == &style.font_id)
-                        || metrics
-                            .iter()
-                            .any(|g| self.local.sketch_system_fallbacks.iter().any(|fb| fb == &g.font_id)));
+                    && (self
+                        .local
+                        .sketch_system_fallbacks
+                        .iter()
+                        .any(|fb| fb == &style.font_id)
+                        || metrics.iter().any(|g| {
+                            self.local
+                                .sketch_system_fallbacks
+                                .iter()
+                                .any(|fb| fb == &g.font_id)
+                        }));
                 // Sketch 2026.4.1 centers a local face's line metrics in
                 // uniform custom-height boxes. Keep the legacy leading path
                 // and the portable substitution metrics independent.
                 let installed = if metrics.is_empty() {
                     style.font_id.starts_with(HOST_FONT_ID_PREFIX)
                 } else {
-                    metrics.iter().all(|g| g.font_id.starts_with(HOST_FONT_ID_PREFIX))
+                    metrics
+                        .iter()
+                        .all(|g| g.font_id.starts_with(HOST_FONT_ID_PREFIX))
                 };
                 let use_sketch_ascender = (style.line_box_baseline == "sketch-font-leading"
                     || (uniform_sketch_line_height && !line_uses_system_fallback && !installed))
-                    && attributes.and_then(TextParagraph::fixed_line_height).is_some();
-                let use_sketch_leading = style.line_box_baseline == "sketch-font-leading"
-                    && use_sketch_ascender;
+                    && attributes
+                        .and_then(TextParagraph::fixed_line_height)
+                        .is_some();
+                let use_sketch_leading =
+                    style.line_box_baseline == "sketch-font-leading" && use_sketch_ascender;
                 let mut leading = 0f64;
                 let sketch_line_metrics = sketch_quartz_advances(style);
                 let mut cached_metric_face: Option<(&str, u32, Arc<ParsedFontFace>, bool)> = None;
@@ -4490,20 +4903,38 @@ impl Fonts {
                     };
                     let face = face_arc.borrow_face();
                     if use_sketch_leading && !system_pingfang_ui {
-                        leading = leading.max(f64::from(face.line_gap()) * glyph.size / f64::from(face.units_per_em()));
+                        leading = leading.max(
+                            f64::from(face.line_gap()) * glyph.size
+                                / f64::from(face.units_per_em()),
+                        );
                     }
                     let natural_ascent = if system_pingfang_ui {
-                        glyph.size * if glyph.size < 20. { SKETCH_SYSTEM_TEXT_ASCENT } else { SKETCH_HAN_DISPLAY_ASCENT }
+                        glyph.size
+                            * if glyph.size < 20. {
+                                SKETCH_SYSTEM_TEXT_ASCENT
+                            } else {
+                                SKETCH_HAN_DISPLAY_ASCENT
+                            }
                     } else {
                         f64::from(face.ascender()) * glyph.size / f64::from(face.units_per_em())
                     };
                     let character = text[glyph.byte..].chars().next();
-                    let fallback_ascent = if use_sketch_ascender && sketch_display_fallback && matches!(glyph.font_id.as_str(), "default" | SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
+                    let fallback_ascent = if use_sketch_ascender
+                        && sketch_display_fallback
+                        && matches!(
+                            glyph.font_id.as_str(),
+                            "default" | SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID
+                        ) {
                         character.and_then(|ch| {
-                            if ch.is_ascii_whitespace() { Some(0.) }
-                            else { sketch_fallback_ascent(ch, glyph.size) }
+                            if ch.is_ascii_whitespace() {
+                                Some(0.)
+                            } else {
+                                sketch_fallback_ascent(ch, glyph.size)
+                            }
                         })
-                    } else { None };
+                    } else {
+                        None
+                    };
                     ascent = ascent.max(fallback_ascent.unwrap_or(natural_ascent));
                     let glyph_height = if explicit_line_height {
                         cluster_line_height(runs, glyph.cluster, glyph.size, style)
@@ -4511,9 +4942,18 @@ impl Fonts {
                         style.line_height_at(glyph.size)
                     };
                     height = height.max(glyph_height);
-                    let font_gap = if explicit_figma_box { 0. } else { f64::from(face.line_gap()) };
+                    let font_gap = if explicit_figma_box {
+                        0.
+                    } else {
+                        f64::from(face.line_gap())
+                    };
                     let glyph_natural = if system_pingfang_ui {
-                        glyph.size * if glyph.size < 20. { (15.46875 + 3.375) / 16. } else { 1. }
+                        glyph.size
+                            * if glyph.size < 20. {
+                                (15.46875 + 3.375) / 16.
+                            } else {
+                                1.
+                            }
                     } else {
                         (f64::from(face.ascender()) - f64::from(face.descender()) + font_gap)
                             * glyph.size
@@ -4532,14 +4972,19 @@ impl Fonts {
                             + face.line_gap() as f64)
                             * size
                             / face.units_per_em() as f64;
-                        ascent = if use_sketch_ascender && sketch_display_fallback && style.font_id == "default" {
+                        ascent = if use_sketch_ascender
+                            && sketch_display_fallback
+                            && style.font_id == "default"
+                        {
                             // An empty line inherits the primary UI line metric.
                             size * SKETCH_SYSTEM_TEXT_ASCENT
                         } else {
                             f64::from(face.ascender()) * size / f64::from(face.units_per_em())
                         };
                         if use_sketch_leading {
-                            leading = (f64::from(face.line_gap()) * size / f64::from(face.units_per_em())).max(0.);
+                            leading = (f64::from(face.line_gap()) * size
+                                / f64::from(face.units_per_em()))
+                            .max(0.);
                         }
                     }
                     height = natural.max(p.minimum_line_height);
@@ -4558,7 +5003,9 @@ impl Fonts {
                         height += leading;
                     } else {
                         ascent += (height - natural) / 2.;
-                        if let Some((_, baseline)) = sketch_baseline.filter(|(count, _)| paragraph_index < *count) {
+                        if let Some((_, baseline)) =
+                            sketch_baseline.filter(|(count, _)| paragraph_index < *count)
+                        {
                             ascent = baseline;
                         } else if (nearest_point || uniform_sketch_line_height)
                             && (p.fixed_line_height().is_some() || sketch_baseline.is_some())
@@ -4596,8 +5043,10 @@ impl Fonts {
                         }
                     }
                 }
-                if style.line_box_baseline == "figma-pixel-leading" && attributes.is_none()
-                    && explicit_line_height && natural > 0.
+                if style.line_box_baseline == "figma-pixel-leading"
+                    && attributes.is_none()
+                    && explicit_line_height
+                    && natural > 0.
                 {
                     // With a common font metric, Figma advances to the next
                     // baseline using that line's authored height. Align the
@@ -4648,22 +5097,37 @@ impl Fonts {
                         measurement.baseline_y = baseline_y;
                     } else {
                         let mut previous: Option<&Glyph> = None;
-                        let cap = shaped.iter().filter_map(|glyph| {
-                            let duplicate = previous.replace(glyph).is_some_and(|prev|
-                                prev.font_id == glyph.font_id && prev.weight == glyph.weight
-                                    && prev.size == glyph.size && prev.vars == glyph.vars);
-                            if duplicate { return None; }
-                            let face = self.face_with(&glyph.font_id, glyph.weight, &glyph.vars).ok()?;
-                            let face = face.borrow_face();
-                            Some(f64::from(capital_height(face)?) * glyph.size / f64::from(face.units_per_em()))
-                        }).reduce(f64::max);
+                        let cap = shaped
+                            .iter()
+                            .filter_map(|glyph| {
+                                let duplicate = previous.replace(glyph).is_some_and(|prev| {
+                                    prev.font_id == glyph.font_id
+                                        && prev.weight == glyph.weight
+                                        && prev.size == glyph.size
+                                        && prev.vars == glyph.vars
+                                });
+                                if duplicate {
+                                    return None;
+                                }
+                                let face = self
+                                    .face_with(&glyph.font_id, glyph.weight, &glyph.vars)
+                                    .ok()?;
+                                let face = face.borrow_face();
+                                Some(
+                                    f64::from(capital_height(face)?) * glyph.size
+                                        / f64::from(face.units_per_em()),
+                                )
+                            })
+                            .reduce(f64::max);
                         measurement = Some(TextVerticalMeasurement {
                             cap_y: cap.map(|height| baseline_y - height),
                             baseline_y,
                         });
                     }
                 }
-                let available = width.map(|w| (w - list_indent).max(0.)).unwrap_or(line_width);
+                let available = width
+                    .map(|w| (w - list_indent).max(0.))
+                    .unwrap_or(line_width);
                 let rtl = style.direction == "rtl"
                     || (style.direction == "auto"
                         && unicode_bidi::BidiInfo::new(&text[range.clone()], None)
@@ -4729,7 +5193,8 @@ impl Fonts {
                     return Err("Text layout work budget exceeded".into());
                 }
             }
-            let figma_soft_break = attributes.is_none() && uses_figma_line_metrics(style)
+            let figma_soft_break = attributes.is_none()
+                && uses_figma_line_metrics(style)
                 && text[paragraph.end..].starts_with('\u{2028}');
             if paragraph.end < text.len() && !figma_soft_break {
                 if limit.is_some() && style.writing_mode == "vertical" {
@@ -4738,7 +5203,11 @@ impl Fonts {
                     column_x += style.paragraph_spacing;
                 } else {
                     y += style.paragraph_spacing;
-                    if list_item.is_some() && list_items.get(paragraph_index + 1).is_some_and(Option::is_some) {
+                    if list_item.is_some()
+                        && list_items
+                            .get(paragraph_index + 1)
+                            .is_some_and(Option::is_some)
+                    {
                         y += style.list_spacing.unwrap_or(0.);
                     }
                 }
@@ -4778,11 +5247,12 @@ impl Fonts {
         let mut total_commands = 0usize;
         let figma_decoration = uses_figma_line_metrics(style);
         let mut underline_cache: Option<(String, u32, u64, f64, f64)> = None;
-        let mut outline_guard = if !matches!(output, OutlineOutput::None | OutlineOutput::Measurement) {
-            Some(self.outlines.read().map_err(|_| "Glyph cache poisoned")?)
-        } else {
-            None
-        };
+        let mut outline_guard =
+            if !matches!(output, OutlineOutput::None | OutlineOutput::Measurement) {
+                Some(self.outlines.read().map_err(|_| "Glyph cache poisoned")?)
+            } else {
+                None
+            };
         for glyph in glyphs
             .iter_mut()
             .chain(list_marker_glyphs.iter_mut())
@@ -4794,20 +5264,21 @@ impl Fonts {
             let mut outline = Path::default();
             let outline_key =
                 self.outline_key_for_id(&glyph.font_id, glyph.id, glyph.weight, &glyph.vars)?;
-            let glyph_outline = if let Some(hit) = outline_guard.as_ref().and_then(|g| g.get(&outline_key)) {
-                hit
-            } else {
-                drop(outline_guard.take());
-                let built = self.build_and_cache_outline(
-                    outline_key,
-                    &glyph.font_id,
-                    glyph.id,
-                    glyph.weight,
-                    &glyph.vars,
-                )?;
-                outline_guard = Some(self.outlines.read().map_err(|_| "Glyph cache poisoned")?);
-                built
-            };
+            let glyph_outline =
+                if let Some(hit) = outline_guard.as_ref().and_then(|g| g.get(&outline_key)) {
+                    hit
+                } else {
+                    drop(outline_guard.take());
+                    let built = self.build_and_cache_outline(
+                        outline_key,
+                        &glyph.font_id,
+                        glyph.id,
+                        glyph.weight,
+                        &glyph.vars,
+                    )?;
+                    outline_guard = Some(self.outlines.read().map_err(|_| "Glyph cache poisoned")?);
+                    built
+                };
             // Static faces without a `wght` axis ignore weight shaping
             // entirely; synthesize bold with the classic four-way sub-pixel
             // outline smear (QuickDraw fake bold). Advances stay shaped, so
@@ -4837,19 +5308,31 @@ impl Fonts {
                 };
                 glyph_outline.replay(&mut builder);
             }
-            if glyph.width_scale != 1. || glyph.height_scale != 1. || glyph.ink_offset != Point::default() {
+            if glyph.width_scale != 1.
+                || glyph.height_scale != 1.
+                || glyph.ink_offset != Point::default()
+            {
                 let (sx, sy) = (glyph.width_scale, glyph.height_scale);
-                crate::text_path::transform_outline(&mut outline, crate::math::Transform([
-                    sx, 0., 0., sy, glyph.x * (1. - sx) + glyph.ink_offset.x, glyph.y * (1. - sy) + glyph.ink_offset.y,
-                ]));
+                crate::text_path::transform_outline(
+                    &mut outline,
+                    crate::math::Transform([
+                        sx,
+                        0.,
+                        0.,
+                        sy,
+                        glyph.x * (1. - sx) + glyph.ink_offset.x,
+                        glyph.y * (1. - sy) + glyph.ink_offset.y,
+                    ]),
+                );
             }
             if run.is_some_and(|r| r.italic) && !glyph_outline.italic_face {
                 // Shear the ink about the shaped baseline. Layout advances
                 // and decorations still follow the original line.
                 let shear = 0.2;
-                crate::text_path::transform_outline(&mut outline, crate::math::Transform([
-                    1., 0., -shear, 1., shear * glyph.y, 0.,
-                ]));
+                crate::text_path::transform_outline(
+                    &mut outline,
+                    crate::math::Transform([1., 0., -shear, 1., shear * glyph.y, 0.]),
+                );
             }
             for (underline, enabled) in [
                 (true, run.is_some_and(|r| r.underline)),
@@ -4863,7 +5346,9 @@ impl Fonts {
                     let legacy_y = glyph.y + glyph.size * 0.1;
                     if figma_decoration && glyph.width_scale == 1. && glyph.height_scale == 1. {
                         match figma_underline_for(self, glyph, &mut underline_cache) {
-                            Some((top, thickness)) => (glyph.y + glyph.ink_offset.y + top, thickness),
+                            Some((top, thickness)) => {
+                                (glyph.y + glyph.ink_offset.y + top, thickness)
+                            }
                             None => (legacy_y, legacy_h),
                         }
                     } else {
@@ -5041,11 +5526,7 @@ impl Fonts {
         let baseline_y = line_glyphs.first().map(|glyph| glyph.y).unwrap_or_else(|| {
             let prev_offset = keep
                 .checked_sub(1)
-                .and_then(|prev| {
-                    glyphs
-                        .last()
-                        .map(|glyph| (glyph.y - lines[prev].y).max(0.))
-                })
+                .and_then(|prev| glyphs.last().map(|glyph| (glyph.y - lines[prev].y).max(0.)))
                 .unwrap_or(size * 0.8);
             lines[keep].y + prev_offset
         });
@@ -5360,10 +5841,36 @@ mod tests {
             name: b"  Helvetica  ",
         };
         assert_eq!(ascii_mac_roman_name(record), Some("Helvetica"));
-        assert_eq!(ascii_mac_roman_name(Name { platform_id: PlatformId::Windows, ..record }), None);
-        assert_eq!(ascii_mac_roman_name(Name { encoding_id: 1, ..record }), None);
-        for bytes in [b"".as_slice(), b"   ", b"Helvetica\x80", b"Hel\0vetica", b"\nHelvetica", b"Helvetica\x7f", &[b'A'; 201]] {
-            assert_eq!(ascii_mac_roman_name(Name { name: bytes, ..record }), None);
+        assert_eq!(
+            ascii_mac_roman_name(Name {
+                platform_id: PlatformId::Windows,
+                ..record
+            }),
+            None
+        );
+        assert_eq!(
+            ascii_mac_roman_name(Name {
+                encoding_id: 1,
+                ..record
+            }),
+            None
+        );
+        for bytes in [
+            b"".as_slice(),
+            b"   ",
+            b"Helvetica\x80",
+            b"Hel\0vetica",
+            b"\nHelvetica",
+            b"Helvetica\x7f",
+            &[b'A'; 201],
+        ] {
+            assert_eq!(
+                ascii_mac_roman_name(Name {
+                    name: bytes,
+                    ..record
+                }),
+                None
+            );
         }
     }
     fn host_document(name: &str) -> String {
@@ -5383,17 +5890,26 @@ mod tests {
                 "sketchSourceFonts": serde_json::json!({"style": name}).to_string()
             }}}}},
             "fonts": {}
-        }).to_string()
+        })
+        .to_string()
     }
     fn render_pair(engine: &mut crate::Engine) -> (Vec<u8>, Vec<u8>) {
-        let options = engine.parse_options(serde_json::json!({
-            "pageId":"p","width":160,"height":72,
-            "view":{"x":0.0,"y":0.0,"zoom":1.0},"rasterProfile":"analytic"
-        })).unwrap();
-        (engine.render(&options).unwrap(), engine.render_png(&options).unwrap())
+        let options = engine
+            .parse_options(serde_json::json!({
+                "pageId":"p","width":160,"height":72,
+                "view":{"x":0.0,"y":0.0,"zoom":1.0},"rasterProfile":"analytic"
+            }))
+            .unwrap();
+        (
+            engine.render(&options).unwrap(),
+            engine.render_png(&options).unwrap(),
+        )
     }
     fn ink_pixels(bytes: &[u8]) -> usize {
-        bytes.chunks(4).filter(|pixel| pixel.iter().any(|channel| *channel < 250)).count()
+        bytes
+            .chunks(4)
+            .filter(|pixel| pixel.iter().any(|channel| *channel < 250))
+            .count()
     }
     fn sha256_hex(bytes: &[u8]) -> String {
         use sha2::Digest as _;
@@ -5402,9 +5918,14 @@ mod tests {
     }
     fn strong_differences(left: &[u8], right: &[u8]) -> usize {
         assert_eq!(left.len(), right.len());
-        left.chunks(4).zip(right.chunks(4)).filter(|(a, b)| {
-            a.iter().zip(*b).any(|(left, right)| left.abs_diff(*right) > 16)
-        }).count()
+        left.chunks(4)
+            .zip(right.chunks(4))
+            .filter(|(a, b)| {
+                a.iter()
+                    .zip(*b)
+                    .any(|(left, right)| left.abs_diff(*right) > 16)
+            })
+            .count()
     }
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -5412,68 +5933,121 @@ mod tests {
         let regular = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let italic = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Italic.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let dir = std::env::temp_dir().join(format!(
             "futureox-host-fonts-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ABeeZee-Regular.ttf"), &regular).unwrap();
         std::fs::write(dir.join("ABeeZee-Italic.ttf"), &italic).unwrap();
         let mut portable = crate::Engine::new();
         portable.load_font(&font_bytes()).unwrap();
-        portable.load_document(&host_document("ABeeZee-Regular")).unwrap();
+        portable
+            .load_document(&host_document("ABeeZee-Regular"))
+            .unwrap();
         let (noto_rgba, noto_png) = render_pair(&mut portable);
         let mut engine = crate::Engine::new();
         engine.load_font(&font_bytes()).unwrap();
         engine.fonts.enable_local_source_fonts();
         assert!(engine.fonts.local_source_fonts_enabled());
-        engine.load_document(&host_document("ABeeZee-Regular")).unwrap();
-        assert_eq!(engine.fonts.resolve_sketch_source_fonts_from_dirs(&[dir.clone()]), 1);
+        engine
+            .load_document(&host_document("ABeeZee-Regular"))
+            .unwrap();
+        assert_eq!(
+            engine
+                .fonts
+                .resolve_sketch_source_fonts_from_dirs(&[dir.clone()]),
+            1
+        );
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let regular_layout = engine.fonts.node_measure(node, None).unwrap();
-        assert!(regular_layout.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+        assert!(
+            regular_layout
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX))
+        );
         assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
         assert!(engine.authored_document().unwrap().fonts.is_empty());
-        let regular_payload: serde_json::Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        let regular_payload: serde_json::Value =
+            serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
         assert_eq!(regular_payload.as_array().unwrap().len(), 1);
         assert_eq!(regular_payload[0]["postscript"], "ABeeZee-Regular");
         let (regular_rgba, regular_png) = render_pair(&mut engine);
-        engine.load_document(&host_document("ABeeZee-Italic")).unwrap();
-        assert_eq!(engine.fonts.resolve_sketch_source_fonts_from_dirs(&[dir.clone()]), 1);
-        let italic_payload: serde_json::Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        engine
+            .load_document(&host_document("ABeeZee-Italic"))
+            .unwrap();
+        assert_eq!(
+            engine
+                .fonts
+                .resolve_sketch_source_fonts_from_dirs(&[dir.clone()]),
+            1
+        );
+        let italic_payload: serde_json::Value =
+            serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
         assert_eq!(italic_payload[0]["postscript"], "ABeeZee-Italic");
         assert!(!italic_payload.to_string().contains("ABeeZee-Regular"));
         let italic_node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let italic_layout = engine.fonts.node_measure(italic_node, None).unwrap();
-        assert_ne!(regular_layout.glyphs[0].font_id, italic_layout.glyphs[0].font_id);
+        assert_ne!(
+            regular_layout.glyphs[0].font_id,
+            italic_layout.glyphs[0].font_id
+        );
         let (italic_rgba, italic_png) = render_pair(&mut engine);
         let _ = std::fs::remove_dir_all(&dir);
         let regular_vs_noto = strong_differences(&regular_rgba, &noto_rgba);
         let italic_vs_regular = strong_differences(&italic_rgba, &regular_rgba);
         eprintln!(
             "HOST_FONT_PIXELS ink_noto={} ink_regular={} ink_italic={} regular_vs_noto={} italic_vs_regular={} png_regular_bytes={} png_italic_bytes={} png_noto_bytes={} png_regular_sha256={} png_italic_sha256={} png_noto_sha256={} rgba_regular_sha256={} rgba_italic_sha256={} rgba_noto_sha256={}",
-            ink_pixels(&noto_rgba), ink_pixels(&regular_rgba), ink_pixels(&italic_rgba),
-            regular_vs_noto, italic_vs_regular, regular_png.len(), italic_png.len(), noto_png.len(),
-            sha256_hex(&regular_png), sha256_hex(&italic_png), sha256_hex(&noto_png),
-            sha256_hex(&regular_rgba), sha256_hex(&italic_rgba), sha256_hex(&noto_rgba)
+            ink_pixels(&noto_rgba),
+            ink_pixels(&regular_rgba),
+            ink_pixels(&italic_rgba),
+            regular_vs_noto,
+            italic_vs_regular,
+            regular_png.len(),
+            italic_png.len(),
+            noto_png.len(),
+            sha256_hex(&regular_png),
+            sha256_hex(&italic_png),
+            sha256_hex(&noto_png),
+            sha256_hex(&regular_rgba),
+            sha256_hex(&italic_rgba),
+            sha256_hex(&noto_rgba)
         );
         assert!(ink_pixels(&regular_rgba) > 20, "host face produced no ink");
-        assert!(regular_vs_noto > 20, "regular host face did not change pixels versus Noto");
-        assert!(italic_vs_regular > 20, "second document reused the first host face");
+        assert!(
+            regular_vs_noto > 20,
+            "regular host face did not change pixels versus Noto"
+        );
+        assert!(
+            italic_vs_regular > 20,
+            "second document reused the first host face"
+        );
         assert_ne!(regular_png, noto_png);
         assert_ne!(italic_png, regular_png);
-        let replaced = engine.fonts.install_local_fonts_json(&serde_json::json!([{
-            "family": "ABeeZee",
-            "postscript": "ABeeZee-Regular",
-            "data": base64::engine::general_purpose::STANDARD.encode(&regular),
-            "index": 0
-        }]).to_string()).unwrap();
+        let replaced = engine
+            .fonts
+            .install_local_fonts_json(
+                &serde_json::json!([{
+                    "family": "ABeeZee",
+                    "postscript": "ABeeZee-Regular",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&regular),
+                    "index": 0
+                }])
+                .to_string(),
+            )
+            .unwrap();
         assert_eq!(replaced, 1);
         assert!(engine.fonts.local_face_id("ABeeZee-Italic").is_none());
         assert!(engine.fonts.local_face_id("ABeeZee-Regular").is_some());
@@ -5484,8 +6058,12 @@ mod tests {
     #[test]
     fn linux_system_index_resolves_each_loaded_document() {
         let dejavu = std::path::PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-        let arimo = std::path::PathBuf::from("/usr/share/fonts/truetype/croscore/Arimo-Regular.ttf");
-        assert!(dejavu.is_file() && arimo.is_file(), "this Linux pixel check needs DejaVu Sans and Arimo");
+        let arimo =
+            std::path::PathBuf::from("/usr/share/fonts/truetype/croscore/Arimo-Regular.ttf");
+        assert!(
+            dejavu.is_file() && arimo.is_file(),
+            "this Linux pixel check needs DejaVu Sans and Arimo"
+        );
         let mut noto = crate::Engine::new();
         noto.load_font(&font_bytes()).unwrap();
         noto.load_document(&host_document("DejaVu Sans")).unwrap();
@@ -5494,12 +6072,18 @@ mod tests {
         engine.load_font(&font_bytes()).unwrap();
         engine.fonts.enable_local_source_fonts();
         engine.load_document(&host_document("DejaVu Sans")).unwrap();
-        let first: serde_json::Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
-        assert_eq!(first.as_array().unwrap().len(), 1, "DejaVu Sans was not resolved from the system index");
+        let first: serde_json::Value =
+            serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        assert_eq!(
+            first.as_array().unwrap().len(),
+            1,
+            "DejaVu Sans was not resolved from the system index"
+        );
         assert_eq!(first[0]["postscript"], "DejaVuSans");
         let (dejavu_rgba, dejavu_png) = render_pair(&mut engine);
         engine.load_document(&host_document("Arimo")).unwrap();
-        let second: serde_json::Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        let second: serde_json::Value =
+            serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
         assert_eq!(second[0]["postscript"], "Arimo");
         assert!(!second.to_string().contains("DejaVuSans"));
         let (arimo_rgba, arimo_png) = render_pair(&mut engine);
@@ -5507,11 +6091,24 @@ mod tests {
         let arimo_vs_dejavu = strong_differences(&arimo_rgba, &dejavu_rgba);
         eprintln!(
             "SYSTEM_FONT_PIXELS dejavu_vs_noto={} arimo_vs_dejavu={} dejavu_png_bytes={} arimo_png_bytes={} dejavu_png_sha256={} arimo_png_sha256={} dejavu_rgba_sha256={} arimo_rgba_sha256={} noto_rgba_sha256={}",
-            dejavu_vs_noto, arimo_vs_dejavu, dejavu_png.len(), arimo_png.len(),
-            sha256_hex(&dejavu_png), sha256_hex(&arimo_png), sha256_hex(&dejavu_rgba), sha256_hex(&arimo_rgba), sha256_hex(&noto_rgba)
+            dejavu_vs_noto,
+            arimo_vs_dejavu,
+            dejavu_png.len(),
+            arimo_png.len(),
+            sha256_hex(&dejavu_png),
+            sha256_hex(&arimo_png),
+            sha256_hex(&dejavu_rgba),
+            sha256_hex(&arimo_rgba),
+            sha256_hex(&noto_rgba)
         );
-        assert!(dejavu_vs_noto > 20, "system DejaVu did not change production pixels");
-        assert!(arimo_vs_dejavu > 20, "second system face was not installed for the second document");
+        assert!(
+            dejavu_vs_noto > 20,
+            "system DejaVu did not change production pixels"
+        );
+        assert!(
+            arimo_vs_dejavu > 20,
+            "second system face was not installed for the second document"
+        );
         assert_ne!(dejavu_png, arimo_png);
     }
     fn parsed_face_name_keys(bytes: &[u8]) -> BTreeSet<String> {
@@ -5527,8 +6124,14 @@ mod tests {
     fn name_table_reader_matches_parsed_faces_without_reading_the_body() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let paths: &[&str] = &[
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"),
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+            ),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+            ),
             #[cfg(target_os = "linux")]
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             #[cfg(target_os = "linux")]
@@ -5541,12 +6144,17 @@ mod tests {
             "/System/Library/Fonts/HelveticaNeue.ttc",
         ];
         for &path in paths {
-            let bytes = std::fs::read(path).unwrap_or_else(|_| panic!("missing font fixture {path}"));
+            let bytes =
+                std::fs::read(path).unwrap_or_else(|_| panic!("missing font fixture {path}"));
             let counter = AtomicUsize::new(0);
             let found = local_sources::name_keys_of_file(std::path::Path::new(path), &counter);
             let read = counter.load(Ordering::Relaxed);
             assert_eq!(found, parsed_face_name_keys(&bytes), "{path}");
-            assert!(read < bytes.len(), "{path} name discovery read {read} of {}", bytes.len());
+            assert!(
+                read < bytes.len(),
+                "{path} name discovery read {read} of {}",
+                bytes.len()
+            );
             if bytes.len() > 1024 * 1024 {
                 assert!(read < 256 * 1024, "{path} name discovery read {read} bytes");
             }
@@ -5558,15 +6166,20 @@ mod tests {
         let regular = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let italic = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Italic.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let dir = std::env::temp_dir().join(format!(
             "futureox-renamed-face-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         // A same-stem impostor must not block the real face, and a versioned
@@ -5578,7 +6191,10 @@ mod tests {
         let named = std::env::temp_dir().join(format!(
             "futureox-named-face-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&named).unwrap();
         std::fs::write(named.join("ABeeZee-Regular.ttf"), &regular).unwrap();
@@ -5586,20 +6202,38 @@ mod tests {
         let mut wanted = BTreeSet::new();
         wanted.insert("ABeeZee-Regular".to_string());
         assert_eq!(stem_index.candidates(&wanted).len(), 1);
-        assert_eq!(stem_index.name_bytes_read(), 0, "a stem hit must not read name tables");
+        assert_eq!(
+            stem_index.name_bytes_read(),
+            0,
+            "a stem hit must not read name tables"
+        );
         let index = local_sources::index(&[dir.clone()]);
-        assert!(index.candidates(&wanted).iter().all(|(_, path)| path.ends_with("ABeeZee-Regular.ttf")));
+        assert!(
+            index
+                .candidates(&wanted)
+                .iter()
+                .all(|(_, path)| path.ends_with("ABeeZee-Regular.ttf"))
+        );
         let mut portable = crate::Engine::new();
         portable.load_font(&font_bytes()).unwrap();
-        portable.load_document(&host_document("ABeeZee-Regular")).unwrap();
+        portable
+            .load_document(&host_document("ABeeZee-Regular"))
+            .unwrap();
         let (noto_rgba, noto_png) = render_pair(&mut portable);
         let mut engine = crate::Engine::new();
         engine.load_font(&font_bytes()).unwrap();
         // Adopt the source name first. Enabling resolution afterwards keeps this
         // check on the private directory instead of the process-wide font index.
-        engine.load_document(&host_document("ABeeZee-Regular")).unwrap();
+        engine
+            .load_document(&host_document("ABeeZee-Regular"))
+            .unwrap();
         engine.fonts.enable_local_source_fonts();
-        assert_eq!(engine.fonts.resolve_sketch_source_fonts_from_dirs(&[dir.clone()]), 1);
+        assert_eq!(
+            engine
+                .fonts
+                .resolve_sketch_source_fonts_from_dirs(&[dir.clone()]),
+            1
+        );
         let payload = engine.fonts.host_font_payload_json();
         let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(parsed[0]["postscript"], "ABeeZee-Regular");
@@ -5610,25 +6244,59 @@ mod tests {
         let (host_rgba, host_png) = render_pair(&mut engine);
         let mut wasm_install = crate::Engine::new();
         wasm_install.load_font(&font_bytes()).unwrap();
-        wasm_install.load_document(&host_document("ABeeZee-Regular")).unwrap();
-        assert_eq!(wasm_install.fonts.install_local_fonts_json(&payload).unwrap(), 1);
+        wasm_install
+            .load_document(&host_document("ABeeZee-Regular"))
+            .unwrap();
+        assert_eq!(
+            wasm_install
+                .fonts
+                .install_local_fonts_json(&payload)
+                .unwrap(),
+            1
+        );
         let (installed_rgba, installed_png) = render_pair(&mut wasm_install);
-        assert_eq!(installed_rgba, host_rgba, "WASM load_local_fonts did not reproduce the host face");
+        assert_eq!(
+            installed_rgba, host_rgba,
+            "WASM load_local_fonts did not reproduce the host face"
+        );
         assert_eq!(installed_png, host_png);
         assert!(strong_differences(&host_rgba, &noto_rgba) > 20);
         assert_ne!(host_png, noto_png);
         let matched = index.name_table_candidates(&wanted);
-        assert!(matched.iter().any(|(_, path)| path.ends_with("AlibabaPuHuiTi-2-65-Medium.ttf")));
-        assert!(matched.iter().any(|(_, path)| path.file_name().and_then(|name| name.to_str()) == Some("优设标题黑.ttf")));
+        assert!(
+            matched
+                .iter()
+                .any(|(_, path)| path.ends_with("AlibabaPuHuiTi-2-65-Medium.ttf"))
+        );
+        assert!(
+            matched
+                .iter()
+                .any(|(_, path)| path.file_name().and_then(|name| name.to_str())
+                    == Some("优设标题黑.ttf"))
+        );
         let read = index.name_bytes_read();
         let _ = index.name_table_candidates(&wanted);
-        assert_eq!(index.name_bytes_read(), read, "cached name tables were read again");
-        assert!(read < 64 * 1024, "name discovery read {read} bytes, including a 256 KiB decoy");
+        assert_eq!(
+            index.name_bytes_read(),
+            read,
+            "cached name tables were read again"
+        );
+        assert!(
+            read < 64 * 1024,
+            "name discovery read {read} bytes, including a 256 KiB decoy"
+        );
         let mut missing = crate::Engine::new();
         missing.load_font(&font_bytes()).unwrap();
-        missing.load_document(&host_document("YouSheBiaoTiHei")).unwrap();
+        missing
+            .load_document(&host_document("YouSheBiaoTiHei"))
+            .unwrap();
         missing.fonts.enable_local_source_fonts();
-        assert_eq!(missing.fonts.resolve_sketch_source_fonts_from_dirs(&[dir.clone()]), 0);
+        assert_eq!(
+            missing
+                .fonts
+                .resolve_sketch_source_fonts_from_dirs(&[dir.clone()]),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&named);
     }
@@ -5640,23 +6308,41 @@ mod tests {
         assert!(path.is_file(), "this Linux check needs WenQuanYi Micro Hei");
         let stem = local_sources::compact_name(path.file_stem().unwrap().to_str().unwrap());
         let family = local_sources::compact_name("WenQuanYi Micro Hei");
-        assert!(!stem.contains(&family) && !family.contains(&stem), "stem {stem} unexpectedly matches {family}");
+        assert!(
+            !stem.contains(&family) && !family.contains(&stem),
+            "stem {stem} unexpectedly matches {family}"
+        );
         let wqy_dir = path.parent().unwrap().to_path_buf();
         let wqy_index = local_sources::index(&[wqy_dir]);
         let mut wqy_names = BTreeSet::new();
         wqy_names.insert("WenQuanYi Micro Hei".to_string());
-        assert!(wqy_index.candidates(&wqy_names).is_empty(), "file stem matched WenQuanYi");
+        assert!(
+            wqy_index.candidates(&wqy_names).is_empty(),
+            "file stem matched WenQuanYi"
+        );
         assert_eq!(wqy_index.name_bytes_read(), 0);
-        assert!(wqy_index.name_table_candidates(&wqy_names).iter().any(|(_, font)| font.ends_with("wqy-microhei.ttc")));
+        assert!(
+            wqy_index
+                .name_table_candidates(&wqy_names)
+                .iter()
+                .any(|(_, font)| font.ends_with("wqy-microhei.ttc"))
+        );
         let wqy_read = wqy_index.name_bytes_read();
         let _ = wqy_index.name_table_candidates(&wqy_names);
         assert_eq!(wqy_index.name_bytes_read(), wqy_read);
-        assert!(wqy_read < 64 * 1024, "WenQuanYi name table read {wqy_read} bytes");
+        assert!(
+            wqy_read < 64 * 1024,
+            "WenQuanYi name table read {wqy_read} bytes"
+        );
         let roots = local_sources::index(&[std::path::PathBuf::from("/usr/share/fonts")]);
         let mut dejavu_names = BTreeSet::new();
         dejavu_names.insert("DejaVu Sans".to_string());
         assert!(!roots.candidates(&dejavu_names).is_empty());
-        assert_eq!(roots.name_bytes_read(), 0, "DejaVu stem hit read name tables");
+        assert_eq!(
+            roots.name_bytes_read(),
+            0,
+            "DejaVu stem hit read name tables"
+        );
         let mut missing_names = BTreeSet::new();
         missing_names.insert("YouSheBiaoTiHei".to_string());
         let started = Instant::now();
@@ -5667,7 +6353,10 @@ mod tests {
         assert!(roots.name_table_candidates(&missing_names).is_empty());
         let warm = warm_started.elapsed();
         assert_eq!(roots.name_bytes_read(), scanned);
-        assert!(scanned < 4 * 1024 * 1024, "system name scan read {scanned} bytes");
+        assert!(
+            scanned < 4 * 1024 * 1024,
+            "system name scan read {scanned} bytes"
+        );
         let document = host_text_document("WenQuanYi Micro Hei", "称", 40.);
         let mut noto = crate::Engine::new();
         noto.load_font(&font_bytes()).unwrap();
@@ -5677,28 +6366,54 @@ mod tests {
         engine.load_font(&font_bytes()).unwrap();
         engine.load_document(&document).unwrap();
         engine.fonts.enable_local_source_fonts();
-        assert_eq!(engine.fonts.resolve_sketch_source_fonts_from_dirs(&[std::path::PathBuf::from("/usr/share/fonts")]), 1);
-        let payload: serde_json::Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        assert_eq!(
+            engine
+                .fonts
+                .resolve_sketch_source_fonts_from_dirs(&[std::path::PathBuf::from(
+                    "/usr/share/fonts"
+                )]),
+            1
+        );
+        let payload: serde_json::Value =
+            serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
         assert_eq!(payload.as_array().unwrap().len(), 1);
         assert_eq!(payload[0]["postscript"], "WenQuanYiMicroHei");
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let layout = engine.fonts.node_measure(node, None).unwrap();
-        assert!(layout.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+        assert!(
+            layout
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX))
+        );
         assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
         assert!(engine.authored_document().unwrap().fonts.is_empty());
         let (host_rgba, host_png) = render_pair(&mut engine);
         let diff = strong_differences(&host_rgba, &noto_rgba);
         eprintln!(
             "WENQUANYI_PIXELS diff={} cold_ms={} warm_ms={} name_bytes={} wqy_name_bytes={} host_png_sha256={} noto_png_sha256={} host_rgba_sha256={} noto_rgba_sha256={}",
-            diff, cold.as_millis(), warm.as_millis(), scanned, wqy_read,
-            sha256_hex(&host_png), sha256_hex(&noto_png), sha256_hex(&host_rgba), sha256_hex(&noto_rgba)
+            diff,
+            cold.as_millis(),
+            warm.as_millis(),
+            scanned,
+            wqy_read,
+            sha256_hex(&host_png),
+            sha256_hex(&noto_png),
+            sha256_hex(&host_rgba),
+            sha256_hex(&noto_rgba)
         );
-        assert!(diff > 20, "WenQuanYi did not change the production PNG versus Noto");
+        assert!(
+            diff > 20,
+            "WenQuanYi did not change the production PNG versus Noto"
+        );
         assert_ne!(host_png, noto_png);
     }
     #[test]
     fn mac_roman_name_table_accepts_printable_ascii_and_keeps_unicode_priority() {
-        assert_eq!(mac_roman_name_string(1, 0, b"Helvetica"), Some("Helvetica".to_owned()));
+        assert_eq!(
+            mac_roman_name_string(1, 0, b"Helvetica"),
+            Some("Helvetica".to_owned())
+        );
         assert_eq!(mac_roman_name_string(1, 1, b"Helvetica"), None);
         assert_eq!(mac_roman_name_string(3, 1, b"Helvetica"), None);
         assert_eq!(mac_roman_name_string(1, 0, b""), None);
@@ -5707,7 +6422,12 @@ mod tests {
         assert_eq!(mac_roman_name_string(1, 0, b"Helv\x1fetica"), None);
         assert_eq!(mac_roman_name_string(1, 0, b"Helv\x7fetica"), None);
         assert_eq!(mac_roman_name_string(1, 0, b"Helv\x8eetica"), None);
-        assert_eq!(mac_roman_name_string(1, 0, &[b'A'; 200]).as_ref().map(String::len), Some(200));
+        assert_eq!(
+            mac_roman_name_string(1, 0, &[b'A'; 200])
+                .as_ref()
+                .map(String::len),
+            Some(200)
+        );
         assert_eq!(mac_roman_name_string(1, 0, &[b'A'; 201]), None);
 
         let records = vec![
@@ -5739,7 +6459,10 @@ mod tests {
             face0
                 .names()
                 .into_iter()
-                .filter(|n| matches!(n.name_id, ttf_parser::name_id::FAMILY | ttf_parser::name_id::POST_SCRIPT_NAME))
+                .filter(|n| matches!(
+                    n.name_id,
+                    ttf_parser::name_id::FAMILY | ttf_parser::name_id::POST_SCRIPT_NAME
+                ))
                 .all(|n| n.to_string().is_none()),
             "Helvetica.ttc face 0 family/PostScript names are Macintosh platform 1 encoding 0"
         );
@@ -5759,7 +6482,10 @@ mod tests {
         let node = host.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let layout = host.fonts.node_measure(node, None).unwrap();
         assert!(
-            layout.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)),
+            layout
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)),
             "expected Helvetica host face, got {:?}",
             layout.glyphs.iter().map(|g| &g.font_id).collect::<Vec<_>>()
         );
@@ -5768,17 +6494,31 @@ mod tests {
 
         let (host_rgba, host_png) = render_pair(&mut host);
         let diff = strong_differences(&host_rgba, &noto_rgba);
-        assert!(diff > 20, "Helvetica.ttc did not change rendered pixels vs NotoSansSC (diff={diff})");
+        assert!(
+            diff > 20,
+            "Helvetica.ttc did not change rendered pixels vs NotoSansSC (diff={diff})"
+        );
         assert_ne!(host_png, noto_png);
 
         let payload = host.fonts.host_font_payload_json();
         let mut wasm_lane = crate::Engine::new();
         wasm_lane.load_font(&font_bytes()).unwrap();
-        wasm_lane.load_document(&host_document("Helvetica")).unwrap();
-        assert_eq!(wasm_lane.fonts.install_local_fonts_json(&payload).unwrap(), 1);
+        wasm_lane
+            .load_document(&host_document("Helvetica"))
+            .unwrap();
+        assert_eq!(
+            wasm_lane.fonts.install_local_fonts_json(&payload).unwrap(),
+            1
+        );
         let (wasm_rgba, wasm_png) = render_pair(&mut wasm_lane);
-        assert_eq!(wasm_rgba, host_rgba, "WASM load_local_fonts RGBA differed from native Helvetica.ttc");
-        assert_eq!(wasm_png, host_png, "WASM load_local_fonts PNG differed from native Helvetica.ttc");
+        assert_eq!(
+            wasm_rgba, host_rgba,
+            "WASM load_local_fonts RGBA differed from native Helvetica.ttc"
+        );
+        assert_eq!(
+            wasm_png, host_png,
+            "WASM load_local_fonts PNG differed from native Helvetica.ttc"
+        );
     }
     #[cfg(target_os = "macos")]
     #[test]
@@ -5787,10 +6527,14 @@ mod tests {
         let text = "系统";
         let utf16: Vec<_> = (0..=text.len()).map(|byte| byte / 3).collect();
         let style = TextStyle::default();
-        let original = local.shape(text, 0, 46., &style, &[], &utf16, true).unwrap();
+        let original = local
+            .shape(text, 0, 46., &style, &[], &utf16, true)
+            .unwrap();
         assert!(original.iter().all(|glyph| glyph.font_id == "default"));
         local.enable_local_sketch_ui();
-        let glyphs = local.shape(text, 0, 46., &style, &[], &utf16, true).unwrap();
+        let glyphs = local
+            .shape(text, 0, 46., &style, &[], &utf16, true)
+            .unwrap();
         if system_sketch_ui_face(SKETCH_UI_DISPLAY_ID).is_none() {
             assert!(glyphs.iter().all(|glyph| glyph.font_id == "default"));
             return;
@@ -5798,14 +6542,20 @@ mod tests {
         assert_eq!(glyphs.len(), 2);
         for glyph in glyphs {
             assert_eq!(glyph.font_id, SKETCH_UI_DISPLAY_ID);
-            assert!((glyph.advance - 43.4492481203).abs() < 0.002, "{}", glyph.advance);
+            assert!(
+                (glyph.advance - 43.4492481203).abs() < 0.002,
+                "{}",
+                glyph.advance
+            );
             assert!(!local.glyph_outline(&glyph).unwrap().commands.is_empty());
         }
         assert!(local.owned_face_bytes(SKETCH_UI_DISPLAY_ID).is_none());
         assert!(local.bytes(SKETCH_UI_DISPLAY_ID).is_err());
         assert!(local.named.is_empty());
         assert!(!valid_font_id(SKETCH_UI_DISPLAY_ID));
-        let portable = local.shape(text, 0, 46., &style, &[], &utf16, false).unwrap();
+        let portable = local
+            .shape(text, 0, 46., &style, &[], &utf16, false)
+            .unwrap();
         assert!(portable.iter().all(|glyph| glyph.font_id == "default"));
     }
 
@@ -5827,7 +6577,11 @@ mod tests {
     #[test]
     fn measurement_uses_the_first_cap_and_last_baseline_after_vertical_alignment() {
         let fonts = fonts();
-        let node = node("H\nH", serde_json::json!({ "verticalAlign": "bottom" }), 200.);
+        let node = node(
+            "H\nH",
+            serde_json::json!({ "verticalAlign": "bottom" }),
+            200.,
+        );
         let layout = fonts.node_layout(&node, Some(node.width)).unwrap();
         let measurement = fonts.node_text_measurement(&node).unwrap().unwrap();
         assert_eq!(measurement.baseline_y, layout.glyphs.last().unwrap().y);
@@ -5839,11 +6593,15 @@ mod tests {
     #[test]
     fn explicit_pixel_line_height_does_not_scale_with_the_font() {
         let fonts = fonts();
-        let mut fixed = node("A\nB", serde_json::json!({
-            "lineHeight": 1.5,
-            "lineHeightPixels": 30.,
-            "lineBoxBaseline": "figma-pixel-leading",
-        }), 200.);
+        let mut fixed = node(
+            "A\nB",
+            serde_json::json!({
+                "lineHeight": 1.5,
+                "lineHeightPixels": 30.,
+                "lineBoxBaseline": "figma-pixel-leading",
+            }),
+            200.,
+        );
         let advance = |n: &Node| fonts.node_layout(n, Some(n.width)).unwrap().lines[0].height;
         assert_eq!(advance(&fixed), 30.);
         fixed.font_size = 40.;
@@ -5858,29 +6616,57 @@ mod tests {
         let text = "A\nB\nC";
         let plain = node(text, serde_json::json!({"listSpacing": 7.}), 200.);
         let default = node(text, serde_json::json!({}), 200.);
-        let line_positions = |n: &Node| fonts.node_layout(n, Some(n.width)).unwrap()
-            .lines.into_iter().map(|line| line.y).collect::<Vec<_>>();
+        let line_positions = |n: &Node| {
+            fonts
+                .node_layout(n, Some(n.width))
+                .unwrap()
+                .lines
+                .into_iter()
+                .map(|line| line.y)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(line_positions(&plain), line_positions(&default));
 
-        let mut list = node(text, serde_json::json!({"list":"bullet", "listSpacing": 7.}), 200.);
+        let mut list = node(
+            text,
+            serde_json::json!({"list":"bullet", "listSpacing": 7.}),
+            200.,
+        );
         list.text_runs = vec![TextRun {
-            start: 4, end: 5, paragraph: Some(TextParagraph { list: "none".into(), ..Default::default() }),
+            start: 4,
+            end: 5,
+            paragraph: Some(TextParagraph {
+                list: "none".into(),
+                ..Default::default()
+            }),
             ..Default::default()
-        }].into();
+        }]
+        .into();
         let spaced = line_positions(&list);
         list.text_style.as_mut().unwrap().list_spacing = None;
         let base = line_positions(&list);
-        assert_eq!(spaced.iter().zip(base).map(|(a,b)| a-b).collect::<Vec<_>>(), [0.,7.,7.]);
+        assert_eq!(
+            spaced
+                .iter()
+                .zip(base)
+                .map(|(a, b)| a - b)
+                .collect::<Vec<_>>(),
+            [0., 7., 7.]
+        );
     }
 
     #[test]
     fn figma_pixel_line_box_keeps_fractional_half_leading() {
         let fonts = fonts();
         let ordinary = node("H", serde_json::json!({ "lineHeight": 1.05 }), 200.);
-        let figma = node("H", serde_json::json!({
-            "lineHeight": 1.05,
-            "lineBoxBaseline": "figma-pixel-leading"
-        }), 200.);
+        let figma = node(
+            "H",
+            serde_json::json!({
+                "lineHeight": 1.05,
+                "lineBoxBaseline": "figma-pixel-leading"
+            }),
+            200.,
+        );
         let face = fonts.face("default", 400.).unwrap();
         let face = face.borrow_face();
         let units = f64::from(face.units_per_em());
@@ -5896,29 +6682,48 @@ mod tests {
     #[test]
     fn figma_auto_line_box_follows_the_faces_used_on_each_line() {
         let mut fonts = Fonts::new();
-        fonts.load(include_bytes!(
-            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
-        )).unwrap();
+        fonts
+            .load(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+            ))
+            .unwrap();
         let modern = include_bytes!(
             "../../../../frontend/design-client/public/fonts/poppins/Poppins-Bold.ttf"
         );
-        let fonts = fonts.with_resources(&BTreeMap::from([("modern".into(), FontResource {
-            family: "Poppins Bold".into(),
-            data: base64::engine::general_purpose::STANDARD.encode(modern).into(),
-            index: 0,
-            postscript: Some("Poppins-Bold".into()),
-        })])).unwrap();
-        let mut n = node("B\nB", serde_json::json!({
-            "lineHeight": 1.0,
-            "lineHeightAuto": true,
-            "lineBoxBaseline": "figma-font-metrics",
-        }), 200.);
+        let fonts = fonts
+            .with_resources(&BTreeMap::from([(
+                "modern".into(),
+                FontResource {
+                    family: "Poppins Bold".into(),
+                    data: base64::engine::general_purpose::STANDARD
+                        .encode(modern)
+                        .into(),
+                    index: 0,
+                    postscript: Some("Poppins-Bold".into()),
+                },
+            )]))
+            .unwrap();
+        let mut n = node(
+            "B\nB",
+            serde_json::json!({
+                "lineHeight": 1.0,
+                "lineHeightAuto": true,
+                "lineBoxBaseline": "figma-font-metrics",
+            }),
+            200.,
+        );
         n.font_size = 30.;
         let original = fonts.node_layout(&n, Some(n.width)).unwrap();
         assert_eq!(original.height, 98.);
         assert!((original.glyphs[0].y - 33.35).abs() < 1e-9);
         assert!((original.glyphs[1].y - 82.35).abs() < 1e-9);
-        n.text_runs = vec![TextRun { start: 0, end: 3, font_id: Some("modern".into()), ..Default::default() }].into();
+        n.text_runs = vec![TextRun {
+            start: 0,
+            end: 3,
+            font_id: Some("modern".into()),
+            ..Default::default()
+        }]
+        .into();
         let changed = fonts.node_layout(&n, Some(n.width)).unwrap();
         assert_eq!(changed.height, 90.);
         assert!(changed.glyphs[0].y < original.glyphs[0].y);
@@ -5929,21 +6734,42 @@ mod tests {
     #[test]
     fn figma_explicit_line_advances_and_soft_breaks_keep_the_authored_baselines() {
         let mut fonts = Fonts::new();
-        fonts.load(include_bytes!(
-            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
-        )).unwrap();
-        let mut n = node("A\nB\u{2028}C\nD\u{2028}E", serde_json::json!({
-            "lineHeight": 30. / 14.,
-            "paragraphSpacing": 5.,
-            "lineBoxBaseline": "figma-pixel-leading",
-        }), 200.);
+        fonts
+            .load(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+            ))
+            .unwrap();
+        let mut n = node(
+            "A\nB\u{2028}C\nD\u{2028}E",
+            serde_json::json!({
+                "lineHeight": 30. / 14.,
+                "paragraphSpacing": 5.,
+                "lineBoxBaseline": "figma-pixel-leading",
+            }),
+            200.,
+        );
         n.font_size = 14.;
         n.text_runs = vec![
-            TextRun { start: 0, end: 2, line_height: Some(30. / 14.), ..Default::default() },
-            TextRun { start: 2, end: 9, line_height: Some(22. / 14.), ..Default::default() },
-        ].into();
+            TextRun {
+                start: 0,
+                end: 2,
+                line_height: Some(30. / 14.),
+                ..Default::default()
+            },
+            TextRun {
+                start: 2,
+                end: 9,
+                line_height: Some(22. / 14.),
+                ..Default::default()
+            },
+        ]
+        .into();
         let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
-        let baselines: Vec<_> = layout.lines.iter().map(|line| line_glyphs(&layout, line)[0].y).collect();
+        let baselines: Vec<_> = layout
+            .lines
+            .iter()
+            .map(|line| line_glyphs(&layout, line)[0].y)
+            .collect();
         assert_eq!(baselines.len(), 5);
         for ([a, b], advance) in baselines.array_windows().copied().zip([27., 22., 27., 22.]) {
             assert!((b - a - advance).abs() < 1e-8, "baselines: {baselines:?}");
@@ -5953,14 +6779,20 @@ mod tests {
     #[test]
     fn figma_explicit_height_centers_the_glyph_body_without_the_font_gap() {
         let mut fonts = Fonts::new();
-        fonts.load(include_bytes!(
-            "../../../../frontend/design-client/public/fonts/poppins/Poppins-Regular.ttf"
-        )).unwrap();
-        let mut explicit = node("H\nH", serde_json::json!({
-            "lineHeight": 20. / 14.,
-            "lineHeightPixels": 20.,
-            "lineBoxBaseline": "figma-pixel-leading",
-        }), 200.);
+        fonts
+            .load(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/poppins/Poppins-Regular.ttf"
+            ))
+            .unwrap();
+        let mut explicit = node(
+            "H\nH",
+            serde_json::json!({
+                "lineHeight": 20. / 14.,
+                "lineHeightPixels": 20.,
+                "lineBoxBaseline": "figma-pixel-leading",
+            }),
+            200.,
+        );
         explicit.font_size = 14.;
         let measured = fonts.node_layout(&explicit, Some(explicit.width)).unwrap();
         assert_eq!(measured.lines[0].height, 20.);
@@ -5979,52 +6811,95 @@ mod tests {
     #[test]
     fn figma_inter_keeps_the_positioning_adjustment_on_the_em_grid() {
         let mut fonts = Fonts::new();
-        fonts.load(include_bytes!(
-            "../../../../frontend/design-client/public/fonts/inter/v3.19/Inter.ttf"
-        )).unwrap();
-        let mut text = node("Button", serde_json::json!({
-            "lineBoxBaseline": "figma-font-metrics",
-            "lineHeightAuto": true,
-        }), 200.);
+        fonts
+            .load(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/inter/v3.19/Inter.ttf"
+            ))
+            .unwrap();
+        let mut text = node(
+            "Button",
+            serde_json::json!({
+                "lineBoxBaseline": "figma-font-metrics",
+                "lineHeightAuto": true,
+            }),
+            200.,
+        );
         text.font_size = 16.;
         let layout = fonts.node_layout(&text, Some(text.width)).unwrap();
-        let xs = layout.glyphs.iter().map(|glyph| glyph.x).collect::<Vec<_>>();
-        assert_eq!(xs, [0., 10.40625, 19.703125, 25.515625, 31.234375, 40.78125]);
+        let xs = layout
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.x)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            xs,
+            [0., 10.40625, 19.703125, 25.515625, 31.234375, 40.78125]
+        );
         assert!((layout.glyphs[0].y - 15.318181818181818).abs() < 1e-9);
     }
 
     #[test]
     fn figma_inter_applies_variable_kerning_from_the_pair_set() {
         let mut fonts = Fonts::new();
-        fonts.load(include_bytes!(
-            "../../../../frontend/design-client/public/fonts/inter/v3.19/Inter.ttf"
-        )).unwrap();
-        let mut price = node("$9.99", serde_json::json!({
-            "align": "center",
-            "weight": 900,
-            "wrap": false,
-            "lineBoxBaseline": "figma-pixel-leading",
-            "lineHeight": 24. / 14.,
-            "lineHeightPixels": 24.,
-        }), 42.);
+        fonts
+            .load(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/inter/v3.19/Inter.ttf"
+            ))
+            .unwrap();
+        let mut price = node(
+            "$9.99",
+            serde_json::json!({
+                "align": "center",
+                "weight": 900,
+                "wrap": false,
+                "lineBoxBaseline": "figma-pixel-leading",
+                "lineHeight": 24. / 14.,
+                "lineHeightPixels": 24.,
+            }),
+            42.,
+        );
         price.font_size = 14.;
         let layout = fonts.node_layout(&price, Some(price.width)).unwrap();
         // Positions recorded in the public prototyping_swaps_and_instances FIG, fig-14-63.
-        let xs = layout.glyphs.iter().map(|glyph| glyph.x).collect::<Vec<_>>();
-        assert_eq!(xs, [0.123046875, 9.447265625, 18.580078125, 22.708984375, 32.29296875]);
-        assert!(layout.glyphs.iter().all(|glyph| (glyph.y - 17.090909957885742).abs() <= 2.1e-6));
+        let xs = layout
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.x)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            xs,
+            [
+                0.123046875,
+                9.447265625,
+                18.580078125,
+                22.708984375,
+                32.29296875
+            ]
+        );
+        assert!(
+            layout
+                .glyphs
+                .iter()
+                .all(|glyph| (glyph.y - 17.090909957885742).abs() <= 2.1e-6)
+        );
     }
 
     #[test]
     fn figma_advances_follow_source_grid_before_tracking() {
         let mut fonts = Fonts::new();
-        fonts.load(include_bytes!(
-            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
-        )).unwrap();
-        let mut n = node("Pro", serde_json::json!({
-            "letterSpacing": 1.,
-            "lineBoxBaseline": "figma-pixel-leading",
-        }), 200.);
+        fonts
+            .load(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+            ))
+            .unwrap();
+        let mut n = node(
+            "Pro",
+            serde_json::json!({
+                "letterSpacing": 1.,
+                "lineBoxBaseline": "figma-pixel-leading",
+            }),
+            200.,
+        );
         n.font_size = 30.;
         let figma = fonts.node_layout(&n, Some(n.width)).unwrap();
         assert_eq!(figma.glyphs[1].x, 20.130859375);
@@ -6037,14 +6912,20 @@ mod tests {
     #[test]
     fn figma_ink_rounds_the_baseline_without_moving_the_layout() {
         let mut fonts = Fonts::new();
-        fonts.load(include_bytes!(
-            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
-        )).unwrap();
-        let mut n = node("P", serde_json::json!({
-            "lineHeight": 1.0,
-            "lineHeightAuto": true,
-            "lineBoxBaseline": "figma-font-metrics",
-        }), 200.);
+        fonts
+            .load(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+            ))
+            .unwrap();
+        let mut n = node(
+            "P",
+            serde_json::json!({
+                "lineHeight": 1.0,
+                "lineHeightAuto": true,
+                "lineBoxBaseline": "figma-font-metrics",
+            }),
+            200.,
+        );
         n.font_size = 30.;
         n.height = 49.;
         let snapped = fonts.node_layout(&n, Some(n.width)).unwrap();
@@ -6053,9 +6934,12 @@ mod tests {
         assert!((snapped.glyphs[0].y - 33.35).abs() < 1e-9);
         assert_eq!(snapped.glyphs[0].y, continuous.glyphs[0].y);
         assert_eq!(snapped.height, continuous.height);
-        let (Some(Command::Move(a)), Some(Command::Move(b))) =
-            (snapped.path.commands.first(), continuous.path.commands.first())
-        else { panic!("Poppins P has an outline"); };
+        let (Some(Command::Move(a)), Some(Command::Move(b))) = (
+            snapped.path.commands.first(),
+            continuous.path.commands.first(),
+        ) else {
+            panic!("Poppins P has an outline");
+        };
         assert_eq!(a.x, b.x);
         assert!((a.y - b.y + 0.35).abs() < 1e-9);
     }
@@ -6069,10 +6953,12 @@ mod tests {
         // Legacy name ID 1 stays available for existing importers.
         assert!(face["family"].as_str().unwrap_or("").contains("Noto Sans"));
         assert_eq!(face["variable"], true);
-        assert!(face["typographicFamily"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Noto Sans"));
+        assert!(
+            face["typographicFamily"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Noto Sans")
+        );
         let wght = face["axes"]
             .as_array()
             .and_then(|axes| axes.iter().find(|axis| axis["tag"] == "wght"))
@@ -6658,9 +7544,7 @@ mod persistent_font_cache_tests {
             serde_json::json!({"wrap":true,"letterSpacing":0.5,"lineHeight":1.4}),
         );
         let measured = fonts.node_measure(&sample, Some(sample.width)).unwrap();
-        let fresh = reference
-            .node_measure(&sample, Some(sample.width))
-            .unwrap();
+        let fresh = reference.node_measure(&sample, Some(sample.width)).unwrap();
         assert_eq!(
             serde_json::to_value(&measured).unwrap(),
             serde_json::to_value(&fresh).unwrap()
@@ -6734,12 +7618,18 @@ mod persistent_font_cache_tests {
         fresh_poppins.load(&poppins_v2("Regular")).unwrap();
         let label = node("AV", serde_json::json!({}));
         assert_eq!(
-            serde_json::to_value(replaced.node_measure(&label, Some(label.width)).unwrap()).unwrap(),
-            serde_json::to_value(fresh_poppins.node_measure(&label, Some(label.width)).unwrap())
-                .unwrap()
+            serde_json::to_value(replaced.node_measure(&label, Some(label.width)).unwrap())
+                .unwrap(),
+            serde_json::to_value(
+                fresh_poppins
+                    .node_measure(&label, Some(label.width))
+                    .unwrap()
+            )
+            .unwrap()
         );
         assert_ne!(
-            serde_json::to_value(replaced.node_measure(&label, Some(label.width)).unwrap()).unwrap(),
+            serde_json::to_value(replaced.node_measure(&label, Some(label.width)).unwrap())
+                .unwrap(),
             serde_json::to_value(fonts.node_measure(&label, Some(label.width)).unwrap()).unwrap()
         );
     }
@@ -7167,19 +8057,39 @@ mod figma_typography_fidelity {
         let mut rects = Vec::new();
         let commands = &path.commands;
         for index in 0..commands.len() {
-            let Command::Move(a) = commands[index] else { continue };
-            let Some(Command::Line(b)) = commands.get(index + 1) else { continue };
-            let Some(Command::Line(c)) = commands.get(index + 2) else { continue };
-            let Some(Command::Line(d)) = commands.get(index + 3) else { continue };
+            let Command::Move(a) = commands[index] else {
+                continue;
+            };
+            let Some(Command::Line(b)) = commands.get(index + 1) else {
+                continue;
+            };
+            let Some(Command::Line(c)) = commands.get(index + 2) else {
+                continue;
+            };
+            let Some(Command::Line(d)) = commands.get(index + 3) else {
+                continue;
+            };
             if !matches!(commands.get(index + 4), Some(Command::Close)) {
                 continue;
             }
             let xs = [a.x, b.x, c.x, d.x];
             let ys = [a.y, b.y, c.y, d.y];
-            let (min_x, max_x) = xs.into_iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-            let (min_y, max_y) = ys.into_iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-            let on_box = xs.iter().all(|x| (*x - min_x).abs() < 1e-6 || (*x - max_x).abs() < 1e-6)
-                && ys.iter().all(|y| (*y - min_y).abs() < 1e-6 || (*y - max_y).abs() < 1e-6);
+            let (min_x, max_x) = xs
+                .into_iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            let (min_y, max_y) = ys
+                .into_iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            let on_box = xs
+                .iter()
+                .all(|x| (*x - min_x).abs() < 1e-6 || (*x - max_x).abs() < 1e-6)
+                && ys
+                    .iter()
+                    .all(|y| (*y - min_y).abs() < 1e-6 || (*y - max_y).abs() < 1e-6);
             if on_box && max_x > min_x && max_y > min_y {
                 rects.push((min_x, min_y, max_x - min_x, max_y - min_y));
             }
@@ -7190,7 +8100,8 @@ mod figma_typography_fidelity {
         let parsed = fonts.face("default", 400.).unwrap();
         let face = parsed.borrow_face();
         let units = f64::from(face.units_per_em());
-        let natural = (f64::from(face.ascender()) - f64::from(face.descender()) + f64::from(face.line_gap()))
+        let natural = (f64::from(face.ascender()) - f64::from(face.descender())
+            + f64::from(face.line_gap()))
             * size
             / units;
         let ascent = f64::from(face.ascender()) * size / units;
@@ -7205,7 +8116,8 @@ mod figma_typography_fidelity {
         let loaded: Vec<_> = cases
             .iter()
             .map(|case| {
-                let doc: crate::scene::Document = serde_json::from_value(case["document"].clone()).unwrap();
+                let doc: crate::scene::Document =
+                    serde_json::from_value(case["document"].clone()).unwrap();
                 (case["id"].as_str().unwrap().to_owned(), doc)
             })
             .collect();
@@ -7240,11 +8152,20 @@ mod figma_typography_fidelity {
                 "text-multiline" => {
                     let node = text("m1");
                     let style = node.text_style.as_deref().expect("140% line box");
-                    assert!((style.line_height - 1.4).abs() < 1e-9, "{}", style.line_height);
+                    assert!(
+                        (style.line_height - 1.4).abs() < 1e-9,
+                        "{}",
+                        style.line_height
+                    );
                     assert_eq!(style.line_box_baseline, "figma-pixel-leading");
                     assert!(!style.line_height_auto);
                     let layout = fonts.node_layout(&node, Some(node.width)).unwrap();
-                    assert!(layout.lines.iter().all(|line| (line.height - node.font_size * 1.4).abs() < 1e-6));
+                    assert!(
+                        layout
+                            .lines
+                            .iter()
+                            .all(|line| (line.height - node.font_size * 1.4).abs() < 1e-6)
+                    );
                     let mut bare = node.clone();
                     bare.text_style.as_mut().unwrap().line_box_baseline.clear();
                     let bare_y = fonts.node_layout(&bare, Some(bare.width)).unwrap().glyphs[0].y;
@@ -7253,7 +8174,9 @@ mod figma_typography_fidelity {
                     assert!(
                         (layout.glyphs[0].y - bare_y - shift).abs() < 1e-6,
                         "percent line box baseline {} uncentered {} shift {}",
-                        layout.glyphs[0].y, bare_y, shift
+                        layout.glyphs[0].y,
+                        bare_y,
+                        shift
                     );
                     assert!(shift.abs() > 0.2, "half-leading {shift}");
                 }
@@ -7291,7 +8214,11 @@ mod figma_typography_fidelity {
                     let laid = fonts.node_layout(&node, Some(node.width)).unwrap();
                     assert!(laid.glyphs.iter().take(6).all(|glyph| glyph.size == 30.));
                     assert!(laid.glyphs.iter().skip(6).all(|glyph| glyph.size == 18.));
-                    assert!(laid.spans.iter().any(|span| span.color.as_deref() == Some("#c0392b")));
+                    assert!(
+                        laid.spans
+                            .iter()
+                            .any(|span| span.color.as_deref() == Some("#c0392b"))
+                    );
                 }
                 _ => {
                     for node in doc.nodes.values().filter(|node| node.kind == "text") {
@@ -7302,10 +8229,23 @@ mod figma_typography_fidelity {
                         let laid = fonts.node_layout(node, Some(node.width)).unwrap();
                         let (natural, ascent) = line_box(&fonts, node.font_size);
                         let height = natural.round();
-                        assert!((laid.lines[0].height - height).abs() < 1e-6, "{} height {} expected {height}", node.id, laid.lines[0].height);
-                        assert!((height - node.font_size * 1.35).abs() > 0.5, "{} auto collapsed to 1.35", node.id);
+                        assert!(
+                            (laid.lines[0].height - height).abs() < 1e-6,
+                            "{} height {} expected {height}",
+                            node.id,
+                            laid.lines[0].height
+                        );
+                        assert!(
+                            (height - node.font_size * 1.35).abs() > 0.5,
+                            "{} auto collapsed to 1.35",
+                            node.id
+                        );
                         let shift = (height - natural) / 2.;
-                        assert!((laid.glyphs[0].y - (ascent + shift)).abs() < 1e-6, "{}", node.id);
+                        assert!(
+                            (laid.glyphs[0].y - (ascent + shift)).abs() < 1e-6,
+                            "{}",
+                            node.id
+                        );
                     }
                 }
             }
@@ -7327,7 +8267,11 @@ mod figma_typography_fidelity {
         assert_eq!(rects.len(), 1, "{rects:?}");
         let (x, y, w, h) = rects[0];
         assert!((x - layout.glyphs[0].x).abs() < 1e-9);
-        assert!((y - (layout.glyphs[0].y + 16. * 0.1)).abs() < 1e-9, "y {y} baseline {}", layout.glyphs[0].y);
+        assert!(
+            (y - (layout.glyphs[0].y + 16. * 0.1)).abs() < 1e-9,
+            "y {y} baseline {}",
+            layout.glyphs[0].y
+        );
         assert!((h - 1.).abs() < 1e-9, "h {h}");
         assert!((w - layout.glyphs[0].advance).abs() < 1e-9);
     }
@@ -7351,11 +8295,15 @@ mod figma_typography_fidelity {
         });
         let time = |sample: &Node| {
             for _ in 0..2 {
-                fonts_for_perf.node_layout(sample, Some(sample.width)).unwrap();
+                fonts_for_perf
+                    .node_layout(sample, Some(sample.width))
+                    .unwrap();
             }
             let start = std::time::Instant::now();
             for _ in 0..20 {
-                fonts_for_perf.node_layout(sample, Some(sample.width)).unwrap();
+                fonts_for_perf
+                    .node_layout(sample, Some(sample.width))
+                    .unwrap();
             }
             start.elapsed().as_micros()
         };
@@ -7378,7 +8326,10 @@ mod figma_typography_fidelity {
             !bytes.starts_with(b"version https://git-lfs"),
             "01有料素材.fig is a Git LFS pointer"
         );
-        assert_eq!(sha256(&bytes), "90eb4dc4d09b67cbcc7afa790bb373c28560f97e2111e8adfcfa269bc2afb82c");
+        assert_eq!(
+            sha256(&bytes),
+            "90eb4dc4d09b67cbcc7afa790bb373c28560f97e2111e8adfcfa269bc2afb82c"
+        );
         let doc = crate::interop::import_fig(&bytes).unwrap();
         let hits: Vec<_> = doc
             .nodes
@@ -7390,11 +8341,20 @@ mod figma_typography_fidelity {
         let style = node.text_style.as_deref().unwrap();
         eprintln!(
             "imported U font={} weight={} lineHeight={} auto={} lineBox={} runs={:?}",
-            node.font_size, style.weight, style.line_height, style.line_height_auto, style.line_box_baseline, node.text_runs
+            node.font_size,
+            style.weight,
+            style.line_height,
+            style.line_height_auto,
+            style.line_box_baseline,
+            node.text_runs
         );
         assert!((node.font_size - 13.).abs() < 1e-9);
         assert!((style.weight - 700.).abs() < 1e-6);
-        assert!((style.line_height - 20. / 13.).abs() < 1e-9, "{}", style.line_height);
+        assert!(
+            (style.line_height - 20. / 13.).abs() < 1e-9,
+            "{}",
+            style.line_height
+        );
         assert!(!style.line_height_auto);
         assert_eq!(style.line_box_baseline, "figma-pixel-leading");
         assert_eq!(style.font_id, "default");
@@ -7433,14 +8393,26 @@ mod figma_typography_fidelity {
         }))
         .unwrap();
         let pixels = engine.render(&options).unwrap();
-        eprintln!("underline-raster sha256={} bytes={}", sha256(&pixels), pixels.len());
+        eprintln!(
+            "underline-raster sha256={} bytes={}",
+            sha256(&pixels),
+            pixels.len()
+        );
         // 01有料素材.fig derivedTextData for this node: baseline position.y
         // 13.835, decoration rect {x:0, y:15.95, w:9.503, h:0.65}. Width follows
         // the shaped advance (0.731em). Height is post.underlineThickness.
         assert!((glyph.y - 13.835).abs() < 1e-4, "baseline {}", glyph.y);
-        assert!((glyph.advance / 13. - 0.731).abs() <= 0.001, "em {}", glyph.advance / 13.);
+        assert!(
+            (glyph.advance / 13. - 0.731).abs() <= 0.001,
+            "em {}",
+            glyph.advance / 13.
+        );
         assert!(x.abs() < 1e-6, "x {x}");
-        assert!((w - glyph.advance).abs() < 1e-9, "w {w} advance {}", glyph.advance);
+        assert!(
+            (w - glyph.advance).abs() < 1e-9,
+            "w {w} advance {}",
+            glyph.advance
+        );
         assert!((y - 15.95).abs() < 1e-6, "top {y}");
         assert!((h - 0.65).abs() < 1e-6, "thickness {h}");
     }
@@ -7453,11 +8425,13 @@ mod list_tests {
     fn fonts() -> Fonts {
         let mut fonts = Fonts::new();
         fonts
-            .load(&std::fs::read(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
-            ))
-            .unwrap())
+            .load(
+                &std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+                ))
+                .unwrap(),
+            )
             .unwrap();
         fonts
     }
@@ -7472,19 +8446,31 @@ mod list_tests {
     }
 
     fn paragraph(value: TextParagraph) -> TextRun {
-        TextRun { paragraph: Some(value), ..TextRun::default() }
+        TextRun {
+            paragraph: Some(value),
+            ..TextRun::default()
+        }
     }
 
     #[test]
     fn a_bullet_item_keeps_its_glyph_table_and_lines_and_paints_a_marker() {
         let fonts = fonts();
-        let plain = fonts.node_layout(&node("One\nTwo", serde_json::json!({}), 400.), None).unwrap();
+        let plain = fonts
+            .node_layout(&node("One\nTwo", serde_json::json!({}), 400.), None)
+            .unwrap();
         let listed = fonts
-            .node_layout(&node("One\nTwo", serde_json::json!({"list":"bullet"}), 400.), None)
+            .node_layout(
+                &node("One\nTwo", serde_json::json!({"list":"bullet"}), 400.),
+                None,
+            )
             .unwrap();
         assert!(plain.list_markers.is_empty());
         assert_eq!(
-            listed.list_markers.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            listed
+                .list_markers
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
             ["\u{2022}", "\u{2022}"]
         );
         // The authored text is laid out as before, only further right.
@@ -7492,8 +8478,16 @@ mod list_tests {
         assert_eq!(listed.glyphs.len(), 6);
         for (a, b) in plain.glyphs.iter().zip(&listed.glyphs) {
             assert_eq!((a.cluster, a.cluster_end), (b.cluster, b.cluster_end));
-            assert!((a.y - b.y).abs() < 1e-9 && (a.advance - b.advance).abs() < 1e-9,
-                "plain ({}, {}, {}) listed ({}, {}, {})", a.cluster, a.y, a.advance, b.cluster, b.y, b.advance);
+            assert!(
+                (a.y - b.y).abs() < 1e-9 && (a.advance - b.advance).abs() < 1e-9,
+                "plain ({}, {}, {}) listed ({}, {}, {})",
+                a.cluster,
+                a.y,
+                a.advance,
+                b.cluster,
+                b.y,
+                b.advance
+            );
         }
         let shift = listed.glyphs[0].x - plain.glyphs[0].x;
         assert!(shift > 20. && shift < 60., "marker gutter {shift}");
@@ -7502,13 +8496,25 @@ mod list_tests {
             assert!((a.y - b.y).abs() < 1e-9 && (a.height - b.height).abs() < 1e-9);
         }
         for marker in &listed.list_markers {
-            assert!(marker.x >= 0. && marker.x < listed.glyphs[0].x, "the marker precedes its text");
+            assert!(
+                marker.x >= 0. && marker.x < listed.glyphs[0].x,
+                "the marker precedes its text"
+            );
         }
         // Each marker sits on the baseline of its own first line.
-        assert!((listed.list_markers[1].y - listed.list_markers[0].y - (listed.lines[1].y - listed.lines[0].y)).abs() < 1e-9);
+        assert!(
+            (listed.list_markers[1].y
+                - listed.list_markers[0].y
+                - (listed.lines[1].y - listed.lines[0].y))
+                .abs()
+                < 1e-9
+        );
         assert!((listed.list_markers[0].y - listed.glyphs[0].y).abs() < 1e-9);
         assert!(listed.width > plain.width);
-        assert!(listed.path.commands.len() > plain.path.commands.len(), "the marker outlines are painted");
+        assert!(
+            listed.path.commands.len() > plain.path.commands.len(),
+            "the marker outlines are painted"
+        );
     }
 
     #[test]
@@ -7516,7 +8522,14 @@ mod list_tests {
         let fonts = fonts();
         let text = "alpha beta gamma delta epsilon zeta";
         let listed = fonts
-            .node_layout(&node(text, serde_json::json!({"list":"ordered","wrap":true}), 150.), Some(150.))
+            .node_layout(
+                &node(
+                    text,
+                    serde_json::json!({"list":"ordered","wrap":true}),
+                    150.,
+                ),
+                Some(150.),
+            )
             .unwrap();
         assert!(listed.lines.len() >= 2, "the item wraps");
         assert_eq!(listed.list_markers.len(), 1);
@@ -7524,14 +8537,34 @@ mod list_tests {
         let starts: Vec<f64> = listed
             .lines
             .iter()
-            .map(|line| listed.glyphs.iter().find(|g| g.cluster >= line.start).unwrap().x)
+            .map(|line| {
+                listed
+                    .glyphs
+                    .iter()
+                    .find(|g| g.cluster >= line.start)
+                    .unwrap()
+                    .x
+            })
             .collect();
-        assert!(starts.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-9), "every line starts at the item text: {starts:?}");
+        assert!(
+            starts.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-9),
+            "every line starts at the item text: {starts:?}"
+        );
         // The text column is narrower than the box by the marker gutter, so the
         // item wraps at least as much as the plain text in the whole box.
         assert!(starts[0] > 0.);
-        let plain = fonts.node_layout(&node(text, serde_json::json!({"wrap":true}), 150.), Some(150.)).unwrap();
-        assert!(listed.lines.len() >= plain.lines.len(), "{} {}", listed.lines.len(), plain.lines.len());
+        let plain = fonts
+            .node_layout(
+                &node(text, serde_json::json!({"wrap":true}), 150.),
+                Some(150.),
+            )
+            .unwrap();
+        assert!(
+            listed.lines.len() >= plain.lines.len(),
+            "{} {}",
+            listed.lines.len(),
+            plain.lines.len()
+        );
     }
 
     #[test]
@@ -7540,11 +8573,29 @@ mod list_tests {
         let mut n = node("a\nb\nc\nd\ne", serde_json::json!({"list":"ordered"}), 400.);
         // "c" leaves the list and "d" is a bullet; both restart the numbering.
         n.text_runs = vec![
-            TextRun { start: 4, end: 5, ..paragraph(TextParagraph { list: "none".into(), ..TextParagraph::default() }) },
-            TextRun { start: 6, end: 7, ..paragraph(TextParagraph { list: "bullet".into(), ..TextParagraph::default() }) },
+            TextRun {
+                start: 4,
+                end: 5,
+                ..paragraph(TextParagraph {
+                    list: "none".into(),
+                    ..TextParagraph::default()
+                })
+            },
+            TextRun {
+                start: 6,
+                end: 7,
+                ..paragraph(TextParagraph {
+                    list: "bullet".into(),
+                    ..TextParagraph::default()
+                })
+            },
         ];
         let layout = fonts.node_layout(&n, None).unwrap();
-        let texts: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
+        let texts: Vec<_> = layout
+            .list_markers
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect();
         assert_eq!(texts, ["1.", "2.", "\u{2022}", "1."]);
     }
 
@@ -7552,27 +8603,89 @@ mod list_tests {
     fn a_nested_item_indents_further_and_numbers_its_own_level() {
         let fonts = fonts();
         let mut n = node("a\nb\nc\nd", serde_json::json!({"list":"ordered"}), 400.);
-        let nested = || TextParagraph { list: "ordered".into(), list_level: Some(1), ..TextParagraph::default() };
-        n.text_runs = vec![TextRun { start: 2, end: 3, ..paragraph(nested()) }, TextRun { start: 4, end: 5, ..paragraph(nested()) }];
+        let nested = || TextParagraph {
+            list: "ordered".into(),
+            list_level: Some(1),
+            ..TextParagraph::default()
+        };
+        n.text_runs = vec![
+            TextRun {
+                start: 2,
+                end: 3,
+                ..paragraph(nested())
+            },
+            TextRun {
+                start: 4,
+                end: 5,
+                ..paragraph(nested())
+            },
+        ];
         let layout = fonts.node_layout(&n, None).unwrap();
-        let markers: Vec<(&str, f64)> = layout.list_markers.iter().map(|m| (m.text.as_str(), m.x)).collect();
-        assert_eq!(markers.iter().map(|m| m.0).collect::<Vec<_>>(), ["1.", "1.", "2.", "2."]);
-        assert!(markers[1].1 > markers[0].1 + 20., "the nested marker sits further right: {markers:?}");
-        let x: Vec<f64> = layout.lines.iter().map(|line| layout.glyphs.iter().find(|g| g.cluster >= line.start).unwrap().x).collect();
-        assert!(x[1] > x[0] + 20. && x[2] > x[0] + 20. && (x[3] - x[0]).abs() < 1e-9 && (x[2] - x[1]).abs() < 1e-9,
-            "nested items indent and the outer level returns: {x:?}");
+        let markers: Vec<(&str, f64)> = layout
+            .list_markers
+            .iter()
+            .map(|m| (m.text.as_str(), m.x))
+            .collect();
+        assert_eq!(
+            markers.iter().map(|m| m.0).collect::<Vec<_>>(),
+            ["1.", "1.", "2.", "2."]
+        );
+        assert!(
+            markers[1].1 > markers[0].1 + 20.,
+            "the nested marker sits further right: {markers:?}"
+        );
+        let x: Vec<f64> = layout
+            .lines
+            .iter()
+            .map(|line| {
+                layout
+                    .glyphs
+                    .iter()
+                    .find(|g| g.cluster >= line.start)
+                    .unwrap()
+                    .x
+            })
+            .collect();
+        assert!(
+            x[1] > x[0] + 20.
+                && x[2] > x[0] + 20.
+                && (x[3] - x[0]).abs() < 1e-9
+                && (x[2] - x[1]).abs() < 1e-9,
+            "nested items indent and the outer level returns: {x:?}"
+        );
     }
 
     #[test]
     fn a_centred_item_centres_its_text_inside_the_remaining_column() {
         let fonts = fonts();
-        let left = fonts.node_layout(&node("ab", serde_json::json!({"list":"bullet","wrap":true}), 400.), Some(400.)).unwrap();
-        let centre = fonts.node_layout(&node("ab", serde_json::json!({"list":"bullet","wrap":true,"align":"center"}), 400.), Some(400.)).unwrap();
+        let left = fonts
+            .node_layout(
+                &node("ab", serde_json::json!({"list":"bullet","wrap":true}), 400.),
+                Some(400.),
+            )
+            .unwrap();
+        let centre = fonts
+            .node_layout(
+                &node(
+                    "ab",
+                    serde_json::json!({"list":"bullet","wrap":true,"align":"center"}),
+                    400.,
+                ),
+                Some(400.),
+            )
+            .unwrap();
         let indent = left.glyphs[0].x;
         assert!(indent > 0.);
         let first = centre.glyphs[0].x;
-        let last = centre.glyphs.iter().map(|g| g.x + g.advance).fold(0., f64::max);
-        assert!(((first + last) / 2. - (indent + 400.) / 2.).abs() < 1e-9, "centred after the gutter");
+        let last = centre
+            .glyphs
+            .iter()
+            .map(|g| g.x + g.advance)
+            .fold(0., f64::max);
+        assert!(
+            ((first + last) / 2. - (indent + 400.) / 2.).abs() < 1e-9,
+            "centred after the gutter"
+        );
     }
 
     fn ink(path: &Path) -> Vec<Point> {
@@ -7590,24 +8703,50 @@ mod list_tests {
     #[test]
     fn a_marker_of_several_glyphs_is_painted_in_sequence() {
         let fonts = fonts();
-        let text = (1..=10).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+        let text = (1..=10)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         let layout = fonts
-            .node_layout(&node(&text, serde_json::json!({"list":"ordered"}), 400.), None)
+            .node_layout(
+                &node(&text, serde_json::json!({"list":"ordered"}), 400.),
+                None,
+            )
             .unwrap();
         let marker = layout.list_markers.last().unwrap();
         assert_eq!(marker.text, "10.");
-        let period = fonts.node_layout(&node(".", serde_json::json!({}), 400.), None).unwrap().glyphs.remove(0);
+        let period = fonts
+            .node_layout(&node(".", serde_json::json!({}), 400.), None)
+            .unwrap()
+            .glyphs
+            .remove(0);
         let line = layout.lines.last().unwrap();
-        let text_x = layout.glyphs.iter().find(|g| g.cluster >= line.start).unwrap().x;
+        let text_x = layout
+            .glyphs
+            .iter()
+            .find(|g| g.cluster >= line.start)
+            .unwrap()
+            .x;
         // The gap after a marker is half an em and the period ends the marker.
         let period_start = text_x - 10. - period.advance;
         let painted: Vec<f64> = ink(&layout.path)
             .into_iter()
-            .filter(|p| p.x >= period_start && p.x < text_x - 10. && p.y <= marker.y && p.y > marker.y - period.size / 2.)
+            .filter(|p| {
+                p.x >= period_start
+                    && p.x < text_x - 10.
+                    && p.y <= marker.y
+                    && p.y > marker.y - period.size / 2.
+            })
             .map(|p| p.x)
             .collect();
-        assert!(!painted.is_empty(), "the period is painted after the digits");
-        assert!(painted.iter().all(|x| *x < period_start + period.advance), "the period keeps its advance: {painted:?}");
+        assert!(
+            !painted.is_empty(),
+            "the period is painted after the digits"
+        );
+        assert!(
+            painted.iter().all(|x| *x < period_start + period.advance),
+            "the period keeps its advance: {painted:?}"
+        );
     }
 
     #[test]
@@ -7615,12 +8754,18 @@ mod list_tests {
         let fonts = fonts();
         let listed = |text: &str| {
             fonts
-                .node_layout(&node(text, serde_json::json!({"list":"ordered"}), 400.), None)
+                .node_layout(
+                    &node(text, serde_json::json!({"list":"ordered"}), 400.),
+                    None,
+                )
                 .unwrap()
         };
         let full = listed("a\nb\nc");
         assert_eq!(
-            full.list_markers.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            full.list_markers
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
             ["1.", "2.", "3."]
         );
         let expected: Vec<f64> = full.list_markers.iter().map(|m| m.y).collect();
@@ -7629,7 +8774,10 @@ mod list_tests {
             assert_eq!(layout.list_markers.len(), 3, "{text:?}");
             assert_eq!(layout.lines.len(), 3, "{text:?}");
             let y: Vec<f64> = layout.list_markers.iter().map(|m| m.y).collect();
-            assert!(y.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 1e-9), "{text:?}: {y:?} vs {expected:?}");
+            assert!(
+                y.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 1e-9),
+                "{text:?}: {y:?} vs {expected:?}"
+            );
         }
     }
 
@@ -7637,22 +8785,44 @@ mod list_tests {
     fn a_marker_takes_the_style_of_its_own_paragraph() {
         let fonts = fonts();
         let mut n = node("ab\ncd", serde_json::json!({"list":"bullet"}), 400.);
-        n.text_runs = vec![TextRun { start: 3, end: 5, color: Some("#ff0000".into()), ..TextRun::default() }];
+        n.text_runs = vec![TextRun {
+            start: 3,
+            end: 5,
+            color: Some("#ff0000".into()),
+            ..TextRun::default()
+        }];
         let layout = fonts.node_layout(&n, None).unwrap();
         let last = layout.spans.last().unwrap();
         assert_eq!(last.color.as_deref(), Some("#ff0000"));
-        assert!(!last.outline.commands.is_empty(), "the red span carries the marker of the second item");
+        assert!(
+            !last.outline.commands.is_empty(),
+            "the red span carries the marker of the second item"
+        );
     }
 
     #[test]
     fn vertical_text_on_a_path_or_right_to_left_keeps_its_layout_without_markers() {
         let fonts = fonts();
         let vertical = fonts
-            .node_layout(&node("ab\ncd", serde_json::json!({"list":"bullet","writingMode":"vertical"}), 400.), None)
+            .node_layout(
+                &node(
+                    "ab\ncd",
+                    serde_json::json!({"list":"bullet","writingMode":"vertical"}),
+                    400.,
+                ),
+                None,
+            )
             .unwrap();
         assert!(vertical.list_markers.is_empty());
         let rtl = fonts
-            .node_layout(&node("ab\ncd", serde_json::json!({"list":"bullet","direction":"rtl"}), 400.), None)
+            .node_layout(
+                &node(
+                    "ab\ncd",
+                    serde_json::json!({"list":"bullet","direction":"rtl"}),
+                    400.,
+                ),
+                None,
+            )
             .unwrap();
         assert!(rtl.list_markers.is_empty());
     }
@@ -7683,6 +8853,40 @@ mod fig_text_flow_tests {
             "fills": [{"kind": "solid", "color": "#111111"}]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn pretty_uses_shaped_advances_to_avoid_an_orphan_without_adding_lines() {
+        let fonts = fonts();
+        let text = "Alpha delta gamma theta sigma omega alpha delta gamma theta end.";
+        let auto = sample(
+            text,
+            serde_json::json!({"wrap":true,"fontId":"default"}),
+            80.,
+            120.,
+        );
+        let mut pretty = auto.clone();
+        pretty.text_style.as_mut().unwrap().wrap_style = "pretty".into();
+        let mut improved = false;
+        for width in (60..110).step_by(4) {
+            let width = f64::from(width);
+            let original = fonts.node_layout(&auto, Some(width)).unwrap();
+            let adjusted = fonts.node_layout(&pretty, Some(width)).unwrap();
+            assert_eq!(adjusted.lines.len(), original.lines.len());
+            let last = original.lines.last().unwrap();
+            let final_line = adjusted.lines.last().unwrap();
+            if text[last.start..last.end].split_whitespace().count() == 1
+                && text[final_line.start..final_line.end]
+                    .split_whitespace()
+                    .count()
+                    >= 2
+            {
+                assert!(final_line.width <= width + 1e-5);
+                assert_eq!(final_line.end, text.len());
+                improved = true;
+            }
+        }
+        assert!(improved);
     }
 
     #[test]
@@ -7826,7 +9030,8 @@ mod fig_text_flow_tests {
                 "fills":[{"kind":"solid","color":"#111111"}]
             }},
             "fonts": {}
-        }).to_string()
+        })
+        .to_string()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -7835,21 +9040,28 @@ mod fig_text_flow_tests {
         let abeezee = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let noto = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let dir = std::env::temp_dir().join(format!(
             "futureox-platform-fallback-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fallback-cjk.ttf"), &noto).unwrap();
         let mut engine = crate::Engine::new();
         engine.load_font(&abeezee).unwrap();
-        engine.load_document(&platform_fallback_document("你")).unwrap();
+        engine
+            .load_document(&platform_fallback_document("你"))
+            .unwrap();
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let before = engine.fonts.node_measure(node, None).unwrap();
         assert!(before.glyphs.iter().all(|glyph| glyph.font_id == "default"));
@@ -7857,14 +9069,22 @@ mod fig_text_flow_tests {
         let spec = serde_json::json!({
             "dirs": [dir],
             "families": ["Noto Sans SC"]
-        }).to_string();
+        })
+        .to_string();
         assert_eq!(engine.fonts.install_platform_fallbacks_json(&spec), 1);
 
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let after = engine.fonts.node_measure(node, None).unwrap();
-        assert!(after.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+        assert!(
+            after
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX))
+        );
 
-        engine.load_document(&platform_fallback_document("A")).unwrap();
+        engine
+            .load_document(&platform_fallback_document("A"))
+            .unwrap();
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let latin = engine.fonts.node_measure(node, None).unwrap();
         assert!(latin.glyphs.iter().all(|glyph| glyph.font_id == "default"));
@@ -7891,10 +9111,17 @@ mod fig_text_flow_tests {
         for family in families {
             eprintln!(
                 "{family}: {}",
-                if fonts.local_face_id(family).is_some() { "installed" } else { "missing" }
+                if fonts.local_face_id(family).is_some() {
+                    "installed"
+                } else {
+                    "missing"
+                }
             );
         }
-        assert!(installed >= 5, "installed only {installed} platform fallbacks");
+        assert!(
+            installed >= 5,
+            "installed only {installed} platform fallbacks"
+        );
     }
 
     #[cfg(windows)]
@@ -7903,15 +9130,18 @@ mod fig_text_flow_tests {
         let abeezee = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let bold = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/barlow/Barlow-Bold.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let noto = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let dir = std::env::temp_dir().join(format!(
             "futureox-platform-order-{}-{}",
             std::process::id(),
@@ -7927,7 +9157,8 @@ mod fig_text_flow_tests {
         let spec = serde_json::json!({
             "dirs": [dir],
             "families": ["Barlow", "Noto Sans SC", "ABeeZee"]
-        }).to_string();
+        })
+        .to_string();
         let mut fonts = Fonts::new();
         let installed = fonts.install_platform_fallbacks_json(&spec);
         assert_eq!(
@@ -7943,7 +9174,11 @@ mod fig_text_flow_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn platform_face_entry(family: &str, bytes: &[u8], platform_fallback: bool) -> serde_json::Value {
+    fn platform_face_entry(
+        family: &str,
+        bytes: &[u8],
+        platform_fallback: bool,
+    ) -> serde_json::Value {
         let mut entry = serde_json::Map::new();
         entry.insert("family".into(), serde_json::json!(family));
         entry.insert(
@@ -7958,27 +9193,39 @@ mod fig_text_flow_tests {
     }
 
     fn render_pair(engine: &mut crate::Engine) -> (Vec<u8>, Vec<u8>) {
-        let options = engine.parse_options(serde_json::json!({
-            "pageId":"p","width":160,"height":72,
-            "view":{"x":0.0,"y":0.0,"zoom":1.0},"rasterProfile":"analytic"
-        })).unwrap();
-        (engine.render(&options).unwrap(), engine.render_png(&options).unwrap())
+        let options = engine
+            .parse_options(serde_json::json!({
+                "pageId":"p","width":160,"height":72,
+                "view":{"x":0.0,"y":0.0,"zoom":1.0},"rasterProfile":"analytic"
+            }))
+            .unwrap();
+        (
+            engine.render(&options).unwrap(),
+            engine.render_png(&options).unwrap(),
+        )
     }
     fn strong_differences(left: &[u8], right: &[u8]) -> usize {
         assert_eq!(left.len(), right.len());
-        left.chunks(4).zip(right.chunks(4)).filter(|(a, b)| {
-            a.iter().zip(*b).any(|(left, right)| left.abs_diff(*right) > 16)
-        }).count()
+        left.chunks(4)
+            .zip(right.chunks(4))
+            .filter(|(a, b)| {
+                a.iter()
+                    .zip(*b)
+                    .any(|(left, right)| left.abs_diff(*right) > 16)
+            })
+            .count()
     }
     fn fallback_test_fonts() -> (Vec<u8>, Vec<u8>) {
         let abeezee = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         let noto = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
-        )).unwrap();
+        ))
+        .unwrap();
         (abeezee, noto)
     }
 
@@ -7989,13 +9236,23 @@ mod fig_text_flow_tests {
     #[test]
     fn wasm_platform_payload_repairs_uncovered_glyphs_and_survives_document_payloads() {
         let (abeezee, noto) = fallback_test_fonts();
-        let payload = serde_json::Value::Array(vec![platform_face_entry("Noto Sans SC", &noto, true)]).to_string();
+        let payload =
+            serde_json::Value::Array(vec![platform_face_entry("Noto Sans SC", &noto, true)])
+                .to_string();
         let mut wasm = crate::Engine::new();
         wasm.load_font(&abeezee).unwrap();
-        wasm.load_document(&platform_fallback_document("你")).unwrap();
+        wasm.load_document(&platform_fallback_document("你"))
+            .unwrap();
         let (before_rgba, before_png) = render_pair(&mut wasm);
         let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
-        assert!(wasm.fonts.node_measure(node, None).unwrap().glyphs.iter().all(|glyph| glyph.font_id == "default"));
+        assert!(
+            wasm.fonts
+                .node_measure(node, None)
+                .unwrap()
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id == "default")
+        );
 
         // `Engine::install_local_fonts` is the WASM binding entry point; it also
         // invalidates resolved layout so the next frame uses the host face.
@@ -8003,9 +9260,16 @@ mod fig_text_flow_tests {
         let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let after = wasm.fonts.node_measure(node, None).unwrap();
         assert!(
-            after.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)),
+            after
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)),
             "WASM payload faces did not join the fallback chain: {:?}",
-            after.glyphs.iter().map(|glyph| &glyph.font_id).collect::<Vec<_>>()
+            after
+                .glyphs
+                .iter()
+                .map(|glyph| &glyph.font_id)
+                .collect::<Vec<_>>()
         );
         let (host_rgba, host_png) = render_pair(&mut wasm);
         let diff = strong_differences(&before_rgba, &host_rgba);
@@ -8019,19 +9283,39 @@ mod fig_text_flow_tests {
         assert!(report.json.contains("\"platformFallback\":true"));
         let mut second_lane = crate::Engine::new();
         second_lane.load_font(&abeezee).unwrap();
-        second_lane.load_document(&platform_fallback_document("你")).unwrap();
+        second_lane
+            .load_document(&platform_fallback_document("你"))
+            .unwrap();
         assert_eq!(second_lane.install_local_fonts(&report.json).unwrap(), 1);
         let (lane_rgba, lane_png) = render_pair(&mut second_lane);
-        assert_eq!(lane_rgba, host_rgba, "WASM payload lane differed from the host lane");
+        assert_eq!(
+            lane_rgba, host_rgba,
+            "WASM payload lane differed from the host lane"
+        );
         assert_eq!(lane_png, host_png);
 
         // A new document payload replaces document faces only.
         assert_eq!(wasm.install_local_fonts("[]").unwrap(), 1);
         let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
-        assert!(wasm.fonts.node_measure(node, None).unwrap().glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
-        wasm.load_document(&platform_fallback_document("A")).unwrap();
+        assert!(
+            wasm.fonts
+                .node_measure(node, None)
+                .unwrap()
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX))
+        );
+        wasm.load_document(&platform_fallback_document("A"))
+            .unwrap();
         let node = wasm.doc.as_ref().unwrap().nodes.get("t").unwrap();
-        assert!(wasm.fonts.node_measure(node, None).unwrap().glyphs.iter().all(|glyph| glyph.font_id == "default"));
+        assert!(
+            wasm.fonts
+                .node_measure(node, None)
+                .unwrap()
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.font_id == "default")
+        );
     }
 
     #[test]
@@ -8040,7 +9324,8 @@ mod fig_text_flow_tests {
         let payload = serde_json::Value::Array(vec![
             platform_face_entry("ABeeZee", &abeezee, true),
             platform_face_entry("Noto Sans SC", &noto, true),
-        ]).to_string();
+        ])
+        .to_string();
         let mut fonts = Fonts::new();
         fonts.load(&abeezee).unwrap();
         assert_eq!(fonts.install_local_fonts_json(&payload).unwrap(), 2);
@@ -8075,14 +9360,18 @@ mod fig_text_flow_tests {
             .map(|variant| entry(variant, true))
             .collect();
         assert_eq!(
-            fonts.install_local_fonts_json(&serde_json::Value::Array(platform).to_string()).unwrap(),
+            fonts
+                .install_local_fonts_json(&serde_json::Value::Array(platform).to_string())
+                .unwrap(),
             MAX_PLATFORM_FAMILIES,
         );
         let document: Vec<_> = (0..MAX_HOST_FONTS)
             .map(|variant| entry(MAX_PLATFORM_FAMILIES + variant, false))
             .collect();
         assert_eq!(
-            fonts.install_local_fonts_json(&serde_json::Value::Array(document).to_string()).unwrap(),
+            fonts
+                .install_local_fonts_json(&serde_json::Value::Array(document).to_string())
+                .unwrap(),
             MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS,
         );
         let before = fonts.resources_stamp;
@@ -8091,7 +9380,11 @@ mod fig_text_flow_tests {
             .collect();
         let oversized = serde_json::Value::Array(oversized);
 
-        assert!(fonts.install_local_fonts_json(&oversized.to_string()).is_err());
+        assert!(
+            fonts
+                .install_local_fonts_json(&oversized.to_string())
+                .is_err()
+        );
         assert_eq!(fonts.resources_stamp, before);
         assert_eq!(
             fonts.local.faces.len(),
@@ -8109,18 +9402,24 @@ mod fig_text_flow_tests {
         let dir = std::env::temp_dir().join(format!(
             "futureox-wasm-platform-fallback-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fallback-cjk.ttf"), &noto).unwrap();
         let spec = serde_json::json!({
             "dirs": [dir],
             "families": ["Noto Sans SC"]
-        }).to_string();
+        })
+        .to_string();
 
         let mut native = crate::Engine::new();
         native.load_font(&abeezee).unwrap();
-        native.load_document(&platform_fallback_document("你")).unwrap();
+        native
+            .load_document(&platform_fallback_document("你"))
+            .unwrap();
         assert_eq!(native.fonts.install_platform_fallbacks_json(&spec), 1);
         let report = native.fonts.host_platform_font_payload_json();
         assert_eq!((report.faces, report.dropped), (1, 0));
@@ -8128,11 +9427,18 @@ mod fig_text_flow_tests {
 
         let mut wasm = crate::Engine::new();
         wasm.load_font(&abeezee).unwrap();
-        wasm.load_document(&platform_fallback_document("你")).unwrap();
+        wasm.load_document(&platform_fallback_document("你"))
+            .unwrap();
         assert_eq!(wasm.install_local_fonts(&report.json).unwrap(), 1);
         let (wasm_rgba, wasm_png) = render_pair(&mut wasm);
-        assert_eq!(wasm_rgba, native_rgba, "WASM platform payload RGBA differed from native");
-        assert_eq!(wasm_png, native_png, "WASM platform payload PNG differed from native");
+        assert_eq!(
+            wasm_rgba, native_rgba,
+            "WASM platform payload RGBA differed from native"
+        );
+        assert_eq!(
+            wasm_png, native_png,
+            "WASM platform payload PNG differed from native"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -8140,7 +9446,10 @@ mod fig_text_flow_tests {
 impl TextMetrics for Fonts {
     fn measure_text(&self, node: &Node, width: Option<f64>) -> Result<TextSize, String> {
         let layout = self.node_measure(node, width)?;
-        Ok(TextSize { width: layout.width, height: layout.height })
+        Ok(TextSize {
+            width: layout.width,
+            height: layout.height,
+        })
     }
     fn first_text_baseline(&self, node: &Node) -> Result<Option<f64>, String> {
         Fonts::first_text_baseline(self, node)
