@@ -71,6 +71,25 @@ export function fitSelectedBounds(bounds: Bounds, size: CanvasSize, mode: 'figma
   return mode === 'sketch' ? fitBounds(bounds, size, { padding: 0, worldPadding: 25 }) : fitBounds(bounds, size)
 }
 
+/** Fit the same world bounds inside a usable viewport, reserving the actual
+ * screen-space overhang of the selection handles when any would be clipped. */
+export function fitSelectionWithHandles(bounds: Bounds, view: CanvasCamera, viewport: Bounds, handles: Bounds): CanvasCamera {
+  const right = viewport.x + viewport.width
+  const bottom = viewport.y + viewport.height
+  if (handles.x >= viewport.x && handles.y >= viewport.y &&
+      handles.x + handles.width <= right && handles.y + handles.height <= bottom) return view
+
+  const start = worldToScreen(view, bounds)
+  const end = worldToScreen(view, { x: bounds.x + bounds.width, y: bounds.y + bounds.height })
+  const left = viewport.x + Math.max(0, start.x - handles.x) + 1
+  const top = viewport.y + Math.max(0, start.y - handles.y) + 1
+  const width = right - left - Math.max(0, handles.x + handles.width - end.x) - 1
+  const height = bottom - top - Math.max(0, handles.y + handles.height - end.y) - 1
+  if (width <= 0 || height <= 0) return view
+  const fit = fitBounds(bounds, { width, height }, { padding: 0, maxZoom: view.zoom })
+  return { ...fit, x: fit.x + left, y: fit.y + top }
+}
+
 /** Sketch's ⌘4 preserves a wider 75pt context around the selected top-level frame. */
 export function fitSketchTopLevelFrameBounds(bounds: Bounds, size: CanvasSize): CanvasCamera {
   return fitBounds(bounds, size, { padding: 0, worldPadding: 75 })

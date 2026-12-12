@@ -40,11 +40,12 @@ import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
-import { fitSelectedBounds, fitSketchTopLevelFrameBounds, zoomAt, zoomStep } from './canvas-camera'
+import { fitSelectedBounds, fitSelectionWithHandles, fitSketchTopLevelFrameBounds, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
 import { allParents, around, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix, type SceneEntry } from './geometry'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
+import { selectionHandles } from './selection-handles'
 import { SELECTION_HANDLE_PX } from './selection-blue'
 import { selectionChromeChipWidth } from './canvas-measurements'
 import { selectionSizeLabel } from './selection-size-label'
@@ -286,6 +287,14 @@ function sketchToolbarInset(mode: UiMode) {
   if (!canvas || !header) return 0
   return Math.max(0, header.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top)
 }
+function fitSelectionCorners(doc: DesignDocument, selected: readonly SceneEntry[]) {
+  const spatial = selected.some(entry => [entry.id, ...entry.ancestors].some(id =>
+    doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d))
+  const oriented = spatial ? null : selected.length === 1
+    ? selectionMemberCorners(doc, selected[0].id, selected[0].matrix)
+    : sharedRotationFrame(selectionOutlineMembers(doc, selected))?.corners
+  return oriented ?? boxPoints(unionBounds(selected.map(entry => entry.bounds)))
+}
 function fitFigmaEditorCamera(editor: Editor, box: Bounds, size: { width: number; height: number }, selected: readonly SceneEntry[]) {
   const canvas = typeof document === 'undefined' ? null : document.querySelector('[data-testid="canvas"]')
   const toolbar = canvas?.closest('.editor-shell')?.querySelector('.floating-toolbar')
@@ -299,13 +308,7 @@ function fitFigmaEditorCamera(editor: Editor, box: Bounds, size: { width: number
   const controls = toolbar.querySelector('[data-testid="figma-view-tools"]')?.getBoundingClientRect()
   if (!controls || !selected.length || controls.width <= 0 || controls.height <= 0 || controls.top <= canvasRect.top || controls.top >= toolbarRect.top) return view
 
-  const doc = editor.state.doc
-  const spatial = selected.some(entry => [entry.id, ...entry.ancestors].some(id =>
-    doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d))
-  const oriented = spatial ? null : selected.length === 1
-    ? selectionMemberCorners(doc, selected[0].id, selected[0].matrix)
-    : sharedRotationFrame(selectionOutlineMembers(doc, selected))?.corners
-  const corners = oriented ?? boxPoints(unionBounds(selected.map(entry => entry.bounds)))
+  const corners = fitSelectionCorners(editor.state.doc, selected)
   const projected = corners.map(({ x, y }) => ({ x: canvasRect.left + view.x + x * view.zoom, y: canvasRect.top + view.y + y * view.zoom }))
   const overlaps = (left: number, top: number, right: number, bottom: number) =>
     right > controls.left && left < controls.right && bottom > controls.top && top < controls.bottom
@@ -322,6 +325,50 @@ function fitFigmaEditorCamera(editor: Editor, box: Bounds, size: { width: number
     : view
 }
 
+function fitSketchEditorSelection(editor: Editor, box: Bounds, size: { width: number; height: number },
+  selected: readonly SceneEntry[], view: CanvasCamera, toolbarInset: number): CanvasCamera {
+  const { doc, tool } = editor.state
+  if (!['select', 'multiselect', 'scale'].includes(tool) || selected.some(entry => entry.locked)) return view
+  const canvas = typeof document === 'undefined' ? null : document.querySelector('[data-testid="canvas"]')
+  const window = canvas?.ownerDocument.defaultView
+  const rect = canvas?.getBoundingClientRect()
+  if (!canvas || !window || !rect?.width || !rect.height) return view
+
+  const x = Math.max(0, -rect.left)
+  const y = Math.max(0, -rect.top, toolbarInset)
+  const vertical = canvas.querySelector('.canvas-scrollbar.vertical')?.getBoundingClientRect()
+  const horizontal = canvas.querySelector('.canvas-scrollbar.horizontal')?.getBoundingClientRect()
+  const right = Math.min(size.width, window.innerWidth - rect.left, vertical?.width ? vertical.left - rect.left : Infinity)
+  const bottom = Math.min(size.height, window.innerHeight - rect.top, horizontal?.height ? horizontal.top - rect.top : Infinity)
+  const viewport = { x, y, width: right - x, height: bottom - y }
+  const corners = fitSelectionCorners(doc, selected)
+  const rotate = tool !== 'scale' && !selected.some(entry => doc.nodes[entry.id]?.kind === 'section')
+  const handleBoxes = (camera: CanvasCamera) => selectionHandles(corners, camera.zoom).map(handle => {
+    const points = rotate ? [...handle.rotatePoints, ...handle.resizePoints] : handle.resizePoints
+    return bounds(points.map(point => worldToScreen(camera, point)))
+  })
+  const original = handleBoxes(view)
+  const grips = unionBounds(original)
+  const fit = fitSelectionWithHandles(box, view, viewport, grips)
+  const shown = fit === view ? original : handleBoxes(fit)
+
+  // Source and import cards float above the canvas independently of the toolbar.
+  // Reserve their actual height only when a fitted handle would touch a card.
+  let unobstructedTop = y
+  for (const card of canvas.closest('.canvas-workspace')?.querySelectorAll('.import-notice, .source-status-card') ?? []) {
+    const notice = card.getBoundingClientRect()
+    if (!notice.width || !notice.height) continue
+    const style = window.getComputedStyle(card)
+    if (style.visibility === 'hidden' || style.pointerEvents === 'none') continue
+    if (shown.some(handle => rect.left + handle.x < notice.right &&
+        rect.left + handle.x + handle.width > notice.left &&
+        rect.top + handle.y < notice.bottom && rect.top + handle.y + handle.height > notice.top))
+      unobstructedTop = Math.max(unobstructedTop, notice.bottom - rect.top)
+  }
+  return unobstructedTop === y ? fit : fitSelectionWithHandles(box, view,
+    { ...viewport, y: unobstructedTop, height: bottom - unobstructedTop }, grips)
+}
+
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode) {
   const selected = new Set(editor.state.selection)
   const scene = editor.entries()
@@ -333,8 +380,9 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
     return
   }
   const inset = sketchToolbarInset(uiMode)
-  const view = fitSelectedBounds(box, { ...size, height: size.height - inset }, uiMode)
-  editor.setViewFromCommand({ ...view, y: view.y + inset })
+  const fitted = fitSelectedBounds(box, { ...size, height: size.height - inset }, uiMode)
+  const view = { ...fitted, y: fitted.y + inset }
+  editor.setViewFromCommand(onlySelection ? fitSketchEditorSelection(editor, box, size, entries, view, inset) : view)
 }
 
 type PaintStack = 'fills' | 'strokes'
