@@ -50,6 +50,7 @@ const common: ShortcutBinding[] = [
 ]
 const figmaBindings: ShortcutBinding[] = [
   { command: 'copy-as-png', combo: 'Mod+Shift+C' },
+  { command: 'figma-show-comments', combo: 'Shift+C' },
   // Mac desktop Figma 126: Shift+O and Command+Y show outlines.
   // Shift+Command+O is Outline Stroke, not a third outlines chord.
   { command: 'toggle-outlines', combo: 'Shift+O' },

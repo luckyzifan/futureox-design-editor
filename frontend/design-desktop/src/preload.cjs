@@ -312,6 +312,13 @@ contextBridge.exposeInMainWorld(
       writeCursor: value => invoke('cloud-write-cursor', value),
     }),
     live: Object.freeze({initial:()=>invoke('live-initial'),observe:value=>invoke('live-observe',value),openWindow:value=>invoke('live-new-window',value)}),
+    cursorChat: Object.freeze({
+      post: value => invoke('live-cursor-chat', value),
+      onMessage: callback => subscribe('design-desktop:cursor-chat', callback, value =>
+        typeof value?.sessionId === 'string' && typeof value.documentId === 'string' &&
+        typeof value.pageId === 'string' && typeof value.text === 'string' && value.text.length <= 104 &&
+        Number.isSafeInteger(value.expiresAt)),
+    }),
     clipboard: Object.freeze({
       read: () => invoke('clipboard-read'),
       write: (value) => invoke('clipboard-write', value),

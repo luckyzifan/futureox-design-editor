@@ -52,6 +52,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'onDisplayFrequency',
       'diagnostics',
       'automation',
+      'cursorChat',
       'setInterfaceLocale',
       'setInterfaceMode',
       'setSketchViewOptions',
@@ -507,6 +508,23 @@ test('local window API stays frozen and uses only three fixed IPC methods',async
  const {api,calls}=load();assert.equal(Object.isFrozen(api.live),true);assert.deepEqual(Object.keys(api.live).sort(),['initial','observe','openWindow'].sort());
  await api.live.initial();await api.live.observe({documentId:'d',viewHash:''});await api.live.openWindow({id:'d'});
  assert.deepEqual(calls.map(c=>c[0]),['design-desktop:live-initial','design-desktop:live-observe','design-desktop:live-new-window']);
+})
+
+test('cursor chat is a fixed local capability with bounded IPC notifications', async () => {
+  const { api, calls, events } = load()
+  assert.equal(Object.isFrozen(api.cursorChat), true)
+  assert.deepEqual(Object.keys(api.cursorChat).sort(), ['onMessage', 'post'])
+  const request = { documentId: 'document', pageId: 'page', text: 'Hello' }
+  await api.cursorChat.post(request)
+  assert.deepEqual(calls.at(-1), ['design-desktop:live-cursor-chat', request])
+  const received = []
+  const stop = api.cursorChat.onMessage(message => received.push(message))
+  const notice = { ...request, sessionId: 'peer', expiresAt: 5000 }
+  events.emit('design-desktop:cursor-chat', {}, { ...notice, text: 'x'.repeat(105) })
+  events.emit('design-desktop:cursor-chat', {}, notice)
+  stop()
+  events.emit('design-desktop:cursor-chat', {}, notice)
+  assert.deepEqual(received, [notice])
 })
 
 test('memory pressure listener only forwards validated bounded host payloads and unsubscribes cleanly', () => {

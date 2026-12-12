@@ -173,6 +173,7 @@ import { Editor, type Tool } from './engine'
 import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
+const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
@@ -303,7 +304,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showWorkspaceLibrary, setShowWorkspaceLibrary] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
-  const [showPlugins, setShowPlugins] = useState(false)
+  const [pluginPanelView, setPluginPanelView] = useState<'plugins' | 'widgets' | null>(null)
   const [showAutomation, setShowAutomation] = useState(false)
   const [pluginLaunch, setPluginLaunch] = useState<{ grant: string; token: number } | null>(null)
   const pluginLaunchToken = useRef(0)
@@ -1044,9 +1045,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     const open = (event: Event) => {
       if (largeDocument || source) return
-      const grant = pluginLaunchGrant((event as CustomEvent<{ grant?: string }>).detail?.grant)
+      const detail = (event as CustomEvent<{ grant?: string; view?: string }>).detail
+      const widgets = detail?.view === 'widgets'
+      if (widgets && (interfacePreference.getSnapshot().uiMode !== 'figma' || !desktop?.plugins?.list)) return
+      const grant = widgets ? undefined : pluginLaunchGrant(detail?.grant)
       setMenu(false)
-      setShowPlugins(true)
+      setPluginPanelView(widgets ? 'widgets' : 'plugins')
       if (grant) {
         pluginLaunchToken.current += 1
         setPluginLaunch({ grant, token: pluginLaunchToken.current })
@@ -1054,7 +1058,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener(OPEN_PLUGINS_EVENT, open)
     return () => window.removeEventListener(OPEN_PLUGINS_EVENT, open)
-  }, [largeDocument, source])
+  }, [desktop, largeDocument, source])
   const [startupPreview, setStartupPreview] = useState<StartupPreview>()
   const [localFiles, setLocalFiles] = useState<LocalEntry[] | null>(null)
   const [switching, setSwitching] = useState(false)
@@ -1910,7 +1914,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (name === 'automation-settings') { setMenu(false); setShowAutomation(true); return }
-      if (name === 'plugins') { setMenu(false); setShowPlugins(true); return }
+      if (name === 'plugins') { setMenu(false); setPluginPanelView('plugins'); return }
       if (name === 'export-all-assets') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
@@ -2017,10 +2021,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const option = name === 'sketch-show-selection' ? 'sketchOutlines' : name === 'sketch-show-highlight' ? 'sketchHighlights' : 'sketchGuides'
         interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
       }
-      else if (name === 'figma-show-comments' || name === 'figma-show-annotations') {
-        if (uiMode !== 'figma') return
-        const option = name === 'figma-show-comments' ? 'figmaComments' : 'figmaAnnotations'
-        interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
+      else if (name === 'figma-show-comments') void dispatchEditorCommand(editor, name)
+      else if (name === 'figma-show-annotations') {
+        if (uiMode === 'figma') interfacePreference.set({ figmaAnnotations: !interfacePreference.getSnapshot().figmaAnnotations })
       }
       else if (name === 'sketch-show-comments' || name === 'sketch-include-resolved') {
         if (!canUseSketchSelectionCommand() || hasPendingEdits(editor)) return
@@ -2099,7 +2102,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (largeDocument || source) return
       pluginLaunchToken.current += 1
       setMenu(false)
-      setShowPlugins(true)
+      setPluginPanelView('plugins')
       setPluginLaunch({ grant, token: pluginLaunchToken.current })
     })
     const offClose = desktop?.onCloseRequested(({ requestId, intent }) => {
@@ -2424,7 +2427,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
       { label: english ? 'Motion' : '动效', icon: Clapperboard, activate: () => { setFigmaDrawMode(false); setShowAnimation(true) } },
-      { label: english ? 'Plugins' : '插件', icon: Puzzle, disabled: !!source || !!largeDocument, activate: () => setShowPlugins(true) },
+      { label: english ? 'Plugins' : '插件', icon: Puzzle, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
     ] },
   ]
   const propertyHost = {
@@ -2894,7 +2897,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               {desktopSession ? menuText.localDesign : menuText.myDesigns}
             </button>}
             <button type="button" onClick={openSettings}><SettingsIcon size={15} />{panelText.settingsTitle}</button>
-            <button type="button" disabled={!!largeDocument || !!source} onClick={() => { setMenu(false); setShowPlugins(true) }}><Puzzle size={15} />{locale === 'en' ? 'Plugins' : '插件'}</button>
+            <button type="button" disabled={!!largeDocument || !!source} onClick={() => { setMenu(false); setPluginPanelView('plugins') }}><Puzzle size={15} />{locale === 'en' ? 'Plugins' : '插件'}</button>
             <button type="button" onClick={() => { const opener = fileMenuTrigger.current; setMenu(false); requestCommandSearch(opener) }}>
               <Search size={15} />{commandSearchLabels.title}
               <kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd>
@@ -3238,7 +3241,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} cursorChats={localWindows.cursorChats} postCursorChat={localWindows.postCursorChat} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed}
@@ -3313,7 +3316,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
       {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => setShowAnimation(false)}><Suspense fallback={null}><AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} /></Suspense></ErrorBoundary>}
-      {showPlugins && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setShowPlugins(false); setPluginLaunch(null) }}><Suspense fallback={null}><PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current} onClose={() => { setShowPlugins(false); setPluginLaunch(null) }} /></Suspense></ErrorBoundary>}
+      {pluginPanelView && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }}>
+        <Suspense fallback={null}>
+          {pluginPanelView === 'widgets' ? <WidgetCatalog desktop={desktop}
+            onOpenPlugins={() => setPluginPanelView('plugins')} onClose={() => setPluginPanelView(null)} />
+            : <PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current}
+              onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }} />}
+        </Suspense>
+      </ErrorBoundary>}
       {showSettings && <SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         cloudControls={desktop?.cloud && cloudWorkspace && <DesktopCloudSettings status={cloudStatus} locale={locale} configure={configureDesktopCloud} />}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}

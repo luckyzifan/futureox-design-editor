@@ -346,7 +346,7 @@ test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () =
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 10, y: 10 }} origin="empty-canvas" onToggleUi={() => {}} onClose={() => {}} />))
   expect(document.querySelector('.canvas-context-menu')?.getAttribute('data-menu-origin')).toBe('empty-canvas')
   expect(commands()).toEqual([
-    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
+    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
   ])
   expect(labels()).toContain('快速操作')
   expect(labels()).toContain('插件')
