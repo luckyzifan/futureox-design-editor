@@ -8,6 +8,8 @@ import { DEVICE_FRAME_PRESETS } from './prototype-device'
 import {
   computeFigmaPreviewMetrics,
   computeInitialInlineSize,
+  computeInlinePreviewArea,
+  fitInlinePreviewWindow,
   nextFigmaScaleMode,
   orderedPageFrames,
   resolveInitialFigmaStartNode,
@@ -114,6 +116,17 @@ describe('prototype preview layout & parity math', () => {
     const portrait = computeInitialInlineSize(393, 852, 1440, 900)
     expect(portrait.height).toBeGreaterThan(portrait.width)
     expect(portrait.height).toBeLessThanOrEqual(660)
+  })
+
+  test('inline preview stays inside the canvas and restores its preferred size after expansion', () => {
+    const preferred = { width: 300, height: 240 }
+    const pos = { left: 450, top: 332 }
+    const narrow = computeInlinePreviewArea(920, 650, { left: 240, right: 679, top: 38, bottom: 650 })
+    expect(fitInlinePreviewWindow(narrow, preferred, pos)).toEqual({ left: 367, top: 332, ...preferred })
+    const compact = computeInlinePreviewArea(700, 550, { left: 240, right: 459, top: 38, bottom: 550 })
+    expect(fitInlinePreviewWindow(compact, preferred, pos)).toEqual({ left: 252, top: 298, width: 195, height: 240 })
+    const expanded = computeInlinePreviewArea(1440, 940, { left: 240, right: 1199, top: 38, bottom: 940 })
+    expect(fitInlinePreviewWindow(expanded, preferred, pos)).toEqual({ ...pos, ...preferred })
   })
 
   test('device frame bezel and Dynamic Island scale proportionally with zoom', () => {

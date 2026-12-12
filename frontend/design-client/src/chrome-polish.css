@@ -734,8 +734,6 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .prototype-inline {
   position: fixed;
   z-index: 92;
-  inset-inline-end: clamp(16px, 18vw, 272px);
-  inset-block-end: 78px;
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 96px);
 }
@@ -1276,7 +1274,6 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   background: rgba(13, 153, 255, 0.22);
 }
 .overlay-backdrop-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-@media (max-width: 600px) { .prototype-inline { inset-inline-end: 12px; } }
 .prototype-presentation {
   position: fixed;
   inset: 0;
