@@ -5,6 +5,8 @@ import {SourceOpeningSurface,sourcePageClip,type OpeningView,type SourceThumbnai
 import {acceptedSourceNativeRegions,visibleSourceNativeRegions,type SourceNativeCoverage} from './source-native-coverage'
 import {MATERIAL_MARGIN} from './kernel/source-overview-window'
 import {renderExecutionPolicy} from './kernel/client'
+import { hoverRefreshDelayMs } from './kernel/power-policy'
+import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { selectionSizeLabel } from './selection-size-label'

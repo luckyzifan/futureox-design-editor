@@ -1,4 +1,6 @@
 import { isPreviewCancelledError } from './error-codes'
+import { maintenanceDelayMs } from './power-policy'
+import { currentPowerSnapshot } from './power-source'
 
 type Cancel = () => void
 export type MaintenanceDriver = {
@@ -7,7 +9,9 @@ export type MaintenanceDriver = {
 }
 const browserDriver: MaintenanceDriver = {
   delay(run) {
-    const id = setTimeout(run, 250)
+    // AC and unknown hosts keep the existing 250 ms quiet interval; a host
+    // battery snapshot halves the background-raster rate (bounded 500 ms).
+    const id = setTimeout(run, maintenanceDelayMs(currentPowerSnapshot()))
     return () => clearTimeout(id)
   },
   idle(run) {

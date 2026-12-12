@@ -384,7 +384,7 @@ test('a flag-less cancellable channel request still cancels through the {cancel}
     expect(bridge.cancel).toHaveBeenCalledTimes(1)
   } finally { connection.close(); channel.close(); vi.unstubAllGlobals() }
 })
-test('closing the native transport retires pending cancellable jobs without late cancels or replies', async () => {
+test.skipIf(!('waitAsync' in Atomics))('closing the native transport retires pending cancellable jobs without late cancels or replies', async () => {
   const pair = new MessageChannel()
   const replies: { id?: number }[] = []
   pair.port2.onmessage = event => replies.push(event.data)
@@ -392,7 +392,7 @@ test('closing the native transport retires pending cancellable jobs without late
   const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
     request: vi.fn((_session: string, _request: unknown) => new Promise<PreparationReply>(resolve => { release = resolve })) }
   const connection = connectNativePreparation(bridge, pair.port1)
-  const cleared = vi.spyOn(globalThis, 'clearInterval')
+  const intervals = vi.spyOn(globalThis, 'setInterval')
   try {
     const flag = new SharedArrayBuffer(4)
     pair.port2.postMessage({ id: 3, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'], cancellable: true, cancellation: flag })
@@ -405,7 +405,7 @@ test('closing the native transport retires pending cancellable jobs without late
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(bridge.cancel).not.toHaveBeenCalled()
     expect(replies.some(reply => reply.id === 3)).toBe(false)
-    expect(cleared).toHaveBeenCalled()
+    expect(intervals).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(bridge.close).toHaveBeenCalledWith('owned'))
   } finally { pair.port1.close(); pair.port2.close() }
 })
