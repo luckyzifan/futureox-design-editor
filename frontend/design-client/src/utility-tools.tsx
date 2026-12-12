@@ -1,6 +1,7 @@
 import { useInterfacePreferences } from './interface-preference'
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { boardObjects, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
+import { canRemoveSketchScissorsSegment, removeSketchScissorsSegment } from './sketch-path-commands'
 import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
@@ -76,7 +77,7 @@ export function useUtilityTools(
   displayZoom: number,
 ) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode, sketchComments, sketchResolved, figmaComments, figmaAnnotations } = useInterfacePreferences()
+  const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations } = useInterfacePreferences()
   const drag = useRef<Gesture | null>(null),
     [drawing, setDrawing] = useState<{ tool: Tool; points: Point[] } | null>(null)
   const [preview, setPreview] = useState<ReturnType<typeof boardObjects> | null>(null)
@@ -282,6 +283,11 @@ export function useUtilityTools(
           return true
         }
         if (tool === 'cut') {
+          if (uiMode === 'sketch' && canRemoveSketchScissorsSegment(editor, n)) {
+            if (removeSketchScissorsSegment(editor, n, pick.edge, locale === 'en' ? 'Path' : '路径')) action.finish()
+            else action.block(ActionReason.validation)
+            return true
+          }
           const out = vectorTool(n, 'cut', local, {
             edge: pick.edge,
             parameter: pick.parameter,

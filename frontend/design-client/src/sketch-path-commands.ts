@@ -2,6 +2,8 @@ import type { Editor } from './engine'
 import { apply, inverse } from './geometry'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 import type { PrototypeAction } from './prototype'
+import { interactivePath } from './selection-hierarchy'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 /** Open endpoints are vertices with degree one. A network with exactly two
  * endpoints is one open path; more endpoints means multiple open subpaths and
@@ -120,6 +122,58 @@ export function openSelectionPath(editor: Editor): boolean {
     }
   }, '开放路径')
   return editor.state.doc !== before
+}
+
+const scissorsContours = new WeakMap<Network, boolean>()
+
+export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode): boolean {
+  if (!node || node.kind !== 'vector' || !node.visible || node.locked ||
+      node.children.length || node.component || node.componentSet || node.instance || node.instanceOrigin ||
+      node.vectorGeometry || node.vectorBrush || node.dynamicStroke || node.booleanOperation ||
+      node.mask || node.maskChain || node.repeat || node.fills.some(fill => fill.visible) ||
+      !node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) return false
+  const { doc, page, selection } = editor.state
+  if (selection.length !== 1 || selection[0] !== node.id) return false
+  if (!interactivePath(doc, page, node.id, false, editor.parentMap(doc)).length) return false
+  const net = node.network
+  if (!net || net.vertices.length < 3 || net.edges.length !== net.vertices.length || net.filledFaces?.length) return false
+  const cached = scissorsContours.get(net)
+  if (cached !== undefined) return cached
+  const count = net.vertices.length
+  const sequential = net.edges.every((edge, index) =>
+    edge.from === net.vertices[index].id && edge.to === net.vertices[(index + 1) % count].id)
+  scissorsContours.set(net, sequential)
+  return sequential
+}
+
+/** Open the contour at an existing edge, keeping the surviving native
+ * point order so Sketch can export the result as an editable open path. */
+export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, edgeId: string, name: string): boolean {
+  const { doc, busy } = editor.state
+  if (busy || editor.interactionActive || doc.nodes[node.id] !== node || !canRemoveSketchScissorsSegment(editor, node)) return false
+  const original = node.network!
+  const index = original.edges.findIndex(edge => edge.id === edgeId)
+  if (index < 0) return false
+  const start = index + 1
+  const network = {
+    ...original,
+    vertices: [...original.vertices.slice(start), ...original.vertices.slice(0, start)],
+    edges: [...original.edges.slice(start), ...original.edges.slice(0, index)],
+  }
+  const nativeRadii = readSketchNodeBinding(doc, node, 'sketchPointCornerRadii')
+  let radii: string | undefined
+  if (nativeRadii !== undefined) {
+    let values: unknown
+    try { values = JSON.parse(nativeRadii) } catch { return false }
+    if (!Array.isArray(values) || !values.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) return false
+    radii = JSON.stringify(network.vertices.map((_, at) => values[(start + at) % network.vertices.length] ?? 0))
+  }
+  return editor.change('剪除路径段', draft => {
+    const target = draft.nodes[node.id]
+    target.name = name
+    target.network = network
+    if (radii !== undefined) setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', radii)
+  }, [node.id]).status === 'committed'
 }
 
 /** Sketch Path > Close/Open Path: join the two open ends with one straight edge,
