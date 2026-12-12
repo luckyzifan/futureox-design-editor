@@ -329,6 +329,13 @@ export type DesignKnowledgeHit = {
   score: number
 }
 
+export type DesktopEditorMenuState = {
+  mode: 'figma' | 'sketch'
+  sketchPathAction?: import('./sketch-path-commands').SketchPathAction
+  enabled: Record<'undo' | 'redo' | 'copy' | 'cut' | 'delete' | 'group' | 'ungroup' |
+    'detach-instance' | 'sketch-detach-all-contents' | 'copy-as-png' | 'copy-as-svg' |
+    'copy-properties' | 'sketch-copy-css', boolean>
+}
 export interface DesktopBridge {
   readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
   readonly designAgent?: {
@@ -443,6 +450,7 @@ export interface DesktopBridge {
   }
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
+  setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
   setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean; prototyping?: boolean }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaReviewVisibility?(options: { comments: boolean; annotations: boolean }): Promise<DesktopResult>
