@@ -109,6 +109,9 @@ struct SupportBlock {
 #[derive(Default)]
 pub(super) struct WorldEntries {
     by_id: HashMap<String, u32>,
+    // Tombstones lower HashMap::capacity() without releasing its buckets.
+    // Keep the charge at the high-water mark for this allocation.
+    lookup_capacity: usize,
     blocks: Vec<SupportBlock>,
     lanes: usize,
     key_bytes: usize,
@@ -118,8 +121,10 @@ impl WorldEntries {
     const NAME_BUCKET_BYTES: usize = size_of::<(String, u32)>() + 32;
 
     pub(super) fn with_capacity(entries: usize) -> Self {
+        let by_id = HashMap::with_capacity(entries);
         Self {
-            by_id: HashMap::with_capacity(entries),
+            lookup_capacity: by_id.capacity(),
+            by_id,
             blocks: Vec::with_capacity(entries.div_ceil(LANES)),
             ..Self::default()
         }
@@ -161,8 +166,7 @@ impl WorldEntries {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.by_id
-            .capacity()
+        self.lookup_capacity
             .saturating_mul(Self::NAME_BUCKET_BYTES)
             .saturating_add(
                 self.blocks
@@ -189,6 +193,7 @@ impl WorldEntries {
         self.key_bytes = self.key_bytes.saturating_add(key.capacity());
         self.by_id
             .insert(key, u32::try_from(row).expect("bounded world support row"));
+        self.lookup_capacity = self.lookup_capacity.max(self.by_id.capacity());
         self.write(row, &entry);
     }
 
