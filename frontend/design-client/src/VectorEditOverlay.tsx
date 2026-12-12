@@ -5,8 +5,10 @@ import { add, matrixString, sub } from './geometry'
 import type { DesignNode, Matrix, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { rotateCopiesTargetIsCurrent } from './sketch-rotate-copies'
+import { interfacePreference } from './interface-preference'
 import {
   computeRotateCopyPreviewOutlines,
+  findScissorsAnchor,
   findPaintBucketHoverFace,
   findScissorsHoverSegment,
   getRotateCopiesPreview,
@@ -19,6 +21,7 @@ import {
   vectorNetworkStats,
   type PaintBucketHover,
   type RotateCopiesPreviewState,
+  type ScissorsAnchorHit,
   type ScissorsHoverHit,
 } from './vector-editing-depth'
 
@@ -147,13 +150,17 @@ export type VectorHoverProbe = {
   hit: (world: Point) => string | null
   node: (id: string) => DesignNode | undefined
   matrix: (id: string) => Matrix | null
+  cutMatrix: (id: string) => Matrix | null
 }
 
-function sameScissors(a: ScissorsHoverHit | null, b: ScissorsHoverHit | null) {
+type ScissorsHit = ScissorsHoverHit | ScissorsAnchorHit
+
+function sameScissors(a: ScissorsHit | null, b: ScissorsHit | null) {
   if (a === b) return true
-  if (!a || !b) return false
-  return a.nodeId === b.nodeId && a.edgeId === b.edgeId && Math.abs(a.parameter - b.parameter) < 0.004
-    && Math.abs(a.cutPointWorld.x - b.cutPointWorld.x) < 0.5 && Math.abs(a.cutPointWorld.y - b.cutPointWorld.y) < 0.5
+  if (!a || !b || a.nodeId !== b.nodeId ||
+      Math.abs(a.cutPointWorld.x - b.cutPointWorld.x) >= 0.5 || Math.abs(a.cutPointWorld.y - b.cutPointWorld.y) >= 0.5) return false
+  if ('vertexId' in a) return 'vertexId' in b && a.vertexId === b.vertexId
+  return 'edgeId' in b && a.edgeId === b.edgeId && Math.abs(a.parameter - b.parameter) < 0.004
 }
 
 export function VectorPathHover({
@@ -167,7 +174,7 @@ export function VectorPathHover({
   probeRef: { readonly current: VectorHoverProbe }
   zoom: number
 }) {
-  const [scissors, setScissors] = useState<ScissorsHoverHit | null>(null)
+  const [scissors, setScissors] = useState<ScissorsHit | null>(null)
   const [bucket, setBucket] = useState<PaintBucketHover | null>(null)
   const tool = editor.state.tool
   useEffect(() => {
@@ -181,7 +188,7 @@ export function VectorPathHover({
     let alive = true
     let lastX = Number.NaN
     let lastY = Number.NaN
-    const publish = (nextScissors: ScissorsHoverHit | null, nextBucket: PaintBucketHover | null) => {
+    const publish = (nextScissors: ScissorsHit | null, nextBucket: PaintBucketHover | null) => {
       if (!alive) return
       setScissors(previous => sameScissors(previous, nextScissors) ? previous : nextScissors)
       setBucket(previous => previous?.nodeId === nextBucket?.nodeId && previous?.d === nextBucket?.d ? previous : nextBucket)
@@ -194,6 +201,9 @@ export function VectorPathHover({
       const world = probe.worldFromClient(lastX, lastY)
       if (!world) { publish(null, null); return }
       if (tool === 'cut') {
+        const anchor = interfacePreference.getSnapshot().uiMode === 'figma'
+          ? findScissorsAnchor(editor, world, probe.zoom, probe.cutMatrix) : null
+        if (anchor) { publish(anchor.hit, null); return }
         const id = probe.hit(world)
         const node = id ? probe.node(id) : undefined
         const matrix = id ? probe.matrix(id) : null
@@ -227,14 +237,15 @@ export function VectorPathHover({
       host.removeEventListener('pointermove', onMove)
       host.removeEventListener('pointerleave', clear)
     }
-  }, [editor, hostRef, probeRef])
+  }, [editor, hostRef, probeRef, tool])
   return (
     <>
       {scissors && (
-        <g data-testid="scissors-hover-edge" data-node-id={scissors.nodeId} data-edge-id={scissors.edgeId} pointerEvents="none">
-          <g transform={matrixString(scissors.matrix)}>
+        <g data-testid={'edgeId' in scissors ? 'scissors-hover-edge' : 'scissors-hover-anchor'}
+          data-node-id={scissors.nodeId} data-edge-id={'edgeId' in scissors ? scissors.edgeId : undefined} pointerEvents="none">
+          {'edgeId' in scissors && <g transform={matrixString(scissors.matrix)}>
             <path d={scissors.d} fill="none" stroke="#ef4444" strokeWidth={3 / zoom} strokeLinecap="round" />
-          </g>
+          </g>}
           <circle data-testid="scissors-cut-marker" cx={scissors.cutPointWorld.x} cy={scissors.cutPointWorld.y} r={5 / zoom} fill="#ffffff" stroke="#ef4444" strokeWidth={1.75 / zoom} />
         </g>
       )}
