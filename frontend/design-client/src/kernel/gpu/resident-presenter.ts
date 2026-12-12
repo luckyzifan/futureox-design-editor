@@ -759,29 +759,40 @@ export class ResidentPresenter {
         damage.x+damage.w>width || damage.y+damage.h>height) return
     const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
     if (includePendingViewportDamage && !copyRegions && !exactTile) {
-      let widened: Rect | undefined
+      const expand = (current: Rect, outstanding: Rect): Rect | undefined => {
+        const x = Math.min(current.x, outstanding.x), y = Math.min(current.y, outstanding.y)
+        const w = Math.max(current.x + current.w, outstanding.x + outstanding.w) - x
+        const h = Math.max(current.y + current.h, outstanding.y + outstanding.h) - y
+        if (w * h <= width * height * .75) return { x, y, w, h }
+      }
+      let whole: Rect | undefined
+      let cohort: Rect | undefined = damage
       for (const entry of this.textures.values()) {
         const raster = entry.raster, content = entry.content
-        if (!raster || entry.linear || content?.contract !== contract || raster.gutter !== 0 ||
-            raster.view.x !== view.x || raster.view.y !== view.y || raster.view.zoom !== view.zoom ||
-            raster.rect.x !== origin.x || raster.rect.y !== origin.y ||
-            raster.rect.w !== width || raster.rect.h !== height) continue
-        if (content.owner === before || content.owner === after) {
-          widened = damage
+        if (!raster || entry.linear || content?.contract !== contract ||
+            raster.view.x !== view.x || raster.view.y !== view.y || raster.view.zoom !== view.zoom) continue
+        const {rect, gutter} = raster
+        if (rect.x + gutter >= origin.x + width || rect.x + rect.w - gutter <= origin.x ||
+            rect.y + gutter >= origin.y + height || rect.y + rect.h - gutter <= origin.y) continue
+        const spansViewport = gutter === 0 && rect.x === origin.x && rect.y === origin.y && rect.w === width && rect.h === height
+        if (spansViewport && (content.owner === before || content.owner === after)) {
+          whole = damage
           break
         }
         if (entry.repair?.owner !== after) continue
         const outstanding = viewportDamage({ full: false, bounds: entry.repair.bounds }, windowCamera, width, height)
         if (!outstanding) continue
-        const x = Math.min(damage.x, outstanding.x), y = Math.min(damage.y, outstanding.y)
-        const w = Math.max(damage.x + damage.w, outstanding.x + outstanding.w) - x
-        const h = Math.max(damage.y + damage.h, outstanding.y + outstanding.h) - y
-        if (w * h <= width * height * .75 && (!widened || w * h < widened.w * widened.h))
-          widened = { x, y, w, h }
+        if (spansViewport) {
+          const widened = expand(damage, outstanding)
+          if (widened && (!whole || widened.w * widened.h < whole.w * whole.h)) whole = widened
+        } else if (cohort) {
+          cohort = expand(cohort, outstanding)
+        }
       }
-      // Pending damage belongs to the exact resident's accepted owner chain.
-      // Keep the same area cap and let the copy planner validate every hole.
-      if (widened) damage = widened
+      // Prefer a single native viewport. A completed tiled frame may also
+      // supply same-lattice cores once its pending damage is covered. The
+      // ordinary copy planner still tests every source and remaining hole.
+      damage = whole ?? cohort ?? damage
     }
     const regions = copyRegions ?? [damage]
     const contains = (outer:Rect, inner:Rect) => inner.x >= outer.x && inner.y >= outer.y &&

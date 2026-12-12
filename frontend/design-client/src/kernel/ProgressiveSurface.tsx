@@ -3441,8 +3441,22 @@ export function ProgressiveSurfaceImpl(
         const preflightCommit = matchedPreflight?.kind === 'commit' && !captureFocus && !warmCapture ? matchedPreflight : null
         const canWholeViewportRefine = canWholeViewportRefineBase && !adaptivePan && !bands && !captureFocus && !warmCapture &&
           (!matchedPreflight || batchEdit && !!preflightCommit) && plan.length >= 4
+        const canSyncRigidRepair = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
+          canWholeViewportRefine && batchEdit && !preflightCommit
+        // The final pose can already be synchronized, with only its old
+        // viewport acknowledged. Give repair the same priority as a commit.
+        const repairSyncedSelection = canSyncRigidRepair && retainedEditViewport &&
+          syncedDoc.current === doc && lastSubmittedSyncDoc.current === doc && !matchingCommittedViewport() &&
+          plan.some(tile => {
+            const resident = tileRef.current.get(tile.key)
+            return resident?.document !== doc || resident.revision !== contract.revision || !ready.current.has(tile.key)
+          })
+        // The remaining gesture tile batch competes with the exact release
+        // capture. Stop its preparation at this density, keeping any residents.
+        if (repairSyncedSelection) c.cancelTileFill(renderScale)
         let wholeViewportAttempted = false
-        if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture || preflightCommit) {
+        if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture ||
+            preflightCommit || repairSyncedSelection) {
           if (captureFocus) focusCaptureAttempt.current = frameKey
           if (warmCapture) progressiveWarmAttempt.current = warmKey
           const committedKeys = new Set<string>()
@@ -3453,11 +3467,9 @@ export function ProgressiveSurfaceImpl(
             rasterProfile === 'analytic' && !props.grid && !props.checkerboard && !props.pixelPreview &&
             !hdrCompositing && !props.animation && renderScale <= 64 && !bands && plan.length > 0 && plan.length <= 64
             ? plan : undefined
-          const syncWholeViewport = canWholeViewportRefine && !canLocalizedReuse && !preflightCommit
-          // A retained exact viewport can repair the final accepted sibling
-          // damage during sync. With no repair proof, keep the ordinary miss test.
-          const syncRigidRepair = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
-            canWholeViewportRefine && batchEdit && !syncWholeViewport && !preflightCommit
+          const syncWholeViewport = canWholeViewportRefine && !canLocalizedReuse && !preflightCommit && !repairSyncedSelection
+          // Without a native repair proof, keep the ordinary miss test.
+          const syncRigidRepair = canSyncRigidRepair && !syncWholeViewport
           if (syncWholeViewport) wholeViewportAttempted = true
           let synchronized: import('./client').KernelResult
           try {

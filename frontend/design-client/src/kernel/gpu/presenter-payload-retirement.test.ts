@@ -351,3 +351,24 @@ test('a native repair can span skipped revisions on the same lattice when it cov
   expect(f.presenter.beginViewportRepair(current, {}, contract, view, 16, 16, damage, origin)).toBeDefined()
   f.presenter.dispose()
 })
+
+test('a rigid viewport repair can reuse a native tiled frame across skipped poses', () => {
+  const f = fixture(), original = {}, previous = {}, current = {}, contract = 'page/SDR'
+  const view = { x: 0, y: 0, zoom: 2 }, origin = { x: 100, y: 200 }
+  const nodes = [origin.x - 1, origin.x + 7].map(x => {
+    const rect = { x, y: origin.y - 1, w: 10, h: 18 }
+    const source = f.presenter.capture(rect.w, rect.h, undefined, { owner: original, contract, raster: { view, rect } })
+    f.presenter.tagExactTile(source.id, original, contract, 1)
+    return source.id
+  })
+  f.presenter.forwardPaintDamage(original, previous, { full: false, bounds: [53, 103, 1, 1] })
+  f.presenter.forwardPaintDamage(previous, current, { full: false, bounds: [54, 104, 1, 1] })
+  const latest = { x: 6, y: 6, w: 6, h: 6 }
+  expect(f.presenter.beginViewportRepair(previous, current, contract, view, 16, 16, latest, origin)).toBeUndefined()
+  const repair = f.presenter.beginViewportRepair(previous, current, contract, view, 16, 16, latest, origin, undefined, false, true)!
+  expect(repair.region).toEqual({ x: 4, y: 4, w: 8, h: 8 })
+  repair.cancel()
+  f.presenter.release([nodes[1]])
+  expect(f.presenter.beginViewportRepair(previous, current, contract, view, 16, 16, latest, origin, undefined, false, true)).toBeUndefined()
+  f.presenter.dispose()
+})
