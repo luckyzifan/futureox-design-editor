@@ -24,7 +24,10 @@ const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` 
 const bundleIdBase = process.platform === 'win32' ? PRODUCT_ID : 'com.futureox.desgin'
 const bundleId = local ? bundleIdBase + '.local' : exact ? bundleIdBase + '.exact' : preview ? bundleIdBase + '.preview' : bundleIdBase
 // Fail before touching the staging directory or prior package.
-await assertCurrentDesktopBuild(root)
+const buildManifest = await assertCurrentDesktopBuild(root)
+if (process.platform === 'win32' && buildManifest.crt !== undefined && buildManifest.crt !== 'static-msvc') {
+  throw new Error(`Windows desktop packaging requires static MSVC CRT (found crt=${String(buildManifest.crt)})`)
+}
 if (!existsSync(path.join(root, 'third-party-notices/cargo')))
   throw new Error('Missing cargo third-party-notices directory for desktop packaging')
 const staging = path.join(root, 'dist/package-app')

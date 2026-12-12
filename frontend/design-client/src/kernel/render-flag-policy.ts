@@ -16,6 +16,7 @@ export const EXPERIMENTAL_OPT_IN_FLAGS = [
   'VITE_DESIGN_CANVAS_GAUSSIAN_2PASS',
   'VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL',
   'VITE_DESIGN_CONSTANT_COVERAGE',
+  'VITE_DESIGN_CPU_TILE_POOL',
   'VITE_DESIGN_DEFERRED_PANEL_RELEASE',
   'VITE_DESIGN_DISPLAY_HALF_FLOAT',
   'VITE_DESIGN_DISPLAY_TENT_RADIUS',
@@ -105,6 +106,7 @@ export type RenderGenerationStatus = 'current' | 'stale' | 'invalid'
 export const RENDER_INVARIANT_BOUNDS = Object.freeze({
   maxPreviewScaleRatio: 2,
   gpuWorkingBudgetMiB: Object.freeze({ min: 256, max: 4096 }),
+  cpuTileWorkers: Object.freeze({ min: 1, defaultMax: 8, hardMax: 16 }),
   desktopFullMathDefault: true,
 })
 

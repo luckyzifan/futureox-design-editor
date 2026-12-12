@@ -88,6 +88,13 @@ export async function buildWindowsReleaseRecord({
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   if (manifest.profile !== profile) throw new Error(`Desktop build manifest records profile "${manifest.profile}", not "${profile}"`)
   if (manifest.platform !== platform || manifest.arch !== arch) throw new Error('Desktop build manifest targets another platform')
+  if (manifest.crt !== undefined && manifest.crt !== 'static-msvc') {
+    throw new Error(`Desktop build manifest records crt "${manifest.crt}", expected "static-msvc"`)
+  }
+  const rustTarget = typeof manifest.rustTarget === 'string'
+    ? manifest.rustTarget
+    : (arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc')
+  const crt = typeof manifest.crt === 'string' ? manifest.crt : 'static-msvc'
 
   const resolved = path.resolve(packageDir)
   if (!existsSync(resolved) || !statSync(resolved).isDirectory()) throw new Error(`Missing packaged application directory: ${resolved}`)
@@ -117,7 +124,7 @@ export async function buildWindowsReleaseRecord({
   const record = {
     schema: 1,
     version,
-    build: { profile, platform, arch, source: 'current_checkout' },
+    build: { profile, platform, arch, rustTarget, crt, source: 'current_checkout' },
     packages: {
       [triple]: {
         file: archiveName,

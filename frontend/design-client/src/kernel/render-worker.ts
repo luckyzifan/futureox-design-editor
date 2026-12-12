@@ -4745,7 +4745,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
       // CPU has no GPU candidate. A source overview must paint screen tiles,
       // not one viewport-sized composite, and an empty tile list is only the
       // snapshot admission that precedes those tiles.
-      if (executionPolicy.cpuOnly && Array.isArray(tileViewport) && !request.png && !request.readback) {
+      if ((executionPolicy.cpuOnly || preference === 'cpu') && Array.isArray(tileViewport) && !request.png && !request.readback) {
         if (tileViewport.length > 256) throw new Error('Invalid tile request')
         if (tileViewport.length === 0 && request.sourceSnapshot !== undefined) {
           self.postMessage({

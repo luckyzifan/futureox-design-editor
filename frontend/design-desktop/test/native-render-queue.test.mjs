@@ -106,11 +106,11 @@ test('the JSON response cap leaves room for a maximum base64 RGBA frame', () => 
   assert.ok(encoded > MAX_FRAME_BYTES - 1024 * 1024, 'base64 alone nearly fills the old cap')
 })
 
-test('a document above the bridge request cap is refused with a structured code', async t => {
-  const f = fixture(t)
-  const error = await f.bridge.load('x'.repeat(MAX_FRAME_BYTES + 1)).then(() => null, value => value)
+test('a document above its session document budget is refused with a structured code', async t => {
+  const f = fixture(t, { maxDocumentBytes: 256 })
+  const error = await f.bridge.load('x'.repeat(257)).then(() => null, value => value)
   assert.equal(error?.code, 'NATIVE_RENDER_TOO_LARGE')
-  assert.match(error.message, /64 MiB/)
+  assert.match(error.message, /256 byte limit/)
 })
 
 test('stdin failure rejects all outstanding work', async t => {

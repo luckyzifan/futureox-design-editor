@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
+import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
@@ -17,6 +18,7 @@ const output = await buildOutput(desktop, process.argv.slice(2))
 // the host target and every path and artifact is unchanged.
 const triple = buildTarget(process.argv.slice(2))
 const targetHost = targetDetails(triple)
+const crtContract = targetCrtContract(triple)
 const profile = buildProfile(process.argv.slice(2))
 // Explicit native-only candidate. WASM/editor semantics keep their normal
 // build; the source wire format remains behind its runtime publication switch.
@@ -221,6 +223,19 @@ if (targetHost.platform === 'darwin') {
 }
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
+if (targetHost.windows && crtContract.crt === 'static-msvc') {
+  for (const relative of [
+    `sidecar/${binary}`,
+    `bin/${renderBinary}`,
+    `bin/${prepareBinary}`,
+    `bin/${agentBinary}`,
+  ]) {
+    await assertStaticMsvcCrtFile(path.join(output, ...relative.split('/')), {
+      label: relative,
+      expectedArch,
+    })
+  }
+}
 const font = path.join(core, 'frontend/design-client/public/fonts/NotoSansSC.ttf')
 await mkdir(path.join(output, 'fonts'), { recursive: true })
 await copyFile(font, path.join(output, 'fonts', 'NotoSansSC.ttf'))
@@ -248,6 +263,8 @@ await writeFile(
       platform: targetHost.platform,
       arch: targetHost.arch,
       target: triple,
+      rustTarget: crtContract.rustTarget,
+      crt: crtContract.crt,
       profile,
       nativeFeatures,
       renderExperiments: experiments,

@@ -330,8 +330,8 @@ export function FigmaFontPicker({
           }
           nativeCatalogCache.set(native, result.fonts)
           bumpCatalogEpoch()
-          const zhExtra = `${result.truncated ? '；已达到本机返回上限' : ''}${result.skippedCollections ? `；跳过 ${result.skippedCollections} 个不可读取合集` : ''}`
-          const enExtra = `${result.truncated ? '; native limit reached' : ''}${result.skippedCollections ? `; skipped ${result.skippedCollections} collections` : ''}`
+          const zhExtra = `${result.truncated ? '；已达到本机返回上限' : ''}${result.skippedCollections ? `；跳过 ${result.skippedCollections} 个不可读取合集` : ''}${result.skippedTooLarge ? `；跳过 ${result.skippedTooLarge} 个超过 20 MiB 上限的字体` : ''}`
+          const enExtra = `${result.truncated ? '; native limit reached' : ''}${result.skippedCollections ? `; skipped ${result.skippedCollections} collections` : ''}${result.skippedTooLarge ? `; skipped ${result.skippedTooLarge} fonts exceeding 20 MiB` : ''}`
           setStatus({
             zh: `已就绪 ${result.fonts.length} 款本机字体${zhExtra}`,
             en: `${result.fonts.length} local fonts ready${enExtra}`,
