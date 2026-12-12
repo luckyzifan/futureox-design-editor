@@ -4,6 +4,7 @@ import { localizedToolCommands, unavailableReason } from './tool-registry'
 export type OperationStatus =
   | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' }
   | { key: 'importedGroupsAppended'; count: number }
+  | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
   | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
@@ -23,6 +24,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'imageImportBlockedActiveOperation': return 'Finish the current operation before importing an image'
     case 'singleDesignFileRequired': return 'Import one design file at a time'
     case 'importedGroupsAppended': return `Appended ${status.count} groups; move them together or undo this import`
+    case 'layersMovedToPage': return `${status.layerName || (status.count === 1 ? '1 layer' : `${status.count} layers`)} moved to ${status.pageName}`
     case 'designImportComplete': return 'Import complete; you can continue editing'
     case 'openCanvasBeforeImageImport': return 'Open a canvas before importing an image'
     case 'importInputTooLarge': return 'Import file exceeds the 1 GiB (1,073,741,824 bytes) input limit'
