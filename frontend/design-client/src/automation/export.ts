@@ -18,8 +18,15 @@ import {
 } from './context'
 import { createScssColorSession } from './scss-export'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
+import { base64ToBytes, bytesToBase64 } from '../shared/encoding'
 
-export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & { maxNodes?: number; syntax?: 'css' | 'scss' }
+export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
+  maxNodes?: number; syntax?: 'css' | 'scss'
+  /** Selection-scoped previews normalize the selected roots to a local (0,0)
+   * origin so a component authored off-origin stays inside the viewport.
+   * Automation callers keep the authored parent coordinates by default. */
+  localOrigin?: boolean
+}
 export type CodeAsset = AssetReference & { path: string; emitted: boolean; dataUrl?: string }
 export const EXPORT_LIMITS = Object.freeze({ nodes: 500, bytes: 8 * 1024 * 1024, nativeBytes: 32 * 1024 * 1024 - 64 * 1024, embeddedAsset: 256 * 1024, embeddedTotal: 2 * 1024 * 1024, previewPixels: 16 * 1024 * 1024 })
 const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
@@ -51,11 +58,6 @@ export function exportNativeDocument(document: DesignDocument) {
   if (new TextEncoder().encode(JSON.stringify(content)).byteLength > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Native document exceeds the 32 MiB automation transfer budget (64 KiB reserved); use the existing native file export')
   return { format: 'futureox.design-document.v1', nativeFormat: 'native-json', encoding: 'utf8', mimeType: 'application/json', filename: 'design.json', content, bytes, schemaVersion: document.schemaVersion, lossless: true }
 }
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  return btoa(binary)
-}
 export function exportBinaryDocument(document: DesignDocument) {
   const bytes = encodeDocumentBinary(document)
   // Reserve room for the response envelope; base64 expands actual binfmt bytes.
@@ -83,7 +85,8 @@ export function decodeNativeImportDocument(params: Record<string, unknown>): unk
     if (params.content !== undefined || params.document !== undefined || typeof params.base64 !== 'string') throw new AutomationError('invalid_params', 'fd import requires base64 only')
     const paddingAt = params.base64.indexOf('=')
     if (!params.base64.length || params.base64.length > EXPORT_LIMITS.nativeBytes || params.base64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(params.base64) || (paddingAt !== -1 && !['=', '=='].includes(params.base64.slice(paddingAt)))) throw new AutomationError('invalid_params', 'Invalid or oversized fd base64')
-    const binary = atob(params.base64), bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+    // Avoid materializing one JS array element per byte of a large FD.
+    const bytes = base64ToBytes(params.base64)
     try { value = decodeDocumentBinary(bytes) } catch (error) { throw new AutomationError('invalid_document', 'Invalid .fd binary or checksum', { reason: error instanceof Error ? error.message : String(error) }) }
   } else {
     if (params.base64 !== undefined || (params.content === undefined) === (params.document === undefined)) throw new AutomationError('invalid_params', 'Provide exactly one of content or document for native-json')
@@ -272,6 +275,28 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const reversesFlex = (layout: DesignNode['layout']) =>
     (layout?.mode === 'horizontal' || layout?.mode === 'vertical') && stackOrder(layout) === 'first-on-top'
   const rootSet = new Set(roots)
+  // Selection-scoped previews can shift the selected roots to their own
+  // bounding-box origin. Only the roots move: descendants keep coordinates
+  // relative to their parent element.
+  const localOrigin = input.localOrigin === true && options.nodeIds !== undefined
+  let sceneOrigin: { x: number; y: number } = { x: 0, y: 0 }, sceneSize: { width: number; height: number } | undefined
+  if (localOrigin) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (const { node: n } of entries) {
+      if (!rootSet.has(n.id)) continue
+      const m = n.transform
+      for (const [x, y] of [[0, 0], [n.width, 0], [n.width, n.height], [0, n.height]] as const) {
+        const cornerX = m[0] * x + m[2] * y + m[4], cornerY = m[1] * x + m[3] * y + m[5]
+        if (!Number.isFinite(cornerX) || !Number.isFinite(cornerY)) continue
+        minX = Math.min(minX, cornerX); minY = Math.min(minY, cornerY)
+        maxX = Math.max(maxX, cornerX); maxY = Math.max(maxY, cornerY)
+      }
+    }
+    if (Number.isFinite(minX) && Number.isFinite(minY) && maxX > minX && maxY > minY) {
+      sceneOrigin = { x: minX, y: minY }
+      sceneSize = { width: maxX - minX, height: maxY - minY }
+    }
+  }
   // Keep selected roots in their authored parent coordinate system. Different
   // parents require world composition, so explicitly report this limitation.
   if (new Set(entries.filter(e => rootSet.has(e.node.id)).map(e => e.parentId)).size > 1)
@@ -360,6 +385,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (!n.visible || n.kind === 'slice') decl('display:none')
     if (scssSession && n.bindings?.visible) scssSession.boolean(n, 'visible')
     const matrix = [...n.transform]
+    if (localOrigin && rootSet.has(n.id)) { matrix[4] -= sceneOrigin.x; matrix[5] -= sceneOrigin.y }
     if (flow) {
       decl('position:relative', 'flex-shrink:0')
       if (parentWrapsInReverse) decl(`order:${-index}`)
@@ -556,7 +582,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     pushRule(`@supports not (${CROSS_FADE}){.design-fallback-fill{display:block;position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none}}`)
   }
   for (const rule of supportRules) pushRule(rule.css, rule.scss)
-  pushRule(`.design-scene{width:${px(right)};height:${px(bottom)};background:${cssColor(page.background) ?? 'transparent'}}`)
+  const sceneWidth = sceneSize?.width ?? right, sceneHeight = sceneSize?.height ?? bottom
+  pushRule(`.design-scene{width:${px(sceneWidth)};height:${px(sceneHeight)};background:${cssColor(page.background) ?? 'transparent'}}`)
   const renderText = (n: DesignNode) => {
     if (!n.textRuns?.length) return htmlEscape(n.text)
     if (n.textRuns.length > 128) { warn('TEXT_RUN_LIMIT', 'More than 128 text runs: plain text retained; run formatting omitted.', n.id); return htmlEscape(n.text) }
@@ -590,7 +617,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const css = `${rules.map(rule => rule.css).join('\n')}\n`
   const scssResult = scssSession?.render(rules.map(rule => ({ scss: rule.scss, nodeId: rule.nodeId })), entries)
   if (scssResult) for (const warning of scssResult.warnings) warn(warning.code, warning.message, warning.nodeId)
-  const result = { format: 'futureox.design-code.v1', language: 'html-css', html, css, ...(scssResult ? { scss: scssResult.scss } : {}), nodeIdMap, assets, warnings, fidelity: 'approximate', sourceDocumentId: document.id, pageId: page.id }
+  const result = { format: 'futureox.design-code.v1', language: 'html-css', html, css, ...(scssResult ? { scss: scssResult.scss } : {}), nodeIdMap, assets, warnings, fidelity: 'approximate', sourceDocumentId: document.id, pageId: page.id, bounds: { x: sceneOrigin.x, y: sceneOrigin.y, width: sceneWidth, height: sceneHeight } }
   if (new TextEncoder().encode(JSON.stringify(result)).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('invalid_params', 'Code export exceeds 8 MiB; select a smaller subtree')
   return result
 }

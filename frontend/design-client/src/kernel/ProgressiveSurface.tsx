@@ -1,8 +1,9 @@
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
+import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { NavigationIntentOwner } from './navigation-intent-owner'
 import { NativeNavigationHandoff, reusableNativeNavigationPreview, type NativeNavigationCapture } from './native-navigation-handoff'
 import { NavigationBudgetLatch } from './navigation-budget-latch'
-import { NavigationRefinementScheduler } from './navigation-refinement'
+import { NavigationRefinementScheduler, navigationRefinementBudgetMs } from './navigation-refinement'
 import { NavigationCost } from './navigation-cost'
 import { initializeKernelModule } from './module'
 import { shouldUseExactCpuFallback } from './cpu-fallback'
@@ -11,7 +12,7 @@ import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
-import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
+import { KernelClient, RETAINED_DOCUMENT_RELEASE_MS, currentTileSchedulePolicy, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmImportCanvas } from './import-canvas-warmup'
 import { paintDamageIntersects } from './paint-damage'
 import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage-reuse'
@@ -19,8 +20,10 @@ import { recordRenderDiagnostic, renderDiagnosticError, renderDiagnostics } from
 import type { BackendPreference } from './gpu/types'
 import type { ColorPresenter } from './color-presenter'
 import { FloatDisplayError, floatDisplayFailureReason } from './float-canvas-configuration'
+import { bridgeDisplayCapability } from './host-display-policy'
+import { displayPresentationPlan } from './display-presentation-plan'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
-import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRingsFromHost } from './tile-plan-aligned'
+import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
 import { pageHasFilteredContent } from './canvas-effect-sampling'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
@@ -71,7 +74,7 @@ import {
   prioritizeTileFill,
   rafTileFrameDriver,
   TileFillScheduler,
-  tileFrameBudgetOptionsFromHost,
+  tileFrameBudgetOptions,
   type TileFillCounters,
 } from './tile-scheduler'
 import { patternCameraPeriod, snapPatternAxis, tileComputationDependsOnCamera, tileComputationKey } from './tile-computation-key'
@@ -247,6 +250,9 @@ const Tile = memo(function Tile({
     if (!canvas) return
     if (canvas.width !== tile.width) canvas.width = tile.width
     if (canvas.height !== tile.height) canvas.height = tile.height
+    // The underlay only ever carries SDR byte frames (encoded sRGB primaries),
+    // so it stays tagged `srgb`. The float presentation surface is the only one
+    // that encodes into the host's wide-gamut space.
     const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
     if (!context) return
     context.imageSmoothingEnabled = false
@@ -278,6 +284,9 @@ const Tile = memo(function Tile({
           const canvas = sdr.current!
           if (canvas.width !== tile.width) canvas.width = tile.width
           if (canvas.height !== tile.height) canvas.height = tile.height
+          // SDR byte frame only: the worker emits sRGB-encoded bytes unless the
+          // float/HDR presentation path produced this tile, in which case the
+          // ColorPresenter (above) owns the presentation-space canvas instead.
           const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
           if (!context) throw new Error('无法创建瓦片表面')
           // Worker-decoded bitmaps keep the main thread to a GPU blit; the
@@ -416,6 +425,7 @@ export function ProgressiveSurfaceImpl(
     onFallback: (message: string) => void
     paused?: boolean
     visible?: boolean
+    releaseRetainedSource?: boolean
   },
 ) {
   const { document: doc, pageId, view, width, height, backend } = props
@@ -435,6 +445,10 @@ export function ProgressiveSurfaceImpl(
   // computation stays linear. A display rejection restarts the viewport with
   // encoded SDR output so tiles from the two display modes never mix.
   const hdrCompositing = renderExecutionPolicy.hdrCompositing && !displayFallback
+  // Content-free display transport for this surface. A 10-bit host panel stays
+  // `sdr8` unless the HDR launch bit selected the float transport: the WebGPU
+  // canvas exposes no 10-bit format, so depth is reported, never claimed.
+  const presentationPlan = displayPresentationPlan(bridgeDisplayCapability(), hdrCompositing)
   const previewPrecision = JSON.stringify([renderExecutionPolicy.desktopFullMath, renderExecutionPolicy.desktopDisplay,
     hdrCompositing, renderExecutionPolicy.imageMips, renderExecutionPolicy.imageAtlas])
   // Keep the mounted presentation surface during the format transition so
@@ -1197,6 +1211,11 @@ export function ProgressiveSurfaceImpl(
     }
   }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff])
   useEffect(() => {
+    if (!props.releaseRetainedSource) return
+    const timer = window.setTimeout(() => client.current?.releaseRetainedDocument(), RETAINED_DOCUMENT_RELEASE_MS)
+    return () => window.clearTimeout(timer)
+  }, [props.releaseRetainedSource])
+  useEffect(() => {
     if (rasterClient && props.navigationInputOwner && !props.paused && props.visible !== false)
       return rasterClient.bindNavigationInput(props.navigationInputOwner)
   }, [rasterClient, props.navigationInputOwner, props.paused, props.visible])
@@ -1937,11 +1956,23 @@ export function ProgressiveSurfaceImpl(
       Number.isSafeInteger(Math.round(wholeViewportCropY)) &&
       Math.abs(Math.round(wholeViewportCropX) - wholeViewportCropX) <= 1e-7 &&
       Math.abs(Math.round(wholeViewportCropY) - wholeViewportCropY) <= 1e-7
+    // A deeply minified overview packs many world cells into one screen.
+    // Start with reusable world tiles so the first pan only fills exposed
+    // cells. Filtered and color-managed pages keep their shared effect halo.
+    const unfilteredDesktop = renderExecutionPolicy.desktopDisplay && rasterProfile === 'analytic' &&
+      !doc.colorManagement && !filteredContent
+    const reuseOverviewTiles = unfilteredDesktop && detailLevel <= 1 / 8
+    // Large selections can invalidate the full visible tile cohort. After
+    // synchronization, allow the existing 75% miss test to choose one exact
+    // capture, even when the previous edit frame still covers the viewport.
+    const selectionSize = props.interaction?.selection.length ?? 0
+    const batchEdit = unfilteredDesktop && selectionSize > 16 && selectionSize <= 128
     const canWholeViewportRefineBase = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
+      !reuseOverviewTiles &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
       !navigationZoom.active && !cameraMoving && !zooming &&
-      !props.panGestureActive && !props.interaction?.active && !retainedEditViewport &&
+      !props.panGestureActive && !props.interaction?.active && (!retainedEditViewport || batchEdit) &&
       !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
       !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
       phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
@@ -2253,7 +2284,7 @@ export function ProgressiveSurfaceImpl(
             await submitChunk(ordered.slice(i, i + batch))
         },
         viewport,
-        budget: tileFrameBudgetOptionsFromHost(),
+        budget: tileFrameBudgetOptions(currentTileSchedulePolicy()),
         onCutoff: (reason, counters) => {
           scheduleCounters.current = base ? {
             frames: base.frames + counters.frames,
@@ -2510,7 +2541,11 @@ export function ProgressiveSurfaceImpl(
         ? `focal:${zoomBand}:${panCellX}:${panCellY}`
         : navigationZoom.sample.sequence
       navigationCost.reset(refinementScope)
-      navigationRefinement.update({ continuous: !coalescedInwardRefinement || zoomOutCoverage, budgetMs: 16, scope: refinementScope, sequence: refinementSequence,
+      // One display frame of the host-reported refresh rate (144 Hz panels no
+      // longer burst across 2-3 frames), exactly 16 ms when the host reported
+      // no frequency. Read per demand so a cross-display move re-derives it.
+      navigationRefinement.update({ continuous: !coalescedInwardRefinement || zoomOutCoverage,
+        budgetMs: navigationRefinementBudgetMs(currentTileSchedulePolicy().displayFrequencyHz), scope: refinementScope, sequence: refinementSequence,
         current: () => current() && latestNavigationZoom.current.active && !latestNavigationZoom.current.suspended &&
           latestContext.current.visible !== false && coverageGeneration.current === generation,
         failed,
@@ -3164,7 +3199,7 @@ export function ProgressiveSurfaceImpl(
               milliseconds: result.milliseconds, cached: false })
             return
           } catch (error) {
-            if ((error instanceof Error ? error.message : error) !== 'SEQUENTIAL_DISPLAY_UNSUPPORTED') throw error
+            if (!isKernelErrorCode(error, KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)) throw error
             if (!sameContent()) return
             if (!repairCurrent()) sequentialRepair.current = { contract, width, height, dpr }
             if (sequentialUnsupported.current?.contract !== contract)
@@ -3206,7 +3241,7 @@ export function ProgressiveSurfaceImpl(
         // completion; rim tiles ride the same request as budget-gated
         // off-screen work. rings=0 reproduces the pre-rim plan byte-for-byte.
         const planCurrentTiles = ()=>planTilesWithPrefetchRim(viewport, renderScale, budgetTileLimit(
-          budget, hdrCompositing && !!doc.colorManagement), renderPhase, tilePrefetchRingsFromHost())
+          budget, hdrCompositing && !!doc.colorManagement), renderPhase, tilePrefetchRings(currentTileSchedulePolicy()))
         const planned = c.traceMainThread?.(41,planCurrentTiles) ?? planCurrentTiles()
         // Stable world samples reuse pixels within a density level; native
         // pixel/chrome paths retain their explicit camera phase.
@@ -3346,7 +3381,8 @@ export function ProgressiveSurfaceImpl(
         if (!props.progressiveBlurWarm) progressiveWarmAttempt.current = undefined
         const warmCapture = warm && progressiveWarmAttempt.current !== warmKey ? warm : undefined
         const preflightCommit = matchedPreflight?.kind === 'commit' && !captureFocus && !warmCapture ? matchedPreflight : null
-        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture && !matchedPreflight && plan.length >= 4
+        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture &&
+          (!matchedPreflight || batchEdit && !!preflightCommit) && plan.length >= 4
         let wholeViewportAttempted = false
         if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture || preflightCommit) {
           if (captureFocus) focusCaptureAttempt.current = frameKey
@@ -3638,7 +3674,10 @@ export function ProgressiveSurfaceImpl(
         // Do not rasterize another coarse frame before starting missing detail.
         const retainedCoverage = reusableFrame && displayed &&
           tilesCoverBounds([...displayed.residents.values()], viewport, displayed.rasterScale)
-        if (!directDesktopExactStartup && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
+        // A previous document's retained image cannot start coarse work ahead
+        // of the new document's first native-density frame.
+        const canFillCoarse = !directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview)
+        if (canFillCoarse && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
           try {
             // Coarse bucket layer first: a world-aligned grid (phase 0) whose
             // camera view is rescaled into the bucket's pixel space, so the
@@ -4236,7 +4275,7 @@ export function ProgressiveSurfaceImpl(
         data-tile-budget-completions={scheduleCounters.current?.cutoffs.completedScreenTiles ?? 0}
         data-tile-budget-cache-cutoffs={scheduleCounters.current?.cutoffs.offscreenHitCacheLimit ?? 0}
         data-tile-cache-skipped-tiles={scheduleCounters.current?.cacheSkippedTiles ?? 0}
-        data-tile-prefetch-rings={tilePrefetchRingsFromHost()}
+        data-tile-prefetch-rings={tilePrefetchRings(currentTileSchedulePolicy())}
         data-resident-bytes={estimatedTileResidencyBytes(visible)}
         data-resident-budget={residencyBudget}
         data-active-resident-budget={displayBudget}
@@ -4288,6 +4327,8 @@ export function ProgressiveSurfaceImpl(
         data-viewport-preview-tiles={visible.filter(tile=>tile.viewportPreview&&cachedPreviewTile(tile)).length}
         data-native-capture-tiles={visible.filter(tile=>tile.nativeCapture&&ready.current.has(tile.key)).length}
         data-display-mode={singleCanvas ? 'single-gpu-canvas' : 'managed-tiles'}
+        data-display-depth={presentationPlan.mode}
+        data-display-bits={presentationPlan.bits}
         data-display-fallback={doc.colorManagement ? displayFallback : undefined}
         data-revision={displayed?.revision || 0}
         data-camera-x={displayed?.view.x ?? view.x}

@@ -1,3 +1,4 @@
+import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
 import {sourceLayerWgsl,sourceImageLayerWgsl} from './source-layer-shader'
 import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,noteHostedSourceImageLayer} from './source-layer'
@@ -17,10 +18,10 @@ import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
-import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import defaultVectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
-import { minifiedPreviewRgba8, unorm8ToFloat32 } from './rgba8'
-import samplingShader from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import { minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import samplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
 import { canvasTextureWgsl } from './canvas-texture-filter'
@@ -38,6 +39,8 @@ import { emptyManagedComposeScene } from './empty-scene-compose'
 import { TexturePrefix, PREFIX_SCRATCH_BYTES } from './texture-prefix'
 import { ByteTentPrefix, type ByteTentPrefixLease, planByteTentPrefix, type ByteTentOptions } from './byte-tent-prefix'
 import { prefixModule } from './prefix-module'
+import { bridgeDisplayCapability, type HostDisplayColorSpace } from '../host-display-policy'
+import { displayPresentationPlan, displaySurfaceColorSpace, displaySurfaceOutcome } from '../display-presentation-plan'
 import { POLICY1_BOX_PREFIX_MIN_RADIUS, PREFIX_MIN_RADIUS } from './prefix-band'
 import { certifyPrefixRationalBound, prefixRationalBoundBits, type PrefixRationalBoundCertificate } from './prefix-preflight'
 import {certifyWidePrefix,certifyLargeWidePrefix,certifyShadowWidePrefix,widePrefixBoundBits,type WidePrefixCertificate} from './prefix-wide-bound'
@@ -59,7 +62,7 @@ import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
 import { isDisplayBudgetError } from './display-budget'
-import byteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
+import byteSamplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/byte-sampling.wgsl?raw'
 import { areaShaderWgsl } from './area-shader'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
 import { SampleOnlyAreaPrograms } from './sample-only-area-programs'
@@ -75,6 +78,10 @@ import { ResidentGeometry } from './resident-geometry'
 import { ResidentPrograms, type ProgramPlan } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
+const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
+  ? defaultVectorShader.replace('const SMP_POINT_FAST:bool=false;', 'const SMP_POINT_FAST:bool=true;')
+  : defaultVectorShader
+
 const maskShader = `struct Params{values:array<vec4<f32>,64>} @group(0) @binding(0) var<uniform> p:Params;
 @vertex fn mesh(@location(0) point:vec2<f32>)->@builtin(position) vec4<f32>{return vec4<f32>((point.x-p.values[1].x)/p.values[0].z*2.-1.,1.-(point.y-p.values[1].y)/p.values[0].w*2.-1.,0.,1.);}
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return vec4<f32>(f32((i<<1u)&2u)*2.-1.,1.-f32(i&2u)*2.,0.,1.);}
@@ -263,6 +270,7 @@ export class WebGpuDriver implements Driver {
   private readonly emptySceneComposeEnabled = import.meta.env.VITE_DESIGN_EMPTY_SCENE_COMPOSE === '1'
   private curveMirror = new ResidentGeometry()
   private vertexMirror = new ResidentGeometry()
+  private sparseVertexUpload = false
   private geometryUploadBytes = 0
   private rasterReadbackBytes = 0
   private crossDeviceBitmaps = 0
@@ -307,14 +315,18 @@ export class WebGpuDriver implements Driver {
   get gradientPhaseFields(){return this.managed && !this.hdr && import.meta.env.VITE_DESIGN_GRADIENT_PHASE_FIELDS !== '0'}
   private presenter?: ResidentPresenter
   private presentationDevice?:GPUDevice
+  /** 1 when the browser refused the requested canvas tag and this surface was
+   * re-configured with sRGB. Diagnostic scalar only; never document content. */
+  private surfaceFallback = 0
   private lifecycleFields() {
     const counters = this.presenter?.diagnosticFields()
-    return { ...counters, ...deviceDiagnosticFields(this), deviceCounterMask: counters?.deviceCounterMask ?? 0 }
+    return { ...counters, ...deviceDiagnosticFields(this), deviceCounterMask: counters?.deviceCounterMask ?? 0,
+      displaySurfaceFallback: this.surfaceFallback }
   }
   attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false) {
     if(this.presenter)this.presenter.attachCanvas(canvas,atomic)
     else this.presenter=new ResidentPresenter(this.presentationDevice||this.device, canvas, this.format, report,atomic,
-      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion))
+      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion), this.displayBudgetBytes)
   }
   private observeResidentRasterCompletion(completion: Promise<void>) {
     // Snapshot the last fully validated raster before awaiting the compositor
@@ -339,7 +351,7 @@ export class WebGpuDriver implements Driver {
     this.presenter?.cancelQueuedPoseRepaint(frame,slot,owner,sequence)
   }
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
-  presentFrame(frame: ResidentFrame) { this.presenter?.draw(frame) }
+  presentFrame(frame: ResidentFrame) { this.presenter?.draw(frame); this.schedulePipelineWarmup() }
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
   replacePresented(slot:number,next:number){this.presenter?.replace(slot,next)}
   snapshotExactClippedViewport(...args: Parameters<ResidentPresenter['snapshotExactClippedViewport']>) { return this.presenter?.snapshotExactClippedViewport(...args) }
@@ -770,19 +782,21 @@ private queuedNativeInteractionPresentation = false
     readonly linearLight = managed,
     readonly certifiedFilter = managed,
     readonly displayMath = false,
+    readonly displayBudgetBytes = displayTextureBudget(),
   ) {}
   private get layerFormat(): ManagedLayerFormat {
     return selectManagedLayerFormat(this.managed, this.hdr, this.displayMath, this.displayHalfFloatEnabled)
   }
-  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false) {
+  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false, gpuWorkingBudgetMiB?: number) {
     displayMath = displayMath && managed && !hdr
-    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath])
+    const displayBudgetBytes = displayTextureBudget(gpuWorkingBudgetMiB)
+    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, displayBudgetBytes])
     const revived = await WebGpuDriver.reviveParked(poolKey)
     if (revived) {
       revived.prefixEnabled = managed && certified && import.meta.env.VITE_DESIGN_EXACT_PREFIX !== '0'
       return revived
     }
-    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath)
+    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, displayBudgetBytes)
     try {
       await driver.initialize()
       if (driver.terminal) throw new Error('WebGPU 设备已丢失')
@@ -850,14 +864,15 @@ private queuedNativeInteractionPresentation = false
     const al = adapter.limits
     const requiredLimits: Record<string, number> = {}
     if (al) {
+      // Request full hardware adapter limits without artificial static caps.
       if (typeof al.maxTextureDimension2D === 'number' && al.maxTextureDimension2D > 8192)
-        requiredLimits.maxTextureDimension2D = Math.min(al.maxTextureDimension2D, 16384)
+        requiredLimits.maxTextureDimension2D = al.maxTextureDimension2D
       if (typeof al.maxBufferSize === 'number' && al.maxBufferSize > 256 * 1024 * 1024)
-        requiredLimits.maxBufferSize = Math.min(al.maxBufferSize, 512 * 1024 * 1024)
+        requiredLimits.maxBufferSize = al.maxBufferSize
       if (typeof al.maxStorageBufferBindingSize === 'number' && al.maxStorageBufferBindingSize > 128 * 1024 * 1024)
-        requiredLimits.maxStorageBufferBindingSize = Math.min(al.maxStorageBufferBindingSize, 256 * 1024 * 1024)
+        requiredLimits.maxStorageBufferBindingSize = al.maxStorageBufferBindingSize
       if (typeof al.maxColorAttachmentBytesPerSample === 'number' && al.maxColorAttachmentBytesPerSample > 32)
-        requiredLimits.maxColorAttachmentBytesPerSample = Math.min(al.maxColorAttachmentBytesPerSample, 64)
+        requiredLimits.maxColorAttachmentBytesPerSample = al.maxColorAttachmentBytesPerSample
     }
     const deviceDescriptor: GPUDeviceDescriptor = Object.keys(requiredLimits).length
       ? { requiredFeatures, requiredLimits }
@@ -901,6 +916,7 @@ private queuedNativeInteractionPresentation = false
         return
       }
       this.lost = true
+      this.cancelPipelineWarmup()
       this.presentationDevice?.destroy()
       this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++
       if (this.disposed) {
@@ -919,13 +935,32 @@ private queuedNativeInteractionPresentation = false
     this.context = this.canvas.getContext('webgpu')!
     if (!this.context) throw new Error('WebGPU Canvas 不可用')
     this.format = this.linearLight && this.hdr ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat()
-    this.context.configure({
-      device: this.device,
-      format: this.format,
-      alphaMode: 'premultiplied',
-      colorSpace: 'srgb',
-      toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
-    })
+    // Pinned once for this canvas, never re-derived per frame. This surface's
+    // fragment shaders always encode sRGB primaries (display-p3 working values
+    // are folded back in `p3WorkingToLinearSrgb`), so the tag stays sRGB even on
+    // a wide-gamut host. The float `ColorPresenter` is the only surface that
+    // encodes into the presentation space and is tagged with it.
+    const presentation = displayPresentationPlan(bridgeDisplayCapability(), this.hdr)
+    const surfaceSpace = displaySurfaceColorSpace('srgb-encoded', presentation)
+    const configureSurface = (colorSpace: HostDisplayColorSpace) => {
+      this.context.configure({
+        device: this.device,
+        format: this.format,
+        alphaMode: 'premultiplied',
+        colorSpace,
+        toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
+      })
+      return typeof this.context.getConfiguration === 'function'
+        ? this.context.getConfiguration()?.colorSpace
+        : undefined
+    }
+    let retained: unknown, surfaceRejected = false
+    try { retained = configureSurface(surfaceSpace) } catch { surfaceRejected = true }
+    const surfaceOutcome = displaySurfaceOutcome({ requested: surfaceSpace, retained, rejected: surfaceRejected })
+    // Fail closed with the structured reason instead of presenting the wrong
+    // primaries: a browser that refuses the tag is re-configured with sRGB.
+    if (surfaceOutcome.fallback) configureSurface(surfaceOutcome.space)
+    this.surfaceFallback = surfaceOutcome.fallback ? 1 : 0
     this.hdr = this.hdr && this.context.getConfiguration()?.toneMapping?.mode === 'extended'
     const paintEntryPoint = managedBackgroundEntryPoint(this.managed, this.displayMath, import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY)
     const compositorCode =
@@ -1393,6 +1428,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
   }
   async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean) {
+    this.sparseVertexUpload = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
     if (this.solidBinBases && displayOnly && this.managed && !this.hdr && !this.displayMath && !this.encodedP3 &&
@@ -1527,11 +1563,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.managed && paths.length) { required.add('binary'); required.add('scalar') }
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
-    await this.pipelines.prepare(required)
-    if (this.sampleOnlyRequested && required.has('area')) {
-      await this.prepareSampleOnlyCoverage()
-      if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
-    }
+    // Every remaining demand input is a pure synchronous scene/flag read, so
+    // the compositor mode set is finalized before any compilation starts.
     const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
@@ -1551,16 +1584,39 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       !this.hdr && !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && (!scene.colorManagement || scene.colorManagement.documentSpace==='srgb')
     if (this.gestureSoftEffects||this.sourceSoftEffects||this.displayPyramidBlur) { modes.add(74); modes.add(75) }
     if(displayOnly && this.canvasBlurRequested && hasSourceFilters)modes.add(74)
-    if(displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly))await this.prepareSourceLayers()
-    if (displayOnly && scene.densePaint) {
-      await this.prepareDensePaint()
-      if (Object.keys(scene.densePaint.sources ?? {}).length >= 8) await this.prepareDensePairs()
-    }
     if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
     this.focusCaptureRequested = !!(scene.zoomFocusNode || scene.progressiveBlurRepair) && displayOnly && !this.presentationDevice
-    await this.prepareModes(modes)
-    if (this.canvasBlurRequested) {
+    // Mutually read/write-independent compilation groups run concurrently
+    // through the same device-owned registry, which dedups repeated and
+    // in-flight keys. Every optional group publishes atomically or records
+    // its own sticky failure, so the published-or-failed end state matches
+    // the sequential order; only the scene demand can reject in this wave,
+    // so rejection identity is unchanged. Validation scopes are pushed and
+    // popped synchronously inside each optional candidate, so concurrent
+    // groups cannot interleave device error scopes.
+    await Promise.all([
+      this.pipelines.prepare(required),
+      this.sampleOnlyRequested && required.has('area')
+        ? this.prepareSampleOnlyCoverage().then(() => {
+            if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
+          })
+        : undefined,
+      displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly)
+        ? this.prepareSourceLayers() : undefined,
+      displayOnly && scene.densePaint
+        ? this.prepareDensePaint().then(() => {
+            if (scene.densePaint && Object.keys(scene.densePaint.sources ?? {}).length >= 8) return this.prepareDensePairs()
+          })
+        : undefined,
+      displayImageRequested ? this.prepareDisplayImagePipeline() : undefined,
+    ])
+    // Mode demand consumes the set before the zoom-mask modes join it; the
+    // spatial blur group reads the completed set (prepareModes snapshots the
+    // set synchronously, exactly as the previous sequential order did). The
+    // mode demand is the only rejection source in this wave.
+    const modesPrepared = this.prepareModes(modes)
+    const blurTail = this.canvasBlurRequested ? (async () => {
       if (this.zoomFocusMaskRequested) {
         modes.add(ZOOM_MASK_SUMMARY_MODE)
         modes.add(ZOOM_MASK_COMPOSITE_MODE)
@@ -1626,8 +1682,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           console.warn('Canvas procedural texture unavailable; using CPU displacement field', error)
         }
       }
-    }
-    if (displayImageRequested) await this.prepareDisplayImagePipeline()
+    })() : undefined
+    await Promise.all([modesPrepared, blurTail])
+    this.sparseVertexUpload = import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1' &&
+      displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -1637,6 +1695,67 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.prepareSourceLayers(),this.prepareFilters(true),
       ...(import.meta.env.VITE_DESIGN_DENSE_PAINT!=='0'?[this.prepareDensePaint()]:[])
     ])
+  }
+  /** Strict opt-in idle warmup (`VITE_DESIGN_PIPELINE_IDLE_WARMUP === '1'`):
+   * after the first presented frame, compile the fixed base compositor mode
+   * set and the two canvas spatial blur programs while the device is idle.
+   * The warmup set is a code constant, never inferred from document content,
+   * and every entry goes through the ordinary preparation admission (registry
+   * dedup, sticky failure, publication owner checks) with the same descriptors
+   * a first real use would build. Real frames keep absolute priority: the task
+   * defers while a frame scope is open, holds no exclusive device resource,
+   * and is cancelled on loss, park and disposal. Failures only increment a
+   * content-free counter. */
+  private static readonly warmupIdleTimeoutMs = 2_000
+  private static readonly warmupFallbackDelayMs = 50
+  private static readonly warmupTimeBudgetMs = 250
+  private static readonly warmupMaxDefers = 32
+  private static readonly warmupBlurModes: readonly number[] = [61, 62]
+  private pipelineWarmupArmed = false
+  private pipelineWarmupCancel?: () => void
+  pipelineWarmups = 0
+  pipelineWarmupDefers = 0
+  pipelineWarmupFailures = 0
+  private schedulePipelineWarmup() {
+    if (this.pipelineWarmupArmed) return
+    this.pipelineWarmupArmed = true
+    if (import.meta.env.VITE_DESIGN_PIPELINE_IDLE_WARMUP === '1') this.armPipelineWarmup()
+  }
+  private armPipelineWarmup() {
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(() => { this.pipelineWarmupCancel = undefined; this.beginPipelineWarmup() },
+        { timeout: WebGpuDriver.warmupIdleTimeoutMs })
+      this.pipelineWarmupCancel = () => cancelIdleCallback(id)
+    } else {
+      // Worker-side equivalent: a bounded timer stands in for idle callbacks.
+      const timer = setTimeout(() => { this.pipelineWarmupCancel = undefined; this.beginPipelineWarmup() },
+        WebGpuDriver.warmupFallbackDelayMs)
+      this.pipelineWarmupCancel = () => clearTimeout(timer)
+    }
+  }
+  private beginPipelineWarmup() {
+    if (this.disposed || this.lost || this.parkedForReuse || !this.initialized) return
+    // Real rendering has absolute priority over speculative compilation.
+    if (this.frameScopeOpen || this.activeOver) {
+      if (++this.pipelineWarmupDefers > WebGpuDriver.warmupMaxDefers) return
+      this.armPipelineWarmup()
+      return
+    }
+    this.pipelineWarmups++
+    void this.runPipelineWarmup()
+  }
+  private async runPipelineWarmup() {
+    const start = performance.now()
+    try {
+      await this.prepareModes(new Set(baseCompositorModes))
+      if (performance.now() - start >= WebGpuDriver.warmupTimeBudgetMs) return
+      if (this.disposed || this.lost || this.parkedForReuse || this.frameScopeOpen || this.activeOver) return
+      if (this.displayImageBaseSource) await this.prepareCanvasSpatialBlur(new Set(WebGpuDriver.warmupBlurModes))
+    } catch { this.pipelineWarmupFailures++ }
+  }
+  private cancelPipelineWarmup() {
+    this.pipelineWarmupCancel?.()
+    this.pipelineWarmupCancel = undefined
   }
   private async prepareModes(modes:Set<number>){
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
@@ -2281,6 +2400,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.collectRetiredImageTables(tables)
   }
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
+    const sparseVertices = this.sparseVertexUpload
+    this.sparseVertexUpload = false
     this.admissionCompletion = undefined
     if (this.releaseFence) throw Error('GPU pose completion is pending')
     this.drawWork?.reset(gpuDiagnosticsEnabled())
@@ -2401,8 +2522,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
       })
     }
-    const vertexUpdate=this.vertexMirror.update(vertices)
-    if(vertexUpdate){this.device.queue.writeBuffer(this.vertices,vertexUpdate.offset,vertexUpdate.data);this.geometryUploadBytes+=vertexUpdate.data.byteLength}
+    this.geometryUploadBytes += this.vertexMirror.upload(vertices, sparseVertices, (offset, data) =>
+      this.device.queue.writeBuffer(this.vertices!, offset, data))
     this.device.pushErrorScope('validation')
     this.frameScopeOpen = true
   }
@@ -2532,7 +2653,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         GPUTextureUsage.RENDER_ATTACHMENT |
         GPUTextureUsage.COPY_SRC |
         GPUTextureUsage.COPY_DST |
-        (variableFilterStorage || format === 'rgba32float' ? GPUTextureUsage.STORAGE_BINDING : 0),
+        (variableFilterStorage ? GPUTextureUsage.STORAGE_BINDING : 0),
     })
     const t = {
       width,
@@ -2913,8 +3034,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       encoder.copyTextureToBuffer({texture:source.resource as GPUTexture},{buffer,bytesPerRow:stride},[width,height])
       this.submitQueue(encoder.finish());this.commandSubmissions++
       await buffer.mapAsync(GPUMapMode.READ)
-      const raw=new Uint8Array(buffer.getMappedRange()),packed=new Uint8Array(width*height*bpp)
-      for(let y=0;y<height;y++)packed.set(raw.subarray(y*stride,y*stride+width*bpp),y*width*bpp)
+      const raw=new Uint8Array(buffer.getMappedRange()),packed=packReadbackRows(raw,stride,width*bpp,height)
       if(source.scalarCoverage){const values=new Float32Array(packed.buffer);return Float32Array.from({length:values.length*4},(_,i)=>values[Math.floor(i/4)])}
       if(bpp===16)return new Float32Array(packed.buffer)
       if(bpp===8)return decodeFloat16ToFloat32(new Uint16Array(packed.buffer))
@@ -4162,10 +4282,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
-    // certified result or exact fallback. HDR reads the counters only for
-    // enabled diagnostics and keeps the same completion fence.
+    // certified result or exact fallback. Both SDR and HDR read counters only
+    // when GPU diagnostics are enabled, preserving the exact completion fence.
     const prefixCounterBoundary = !!this.prefix?.scratchBytes && !!waitReason
-    const readPrefixCounters = prefixCounterBoundary && (!this.hdr || gpuDiagnosticsEnabled())
+    const readPrefixCounters = prefixCounterBoundary && gpuDiagnosticsEnabled()
     if (readPrefixCounters) this.prefix!.encodeCountersReadback(this.encoder)
     this.uploadUniforms()
     this.submitEncoder()
@@ -4359,6 +4479,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (!this.lost) throw new Error('WebGPU device loss was not observed')
   }
   dispose() {
+    this.cancelPipelineWarmup()
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++
     this.bindingCache.clear()
     this.renderBundles.clear()
@@ -4430,6 +4551,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       await coveredCompletion
       if (!this.parkedForReuse || this.lost) return
       await this.retireByteTentSnapshot(byteTentSnapshot, coveredCompletion)
+      this.boxPrefix?.release(); this.boxPrefix = undefined
+      this.presenter?.reclaimIdle()
       this.releaseFrameResources()
       // A failed frame can leave its validation scope open. Its error was
       // already thrown to the caller; pop the scope so a revived driver's
@@ -4446,6 +4569,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
       this.errors = []
     })()
+  }
+  /** Actively release idle GPU scratch and transient presentation surfaces when
+   * the host window is minimized/hidden or explicit memory cleanup is requested. */
+  reclaimIdle() {
+    if (this.disposed || this.lost) return
+    this.boxPrefix?.release(); this.boxPrefix = undefined
+    this.presenter?.reclaimIdle()
   }
   /** Restore a parked driver to its post-initialize state; only valid after
    * the park cleanup settled. */

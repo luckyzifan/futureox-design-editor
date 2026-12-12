@@ -163,10 +163,10 @@ const boxEdges = (box: Bounds): Measurement[] => [
   segment(box.x, box.y, box.x, box.y + box.height, 'vertical'),
 ].map(item => ({ ...item, tick: false, role: 'box' as const })).filter(item => item.distance > EPS)
 
-/** Mac gaps5 Option diagram. Side-by-side boxes get a red edge around each,
- * the width (or height) of each, and the gap. A gap too small for a pill is
- * labeled at both ends of the seam, as in the 1px crop. A box inside another
- * keeps the four edge paddings. */
+/** Mac Option diagram. A box inside another keeps the four edge paddings.
+ * Separated siblings show only the outer-edge gap. Figma 126 and Sketch 2026
+ * do not draw each shape's width or height through its interior. A gap too
+ * small for one pill is labeled at both ends of the seam. */
 export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1): { lines: Measurement[]; pills: SpacingPill[] } {
   const scale = Number.isFinite(zoom) && zoom > EPS ? zoom : 1
   const pills: SpacingPill[] = []
@@ -184,51 +184,38 @@ export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1): { l
   const yOverlap = y0 <= y1 + EPS, xOverlap = x0 <= x1 + EPS
   const selRight = selection.x + selection.width, tgtRight = target.x + target.width
   const selBottom = selection.y + selection.height, tgtBottom = target.y + target.height
+  const separatedGap = (gap: number, along: number, cross0: number, cross1: number, horizontal: boolean) => {
+    if (gap <= EPS) return { lines: [] as Measurement[], pills: [] as SpacingPill[] }
+    const line: Measurement = horizontal
+      ? { ...segment(along - gap / 2, (cross0 + cross1) / 2, along + gap / 2, (cross0 + cross1) / 2, 'horizontal'), tick: true, role: 'gap' }
+      : { ...segment((cross0 + cross1) / 2, along - gap / 2, (cross0 + cross1) / 2, along + gap / 2, 'vertical'), tick: true, role: 'gap' }
+    const label = distanceText(gap)
+    const next: SpacingPill[] = gap * scale < 18
+      ? horizontal
+        ? [
+            { text: label, anchor: { x: along, y: cross0 }, offset: { x: 0, y: -12 } },
+            { text: label, anchor: { x: along, y: cross1 }, offset: { x: 0, y: 12 } },
+          ]
+        : [
+            { text: label, anchor: { x: cross0, y: along }, offset: { x: -14, y: 0 } },
+            { text: label, anchor: { x: cross1, y: along }, offset: { x: 14, y: 0 } },
+          ]
+      : horizontal
+        ? [{ text: label, anchor: { x: along, y: (cross0 + cross1) / 2 }, offset: { x: 0, y: -14 } }]
+        : [{ text: label, anchor: { x: (cross0 + cross1) / 2, y: along }, offset: { x: 14, y: 0 } }]
+    return { lines: [line], pills: next }
+  }
   if (yOverlap && (selRight <= target.x + EPS || tgtRight <= selection.x + EPS)) {
     const left = selRight <= target.x + EPS ? selection : target
     const right = left === selection ? target : selection
     const gap = right.x - (left.x + left.width)
-    const yMid = (y0 + y1) / 2
-    const span = (box: Bounds): Measurement => ({ ...segment(box.x, yMid, box.x + box.width, yMid, 'horizontal'), tick: false, role: 'span' })
-    const lines = [...outline, span(left), span(right)]
-    if (gap > EPS) lines.push({ ...segment(left.x + left.width, yMid, right.x, yMid, 'horizontal'), tick: false, role: 'gap' })
-    pills.push(
-      { text: distanceText(left.width), anchor: { x: left.x + left.width / 2, y: yMid }, offset: { x: 0, y: 0 } },
-      { text: distanceText(right.width), anchor: { x: right.x + right.width / 2, y: yMid }, offset: { x: 0, y: 0 } },
-    )
-    if (gap > EPS) {
-      const gapX = (left.x + left.width + right.x) / 2
-      const label = distanceText(gap)
-      if (gap * scale < 18) pills.push(
-        { text: label, anchor: { x: gapX, y: y0 }, offset: { x: 0, y: -12 } },
-        { text: label, anchor: { x: gapX, y: y1 }, offset: { x: 0, y: 12 } },
-      )
-      else pills.push({ text: label, anchor: { x: gapX, y: yMid }, offset: { x: 0, y: -14 } })
-    }
-    return { lines: lines.filter(item => item.distance > EPS), pills }
+    return separatedGap(gap, (left.x + left.width + right.x) / 2, y0, y1, true)
   }
   if (xOverlap && (selBottom <= target.y + EPS || tgtBottom <= selection.y + EPS)) {
     const top = selBottom <= target.y + EPS ? selection : target
     const bottom = top === selection ? target : selection
     const gap = bottom.y - (top.y + top.height)
-    const xMid = (x0 + x1) / 2
-    const span = (box: Bounds): Measurement => ({ ...segment(xMid, box.y, xMid, box.y + box.height, 'vertical'), tick: false, role: 'span' })
-    const lines = [...outline, span(top), span(bottom)]
-    if (gap > EPS) lines.push({ ...segment(xMid, top.y + top.height, xMid, bottom.y, 'vertical'), tick: false, role: 'gap' })
-    pills.push(
-      { text: distanceText(top.height), anchor: { x: xMid, y: top.y + top.height / 2 }, offset: { x: 0, y: 0 } },
-      { text: distanceText(bottom.height), anchor: { x: xMid, y: bottom.y + bottom.height / 2 }, offset: { x: 0, y: 0 } },
-    )
-    if (gap > EPS) {
-      const gapY = (top.y + top.height + bottom.y) / 2
-      const label = distanceText(gap)
-      if (gap * scale < 18) pills.push(
-        { text: label, anchor: { x: x0, y: gapY }, offset: { x: -14, y: 0 } },
-        { text: label, anchor: { x: x1, y: gapY }, offset: { x: 14, y: 0 } },
-      )
-      else pills.push({ text: label, anchor: { x: xMid, y: gapY }, offset: { x: 14, y: 0 } })
-    }
-    return { lines: lines.filter(item => item.distance > EPS), pills }
+    return separatedGap(gap, (top.y + top.height + bottom.y) / 2, x0, x1, false)
   }
   const gaps = measureBounds(selection, target).map(item => ({ ...item, tick: true, role: 'gap' as const }))
   for (const line of gaps) {

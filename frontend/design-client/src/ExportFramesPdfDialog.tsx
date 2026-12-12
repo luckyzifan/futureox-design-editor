@@ -41,19 +41,39 @@ export function ExportFramesPdfDialog({
     [s.doc, s.page, scope, order],
   )
 
+  // The first frame list picks the initial selection from the canvas. After
+  // that, an empty checked set is a user decision: changing page order must
+  // not silently reselect every frame and re-enable export.
+  const selectionTouched = useRef(false)
   const [checkedIds, setCheckedIds] = useState<string[]>(() => {
     const selectedSet = new Set(s.selection)
     const direct = frames.filter(frame => selectedSet.has(frame.id)).map(frame => frame.id)
     return direct.length > 0 ? direct : frames.map(frame => frame.id)
   })
+  const selectAllRef = useRef<HTMLButtonElement>(null)
+  const clearRef = useRef<HTMLButtonElement>(null)
+  const focusAfterSelection = useRef<'select-all' | 'clear' | null>(null)
 
   useEffect(() => {
     const valid = new Set(frames.map(frame => frame.id))
     setCheckedIds(prev => {
       const kept = prev.filter(id => valid.has(id))
+      if (selectionTouched.current) return kept
       return kept.length > 0 ? kept : frames.map(frame => frame.id)
     })
   }, [frames])
+
+  // Clear/Select all disable the button that was activated. Move focus to the
+  // adjacent control after its enabled state commits, so Escape and Tab keep
+  // working instead of falling to the document body.
+  useEffect(() => {
+    const target = focusAfterSelection.current
+    if (!target) return
+    focusAfterSelection.current = null
+    const next = target === 'select-all' ? selectAllRef.current : clearRef.current
+    if (next && !next.disabled) next.focus({ preventScroll: true })
+    else if (!closeButton.current?.disabled) closeButton.current?.focus({ preventScroll: true })
+  }, [checkedIds, frames])
 
   useEffect(() => () => {
     abortRef.current?.abort()
@@ -194,18 +214,28 @@ export function ExportFramesPdfDialog({
               </strong>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
+                  ref={selectAllRef}
                   type="button"
                   className="dialog-btn"
                   disabled={!frames.length || selectedCount === frames.length}
-                  onClick={() => setCheckedIds(frames.map(frame => frame.id))}
+                  onClick={() => {
+                    selectionTouched.current = true
+                    focusAfterSelection.current = 'clear'
+                    setCheckedIds(frames.map(frame => frame.id))
+                  }}
                 >
                   {tx('全选', 'Select all')}
                 </button>
                 <button
+                  ref={clearRef}
                   type="button"
                   className="dialog-btn"
                   disabled={!selectedCount}
-                  onClick={() => setCheckedIds([])}
+                  onClick={() => {
+                    selectionTouched.current = true
+                    focusAfterSelection.current = 'select-all'
+                    setCheckedIds([])
+                  }}
                 >
                   {tx('清空', 'Clear')}
                 </button>
@@ -243,6 +273,7 @@ export function ExportFramesPdfDialog({
                           type="checkbox"
                           checked={checked}
                           onChange={event => {
+                            selectionTouched.current = true
                             setCheckedIds(prev =>
                               event.target.checked
                                 ? [...prev, frame.id]

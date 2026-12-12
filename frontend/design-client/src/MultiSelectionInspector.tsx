@@ -1,4 +1,5 @@
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
+import { lockedInHierarchy } from './geometry'
 import { FontManagementPanel } from './FontManagementPanel'
 import { MultiStylePanel } from './MultiStylePanel'
 import {smartSelection,smartSpacing} from './smart-selection'
@@ -6,6 +7,8 @@ import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { CalculatedDimension } from './fields'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { propertyExpression } from './numeric-expression'
+import { ActionContextMenu } from './ActionContextMenu'
+import { DesignStatusToggle } from './DesignStatusToggle'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
@@ -38,6 +41,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
 import { LayoutTemplate } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
+import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 
 export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
@@ -45,6 +49,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const sketch = uiMode === 'sketch'
   const en = locale === 'en'
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
+  const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
   const booleanMenuRef = useRef<HTMLDivElement>(null)
@@ -93,6 +98,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const parents = editor.parentMap()
   const anyLocked = nodes.some(node => isEffectivelyLocked(editor.state.doc, node.id, parents))
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
+  const showComponentOptions = nodes.length > 1 && nodes.every(n => n.kind === 'frame' && !n.component && !n.componentSet && !n.instance && !n.instanceOrigin)
+  const componentOptionsLabel = locale === 'en' ? 'Create component options' : '创建组件选项'
   const smartIds = anyLocked ? [] : editor.topSelection()
   const smart = smartIds.length >= 2 && smartIds.length <= 256
     ? smartSelection(editor.state.doc, editor.state.page, smartIds, editor.entries(), sketch)
@@ -102,7 +109,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     {(['x', 'y'] as const).filter(axis => smart[axis].length > 1).map(axis => {
       const label = axis === 'x' ? '水平间距' : '垂直间距'
       return <MixedNumberField key={axis} historyLabel={label} unit="length" diagnosticFamily={2}
-        label={tr(label)} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
+        label={tr(label)} caption={axis === 'x' ? '↔' : '↕'} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
         onChange={value => {
           const doc = editor.state.doc
           const map = editor.parentMap(doc)
@@ -118,6 +125,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   </div>
   const blend = commonValue(nodes.map((node) => node.blend))
   const visible = commonValue(nodes.map((node) => node.visible)), locked = commonValue(nodes.map((node) => node.locked))
+  const sketchLocked = sketch && nodes.some(node => lockedInHierarchy(editor.state.doc, node.id, editor.parentMap()))
   const metricField = (field: SelectionMetric, label: string) => {
     const rotation = field === 'rotation', opacity = field === 'opacity'
     const dimension = field === 'width' || field === 'height'
@@ -132,7 +140,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     if (!sketch && dimension && nodes.some(node => node.kind === 'text' && node.sizing?.[field] === 'hug')) {
       return <CalculatedDimension label={field === 'width' ? 'W' : 'H'} value={shared} />
     }
-    const shortCaption = rotation ? '∠' : opacity && !sketch ? (locale === 'en' ? 'Opacity' : '不透明') : undefined
+    const shortCaption = rotation ? '∠' : opacity && !sketch ? '◐' : undefined
     return <MixedNumberField historyLabel={label} unit={opacity ? 'percent' : rotation ? 'angle' : 'length'}
       diagnosticFamily={opacity ? 10 : field === 'width' ? 3 : field === 'height' ? 4 : 2}
       label={tr(label)} caption={shortCaption} formatValue={rotation ? formatAngleDegrees : undefined} value={shared}
@@ -146,6 +154,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = !sketch && nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
+  const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode} data-sketch-locked={sketch && anyLocked || undefined}>
     <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
     {sketch && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
@@ -156,6 +165,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <h2>{locale === 'en' ? `${nodes.length} selected` : `已选中 ${nodes.length} 个图层`}</h2>
         </div>
         <div className="property-context-actions">
+          <DesignStatusToggle editor={editor} nodes={nodes} />
           <button
             type="button"
             data-testid="figma-quick-create-component"
@@ -166,6 +176,27 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >
             <span aria-hidden="true">◇</span>
           </button>
+          {showComponentOptions && <>
+            <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
+              aria-haspopup="menu" aria-expanded={!!componentMenu} disabled={structureDisabled}
+              onClick={event => {
+                const trigger = event.currentTarget, rect = trigger.getBoundingClientRect()
+                setComponentMenu({ x: rect.left, y: rect.bottom + 4, trigger })
+              }}>⌄</button>
+            {componentMenu && <ActionContextMenu point={componentMenu} label={componentOptionsLabel}
+              returnFocus={componentMenu.trigger} onClose={() => setComponentMenu(null)}>
+              <button type="button" role="menuitem" disabled={structureDisabled} onClick={() => {
+                setComponentMenu(null)
+                void dispatchEditorCommand(editor, 'create-component')
+              }}>{tr('创建组件')}</button>
+              {([false, true] as const).map(asSet => <button type="button" role="menuitem" key={String(asSet)}
+                disabled={structureDisabled} onClick={() => {
+                  setComponentMenu(null)
+                  if (commitPendingEdits(editor)) editor.createSelectedComponents(asSet)
+                }}>{asSet ? (locale === 'en' ? 'Create component set' : '创建组件集')
+                  : (locale === 'en' ? 'Create multiple components' : '分别创建组件')}</button>)}
+            </ActionContextMenu>}
+          </>}
           <button
             type="button"
             data-testid="figma-quick-mask"
@@ -244,6 +275,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </>}
     </div>
     <div className="inspector-scroll">
+      <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
       <fieldset className="inspector-edit-scope" disabled={!sketch && anyLocked}>
       <section className="geometry-position-section" data-property-section="position">
@@ -263,9 +295,9 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
         {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
-        <div className={sketch ? undefined : 'field-grid'}>
+        <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
-          {roundedLayers && <MixedNumberField label={tr('圆角')} historyLabel="圆角" unit="length" diagnosticFamily={2}
+          {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
             value={cornerRadius} min={0} onChange={radius => update('修改所选图层圆角', (node, units) => {
               const value = radius / units(node.id).style
               node.radii = [value, value, value, value]
@@ -274,6 +306,24 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <label className="labeled-select">{tr("混合模式")}<select aria-label={tr("混合模式")} value={blend ?? 'mixed'} onChange={(event) => update('批量修改混合模式', (node) => { node.blend = event.target.value as NodeBlend })}>
           {blend === undefined && <option value="mixed" disabled>{tr("混合")}</option>}<option value="pass-through">{blendModeLabel('pass-through', locale)}</option>{blendModes.map((value) => <option key={value} value={value}>{blendModeLabel(value, locale)}</option>)}
         </select></label>
+        {fillRuleState.eligibleIds.length > 0 && (
+          <label className="labeled-select" data-testid="vector-fill-rule">
+            {en ? 'Fill Rule' : '填充规则'}
+            <select
+              aria-label={en ? 'Fill Rule' : '填充规则'}
+              value={fillRuleState.value ?? 'mixed'}
+              disabled={!fillRuleState.unlockedIds.length || editor.state.busy || editor.interactionActive}
+              onChange={event => {
+                const rule = event.currentTarget.value as VectorFillRule
+                if (rule === 'evenodd' || rule === 'nonzero') setSelectionFillRule(editor, rule)
+              }}
+            >
+              {fillRuleState.value === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
+              <option value="nonzero">{en ? 'Non-Zero' : '非零'}</option>
+              <option value="evenodd">{en ? 'Even-Odd' : '奇偶'}</option>
+            </select>
+          </label>
+        )}
         <div className="selection-actions">
           <button type="button" onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>{tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</button>
           <button type="button" onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}>{tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</button>
@@ -283,7 +333,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}</h3>
-        <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} min={1} max={4096}
+        <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
           value={commonValue(textNodes.map(n => n.fontSize * readUnits(n.id).style))}
           onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
         <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(textNodes.map(n => n.textStyle?.weight ?? 400))}
@@ -357,6 +407,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >＋</button>
         </div>
       </section>
+      </fieldset>
     </div>
     </fieldset>
   </aside>

@@ -84,8 +84,13 @@ const F = '20000000-0000-4000-8000-000000000002'
 const C = '20000000-0000-4000-8000-000000000003'
 const T = '20000000-0000-4000-8000-000000000004'
 const evidence: Json[] = []
-const evidenceDir = join(process.env.FUTUREOX_TEST_RESULTS_DIR || 'test-results', 'canvas-inputs')
-async function capture(label: string, value: any) { evidence.push({label,value}); await mkdir(evidenceDir,{recursive:true}); await writeFile(join(evidenceDir, 'results.json'), JSON.stringify(evidence,null,2)) }
+const evidenceDir = process.env.FUTUREOX_TEST_RESULTS_DIR ? join(process.env.FUTUREOX_TEST_RESULTS_DIR, 'canvas-inputs') : ''
+async function capture(label: string, value: any) {
+  evidence.push({ label, value })
+  if (!evidenceDir) return
+  await mkdir(evidenceDir, { recursive: true })
+  await writeFile(join(evidenceDir, 'results.json'), JSON.stringify(evidence, null, 2))
+}
 describe('Independent canvas/input real MCP verification', () => {
  it('distinguishes pages from frames, counts, defaults, custom dimensions and parent-local transforms', async()=>{
   const f=await fixture(); const initial=await f.read('document.get');

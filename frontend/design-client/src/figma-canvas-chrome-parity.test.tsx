@@ -16,7 +16,7 @@ import { interfacePreference } from './interface-preference'
 import { crispOutlinePath } from './kernel/gpu/canvas-overlay'
 import { boxPoints, multiply, rotate, scene, translate, unionBounds } from './geometry'
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
 import { SPACING_RED } from './canvas-measurements'
 import { resetFigmaDevMode } from './figma-dev-mode'
 import { kernelTextLayout } from './kernel/picking'
@@ -325,7 +325,7 @@ test('Alt draws red gap lines to the hovered layer, not through the selection', 
   expect(lines.every(line => line.querySelector('line')?.getAttribute('stroke') === SPACING_RED)).toBe(true)
   expect(mount.querySelector('[data-testid="canvas-hover-outline"]')).toBeNull()
   const pills = lines.flatMap(line => [...line.querySelectorAll('[data-pill="measure"]')].map(node => node.textContent))
-  expect(pills).toEqual(expect.arrayContaining(['50', '40']))
+  expect(pills).toEqual(['50'])
   await act(async () => key('Alt', { altKey: false }, 'keyup'))
   expect(mount.querySelector('[data-testid="canvas-measurement"]')).toBeNull()
 })
@@ -456,7 +456,7 @@ test('a 60 by 47 selection shows that size pill, and a three-layer marquee shows
   expect(editor.canUndo).toBe(false)
 })
 
-test('a one-pixel gap shows both widths and a 1 at each end of the seam', async () => {
+test('a one-pixel gap shows a 1 at each end of the seam without interior shape dimensions', async () => {
   const selected = node('rectangle', 40, 40, 20, 20)
   const neighbor = node('rectangle', 61, 40, 20, 20)
   await render([selected, neighbor])
@@ -465,8 +465,9 @@ test('a one-pixel gap shows both widths and a 1 at each end of the seam', async 
   await flush()
   const guide = mount.querySelector('[data-testid="canvas-measurement"]')
   const pills = [...(guide?.querySelectorAll('[data-pill="measure"]') ?? [])].map(node => node.textContent).sort()
-  expect(pills).toEqual(['1', '1', '20', '20'])
-  expect(guide?.querySelector('[data-measure="box"]')?.getAttribute('stroke')).toBe(SPACING_RED)
+  expect(pills).toEqual(['1', '1'])
+  // Disjoint siblings show only the outer seam gap; no interior shape box dimension.
+  expect(guide?.querySelector('[data-measure="box"]')).toBeNull()
   expect(guide?.querySelector('[data-measure="gap"]')?.getAttribute('stroke')).toBe(SPACING_RED)
   expect(mount.querySelector('[data-testid="canvas-selection-size"]')?.textContent).toBe('20 × 20')
 })
@@ -614,11 +615,17 @@ test('Dev Mode hover shows spacing without Option, and Shift D turns it off', as
   await act(async () => pointer('pointermove', 160, 55))
   await flush()
   expect(mount.querySelector('[data-testid="canvas-measurement"]')).toBeNull()
-  await act(async () => key('D', { shiftKey: true, code: 'KeyD' }))
+  await act(async () => {
+    key('D', { shiftKey: true, code: 'KeyD' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+  })
   expect(host().getAttribute('data-dev-mode')).toBe('on')
   await flush()
-  expect(measurePills()).toEqual(expect.arrayContaining(['50', '40']))
-  await act(async () => key('D', { shiftKey: true, code: 'KeyD' }))
+  expect(measurePills()).toEqual(['50'])
+  await act(async () => {
+    key('D', { shiftKey: true, code: 'KeyD' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+  })
   expect(host().getAttribute('data-dev-mode')).toBe('off')
   await flush()
   expect(mount.querySelector('[data-testid="canvas-measurement"]')).toBeNull()
@@ -636,12 +643,22 @@ test('Dev Mode measures a nested layer while the pointer stays over a selected g
   await flush()
   expect(editor.state.hover).toBe(group.id)
   expect(measurePills()).toEqual([])
-  await act(async () => key('D', { shiftKey: true, code: 'KeyD' }))
+  await act(async () => {
+    key('D', { shiftKey: true, code: 'KeyD' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    pointer('pointermove', 65, 65)
+  })
+  await flush()
   expect(editor.state.hover).toBe(child.id)
   expect(measurePills()).toEqual(expect.arrayContaining(['45', '60']))
   expect(editor.state.selection).toEqual([group.id])
   expect(editor.authoredDocument).toBe(before)
-  await act(async () => key('D', { shiftKey: true, code: 'KeyD' }))
+  await act(async () => {
+    key('D', { shiftKey: true, code: 'KeyD' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    pointer('pointermove', 65, 65)
+  })
+  await flush()
   expect(editor.state.hover).toBe(group.id)
   expect(measurePills()).toEqual([])
 })
@@ -655,9 +672,9 @@ test('keyboard pick keeps the original selection and Option measures to the high
   await act(async () => key('Tab'))
   await act(async () => key('Tab'))
   expect(editor.state.selection).toEqual([first.id])
-  expect(mount.querySelector('[data-testid="keyboard-pick-outline"]')?.getAttribute('stroke')).toBe('#4597f7')
+  expect(mount.querySelector('[data-testid="keyboard-pick-outline"]')?.getAttribute('stroke')).toBe(KEYBOARD_SELECTION_PINK)
   await act(async () => key('Alt', { altKey: true }))
-  expect(measurePills()).toEqual(expect.arrayContaining(['50', '40']))
+  expect(measurePills()).toEqual(['50'])
   expect(mount.querySelector('[data-testid="canvas-measurement"] [data-measure="gap"]')?.getAttribute('shape-rendering')).toBe('crispEdges')
   expect(editor.state.selection).toEqual([first.id])
 })
@@ -748,7 +765,7 @@ test('Windows Control Space switches into pick select and Option measures the hi
   expect(mount.querySelector('[data-testid="keyboard-pick-outline"]')).not.toBeNull()
   await act(async () => key('Tab'))
   await act(async () => key('Alt', { altKey: true }))
-  expect(measurePills()).toEqual(expect.arrayContaining(['50', '40']))
+  expect(measurePills()).toEqual(['50'])
   expect(editor.state.selection).toEqual([first.id])
 })
 

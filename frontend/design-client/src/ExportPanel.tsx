@@ -9,11 +9,14 @@ import type { Editor } from './engine'
 import { immutableDocument } from './immutable-document'
 import type { DesignDocument } from './model'
 import { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
+import { translateProperty } from './property-interface-messages'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { desktopBridge } from './desktop'
+import { download } from './persistence'
+import { createSvgArtifact } from './svg-artifact'
 import { KernelClient } from './kernel/client'
 import {
   encodeDesktopFrames,
@@ -27,6 +30,47 @@ import {
 
 const AllAssetsExport = lazy(() => import('./AllAssetsExport').then(module => ({ default: module.AllAssetsExport })))
 type Asset = { name: string; url: string; width: number; height: number; scale: number; pdf: boolean; pdfVector: boolean }
+
+/** Everything that changes the bytes or range of the current preview. The
+ * panel clears its download links when this key differs from the request the
+ * links were generated for, instead of leaving last-run files downloadable. */
+export function exportRequestKey(input: {
+  kind: ExportTarget['kind'] | 'assets'
+  selection: readonly string[]
+  page: string
+  documentId: string
+  version: number
+  format: string
+  scales: readonly number[]
+  padding: string
+  region: { x: string; y: string; width: string; height: string }
+  gamut: string
+  jpegQuality: number
+  figmaTarget: string
+  svgScale?: string
+  svgPrecision?: string
+  svgCompression?: string
+  svgTextMode?: string
+  svgEmbedFonts?: boolean
+}): string {
+  return JSON.stringify({
+    kind: input.kind,
+    selection: input.kind === 'selection' ? [...input.selection] : [],
+    page: input.page,
+    documentId: input.documentId,
+    version: input.version,
+    format: input.format,
+    scales: [...input.scales].sort((a, b) => a - b),
+    padding: input.kind === 'page' ? input.padding : '',
+    region: input.kind === 'slice' ? input.region : '',
+    gamut: input.gamut,
+    jpegQuality: input.jpegQuality,
+    figmaTarget: input.figmaTarget,
+    svg: input.format === 'svg'
+      ? [input.svgScale, input.svgPrecision, input.svgCompression, input.svgTextMode, input.svgEmbedFonts]
+      : '',
+  })
+}
 
 function snapshotExportDocument(doc: DesignDocument): DesignDocument {
   return immutableDocument(doc) ? Object.freeze({ ...doc }) : structuredClone(doc)
@@ -84,6 +128,34 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     for (const url of urls.current) URL.revokeObjectURL(url)
     urls.current = []
   }, [])
+  const producedKey = useRef('')
+  const requestKey = exportRequestKey({
+    kind,
+    selection: s.selection,
+    page: s.page,
+    documentId: s.doc.id,
+    version: s.version,
+    format,
+    scales,
+    padding,
+    region,
+    gamut,
+    jpegQuality,
+    figmaTarget,
+    svgScale,
+    svgPrecision: precision,
+    svgCompression: compression,
+    svgTextMode: textMode,
+    svgEmbedFonts: embedFonts,
+  })
+  useEffect(() => {
+    if (!assets.length || producedKey.current === requestKey) return
+    // Target, scale, range, color and document edits all invalidate old
+    // downloads. A link must describe the settings currently on screen.
+    release()
+    setAssets([])
+    setStatus('')
+  }, [assets.length, release, requestKey])
   // The vector option is gated on what the true-vector writer can preserve
   // for the currently chosen target; blocked targets fall back to bitmap PDF.
   const vectorIssues = useMemo(() => {
@@ -156,14 +228,33 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const committed = editor.state
     const controller = new AbortController()
     request.current = controller
+    producedKey.current = exportRequestKey({
+      kind,
+      selection: committed.selection,
+      page: committed.page,
+      documentId: committed.doc.id,
+      version: committed.version,
+      format,
+      scales,
+      padding,
+      region,
+      gamut,
+      jpegQuality,
+      figmaTarget,
+      svgScale,
+      svgPrecision: precision,
+      svgCompression: compression,
+      svgTextMode: textMode,
+      svgEmbedFonts: embedFonts,
+    })
     setBusy(true)
     setStatus(tx(`正在生成 ${format.toUpperCase()}…`, `Generating ${format.toUpperCase()}…`))
     release()
     setAssets([])
     try {
       if(format==='fig'){
-        const [{selectedSketchDocument},{exportFigInWorker},{download},{filename}]=await Promise.all([
-          import('./sketch-selection-export'),import('./import-file-worker'),import('./persistence'),import('./export')
+        const [{selectedSketchDocument},{exportFigInWorker},{filename}]=await Promise.all([
+          import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
         ])
         let exportDoc: DesignDocument
         let label: string
@@ -196,8 +287,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if(exportSelectedSketch){
           name=await exportSelectedSketch()
         }else{
-          const [{selectedSketchDocument},{exportSketchInWorker},{download},{filename}]=await Promise.all([
-            import('./sketch-selection-export'),import('./import-file-worker'),import('./persistence'),import('./export')
+          const [{selectedSketchDocument},{exportSketchInWorker},{filename}]=await Promise.all([
+            import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
           ])
           const label=selection.length===1?committed.doc.nodes[selection[0]].name:tx('选区','Selection')
           const document=selectedSketchDocument(committed.doc,selection,label)
@@ -238,7 +329,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
         const { svgSource, filename } = exportModule
         if (options.fontMode === 'embed') {
-          const { createSvgArtifact } = await import('./svg-artifact')
           const artifact = await createSvgArtifact(document, page, target, options, controller.signal)
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const url=URL.createObjectURL(artifact.blob); urls.current.push(url)
@@ -384,6 +474,25 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (controller.signal.aborted || request.current !== controller) return
       const url = URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime }))
       urls.current.push(url)
+      producedKey.current = exportRequestKey({
+        kind,
+        selection: editor.state.selection,
+        page: editor.state.page,
+        documentId: editor.state.doc.id,
+        version: editor.state.version,
+        format,
+        scales,
+        padding,
+        region,
+        gamut,
+        jpegQuality,
+        figmaTarget,
+        svgScale,
+        svgPrecision: precision,
+        svgCompression: compression,
+        svgTextMode: textMode,
+        svgEmbedFonts: embedFonts,
+      })
       setAssets([{
         name: motionFileName(clip.name, format),
         url,
@@ -608,7 +717,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   <span style={{ fontSize: 11, color: 'var(--workspace-muted)' }}>%</span>
                 </div>
               )}
-              {vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
+              {vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.map(issue => translateProperty(issue, 'en')).join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
             </div>
           )}
 
@@ -695,7 +804,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               {format === 'svg' && <p>{tx('倍率仅改变矢量视口尺寸，不是像素分辨率。精度舍入会改变几何形状；无损 gzip 不改变解压后的 SVG。FD 和 Sketch 原生文件不使用这些矢量选项。', 'Scale changes the vector viewport, not pixel resolution. Precision rounding changes geometry; lossless gzip does not change the decompressed SVG. FD and Sketch files do not use these vector options.')}</p>}
               {format === 'jpeg' && <p>{tx(`JPEG 为有损格式，当前质量 ${jpegQuality}%，透明区域填充为白色，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC 描述文件。`, `JPEG is lossy, uses quality ${jpegQuality}%, fills transparent areas with white, and embeds a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)}</p>}
               {format === 'tiff' && <p>{tx(`TIFF 导出未压缩的 8 位图像，保留透明度以及 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} 配置。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。`, `TIFF exports an uncompressed 8-bit image with transparency and a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document.`)}</p>}
-              {format === 'heic' && <p>{tx(`HEIC 是无损 HEVC（I_PCM，4:4:4，不抽样、不量化），保留直线透明度，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。`, `HEIC is lossless HEVC (I_PCM, 4:4:4, no subsampling or quantisation), keeps straight transparency, and writes a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document.`)}</p>}
+              {format === 'heic' && <p>{tx(`HEIC 是无损 HEVC（I_PCM，4:4:4，不抽样、不量化），保留直线透明度，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。在 Windows 上使用系统照片查看器打开 HEIC 需安装 Microsoft HEVC 视频扩展。`, `HEIC is lossless HEVC (I_PCM, 4:4:4, no subsampling or quantisation), keeps straight transparency, and writes a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document. Viewing HEIC in Windows Photos requires Microsoft HEVC Video Extensions.`)}</p>}
               {format === 'pdf' && <p>{tx(`PDF 保留当前导出倍率的像素与透明度，页面按设计尺寸保存，并用 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased 标记颜色。使用 futureox-desgin 文件继续编辑图层。`, `PDF keeps the pixels and transparency of the chosen scale, stores the page at the design size, and tags colors with a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased space. Keep the futureox-desgin file to edit layers.`)}</p>}
               {format === 'pdf-vector' && <p>{tx('矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，按设计尺寸保存（1 设计单位 = 1 pt）。', 'Vector PDF writes paths, gradients and text outlines as native PDF objects at the design size (1 design unit = 1 pt).')}</p>}
               {format === 'png' && <p>{tx(gamut === 'display-p3' ? 'PNG 使用 CPU 导出。未启用色彩管理时，8 位样本从 sRGB 换算到 Display P3，并写入 ICC 与 cICP，不写 sRGB 色彩块。已启用色彩管理的文档仍走 16 位色彩输出。' : 'PNG 使用 CPU 导出。8 位 sRGB 写入 sRGB 色彩块和 sRGB ICC。已启用色彩管理时，显式色彩输出再写入 16 位 ICC 与 cICP。画布上的 HDR / 广色域数值仍留在文档里。', gamut === 'display-p3' ? 'PNG is exported on the CPU. Without color management, 8-bit samples are converted from sRGB to Display P3 and tagged with ICC and cICP, and no sRGB chunk is written. A color-managed document still uses the 16-bit color output.' : 'PNG is exported on the CPU. 8-bit sRGB writes an sRGB chunk and an sRGB ICC profile. A color-managed document still writes 16-bit ICC and cICP when a color output is explicit. HDR and wide-gamut values stay in the document.')}</p>}

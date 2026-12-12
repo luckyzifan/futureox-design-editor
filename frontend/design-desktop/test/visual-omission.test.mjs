@@ -34,13 +34,14 @@ test('absent reference budget preserves all observed policy fields and omission 
   }
 })
 test('reference policy rejects invalid override and missing or invalid observed authority', () => {
-  for (const invalid of [null, 255, 4097, 1024.5, NaN, Infinity, '1024', true, {}, { desktopFullMath: false }])
+  for (const invalid of [null, -1, 255, 1024.5, NaN, Infinity, '1024', true, {}, { desktopFullMath: false }])
     assert.throws(() => detector.referenceExecutionPolicy(observedPolicy(), invalid), /Reference working budget/)
   for (const invalid of [null, undefined, {}, { ...observedPolicy(), desktopFullMath: undefined },
     { ...observedPolicy(), gpuWorkingBudgetMiB: 255 }])
     assert.throws(() => detector.referenceExecutionPolicy(invalid, 1024), /Reference requires|Reference working budget/)
+  assert.equal(detector.referenceExecutionPolicy(observedPolicy(), 0).gpuWorkingBudgetMiB, 0)
   assert.equal(detector.referenceExecutionPolicy(observedPolicy(), 256).gpuWorkingBudgetMiB, 256)
-  assert.equal(detector.referenceExecutionPolicy(observedPolicy(), 4096).gpuWorkingBudgetMiB, 4096)
+  assert.equal(detector.referenceExecutionPolicy(observedPolicy(), 16384).gpuWorkingBudgetMiB, 16384)
 })
 test('stress capture reserves two distinct opportunities per cycle without consuming later cycles', () => {
   const captured = new Set(), select = phase => detector.nextStressVisualCapture(phase, 6, captured)

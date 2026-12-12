@@ -3,7 +3,7 @@
 //! Encodes a complete self-describing `fig-kiwi` v106 `canvas.fig` stream
 //! (embedded binary Kiwi schema + raw-deflated `Message { nodeChanges, blobs }`)
 //! packaged inside a ZIP32 `.fig` bundle alongside `meta.json` and `images/<sha1>`.
-use super::{Error, FieldDef, TypeDef, Writer, encode_value, encode_schema};
+use super::Error;
 use crate::boolean::Operation as BooleanOp;
 use crate::components::PropertyKind;
 use crate::layout::{Align, Anchor, Flow, GridTrack, SizeMode, StackingOrder};
@@ -13,11 +13,10 @@ use crate::prototype::{Action, Interaction};
 use crate::prototype_logic::Expr;
 use crate::scene::{Document, Effect, Network, Node, Paint};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use futureox_design_formats::fig::{OPEN_TYPE_FEATURES, encode_snapshot};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-
-const FIG_KIWI_VERSION: u32 = 106;
 
 fn fig_style_name(weight: f32, italic: bool) -> &'static str {
     let w = if weight.is_finite() { weight } else { 400. };
@@ -45,49 +44,30 @@ fn fig_style_name(weight: f32, italic: bool) -> &'static str {
 
 // Layer defaults and TextData.styleOverrideTable entries are both
 // NodeChange messages, with the same FontVariation[] field.
-fn font_variations(axes: &[crate::font::TextVariation], weight: Option<(usize, f32)>) -> Result<Value, Error> {
+fn font_variations(
+    axes: &[crate::font::TextVariation],
+    weight: Option<(usize, f32)>,
+) -> Result<Value, Error> {
     let mut values = Vec::with_capacity(axes.len());
     for axis in axes {
-        let bytes = axis.tag.as_bytes().try_into()
+        let bytes = axis
+            .tag
+            .as_bytes()
+            .try_into()
             .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
         values.push(json!({"axisTag": u32::from_be_bytes(bytes),
                            "axisName": axis.tag, "value": axis.value}));
     }
     if let Some((slot, value)) = weight {
-        values.insert(slot.min(values.len()), json!({
-            "axisTag": u32::from_be_bytes(*b"wght"), "axisName":"wght", "value":value
-        }));
+        values.insert(
+            slot.min(values.len()),
+            json!({
+                "axisTag": u32::from_be_bytes(*b"wght"), "axisName":"wght", "value":value
+            }),
+        );
     }
     Ok(Value::Array(values))
 }
-
-// In Kiwi these are numeric enum values, not strings or OpenType tag bytes.
-// Array positions are the ordinals in figma-materials-native-2026-10-08.fig.
-const OPEN_TYPE_FEATURES: [&str; 229] = [
-    "PCAP", "C2PC", "CASE", "CPSP", "TITL", "UNIC", "ZERO", "SINF", "ORDN", "AFRC",
-    "DNOM", "NUMR", "LIGA", "CLIG", "DLIG", "HLIG", "RLIG", "AALT", "CALT", "RCLT",
-    "SALT", "RVRN", "VERT", "SWSH", "CSWH", "NALT", "CCMP", "STCH", "HIST", "SIZE",
-    "ORNM", "ITAL", "RAND", "DTLS", "FLAC", "MGRK", "SSTY", "KERN", "FWID", "HWID",
-    "HALT", "TWID", "QWID", "PWID", "JUST", "LFBD", "OPBD", "RTBD", "PALT", "PKNA",
-    "LTRA", "LTRM", "RTLA", "RTLM", "ABRV", "ABVM", "ABVS", "VALT", "VHAL", "BLWF",
-    "BLWM", "BLWS", "AKHN", "CJCT", "CFAR", "CPCT", "CURS", "DIST", "EXPT", "FALT",
-    "FINA", "FIN2", "FIN3", "HALF", "HALN", "HKNA", "HNGL", "HOJO", "INIT", "ISOL",
-    "JP78", "JP83", "JP90", "JP04", "LJMO", "LOCL", "MARK", "MEDI", "MED2", "MKMK",
-    "NLCK", "NUKT", "PREF", "PRES", "VPAL", "PSTF", "PSTS", "RKRF", "RPHF", "RUBY",
-    "SMPL", "TJMO", "TNAM", "TRAD", "VATU", "VJMO", "VKNA", "VKRN", "VRTR", "VRT2",
-    "SS01", "SS02", "SS03", "SS04", "SS05", "SS06", "SS07", "SS08", "SS09", "SS10",
-    "SS11", "SS12", "SS13", "SS14", "SS15", "SS16", "SS17", "SS18", "SS19", "SS20",
-    "CV01", "CV02", "CV03", "CV04", "CV05", "CV06", "CV07", "CV08", "CV09", "CV10",
-    "CV11", "CV12", "CV13", "CV14", "CV15", "CV16", "CV17", "CV18", "CV19", "CV20",
-    "CV21", "CV22", "CV23", "CV24", "CV25", "CV26", "CV27", "CV28", "CV29", "CV30",
-    "CV31", "CV32", "CV33", "CV34", "CV35", "CV36", "CV37", "CV38", "CV39", "CV40",
-    "CV41", "CV42", "CV43", "CV44", "CV45", "CV46", "CV47", "CV48", "CV49", "CV50",
-    "CV51", "CV52", "CV53", "CV54", "CV55", "CV56", "CV57", "CV58", "CV59", "CV60",
-    "CV61", "CV62", "CV63", "CV64", "CV65", "CV66", "CV67", "CV68", "CV69", "CV70",
-    "CV71", "CV72", "CV73", "CV74", "CV75", "CV76", "CV77", "CV78", "CV79", "CV80",
-    "CV81", "CV82", "CV83", "CV84", "CV85", "CV86", "CV87", "CV88", "CV89", "CV90",
-    "CV91", "CV92", "CV93", "CV94", "CV95", "CV96", "CV97", "CV98", "CV99",
-];
 
 fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
     // Use the shaper's own parser for -liga, liga=0, +kern, etc. Exclude
@@ -96,9 +76,15 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
     let parsed: Vec<rustybuzz::Feature> = features.iter().filter_map(|s| s.parse().ok()).collect();
     let (mut on, mut off) = (Vec::new(), Vec::new());
     for (i, feature) in parsed.iter().enumerate() {
-        if parsed[..i].iter().any(|f| f.tag == feature.tag) ||
-            parsed[i..].iter().any(|f| f.tag == feature.tag &&
-                (f.start != 0 || f.end != u32::MAX || f.value > 1 || f.value != feature.value)) {
+        if parsed[..i].iter().any(|f| f.tag == feature.tag)
+            || parsed[i..].iter().any(|f| {
+                f.tag == feature.tag
+                    && (f.start != 0
+                        || f.end != u32::MAX
+                        || f.value > 1
+                        || f.value != feature.value)
+            })
+        {
             continue;
         }
         let mut tag = feature.tag.to_bytes();
@@ -107,8 +93,15 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
             continue;
         }
         tag.make_ascii_uppercase();
-        if let Some(name) = OPEN_TYPE_FEATURES.iter().find(|name| name.as_bytes() == tag) {
-            let switches = if feature.value == 1 { &mut on } else { &mut off };
+        if let Some(name) = OPEN_TYPE_FEATURES
+            .iter()
+            .find(|name| name.as_bytes() == tag)
+        {
+            let switches = if feature.value == 1 {
+                &mut on
+            } else {
+                &mut off
+            };
             switches.push(json!(name));
         }
     }
@@ -181,7 +174,7 @@ fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
         other => {
             return Err(Error::Unsupported(format!(
                 "FIG export cannot preserve variable scope {other}"
-            )))
+            )));
         }
     })
 }
@@ -204,8 +197,14 @@ fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
     use crate::color::{ColorSpace, parse};
     let settings = doc.color_management.unwrap_or_default();
     let (space, rgb, alpha) = parse(raw, settings.document_space).map_err(Error::Unsupported)?;
-    let target = if settings.document_space == ColorSpace::DisplayP3 { ColorSpace::DisplayP3 } else { ColorSpace::Srgb };
-    let [r, g, b] = if space == target { rgb } else {
+    let target = if settings.document_space == ColorSpace::DisplayP3 {
+        ColorSpace::DisplayP3
+    } else {
+        ColorSpace::Srgb
+    };
+    let [r, g, b] = if space == target {
+        rgb
+    } else {
         settings.from_working(settings.to_working(rgb, space), target)
     };
     Ok([r, g, b, alpha])
@@ -376,7 +375,9 @@ fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
     let payload = data_url
         .split_once(";base64,")
         .map(|(_, b64)| b64)
-        .ok_or_else(|| Error::Unsupported("FIG image export requires a base64 image data URL".into()))?;
+        .ok_or_else(|| {
+            Error::Unsupported("FIG image export requires a base64 image data URL".into())
+        })?;
     BASE64
         .decode(payload.trim())
         .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
@@ -485,7 +486,11 @@ fn order_edge_loop(
         used[position] = true;
         let next = edges[position];
         let e = &net.edges[next];
-        cur = if e.from == cur { e.to.as_str() } else { e.from.as_str() };
+        cur = if e.from == cur {
+            e.to.as_str()
+        } else {
+            e.from.as_str()
+        };
         ordered.push(next as u32);
     }
     (cur == start).then_some(ordered)
@@ -600,7 +605,9 @@ fn expand_arc_commands(path: &Path) -> Vec<Command> {
                     let a = start + sweep * step as f64 / steps as f64;
                     let b = start + sweep * (step + 1) as f64 / steps as f64;
                     let k = 4. / 3. * ((b - a) / 4.).tan();
-                    let p = |t: f64| Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin());
+                    let p = |t: f64| {
+                        Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin())
+                    };
                     let tan = |t: f64| Point::new(-radius.x * t.sin(), radius.y * t.cos());
                     out.push(Command::Cubic(p(a) + tan(a) * k, p(b) - tan(b) * k, p(b)));
                 }
@@ -726,7 +733,10 @@ impl<'a> FigExporter<'a> {
         let mut sorted_ids: Vec<&String> = doc.nodes.keys().collect();
         sorted_ids.sort();
         // Reserve every imported layer and page before allocating IDs to new content.
-        let owners = doc.pages.iter().map(|page| (&page.id, 0))
+        let owners = doc
+            .pages
+            .iter()
+            .map(|page| (&page.id, 0))
             .chain(sorted_ids.iter().map(|&id| (id, 1)));
         let mut needs_guid = Vec::new();
         for (id, session) in owners {
@@ -743,7 +753,10 @@ impl<'a> FigExporter<'a> {
         }
         // Prefer Figma's canonical (0, 2) GUID for the hidden internal canvas
         // whenever no imported layer or page already owns it.
-        if wants_internal_assets && !has_existing_internal_page && exp.used_guids.insert(INTERNAL_CANVAS_GUID) {
+        if wants_internal_assets
+            && !has_existing_internal_page
+            && exp.used_guids.insert(INTERNAL_CANVAS_GUID)
+        {
             exp.internal_canvas_guid = Some(INTERNAL_CANVAS_GUID);
         }
         for (id, session) in needs_guid {
@@ -766,7 +779,8 @@ impl<'a> FigExporter<'a> {
                     let m_gid = (next_mode_session, 0);
                     next_mode_session = next_mode_session.saturating_add(1);
                     exp.used_guids.insert(m_gid);
-                    exp.var_mode_guids.insert((col_id.clone(), mode.clone()), m_gid);
+                    exp.var_mode_guids
+                        .insert((col_id.clone(), mode.clone()), m_gid);
                 }
             }
             for var_id in ds.variables.keys() {
@@ -842,7 +856,9 @@ impl<'a> FigExporter<'a> {
 
     fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>) -> Result<Value, Error> {
         if p.video.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve a video paint".into()));
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve a video paint".into(),
+            ));
         }
         let mut m = Map::new();
         m.insert("visible".into(), json!(p.visible));
@@ -911,34 +927,58 @@ impl<'a> FigExporter<'a> {
             }
             "image" => {
                 let Some(src) = p.image.as_deref() else {
-                    return Err(Error::Unsupported("FIG image paint needs embedded image data".into()));
+                    return Err(Error::Unsupported(
+                        "FIG image paint needs embedded image data".into(),
+                    ));
                 };
                 let hash = self.register_image(src)?;
                 m.insert("type".into(), json!("IMAGE"));
                 m.insert("image".into(), json!({ "hash": hash }));
                 let scale_mode = if let Some(tile) = &p.tile {
                     use crate::pattern_fill::{GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL};
-                    if tile.size != [0., 0.] || tile.offset != [0., 0.] || p.transform.is_some() || p.fit != "cover" {
+                    if tile.size != [0., 0.]
+                        || tile.offset != [0., 0.]
+                        || p.transform.is_some()
+                        || p.fit != "cover"
+                    {
                         return Err(Error::Unsupported("FIG export cannot preserve a custom tile size, offset or image placement".into()));
                     }
                     let mode = match tile.mode.as_str() {
                         GRID => "RECTANGULAR",
                         STAGGER_HORIZONTAL => "HORIZONTAL_HEXAGONAL",
                         STAGGER_VERTICAL => "VERTICAL_HEXAGONAL",
-                        _ => return Err(Error::Unsupported("FIG export cannot preserve disabled tile settings".into())),
+                        _ => {
+                            return Err(Error::Unsupported(
+                                "FIG export cannot preserve disabled tile settings".into(),
+                            ));
+                        }
                     };
                     m.insert("patternTileType".into(), json!(mode));
                     m.insert("scale".into(), json!(tile.scale));
                     m.insert("rotation".into(), json!(tile.rotation));
-                    m.insert("patternSpacing".into(), json!({ "x": tile.spacing[0], "y": tile.spacing[1] }));
-                    m.insert("horizontalAlignment".into(), json!(tile.alignment[0].to_ascii_uppercase()));
-                    m.insert("verticalAlignment".into(), json!(tile.alignment[1].to_ascii_uppercase()));
+                    m.insert(
+                        "patternSpacing".into(),
+                        json!({ "x": tile.spacing[0], "y": tile.spacing[1] }),
+                    );
+                    m.insert(
+                        "horizontalAlignment".into(),
+                        json!(tile.alignment[0].to_ascii_uppercase()),
+                    );
+                    m.insert(
+                        "verticalAlignment".into(),
+                        json!(tile.alignment[1].to_ascii_uppercase()),
+                    );
                     "TILE"
                 } else if let Some(matrix) = p.transform {
                     if !matches!(p.fit.as_str(), "stretch" | "fill") {
-                        return Err(Error::Unsupported("FIG export cannot preserve this image fit and transform together".into()));
+                        return Err(Error::Unsupported(
+                            "FIG export cannot preserve this image fit and transform together"
+                                .into(),
+                        ));
                     }
-                    let inverse = matrix.inverse().map_err(|_| Error::Unsupported("singular FIG crop transform".into()))?;
+                    let inverse = matrix
+                        .inverse()
+                        .map_err(|_| Error::Unsupported("singular FIG crop transform".into()))?;
                     m.insert("transform".into(), matrix_json(inverse));
                     // v106 stores a crop as STRETCH with a node-to-image transform.
                     "STRETCH"
@@ -965,14 +1005,21 @@ impl<'a> FigExporter<'a> {
                     );
                 }
             }
-            _ => return Err(Error::Unsupported(format!("FIG export cannot preserve {} paint", p.kind))),
+            _ => {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve {} paint",
+                    p.kind
+                )));
+            }
         }
         Ok(Value::Object(m))
     }
 
     fn encode_effect(&self, e: &Effect, node_size: Option<[f64; 2]>) -> Result<Value, Error> {
         if e.inactive_gradient_blur.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve this progressive blur".into(),
+            ));
         }
         let mut m = Map::new();
         m.insert("visible".into(), json!(e.visible));
@@ -982,11 +1029,17 @@ impl<'a> FigExporter<'a> {
         color[3] *= e.opacity;
         m.insert("color".into(), color_json(color));
         if let Some(gb) = &e.gradient_blur {
-            let Some([w, h]) = node_size.filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.) else {
-                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+            let Some([w, h]) =
+                node_size.filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.)
+            else {
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this progressive blur".into(),
+                ));
             };
             if e.kind != "background-blur" || gb.sketch.is_some() {
-                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this progressive blur".into(),
+                ));
             }
             let scale = e.radius.max(0.);
             let start_radius = gb.start_count * scale;
@@ -995,11 +1048,15 @@ impl<'a> FigExporter<'a> {
             let sy = gb.start[1] / h;
             let ex = gb.end[0] / w;
             let ey = gb.end[1] / h;
-            if ![start_radius, end_radius, sx, sy, ex, ey].into_iter().all(f64::is_finite)
+            if ![start_radius, end_radius, sx, sy, ex, ey]
+                .into_iter()
+                .all(f64::is_finite)
                 || start_radius < 0.
                 || end_radius < 0.
             {
-                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this progressive blur".into(),
+                ));
             }
             m.insert("type".into(), json!("BACKGROUND_BLUR"));
             m.insert("blurOpType".into(), json!("PROGRESSIVE"));
@@ -1040,7 +1097,9 @@ impl<'a> FigExporter<'a> {
                     m.insert("specularAngle".into(), json!(g.light_angle));
                     m.insert("specularIntensity".into(), json!(g.light_intensity));
                     m.insert("bevelSize".into(), json!(g.bevel_size()));
-                    if let Some(splay) = g.splay { m.insert("reflectionDistance".into(), json!(splay)); }
+                    if let Some(splay) = g.splay {
+                        m.insert("reflectionDistance".into(), json!(splay));
+                    }
                 }
             }
             "noise" => {
@@ -1058,7 +1117,9 @@ impl<'a> FigExporter<'a> {
                         _ => "MONOTONE",
                     };
                     m.insert("noiseType".into(), json!(nt));
-                    if let Some(seed) = n.seed { m.insert("seed".into(), json!(seed)); }
+                    if let Some(seed) = n.seed {
+                        m.insert("seed".into(), json!(seed));
+                    }
                     if let Some(sec) = &n.secondary_color {
                         m.insert(
                             "secondaryColor".into(),
@@ -1078,7 +1139,12 @@ impl<'a> FigExporter<'a> {
                     m.insert("clipToShape".into(), json!(t.clip_to_shape));
                 }
             }
-            _ => return Err(Error::Unsupported(format!("FIG export cannot preserve {} effect", e.kind))),
+            _ => {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve {} effect",
+                    e.kind
+                )));
+            }
         }
         Ok(Value::Object(m))
     }
@@ -1145,7 +1211,10 @@ impl<'a> FigExporter<'a> {
             };
             let mut entries = Vec::new();
             for mode in &col.modes {
-                let Some(&m_gid) = self.var_mode_guids.get(&(var.collection.clone(), mode.clone())) else {
+                let Some(&m_gid) = self
+                    .var_mode_guids
+                    .get(&(var.collection.clone(), mode.clone()))
+                else {
                     continue;
                 };
                 let val = var
@@ -1236,7 +1305,8 @@ impl<'a> FigExporter<'a> {
                     syntax_entries.push(json!({ "platform": "WEB", "value": var.code_syntax.web }));
                 }
                 if !var.code_syntax.android.is_empty() {
-                    syntax_entries.push(json!({ "platform": "ANDROID", "value": var.code_syntax.android }));
+                    syntax_entries
+                        .push(json!({ "platform": "ANDROID", "value": var.code_syntax.android }));
                 }
                 if !var.code_syntax.ios.is_empty() {
                     syntax_entries.push(json!({ "platform": "iOS", "value": var.code_syntax.ios }));
@@ -1699,7 +1769,10 @@ impl<'a> FigExporter<'a> {
                     if let Some(gid) = parts.stroke {
                         node.insert("inheritFillStyleIDForStroke".into(), guid_json(gid));
                         node.insert("inheritStrokeStyleID".into(), guid_json(gid));
-                        node.insert("styleIdForStrokeFill".into(), json!({ "guid": guid_json(gid) }));
+                        node.insert(
+                            "styleIdForStrokeFill".into(),
+                            json!({ "guid": guid_json(gid) }),
+                        );
                     }
                     if !n.style_refs.contains_key("effects")
                         && let Some(gid) = parts.effect
@@ -1716,7 +1789,10 @@ impl<'a> FigExporter<'a> {
                     };
                     node.insert("inheritFillStyleIDForStroke".into(), guid_json(gid));
                     node.insert("inheritStrokeStyleID".into(), guid_json(gid));
-                    node.insert("styleIdForStrokeFill".into(), json!({ "guid": guid_json(gid) }));
+                    node.insert(
+                        "styleIdForStrokeFill".into(),
+                        json!({ "guid": guid_json(gid) }),
+                    );
                 }
                 "effects" => {
                     let Some(gid) = parts.effect else {
@@ -1851,7 +1927,10 @@ impl<'a> FigExporter<'a> {
         if n.sticky_scroll == Some(true) {
             m.insert("scrollBehavior".into(), json!("STICKY_SCROLLS"));
         } else if n.fixed_to_viewport == Some(true) {
-            m.insert("scrollBehavior".into(), json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"));
+            m.insert(
+                "scrollBehavior".into(),
+                json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"),
+            );
         }
 
         // Corner radii & smoothing
@@ -1943,7 +2022,11 @@ impl<'a> FigExporter<'a> {
                 );
                 if !fill_path.commands.is_empty() {
                     let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
-                    let rule = if vg.fill_rule == "evenodd" { "ODD" } else { "NONZERO" };
+                    let rule = if vg.fill_rule == "evenodd" {
+                        "ODD"
+                    } else {
+                        "NONZERO"
+                    };
                     m.insert(
                         "fillGeometry".into(),
                         json!([{ "windingRule": rule, "commandsBlob": cmd_blob_id, "styleID": 0 }]),
@@ -1953,7 +2036,9 @@ impl<'a> FigExporter<'a> {
         }
 
         if n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve editable cut corner styles".into()));
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve editable cut corner styles".into(),
+            ));
         }
         // Fills & Strokes
         let mut fill_paints = Vec::new();
@@ -1984,14 +2069,25 @@ impl<'a> FigExporter<'a> {
             }
             let first = &n.strokes[0];
             let weights = crate::individual_stroke::weights_for(n, first);
-            if n.strokes.iter().any(|st| crate::individual_stroke::weights_for(n, st) != weights
-                || st.width != first.width || st.align != first.align
-                || st.cap != first.cap || st.join != first.join || st.miter_limit != first.miter_limit
-                || st.end_marker != first.end_marker || st.dash != first.dash || st.dash_offset != 0.
-                || st.center_dashes || st.width_profile != first.width_profile || !st.start_marker.is_none()
-                || matches!(st.end_marker, crate::stroke::Marker::Bar))
-            {
-                return Err(Error::Unsupported(format!("FIG export cannot preserve stroke geometry on layer {}", n.id)));
+            if n.strokes.iter().any(|st| {
+                crate::individual_stroke::weights_for(n, st) != weights
+                    || st.width != first.width
+                    || st.align != first.align
+                    || st.cap != first.cap
+                    || st.join != first.join
+                    || st.miter_limit != first.miter_limit
+                    || st.end_marker != first.end_marker
+                    || st.dash != first.dash
+                    || st.dash_offset != 0.
+                    || st.center_dashes
+                    || st.width_profile != first.width_profile
+                    || !st.start_marker.is_none()
+                    || matches!(st.end_marker, crate::stroke::Marker::Bar)
+            }) {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve stroke geometry on layer {}",
+                    n.id
+                )));
             }
             m.insert("strokePaints".into(), Value::Array(stroke_paints));
             m.insert("strokeWeight".into(), json!(first.width.max(0.)));
@@ -2098,8 +2194,9 @@ impl<'a> FigExporter<'a> {
 
         // Export Settings
         if !n.export_settings.is_empty() {
-            let format_fields: Option<Vec<Value>> = crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
-                .and_then(|raw| serde_json::from_str(raw).ok());
+            let format_fields: Option<Vec<Value>> =
+                crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
+                    .and_then(|raw| serde_json::from_str(raw).ok());
             let exps: Vec<Value> = n
                 .export_settings
                 .iter()
@@ -2111,20 +2208,32 @@ impl<'a> FigExporter<'a> {
                         "svg" => "SVG",
                         "pdf" => "PDF",
                         _ => {
-                            self.omitted_preset_formats.insert(es.format.to_ascii_uppercase());
+                            self.omitted_preset_formats
+                                .insert(es.format.to_ascii_uppercase());
                             return None;
                         }
                     };
                     let constraint = if es.scale == 0. {
                         let fields = format_fields
                             .as_ref()
-                            .and_then(|list| list.iter().find(|entry| entry["index"].as_u64() == Some(index as u64)))
+                            .and_then(|list| {
+                                list.iter()
+                                    .find(|entry| entry["index"].as_u64() == Some(index as u64))
+                            })
                             .and_then(|entry| entry.get("fields"));
-                        let abs = fields.and_then(|f| f.get("absoluteSize")).and_then(Value::as_f64);
-                        let stype = fields.and_then(|f| f.get("visibleScaleType")).and_then(Value::as_u64);
+                        let abs = fields
+                            .and_then(|f| f.get("absoluteSize"))
+                            .and_then(Value::as_f64);
+                        let stype = fields
+                            .and_then(|f| f.get("visibleScaleType"))
+                            .and_then(Value::as_u64);
                         match (stype, abs) {
-                            (Some(1), Some(px)) if px > 0. => json!({ "type": "CONTENT_WIDTH", "value": px }),
-                            (Some(2), Some(px)) if px > 0. => json!({ "type": "CONTENT_HEIGHT", "value": px }),
+                            (Some(1), Some(px)) if px > 0. => {
+                                json!({ "type": "CONTENT_WIDTH", "value": px })
+                            }
+                            (Some(2), Some(px)) if px > 0. => {
+                                json!({ "type": "CONTENT_HEIGHT", "value": px })
+                            }
                             _ => json!({ "type": "CONTENT_SCALE", "value": es.scale }),
                         }
                     } else {
@@ -2224,7 +2333,10 @@ impl<'a> FigExporter<'a> {
                             .as_str()
                             .and_then(|tid| self.node_guids.get(tid).copied())
                             .unwrap_or((u32::MAX, u32::MAX));
-                        ("INSTANCE_SWAP", json!({ "guidValue": guid_json(target_gid) }))
+                        (
+                            "INSTANCE_SWAP",
+                            json!({ "guidValue": guid_json(target_gid) }),
+                        )
                     }
                 };
                 defs.push(json!({
@@ -2259,7 +2371,9 @@ impl<'a> FigExporter<'a> {
                             .iter()
                             .any(|t| t == target_key || t == node_id));
                 if matches_target
-                    && let Some(&p_gid) = self.prop_guids.get(&(comp_root_id.to_string(), prop_id.clone()))
+                    && let Some(&p_gid) = self
+                        .prop_guids
+                        .get(&(comp_root_id.to_string(), prop_id.clone()))
                 {
                     let field = match prop.kind {
                         PropertyKind::Boolean => "VISIBLE",
@@ -2274,7 +2388,9 @@ impl<'a> FigExporter<'a> {
             }
             for (slot_id, slot) in &comp.slots {
                 if (slot.target_key == target_key || slot.target_key == node_id)
-                    && let Some(&s_gid) = self.slot_guids.get(&(comp_root_id.to_string(), slot_id.clone()))
+                    && let Some(&s_gid) = self
+                        .slot_guids
+                        .get(&(comp_root_id.to_string(), slot_id.clone()))
                 {
                     refs.push(json!({
                         "defID": guid_json(s_gid),
@@ -2310,7 +2426,8 @@ impl<'a> FigExporter<'a> {
             ) {
                 export_overrides.entry(path).or_default().extend(fields);
             }
-            let overrides = self.encode_instance_overrides(&inst.component_id, &export_overrides)?;
+            let overrides =
+                self.encode_instance_overrides(&inst.component_id, &export_overrides)?;
             m.insert(
                 "symbolData".into(),
                 json!({
@@ -2326,7 +2443,8 @@ impl<'a> FigExporter<'a> {
                 for (prop_id, val) in &inst.property_values {
                     if let (Some(prop), Some(&p_gid)) = (
                         comp.properties.get(prop_id),
-                        self.prop_guids.get(&(inst.component_id.clone(), prop_id.clone())),
+                        self.prop_guids
+                            .get(&(inst.component_id.clone(), prop_id.clone())),
                     ) {
                         let cval = match prop.kind {
                             PropertyKind::Boolean => {
@@ -2458,11 +2576,19 @@ impl<'a> FigExporter<'a> {
                     weight
                 };
                 let hint_style = fig_style_name(hint_weight, hint_italic);
-                let family = hint.split('-').next().filter(|f| !f.trim().is_empty()).unwrap_or(hint);
+                let family = hint
+                    .split('-')
+                    .next()
+                    .filter(|f| !f.trim().is_empty())
+                    .unwrap_or(hint);
                 let candidate = Name {
                     family: family.trim().to_owned(),
                     style: hint_style.into(),
-                    postscript: if hint.contains(' ') { String::new() } else { hint.to_owned() },
+                    postscript: if hint.contains(' ') {
+                        String::new()
+                    } else {
+                        hint.to_owned()
+                    },
                 };
                 if candidate.valid() {
                     return candidate;
@@ -2517,7 +2643,10 @@ impl<'a> FigExporter<'a> {
         };
         m.insert("textAutoResize".into(), json!(auto_resize));
         if let Some(px) = style.line_height_pixels {
-            m.insert("lineHeight".into(), json!({ "units": "PIXELS", "value": px }));
+            m.insert(
+                "lineHeight".into(),
+                json!({ "units": "PIXELS", "value": px }),
+            );
         } else {
             m.insert(
                 "lineHeight".into(),
@@ -2572,7 +2701,10 @@ impl<'a> FigExporter<'a> {
                     .then_some((style.variations.len(), style.weight))
             });
         if weight.is_some() || !style.variations.is_empty() {
-            m.insert("fontVariations".into(), font_variations(&style.variations, weight)?);
+            m.insert(
+                "fontVariations".into(),
+                font_variations(&style.variations, weight)?,
+            );
         }
 
         let mut td = Map::new();
@@ -2596,9 +2728,12 @@ impl<'a> FigExporter<'a> {
                 let id = run.font_id.as_deref().unwrap_or(&style.font_id);
                 let run_has_wght = self.font_has_wght(id);
                 let weight = weights.position(run).zip(run.weight).or_else(|| {
-                    run.weight
-                        .filter(|_| run_has_wght)
-                        .map(|w| (run.variations.as_deref().unwrap_or(&style.variations).len(), w))
+                    run.weight.filter(|_| run_has_wght).map(|w| {
+                        (
+                            run.variations.as_deref().unwrap_or(&style.variations).len(),
+                            w,
+                        )
+                    })
                 });
                 if weight.is_some() || run.variations.is_some() {
                     let axes = run.variations.as_deref().unwrap_or(&style.variations);
@@ -2614,15 +2749,30 @@ impl<'a> FigExporter<'a> {
                     .filter(|name| font_source.is_none_or(|s| !s.resolved.contains(*name)));
                 // With an attested base, a clear or an explicit numeric axis
                 // needs no new FontName. Keep an absent override inherited.
-                let inherits = original.is_none() && weights.names.layer.is_some()
-                    && id == style.font_id && !run.italic &&
-                    (weight.is_some() || run.weight.is_none() ||
-                        run.weight == super::style_weight(&base.style));
-                if !inherits && (original.is_some() || run.font_id.is_some() || run.weight.is_some() || run.italic) {
+                let inherits = original.is_none()
+                    && weights.names.layer.is_some()
+                    && id == style.font_id
+                    && !run.italic
+                    && (weight.is_some()
+                        || run.weight.is_none()
+                        || run.weight == super::style_weight(&base.style));
+                if !inherits
+                    && (original.is_some()
+                        || run.font_id.is_some()
+                        || run.weight.is_some()
+                        || run.italic)
+                {
                     let run_weight = run.weight.unwrap_or(style.weight);
                     let fstyle = fig_style_name(run_weight, run.italic);
-                    let name = if original.is_none() && id == style.font_id && weights.names.layer.is_some() {
-                        super::face::Name { family: base.family.clone(), style: fstyle.into(), postscript:String::new() }
+                    let name = if original.is_none()
+                        && id == style.font_id
+                        && weights.names.layer.is_some()
+                    {
+                        super::face::Name {
+                            family: base.family.clone(),
+                            style: fstyle.into(),
+                            postscript: String::new(),
+                        }
                     } else {
                         self.selected_face(id, original, run_hint, run_weight, run.italic)
                     };
@@ -2649,7 +2799,10 @@ impl<'a> FigExporter<'a> {
                     entry.insert("textDecoration".into(), json!("STRIKETHROUGH"));
                 }
                 if let Some(ls) = run.letter_spacing {
-                    entry.insert("letterSpacing".into(), json!({ "units": "PIXELS", "value": ls }));
+                    entry.insert(
+                        "letterSpacing".into(),
+                        json!({ "units": "PIXELS", "value": ls }),
+                    );
                 }
                 if let Some(lh) = run.line_height {
                     entry.insert(
@@ -2670,7 +2823,10 @@ impl<'a> FigExporter<'a> {
                     entry.insert("textCase".into(), json!(fcase));
                 }
                 if let Some(url) = &run.link {
-                    entry.insert("hyperlink".into(), json!({ "url": url, "openInNewTab": true }));
+                    entry.insert(
+                        "hyperlink".into(),
+                        json!({ "url": url, "openInNewTab": true }),
+                    );
                 }
                 if let Some(run_feats) = run.features.as_deref().filter(|fs| !fs.is_empty()) {
                     encode_open_type(run_feats, &mut entry);
@@ -2779,8 +2935,11 @@ impl<'a> FigExporter<'a> {
                             .get(&(node_id.to_string(), false, ci))
                             .copied()
                             .unwrap_or_else(|| self.alloc_guid(2));
-                        col_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ci) }));
-                        col_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(ct) }));
+                        col_pos
+                            .push(json!({ "id": guid_json(tgid), "position": position_key(ci) }));
+                        col_sz.push(
+                            json!({ "id": guid_json(tgid), "trackSize": track_size_json(ct) }),
+                        );
                     }
                     let row_count = if !l.grid_rows.is_empty() {
                         l.grid_rows.len()
@@ -2812,8 +2971,11 @@ impl<'a> FigExporter<'a> {
                             .get(&(node_id.to_string(), true, ri))
                             .copied()
                             .unwrap_or_else(|| self.alloc_guid(2));
-                        row_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ri) }));
-                        row_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(rt) }));
+                        row_pos
+                            .push(json!({ "id": guid_json(tgid), "position": position_key(ri) }));
+                        row_sz.push(
+                            json!({ "id": guid_json(tgid), "trackSize": track_size_json(rt) }),
+                        );
                     }
                     m.insert("gridColumns".into(), json!({ "entries": col_pos }));
                     m.insert("gridRows".into(), json!({ "entries": row_pos }));
@@ -2886,16 +3048,18 @@ impl<'a> FigExporter<'a> {
                         {
                             m.insert("gridRowAnchor".into(), guid_json(rgid));
                         }
-                        let h_align = if s.width == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                            "STRETCH"
-                        } else {
-                            grid_child_align_enum(s.align_self)
-                        };
-                        let v_align = if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                            "STRETCH"
-                        } else {
-                            grid_child_align_enum(s.align_self)
-                        };
+                        let h_align =
+                            if s.width == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
+                                "STRETCH"
+                            } else {
+                                grid_child_align_enum(s.align_self)
+                            };
+                        let v_align =
+                            if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
+                                "STRETCH"
+                            } else {
+                                grid_child_align_enum(s.align_self)
+                            };
                         m.insert("gridChildHorizontalAlign".into(), json!(h_align));
                         m.insert("gridChildVerticalAlign".into(), json!(v_align));
                     }
@@ -2992,12 +3156,18 @@ impl<'a> FigExporter<'a> {
                 },
             });
             if vfield == "TEXT_DATA" {
-                entry.as_object_mut().unwrap().insert("nodeField".into(), json!(42u64));
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("nodeField".into(), json!(42u64));
             }
             entries.push(entry);
         }
         if !entries.is_empty() {
-            m.insert("variableConsumptionMap".into(), json!({ "entries": entries }));
+            m.insert(
+                "variableConsumptionMap".into(),
+                json!({ "entries": entries }),
+            );
         }
     }
 
@@ -3010,7 +3180,10 @@ impl<'a> FigExporter<'a> {
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
                 continue;
             };
-            let Some(&mode_gid) = self.var_mode_guids.get(&(col_id.clone(), mode_name.clone())) else {
+            let Some(&mode_gid) = self
+                .var_mode_guids
+                .get(&(col_id.clone(), mode_name.clone()))
+            else {
                 continue;
             };
             entries.push(json!({
@@ -3063,10 +3236,20 @@ impl<'a> FigExporter<'a> {
     ) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for (path, fields) in overrides {
-            let guids = self.resolve_override_guid_path(comp_id, path)
-                .ok_or_else(|| Error::Unsupported(format!("FIG cannot locate component override {path}")))?;
-            if let Some(key) = fields.keys().find(|k| !matches!(k.as_str(), "name" | "visible" | "opacity" | "text" | "swapComponent" | "fills")) {
-                return Err(Error::Unsupported(format!("FIG cannot preserve component override {path}.{key}")));
+            let guids = self
+                .resolve_override_guid_path(comp_id, path)
+                .ok_or_else(|| {
+                    Error::Unsupported(format!("FIG cannot locate component override {path}"))
+                })?;
+            if let Some(key) = fields.keys().find(|k| {
+                !matches!(
+                    k.as_str(),
+                    "name" | "visible" | "opacity" | "text" | "swapComponent" | "fills"
+                )
+            }) {
+                return Err(Error::Unsupported(format!(
+                    "FIG cannot preserve component override {path}.{key}"
+                )));
             }
             let mut ov = Map::new();
             ov.insert("guidPath".into(), json!({ "guids": guids }));
@@ -3105,11 +3288,16 @@ impl<'a> FigExporter<'a> {
         Ok(out)
     }
 
-    fn encode_prototype_interactions(&mut self, interactions: &[Interaction]) -> Result<Vec<Value>, Error> {
+    fn encode_prototype_interactions(
+        &mut self,
+        interactions: &[Interaction],
+    ) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for inter in interactions {
             if inter.end_actions.as_ref().is_some_and(|a| !a.is_empty()) || inter.key.is_some() {
-                return Err(Error::Unsupported("FIG export cannot preserve this prototype key or end action".into()));
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve this prototype key or end action".into(),
+                ));
             }
             let (itype, maintained) = match inter.trigger.as_str() {
                 "click" => ("ON_CLICK", false),
@@ -3121,7 +3309,11 @@ impl<'a> FigExporter<'a> {
                 "mouse-down" => ("MOUSE_DOWN", false),
                 "mouse-up" => ("MOUSE_UP", false),
                 "drag" => ("DRAG", false),
-                trigger => return Err(Error::Unsupported(format!("FIG export cannot preserve {trigger} trigger"))),
+                trigger => {
+                    return Err(Error::Unsupported(format!(
+                        "FIG export cannot preserve {trigger} trigger"
+                    )));
+                }
             };
             let mut event = Map::new();
             event.insert("interactionType".into(), json!(itype));
@@ -3135,7 +3327,9 @@ impl<'a> FigExporter<'a> {
                 );
             }
             let mut actions = self.prototype_actions(&inter.actions)?;
-            if actions.is_empty() { continue; }
+            if actions.is_empty() {
+                continue;
+            }
             if let Some(guard) = &inter.condition {
                 // The wire representation adds an if and three expression
                 // nodes. Report an unrepresentable guard before encoding it.
@@ -3144,12 +3338,18 @@ impl<'a> FigExporter<'a> {
                     .map_err(|message| Error::Unsupported(format!("FIG prototype guard: {message}")))?;
                 let expr = Expr::Binary {
                     op: "eq".into(),
-                    left: Box::new(Expr::Variable { id: guard.variable.clone() }),
-                    right: Box::new(Expr::Literal { value: guard.equals.clone() }),
+                    left: Box::new(Expr::Variable {
+                        id: guard.variable.clone(),
+                    }),
+                    right: Box::new(Expr::Literal {
+                        value: guard.equals.clone(),
+                    }),
                 };
-                actions = vec![json!({ "connectionType": "CONDITIONAL", "conditionalActions": [{
+                actions = vec![
+                    json!({ "connectionType": "CONDITIONAL", "conditionalActions": [{
                     "condition": self.prototype_expr(&expr)?, "actions": actions
-                }] })];
+                }] }),
+                ];
             }
             let igid = self.alloc_guid(2);
             out.push(json!({
@@ -3182,39 +3382,65 @@ impl<'a> FigExporter<'a> {
     }
 
     fn prototype_expr(&self, expr: &Expr) -> Result<Value, Error> {
-        let invalid = || Error::Unsupported("FIG export cannot preserve prototype expression".into());
+        let invalid =
+            || Error::Unsupported("FIG export cannot preserve prototype expression".into());
         let (function, resolved, arguments) = match expr {
             Expr::Literal { value } => return prototype_literal(value).ok_or_else(invalid),
             Expr::Variable { id } => {
                 let guid = self.var_guids.get(id).ok_or_else(invalid)?;
-                let variable = self.doc.design_system.as_ref().and_then(|s| s.variables.get(id)).ok_or_else(invalid)?;
+                let variable = self
+                    .doc
+                    .design_system
+                    .as_ref()
+                    .and_then(|s| s.variables.get(id))
+                    .ok_or_else(invalid)?;
                 let resolved = match variable.kind.as_str() {
-                    "number" => "FLOAT", "string" => "STRING", "boolean" => "BOOLEAN", _ => return Err(invalid()),
+                    "number" => "FLOAT",
+                    "string" => "STRING",
+                    "boolean" => "BOOLEAN",
+                    _ => return Err(invalid()),
                 };
-                return Ok(json!({ "dataType": "ALIAS", "resolvedDataType": resolved, "value": { "alias": { "guid": guid_json(*guid) } } }));
+                return Ok(
+                    json!({ "dataType": "ALIAS", "resolvedDataType": resolved, "value": { "alias": { "guid": guid_json(*guid) } } }),
+                );
             }
             Expr::Unary { op, arg } => {
                 let (name, kind) = match op.as_str() {
-                    "not" => ("NOT", "BOOLEAN"), "negate" => ("NEGATE", "FLOAT"), _ => return Err(invalid()),
+                    "not" => ("NOT", "BOOLEAN"),
+                    "negate" => ("NEGATE", "FLOAT"),
+                    _ => return Err(invalid()),
                 };
                 (name, kind, vec![self.prototype_expr(arg)?])
             }
             Expr::Binary { op, left, right } => {
                 let (name, kind) = match op.as_str() {
-                    "add" => ("ADDITION", "FLOAT"), "concat" => ("ADDITION", "STRING"),
-                    "subtract" => ("SUBTRACTION", "FLOAT"), "multiply" => ("MULTIPLY", "FLOAT"),
-                    "divide" => ("DIVIDE", "FLOAT"), "eq" => ("EQUALS", "BOOLEAN"),
-                    "ne" => ("NOT_EQUAL", "BOOLEAN"), "lt" => ("LESS_THAN", "BOOLEAN"),
-                    "lte" => ("LESS_THAN_OR_EQUAL", "BOOLEAN"), "gt" => ("GREATER_THAN", "BOOLEAN"),
-                    "gte" => ("GREATER_THAN_OR_EQUAL", "BOOLEAN"), "and" => ("AND", "BOOLEAN"),
-                    "or" => ("OR", "BOOLEAN"), _ => return Err(invalid()),
+                    "add" => ("ADDITION", "FLOAT"),
+                    "concat" => ("ADDITION", "STRING"),
+                    "subtract" => ("SUBTRACTION", "FLOAT"),
+                    "multiply" => ("MULTIPLY", "FLOAT"),
+                    "divide" => ("DIVIDE", "FLOAT"),
+                    "eq" => ("EQUALS", "BOOLEAN"),
+                    "ne" => ("NOT_EQUAL", "BOOLEAN"),
+                    "lt" => ("LESS_THAN", "BOOLEAN"),
+                    "lte" => ("LESS_THAN_OR_EQUAL", "BOOLEAN"),
+                    "gt" => ("GREATER_THAN", "BOOLEAN"),
+                    "gte" => ("GREATER_THAN_OR_EQUAL", "BOOLEAN"),
+                    "and" => ("AND", "BOOLEAN"),
+                    "or" => ("OR", "BOOLEAN"),
+                    _ => return Err(invalid()),
                 };
-                (name, kind, vec![self.prototype_expr(left)?, self.prototype_expr(right)?])
+                (
+                    name,
+                    kind,
+                    vec![self.prototype_expr(left)?, self.prototype_expr(right)?],
+                )
             }
         };
-        Ok(json!({ "dataType": "EXPRESSION", "resolvedDataType": resolved, "value": {
+        Ok(
+            json!({ "dataType": "EXPRESSION", "resolvedDataType": resolved, "value": {
             "expressionValue": { "expressionFunction": function, "expressionArguments": arguments }
-        } }))
+        } }),
+        )
     }
 
     fn encode_prototype_action(&self, a: &Action) -> Option<Value> {
@@ -3285,9 +3511,14 @@ impl<'a> FigExporter<'a> {
                 }
             }
             "set-variable" => {
-                let var_id = a.target_variable.as_deref()
-                    .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str()).or(a.target.as_deref());
-                let mode = a.target_variable_mode_id.as_deref()
+                let var_id = a
+                    .target_variable
+                    .as_deref()
+                    .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str())
+                    .or(a.target.as_deref());
+                let mode = a
+                    .target_variable_mode_id
+                    .as_deref()
                     .or_else(|| a.target_variable_data.as_ref()?.get("modeId")?.as_str());
                 if var_id.is_none()
                     && let Some(col_id) = a
@@ -3297,11 +3528,15 @@ impl<'a> FigExporter<'a> {
                     && let Some(mode) = mode
                     && let (Some(&cgid), Some(&mgid)) = (
                         self.var_col_guids.get(col_id),
-                        self.var_mode_guids.get(&(col_id.to_string(), mode.to_string())),
+                        self.var_mode_guids
+                            .get(&(col_id.to_string(), mode.to_string())),
                     )
                 {
                     m.insert("connectionType".into(), json!("SET_VARIABLE_MODE"));
-                    m.insert("targetVariableSetID".into(), json!({ "guid": guid_json(cgid) }));
+                    m.insert(
+                        "targetVariableSetID".into(),
+                        json!({ "guid": guid_json(cgid) }),
+                    );
                     m.insert("targetVariableModeID".into(), guid_json(mgid));
                 } else if let Some(vid) = var_id
                     && let Some(&vgid) = self.var_guids.get(vid)
@@ -3310,7 +3545,9 @@ impl<'a> FigExporter<'a> {
                     m.insert("targetVariableID".into(), guid_json(vgid));
                     if let Some(mode) = mode {
                         let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
-                        let mode_guid = self.var_mode_guids.get(&(variable.collection.clone(), mode.to_owned()))?;
+                        let mode_guid = self
+                            .var_mode_guids
+                            .get(&(variable.collection.clone(), mode.to_owned()))?;
                         m.insert("targetVariableModeID".into(), guid_json(*mode_guid));
                     }
                     let vdata = if let Some(expr) = &a.expression {
@@ -3342,7 +3579,10 @@ impl<'a> FigExporter<'a> {
             _ => "SMART_ANIMATE",
         };
         m.insert("transitionType".into(), json!(ttype));
-        m.insert("transitionDuration".into(), json!(a.duration_ms as f64 / 1000.0));
+        m.insert(
+            "transitionDuration".into(),
+            json!(a.duration_ms as f64 / 1000.0),
+        );
         let easing = match a.easing_curve.as_deref() {
             Some("ease-in") => "IN_CUBIC",
             Some("ease-out") => "OUT_CUBIC",
@@ -3383,933 +3623,6 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct ExportSchemaFeatures {
-    extended_text: bool,
-    open_type: bool,
-    internal_pages: bool,
-    spatial_3d: bool,
-    progressive_blur: bool,
-    dynamic_stroke: bool,
-    variable_width: bool,
-    slots: bool,
-}
-
-fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
-    let ExportSchemaFeatures {
-        extended_text,
-        open_type,
-        internal_pages,
-        spatial_3d,
-        progressive_blur,
-        dynamic_stroke,
-        variable_width,
-        slots,
-    } = features;
-    let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
-        ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
-        ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
-        (
-            "NodeType",
-            0,
-            vec![
-                ("NONE", "", false),
-                ("DOCUMENT", "", false),
-                ("CANVAS", "", false),
-                ("GROUP", "", false),
-                ("FRAME", "", false),
-                ("BOOLEAN_OPERATION", "", false),
-                ("VECTOR", "", false),
-                ("STAR", "", false),
-                ("LINE", "", false),
-                ("ELLIPSE", "", false),
-                ("RECTANGLE", "", false),
-                ("REGULAR_POLYGON", "", false),
-                ("ROUNDED_RECTANGLE", "", false),
-                ("TEXT", "", false),
-                ("SLICE", "", false),
-                ("SYMBOL", "", false),
-                ("INSTANCE", "", false),
-                ("STICKY", "", false),
-                ("SHAPE_WITH_TEXT", "", false),
-                ("CONNECTOR", "", false),
-                ("CODE_BLOCK", "", false),
-                ("WIDGET", "", false),
-                ("STAMP", "", false),
-                ("MEDIA", "", false),
-                ("HIGHLIGHT", "", false),
-                ("SECTION", "", false),
-                ("SECTION_OVERLAY", "", false),
-                ("WASHI_TAPE", "", false),
-                ("VARIABLE", "", false),
-                ("TABLE", "", false),
-                ("TABLE_CELL", "", false),
-                ("VARIABLE_SET", "", false),
-            ],
-        ),
-        (
-            "BlendMode",
-            0,
-            vec![
-                ("PASS_THROUGH", "", false),
-                ("NORMAL", "", false),
-                ("DARKEN", "", false),
-                ("MULTIPLY", "", false),
-                ("LINEAR_BURN", "", false),
-                ("COLOR_BURN", "", false),
-                ("LIGHTEN", "", false),
-                ("SCREEN", "", false),
-                ("LINEAR_DODGE", "", false),
-                ("COLOR_DODGE", "", false),
-                ("OVERLAY", "", false),
-                ("SOFT_LIGHT", "", false),
-                ("HARD_LIGHT", "", false),
-                ("DIFFERENCE", "", false),
-                ("EXCLUSION", "", false),
-                ("HUE", "", false),
-                ("SATURATION", "", false),
-                ("COLOR", "", false),
-                ("LUMINOSITY", "", false),
-            ],
-        ),
-        (
-            "PaintType",
-            0,
-            vec![
-                ("SOLID", "", false),
-                ("GRADIENT_LINEAR", "", false),
-                ("GRADIENT_RADIAL", "", false),
-                ("GRADIENT_ANGULAR", "", false),
-                ("GRADIENT_DIAMOND", "", false),
-                ("IMAGE", "", false),
-                ("VIDEO", "", false),
-            ],
-        ),
-        (
-            "ImageScaleMode",
-            0,
-            vec![("STRETCH", "", false), ("FIT", "", false), ("FILL", "", false), ("TILE", "", false)],
-        ),
-        ("PatternTileType", 0, vec![("RECTANGULAR", "", false), ("HORIZONTAL_HEXAGONAL", "", false), ("VERTICAL_HEXAGONAL", "", false)]),
-        ("PatternAlignment", 0, vec![("START", "", false), ("CENTER", "", false), ("END", "", false)]),
-        (
-            "EffectType",
-            0,
-            vec![
-                ("INNER_SHADOW", "", false),
-                ("DROP_SHADOW", "", false),
-                ("FOREGROUND_BLUR", "", false),
-                ("BACKGROUND_BLUR", "", false),
-                ("GRAIN", "", false),
-                ("NOISE", "", false),
-                ("GLASS", "", false),
-            ],
-        ),
-        (
-            "NoiseType",
-            0,
-            vec![("MULTITONE", "", false), ("MONOTONE", "", false), ("DUOTONE", "", false)],
-        ),
-        ("WindingRule", 0, vec![("NONZERO", "", false), ("ODD", "", false)]),
-        ("MaskType", 0, vec![("ALPHA", "", false), ("OUTLINE", "", false), ("LUMINANCE", "", false)]),
-        ("StrokeAlign", 0, vec![("CENTER", "", false), ("INSIDE", "", false), ("OUTSIDE", "", false)]),
-        (
-            "StrokeCap",
-            0,
-            vec![
-                ("NONE", "", false),
-                ("ROUND", "", false),
-                ("SQUARE", "", false),
-                ("ARROW_LINES", "", false),
-                ("ARROW_EQUILATERAL", "", false),
-                ("DIAMOND_FILLED", "", false),
-                ("TRIANGLE_FILLED", "", false),
-                ("CIRCLE_FILLED", "", false),
-            ],
-        ),
-        ("StrokeJoin", 0, vec![("MITER", "", false), ("BEVEL", "", false), ("ROUND", "", false)]),
-        (
-            "BooleanOperation",
-            0,
-            vec![("UNION", "", false), ("INTERSECT", "", false), ("SUBTRACT", "", false), ("XOR", "", false)],
-        ),
-        (
-            "ConstraintType",
-            0,
-            vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false), ("SCALE", "", false)],
-        ),
-        ("StackMode", 0, vec![("NONE", "", false), ("HORIZONTAL", "", false), ("VERTICAL", "", false), ("GRID", "", false)]),
-        ("StackSize", 0, vec![("FIXED", "", false), ("RESIZE_TO_FIT", "", false), ("RESIZE_TO_FIT_WITH_IMPLICIT_SIZE", "", false)]),
-        (
-            "StackJustify",
-            0,
-            vec![
-                ("MIN", "", false),
-                ("CENTER", "", false),
-                ("MAX", "", false),
-                ("SPACE_EVENLY", "", false),
-                ("SPACE_BETWEEN", "", false),
-                ("SPACE_AROUND", "", false),
-            ],
-        ),
-        ("StackAlign", 0, vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("BASELINE", "", false)]),
-        ("StackCounterAlign", 0, vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false), ("AUTO", "", false)]),
-        ("StackCounterAlignContent", 0, vec![("AUTO", "", false), ("SPACE_BETWEEN", "", false)]),
-        ("StackWrap", 0, vec![("NO_WRAP", "", false), ("WRAP", "", false)]),
-        ("StackPositioning", 0, vec![("AUTO", "", false), ("ABSOLUTE", "", false)]),
-        ("GridTrackSizingType", 0, vec![("FLEX", "", false), ("FIXED", "", false), ("HUG", "", false)]),
-        ("GridChildAlign", 0, vec![("AUTO", "", false), ("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false)]),
-        ("TextAlignHorizontal", 0, vec![("LEFT", "", false), ("CENTER", "", false), ("RIGHT", "", false), ("JUSTIFIED", "", false)]),
-        ("TextAlignVertical", 0, vec![("TOP", "", false), ("CENTER", "", false), ("BOTTOM", "", false)]),
-        ("TextAutoResize", 0, vec![("NONE", "", false), ("WIDTH_AND_HEIGHT", "", false), ("HEIGHT", "", false)]),
-        (
-            "TextCase",
-            0,
-            vec![
-                ("ORIGINAL", "", false),
-                ("UPPER", "", false),
-                ("LOWER", "", false),
-                ("TITLE", "", false),
-                ("SMALL_CAPS", "", false),
-                ("SMALL_CAPS_FORCED", "", false),
-            ],
-        ),
-        ("TextDecoration", 0, vec![("NONE", "", false), ("UNDERLINE", "", false), ("STRIKETHROUGH", "", false)]),
-        ("TextTruncation", 0, vec![("DISABLED", "", false), ("ENDING", "", false)]),
-        ("NumberUnits", 0, vec![("RAW", "", false), ("PIXELS", "", false), ("PERCENT", "", false)]),
-        ("LineType", 0, vec![("PLAIN", "", false), ("ORDERED_LIST", "", false), ("UNORDERED_LIST", "", false)]),
-        ("Axis", 0, vec![("X", "", false), ("Y", "", false)]),
-        ("LayoutGridType", 0, vec![("MIN", "", false), ("CENTER", "", false), ("STRETCH", "", false), ("MAX", "", false)]),
-        ("LayoutGridPattern", 0, vec![("STRIPES", "", false), ("GRID", "", false)]),
-        ("ImageType", 0, vec![("PNG", "", false), ("JPG", "", false), ("SVG", "", false), ("PDF", "", false)]),
-        ("ExportConstraintType", 0, vec![("CONTENT_SCALE", "", false), ("CONTENT_WIDTH", "", false), ("CONTENT_HEIGHT", "", false)]),
-        ("ScrollDirection", 0, vec![("NONE", "", false), ("HORIZONTAL", "", false), ("VERTICAL", "", false), ("BOTH", "", false)]),
-        ("ScrollBehavior", 0, vec![("SCROLLS", "", false), ("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME", "", false), ("STICKY_SCROLLS", "", false)]),
-        ("ComponentPropType", 0, vec![("BOOL", "", false), ("TEXT", "", false), ("INSTANCE_SWAP", "", false), ("VARIANT", "", false)]),
-        ("ComponentPropNodeField", 0, vec![("VISIBLE", "", false), ("TEXT_DATA", "", false), ("OVERRIDDEN_SYMBOL_ID", "", false)]),
-        ("VariableDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("ALIAS", "", false), ("COLOR", "", false), ("EXPRESSION", "", false)]),
-        ("VariableResolvedDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("COLOR", "", false)]),
-        (
-            "VariableField",
-            0,
-            vec![
-                ("MISSING", "", false),
-                ("CORNER_RADIUS", "", false),
-                ("PARAGRAPH_SPACING", "", false),
-                ("PARAGRAPH_INDENT", "", false),
-                ("STROKE_WEIGHT", "", false),
-                ("STACK_SPACING", "", false),
-                ("STACK_PADDING_LEFT", "", false),
-                ("STACK_PADDING_TOP", "", false),
-                ("STACK_PADDING_RIGHT", "", false),
-                ("STACK_PADDING_BOTTOM", "", false),
-                ("VISIBLE", "", false),
-                ("TEXT_DATA", "", false),
-                ("WIDTH", "", false),
-                ("HEIGHT", "", false),
-                ("RECTANGLE_TOP_LEFT_CORNER_RADIUS", "", false),
-                ("RECTANGLE_TOP_RIGHT_CORNER_RADIUS", "", false),
-                ("RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS", "", false),
-                ("RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS", "", false),
-                ("BORDER_TOP_WEIGHT", "", false),
-                ("BORDER_BOTTOM_WEIGHT", "", false),
-                ("BORDER_LEFT_WEIGHT", "", false),
-                ("BORDER_RIGHT_WEIGHT", "", false),
-                ("VARIANT_PROPERTIES", "", false),
-                ("STACK_COUNTER_SPACING", "", false),
-                ("MIN_WIDTH", "", false),
-                ("MAX_WIDTH", "", false),
-                ("MIN_HEIGHT", "", false),
-                ("MAX_HEIGHT", "", false),
-                ("FONT_FAMILY", "", false),
-                ("FONT_STYLE", "", false),
-                ("FONT_VARIATIONS", "", false),
-                ("OPACITY", "", false),
-                ("FONT_SIZE", "", false),
-                ("LETTER_SPACING", "", false),
-                ("LINE_HEIGHT", "", false),
-            ],
-        ),
-        (
-            "InteractionType",
-            0,
-            vec![
-                ("ON_CLICK", "", false),
-                ("AFTER_TIMEOUT", "", false),
-                ("ON_HOVER", "", false),
-                ("MOUSE_DOWN", "", false),
-                ("MOUSE_UP", "", false),
-                ("ON_PRESS", "", false),
-                ("DRAG", "", false),
-                ("ON_KEY_DOWN", "", false),
-                ("MOUSE_ENTER", "", false),
-                ("MOUSE_LEAVE", "", false),
-            ],
-        ),
-        (
-            "ConnectionType",
-            0,
-            vec![
-                ("NONE", "", false),
-                ("INTERNAL_NODE", "", false),
-                ("URL", "", false),
-                ("BACK", "", false),
-                ("CLOSE", "", false),
-                ("SET_VARIABLE", "", false),
-                ("UPDATE_MEDIA_RUNTIME", "", false),
-                ("CONDITIONAL", "", false),
-                ("SET_VARIABLE_MODE", "", false),
-            ],
-        ),
-        ("NavigationType", 0, vec![("NAVIGATE", "", false), ("OVERLAY", "", false), ("SWAP", "", false), ("SWAP_STATE", "", false), ("SCROLL_TO", "", false)]),
-        (
-            "TransitionType",
-            0,
-            vec![
-                ("INSTANT_TRANSITION", "", false),
-                ("DISSOLVE", "", false),
-                ("SLIDE_FROM_LEFT", "", false),
-                ("SLIDE_FROM_RIGHT", "", false),
-                ("SLIDE_FROM_TOP", "", false),
-                ("SLIDE_FROM_BOTTOM", "", false),
-                ("SMART_ANIMATE", "", false),
-            ],
-        ),
-        ("EasingType", 0, vec![("IN_CUBIC", "", false), ("OUT_CUBIC", "", false), ("INOUT_CUBIC", "", false), ("LINEAR", "", false), ("SPRING", "", false)]),
-        (
-            "MediaAction",
-            0,
-            vec![
-                ("PLAY", "", false),
-                ("PAUSE", "", false),
-                ("TOGGLE_PLAY_PAUSE", "", false),
-                ("MUTE", "", false),
-                ("UNMUTE", "", false),
-                ("TOGGLE_MUTE_UNMUTE", "", false),
-                ("SKIP_FORWARD", "", false),
-                ("SKIP_BACKWARD", "", false),
-                ("SKIP_TO", "", false),
-                ("STOP", "", false),
-            ],
-        ),
-        // Structs (kind = 1)
-        ("GUID", 1, vec![("sessionID", "uint", false), ("localID", "uint", false)]),
-        ("ParentIndex", 1, vec![("guid", "GUID", false), ("position", "string", false)]),
-        ("Vector", 1, vec![("x", "float", false), ("y", "float", false)]),
-        ("Color", 1, vec![("r", "float", false), ("g", "float", false), ("b", "float", false), ("a", "float", false)]),
-        ("ColorStop", 1, vec![("color", "Color", false), ("position", "float", false)]),
-        (
-            "Matrix",
-            1,
-            vec![
-                ("m00", "float", false),
-                ("m01", "float", false),
-                ("m02", "float", false),
-                ("m10", "float", false),
-                ("m11", "float", false),
-                ("m12", "float", false),
-            ],
-        ),
-        ("Number", 1, vec![("value", "float", false), ("units", "NumberUnits", false)]),
-        ("FontName", 1, vec![("family", "string", false), ("style", "string", false), ("postscript", "string", false)]),
-        ("DocumentColorProfile", 0, vec![("LEGACY", "", false), ("SRGB", "", false), ("DISPLAY_P3", "", false)]),
-        ("Blob", 1, vec![("bytes", "byte", true)]),
-        // Messages (kind = 2)
-        ("OptionalVector", 2, vec![("value", "Vector", false)]),
-        ("Image", 2, vec![("hash", "byte", true), ("name", "string", false), ("dataBlob", "uint", false)]),
-        (
-            "PaintFilterMessage",
-            2,
-            vec![
-                ("exposure", "float", false),
-                ("contrast", "float", false),
-                ("vibrance", "float", false),
-                ("temperature", "float", false),
-                ("tint", "float", false),
-                ("highlights", "float", false),
-                ("shadows", "float", false),
-            ],
-        ),
-        ("AssetRef", 2, vec![("key", "string", false), ("version", "string", false)]),
-        ("StyleId", 2, vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)]),
-        ("VariableID", 2, vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)]),
-        ("VariableSetID", 2, vec![("guid", "GUID", false), ("assetRef", "AssetRef", false)]),
-        ("ExpressionFunction", 0, vec![
-            ("ADDITION", "", false), ("SUBTRACTION", "", false), ("RESOLVE_VARIANT", "", false),
-            ("MULTIPLY", "", false), ("DIVIDE", "", false), ("EQUALS", "", false), ("NOT_EQUAL", "", false),
-            ("LESS_THAN", "", false), ("LESS_THAN_OR_EQUAL", "", false), ("GREATER_THAN", "", false),
-            ("GREATER_THAN_OR_EQUAL", "", false), ("AND", "", false), ("OR", "", false), ("NOT", "", false),
-            ("STRINGIFY", "", false), ("TERNARY", "", false), ("VAR_MODE_LOOKUP", "", false), ("NEGATE", "", false),
-        ]),
-        ("Expression", 2, vec![("expressionFunction", "ExpressionFunction", false), ("expressionArguments", "VariableData", true)]),
-        ("ConditionalActions", 2, vec![("actions", "PrototypeAction", true), ("condition", "VariableData", false)]),
-        (
-            "VariableAnyValue",
-            2,
-            vec![
-                ("boolValue", "bool", false),
-                ("textValue", "string", false),
-                ("floatValue", "float", false),
-                ("alias", "VariableID", false),
-                ("colorValue", "Color", false),
-                ("expressionValue", "Expression", false),
-            ],
-        ),
-        (
-            "VariableData",
-            2,
-            vec![
-                ("value", "VariableAnyValue", false),
-                ("dataType", "VariableDataType", false),
-                ("resolvedDataType", "VariableResolvedDataType", false),
-            ],
-        ),
-        ("VariableSetMode", 2, vec![("id", "GUID", false), ("name", "string", false), ("sortPosition", "string", false)]),
-        ("VariableDataValuesEntry", 2, vec![("modeID", "GUID", false), ("variableData", "VariableData", false)]),
-        ("VariableDataValues", 2, vec![("entries", "VariableDataValuesEntry", true)]),
-        ("VariableDataMapEntry", 2, vec![("nodeField", "uint", false), ("variableData", "VariableData", false), ("variableField", "VariableField", false)]),
-        ("VariableDataMap", 2, vec![("entries", "VariableDataMapEntry", true)]),
-        ("VariableModeBySetMapEntry", 2, vec![("variableSetID", "VariableSetID", false), ("variableModeID", "GUID", false)]),
-        ("VariableModeBySetMap", 2, vec![("entries", "VariableModeBySetMapEntry", true)]),
-        (
-            "Paint",
-            2,
-            vec![
-                ("type", "PaintType", false),
-                ("color", "Color", false),
-                ("opacity", "float", false),
-                ("visible", "bool", false),
-                ("blendMode", "BlendMode", false),
-                ("stops", "ColorStop", true),
-                ("transform", "Matrix", false),
-                ("image", "Image", false),
-                ("imageScaleMode", "ImageScaleMode", false),
-                ("scale", "float", false),
-                ("paintFilter", "PaintFilterMessage", false),
-                ("colorVar", "VariableData", false),
-                ("rotation", "float", false),
-                ("patternSpacing", "Vector", false),
-                ("patternTileType", "PatternTileType", false),
-                ("horizontalAlignment", "PatternAlignment", false),
-                ("verticalAlignment", "PatternAlignment", false),
-            ],
-        ),
-        (
-            "Effect",
-            2,
-            vec![
-                ("type", "EffectType", false),
-                ("offset", "Vector", false),
-                ("radius", "float", false),
-                ("visible", "bool", false),
-                ("blendMode", "BlendMode", false),
-                ("spread", "float", false),
-                ("showShadowBehindNode", "bool", false),
-                ("color", "Color", false),
-                ("secondaryColor", "Color", false),
-                ("noiseSize", "Vector", false),
-                ("clipToShape", "bool", false),
-                ("density", "float", false),
-                ("noiseType", "NoiseType", false),
-                ("opacity", "float", false),
-                ("refractionRadius", "float", false),
-                ("specularAngle", "float", false),
-                ("specularIntensity", "float", false),
-                ("bevelSize", "float", false),
-                ("chromaticAberration", "float", false),
-                ("refractionIntensity", "float", false),
-                ("reflectionDistance", "float", false),
-                ("seed", "uint", false),
-            ],
-        ),
-        ("ArcData", 2, vec![("startingAngle", "float", false), ("endingAngle", "float", false), ("innerRadius", "float", false)]),
-        ("Path", 2, vec![("windingRule", "WindingRule", false), ("commandsBlob", "uint", false), ("styleID", "uint", false)]),
-        ("VectorData", 2, vec![("vectorNetworkBlob", "uint", false), ("normalizedSize", "Vector", false), ("styleOverrideTable", "NodeChange", true)]),
-        ("Hyperlink", 2, vec![("url", "string", false), ("openInNewTab", "bool", false)]),
-        (
-            "TextLineData",
-            2,
-            vec![
-                ("lineType", "LineType", false),
-                ("indentationLevel", "int", false),
-                ("isFirstLineOfList", "bool", false),
-                ("listStartOffset", "int", false),
-            ],
-        ),
-        (
-            "TextData",
-            2,
-            vec![
-                ("characters", "string", false),
-                ("characterStyleIDs", "uint", true),
-                ("styleOverrideTable", "NodeChange", true),
-                ("lines", "TextLineData", true),
-            ],
-        ),
-        (
-            "LayoutGrid",
-            2,
-            vec![
-                ("type", "LayoutGridType", false),
-                ("axis", "Axis", false),
-                ("visible", "bool", false),
-                ("numSections", "int", false),
-                ("offset", "float", false),
-                ("sectionSize", "float", false),
-                ("gutterSize", "float", false),
-                ("color", "Color", false),
-                ("pattern", "LayoutGridPattern", false),
-            ],
-        ),
-        ("ExportConstraint", 2, vec![("type", "ExportConstraintType", false), ("value", "float", false)]),
-        ("ExportSettings", 2, vec![("suffix", "string", false), ("imageType", "ImageType", false), ("constraint", "ExportConstraint", false)]),
-        ("Guide", 2, vec![("axis", "Axis", false), ("offset", "float", false), ("guid", "GUID", false)]),
-        ("GUIDPositionMapEntry", 2, vec![("id", "GUID", false), ("position", "string", false)]),
-        ("GUIDPositionMap", 2, vec![("entries", "GUIDPositionMapEntry", true)]),
-        ("GridTrackSizingFunction", 2, vec![("type", "GridTrackSizingType", false), ("value", "float", false)]),
-        ("GridTrackSize", 2, vec![("minSizing", "GridTrackSizingFunction", false), ("maxSizing", "GridTrackSizingFunction", false)]),
-        ("GUIDGridTrackSizeMapEntry", 2, vec![("id", "GUID", false), ("trackSize", "GridTrackSize", false)]),
-        ("GUIDGridTrackSizeMap", 2, vec![("entries", "GUIDGridTrackSizeMapEntry", true)]),
-        ("GUIDPath", 2, vec![("guids", "GUID", true)]),
-        ("SymbolData", 2, vec![("symbolID", "GUID", false), ("symbolOverrides", "NodeChange", true)]),
-        ("ComponentPropValue", 2, vec![("boolValue", "bool", false), ("textValue", "TextData", false), ("guidValue", "GUID", false)]),
-        ("ComponentPropDef", 2, vec![("id", "GUID", false), ("name", "string", false), ("initialValue", "ComponentPropValue", false), ("type", "ComponentPropType", false)]),
-        ("ComponentPropAssignment", 2, vec![("defID", "GUID", false), ("value", "ComponentPropValue", false)]),
-        ("ComponentPropRef", 2, vec![("defID", "GUID", false), ("componentPropNodeField", "ComponentPropNodeField", false)]),
-        ("FlowStartingPoint", 2, vec![("nodeID", "GUID", false), ("name", "string", false)]),
-        ("PrototypeEvent", 2, vec![("interactionType", "InteractionType", false), ("interactionMaintained", "bool", false), ("transitionTimeout", "float", false)]),
-        (
-            "PrototypeAction",
-            2,
-            vec![
-                ("connectionType", "ConnectionType", false),
-                ("navigationType", "NavigationType", false),
-                ("transitionNodeID", "GUID", false),
-                ("transitionType", "TransitionType", false),
-                ("transitionDuration", "float", false),
-                ("easingType", "EasingType", false),
-                ("overlayRelativePosition", "Vector", false),
-                ("transitionPreserveScroll", "bool", false),
-                ("transitionResetScrollPosition", "bool", false),
-                ("transitionResetInteractiveComponents", "bool", false),
-                ("transitionShouldSmartAnimate", "bool", false),
-                ("connectionURL", "string", false),
-                ("openUrlInNewTab", "bool", false),
-                ("targetVariableID", "GUID", false),
-                ("targetVariableData", "VariableData", false),
-                ("targetVariableSetID", "VariableSetID", false),
-                ("targetVariableModeID", "GUID", false),
-                ("mediaAction", "MediaAction", false),
-                ("mediaSkipToTime", "float", false),
-                ("mediaSkipByAmount", "float", false),
-                ("conditionalActions", "ConditionalActions", true),
-            ],
-        ),
-        ("PrototypeInteraction", 2, vec![("id", "GUID", false), ("event", "PrototypeEvent", false), ("actions", "PrototypeAction", true)]),
-        (
-            "NodeChange",
-            2,
-            vec![
-                ("guid", "GUID", false),
-                ("phase", "NodePhase", false),
-                ("parentIndex", "ParentIndex", false),
-                ("type", "NodeType", false),
-                ("name", "string", false),
-                ("visible", "bool", false),
-                ("locked", "bool", false),
-                ("opacity", "float", false),
-                ("blendMode", "BlendMode", false),
-                ("size", "Vector", false),
-                ("transform", "Matrix", false),
-                ("proportionsConstrained", "bool", false),
-                ("frameMaskDisabled", "bool", false),
-                ("isStateGroup", "bool", false),
-                ("mask", "bool", false),
-                ("maskType", "MaskType", false),
-                ("backgroundColor", "Color", false),
-                ("fillPaints", "Paint", true),
-                ("strokePaints", "Paint", true),
-                ("strokeWeight", "float", false),
-                ("strokeAlign", "StrokeAlign", false),
-                ("strokeCap", "StrokeCap", false),
-                ("strokeJoin", "StrokeJoin", false),
-                ("miterLimit", "float", false),
-                ("dashPattern", "float", true),
-                ("borderStrokeWeightsIndependent", "bool", false),
-                ("borderTopWeight", "float", false),
-                ("borderRightWeight", "float", false),
-                ("borderBottomWeight", "float", false),
-                ("borderLeftWeight", "float", false),
-                ("cornerRadius", "float", false),
-                ("cornerSmoothing", "float", false),
-                ("rectangleCornerRadiiIndependent", "bool", false),
-                ("rectangleTopLeftCornerRadius", "float", false),
-                ("rectangleTopRightCornerRadius", "float", false),
-                ("rectangleBottomRightCornerRadius", "float", false),
-                ("rectangleBottomLeftCornerRadius", "float", false),
-                ("count", "uint", false),
-                ("starInnerScale", "float", false),
-                ("arcData", "ArcData", false),
-                ("booleanOperation", "BooleanOperation", false),
-                ("vectorData", "VectorData", false),
-                ("fillGeometry", "Path", true),
-                ("effects", "Effect", true),
-                ("layoutGrids", "LayoutGrid", true),
-                ("exportSettings", "ExportSettings", true),
-                ("guides", "Guide", true),
-                ("fontName", "FontName", false),
-                ("fontSize", "float", false),
-                ("textAlignHorizontal", "TextAlignHorizontal", false),
-                ("textAlignVertical", "TextAlignVertical", false),
-                ("textAutoResize", "TextAutoResize", false),
-                ("lineHeight", "Number", false),
-                ("letterSpacing", "Number", false),
-                ("paragraphSpacing", "float", false),
-                ("paragraphIndent", "float", false),
-                ("textCase", "TextCase", false),
-                ("textDecoration", "TextDecoration", false),
-                ("maxLines", "int", false),
-                ("textTruncation", "TextTruncation", false),
-                ("hyperlink", "Hyperlink", false),
-                ("textData", "TextData", false),
-                ("styleID", "uint", false),
-                ("stackMode", "StackMode", false),
-                ("stackSpacing", "float", false),
-                ("stackCounterSpacing", "float", false),
-                ("stackHorizontalPadding", "float", false),
-                ("stackVerticalPadding", "float", false),
-                ("stackPaddingRight", "float", false),
-                ("stackPaddingBottom", "float", false),
-                ("stackWrap", "StackWrap", false),
-                ("stackPrimaryAlignItems", "StackJustify", false),
-                ("stackCounterAlignItems", "StackAlign", false),
-                ("stackCounterAlignContent", "StackCounterAlignContent", false),
-                ("stackPrimarySizing", "StackSize", false),
-                ("stackCounterSizing", "StackSize", false),
-                ("stackReverseZIndex", "bool", false),
-                ("stackPositioning", "StackPositioning", false),
-                ("stackChildPrimaryGrow", "float", false),
-                ("stackChildAlignSelf", "StackCounterAlign", false),
-                ("gridColumns", "GUIDPositionMap", false),
-                ("gridRows", "GUIDPositionMap", false),
-                ("gridColumnsSizing", "GUIDGridTrackSizeMap", false),
-                ("gridRowsSizing", "GUIDGridTrackSizeMap", false),
-                ("gridColumnGap", "float", false),
-                ("gridRowGap", "float", false),
-                ("gridColumnSpan", "uint", false),
-                ("gridRowSpan", "uint", false),
-                ("gridColumnAnchor", "GUID", false),
-                ("gridRowAnchor", "GUID", false),
-                ("gridChildHorizontalAlign", "GridChildAlign", false),
-                ("gridChildVerticalAlign", "GridChildAlign", false),
-                ("horizontalConstraint", "ConstraintType", false),
-                ("verticalConstraint", "ConstraintType", false),
-                ("minSize", "OptionalVector", false),
-                ("maxSize", "OptionalVector", false),
-                ("scrollDirection", "ScrollDirection", false),
-                ("scrollBehavior", "ScrollBehavior", false),
-                ("key", "string", false),
-                ("overrideKey", "GUID", false),
-                ("guidPath", "GUIDPath", false),
-                ("documentColorProfile", "DocumentColorProfile", false),
-                ("overriddenSymbolID", "GUID", false),
-                ("symbolData", "SymbolData", false),
-                ("componentPropDefs", "ComponentPropDef", true),
-                ("componentPropAssignments", "ComponentPropAssignment", true),
-                ("componentPropRefs", "ComponentPropRef", true),
-                ("variableSetModes", "VariableSetMode", true),
-                ("variableSetID", "VariableSetID", false),
-                ("variableResolvedType", "VariableResolvedDataType", false),
-                ("variableDataValues", "VariableDataValues", false),
-                ("variableConsumptionMap", "VariableDataMap", false),
-                ("flowStartingPoints", "FlowStartingPoint", true),
-                ("prototypeStartNodeID", "GUID", false),
-                ("prototypeInteractions", "PrototypeInteraction", true),
-                ("backgroundEnabled", "bool", false),
-                ("backgroundOpacity", "float", false),
-            ],
-        ),
-        (
-            "Message",
-            2,
-            vec![
-                ("type", "MessageType", false),
-                ("sessionID", "uint", false),
-                ("ackID", "uint", false),
-                ("nodeChanges", "NodeChange", true),
-                ("blobs", "Blob", true),
-            ],
-        ),
-    ];
-
-    // Keep all existing type and field numbers. The optional definitions
-    // below match the schema in figma-materials-native-2026-10-08.fig.
-    if extended_text {
-        raw.push(("TextWrapStyle", 0, vec![
-            ("AUTO", "", false), ("BALANCE", "", false), ("PRETTY", "", false),
-        ]));
-        raw.push(("FontVariation", 2, vec![
-            ("axisTag", "uint", false), ("axisName", "string", false), ("value", "float", false),
-        ]));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
-        fields.extend([
-            ("fontVariations", "FontVariation", true),
-            ("listSpacing", "float", false),
-            ("textWrapStyle", "TextWrapStyle", false),
-        ]);
-    }
-    if open_type {
-        raw.push(("OpenTypeFeature", 0, OPEN_TYPE_FEATURES.iter().map(|&name| (name, "", false)).collect()));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
-        fields.extend([
-            ("toggledOnOTFeatures", "OpenTypeFeature", true),
-            ("toggledOffOTFeatures", "OpenTypeFeature", true),
-        ]);
-    }
-    if internal_pages {
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
-        fields.push(("internalOnly", "bool", false));
-    }
-    raw.push(("StyleType", 0, vec![
-        ("NONE", "", false), ("FILL", "", false), ("STROKE", "", false), ("TEXT", "", false),
-        ("EFFECT", "", false), ("EXPORT", "", false), ("GRID", "", false), ("ANIMATION", "", false),
-    ]));
-    raw.push(("SharedStyleMasterData", 2, vec![
-        ("styleKey", "string", false), ("sortPosition", "string", false), ("fileKey", "string", false),
-    ]));
-    raw.push(("VariableScope", 0, vec![
-        ("ALL_SCOPES", "", false), ("TEXT_CONTENT", "", false), ("CORNER_RADIUS", "", false),
-        ("WIDTH_HEIGHT", "", false), ("GAP", "", false), ("ALL_FILLS", "", false),
-        ("FRAME_FILL", "", false), ("SHAPE_FILL", "", false), ("TEXT_FILL", "", false),
-        ("STROKE", "", false), ("STROKE_FLOAT", "", false), ("EFFECT_FLOAT", "", false),
-        ("EFFECT_COLOR", "", false), ("OPACITY", "", false), ("FONT_STYLE", "", false),
-        ("FONT_FAMILY", "", false), ("FONT_SIZE", "", false), ("LINE_HEIGHT", "", false),
-        ("LETTER_SPACING", "", false), ("PARAGRAPH_SPACING", "", false), ("PARAGRAPH_INDENT", "", false),
-        ("FONT_VARIATIONS", "", false), ("TRANSFORM", "", false), ("COLOR_OPACITY", "", false),
-    ]));
-    raw.push(("CodeSyntaxPlatform", 0, vec![("WEB", "", false), ("ANDROID", "", false), ("iOS", "", false)]));
-    raw.push(("CodeSyntaxMapEntry", 2, vec![("platform", "CodeSyntaxPlatform", false), ("value", "string", false)]));
-    raw.push(("CodeSyntaxMap", 2, vec![("entries", "CodeSyntaxMapEntry", true)]));
-    {
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
-        fields.extend([
-            ("isFillStyle", "bool", false),
-            ("inheritFillStyleID", "GUID", false),
-            ("isStrokeStyle", "bool", false),
-            ("inheritStrokeStyleID", "GUID", false),
-            ("styleType", "StyleType", false),
-            ("inheritTextStyleID", "GUID", false),
-            ("inheritEffectStyleID", "GUID", false),
-            ("version", "string", false),
-            ("sharedStyleMasterData", "SharedStyleMasterData", false),
-            ("isPublishable", "bool", false),
-            ("inheritFillStyleIDForStroke", "GUID", false),
-            ("variableModeBySetMap", "VariableModeBySetMap", false),
-            ("description", "string", false),
-            ("sortPosition", "string", false),
-            ("styleIdForFill", "StyleId", false),
-            ("styleIdForStrokeFill", "StyleId", false),
-            ("styleIdForText", "StyleId", false),
-            ("styleIdForEffect", "StyleId", false),
-            ("variableScopes", "VariableScope", true),
-            ("codeSyntax", "CodeSyntaxMap", false),
-            ("isCollectionExtendable", "bool", false),
-            ("userFacingVersion", "string", false),
-        ]);
-    }
-    if spatial_3d {
-        raw.extend([
-            ("Transform3DType", 0, vec![("FIXED_ORDER", "", false), ("FREEFORM", "", false)]),
-            ("TransformOrigin", 2, vec![("x", "Number", false), ("y", "Number", false)]),
-            ("Scene3D", 2, vec![("perspective", "float", false), ("preserve3d", "bool", false), ("visible", "bool", false), ("perspectiveOrigin", "TransformOrigin", false)]),
-            ("FixedOrderTransform3D", 2, vec![("translateZ", "float", false), ("rotateX", "float", false), ("rotateY", "float", false), ("rotateZ", "float", false)]),
-            ("Transform3DValue", 2, vec![("fixedOrderTransform3d", "FixedOrderTransform3D", false)]),
-            ("Transform3D", 2, vec![("type", "Transform3DType", false), ("backfaceHidden", "bool", false), ("visible", "bool", false), ("value", "Transform3DValue", false)]),
-        ]);
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
-        fields.extend([
-            ("scene3d", "Scene3D", false),
-            ("transform3d", "Transform3D", false),
-            ("transformOrigin", "TransformOrigin", false),
-        ]);
-    }
-    if progressive_blur {
-        raw.push(("BlurOpType", 0, vec![("NORMAL", "", false), ("PROGRESSIVE", "", false)]));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "Effect").expect("Effect schema");
-        fields.extend([
-            ("blurOpType", "BlurOpType", false),
-            ("startOffset", "Vector", false),
-            ("endOffset", "Vector", false),
-            ("startRadius", "float", false),
-        ]);
-    }
-    if dynamic_stroke {
-        raw.push((
-            "DynamicStrokeSettings",
-            2,
-            vec![
-                ("frequency", "float", false),
-                ("wiggle", "float", false),
-                ("smoothen", "float", false),
-            ],
-        ));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
-        fields.extend([
-            ("dynamicStrokeSettings", "DynamicStrokeSettings", false),
-            ("strokeSeed", "uint64", false),
-        ]);
-    }
-    if variable_width {
-        raw.push((
-            "VariableWidthPoint",
-            2,
-            vec![
-                ("position", "float", false),
-                ("ascent", "float", false),
-                ("descent", "float", false),
-                ("segmentId", "int", false),
-            ],
-        ));
-        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
-        fields.push(("variableWidthPoints", "VariableWidthPoint", true));
-    }
-    if slots {
-        let (_, _, ptypes) = raw.iter_mut().find(|t| t.0 == "ComponentPropType").expect("ComponentPropType schema");
-        ptypes.push(("SLOT", "", false));
-        let (_, _, pfields) = raw.iter_mut().find(|t| t.0 == "ComponentPropNodeField").expect("ComponentPropNodeField schema");
-        pfields.push(("SLOT_CONTENT_ID", "", false));
-    }
-    let index: HashMap<&str, i64> = raw
-        .iter()
-        .enumerate()
-        .map(|(i, (name, _, _))| (*name, i as i64))
-        .collect();
-    let resolve_type = |t: &str| -> i64 {
-        match t {
-            "" => 0,
-            "bool" => -1,
-            "byte" => -2,
-            "int" => -3,
-            "uint" => -4,
-            "float" => -5,
-            "string" => -6,
-            "int64" => -7,
-            "uint64" => -8,
-            custom => *index
-                .get(custom)
-                .unwrap_or_else(|| panic!("missing export schema type {custom}")),
-        }
-    };
-
-    raw.into_iter()
-        .map(|(name, kind, fields)| TypeDef {
-            name: name.to_string(),
-            kind,
-            fields: fields
-                .into_iter()
-                .enumerate()
-                .map(|(fi, (fname, ftype, array))| FieldDef {
-                    name: fname.to_string(),
-                    type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
-                    array,
-                    ordinal: match (name, fname) {
-                        ("NodeChange", "backgroundEnabled") => 116,
-                        ("NodeChange", "backgroundOpacity") => 117,
-                        ("NodeChange", "internalOnly") => 142,
-                        ("NodeChange", "isFillStyle") => 157,
-                        ("NodeChange", "inheritFillStyleID") => 158,
-                        ("NodeChange", "isStrokeStyle") => 161,
-                        ("NodeChange", "inheritStrokeStyleID") => 162,
-                        ("NodeChange", "styleType") => 163,
-                        ("NodeChange", "inheritTextStyleID") => 167,
-                        ("NodeChange", "inheritEffectStyleID") => 169,
-                        ("NodeChange", "version") => 171,
-                        ("NodeChange", "sharedStyleMasterData") => 172,
-                        ("NodeChange", "isPublishable") => 174,
-                        ("NodeChange", "inheritFillStyleIDForStroke") => 185,
-                        ("NodeChange", "toggledOnOTFeatures") => 205,
-                        ("NodeChange", "toggledOffOTFeatures") => 206,
-                        ("NodeChange", "fontVariations") => 260,
-                        ("NodeChange", "listSpacing") => 264,
-                        ("NodeChange", "variableConsumptionMap") => 307,
-                        ("NodeChange", "variableSetModes") => 312,
-                        ("NodeChange", "variableSetID") => 313,
-                        ("NodeChange", "variableResolvedType") => 314,
-                        ("NodeChange", "variableDataValues") => 315,
-                        ("NodeChange", "variableModeBySetMap") => 316,
-                        ("NodeChange", "description") => 318,
-                        ("NodeChange", "key") => 319,
-                        ("NodeChange", "sortPosition") => 320,
-                        ("NodeChange", "styleIdForFill") => 332,
-                        ("NodeChange", "styleIdForStrokeFill") => 333,
-                        ("NodeChange", "styleIdForText") => 334,
-                        ("NodeChange", "styleIdForEffect") => 335,
-                        ("NodeChange", "variableScopes") => 353,
-                        ("NodeChange", "codeSyntax") => 358,
-                        ("NodeChange", "isCollectionExtendable") => 385,
-                        ("NodeChange", "userFacingVersion") => 399,
-                        ("NodeChange", "variableWidthPoints") => 447,
-                        ("NodeChange", "dynamicStrokeSettings") => 448,
-                        ("NodeChange", "strokeSeed") => 482,
-                        ("NodeChange", "textWrapStyle") => 594,
-                        ("NodeChange", "scene3d") => 600,
-                        ("NodeChange", "transform3d") => 601,
-                        ("NodeChange", "transformOrigin") => 602,
-                        ("ComponentPropType", "SLOT") => 7,
-                        ("ComponentPropNodeField", "SLOT_CONTENT_ID") => 4,
-                        ("Paint", "imageScaleMode") => 10,
-                        ("Paint", "rotation") => 11,
-                        ("Paint", "scale") => 12,
-                        ("Paint", "paintFilter") => 14,
-                        ("Paint", "colorVar") => 21,
-                        ("Paint", "patternTileType") => 28,
-                        ("Paint", "verticalAlignment") => 29,
-                        ("Paint", "horizontalAlignment") => 30,
-                        ("Paint", "patternSpacing") => 37,
-                        ("Message", "blobs") => 6,
-                        ("VariableResolvedDataType", "COLOR") => 4,
-                        ("VariableField", "LETTER_SPACING") => 34,
-                        ("VariableField", "LINE_HEIGHT") => 36,
-                        _ if kind == 0 => fi as u64,
-                        _ => (fi + 1) as u64,
-                    },
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-/// The Blob struct is a Kiwi byte array. Write its length and bytes directly.
-fn encode_export_message(types: &[TypeDef], nodes: Vec<Value>, blobs: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
-    let message = types.iter().find(|ty| ty.name == "Message")
-        .ok_or_else(|| Error::Malformed("missing Message schema".into()))?;
-    let nodes = Value::Array(nodes);
-    let mut writer = Writer(Vec::new());
-    for field in &message.fields {
-        writer.uint(field.ordinal);
-        if field.name == "blobs" {
-            writer.uint(blobs.len() as u64);
-            for blob in blobs {
-                writer.uint(blob.len() as u64);
-                writer.0.extend_from_slice(blob);
-            }
-            continue;
-        }
-        let value = match field.name.as_str() {
-            // A saved FIG is a node snapshot. Figma Desktop rejects the
-            // live-session JOIN_START message here. Layer GUIDs stay intact.
-            "type" => &Value::String("NODE_CHANGES".into()),
-            "sessionID" => &Value::from(0),
-            "ackID" => &Value::from(0),
-            "nodeChanges" => &nodes,
-            other => return Err(Error::Unsupported(format!("unexpected FIG message field {other}"))),
-        };
-        encode_value(&mut writer, types, field.type_id, field.array, value, true)?;
-    }
-    writer.uint(0);
-    Ok(writer.0)
-}
-
 /// Export one page from an owned worker snapshot. Keep authored references:
 /// if a dependency lives on another page, validate the scope and report it.
 pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
@@ -4318,7 +3631,10 @@ pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
 
 fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
     doc.validate().map_err(Error::Unsupported)?;
-    let page = doc.pages.iter().find(|page| page.id == page_id)
+    let page = doc
+        .pages
+        .iter()
+        .find(|page| page.id == page_id)
         .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
     let nodes = page_frame_set(&doc, page);
     doc.name = page.name.clone();
@@ -4334,14 +3650,22 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
     }
     if let Some(proto) = &mut doc.prototype {
         proto.interactions.retain(|id, _| nodes.contains(id));
-        if proto.start_node.as_ref().is_some_and(|id| !nodes.contains(id)) {
+        if proto
+            .start_node
+            .as_ref()
+            .is_some_and(|id| !nodes.contains(id))
+        {
             proto.start_node = None;
         }
         if let Some(flows) = &mut proto.flows {
             flows.retain(|flow| nodes.contains(&flow.start_node));
         }
     }
-    doc.validate().map_err(|e| Error::Unsupported(format!("FIG page references content outside its scope: {e}")))?;
+    doc.validate().map_err(|e| {
+        Error::Unsupported(format!(
+            "FIG page references content outside its scope: {e}"
+        ))
+    })?;
     Ok(doc)
 }
 
@@ -4355,13 +3679,20 @@ pub(crate) fn export_fig_owned(
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
 ) -> Result<(Vec<u8>, BTreeSet<String>), Error> {
-    let scoped = if let Some(id) = page_id { scope_page(doc, id)? } else { doc };
+    let scoped = if let Some(id) = page_id {
+        scope_page(doc, id)?
+    } else {
+        doc
+    };
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
     let mut data = encode_canvas(&scoped)?;
     let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
-    Ok((archive_fig(data, thumbnail.as_deref())?, omitted_preset_formats))
+    Ok((
+        archive_fig(data, thumbnail.as_deref())?,
+        omitted_preset_formats,
+    ))
 }
 
 struct FigFiles {
@@ -4373,15 +3704,25 @@ struct FigFiles {
 
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     doc.validate().map_err(Error::Unsupported)?;
-    if doc.nodes.values().any(|n|n.sketch_fade.is_some()) {
-        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Fade".into()));
+    if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable Sketch Fade".into(),
+        ));
     }
     if crate::gradient_color::requires_schema38(doc) {
-        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch gradient interpolation".into()));
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable Sketch gradient interpolation".into(),
+        ));
     }
-    if doc.design_system.as_ref().is_some_and(|system| !system.sketch_datasets.is_empty())
-        || doc.nodes.values().any(|node| node.sketch_data.is_some()) {
-        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Data bindings or datasets".into()));
+    if doc
+        .design_system
+        .as_ref()
+        .is_some_and(|system| !system.sketch_datasets.is_empty())
+        || doc.nodes.values().any(|node| node.sketch_data.is_some())
+    {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable Sketch Data bindings or datasets".into(),
+        ));
     }
     if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
         return Err(Error::Unsupported(format!(
@@ -4415,14 +3756,20 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
 
     // Both FIG readers keep the mapped page IDs. These canvases can own
     // component masters or other dependencies, so never omit their nodes.
-    let internal: HashSet<&str> = doc.design_system.as_ref()
+    let internal: HashSet<&str> = doc
+        .design_system
+        .as_ref()
         .and_then(|s| s.sketch_containers.get("figDocument"))
         .filter(|r| r["source"] == "figma")
         .and_then(|r| r["internalPages"].as_array())
-        .into_iter().flatten().filter_map(Value::as_str).collect();
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let mut has_internal_page = false;
     let mut root_pos = 0usize;
-    let mut page_trees: Vec<((u32, u32), &crate::scene::Page)> = Vec::with_capacity(doc.pages.len());
+    let mut page_trees: Vec<((u32, u32), &crate::scene::Page)> =
+        Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
         let canvas_gid = exporter.node_guids[&page.id];
         let mut canvas = Map::new();
@@ -4543,62 +3890,7 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         }
     }
 
-    let extended_text = node_changes.iter().any(|n|
-        n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some()
-            || n["textData"]["styleOverrideTable"].as_array()
-                .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some())));
-    let open_type = node_changes.iter().any(|n|
-        n.get("toggledOnOTFeatures").is_some()
-            || n.get("toggledOffOTFeatures").is_some()
-            || n["textData"]["styleOverrideTable"].as_array().is_some_and(|rows| {
-                rows.iter().any(|r| r.get("toggledOnOTFeatures").is_some() || r.get("toggledOffOTFeatures").is_some())
-            }));
-    let spatial_3d = node_changes.iter().any(|n|
-        n.get("scene3d").is_some() || n.get("transform3d").is_some() || n.get("transformOrigin").is_some());
-    let progressive_blur = node_changes.iter().any(|n| {
-        n.get("effects")
-            .and_then(Value::as_array)
-            .is_some_and(|effects| effects.iter().any(|e| e.get("blurOpType").is_some()))
-    });
-    let dynamic_stroke = node_changes
-        .iter()
-        .any(|n| n.get("dynamicStrokeSettings").is_some() || n.get("strokeSeed").is_some());
-    let variable_width = node_changes
-        .iter()
-        .any(|n| n.get("variableWidthPoints").is_some());
-    let slots = node_changes.iter().any(|n| {
-        n.get("componentPropDefs")
-            .and_then(Value::as_array)
-            .is_some_and(|defs| defs.iter().any(|d| d.get("type").and_then(Value::as_str) == Some("SLOT")))
-            || n.get("componentPropRefs")
-                .and_then(Value::as_array)
-                .is_some_and(|refs| {
-                    refs.iter()
-                        .any(|r| r.get("componentPropNodeField").and_then(Value::as_str) == Some("SLOT_CONTENT_ID"))
-                })
-    });
-    let types = build_export_schema(ExportSchemaFeatures {
-        extended_text,
-        open_type,
-        internal_pages: has_internal_page,
-        spatial_3d,
-        progressive_blur,
-        dynamic_stroke,
-        variable_width,
-        slots,
-    });
-    let schema_bytes = encode_schema(&types);
-    let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
-    let msg_bytes = encode_export_message(&types, node_changes, &exporter.blobs)?;
-    let msg_deflated = miniz_oxide::deflate::compress_to_vec(&msg_bytes, 6);
-
-    let mut canvas_fig = Vec::with_capacity(20 + schema_deflated.len() + msg_deflated.len());
-    canvas_fig.extend_from_slice(b"fig-kiwi");
-    canvas_fig.extend_from_slice(&FIG_KIWI_VERSION.to_le_bytes());
-    canvas_fig.extend_from_slice(&(schema_deflated.len() as u32).to_le_bytes());
-    canvas_fig.extend_from_slice(&schema_deflated);
-    canvas_fig.extend_from_slice(&(msg_deflated.len() as u32).to_le_bytes());
-    canvas_fig.extend_from_slice(&msg_deflated);
+    let canvas_fig = encode_snapshot(node_changes, &exporter.blobs, has_internal_page)?;
 
     let file_name = if doc.name.trim().is_empty() {
         "Untitled"
@@ -4606,7 +3898,9 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         doc.name.trim()
     };
     Ok(FigFiles {
-        canvas: canvas_fig, images: exporter.images, name: file_name.to_string(),
+        canvas: canvas_fig,
+        images: exporter.images,
+        name: file_name.to_string(),
         omitted_preset_formats: exporter.omitted_preset_formats,
     })
 }
@@ -4644,12 +3938,14 @@ fn page_thumbnail(doc: Document, font: &[u8]) -> Option<Vec<u8>> {
         engine.load_font(font).ok()?;
     }
     crate::navigation_image::render_fit(&mut engine, doc, id, [x0, y0, x1 - x0, y1 - y0], 128)
-        .ok().map(|preview| preview.png)
+        .ok()
+        .map(|preview| preview.png)
 }
 
 // Sketch's FIG reader expects an uncompressed canvas and an actual PNG.
 // An unavailable preview must not block export or impersonate page content.
-const APP_ICON: &[u8] = include_bytes!("../../../../../frontend/design-desktop/assets/branding/futureox-desgin-32.png");
+const APP_ICON: &[u8] =
+    include_bytes!("../../../../../frontend/design-desktop/assets/branding/futureox-desgin-32.png");
 
 fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Error> {
     let meta_bytes = serde_json::to_vec(&json!({
@@ -4670,7 +3966,8 @@ fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Err
     std::io::Write::write_all(&mut zip, &files.canvas).map_err(|e| Error::Io(e.to_string()))?;
     zip.start_file("thumbnail.png", stored)
         .map_err(|e| Error::Io(e.to_string()))?;
-    std::io::Write::write_all(&mut zip, thumbnail.unwrap_or(APP_ICON)).map_err(|e| Error::Io(e.to_string()))?;
+    std::io::Write::write_all(&mut zip, thumbnail.unwrap_or(APP_ICON))
+        .map_err(|e| Error::Io(e.to_string()))?;
     for (hash, img_bytes) in &files.images {
         zip.start_file(format!("images/{hash}"), opts)
             .map_err(|e| Error::Io(e.to_string()))?;
@@ -4693,119 +3990,4 @@ fn page_frame_set(doc: &Document, page: &crate::scene::Page) -> HashSet<String> 
         }
     }
     set
-}
-
-#[cfg(test)]
-mod schema_ordinals {
-    use super::{ExportSchemaFeatures, build_export_schema};
-    use std::collections::HashSet;
-
-    fn ordinal(type_name: &str, field: &str) -> u64 {
-        let types = build_export_schema(ExportSchemaFeatures {
-            extended_text: true,
-            open_type: true,
-            internal_pages: true,
-            spatial_3d: false,
-            progressive_blur: true,
-            dynamic_stroke: true,
-            variable_width: true,
-            slots: true,
-        });
-        types
-            .iter()
-            .find(|ty| ty.name == type_name)
-            .unwrap()
-            .fields
-            .iter()
-            .find(|item| item.name == field)
-            .unwrap()
-            .ordinal
-    }
-
-    #[test]
-    fn local_variables_and_styles_use_figma_desktop_field_ids() {
-        assert_eq!(ordinal("NodeType", "RECTANGLE"), 10);
-        assert_eq!(ordinal("NodeType", "SECTION"), 25);
-        assert_eq!(ordinal("NodeType", "VARIABLE"), 28);
-        assert_eq!(ordinal("NodeType", "VARIABLE_SET"), 31);
-        assert_eq!(ordinal("VariableResolvedDataType", "COLOR"), 4);
-        assert_eq!(ordinal("VariableDataType", "ALIAS"), 3);
-        assert_eq!(ordinal("VariableDataType", "COLOR"), 4);
-        assert_eq!(ordinal("StyleType", "FILL"), 1);
-        assert_eq!(ordinal("DocumentColorProfile", "LEGACY"), 0);
-        assert_eq!(ordinal("DocumentColorProfile", "SRGB"), 1);
-        assert_eq!(ordinal("DocumentColorProfile", "DISPLAY_P3"), 2);
-        assert_eq!(ordinal("Paint", "imageScaleMode"), 10);
-        assert_eq!(ordinal("Paint", "rotation"), 11);
-        assert_eq!(ordinal("Paint", "scale"), 12);
-        assert_eq!(ordinal("Paint", "paintFilter"), 14);
-        assert_eq!(ordinal("Paint", "colorVar"), 21);
-        assert_eq!(ordinal("Message", "blobs"), 6);
-        assert_eq!(ordinal("NodeChange", "internalOnly"), 142);
-        assert_eq!(ordinal("NodeChange", "isFillStyle"), 157);
-        assert_eq!(ordinal("NodeChange", "inheritFillStyleID"), 158);
-        assert_eq!(ordinal("NodeChange", "isStrokeStyle"), 161);
-        assert_eq!(ordinal("NodeChange", "inheritStrokeStyleID"), 162);
-        assert_eq!(ordinal("NodeChange", "styleType"), 163);
-        assert_eq!(ordinal("NodeChange", "version"), 171);
-        assert_eq!(ordinal("NodeChange", "sharedStyleMasterData"), 172);
-        assert_eq!(ordinal("NodeChange", "isPublishable"), 174);
-        assert_eq!(ordinal("NodeChange", "variableConsumptionMap"), 307);
-        assert_eq!(ordinal("NodeChange", "variableSetModes"), 312);
-        assert_eq!(ordinal("NodeChange", "variableSetID"), 313);
-        assert_eq!(ordinal("NodeChange", "variableResolvedType"), 314);
-        assert_eq!(ordinal("NodeChange", "variableDataValues"), 315);
-        assert_eq!(ordinal("NodeChange", "variableModeBySetMap"), 316);
-        assert_eq!(ordinal("NodeChange", "key"), 319);
-        assert_eq!(ordinal("NodeChange", "sortPosition"), 320);
-        assert_eq!(ordinal("NodeChange", "styleIdForFill"), 332);
-        assert_eq!(ordinal("NodeChange", "styleIdForStrokeFill"), 333);
-        assert_eq!(ordinal("NodeChange", "styleIdForText"), 334);
-        assert_eq!(ordinal("NodeChange", "styleIdForEffect"), 335);
-        assert_eq!(ordinal("NodeChange", "isCollectionExtendable"), 385);
-        assert_eq!(ordinal("NodeChange", "userFacingVersion"), 399);
-        assert_eq!(ordinal("VariableDataMapEntry", "nodeField"), 1);
-        assert_eq!(ordinal("VariableDataMapEntry", "variableData"), 2);
-        assert_eq!(ordinal("VariableDataMapEntry", "variableField"), 3);
-        assert_eq!(ordinal("VariableField", "OPACITY"), 31);
-        assert_eq!(ordinal("VariableField", "LETTER_SPACING"), 34);
-        assert_eq!(ordinal("VariableField", "LINE_HEIGHT"), 36);
-        assert_eq!(ordinal("VariableScope", "STROKE"), 9);
-        assert_eq!(ordinal("VariableScope", "COLOR_OPACITY"), 23);
-
-        assert_eq!(ordinal("NodeChange", "variableWidthPoints"), 447);
-        assert_eq!(ordinal("NodeChange", "dynamicStrokeSettings"), 448);
-        assert_eq!(ordinal("NodeChange", "strokeSeed"), 482);
-        assert_eq!(ordinal("ComponentPropType", "SLOT"), 7);
-        assert_eq!(ordinal("ComponentPropNodeField", "SLOT_CONTENT_ID"), 4);
-
-        for ty in build_export_schema(ExportSchemaFeatures {
-            extended_text: true,
-            open_type: true,
-            internal_pages: true,
-            spatial_3d: true,
-            progressive_blur: true,
-            dynamic_stroke: true,
-            variable_width: true,
-            slots: true,
-        }) {
-            let mut seen_ordinals = HashSet::new();
-            let mut seen_names = HashSet::new();
-            for field in &ty.fields {
-                assert!(
-                    seen_names.insert(field.name.clone()),
-                    "duplicate field name {}.{}",
-                    ty.name,
-                    field.name
-                );
-                assert!(
-                    seen_ordinals.insert(field.ordinal),
-                    "duplicate ordinal {} on {}.{}",
-                    field.ordinal,
-                    ty.name,
-                    field.name
-                );
-            }
-        }
-    }
 }

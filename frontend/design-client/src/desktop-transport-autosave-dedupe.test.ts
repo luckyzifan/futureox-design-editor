@@ -219,6 +219,58 @@ describe('workspace open double-read elimination', () => {
     expect(h.deflateCommits.length + h.jsonCommits.length).toBe(commits)
     expect(h.session.dirty).toBe(false)
   })
+
+  test('duplicating the open dirty document flushes edits before copying', async () => {
+    const h = createWorkspaceHarness()
+    await h.session.start()
+    expect(await h.session.openWorkspace(h.alpha.id)).toBe(true)
+    h.editor.change('Rename before copy', d => { d.name = 'Alpha edited' })
+    expect(h.session.dirty).toBe(true)
+    expect(await h.session.duplicateWorkspaceFile(h.alpha.id)).toBe(true)
+    expect(h.session.dirty).toBe(false)
+    expect(JSON.parse(h.rows.get(h.alpha.id)!.documentJson).name).toBe('Alpha edited')
+    const copies = [...h.rows.values()].filter(row => row.name.includes('副本'))
+    expect(copies).toHaveLength(1)
+    expect(JSON.parse(copies[0].documentJson).name).toBe('Alpha edited 副本')
+    expect(copies[0].id).not.toBe(h.alpha.id)
+  })
+
+  test('duplicating another file does not publish the open document edits into that copy', async () => {
+    const h = createWorkspaceHarness()
+    await h.session.start()
+    expect(await h.session.openWorkspace(h.alpha.id)).toBe(true)
+    h.editor.change('Keep alpha dirty', d => { d.name = 'Alpha still dirty' })
+    expect(await h.session.duplicateWorkspaceFile(h.beta.id)).toBe(true)
+    expect(h.session.dirty).toBe(true)
+    expect(JSON.parse(h.rows.get(h.alpha.id)!.documentJson).name).toBe('Alpha')
+    const copies = [...h.rows.values()].filter(row => row.name.includes('副本'))
+    expect(copies).toHaveLength(1)
+    expect(JSON.parse(copies[0].documentJson).name).toBe('Beta 副本')
+  })
+
+  test('switching documents and dispose reset the resident codec mirror', async () => {
+    const h = createWorkspaceHarness()
+    const resets: number[] = []
+    const codec = h.bridge.documentCodec!
+    const bridge = h.bridge as { documentCodec?: DesktopBridge['documentCodec'] }
+    bridge.documentCodec = {
+      ...codec,
+      reset: async () => { resets.push(1); return true },
+    }
+    const encodeIncremental = bridge.documentCodec.encodeIncremental!
+    await h.session.start()
+    expect(await h.session.openWorkspace(h.alpha.id)).toBe(true)
+    expect(resets.length).toBeGreaterThan(0)
+    const before = resets.length
+    h.editor.change('Edit alpha', d => { d.name = 'Alpha saved' })
+    expect(await h.session.save()).toBe(true)
+    expect(resets.length).toBe(before)
+    expect(await h.session.openWorkspace(h.beta.id)).toBe(true)
+    expect(resets.length).toBeGreaterThan(before)
+    h.session.dispose()
+    expect(resets.length).toBe(before + 2)
+    expect(encodeIncremental).toBeTypeOf('function')
+  })
   test('started clean blank and clean tab switches read SQLite only once per open', async () => {
     const h = createWorkspaceHarness()
     await h.session.start()

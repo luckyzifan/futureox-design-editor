@@ -115,7 +115,9 @@ fn preview(path: &Path, out: &mut File) -> Result<()> {
             "Opening thumbnail requires a noninterlaced still PNG",
         ));
     }
-    let side = 192u64;
+    // 384px keeps opening bitmap previews sharp at 150%/200% Windows HiDPI
+    // while staying strictly within the bounded preview pixel budget.
+    let side = 384u64;
     let max = u64::from(w.max(h)).max(side);
     let tw = (u64::from(w) * side / max).max(1) as usize;
     let th = (u64::from(h) * side / max).max(1) as usize;

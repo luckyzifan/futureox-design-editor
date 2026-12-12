@@ -200,6 +200,94 @@ function transparentFrame(x = 0) {
   return { doc, frame, shape }
 }
 
+test('removing layer export settings clears the previous preview count and links (#2422)', async () => {
+  const { NodeExportPanel } = await import('./NodeExportPanel')
+  const dom = mountDom()
+  const { doc, frame } = transparentFrame()
+  frame.exportSettings = [
+    { id: 'png-1', scale: 1, suffix: '', format: 'png' },
+    { id: 'png-2', scale: 2, suffix: '@2x', format: 'png' },
+  ]
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  const editor = new Editor(doc)
+  const root = createRoot(document.getElementById('root')!)
+  const rendered = vi.spyOn(exportApi, 'exportImage').mockResolvedValue({
+    name: 'layer.png', blob: new Blob(['png']), width: 64, height: 64, scale: 1,
+  })
+  try {
+    const render = () => act(async () => { root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[frame.id]} figmaMode />) })
+    await render()
+    await act(async () => {
+      [...document.querySelectorAll('button')].find(button => button.textContent === 'Preview and export this layer')!.click()
+    })
+    await vi.waitFor(() => expect(document.querySelector('[role="status"]')?.textContent).toContain('Generated 2 files'))
+    expect(document.querySelectorAll('.node-export-preview a')).toHaveLength(2)
+    expect(rendered).toHaveBeenCalledTimes(2)
+
+    for (const index of [2, 1]) {
+      const remove = document.querySelector<HTMLButtonElement>(`button[aria-label="Remove export setting ${index}"]`)!
+      await act(async () => { remove.click() })
+      await render()
+    }
+    expect(editor.state.doc.nodes[frame.id].exportSettings).toEqual([])
+    expect(document.querySelector('.node-export-panel [role="status"]')).toBeNull()
+    expect(document.querySelectorAll('.node-export-preview a')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('Generated 2 files')
+  } finally {
+    await act(async () => root.unmount())
+    editor.dispose()
+    dom.window.close()
+  }
+})
+
+test('changing the checked preset set invalidates the previous batch ZIP even at the same count (#2429)', async () => {
+  const dom = mountDom()
+  ;(dom.window as unknown as { coreDesktop?: unknown }).coreDesktop = {
+    version: 1,
+    exportProductFile: vi.fn(async () => ({ status: 'ok' })),
+  }
+  const { editor } = issueEditor()
+  const root = createRoot(document.getElementById('root')!)
+  const { AllAssetsExport } = await import('./AllAssetsExport')
+  const encode = async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), width: 1, height: 1 })
+  try {
+    await act(async () => { root.render(<AllAssetsExport editor={editor} encode={encode} />) })
+    const click = async (selector: string) => {
+      const input = document.querySelector<HTMLInputElement>(selector)!
+      await act(async () => { input.click() })
+    }
+    await click('[aria-label="选择 椭圆 的预设"]')
+    expect(document.body.textContent).toContain('已选 2 / 4 项预设')
+    await act(async () => {
+      [...document.querySelectorAll('button')].find(button => button.textContent === '导出所选预设')!.click()
+    })
+    await vi.waitFor(() => expect(document.body.textContent).toContain('已导出 2 个文件'))
+    const zipLabel = () => document.body.textContent?.includes('保存 ZIP（2 个文件和清单）')
+    expect(zipLabel()).toBe(true)
+
+    // Same count, different set: one old asset leaves, one new asset enters.
+    await click('[aria-label="矩形 PNG 1x @one"]')
+    await click('[aria-label="椭圆 SVG 1x @vector"]')
+    expect(document.body.textContent).toContain('已选 2 / 4 项预设')
+    expect(zipLabel()).toBe(false)
+    expect(document.body.textContent).not.toContain('已导出 2 个文件')
+
+    const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === label)!
+    await act(async () => { button('勾选所列').click() })
+    expect(document.body.textContent).toContain('已选 4 / 4 项预设')
+    expect(zipLabel()).toBe(false)
+
+    await act(async () => { button('取消所列').click() })
+    expect(document.body.textContent).toContain('已选 0 / 4 项预设')
+    expect(zipLabel()).toBe(false)
+    expect(button('导出所选预设').disabled).toBe(true)
+  } finally {
+    await act(async () => root.unmount())
+    editor.dispose()
+    dom.window.close()
+  }
+})
+
 test('Sketch 2026 export controls respect history, FD and Sketch saves and stay out of the Figma inspector', async () => {
   const { NodeExportPanel } = await import('./NodeExportPanel')
   const { export_sketch_json, import_sketch_json, forma_decode_json, forma_encode_json } =

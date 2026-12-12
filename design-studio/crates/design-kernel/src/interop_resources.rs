@@ -204,7 +204,7 @@ pub(crate) fn import_fonts(
             .and_then(Value::as_str)
             .and_then(|s| STANDARD.decode(s).ok());
         if (data["_class"] == "MSJSONOriginalDataReference" || data.get("sha1").is_some())
-            && digest.as_deref() != Some(hash.as_slice()) {
+            && digest.as_deref() != Some(&hash[..]) {
             return Err(invalid(
                 "Sketch embedded font SHA-1 does not match its bytes",
             ));

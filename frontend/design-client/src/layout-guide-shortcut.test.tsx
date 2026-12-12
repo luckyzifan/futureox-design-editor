@@ -92,7 +92,8 @@ test('Figma layout Shift+G hides every authored layout band and the zoom menu sh
   const doc = editor.state.doc
   const version = editor.state.version
   expect(bands().length).toBeGreaterThan(0)
-  expect(guideLabel()?.textContent).toContain('布局参考线　⇧ G')
+  expect(guideLabel()?.textContent).toContain('布局参考线')
+  expect(guideLabel()?.querySelector('kbd')?.textContent?.replace(/\s/g, '')).toBe('⇧G')
   expect(guideLabel()?.querySelector('input')?.checked).toBe(true)
 
   await press('G', { shiftKey: true })
@@ -133,7 +134,8 @@ test('Figma layout Shift+G hides every authored layout band and the zoom menu sh
 test('Sketch keeps Ctrl+L, and Shift+G does not group or replace Cmd+G', async () => {
   const { left, right } = await renderScene()
   await act(async () => { shortcutPreference.set('sketch-like'); interfacePreference.set({ uiMode: 'sketch' }) })
-  expect(guideLabel()?.textContent).toContain('显示布局　⌃ L')
+  expect(guideLabel()?.textContent).toContain('显示布局')
+  expect(guideLabel()?.querySelector('kbd')?.textContent?.replace(/\s/g, '')).toBe('⌃L')
   expect(mount.textContent).not.toContain('布局参考线')
   await press('G', { shiftKey: true })
   expect(editor.state.showAuthoredLayout !== false).toBe(true)

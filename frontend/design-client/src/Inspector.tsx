@@ -18,8 +18,8 @@ import { propertyUnits, dashInUnits, styleUnitDescription } from './property-uni
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
-import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { setMaskMode } from './mask-mode'
+import { DesignStatusToggle } from './DesignStatusToggle'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
@@ -27,16 +27,9 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
-import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient } from './ColorPickerPopover'
-import { beginGradientCanvasEdit } from './gradient-canvas-edit'
-import { MeshGradientEditor } from './MeshGradientEditor'
-import { defaultMeshGradient } from './mesh-gradient'
-import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
-import { commitPaintReadout, nearestStopIndex, paintReadout } from './color-field'
-import { colorSpaceName, validColor } from './color'
-import { InputFamily } from './input-diagnostics'
-import { rememberPaintChannel } from './eyedropper-target'
-import type { PaintColorTarget } from './property-preview'
+import { SolidFillColorInput } from './ColorPickerPopover'
+import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
+import { colorSpaceName } from './color'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
@@ -50,17 +43,6 @@ import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } fro
 import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
-import {
-  applyImageFillMode,
-  releaseImageCropSession,
-  IMAGE_ADJUST_FIELDS,
-  IMAGE_FILL_MODES,
-  imageCropSnapshot,
-  imageFillMode,
-  requestImageCrop,
-  subscribeImageCrop,
-  updateImageAdjustField,
-} from './image-editing'
 import { ComponentPanel } from './ComponentPanel'
 import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
@@ -74,21 +56,21 @@ import { sketchNumericAnchor } from './sketch-numeric-anchor'
 import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
+import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 import { dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile } from './shortcut-preference'
-import { interfacePreference, useInterfacePreferences } from './interface-preference'
-import { sketchGradientStopOffset } from './canvas-material-handles'
+import { useInterfacePreferences } from './interface-preference'
 import { FramePresetPanel } from './FramePresetPanel'
 import { addSpatialEffect, PreserveDepthControl, SpatialEffectRow, type SpatialKind } from './SpatialEffectsPanel'
 import { frameSizePresetGate } from './frame-presets'
-import type { PencilCap } from './freehand'
 import { canFitFrameContents, editableFrameCrop, figmaPositionOffset, frameCropPatches, resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
 import { SketchPointControls } from './SketchPointControls'
+import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
-import React, { memo, useContext, useEffect, useMemo, useSyncExternalStore, useRef, useState } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, ImagePlus, Link2, Unlink2, Minimize2, RotateCw, Palette } from 'lucide-react'
+import React, { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
@@ -100,38 +82,13 @@ import {
   type Blend,
   type NodeBlend,
   type ImageAdjust,
-  type PatternTile,
   paint,
   stroke,
   effect,
   container,
-  defaultImageAdjust,
   isIdentityImageAdjust,
-  defaultPatternTile,
 } from './model'
-import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
-import { kernelNoiseFillPreset } from './kernel/picking'
 import { backdropEffect } from './kernel/render-dependency'
-const blends: Blend[] = [
-  'normal',
-  'multiply',
-  'screen',
-  'overlay',
-  'darken',
-  'lighten',
-  'color-dodge',
-  'color-burn',
-  'hard-light',
-  'soft-light',
-  'difference',
-  'exclusion',
-  'hue',
-  'saturation',
-  'color',
-  'luminosity',
-  'linear-burn',
-  'linear-dodge',
-]
 const effects: Record<Effect['kind'], string> = {
   shadow: '投影',
   'inner-shadow': '内阴影',
@@ -144,549 +101,11 @@ const effects: Record<Effect['kind'], string> = {
   'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊',
 }
 
-function VideoFillPreview({ video, image }: { video: string; image: string | undefined }) {
-  const { locale, tr } = usePropertyText()
-  const [open, setOpen] = useState(false), [source, setSource] = useState<string>(), [failed, setFailed] = useState(false)
-  useEffect(() => {
-    setSource(undefined)
-    setFailed(false)
-    if (!open) return
-    try {
-      const url = localVideoObjectUrl(video)
-      setSource(url)
-      return () => URL.revokeObjectURL(url)
-    } catch { setFailed(true) }
-  }, [open, video])
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{tr('预览视频填充')}</summary>
-    {open && source && <video controls playsInline preload="metadata" src={source} poster={image}
-      aria-label={tr('预览视频填充')} onError={() => setFailed(true)} style={{ width: '100%' }} />}
-    {open && failed && <p role="alert">{tr('无法播放此视频填充')}</p>}
-  </details>
+// Sweep is an extent. Normalizing a complete turn to zero hides a full ellipse.
+function formatArcDegrees(value: number) {
+  return (Math.round(value * 100) / 100).toFixed(2)
 }
 
-function stillPaint(paint: Paint): Paint {
-  if (!paint.video) return paint
-  const { video: _video, ...rest } = paint
-  return rest
-}
-
-function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
-  const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
-  return stops.some(s => alpha(s.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
-}
-
-function PaintEditor({
-  value: p,
-  onChange,
-  maxImagePixels,
-  target,
-  channel = 'fill',
-  nodeId,
-}: {
-  target?: PaintColorTarget
-  value: Paint
-  onChange: (p: Paint) => void
-  maxImagePixels: number
-  channel?: 'fill' | 'stroke'
-  nodeId?: string
-}) {
-  const { locale, tr } = usePropertyText()
-  const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
-  const videoRead = useRef<AbortController | null>(null)
-  const editor = useContext(PendingEditContext), mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
-  const [stopAt, setStopAt] = useState(0)
-  const [videoError, setVideoError] = useState('')
-  const [videoLoading, setVideoLoading] = useState(false)
-  latestPaint.current = p
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
-  useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
-  const hex = paintReadout(p.color)
-  const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
-  const gradientTrigger = useRef<HTMLButtonElement>(null)
-  const { kind, angle, stops } = p
-  const gradientKind = isEditableGradient(kind) ? kind : undefined
-  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, stops }),
-    [gradientKind, angle, stops])
-  const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
-    const base = { ...latestPaint.current }
-    if (typeof patch?.color === 'string') base.color = patch.color
-    if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
-    if (next === 'none') onChange({ ...base, visible: false })
-    else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
-    else {
-      const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
-      onChange({ ...withoutMesh, kind: next, visible: true })
-    }
-    const keepOpen = patch?.keepOpen && isEditableGradient(next)
-    if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
-    setGradientPicker(keepOpen ? { focusOpacity: false } : null)
-  }
-  const figma = interfacePreference.getSnapshot().uiMode === 'figma'
-  const chooseVideo = channel === 'fill' && figma
-    ? () => videoFile.current?.click() : undefined
-  const importVideo = async (file: File) => {
-    videoRead.current?.abort()
-    const request = new AbortController()
-    videoRead.current = request
-    ++imageRequest.current
-    setVideoError('')
-    setVideoLoading(true)
-    const original = latestPaint.current, session = editor?.sessionGeneration, page = editor?.state.page
-    const revision = editor?.state.version, selection = editor?.state.selection.join('\n')
-    const epoch = editor && pendingOperationEpoch(editor)
-    const current = () => mounted.current && videoRead.current === request && !request.signal.aborted &&
-      latestPaint.current === original && (!editor || editor.sessionGeneration === session && editor.state.page === page &&
-        editor.state.version === revision && editor.state.selection.join('\n') === selection &&
-        pendingOperationEpoch(editor) === epoch && !editor.interactionActive && !editor.state.busy)
-    const stop = editor?.subscribe(() => { if (!current()) request.abort() })
-    try {
-      const media = await readLocalVideoFill(file, maxImagePixels, request.signal)
-      if (current()) onChange({ ...original, ...media, kind: 'image', visible: true })
-    } catch (error) {
-      if (current()) setVideoError(error instanceof Error ? error.message : String(error))
-    } finally {
-      stop?.()
-      if (videoRead.current === request) {
-        videoRead.current = null
-        if (mounted.current) setVideoLoading(false)
-      }
-    }
-  }
-  const paintOptions = <div className="field-grid">
-        <label className="labeled-select">{tr("填充类型")}<select
-          aria-label={tr("填充类型")}
-          value={p.video ? 'video' : p.kind}
-          onChange={event => {
-            const kind = event.target.value
-            if (kind === 'video') chooseVideo?.()
-            else if (kind === 'noise-image') {
-              onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
-            } else if (kind === 'mesh') {
-              onChange({ ...stillPaint(p), kind: 'mesh', mesh: p.mesh ?? defaultMeshGradient() })
-            } else {
-              const { mesh: _mesh, ...withoutMesh } = stillPaint(p)
-              onChange({ ...withoutMesh, kind: kind as Paint['kind'] })
-            }
-          }}
-        >
-          <option value="solid">{tr("纯色")}</option>
-          <option value="linear">{tr("线性渐变")}</option>
-          <option value="radial">{tr("径向渐变")}</option>
-          <option value="angular">{tr("角度渐变")}</option>
-          <option value="diamond">{tr("菱形渐变")}</option>
-          <option value="mesh">{tr("网格渐变")}</option>
-          <option value="image">{tr("图片")}</option>
-          {(chooseVideo || p.video) && <option value="video" disabled={!chooseVideo}>{tr('视频')}</option>}
-          <option value="noise-image">{tr("噪声图片预设")}</option>
-        </select></label>
-        {target ? null : <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent"
-          label={tr("不透明度 %")}
-          value={p.opacity * 100}
-          min={0}
-          max={100}
-          onChange={(v) => onChange({ ...p, opacity: v / 100 })}
-        />}
-        <label className="labeled-select">{tr("混合模式")}<select
-          aria-label={tr("填充混合模式")}
-          value={p.blend}
-          onChange={(e) => onChange({ ...p, blend: e.target.value as Blend })}
-        >
-          {blends.map((b) => (
-            <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
-          ))}
-        </select></label>
-      </div>
-  const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
-  const inline = !!target && !!editor?.canEditSolidFill(target)
-  const displayInlineColor = (value: string) => commitPaintReadout(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
-  const decimalOpacity = /^(?:\d+(?:\.\d*)?|\.\d+)$/
-  const updateInline = (patch: Pick<Partial<Paint>, 'color' | 'opacity'>) => {
-    if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
-  }
-  return (
-    <div className="paint-editor" onPointerDownCapture={() => {
-      if (!nodeId || !editor) return
-      if (p.kind === 'linear' || p.kind === 'radial' || p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh')
-        beginGradientCanvasEdit(editor, nodeId, p.id)
-    }}>
-      {chooseVideo && <input ref={videoFile} type="file" hidden accept={LOCAL_VIDEO_ACCEPT}
-        aria-label={tr('选择视频')} onChange={event => {
-          const selected = event.currentTarget.files?.[0]
-          event.currentTarget.value = ''
-          if (selected) void importVideo(selected)
-        }} />}
-      {videoError && <p role="alert">{tr(videoError)}</p>}
-      {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
-        {gradientKind ? <>
-          <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
-            aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
-            onClick={() => setGradientPicker(current => current && !current.focusOpacity ? null : { focusOpacity: false })} />
-          <span className="paint-hex paint-gradient-name">{tr(gradientKindText[gradientKind])}</span>
-          <button type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
-            aria-expanded={!!gradientPicker?.focusOpacity}
-            onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
-        </> : target ? <>
-          <SolidFillColorInput target={target} label={tr('颜色')} value={p.color} kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel} />
-          {inline ? <>
-            <DraftInput className="paint-inline-color"
-              aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke color' : '描边颜色') : tr('填充颜色')}
-              diagnosticFamily={InputFamily.color}
-              value={paintReadout(p.color)} normalize={displayInlineColor}
-              validate={value => validColor(value, !!editor?.authoredDocument.colorManagement)}
-              onFocus={event => event.currentTarget.select()} spellCheck={false}
-              onCommit={value => updateInline({ color: value })} />
-            <span className="paint-inline-alpha">
-              <DraftInput
-                aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke opacity' : '描边不透明度') : tr('填充不透明度')}
-                diagnosticFamily={11}
-                value={formatPercent(p.opacity * 100)} inputMode="decimal"
-                onFocus={event => event.currentTarget.select()}
-                normalize={value => {
-                  const raw = value.trim().replace(/%$/, '').trim()
-                  return decimalOpacity.test(raw) ? String(Number(raw)) : raw
-                }}
-                validate={value => decimalOpacity.test(value) && Number(value) >= 0 && Number(value) <= 100}
-                onCommit={value => updateInline({ opacity: Number(value) / 100 })} />
-              <span aria-hidden="true">%</span>
-            </span>
-          </> : <>
-            <span className="paint-hex" title={p.color}>{hex}</span>
-            <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel} />
-          </>}
-        </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
-          onVideo={chooseVideo} isVideo={!!p.video}
-          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
-          onChange={patch => onChange({ ...p, ...patch })} />}
-      </div>
-      {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
-        onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => setGradientPicker(null)} />}
-      {p.kind !== 'solid' && (
-        <details>
-          <summary>{tr("填充变换 / 图片裁切")}</summary>
-          <div className="field-grid">
-            {['缩放 X', '倾斜 Y', '倾斜 X', '缩放 Y', '平移 X', '平移 Y'].map((label, i) => (
-              <NumberField historyLabel={label} unit="number" diagnosticFamily={2}
-                key={label}
-                label={tr(label)}
-                value={(p.transform || [1, 0, 0, 1, 0, 0])[i]}
-                onChange={(v) => {
-                  const transform = [
-                    ...(p.transform || [1, 0, 0, 1, 0, 0]),
-                  ] as import('./model').Matrix
-                  transform[i] = v
-                  onChange({ ...p, transform })
-                }}
-              />
-            ))}
-            <button onClick={() => onChange({ ...p, transform: undefined })}>{tr("重置变换")}</button>
-          </div>
-        </details>
-      )}
-      {figma || inline ? <details className="paint-options">
-        <summary>{paintOptionsLabel}</summary>{paintOptions}
-      </details> : paintOptions}
-      {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (
-        <>
-          {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
-            <select aria-label={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
-              value={!p.colorInterpolation || p.colorInterpolation === 'rgb' ? 'classic' : p.colorInterpolation}
-              onChange={({currentTarget}) => {
-                const mode = currentTarget.value
-                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
-              }}>
-              <option value="classic">{locale === 'en' ? 'Classic' : '经典'}</option>
-              <option value="oklab">{locale === 'en' ? 'Perceptual' : '感知'}</option>
-              <option value="oklch">{locale === 'en' ? 'Vibrant' : '鲜艳'}</option>
-            </select>
-          </label>}
-          <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
-            label={tr("渐变角度")}
-            value={p.angle}
-            onChange={(v) => onChange({ ...p, angle: v })}
-          />
-          <div
-            className="gradient-preview gradient-stop-bar"
-            role="listbox"
-            aria-label={tr('色标')}
-            style={{
-              background: `linear-gradient(90deg${p.colorInterpolation && p.colorInterpolation !== 'rgb' ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
-            }}
-            onPointerDown={event => {
-              if ((event.target as Element).closest('button')) return
-              const rect = event.currentTarget.getBoundingClientRect()
-              if (!rect.width) return
-              setStopAt(nearestStopIndex(p.stops, Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))))
-            }}
-          >
-            {p.stops.map((stop, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === stopAt}
-              aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${stop.offset * 100}%`, background: stop.color }}
-              onClick={() => setStopAt(index)}
-              onKeyDown={event => {
-                if (interfacePreference.getSnapshot().uiMode !== 'sketch' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-                    event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !/^[0-9=]$/.test(event.key)) return
-                event.preventDefault()
-                event.stopPropagation()
-                if (event.repeat) return
-                const offset = sketchGradientStopOffset(p.stops, index, event.key)
-                if (offset !== undefined && offset !== stop.offset) {
-                  setStopAt(index)
-                  onChange({ ...p, stops: p.stops.map((value, at) => at === index ? { ...value, offset } : value) })
-                }
-              }} />)}
-          </div>
-          {p.stops.map((s, i) => (
-            <div className="stop-row" key={i} data-selected={i === stopAt ? 'true' : undefined}>
-              <ColorInput
-                label={`${tr("色标")} ${i + 1}`}
-                value={s.color}
-                onChange={color => {
-                  const stops = p.stops.map((s, k) => k === i ? { ...s, color } : s)
-                  const colorInterpolation = !figma && (!p.colorInterpolation || p.colorInterpolation === 'rgb')
-                    ? sketchClassicInterpolation(stops) : p.colorInterpolation
-                  onChange({ ...p, stops, colorInterpolation })
-                }}
-              />
-              <NumberField historyLabel="位置 %" diagnosticFamily={2} unit="percent"
-                label={tr("位置 %")} caption="位置"
-                value={s.offset * 100}
-                min={0}
-                max={100}
-                onChange={(v) =>
-                  onChange({
-                    ...p,
-                    stops: p.stops
-                      .map((s, k) => (k === i ? { ...s, offset: v / 100 } : s))
-                      .sort((a, b) => a.offset - b.offset),
-                  })
-                }
-              />
-              <button
-                title={tr("删除色标")}
-                disabled={p.stops.length <= 2}
-                onClick={() => onChange({ ...p, stops: p.stops.filter((_, k) => k !== i) })}
-              >
-                <Trash2 size={13} />
-              </button>
-            </div>
-          ))}
-          <button
-            className="text-button"
-            onClick={() =>
-              onChange({
-                ...p,
-                stops: [...p.stops, { offset: 0.5, color: '#ffffff' }].sort(
-                  (a, b) => a.offset - b.offset,
-                ),
-              })
-            }
-          >{tr("＋ 添加色标")}</button>
-        </>
-      )}
-      {p.kind === 'mesh' && (
-        <MeshGradientEditor
-          mesh={p.mesh}
-          colorSettings={editor?.state.doc.colorManagement}
-          onChange={mesh => onChange({ ...p, kind: 'mesh', mesh })}
-        />
-      )}
-      {p.kind === 'image' && (
-        <>
-          {p.video && <VideoFillPreview video={p.video} image={p.image} />}
-          <input
-            ref={file}
-            type="file"
-            accept={RASTER_MIME_ACCEPT}
-            title={GIF_FIRST_FRAME_RULE}
-            hidden
-            onChange={async (e) => {
-              const f = e.target.files?.[0]
-              if (f) {
-                const request = ++imageRequest.current, generation = editor?.sessionGeneration, page = editor?.state.page
-                const epoch = editor ? pendingOperationEpoch(editor) : 0
-                let pageChanged = false
-                const unsubscribe = editor?.subscribe(() => { if (editor.state.page !== page) pageChanged = true })
-                const current = () => mounted.current && !pageChanged && request === imageRequest.current && latestPaint.current === p &&
-                  (!editor || (editor.sessionGeneration === generation && editor.state.page === page && pendingOperationEpoch(editor) === epoch))
-                try {
-                  const image = await imageData(f, maxImagePixels)
-                  if (!current()) return
-                  onChange({ ...stillPaint(p), image: image.data })
-                } catch (error) {
-                  if (current()) alert(String(error))
-                } finally {
-                  unsubscribe?.()
-                }
-              }
-            }}
-          />
-          <button className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
-            <ImagePlus size={14} />{tr("选择图片")}</button>
-          <ImageModeControls p={p} onChange={onChange} editor={editor} />
-          <select
-            aria-label={tr("图片适应方式")}
-            value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}
-            disabled={!!p.transform || (!!p.tile && p.tile.mode !== 'none')}
-            onChange={(e) => {
-              const fit = e.target.value as Paint['fit']
-              if (editor) releaseImageCropSession(editor)
-              if (fit === 'stretch') {
-                const { tile: _tile, transform: _transform, ...rest } = p
-                onChange({ ...rest, fit: 'stretch' })
-              } else onChange(applyImageFillMode(p, fit === 'contain' ? 'fit' : 'fill'))
-            }}
-          >
-            <option value="cover">{tr("填充")}</option>
-            <option value="contain">{tr("适应")}</option>
-            <option value="stretch">{tr("拉伸")}</option>
-          </select>
-          {!!p.tile && p.tile.mode !== 'none' && <section className="pattern-tile" data-testid="pattern-tile-controls">
-            <div className="image-adjust-heading">{tr("图案平铺")}</div>
-            <div className="field-grid">
-              <label aria-label={tr("平铺模式")}>
-                <span>{tr("模式")}</span>
-                <select
-                  value={p.tile?.mode ?? 'none'}
-                  onChange={(e) => {
-                    const mode = e.target.value as PatternTile['mode']
-                    // 'none' removes the field: documents stay on the legacy
-                    // single-placement path (and pre-14 schemas valid).
-                    onChange({
-                      ...p,
-                      tile: mode === 'none' ? undefined : { ...defaultPatternTile(), mode },
-                    })
-                  }}
-                >
-                  <option value="none">{tr("不平铺")}</option>
-                  <option value="grid">{tr("规则平铺")}</option>
-                  <option value="stagger_horizontal">{tr("横错列")}</option>
-                  <option value="stagger_vertical">{tr("竖错列")}</option>
-                </select>
-              </label>
-              {(
-                [
-                  ['size', 0, '宽', '0 = 原始尺寸'],
-                  ['size', 1, '高', '0 = 原始尺寸'],
-                  ['offset', 0, '偏移 X', ''],
-                  ['offset', 1, '偏移 Y', ''],
-                ] as [keyof Pick<PatternTile, 'size' | 'offset'>, 0 | 1, string, string][]
-              ).map(([field, axis, label, hint]) => {
-                const tile = { ...defaultPatternTile(), ...p.tile }
-                return (
-                  <label key={`${field}${axis}`} aria-label={tr(label)}>
-                    <span>{tr(label)}</span>
-                    <input
-                      type="number"
-                      step={1}
-                      min={field === 'size' ? 0 : undefined}
-                      placeholder={tr(hint) || '0'}
-                      value={tile[field][axis]}
-                      onChange={(e) => {
-                        const raw = Number(e.target.value)
-                        const next: PatternTile = {
-                          ...tile,
-                          mode: tile.mode === 'none' ? 'grid' : tile.mode,
-                          [field]: tile[field].map((_, i) =>
-                            i === axis && Number.isFinite(raw) ? raw : tile[field][i],
-                          ) as [number, number],
-                        }
-                        onChange({ ...p, tile: next })
-                      }}
-                    />
-                  </label>
-                )
-              })}
-            </div>
-          </section>}
-          {p.image && <section className="image-adjust">
-            <div className="image-adjust-heading">{tr("图片调整")}</div>
-            <ImageAdjustControls paint={p} onChange={onChange} />
-          </section>}
-        </>
-      )}
-    </div>
-  )
-}
-function ImageAdjustControls({ paint, onChange }: { paint: Paint; onChange: (next: Paint) => void }) {
-  const { tr } = usePropertyText()
-  const adjust = { ...defaultImageAdjust(), ...paint.adjust }
-  return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
-    {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
-      const value = Math.round((adjust[key] ?? 0) * 100)
-      const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
-      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => set(0)}>
-        <span>{tr(zh)}</span>
-        <input type="range" min={-100} max={100} step={1} value={value}
-          onChange={event => set(Number(event.target.value))}
-          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); set(0) }} />
-        <span className="adjust-value">{value}</span>
-      </label>
-    })}
-    <button type="button" onClick={() => onChange({ ...paint, adjust: undefined })}>{tr('重置调整')}</button>
-  </div>
-}
-function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {
-  const { tr } = usePropertyText()
-  const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
-  const selectedId = editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined
-  const cropping = !!selectedId && cropTarget?.nodeId === selectedId && cropTarget.paintId === p.id
-  const mode = imageFillMode(p, cropping)
-  return (
-    <div className="image-fill-mode-bar" role="group" aria-label={tr('图片填充模式')} data-testid="image-fill-mode">
-      {IMAGE_FILL_MODES.map(({ id, zh }) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={mode === id}
-          onClick={() => {
-            if (id === 'crop') {
-              if (editor && selectedId && p.image) {
-                if (!requestImageCrop(editor, selectedId, p.id)) editor.notify('请选中可裁剪的图片图层')
-              }
-            } else {
-              if (editor) releaseImageCropSession(editor)
-              onChange(applyImageFillMode(p, id))
-            }
-          }}
-        >
-          {tr(zh)}
-        </button>
-      ))}
-    </div>
-  )
-}
-const pencilCapChoices = [
-  ['butt', '无端点'],
-  ['square', '端点方形'],
-  ['round', '端点圆形'],
-] as const
-function PencilCapSection({ editor, cap }: { editor: Editor; cap: PencilCap }) {
-  const { locale, tr } = usePropertyText()
-  return (
-    <section className="pencil-cap-section">
-      <h3>{tr('描边')}</h3>
-      <div className="pencil-cap-choices" role="radiogroup" aria-label={tr('描边')}>
-        {pencilCapChoices.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="radio"
-            aria-checked={cap === value}
-            aria-label={tr(label)}
-            onClick={() => {
-              const pencil = editor.state.pencil
-              if ((pencil.cap ?? 'round') === value) return
-              editor.set({ pencil: { ...pencil, cap: value } })
-            }}
-          >
-            {tr(label)}
-          </button>
-        ))}
-      </div>
-    </section>
-  )
-}
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
 export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport }: {
@@ -714,8 +133,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
     ids = s.selection,
     n = s.doc.nodes[ids[0]]
-  const live = useSyncExternalStore(editor.subscribeLiveRotation, () => editor.liveRotation) as LiveRotation | null
-  const liveBlur = useSyncExternalStore(editor.subscribeLiveBlur, () => editor.liveBlur)
+  const activeNodeId = ids.length === 1 ? ids[0] : undefined
+  const liveText = useSyncExternalStore(editor.subscribeLiveRotation, () => {
+    const live = editor.liveRotation as LiveRotation | null
+    return activeNodeId && live && editor.interactionActive
+      && live.session === editor.sessionGeneration && live.page === s.page && live.documentId === s.doc.id
+      ? live.textById[activeNodeId] : undefined
+  })
+  const blurReadout = useSyncExternalStore(editor.subscribeLiveBlur, () => {
+    const liveBlur = editor.liveBlur
+    return activeNodeId && liveBlur && editor.interactionActive
+      && liveBlur.session === editor.sessionGeneration && liveBlur.page === s.page
+      && liveBlur.documentId === s.doc.id && liveBlur.nodeId === activeNodeId
+      ? liveBlur : undefined
+  })
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
@@ -814,6 +245,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const parents = editor.parentMap(s.doc)
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
+  const sketchLocked = sketchPropertyLock
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
@@ -823,10 +255,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     {uiMode === 'sketch' ? <><FrameGlyph size={15} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
   </button> : null
   const units = propertyUnits(s.doc, n.id, parents)
-  const blurReadout = liveBlur && editor.interactionActive
-    && liveBlur.session === editor.sessionGeneration && liveBlur.page === s.page
-    && liveBlur.documentId === s.doc.id && liveBlur.nodeId === n.id
-    ? liveBlur : undefined
   const authoredFills = editor.authoredDocument.nodes[n.id]?.fills ?? n.fills
   const visibleFills = authoredFills.filter(paint => paint.visible && paint.opacity > 0)
   const opaqueFill = visibleFills.length === 1 && visibleFills[0].kind === 'solid'
@@ -834,8 +262,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     && /^#[0-9a-f]{6}$/i.test(visibleFills[0].color) ? visibleFills[0] : undefined
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
-  const liveText = live && editor.interactionActive && live.session === editor.sessionGeneration && live.page === s.page && live.documentId === s.doc.id
-    ? live.textById[n.id] : undefined
   const angle = liveText !== undefined ? Number(liveText) : figmaRotationDegrees(n.transform),
     position = selectionParentBounds(s.doc, n.id)
   const constraintParent = s.doc.nodes[parents.get(n.id) || '']
@@ -921,10 +347,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
       return <CalculatedDimension label={label} value={value} />
     return <NumberField historyLabel={label} diagnosticFamily={field === 'width' ? 3 : 4} unit="length" label={label}
-      value={value} min={0.01}
+      value={value} min={0.01} liveDimensionSteps={uiMode === 'sketch'}
       resolveInput={uiMode === 'sketch' ? (text, original) => {
         const suffix = sketchNumericAnchor(text, field)
-        if (!suffix) return
+        if (!suffix) {
+          // A bare percentage sizes a fixed child against the enclosing frame.
+          // Relative operations (*50%, /2, +=10%) still use the child's value.
+          if (constraintParent?.kind === 'frame' && !constraintFlow && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(text)) {
+            const scale = field === 'width' ? units.parentX : units.parentY
+            return { value: propertyExpression(text, constraintParent[field] * scale, 'length') }
+          }
+          return
+        }
         if (suffix.anchor && constraintFlow && !n.sizing?.absolute)
           throw new Error('层叠布局控制该图层的位置')
         return { value: propertyExpression(suffix.expression, original, 'length'),
@@ -969,7 +403,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     </div>
     {uiMode === 'figma' && primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}</div>}
-    {container(n) && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
+    {container(n) && (uiMode !== 'figma' || n.kind === 'frame') && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
       <label className="check-row geometry-clip">
       <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
       {tr("裁剪超出内容")}
@@ -1084,9 +518,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         value={n.pathOffset || 0} min={-10000} max={10000} onChange={value => update(node => { node.pathOffset = value })} />}
     <BoardPanel editor={editor} node={n} />
     <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
-      <summary>{locale === 'en' ? 'Repeat & component options' : '重复变换与组件选项'}</summary>
+      <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
-      {!activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
     </details>
   </> : <>
     <VectorBrushPanel editor={editor} node={n} />
@@ -1095,7 +528,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         value={n.pathOffset || 0} min={-10000} max={10000} onChange={value => update(node => { node.pathOffset = value })} />}
     <BoardPanel editor={editor} node={n} />
     <RepeatPanel editor={editor} node={n} />
-    {!activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
   </>
   return (
     <>
@@ -1106,7 +538,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
-            disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
+            disabled={s.busy || editor.interactionActive || sketchLocked || !editor.topSelection().length}
             value={n.graphic ? 'graphic' : n.kind}
             onChange={event => {
               const next = event.currentTarget.value
@@ -1120,6 +552,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
+            <DesignStatusToggle editor={editor} nodes={[n]} />
             <button
               type="button"
               data-testid="figma-quick-create-component"
@@ -1156,6 +589,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
+        <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
           <div className="boolean-parent-banner" data-testid="boolean-parent-banner" data-parent-id={insideBooleanParent.id}>
@@ -1166,7 +600,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </div>
         )}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
-        {figmaVectorPoints && <SketchPointControls editor={editor} node={n} />}
+        {uiMode === 'figma' && s.tool === 'vector' && <FigmaVectorPointControls editor={editor} node={n} styleScale={units.style} />}
         {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : <>
         <section className="geometry-position-section" data-property-section="position">
           {sketchStyles ? <div className="sketch-position-fields">
@@ -1200,9 +634,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             const vAnchor = n.constraints?.vertical || 'start'
             const hText = tr({ start: '左侧', center: '居中', end: '右侧', stretch: '左右拉伸', scale: '比例缩放' }[hAnchor])
             const vText = tr({ start: '顶部', center: '居中', end: '底部', stretch: '上下拉伸', scale: '比例缩放' }[vAnchor])
-            const nonDefault = hAnchor !== 'start' || vAnchor !== 'start'
             return (
-              <details className="figma-constraints-disclosure" open={nonDefault || undefined}>
+              <details className="figma-constraints-disclosure" open>
                 <summary className="figma-constraints-summary">
                   <span>{tr('父画板尺寸约束')}</span>
                   <span className="figma-constraints-badge">{hText} · {vText}</span>
@@ -1281,12 +714,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind === 'ellipse' && !n.network && (
-            <div className="field-grid">
-              <NumberField historyLabel="圆弧起始 °" diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
+            <div className="ellipse-arc-fields">
+              <NumberField historyLabel="圆弧起始 °" caption="⌒" formatValue={formatArcDegrees} diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
                 onChange={v => update(n => { n.arc = { sweepAngle: Math.PI * 2, innerRadius: 0, ...n.arc, startAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆弧扫过 °" diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
+              <NumberField historyLabel="圆弧扫过 °" caption="◡" formatValue={formatArcDegrees} diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
                 onChange={v => update(n => { n.arc = { startAngle: 0, innerRadius: 0, ...n.arc, sweepAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆环内径 %" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
+              <NumberField historyLabel="圆环内径 %" caption="◎" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
                 onChange={v => update(n => { n.arc = { startAngle: 0, sweepAngle: Math.PI * 2, ...n.arc, innerRadius: v / 100 } })} />
             </div>
           )}
@@ -1397,12 +830,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {n.kind === 'text' && (
             <section data-property-section="typography">
               <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />}</h3>
-              {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="textStyle" />}
-              {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
-                applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
-                searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量">
-                <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />
-              </PropertyVariableSlot> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
+              {uiMode === 'figma' ? <>
+                <FigmaLinkedStyleBadge editor={editor} node={n} field="textStyle" />
+                <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
+                  applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
+                  searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
+              </> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
               {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label></>}
               {(() => {
                 const fontSizeControl = (
@@ -1540,9 +973,26 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </StylePropertyRow>
           ))}
           {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
+          {hasClosedVectorPath(n) && (
+            <label className="labeled-select" data-testid="vector-fill-rule">
+              {locale === 'en' ? 'Fill Rule' : '填充规则'}
+              <select
+                aria-label={locale === 'en' ? 'Fill Rule' : '填充规则'}
+                value={readVectorFillRule(n) ?? 'nonzero'}
+                disabled={layerLocked || s.busy || editor.interactionActive}
+                onChange={event => {
+                  const rule = event.currentTarget.value as VectorFillRule
+                  setSelectionFillRule(editor, rule)
+                }}
+              >
+                <option value="nonzero">{locale === 'en' ? 'Non-Zero' : '非零'}</option>
+                <option value="evenodd">{locale === 'en' ? 'Even-Odd' : '奇偶'}</option>
+              </select>
+            </label>
+          )}
         </section>}
         <section data-property-section="stroke">
-          <h3>{tr("描边")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
+          <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
             if (node.strokes.length < 16) node.strokes.push(stroke())
           }, '添加描边'))}</span></h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="strokes" />}
@@ -1688,7 +1138,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   </div>
                   <details className="layout-options figma-stroke-advanced" open={hasAdvancedStroke || undefined}>
                     <summary>{locale === 'en' ? 'Advanced stroke' : '高级描边选项'}</summary>
-                    {advancedStrokeBody}
+                    <div className="figma-stroke-advanced-body">{advancedStrokeBody}</div>
                   </details>
                 </div>
               )
@@ -1841,9 +1291,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         radius: locale === 'en' ? 'Blur' : '模糊',
                         x: 'X',
                         y: 'Y',
-                        spread: locale === 'en' ? 'Sprd' : '扩展',
+                        spread: locale === 'en' ? 'Spread' : '扩展',
                         opacity: '◐',
-                        amount: locale === 'en' ? 'Amt' : '强度',
+                        amount: locale === 'en' ? 'Amount' : '强度',
                       }[key]) : undefined}
                       value={key === 'opacity' ? fx[key] * 100 : fx[key]}
                       min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
@@ -1937,15 +1387,45 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </>
               )}
               {['shadow', 'inner-shadow'].includes(fx.kind) && (
-                <ColorInput
-                  label={tr("阴影颜色")}
-                  value={fx.color}
-                  onChange={(color) =>
-                    update((n) => {
-                      if (n.effects[i]) n.effects[i].color = color
-                    })
-                  }
-                />
+                <>
+                  <ColorInput
+                    label={tr("阴影颜色")}
+                    value={fx.color}
+                    onChange={(color) =>
+                      update((n) => {
+                        if (n.effects[i]) n.effects[i].color = color
+                      })
+                    }
+                  />
+                  <label className="labeled-select">{tr('混合模式')}<select
+                    aria-label={tr('效果混合模式')}
+                    value={fx.blend ?? 'normal'}
+                    onChange={(e) =>
+                      update((n) => {
+                        if (n.effects[i]) n.effects[i].blend = e.target.value as Blend
+                      }, '修改效果混合模式')
+                    }
+                  >
+                    {blends.map((b) => (
+                      <option key={b} value={b}>{tr(b)}</option>
+                    ))}
+                  </select></label>
+                  {fx.kind === 'shadow' && (
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        aria-label={tr('透明区域后显示')}
+                        checked={!fx.shadowKnockout}
+                        onChange={(e) =>
+                          update((n) => {
+                            if (n.effects[i]) n.effects[i].shadowKnockout = !e.target.checked
+                          }, '修改阴影透背')
+                        }
+                      />
+                      {tr('透明区域后显示')}
+                    </label>
+                  )}
+                </>
               )}
             </StylePropertyRow>
           )}
@@ -1963,10 +1443,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}
-        {uiMode === 'sketch' && n.kind !== 'slice' &&
-          <SketchInteractionPanel editor={editor} doc={s.doc} selection={s.selection} armed={false} inline />}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
         {n.kind !== 'slice' && extraLayerControls}
+        </fieldset>
       </div>
       </fieldset>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}

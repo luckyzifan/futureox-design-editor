@@ -155,7 +155,11 @@ pub(super) fn conversion_width_for(cores: usize, budget: u64) -> usize {
     if budget < 2 * 1024 * 1024 * 1024 {
         2
     } else {
-        cores.max(1).clamp(2, 4)
+        #[cfg(windows)]
+        let max_width = 8;
+        #[cfg(not(windows))]
+        let max_width = 4;
+        cores.max(1).clamp(2, max_width)
     }
 }
 fn conversion_width() -> usize {
@@ -349,7 +353,7 @@ mod width_tests {
         assert_eq!(conversion_width_for(2, 2 * GIB), 2);
         assert_eq!(conversion_width_for(3, 2 * GIB), 3);
         assert_eq!(conversion_width_for(4, 2 * GIB), 4);
-        assert_eq!(conversion_width_for(16, 8 * GIB), 4);
+        assert_eq!(conversion_width_for(16, 8 * GIB), if cfg!(windows) { 8 } else { 4 });
     }
 }
 

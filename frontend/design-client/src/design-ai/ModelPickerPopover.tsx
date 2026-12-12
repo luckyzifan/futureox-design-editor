@@ -3,7 +3,8 @@
  * Adapted from Cookieboty/nomi-ai (`ModelPicker`, MIT License, Copyright (c) 2026
  * Cookieboty and contributors).
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Brain, Check, ChevronDown, Eye, Search, Settings2 } from 'lucide-react'
 import { findModelMeta, findProviderPreset, formatTokenCount } from './provider-presets'
 
@@ -16,6 +17,29 @@ export interface PickerProvider {
   preset_id?: string
   coding_plan?: boolean
   models?: string[]
+}
+
+export function placeFixedPopoverAboveAnchor(
+  anchor: { left: number; right: number; top: number; bottom: number },
+  panel: { width: number; height: number },
+  viewport: { width: number; height: number },
+  align: 'left' | 'right' = 'left',
+  gap = 6,
+  margin = 8,
+): { left: number; top: number } {
+  const maxLeft = Math.max(margin, viewport.width - panel.width - margin)
+  const preferredLeft = align === 'right' ? anchor.right - panel.width : anchor.left
+  const left = Math.round(Math.min(maxLeft, Math.max(margin, preferredLeft)))
+  const aboveTop = anchor.top - panel.height - gap
+  const belowTop = anchor.bottom + gap
+  const maxTop = Math.max(margin, viewport.height - panel.height - margin)
+  const rawTop = aboveTop >= margin
+    ? aboveTop
+    : belowTop + panel.height <= viewport.height - margin
+      ? belowTop
+      : Math.max(margin, Math.min(maxTop, aboveTop))
+  const top = Math.round(Math.min(maxTop, Math.max(margin, rawTop)))
+  return { left, top }
 }
 
 export function ModelPickerPopover({
@@ -35,27 +59,66 @@ export function ModelPickerPopover({
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 })
   const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current
+    if (!trigger) return
+    const rect = trigger.getBoundingClientRect()
+    const panelRect = popoverRef.current?.getBoundingClientRect()
+    const width = panelRect && panelRect.width > 0 ? panelRect.width : 280
+    const height = panelRect && panelRect.height > 0 ? panelRect.height : 280
+    setPos(placeFixedPopoverAboveAnchor(
+      rect,
+      { width, height },
+      { width: window.innerWidth, height: window.innerHeight },
+      'left',
+      6,
+      8,
+    ))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updatePosition()
+    searchRef.current?.focus({ preventScroll: true })
+  }, [open, query, providers.length, updatePosition])
 
   useEffect(() => {
     if (!open) return
-    searchRef.current?.focus()
+    const onResize = () => updatePosition()
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null
+      if (target && popoverRef.current?.contains(target)) return
+      updatePosition()
+    }
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node | null
+      if (!target) return
+      if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
         setOpen(false)
       }
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
+    window.addEventListener('resize', onResize)
+    document.addEventListener('scroll', onScroll, true)
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
     return () => {
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open])
+  }, [open, updatePosition])
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -90,6 +153,7 @@ export function ModelPickerPopover({
   return (
     <div className="nomi-model-picker" ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`nomi-pill-btn nomi-model-trigger${open ? ' is-active' : ''}`}
         aria-label="切换模型与套餐"
@@ -103,8 +167,14 @@ export function ModelPickerPopover({
         <ChevronDown size={11} />
       </button>
 
-      {open && (
-        <div className="nomi-model-popover" role="dialog" aria-label="选择模型与供应商">
+      {open && createPortal(
+        <div
+          ref={popoverRef}
+          className="nomi-model-popover"
+          role="dialog"
+          aria-label="选择模型与供应商"
+          style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+        >
           <div className="nomi-model-popover-search">
             <Search size={12} />
             <input
@@ -176,7 +246,8 @@ export function ModelPickerPopover({
             <Settings2 size={12} />
             <span>管理模型连接、套餐与路由…</span>
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   )

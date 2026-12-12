@@ -136,9 +136,18 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       const top = below + h <= window.innerHeight - 8 ? below : Math.max(8, (anchor?.top ?? 40) - h - 6)
       setPos({ left, top })
     }
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && popoverRef.current?.contains(target)) return
+      place()
+    }
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      document.removeEventListener('scroll', onScroll, true)
+    }
   }, [open, compatible.length])
 
   useEffect(() => {

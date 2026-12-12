@@ -127,7 +127,7 @@ function findRow(tree: any): any {
     if (row) return row
   }
 }
-test('ArrowLeft at a root scans topology once even when no parent row exists among 2000 rows', () => {
+test('ArrowLeft at a root reuses the topology already built for 2000 rows', () => {
   const doc = blank()
   for (let index = 0; index < 2000; index++) {
     const item = node('rectangle', index * 20, 0, 10, 10)
@@ -137,7 +137,7 @@ test('ArrowLeft at a root scans topology once even when no parent row exists amo
   const row = findRow(renderLayers(editor)), target = {}
   scans.count = 0
   row.props.onKeyDown({ key: 'ArrowLeft', target, currentTarget: target, nativeEvent: { isComposing: false, keyCode: 37 }, preventDefault() {}, stopPropagation() {} })
-  expect(scans.count).toBe(1)
+  expect(scans.count).toBe(0)
   expect(editor.state.selection).toEqual([])
   expect(editor.canUndo).toBe(false)
 })

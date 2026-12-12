@@ -1,0 +1,63 @@
+//! Consolidated `fig` integration suite. Each original test file stays in
+//! tests/ (fixture paths unchanged) and is included as a module so the whole
+//! domain links into one test binary instead of one binary per file.
+
+#[path = "fig_geometry.rs"]
+mod fig_geometry;
+
+#[path = "fig_import_acceptance.rs"]
+mod fig_import_acceptance;
+
+#[path = "fig_instance_overrides.rs"]
+mod fig_instance_overrides;
+
+#[path = "fig_local_assets_export.rs"]
+mod fig_local_assets_export;
+
+#[path = "fig_miter_page_background.rs"]
+mod fig_miter_page_background;
+
+#[path = "fig_products_export_fidelity.rs"]
+mod fig_products_export_fidelity;
+
+#[path = "fig_sketch_converter_path.rs"]
+mod fig_sketch_converter_path;
+
+#[path = "fig_visual_semantics.rs"]
+mod fig_visual_semantics;
+
+#[path = "figma_corners.rs"]
+mod figma_corners;
+
+#[path = "figma_glass_appearance.rs"]
+mod figma_glass_appearance;
+
+#[path = "figma_gradient.rs"]
+mod figma_gradient;
+
+#[path = "figma_group_gradient_opacity.rs"]
+mod figma_group_gradient_opacity;
+
+#[path = "figma_mask.rs"]
+mod figma_mask;
+
+#[path = "figma_mcp_filter.rs"]
+mod figma_mcp_filter;
+
+#[path = "figma_rounded_boolean_coverage.rs"]
+mod figma_rounded_boolean_coverage;
+
+#[path = "figma_sampling.rs"]
+mod figma_sampling;
+
+#[path = "figma_software_profile_gap.rs"]
+mod figma_software_profile_gap;
+
+#[path = "figma_strict_parity_180.rs"]
+mod figma_strict_parity_180;
+
+#[path = "figma_viewport_backdrop.rs"]
+mod figma_viewport_backdrop;
+
+#[path = "fig_wire_compatibility.rs"]
+mod fig_wire_compatibility;

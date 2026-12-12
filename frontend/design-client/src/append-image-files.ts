@@ -3,6 +3,7 @@ import { assertImportInputBytes } from './import-input-policy'
 import { GIF_FIRST_FRAME_RULE, imageData } from './image-import'
 import type { Editor } from './engine'
 import { node, paint, type Point } from './model'
+import { readLocalVideoFill } from './local-video-fill'
 import { screenToWorld, type CanvasSize } from './canvas-camera'
 export type DecodedImportImage = { uri: string; width: number; height: number }
 export class StaleImageImport extends Error { constructor() { super('图片导入期间画布已变化，请重新导入'); this.name = 'StaleImageImport' } }
@@ -90,4 +91,27 @@ export async function appendImageFiles(editor: Editor, files: File[], anchor: Po
     }
     throw error
   }
+}
+
+/** Place one local video as a rectangle whose fill keeps the original bytes and a poster frame. */
+export async function appendVideoFile(editor: Editor, file: File) {
+  if (editor.interactionActive || editor.state.busy) throw new Error('请结束当前操作后导入图片')
+  const view = globalThis.document
+  const canvas = view ? view.querySelector<HTMLElement>('[data-testid=canvas]') : null
+  const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 })
+  const session = editor.sessionGeneration, source = editor.state.doc, page = editor.state.page, version = editor.state.version
+  const controller = new AbortController()
+  const media = await readLocalVideoFill(file, source.colorManagement ? 8_388_608 : 16_777_216, controller.signal)
+  if (editor.sessionGeneration !== session || editor.state.doc !== source || editor.state.page !== page ||
+      editor.state.version !== version || editor.interactionActive || editor.state.busy) throw new StaleImageImport()
+  const result = editor.change('置入视频', doc => {
+    if (doc.schemaVersion < 34) doc.schemaVersion = 34
+    const placed = node('rectangle', anchor.x - media.width / 2, anchor.y - media.height / 2, media.width, media.height)
+    placed.name = '视频'
+    placed.fills = [{ ...paint('#ffffff'), kind: 'image', image: media.image, video: media.video, fit: 'cover' }]
+    doc.nodes[placed.id] = placed
+    doc.pages.find(item => item.id === page)?.children.push(placed.id)
+  })
+  if (result?.status === 'committed') editor.notify('已置入视频')
+  return result
 }

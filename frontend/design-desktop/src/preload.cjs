@@ -24,6 +24,39 @@ if (gpuColdStartArguments.length) {
   gpuColdStartFallbackMs = Number(raw)
   if (!Number.isSafeInteger(gpuColdStartFallbackMs) || String(gpuColdStartFallbackMs) !== raw || gpuColdStartFallbackMs < 1000 || gpuColdStartFallbackMs > 29000) throw invalid()
 }
+function exactBareHostSwitch(flag) {
+  const matches = process.argv.filter(value => value === flag || value.startsWith(`${flag}=`))
+  if (matches.length > 1 || (matches.length === 1 && matches[0] !== flag))
+    throw new TypeError(`${flag} must occur at most once without a value`)
+  return matches.length === 1
+}
+const gpuColdStartReference = exactBareHostSwitch('--core-gpu-cold-start-reference')
+const gpuColdStartPrograms = exactBareHostSwitch('--core-gpu-cold-start-programs')
+
+// Same canonical numeric argument and launch bounds as the host's pure parser.
+const tileFrameBudgetPrefix = '--core-tile-frame-budget-ms='
+const tileFrameBudgetArguments = process.argv.filter(value => value.startsWith(tileFrameBudgetPrefix))
+let tileFrameBudgetMs
+if (tileFrameBudgetArguments.length) {
+  const raw = tileFrameBudgetArguments[0].slice(tileFrameBudgetPrefix.length)
+  const invalid = () => new TypeError('--core-tile-frame-budget-ms must occur once with a decimal integer from 1 to 34 ms')
+  if (tileFrameBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
+  tileFrameBudgetMs = Number(raw)
+  if (!Number.isSafeInteger(tileFrameBudgetMs) || String(tileFrameBudgetMs) !== raw || tileFrameBudgetMs < 1 || tileFrameBudgetMs > 34) throw invalid()
+}
+// Refresh rate of the display hosting the editor window (integer Hz). The main
+// process re-sends validated updates over design-desktop:display-frequency;
+// the listener below forwards only integers 1..1000 or undefined.
+const displayFrequencyPrefix = '--desktop-display-frequency='
+const displayFrequencyArguments = process.argv.filter(value => value.startsWith(displayFrequencyPrefix))
+let displayFrequencyHz
+if (displayFrequencyArguments.length) {
+  const raw = displayFrequencyArguments[0].slice(displayFrequencyPrefix.length)
+  const invalid = () => new TypeError('--desktop-display-frequency must occur once with a decimal integer from 1 to 1000 Hz')
+  if (displayFrequencyArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
+  displayFrequencyHz = Number(raw)
+  if (!Number.isSafeInteger(displayFrequencyHz) || String(displayFrequencyHz) !== raw || displayFrequencyHz < 1 || displayFrequencyHz > 1000) throw invalid()
+}
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
 let documentMemoryBytes
@@ -40,6 +73,14 @@ const hdrDisplayArguments = process.argv.filter(value => value === '--desktop-hd
 if (hdrDisplayArguments.length > 1 || (hdrDisplayArguments.length === 1 && hdrDisplayArguments[0] !== '--desktop-hdr-display'))
   throw new TypeError('--desktop-hdr-display must occur at most once without a value')
 const hdrDisplay = hdrDisplayArguments.length === 1
+// Host-owned 8-bit display dither launch bit. Same shape as the HDR bit: only
+// the exact bare switch enables it, and any value form or duplicate fails closed
+// before a bridge is exposed. Absent means off, so the render policy keeps its
+// existing key set for every default launch.
+const displayDitherArguments = process.argv.filter(value => value === '--desktop-display-dither' || value.startsWith('--desktop-display-dither='))
+if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
+  throw new TypeError('--desktop-display-dither must occur at most once without a value')
+const displayDither = displayDitherArguments.length === 1
 // Host-reported primary display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
@@ -168,6 +209,19 @@ contextBridge.exposeInMainWorld(
       search: value => invoke('design-knowledge-search', value),
     }),
     ...(documentMemoryBytes === undefined ? {} : { documentCapacity: Object.freeze({ memoryBytes: documentMemoryBytes }) }),
+    // Aggregate process-memory pressure from the trusted host governor. The
+    // payload carries a level only; no process identifiers or byte detail.
+    memory: Object.freeze({
+      onPressure: callback => {
+        if (typeof callback !== 'function') throw new TypeError('Expected a callback')
+        const listener = (_event, value) => {
+          if (value && typeof value === 'object' && (value.level === 'elevated' || value.level === 'over'))
+            callback(Object.freeze({ level: value.level }))
+        }
+        ipcRenderer.on('design-desktop:memory-pressure', listener)
+        return () => ipcRenderer.removeListener('design-desktop:memory-pressure', listener)
+      },
+    }),
     renderDiagnostics: process.argv.includes('--core-render-diagnostics'),
     renderDiagnosticsDetail: process.argv.includes('--core-render-diagnostics-detail'),
     plugins: Object.freeze({
@@ -224,7 +278,9 @@ contextBridge.exposeInMainWorld(
     setInterfaceMode: mode => invoke('set-interface-mode', mode),
     setSketchViewOptions: value => invoke('set-sketch-view-options', value),
     setSketchSmartLayoutPause: value => invoke('set-sketch-smart-layout-pause', value),
+    setFigmaReviewVisibility: value => invoke('set-figma-review-visibility', value),
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
+    setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     rendererReady: () => invoke('renderer-ready'),
     performTextCommand: (value) => invoke('text-command', value),
     fonts: Object.freeze({ list: () => invoke('fonts-list'), read: (value) => invoke('fonts-read', value) }),
@@ -265,12 +321,23 @@ contextBridge.exposeInMainWorld(
       // Default off. The renderer pins this once; documents and render
       // requests cannot override it.
       hdrDisplay,
+      // Presentation-only launch bit, default off. Only the canvas present is
+      // allowed to dither; texture passes (exports/readbacks) stay exact.
+      ...(displayDither ? { displayDither: true } : {}),
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
     }),
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
+    ...(gpuColdStartReference ? { gpuColdStartReference: true } : {}),
+    ...(gpuColdStartPrograms ? { gpuColdStartPrograms: true } : {}),
+    // Trusted host tile schedule inputs. tileFrameBudgetMs is a launch-only
+    // A/B pin; displayFrequencyHz updates over the validated push channel.
+    ...(tileFrameBudgetMs === undefined ? {} : { tileFrameBudgetMs }),
+    ...(displayFrequencyHz === undefined ? {} : { displayFrequencyHz }),
+    onDisplayFrequency: callback => subscribe('design-desktop:display-frequency', callback,
+      value => value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 1000)),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
       canvasPatchPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
@@ -296,10 +363,11 @@ contextBridge.exposeInMainWorld(
       encode: value => ipcRenderer.invoke('native-document:encode', value),
       encodeIncremental: value => ipcRenderer.invoke('native-document:encode-incremental', value),
       decode: value => ipcRenderer.invoke('native-document:decode', value),
+      reset: () => ipcRenderer.invoke('native-document:reset'),
     }),
     nativeRender: Object.freeze({
       load: (value) => ipcRenderer.invoke('native-render:load', value),
-      frame: (options, pan) => ipcRenderer.invoke('native-render:frame', options, pan),
+      frame: (options, pan, intent) => ipcRenderer.invoke('native-render:frame', options, pan, intent),
       stop: () => ipcRenderer.invoke('native-render:stop'),
       stats: () => ipcRenderer.invoke('native-render:stats'),
     }),
@@ -387,6 +455,7 @@ contextBridge.exposeInMainWorld(
     writeRecovery: (value) => invoke('recovery-write', value),
     writeRecoveryDeflate: (value) => invoke('recovery-write', value),
     clearRecovery: (value) => invoke('recovery-clear', value),
+    reclaimMemory: () => invoke('reclaim-memory'),
     setDirty: (value) => invoke('dirty', value),
     respondToClose: (value) => invoke('close-response', value),
     onCloseRequested: (callback) =>
@@ -413,14 +482,23 @@ contextBridge.exposeInMainWorld(
           'sketch-send-to', 'sketch-send-new-page', 'sketch-send-components',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
           'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-replace-library','sketch-replace-selected-library','sketch-find-color','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
-          'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
+          'figma-show-comments', 'figma-show-annotations',
+          'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
+          'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',
+          'sketch-assets-view-grid', 'sketch-assets-view-list',
+          'sketch-insert-frame-template', 'sketch-insert-graphic-template',
+          'sketch-show-in-assets', 'reset-instance', 'sketch-unlink-from-library', 'sketch-view-external-components',
+          'sketch-toggle-agents', 'sketch-start-agent-session',
+          'sketch-add-glass', 'sketch-add-fade', 'sketch-add-layer-blur', 'sketch-add-background-blur', 'sketch-add-motion-zoom-blur',
+          'fill-rule-evenodd', 'fill-rule-nonzero',
           'select-all-force', 'select-all-top-level',
           'sketch-focus-layers', 'sketch-find-layer', 'sketch-reveal-layer', 'toggle-left-sidebar', 'toggle-right-inspector',
           'sketch-stack-horizontal', 'sketch-stack-vertical', 'sketch-stack-main-start', 'sketch-stack-main-center', 'sketch-stack-main-end',
           'sketch-stack-main-between', 'sketch-stack-main-evenly', 'sketch-stack-main-around', 'sketch-stack-cross-start', 'sketch-stack-cross-center', 'sketch-stack-cross-end', 'sketch-ignore-stack',
-          'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',
+          'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-pixel-preview', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'toggle-property-labels', 'tidy-up',
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
-          'close-path', 'join-paths', 'set-tool-cut', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
+          'close-path', 'join-paths', 'smooth-join', 'delete-and-heal', 'split-vector', 'simplify-vector', 'offset-vector',
+          'set-tool-cut', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
           'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',
           'sketch-trigger-tap', 'sketch-trigger-toggle', 'sketch-trigger-hover', 'sketch-trigger-press', 'sketch-animation-instant',
           'sketch-animation-dissolve', 'sketch-animation-smart', 'sketch-slide-right', 'sketch-slide-bottom',
@@ -430,7 +508,7 @@ contextBridge.exposeInMainWorld(
           'sketch-viewport-frame', 'sketch-viewport-custom', 'sketch-scroll-fixed', 'sketch-visibility-show',
           'sketch-visibility-hide', 'sketch-visibility-toggle', 'sketch-visibility-hover', 'sketch-visibility-press',
           'sketch-visibility-both', 'sketch-remove-interaction',
-          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype'].includes(value),
+          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory'].includes(value),
       ),
   }),
 )

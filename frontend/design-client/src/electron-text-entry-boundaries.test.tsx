@@ -199,7 +199,7 @@ test('T07 actual font replacement scope/fallback/detach controls preserve locks,
   expect(after.nodes[linked.id].styleRefs?.textStyle).toBeUndefined();expect(after.designSystem).toEqual(before.designSystem);expect(after.fonts).toEqual(before.fonts);await oneHistory(before)
 })
 test('T08 real local-font input pending bytes meets new invalid draft across locale, blocks then corrected retry commits once',async()=>{
-  const f=textFixture();const before=await renderDoc(f.doc,[f.text.id],'style'),bytes=new Uint8Array(fontTestBytes('noto-latin')), id=createHash('sha256').update(bytes).digest('hex')
+  const f=textFixture();const before=await renderDoc(f.doc,[f.text.id],'style'),bytes=new Uint8Array(fontTestBytes('noto-latin')), id=createHash('sha256').update(bytes).digest('hex') + '-0'
   let resolve!:(value:ArrayBuffer)=>void;const pending=new Promise<ArrayBuffer>(done=>{resolve=done})
   const file = mount.querySelector<HTMLInputElement>(`input[type="file"][multiple][accept="${FONT_IMPORT_ACCEPT}"]`)!
   expect(file).not.toBeNull()

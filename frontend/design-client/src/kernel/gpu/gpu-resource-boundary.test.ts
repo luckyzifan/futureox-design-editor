@@ -719,14 +719,17 @@ test.each([false, true])('HDR prefix counters respect the diagnostic switch (%s)
   } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
-test('the SDR prefix path retains its original counter and release sequence', async () => {
+test.each([false, true])('SDR prefix counters respect the diagnostic switch without altering completion or release (%s)', async enabled => {
   const f = await residentPrefixBoundary(false)
+  if (enabled) setGpuDiagnosticSink(() => {})
   try {
     await f.finish()
-    expect(f.prefix.encodeCountersReadback).toHaveBeenCalledOnce()
-    expect(f.prefix.readCounters).toHaveBeenCalledOnce()
+    expect(f.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
+    expect(f.prefix.encodeCountersReadback).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    expect(f.prefix.readCounters).toHaveBeenCalledTimes(enabled ? 1 : 0)
     expect(f.prefix.releaseScratch).toHaveBeenCalledOnce()
-  } finally { await f.close() }
+    expect(f.driver.scratchBytes).toBe(0)
+  } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
 test.each(['negative-control', 'nonresident'] as const)('%s preserves the original prefix completion and release', async mode => {

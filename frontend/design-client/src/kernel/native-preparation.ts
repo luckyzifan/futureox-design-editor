@@ -15,11 +15,17 @@ function exactReply(value: unknown): { value: unknown; transfer: ArrayBuffer[] }
   return { value: value instanceof DataView ? new DataView(copy.buffer) : new Ctor(copy.buffer), transfer: [copy.buffer] }
 }
 
+/** Atomics.waitAsync is ES2024 and this project's lib stops at ES2022, so the
+ * slice used here is declared locally and read dynamically: older runtimes lack
+ * it. `not-equal` returns synchronously when the location already differs. */
+type WaitAsync = (flag: Int32Array, index: number, expected: number) => { async: false; value: 'not-equal' } | { async: true; value: Promise<'ok' | 'timed-out'> }
+const waitAsync = () => (Atomics as unknown as { waitAsync?: WaitAsync }).waitAsync
+
 /** Transport only: the preload sends jobs to a host Node worker + Rust child.
  * Browser builds retain their WASM preparation worker. GPU objects stay local. */
 export function connectNativePreparation(bridge: NonNullable<DesktopBridge['preparation']>, port: MessagePort, onFailure?: (error: Error) => void, record?: (fields: Record<string, number>) => void) {
   let closed = false
-  const active = new Map<number, () => void>()
+  const active = new Map<number, { cancel: () => void; settle: () => void }>()
   const failed = (error: unknown) => {
     if (closed) return
     const failure = error instanceof Error ? error : new Error(String(error))
@@ -54,11 +60,34 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
   }, () => {})
   port.onmessage = async event => {
     if(event.data?.terminalTransportFailed){failed(Error('Terminal preparation transport closed'));return}
-    if (event.data.cancel) { active.get(event.data.cancel)?.(); return }
+    if (event.data.cancel) { active.get(event.data.cancel)?.cancel(); return }
     const { id, lane, method, args, diagnostics, cancellable, cancellation } = event.data as { id: number; lane: string; method: PreparationMethod; args: unknown[]; diagnostics?: { originChannelId: number; requestId: number }; cancellable?: boolean; cancellation?: SharedArrayBuffer }
     let timer: ReturnType<typeof setInterval> | undefined
-    let cancelled = false
-    active.set(id, () => { cancelled = true })
+    let owner: string | undefined, cancelled = false, notified = false, settled = false
+    const cancellationId = cancellable && (method === 'compile_gpu_packet' || method === 'render_cpu_frame') ? id : undefined
+    const flag = typeof SharedArrayBuffer !== 'undefined' && cancellation instanceof SharedArrayBuffer && cancellation.byteLength === 4 ? new Int32Array(cancellation) : undefined
+    // The {cancel} control message wakes this handler directly, so cancellable
+    // jobs without a shared flag keep no timer at all while they wait. A shared
+    // cancellation flag (present only where SharedArrayBuffer is exposed) is
+    // watched through Atomics.waitAsync: the writer stores 1 and then notifies,
+    // and the waiter resolves on that notify only, never on the value change by
+    // itself. waitAsync compares the value and registers the waiter as one
+    // atomic step, so a cancel that landed earlier reads back as 'not-equal'
+    // rather than being lost. The 4ms poll remains only as the fallback for a
+    // missing, throwing or rejecting waitAsync. The fence is unchanged: the
+    // request is registered before any cancel reaches the bridge, and the real
+    // reply still retires the job.
+    const notifyCancel = () => {
+      if (!cancelled || notified || settled || closed || cancellationId === undefined || owner === undefined) return
+      notified = true
+      void bridge.cancel?.(owner, cancellationId).catch(failed)
+    }
+    const settle = () => {
+      if (settled) return
+      settled = true
+      clearInterval(timer)
+    }
+    active.set(id, { cancel: () => { cancelled = true; notifyCancel() }, settle })
     const receivedAt = diagnostics ? performance.now() : 0
     const boundary = (boundaryCode: number) => {
       const bridgeBoundaryAt = performance.timeOrigin + performance.now()
@@ -75,20 +104,43 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     }
     progress(1)
     try {
-      const owner = await session
+      owner = await session
       if (closed) return
       progress(5)
-      const cancellationId = cancellable && (method === 'compile_gpu_packet' || method === 'render_cpu_frame') ? id : undefined
-      let notified = false
-      const flag = typeof SharedArrayBuffer !== 'undefined' && cancellation instanceof SharedArrayBuffer && cancellation.byteLength === 4 ? new Int32Array(cancellation) : undefined
       const poll = () => {
-        if (!notified && (cancelled || flag && Atomics.load(flag, 0))) {
-          notified = true
-          if (cancellationId !== undefined) void bridge.cancel?.(owner, cancellationId).catch(failed)
+        if (flag && !cancelled && Atomics.load(flag, 0)) {
+          cancelled = true
+          notifyCancel()
         }
       }
       const pending = bridge.request(owner, { lane, method, args, ...(cancellationId === undefined ? {} : { cancellationId }), ...(diagnostics ? { diagnostics: { originChannelId: diagnostics.originChannelId, requestId: diagnostics.requestId, preparationId: id } } : {}) })
-      if (cancellationId !== undefined) { timer = setInterval(poll, 4); poll() }
+      // The host matches cancels only against already-registered pending jobs,
+      // so the request must be issued before any cancel. Everything from the
+      // await above to the reply is synchronous: a cancel that arrived while
+      // the session opened is flushed here, later ones via active.get(...).cancel.
+      notifyCancel()
+      if (cancellationId !== undefined && flag) {
+        const startPolling = () => {
+          if (settled || cancelled) return
+          timer = setInterval(poll, 4); poll()
+        }
+        const wake = (waiter: WaitAsync): void => {
+          if (settled || cancelled) return
+          let wait: ReturnType<WaitAsync>
+          try { wait = waiter(flag, 0, 0) } catch { return startPolling() }
+          // 'not-equal' is the only synchronous outcome: the flag was set first.
+          if (!wait.async) { cancelled = true; notifyCancel(); return }
+          void wait.value.then(() => {
+            if (settled || cancelled) return
+            // A wake reports the writer's notify, never the value: re-read the
+            // flag. Re-arming returns before waiting again, so a spurious wake
+            // cannot spin.
+            if (Atomics.load(flag, 0)) { cancelled = true; notifyCancel() } else wake(waiter)
+          }, startPolling)
+        }
+        const waiter = waitAsync()
+        if (waiter) wake(waiter); else startPolling()
+      }
       const reply = await pending
       progress(6)
       if (closed) return
@@ -101,12 +153,14 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       // transport failed: retire the session without replaying this job.
       if (method === 'preparation_capabilities_v1') port.postMessage({ id, error: 'DERIVATION_UNSUPPORTED' })
       else failed(error)
-    } finally { clearInterval(timer); active.delete(id) }
+    } finally { settle(); active.delete(id) }
   }
   port.start()
   const close = () => {
     if (closed) return
     closed = true; port.close()
+    // In-flight jobs must not keep waking the thread or fire late cancels.
+    for (const pending of active.values()) pending.settle()
     void session.then(owner => bridge.close(owner)).catch(error => console.warn('Native preparation cleanup failed', error))
   }
   const serialize = async (value: unknown): Promise<string> => {

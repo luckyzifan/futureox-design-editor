@@ -1,10 +1,11 @@
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
+import { compiledKernelModule } from './kernel/module'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
-import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, sketchNestedOrdinary, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { selectionLocalBounds } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -95,6 +96,7 @@ import {
   hasStrokeMarkers,
   hasLayerExports,
   validateStructure,
+  validateMovedStructure,
   identity,
   defaultLayout,
   defaultSizing,
@@ -102,6 +104,7 @@ import {
 } from './model'
 import {
   allParents,
+  lockedInHierarchy,
   worldMatrix,
   multiply,
   inverse,
@@ -453,7 +456,7 @@ export class Editor {
     // has a separate pixel receipt. A visible effect stays on the node, so a
     // transform-only pose is still that node's authored document.
     if (Object.keys(patches).some(id => !before.nodes[id] || before.nodes[id].mask)) return
-    const next=producePoseDocument(before,patches,reuseOwnedPose)
+    const next=producePoseDocument(before,patches,reuseOwnedPose,this.transaction ? this.state.doc : undefined)
     if(next&&this.publicationValid(before)&&immutableDocument(next))this.validatedPublications.add(next)
     const origin = next && next !== before
       ? (poseDocumentSource(before, next) ? before : (() => {
@@ -676,10 +679,16 @@ export class Editor {
   }
   private panelState: Omit<EditorState, 'view'> | undefined
   private clearDeferredPanelCommit() {}
+  /** The panel snapshot a canvas gesture release published, for panels that
+   * adopt it one transition late (see usePanelSnapshot). Nothing else reads it. */
+  private panelRelease: Omit<EditorState, 'view'> | undefined
+  private panelReleaseState: EditorState | undefined
+  isPanelRelease = (snapshot: Omit<EditorState, 'view'>) => this.panelRelease === snapshot
   /** Panels do not consume the camera. Preserve their immutable snapshot during
    * navigation so a pointer sample does not rebuild the layer tree/inspector. */
   panelSnapshot = () => {
-    const { view: _view, ...next } = this.state
+    const state = this.state
+    const { view: _view, ...next } = state
     // A canvas preview transaction keeps the last authored Layers/Inspector
     // tree until release, undo, or a selection/page/tool change. Property
     // preview still publishes because the inspector owns that draft.
@@ -690,8 +699,28 @@ export class Editor {
       next.doc.id === this.panelState.doc.id) return this.panelState
     if (!this.panelState || (Object.keys(next) as (keyof typeof next)[])
       .some(key => next[key] !== this.panelState![key])) this.panelState = next
+    // The first snapshot read after a gesture release is the released one
+    // unless a newer change got there first; either way it is consumed.
+    if (this.panelReleaseState !== undefined) {
+      this.panelRelease = this.panelReleaseState === state ? this.panelState : undefined
+      this.panelReleaseState = undefined
+    }
     return this.panelState
   }
+  private canvasState: Omit<EditorState, 'view'> | undefined
+  /** View-free snapshot for the canvas shell. Unlike panelSnapshot nothing is
+   * held back during a canvas transaction: overlays must see drag previews, so
+   * every committed change republishes and only camera-only writes keep the
+   * previous identity. Camera readout goes through subscribeCamera, not here. */
+  canvasSnapshot = () => {
+    const { view: _view, ...next } = this.state
+    if (!this.canvasState || (Object.keys(next) as (keyof typeof next)[])
+      .some(key => next[key] !== this.canvasState![key])) this.canvasState = next
+    return this.canvasState
+  }
+  /** Committed camera for canvas children that follow every view write. The
+   * identity changes with each camera commit, pan or zoom alike. */
+  viewSnapshot = () => this.state.view
   private pencilColorTuned = false
   private applyingPencilLayout = false
   set(patch: Partial<EditorState>) {
@@ -858,6 +887,15 @@ export class Editor {
     this.setState(patch, error => { failure = { error } })
     return failure
   }
+  /** A canvas gesture release. The state it publishes is the one the next
+   * panel snapshot is tagged with, so panels that adopt a release late know
+   * which snapshot that is without depending on when they read. */
+  private publishCommittedRelease(patch: Partial<EditorState>) {
+    const before = this.state
+    const failure = this.publishCommittedState(patch)
+    this.panelReleaseState = this.state !== before ? this.state : undefined
+    return failure
+  }
   notify(message: string, status?: OperationStatus) {
     this.set({ message, messagePresentation: status ? { raw: message, status: { ...status } } : undefined })
   }
@@ -981,16 +1019,19 @@ export class Editor {
       label,
     }
   }
-  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user'): EditResult | undefined {
+  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast = false): EditResult | undefined {
     if (!this.historyCore) this.historyCore = createEditingHistory(h.doc)
-    const revision = this.historyCore.revision
+    const revision = this.historyCore.revision, amend = amendLast && this.undoStack.length > 0
     // Provenance is supplied by the trusted editor route, never document data.
     // Rust calls the automation source "ai"; the UI/audit contract calls it
     // "automation". Do not change undo policy or grant authority from this tag.
-    const result = this.historyCore.apply(revision, after, { source: source === 'automation' ? 'ai' : 'user' })
+    const result = amend
+      ? this.historyCore.amend(revision, after, { source: source === 'automation' ? 'ai' : 'user' })
+      : this.historyCore.apply(revision, after, { source: source === 'automation' ? 'ai' : 'user' })
     retirePoseDocument(result.document)
     renewComponentResolution(result.document)
     if (result.revision === revision) return
+    if (amend) this.undoStack.pop()
     this.undoStack.push({ page: h.page, selection: h.selection, label: h.label })
     this.undoStack = this.undoStack.slice(-result.undoDepth)
     this.redoStack = []
@@ -1009,6 +1050,10 @@ export class Editor {
     diagnosticCategory: OperationCategory = 'other',
     // Trusted local admission after materialization, before history/publication.
     admitResolved?: (document: DesignDocument) => void,
+    amendLast = false,
+    // Sketch records the selection its own undo should restore. Omitting it
+    // keeps the existing pre-change selection for every other command.
+    historySelection?: readonly string[],
   ) {
     if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
@@ -1016,6 +1061,7 @@ export class Editor {
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
     }
     const before = this.history(label)
+    if (historySelection !== undefined) before.selection = [...historySelection]
     // Rebuild each color draft from the immutable lease base. Reverting an edit
     // also restores text-run colors and instance overrides, with no hidden diff.
     if (this.propertyPreviewWrite && this.propertyPreview) before.doc = this.propertyPreview.history.doc
@@ -1234,7 +1280,7 @@ export class Editor {
         this.set({ doc: resolved, selection: selection ?? this.state.selection.filter(id => !!resolved.nodes[id]), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
-      const committed = this.push(before, resolved, source)
+      const committed = this.push(before, resolved, source, amendLast)
       if (!committed) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
       this.lastChangeOutcome = 'committed'
       const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
@@ -1626,9 +1672,7 @@ export class Editor {
         if(candidate.schemaVersion < 10 && hasLocalTools(featureDocOf()))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDocOf()))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf()))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDocOf()))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDocOf()))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDocOf()))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodesOf().some(n=>n.vectorGeometry))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDocOf()))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDocOf()))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDocOf()))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDocOf()))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDocOf()))candidate.schemaVersion=19
         if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
         if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
-        const visible=move?this.movePreviewDocument(candidate, move):candidate
-        if (visible !== candidate) validateStructure(visible)
-        return visible
+        return move ? this.movePreviewDocument(candidate, move, true) : candidate
       })
       const layoutStarted = performance.now()
       const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused))
@@ -1692,7 +1736,7 @@ export class Editor {
         const result = { status: 'committed' as const, revision: editIdentity.revision }
         this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
           selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
-        const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedState({ doc: committed.document, version: editIdentity.revision, message: before.label }))
+        const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedRelease({ doc: committed.document, version: editIdentity.revision, message: before.label }))
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
         if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
@@ -2139,6 +2183,7 @@ export class Editor {
     patch: Partial<DesignNode> | ((n: DesignNode, document: DesignDocument) => void),
     label = '修改属性',
     source?: 'properties',
+    amendLast = false,
   ) {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
@@ -2150,7 +2195,13 @@ export class Editor {
     try {
     // Sketch treats a locked layer, including one under a locked parent, as
     // read-only in the inspector. Figma still edits that layer from the sidebar.
-    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) return
+    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) {
+      this.notify(interfacePreference.getSnapshot().locale === 'en'
+        ? 'Unlock selected layers and their parents before editing'
+        : '请先解锁选中的图层及其父级')
+      action?.result(ActionOutcome.blocked, ActionReason.locked)
+      return
+    }
     const result = this.change(
       label,
       (d) => {
@@ -2178,6 +2229,8 @@ export class Editor {
       ids,
       'user',
       (label === '编辑文字' || label === '编辑富文本') ? 'text' : patchCategory(patch),
+      undefined,
+      amendLast,
     )
     if (result?.status === 'rejected') action?.result(ActionOutcome.rejected, ActionReason.validation)
     } finally { action?.finish() }
@@ -2450,6 +2503,32 @@ export class Editor {
     })
     if (this.state.doc.nodes[root]?.component) this.select([root])
     return root
+  }
+  createSelectedComponents(asSet: boolean) {
+    const { doc, page, selection } = this.state
+    const ids = this.topSelection(true)
+    const parents = this.parentMap(doc)
+    let created: string[] = []
+    const result = this.change(asSet ? '创建组件集' : '分别创建组件', draft => {
+      if (ids.length < 2 || ids.length !== selection.length || ids.some(id =>
+        !interactivePath(doc, page, id, false, parents).length || doc.nodes[id].kind !== 'frame' ||
+        doc.nodes[id].component || doc.nodes[id].componentSet || doc.nodes[id].instance || doc.nodes[id].instanceOrigin))
+        throw new Error('请只选择可编辑的独立普通画框')
+      const roots = ids.map(id => Components.createMain(draft, [id], page))
+      if (!asSet) { created = roots; return }
+      const set = Components.variantSet(draft, roots, page)
+      const used = new Set<string>()
+      for (const id of roots) {
+        const name = draft.nodes[id].name.trim() || 'Variant'
+        let value = name
+        for (let i = 2; used.has(value); i++) value = `${name} ${i}`
+        used.add(value)
+        draft.nodes[id].component!.variants = { 'Property 1': value }
+      }
+      created = [set]
+    })
+    if (result.status === 'committed') this.select(created)
+    return result
   }
   insertComponent(componentId: string, position?: Point, parent?: string) {
     let id = ''
@@ -2820,6 +2899,14 @@ export class Editor {
       if (roots.includes(ancestor)) { this.notify('不能将图层放入自身的后代'); return }
       ancestor = parents.get(ancestor)
     }
+    if (roots.every(id => parents.get(id) === parent)) {
+      const current = d.nodes[parent]?.children || d.pages.find(p => p.id === parent)!.children
+      const moved = new Set(roots)
+      const after = current.filter(id => !moved.has(id))
+      const insertAt = before ? after.indexOf(before) : -1
+      after.splice(insertAt < 0 ? after.length : insertAt, 0, ...roots)
+      if (after.length === current.length && after.every((id, index) => id === current[index])) return
+    }
     const transforms = new Map(roots.map(id => [id, worldMatrix(d, id)])), pm = inverse(worldMatrix(d, parent))
     return this.change('移动图层层级', next => {
       for (const id of roots) {
@@ -3111,10 +3198,23 @@ export class Editor {
   private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
     if (content.roots.length < 2) return false
     const parents = allParents(before)
+    const owningPage = (parentId: string): string | undefined => {
+      let current: string | undefined = parentId
+      const seen = new Set<string>()
+      while (current && !seen.has(current)) {
+        seen.add(current)
+        if (before.pages.some(page => page.id === current)) return current
+        current = parents.get(current)
+      }
+      return undefined
+    }
     const located = content.roots.map(id => {
       if (!before.nodes[id]) return null
       const parent = parents.get(id)
-      return parent ? { id, parent } : null
+      // Cross-page paste must land on the active destination page rather than
+      // silently teleporting copies back onto the source page.
+      if (!parent || owningPage(parent) !== this.state.page) return null
+      return { id, parent }
     })
     if (located.some(item => !item)) return false
     const plan = located as { id: string; parent: string }[]
@@ -3522,12 +3622,15 @@ export class Editor {
       }
     })
   }
-  private movePreviewDocument(source: DesignDocument, move: CanvasMoveIntent): DesignDocument {
+  private movePreviewDocument(source: DesignDocument, move: CanvasMoveIntent, validate = false): DesignDocument {
     const tx=this.transaction
     if(!tx || move.preserveParent)return source
     const plan=this.movePlacement(source, move)
     const retained = plan.retained
-    if (retained) return retained
+    if (retained) {
+      if (validate && retained !== source) validateStructure(retained)
+      return retained
+    }
     const {parents,target,moving}=plan
     if(!moving.length)return source
     // The visible preview reparents nodes: the fixed gesture drop index no
@@ -3548,8 +3651,9 @@ export class Editor {
         }
       }
     })
-    // The next pointer sample starts again from previewBase. Only this visible
-    // draft is reparented, keeping matrices independent of pointer event count.
+    // Validate the relocation while this sample owns the source and parent map.
+    // The next pointer sample starts from previewBase.
+    if (validate) validateMovedStructure(source, next, moving, target, parents)
     return next
   }
   finishCanvasMove(point: Point, force = false, absolute = false, preserveParent = false, allowOversize = false) {
@@ -3658,9 +3762,13 @@ export class Editor {
       if (this.state.busy || this.interactionActive || !commitPendingEdits(this) || !this.settleOwnedPropertyPreview('edit')) return
       if (this.state.busy || this.interactionActive || !this.state.selection.length) return
       const base = this.state.doc, session = this.sessionGeneration, revision = this.state.version
+      const { uiMode, locale } = interfacePreference.getSnapshot()
+      const sketch = uiMode === 'sketch'
       const plan = prepareDuplication(base, this.state.selection, { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: this.duplicationRepeat(),
-          canvas: duplicationCanvas(interfacePreference.getSnapshot().uiMode) })
+          canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份' })
+      const clearUndoSelection = sketch && (!behindSource ||
+        plan.content.roots.every(id => sketchNestedOrdinary(base, id, this.parentMap(base))))
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
       const result = this.change(behindSource ? '在原图层后面创建副本' : '创建副本', draft => {
@@ -3680,7 +3788,7 @@ export class Editor {
           for (const [id, roots] of bySection) tileSketchSection(draft, id, roots, parents)
         }
         reference = created.reference
-      }, selected)
+      }, selected, undefined, 'user', 'other', undefined, false, clearUndoSelection ? [] : undefined)
       this.rememberDuplication(result, selected, reference)
       return result
     } catch (error) {
@@ -4205,7 +4313,8 @@ export class Editor {
         finish(() => reject(new Error(e.message)))
       }
       try {
-        worker.postMessage(payload)
+        const wasmModule = compiledKernelModule()
+        worker.postMessage(wasmModule ? { payload, wasmModule } : payload)
       } catch (error) {
         finish(() => reject(error))
       }
@@ -4219,6 +4328,8 @@ export class Editor {
     this.releaseCameraLifecycle = undefined
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
+    this.historyCore?.free()
+    this.historyCore = null
     this.clearDeferredPanelCommit()
     closeCanvasActions(this)
     this.operationDiagnostics.close()

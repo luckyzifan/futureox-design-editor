@@ -77,7 +77,7 @@ export async function readLocalVideoFill(file: File, maxPixels: number, signal: 
       reader.readAsDataURL(blob)
     })
     signal.throwIfAborted()
-    return { video: data, image: poster }
+    return { video: data, image: poster, width, height }
   } finally {
     video.removeAttribute('src')
     video.load()

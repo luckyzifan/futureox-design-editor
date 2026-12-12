@@ -57,7 +57,9 @@ if (selected.length === 0 && partial.length === 0) {
 
 let status = 0
 if (selected.length > 0) {
-  status = run('full suites', ['--test', ...selected.map(name => path.join('test', name))])
+  // Each suite imports Electron fixtures and can hold tens of MiB; unlimited
+  // file concurrency spikes peak RSS on a 4-core Windows runner.
+  status = run('full suites', ['--test', '--test-concurrency=4', ...selected.map(name => path.join('test', name))])
 }
 for (const name of partial) {
   if (status !== 0) break

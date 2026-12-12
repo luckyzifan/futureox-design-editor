@@ -279,7 +279,7 @@ test.each([1,8,16])('exact command snapshot reuse performs linear owner membersh
  if(process.env.OVERLAY_WORK_COUNTS)appendFileSync(process.env.OVERLAY_WORK_COUNTS,JSON.stringify({selectedCount,iterations,before,after,fresh:owner.overlayCaptureDiagnostics})+'\n')
 })
 
-test('atomic holdCommitTransition does not deadlock settled tiles when presentation has not promoted yet', async () => {
+test.each([false, true])('atomic commit presents settled tiles before promotion (retained chrome: %s)', async retainedChrome => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'Event'])
     vi.stubGlobal(k, k === 'window' ? dom.window : (dom.window as any)[k])
@@ -318,6 +318,7 @@ test('atomic holdCommitTransition does not deadlock settled tiles when presentat
   }
   const view = { x: 0, y: 0, zoom: 1 }
   const onPresented = vi.fn()
+  const oldOverlay = retainedChrome ? canvasContext(beforeDoc, [], { pixelGrid: true, target: null }) : undefined
   const makePresentation = (doc: typeof beforeDoc, preview: boolean) => ({
     document: doc, pageId: beforeDoc.pages[0].id, epoch: 1, view,
     width: 100, height: 100, pixelRatio: 1, managed: false,
@@ -330,7 +331,7 @@ test('atomic holdCommitTransition does not deadlock settled tiles when presentat
     sourceDocument: beforeDoc, settledDocument: beforeDoc, contentRevision: 1,
     translationItems: [], allowPageTranslation: true,
     onReady: vi.fn(), onGone: vi.fn(), onFailure: vi.fn(), onPresented,
-    presentation: makePresentation(beforeDoc, false),
+    presentation: makePresentation(beforeDoc, false), overlay: oldOverlay,
   }
   const host = document.createElement('div'); document.body.append(host)
   const root = createRoot(host)
@@ -340,10 +341,21 @@ test('atomic holdCommitTransition does not deadlock settled tiles when presentat
   await act(async () => { root.render(<ResidentCompositeSurface {...baseProps} />); await Promise.resolve() })
   expect(frames).toHaveLength(1)
   expect(onPresented.mock.lastCall?.[1]?.document).toBe(beforeDoc)
+  expect(onPresented.mock.lastCall?.[1]?.gpuOverlay).toBe(retainedChrome)
 
-  // Render 1: createdDoc tiles have settled (settledDocument === createdDoc), while
-  // presentation still holds beforeDoc awaiting tile ACK (e.g. non-exactCommitPlan).
-  // holdCommitTransition must not block this submission.
+  await act(async () => {
+    root.render(<ResidentCompositeSurface
+      {...baseProps}
+      sourceDocument={createdDoc}
+      settledDocument={undefined}
+      contentRevision={2}
+      presentation={makePresentation(beforeDoc, true)}
+    />)
+  })
+  expect(frames).toHaveLength(1)
+
+  // The new tiles are settled while both presentation and chrome still have
+  // the earlier document. The new tile submission must be able to reach ACK.
   await act(async () => {
     root.render(<ResidentCompositeSurface
       {...baseProps}
@@ -356,6 +368,7 @@ test('atomic holdCommitTransition does not deadlock settled tiles when presentat
     await Promise.resolve()
   })
   expect(frames).toHaveLength(2)
+  expect(frames.at(-1).items.some((item: any) => item.tile.gpuTile === newSlot)).toBe(true)
 
   // Render 2: after ACK promotes displayed -> createdDoc, exact presentation publishes createdDoc.
   await act(async () => {

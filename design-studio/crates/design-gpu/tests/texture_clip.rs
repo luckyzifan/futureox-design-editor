@@ -5,7 +5,7 @@ use std::{sync::mpsc, time::Duration};
 use wgpu::util::DeviceExt;
 
 fn shader() -> String {
-    let source = include_str!("../../design-kernel/shaders/vector.wgsl");
+    let source = include_str!("../../design-gpu-packet/shaders/vector.wgsl");
     let initial = &source[..source.find("fn paintUV").unwrap()];
     let fixed = initial.find("fn fixedLinear").unwrap();
     let scaled = initial.find("fn scaledPositive64").unwrap();

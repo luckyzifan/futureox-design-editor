@@ -56,7 +56,7 @@ HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，�
 | 出现另一个编辑器窗口或客户端没有收到握手 | 检查 MCP **子进程**的 `ELECTRON_RUN_AS_NODE=1`，以及分开的 `command` 和 `args`。也可将 command 改为本机 Node 22+ 的绝对路径，删除该变量，保留脚本路径和另外三个变量。 |
 | 无法连接、旧资源过期、权限不足 | 确认编辑器和客户端同机、同账户，文档未切换。重新启用所需范围，更换整份会话配置；已超时的写请求应先读回版本，再决定是否重试。 |
 | 只有浏览器版、原生 Sketch 源预览或大文档源视图 | 浏览器不监听 MCP；请在桌面版打开支持普通 Editor 编辑的文档。 |
-| 安装包移动后命令找不到 | 启动新位置的应用并重新复制配置。macOS 资源在 `.app/Contents/Resources/design-mcp/`，Windows/Linux 在应用的 `resources/design-mcp/`。本指南随包保存为 `design-mcp/README.zh-CN.md`。配置里的脚本路径可以经过符号链接；适配器用解析后的文件判断自己是不是入口。 | |
+| 安装包移动后命令找不到 | 启动新位置的应用并重新复制配置。macOS 资源在 `.app/Contents/Resources/design-mcp/`，Windows/Linux 在应用的 `resources/design-mcp/`。本指南随包保存为 `design-mcp/README.zh-CN.md`。配置里的脚本路径可以经过符号链接；适配器用解析后的文件判断自己是不是入口。 |
 
 开发者在 `frontend/design-desktop` 运行 `bun run package:local`。该命令构建本机平台的 release 包，并核对适配器文件、用包内 Electron 启动两个 stdio 入口、连接本机 HTTP、读取资源后再撤权。默认不启用服务，也不改外部客户端的个人配置。跨平台包需在对应平台构建验证。
 
@@ -72,9 +72,9 @@ HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，�
 | Kimi Code 2.5.2 | ACP 初始化成功。隔离配置下创建会话返回 `-32000`，尚未进入 MCP 握手。 |
 | DSH | 本机未找到可启动的客户端。 |
 
-2026-11-29 在 Linux 云端机器上安装了同一份 `v0.0.0.1` deb，并让包内 stdio 适配器完成读取、编辑、截图、撤销和停用后拒绝。这台机器没有 Claude Code、Codex、Kimi 或 DSH，这些客户端的六步是 `NOT_RUN`。DMG 与 ZIP 没有在这台机器上启动。记录见 2026-11-29 安装包验收。
+2026-11-29 在 Linux 云端机器上安装了同一份 `v0.0.0.1` deb，并让包内 stdio 适配器完成读取、编辑、截图、撤销和停用后拒绝。这台机器没有 Claude Code、Codex、Kimi 或 DSH，这些客户端的六步是 `NOT_RUN`。DMG 与 ZIP 没有在这台机器上启动。该次安装包验收的原始记录未随文档保留，结论以本段为准。
 
-2026-11-30 在另一台 Ubuntu 24.04 x64 上对同一份 deb 复跑了桌面流程，并对已安装可执行文件跑了本机装上的客户端。Claude Code 2.1.332 的 `mcp get` 握手通过，其余五步是 `NOT_RUN`。Codex CLI 0.172.0 和 Kimi CLI 1.47.0 完成了握手、读取和编辑；截图失败，撤销是 `NOT_RUN`，停用后旧配置被拒绝。Kimi Code CLI 2.8.1 和 DeepSeek Harness 0.2.2-rc.5 没有在安装包上完成六步。DMG 与 ZIP 没有启动。记录见 2026-11-30 安装包验收。
+2026-11-30 在另一台 Ubuntu 24.04 x64 上对同一份 deb 复跑了桌面流程，并对已安装可执行文件跑了本机装上的客户端。Claude Code 2.1.332 的 `mcp get` 握手通过，其余五步是 `NOT_RUN`。Codex CLI 0.172.0 和 Kimi CLI 1.47.0 完成了握手、读取和编辑；截图失败，撤销是 `NOT_RUN`，停用后旧配置被拒绝。Kimi Code CLI 2.8.1 和 DeepSeek Harness 0.2.2-rc.5 没有在安装包上完成六步。DMG 与 ZIP 没有启动。该次安装包验收的原始记录未随文档保留，结论以本段为准。
 
 ### 2026-12-02 已发布 macOS 安装包的五个真实客户端
 

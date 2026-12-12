@@ -51,7 +51,7 @@ test('returning inside the drag threshold keeps the handle that was already pull
   expect(back.outgoing).toEqual({ x: 120, y: 115 })
 })
 
-test('clicking the first point of a triangle closes the path', () => {
+test('clicking the first point of a triangle closes the path and ignores further point appends (#2291)', () => {
   let draft = empty()
   draft = penPointerDown(draft, { x: 0, y: 0 }, false, 8).draft
   draft = penPointerDown(draft, { x: 80, y: 0 }, false, 8).draft
@@ -60,6 +60,10 @@ test('clicking the first point of a triangle closes the path', () => {
   expect(draft.closed).toBe(true)
   expect(draft.network.edges).toHaveLength(3)
   expect(draft.network.vertices).toHaveLength(3)
+  const extra = penPointerDown(draft, { x: 200, y: 120 }, false, 8)
+  expect(extra.dragVertex).toBeNull()
+  expect(extra.draft.network.vertices).toHaveLength(3)
+  expect(extra.draft.network.edges).toHaveLength(3)
 })
 
 test('option-click heals a degree-2 point and undo removes the last placed point', () => {

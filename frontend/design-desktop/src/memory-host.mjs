@@ -3,8 +3,9 @@
 // Cookieboty and contributors): persists design preferences, brand tokens, layout
 // habits, and component conventions locally with automatic secret-leak guard.
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import path from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-replace.mjs'
+import { tokenizeTextTerms } from './text-tokenize.mjs'
 
 const CATEGORIES = new Set(['brand', 'color', 'typography', 'layout', 'component', 'preference'])
 const SECRET_LEAK_RE = /(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/
@@ -16,14 +17,7 @@ const fail = (error, code = error?.code || 'DESIGN_MEMORY') => ({
   message: String(error?.message || '设计记忆操作失败').slice(0, 500),
 })
 
-function tokenize(text) {
-  const clean = String(text || '').toLowerCase()
-  const words = clean.match(/[a-z0-9_#.-]{2,}/g) || []
-  const cjk = clean.match(/[\u4e00-\u9fff]/g) || []
-  const bigrams = []
-  for (let i = 0; i + 1 < cjk.length; i += 1) bigrams.push(cjk[i] + cjk[i + 1])
-  return new Set([...words, ...cjk, ...bigrams])
-}
+const tokenize = text => new Set(tokenizeTextTerms(text, { includeCjkUnigrams: true }))
 
 export function createDesignMemoryHost({ storePath } = {}) {
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
@@ -41,14 +35,18 @@ export function createDesignMemoryHost({ storePath } = {}) {
       cache = { enabled: true, items: [] }
       return cache
     }
+    let parsed
     try {
-      const parsed = JSON.parse(raw)
-      cache = {
-        enabled: parsed?.enabled !== false,
-        items: Array.isArray(parsed?.items) ? parsed.items : [],
-      }
+      parsed = JSON.parse(raw)
     } catch {
-      cache = { enabled: true, items: [] }
+      throw Object.assign(new Error('本机设计记忆文件已损坏，未覆盖或清空现有记忆。'), { code: 'MEMORY_STORE_CORRUPT' })
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('本机设计记忆文件格式无效，未覆盖现有记忆。'), { code: 'MEMORY_STORE_CORRUPT' })
+    }
+    cache = {
+      enabled: parsed.enabled !== false,
+      items: Array.isArray(parsed.items) ? parsed.items : [],
     }
     return cache
   }
@@ -56,16 +54,7 @@ export function createDesignMemoryHost({ storePath } = {}) {
   async function persist(state) {
     const file = filePath()
     if (!file) return
-    await mkdir(path.dirname(file), { recursive: true })
-    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-    await writeFile(tmp, JSON.stringify(state, null, 2), { mode: 0o600 })
-    try {
-      await rename(tmp, file)
-      await chmod(file, 0o600).catch(() => {})
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => {})
-      throw err
-    }
+    await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
   }
 
   function statsOf(state) {

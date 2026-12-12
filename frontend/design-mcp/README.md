@@ -4,10 +4,10 @@ The Figma-shaped facade is a separate entry point from the full `design_*` catal
 
 ```sh
 # stdio, same desktop socket and token as the full catalog
-node /absolute/path/futureox-desgin/frontend/design-mcp/src/figma-cli.mjs
+node /absolute/path/futureox-design-editor/frontend/design-mcp/src/figma-cli.mjs
 
 # or loopback HTTP, after the desktop app has enabled local automation
-node /absolute/path/futureox-desgin/frontend/design-mcp/src/figma-http.mjs
+node /absolute/path/futureox-design-editor/frontend/design-mcp/src/figma-http.mjs
 ```
 
 `figma-http.mjs` listens on `127.0.0.1` and prints the URL to stderr. Send `Authorization: Bearer <FUTUREOX_DESIGN_BRIDGE_TOKEN>`. The desktop app starts that listener itself when automation is enabled. The browser editor does not open a port.
@@ -21,19 +21,19 @@ Local, dependency-free Node.js 22+ stdio adapter for the live editor's shared op
 3. Run on the same machine and OS user as the desktop app:
 
 ```sh
-node /absolute/path/futureox-desgin/frontend/design-mcp/src/cli.mjs
+node /absolute/path/futureox-design-editor/frontend/design-mcp/src/cli.mjs
 ```
 
 `--socket PATH` and `--session ID` can replace their environment variables. There is intentionally no `--token` argument. Help and diagnostics go to stderr; stdout contains only newline-delimited MCP JSON-RPC.
 
-The CLI is a separate source package: the Electron package does not automatically bundle this sibling directory or Node. Supply its real absolute path and a Node 22+ runtime on the desktop machine.
+The Electron package stages a built `design-mcp` under its `resources/design-mcp/` directory and runs it with the bundled Electron in `ELECTRON_RUN_AS_NODE=1` mode, so a packaged install needs no system Node. From a source checkout, supply this directory's real absolute path and a Node 22+ runtime.
 
 Codex example using the [official MCP configuration options](https://developers.openai.com/codex/mcp):
 
 ```toml
 [mcp_servers.futureox_design]
 command = "node"
-args = ["/absolute/path/futureox-desgin/frontend/design-mcp/src/cli.mjs"]
+args = ["/absolute/path/futureox-design-editor/frontend/design-mcp/src/cli.mjs"]
 env_vars = ["FUTUREOX_DESIGN_SOCKET", "FUTUREOX_DESIGN_SESSION", "FUTUREOX_DESIGN_BRIDGE_TOKEN"]
 startup_timeout_sec = 15
 tool_timeout_sec = 70

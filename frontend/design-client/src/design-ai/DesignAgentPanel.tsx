@@ -9,6 +9,7 @@ import {
   GitBranch,
   GitCompare,
   ImagePlus,
+  Layers,
   Loader2,
   Pencil,
   Plug,
@@ -53,7 +54,17 @@ import {
 import { lintDesignDocument } from './design-linter'
 import { DEFAULT_CRITIQUE_THRESHOLD, seedCritiqueFromLinter } from './critique-ratchet'
 import { formatTokenCount } from './provider-presets'
-import { MarkdownView } from './MarkdownView'
+import { LayerRichText, MarkdownView } from './MarkdownView'
+import {
+  activeAtMention,
+  buildLayerContextBlock,
+  formatLayerRef,
+  layerKindBadge,
+  listMentionableLayers,
+  parseLayerRefs,
+  type MentionableLayer,
+} from './layer-references'
+import { useInterfacePreferences } from '../interface-preference'
 import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
@@ -165,13 +176,13 @@ function rowsFrom(turn: AgentTurn, previous: Row[]): Row[] {
   return next
 }
 
-const PERMISSION_LABELS: Record<PermissionMode, { zh: string; en: string; desc: string }> = {
-  plan: { zh: '规划', en: 'Plan', desc: '仅读取分析，不修改画布' },
-  ask: { zh: '确认', en: 'Ask', desc: '读取自动执行，写入前弹窗确认' },
-  auto: { zh: '自动', en: 'Auto', desc: '自动读写画布（支持单步撤销）' },
+const PERMISSION_LABELS: Record<PermissionMode, { zh: string; en: string; desc: string; descEn: string }> = {
+  plan: { zh: '规划', en: 'Plan', desc: '仅读取分析，不修改画布', descEn: 'Read and analyze only; no canvas edits' },
+  ask: { zh: '确认', en: 'Ask', desc: '读取自动执行，写入前弹窗确认', descEn: 'Auto-read; confirm before canvas writes' },
+  auto: { zh: '自动', en: 'Auto', desc: '自动读写画布（支持单步撤销）', descEn: 'Auto read/write canvas with single-step undo' },
 }
 
-export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, initial, onImport, active = true }: {
+export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, initial, onImport, active = true, focusSerial = 0, resumeSerial = 0 }: {
   editor: Editor
   desktop?: DesktopBridge | null
   onClose(): void
@@ -179,11 +190,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   initial?: AgentTargetDetail | null
   onImport?: (file: File, mode: 'open' | 'append') => void
   active?: boolean
+  focusSerial?: number
+  resumeSerial?: number
 }) {
   const { locale, tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const sketchMode = uiMode === 'sketch'
   const snapshot = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const [rows, setRows] = useState<Row[]>([])
   const [input, setInput] = useState(initial?.prompt || '')
+  const [cursorPos, setCursorPos] = useState(0)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [layerNotice, setLayerNotice] = useState('')
   const [pinned, setPinned] = useState<string | null>(initial?.pageId ?? null)
   const pinnedDocument = useRef(editor.state.doc.id)
   const [busy, setBusy] = useState(false)
@@ -222,18 +240,34 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const bridgeRef = useRef<DesignMcpBridge | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const permResolverRef = useRef<((d: 'allow' | 'allow-session' | 'deny') => void) | null>(null)
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    permResolverRef.current?.('deny')
+    permResolverRef.current = null
+  }, [])
   const history = useRef<string[]>([])
   const generation = useRef(0)
   const file = useRef<HTMLInputElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const chosen = useRef<File | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const lastFocusSerial = useRef(0)
+  const lastResumeSerial = useRef(0)
 
   const target = pinned && pinnedDocument.current === snapshot.doc.id ? pinned : snapshot.page
   const page = snapshot.doc.pages.find(item => item.id === target)
   const followingCurrent = target === snapshot.page
   const knownNodeIds = useMemo(() => new Set(Object.keys(snapshot.doc.nodes)), [snapshot.doc.nodes])
   const slashMatches = useMemo(() => filterSlashCommands(input), [input])
+  const atMention = useMemo(() => (slashMatches.length ? null : activeAtMention(input, cursorPos)), [input, cursorPos, slashMatches.length])
+  const mentionPageId = page ? target : snapshot.page
+  const mentionMatches = useMemo(
+    () => (atMention ? listMentionableLayers(snapshot.doc, mentionPageId, snapshot.selection, atMention.query, uiMode, 14) : []),
+    [atMention, snapshot.doc, mentionPageId, snapshot.selection, uiMode],
+  )
+  const inputLayerRefs = useMemo(() => parseLayerRefs(input), [input])
   const activeProvider = useMemo(() => providers.find(p => p.active), [providers])
 
   const getBridge = useCallback(() => {
@@ -325,13 +359,73 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }, [])
 
   const selectCanvasNode = useCallback((nodeId: string) => {
-    if (!editor.state.doc.nodes[nodeId]) return
+    if (!editor.state.doc.nodes[nodeId]) {
+      const msg = locale === 'en' ? 'Layer does not exist or has been removed.' : '图层不存在或已移除'
+      setLayerNotice(msg)
+      editor.notify(msg)
+      return
+    }
+    setLayerNotice('')
     const ownerPageId = findNodePageId(editor, nodeId)
     if (ownerPageId && ownerPageId !== editor.state.page) {
       editor.switchPage(ownerPageId)
     }
     editor.select([nodeId])
-  }, [editor])
+    editor.requestReveal([nodeId])
+  }, [editor, locale])
+
+  const insertSelectedLayerRefs = useCallback(() => {
+    const selectedIds = editor.state.selection.filter(id => Boolean(editor.state.doc.nodes[id]))
+    if (!selectedIds.length) return
+    const existing = new Set(parseLayerRefs(input).map(ref => ref.id))
+    const tokens: string[] = []
+    for (const id of selectedIds) {
+      if (existing.has(id)) continue
+      const n = editor.state.doc.nodes[id]
+      if (!n) continue
+      tokens.push(formatLayerRef(n.name || layerKindBadge(n, uiMode), id))
+    }
+    if (!tokens.length) {
+      composerRef.current?.focus({ preventScroll: true })
+      return
+    }
+    const separator = input.length > 0 && !/\s$/.test(input) ? ' ' : ''
+    const next = `${input}${separator}${tokens.join(' ')} `
+    setInput(next)
+    setCursorPos(next.length)
+    setLayerNotice('')
+    queueMicrotask(() => {
+      const el = composerRef.current
+      if (el) {
+        el.focus({ preventScroll: true })
+        el.setSelectionRange(next.length, next.length)
+      }
+    })
+  }, [editor, input, uiMode])
+
+  const pickLayerMention = useCallback((layer: MentionableLayer) => {
+    if (!atMention) return
+    const token = `${formatLayerRef(layer.name, layer.id)} `
+    const before = input.slice(0, atMention.start)
+    const after = input.slice(atMention.end)
+    const next = `${before}${token}${after}`
+    const nextPos = before.length + token.length
+    setInput(next)
+    setCursorPos(nextPos)
+    setMentionIndex(0)
+    setLayerNotice('')
+    queueMicrotask(() => {
+      const el = composerRef.current
+      if (el) {
+        el.focus({ preventScroll: true })
+        el.setSelectionRange(nextPos, nextPos)
+      }
+    })
+  }, [atMention, input])
+
+  const removeInputLayerRef = useCallback((raw: string) => {
+    setInput(prev => prev.replace(raw, '').replace(/\s{2,}/g, ' ').trimStart())
+  }, [])
 
   const handleRevertChange = useCallback((item: DesignChangeItem) => {
     const ok = revertDesignChange(editor, item)
@@ -442,7 +536,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           { label: '外部 MCP 服务器', value: `${ext.filter(s => s.connected).length} / ${ext.length} 已连接` },
         ],
         items: [
-          { label: 'futureox-figma-mcp', badge: '内置只读/截图/审计', detail: 'get_selection · get_metadata · get_screenshot · design_parallel_audit · design_task_plan' },
+          sketchMode
+            ? { label: 'futureox-sketch-mcp', badge: locale === 'en' ? 'Built-in Sketch 2026 MCP' : '内置 Sketch 2026 工具', detail: 'Frame · Graphic · Section · Stack · Component · Color Variable · layer:<ID>' }
+            : { label: 'futureox-figma-mcp', badge: '内置只读/截图/审计', detail: 'get_selection · get_metadata · get_screenshot · design_parallel_audit · design_task_plan' },
           { label: 'futureox-design', badge: `${bridge.getDesignApiCount()} Ops`, detail: 'design_batch_apply · design_tool_search 按需解锁全部 Design API' },
           { label: 'futureox-local-knowledge', badge: '记忆与知识库', detail: 'design_memory_save · design_memory_search · design_knowledge_search' },
           ...ext.map(s => ({
@@ -702,7 +798,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     return false
-  }, [activeProvider, autoCompactTokens, captureCanvasAttachment, desktop, freshConversation, getBridge, locale, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.totalTokens, snapshot.doc.name, snapshot.selection.length])
+  }, [activeProvider, autoCompactTokens, captureCanvasAttachment, desktop, freshConversation, getBridge, locale, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.totalTokens, sketchMode, snapshot.doc.name, snapshot.selection.length])
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort()
@@ -760,12 +856,17 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const sessionId = session.current
     const pendingImages = options?.images ?? [...attachments]
     const skillPrefix = activeSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${activeSkillNote}"]\n` : ''
-    const effectiveMessage = `${skillPrefix}${text}`
+    const referencedIds = parseLayerRefs(text).map(ref => ref.id)
+    const layerContext = buildLayerContextBlock(editor.state.doc, editor.state.selection, referencedIds, uiMode)
+    const contextPrefix = layerContext ? `${layerContext}\n` : ''
+    const effectiveMessage = `${skillPrefix}${contextPrefix}${text}`
 
     setBusy(true)
     setError('')
+    setLayerNotice('')
     setFailurePrompt(null)
     setInput('')
+    setCursorPos(0)
     setAttachments([])
     if (activeSkillNote) setActiveSkillNote('')
 
@@ -958,7 +1059,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       setRows(current => rowsFrom(turn, current))
       const failed = !turn.operations.length ? turn.items.find(item => String(item.type) === 'McpToolCall' && String(item.status) === 'Failed') : undefined
       if (failed) setError(String(failed.error || turn.summary || '操作没有执行'))
-      if (turn.targetPageId && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
+      if (turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
         pinnedDocument.current = editor.state.doc.id
         setPinned(turn.targetPageId)
       }
@@ -968,7 +1069,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     } finally {
       if (ticket === generation.current) setBusy(false)
     }
-  }, [activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, permissionMode, persistCurrentSession, selectedModel, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, target, useKnowledgeBase])
+  }, [activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, permissionMode, persistCurrentSession, selectedModel, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, target, uiMode, useKnowledgeBase])
 
   // Auto-dispatch next pending queued message once the current turn finishes
   useEffect(() => {
@@ -1005,6 +1106,21 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setTaskPlan(null)
   }
+
+  useEffect(() => {
+    if (!active) return
+    if (resumeSerial > 0 && resumeSerial !== lastResumeSerial.current) {
+      lastResumeSerial.current = resumeSerial
+      if (!busy && rows.length === 0 && savedSessions.length > 0) {
+        loadSession(savedSessions[0])
+      }
+      queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
+    }
+    if (focusSerial > 0 && focusSerial !== lastFocusSerial.current) {
+      lastFocusSerial.current = focusSerial
+      queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
+    }
+  }, [active, busy, focusSerial, resumeSerial, rows.length, savedSessions])
 
   const copyRowText = (row: Row) => {
     void navigator.clipboard?.writeText(row.text).catch(() => {})
@@ -1164,8 +1280,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         <button
           type="button"
           className="nomi-header-icon-btn"
-          aria-label="打开 AI 助手设置"
-          title="模型与套餐、路由隐私、用量、MCP、技能、设计记忆与知识库"
+          aria-label={locale === 'en' ? 'Open AI assistant settings' : '打开 AI 助手设置'}
+          title={locale === 'en' ? 'Models, privacy, usage, MCP, skills, design memory, and knowledge base' : '模型与套餐、路由隐私、用量、MCP、技能、设计记忆与知识库'}
           onClick={() => setSettingsOpen('models')}
         >
           <Settings size={13} />
@@ -1195,19 +1311,33 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           {tr(availability.text)}
         </p>
       )}
-      <p className="design-agent-target" data-target-page={target}>{targetLine}</p>
+      <p className="design-agent-target" data-target-page={target}>
+        {targetLine}
+        {pinned && !followingCurrent && page && (
+          <>
+            {' '}
+            <button type="button" className="design-agent-unpin" onClick={() => setPinned(null)}>
+              {locale === 'en' ? 'Follow current page' : '跟随当前页'}
+            </button>
+          </>
+        )}
+      </p>
       {actor && <p className="design-agent-actor" role="status">{tr(actor)}</p>}
 
       <div className="nomi-log-wrap">
         <div className="design-agent-log" ref={scroller} aria-live="polite" onScroll={handleLogScroll}>
           {rows.length === 0 && (
             <div className="design-agent-empty">
-              <p>{tr('用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。')}</p>
+              <p>{sketchMode
+                ? (locale === 'en'
+                  ? 'Reference a Frame, Graphic, Section, Stack, or Component with @ or the selection chip, or hover a page row AI button.'
+                  : '用 @ 或「引用选区」插入 Frame / Graphic / Section / Stack / Component 图层胶囊，或悬停页面列表里的 AI 做定向修改。')
+                : tr('用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。')}</p>
               <div className="nomi-empty-hints">
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/mcp')}>/mcp 查看工具</button>
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/memory')}>/memory 设计记忆</button>
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/kb')}>/kb 规范知识库</button>
-                <button type="button" className="nomi-empty-pill" onClick={() => void send('/usage')}>/usage 用量账本</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/mcp')}>{locale === 'en' ? '/mcp Tools' : '/mcp 查看工具'}</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/memory')}>{locale === 'en' ? '/memory Design memory' : '/memory 设计记忆'}</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/kb')}>{locale === 'en' ? '/kb Knowledge base' : '/kb 规范知识库'}</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/usage')}>{locale === 'en' ? '/usage Usage ledger' : '/usage 用量账本'}</button>
               </div>
             </div>
           )}
@@ -1229,7 +1359,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                       ))}
                     </div>
                   )}
-                  <div className="nomi-user-bubble">{row.text}</div>
+                  <div className="nomi-user-bubble">
+                    <LayerRichText text={row.text} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
+                  </div>
                   {!busy && (
                     <div className="nomi-row-actions">
                       <button type="button" className="nomi-row-act-btn" title="编辑并重发" aria-label="编辑重发" onClick={() => editAndResendRow(rowIndex)}>
@@ -1434,6 +1566,59 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </div>
           )}
 
+          {mentionMatches.length > 0 && !busy && slashMatches.length === 0 && (
+            <div className="nomi-slash-palette nomi-layer-mention-palette" role="listbox" aria-label={locale === 'en' ? 'Reference layer' : '引用图层'}>
+              {mentionMatches.map((layer, idx) => (
+                <button
+                  key={layer.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === mentionIndex}
+                  className={`nomi-slash-item${idx === mentionIndex ? ' is-selected' : ''}`}
+                  onMouseDown={event => {
+                    event.preventDefault()
+                    pickLayerMention(layer)
+                  }}
+                >
+                  <span className="nomi-slash-cmd">{layer.name}</span>
+                  <span className="nomi-slash-desc">
+                    {layer.kindLabel}{layer.selected ? (locale === 'en' ? ' · Selected' : ' · 已选') : ''}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {inputLayerRefs.length > 0 && (
+            <div className="nomi-layer-pill-bar" aria-label={locale === 'en' ? 'Referenced layers' : '已引用图层'}>
+              {inputLayerRefs.map((ref, idx) => {
+                const missing = !knownNodeIds.has(ref.id)
+                return (
+                  <span key={`${ref.id}-${idx}`} className="nomi-layer-pill-wrap">
+                    <button
+                      type="button"
+                      className={`nomi-node-chip nomi-layer-pill${missing ? ' is-missing' : ''}`}
+                      data-layer-ref={ref.id}
+                      data-missing={missing ? 'true' : undefined}
+                      onClick={() => selectCanvasNode(ref.id)}
+                    >
+                      <Layers size={11} aria-hidden="true" />
+                      <span>{ref.label}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="nomi-layer-pill-remove"
+                      aria-label={locale === 'en' ? `Remove ${ref.label}` : `移除引用 ${ref.label}`}
+                      onClick={() => removeInputLayerRef(ref.raw)}
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
+                )
+              })}
+            </div>
+          )}
+
           {attachments.length > 0 && (
             <div className="nomi-attach-row">
               {attachments.map((img, idx) => (
@@ -1465,14 +1650,19 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           />
 
           <textarea
+            ref={composerRef}
             aria-label={tr('设计对话')}
             rows={3}
             value={input}
             maxLength={4000}
             onChange={event => {
               setInput(event.target.value)
+              setCursorPos(event.target.selectionStart ?? event.target.value.length)
               setSlashIndex(0)
+              setMentionIndex(0)
             }}
+            onClick={event => setCursorPos(event.currentTarget.selectionStart ?? input.length)}
+            onKeyUp={event => setCursorPos(event.currentTarget.selectionStart ?? input.length)}
             onPaste={event => {
               const items = event.clipboardData?.files
               if (items && items.length > 0) addImageFiles(items)
@@ -1504,21 +1694,60 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   return
                 }
               }
+              if (mentionMatches.length > 0 && !busy) {
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  setMentionIndex(i => (i + 1) % mentionMatches.length)
+                  return
+                }
+                if (event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  setMentionIndex(i => (i - 1 + mentionMatches.length) % mentionMatches.length)
+                  return
+                }
+                if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing)) {
+                  event.preventDefault()
+                  const picked = mentionMatches[mentionIndex] || mentionMatches[0]
+                  if (picked) pickLayerMention(picked)
+                  return
+                }
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setCursorPos(0)
+                  return
+                }
+              }
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
                 void send(input)
               }
             }}
-            placeholder={busy ? tr('生成中，继续输入可加入排队…') : tr('输入设计需求，或输入 / 调用命令（/mcp /memory /kb /usage /changes）')}
+            placeholder={busy
+              ? (locale === 'en' ? 'Generating… type to queue the next message' : '生成中，继续输入可加入排队…')
+              : sketchMode
+                ? (locale === 'en' ? 'Ask about a Frame, Stack, Component, or Color Variable — type @ to insert layer:<ID> pill…' : '输入需求，输入 @ 引用图层胶囊，或 / 调用命令（/mcp /memory /kb）')
+                : (locale === 'en' ? 'Describe your design request, or type / for commands (/mcp /memory /kb /usage /changes)' : '输入设计需求，或输入 / 调用命令（/mcp /memory /kb /usage /changes）')}
           />
 
           <div className="nomi-composer-bar">
             <div className="nomi-composer-left">
               <button
                 type="button"
+                className="nomi-pill-btn"
+                data-testid="insert-layer-ref-btn"
+                title={locale === 'en' ? 'Insert selected layer reference pill' : '将当前所选图层插入为 layer:<ID> 引用胶囊'}
+                aria-label={locale === 'en' ? 'Insert selected layer' : '引用所选图层'}
+                disabled={busy || snapshot.selection.length === 0}
+                onClick={insertSelectedLayerRefs}
+              >
+                <Layers size={12} />
+                <span>{locale === 'en' ? 'Selection' : '引用选区'}{snapshot.selection.length > 0 ? ` (${snapshot.selection.length})` : ''}</span>
+              </button>
+              <button
+                type="button"
                 className="nomi-icon-btn"
-                title="上传参考图"
-                aria-label="上传参考图"
+                title={locale === 'en' ? 'Upload reference image' : '上传参考图'}
+                aria-label={locale === 'en' ? 'Upload reference image' : '上传参考图'}
                 onClick={() => imageInput.current?.click()}
               >
                 <ImagePlus size={14} />
@@ -1526,8 +1755,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className="nomi-icon-btn"
-                title="附带当前选区/画板截图"
-                aria-label="附带当前选区截图"
+                title={sketchMode
+                  ? (locale === 'en' ? 'Attach selection or frame screenshot' : '附带当前选区/画框截图')
+                  : (locale === 'en' ? 'Attach selection or canvas screenshot' : '附带当前选区/画板截图')}
+                aria-label={locale === 'en' ? 'Attach selection screenshot' : '附带当前选区截图'}
                 disabled={busy}
                 onClick={() => void captureCanvasAttachment()}
               >
@@ -1536,7 +1767,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className="nomi-pill-btn"
-                title="查看已挂载的 MCP 工具与外部服务器"
+                title={locale === 'en' ? 'Inspect active MCP tools and external servers' : '查看已挂载的 MCP 工具与外部服务器'}
                 onClick={() => void send('/mcp')}
               >
                 <Plug size={12} />
@@ -1545,27 +1776,29 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className={`nomi-pill-btn${useKnowledgeBase ? ' is-active' : ''}`}
-                title={useKnowledgeBase ? `已开启本地设计规范知识库（${kbDocCount} 篇生效）` : '开启后将自动检索本地设计规范知识库'}
+                title={locale === 'en'
+                  ? (useKnowledgeBase ? `Local design knowledge base enabled (${kbDocCount} active)` : 'Enable local design knowledge base search')
+                  : (useKnowledgeBase ? `已开启本地设计规范知识库（${kbDocCount} 篇生效）` : '开启后将自动检索本地设计规范知识库')}
                 aria-pressed={useKnowledgeBase}
                 onClick={() => setUseKnowledgeBase(v => !v)}
               >
                 <BookOpen size={12} />
-                <span>知识库{kbDocCount > 0 ? ` (${kbDocCount})` : ''}</span>
+                <span>{locale === 'en' ? 'KB' : '知识库'}{kbDocCount > 0 ? ` (${kbDocCount})` : ''}</span>
               </button>
               <button
                 type="button"
                 className={`nomi-pill-btn${showChanges || designChanges.length > 0 ? ' is-active' : ''}`}
-                title="查看 AI 画布图层属性变更对比"
+                title={locale === 'en' ? 'View AI canvas property diffs' : '查看 AI 画布图层属性变更对比'}
                 aria-pressed={showChanges}
                 onClick={() => setShowChanges(v => !v)}
               >
                 <GitCompare size={12} />
-                <span>变更{designChanges.length > 0 ? ` (${designChanges.length})` : ''}</span>
+                <span>{locale === 'en' ? 'Changes' : '变更'}{designChanges.length > 0 ? ` (${designChanges.length})` : ''}</span>
               </button>
               <button
                 type="button"
                 className={`nomi-pill-btn${permissionMode !== 'auto' ? ' is-active' : ''}`}
-                title={PERMISSION_LABELS[permissionMode].desc}
+                title={locale === 'en' ? PERMISSION_LABELS[permissionMode].descEn : PERMISSION_LABELS[permissionMode].desc}
                 onClick={cyclePermissionMode}
               >
                 <Shield size={12} />
@@ -1596,13 +1829,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               {busy ? (
                 <>
                   {input.trim() && (
-                    <button type="submit" className="nomi-pill-btn is-active" aria-label="加入发送队列">
-                      排队
+                    <button type="submit" className="nomi-pill-btn is-active" aria-label={locale === 'en' ? 'Queue message' : '加入发送队列'}>
+                      {locale === 'en' ? 'Queue' : '排队'}
                     </button>
                   )}
-                  <button type="button" className="nomi-send-btn is-stop" onClick={stopGeneration} aria-label="停止生成">
+                  <button type="button" className="nomi-send-btn is-stop" onClick={stopGeneration} aria-label={locale === 'en' ? 'Stop generating' : '停止生成'}>
                     <Square size={11} />
-                    <span>停止</span>
+                    <span>{locale === 'en' ? 'Stop' : '停止'}</span>
                   </button>
                 </>
               ) : (
@@ -1615,6 +1848,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         </div>
 
         {busy && <span role="status" className="nomi-status-line">{tr('正在执行…')}</span>}
+        {layerNotice && <p className="design-agent-layer-notice" role="status">{layerNotice}</p>}
         {error && <p className="design-agent-failure" role="alert">{tr(error)}</p>}
         {failurePrompt && (
           <div className="design-ai-actions">
@@ -1636,13 +1870,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           role="presentation"
           onClick={e => { if (e.target === e.currentTarget) setSettingsOpen(null) }}
         >
-          <section className="nomi-settings-modal" role="dialog" aria-modal="true" aria-label="AI 设计助手本地设置">
+          <section className="nomi-settings-modal" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'AI Design Assistant Local Settings' : 'AI 设计助手本地设置'}>
             <header className="nomi-settings-modal-head">
               <div className="nomi-settings-modal-title">
                 <Sparkles size={15} />
-                <h2>AI 设计助手设置（本地优先）</h2>
+                <h2>{locale === 'en' ? 'AI Design Assistant Settings (Local-first)' : 'AI 设计助手设置（本地优先）'}</h2>
               </div>
-              <button type="button" className="nomi-icon-btn" aria-label="关闭设置" onClick={() => setSettingsOpen(null)}>
+              <button type="button" className="nomi-icon-btn" aria-label={locale === 'en' ? 'Close settings' : '关闭设置'} onClick={() => setSettingsOpen(null)}>
                 <X size={14} />
               </button>
             </header>

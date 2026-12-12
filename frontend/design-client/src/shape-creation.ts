@@ -1,4 +1,4 @@
-import { MAX_SHAPE_POINTS, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
+import { MAX_SHAPE_POINTS, defaultSizing, defaultTextStyle, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 
@@ -126,12 +126,28 @@ export function resolveShapeCreation(seed: ShapeCreationSeed, options: ShapeCrea
       fillRule: 'evenodd',
     }
   }
+  // Figma 126 and Sketch 2026: a click is auto-width point text. A drag is a
+  // fixed box. Layout then hugs the click to the glyphs; the gesture box is
+  // only the pre-layout seed.
+  if (seed.kind === 'text') {
+    const style = { ...defaultTextStyle(), ...result.textStyle }
+    if (click) {
+      style.wrap = false
+      result.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+    } else {
+      style.wrap = true
+      result.sizing = { ...defaultSizing(), width: 'fixed', height: 'fixed' }
+    }
+    result.textStyle = style
+  }
   return { node: result, bounds, start, end, click }
 }
 
 /** Solid fill shown while a shape is being drawn. Lines use their stroke.
  * The same color is already on the seed, so preview and commit cannot disagree. */
 export function creationVisiblePaint(node: { kind: string; fills: ShapeCreationSeed['fills']; strokes: ShapeCreationSeed['strokes'] }): string {
+  // Text fill is the glyph color. Painting it across the box hides the type.
+  if (node.kind === 'text') return 'none'
   if (node.kind === 'line') {
     const stroke = node.strokes.find(entry => entry.visible && entry.paint.visible && entry.paint.kind === 'solid' && entry.paint.color)
     return stroke?.paint.color || '#303344'

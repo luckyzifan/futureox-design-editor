@@ -167,7 +167,13 @@ pub(crate) fn sketch_device_mask(
     fonts: &crate::font::Fonts,
     matrix: Transform,
 ) -> Option<Vec<Contour>> {
-    if !sketch_line_box(node) || node.text_runs.iter().any(|run| run.color.is_some()) {
+    if !sketch_line_box(node)
+        || node.text_runs.iter().any(|run| {
+            run.color.is_some()
+                || run.italic
+                || run.weight.is_some_and(|weight| (weight - 400.).abs() > 0.5)
+        })
+    {
         return None;
     }
     device_mask_from_layout(node, fonts, matrix)
@@ -181,10 +187,14 @@ pub(crate) fn device_mask_from_layout(
     let scale = axis_scale(matrix)?;
     let layout = fonts.node_measure(node, Some(node.width)).ok()?;
     if layout.glyphs.is_empty()
-        || layout
-            .glyphs
-            .iter()
-            .any(|glyph| glyph.path_transform.is_some() || glyph.has_variations())
+        || layout.glyphs.iter().any(|glyph| {
+            glyph.path_transform.is_some()
+                || glyph.has_variations()
+                // The FreeType stamp uses the face's default instance. A
+                // heavier run has to keep the variable/synthetic outline or
+                // partial bold disappears on the analytic CPU path.
+                || (glyph.weight - 400.).abs() > 0.5
+        })
     {
         return None;
     }

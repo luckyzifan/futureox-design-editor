@@ -4,8 +4,9 @@
 // and contributors).
 import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { killProcessTree } from './process-tree.mjs'
 
 const fail = (error, code = error?.code || 'EXTERNAL_MCP') => ({
@@ -221,10 +222,16 @@ export function resolveSpawnSpec(command, args = [], {
   return { command: comspec, args: ['/d', '/v:off', '/s', '/c', `"${line}"`], windowsHide: true, windowsVerbatimArguments: true, viaComSpec: true }
 }
 
-function createStdioClient(entry, baseEnv = process.env, platform = process.platform) {
+// One newline-delimited JSON-RPC message on a stdio server's stdout. An unterminated
+// line would otherwise grow without bound in the main process, so the limit is the one
+// design-mcp keeps for its own stdio lines (frontend/design-mcp/src/server.mjs messageBytes).
+export const MAX_STDOUT_LINE_BYTES = 32 * 1024 * 1024
+
+function createStdioClient(entry, baseEnv = process.env, platform = process.platform, onFatal = null) {
   let proc = null
   let nextId = 1
   let buffer = ''
+  let bufferBytes = 0
   const pending = new Map()
   let closed = false
 
@@ -234,6 +241,37 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
       reject(err)
     }
     pending.clear()
+  }
+
+  function stopProcess() {
+    const target = proc
+    proc = null
+    buffer = ''
+    bufferBytes = 0
+    // Closing the read end now makes backpressure effective while an async
+    // Windows process-tree termination is still running.
+    target?.stdout?.destroy()
+    if (!target || target.exitCode != null || target.signalCode != null) return
+    // A shim launched through ComSpec makes cmd.exe the direct child only;
+    // the server itself is a grandchild, so terminate the tree on Windows.
+    const killChild = () => {
+      if (target.exitCode == null && target.signalCode == null) {
+        try { target.kill() } catch {}
+      }
+    }
+    if (platform === 'win32' && Number.isInteger(target.pid)) {
+      void killProcessTree(target.pid).then(killChild, killChild)
+    } else killChild()
+  }
+
+  // A line past the limit cannot be expected to end, so the connection is ended
+  // instead of dropping the bytes and resuming in the middle of a message.
+  function failFrameLimit() {
+    const err = new Error(`MCP 服务器 ${entry.name} 输出超过单行上限`)
+    closed = true
+    rejectAll(err)
+    stopProcess()
+    onFatal?.(err)
   }
 
   function sendRaw(obj) {
@@ -283,11 +321,21 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
       })
       proc.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-600) })
       proc.stdout?.on('data', chunk => {
-        buffer += chunk.toString('utf8')
-        let idx
-        while ((idx = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, idx).trim()
-          buffer = buffer.slice(idx + 1)
+        if (closed) return
+        // Scan by bytes: each run without a newline continues or starts one line,
+        // so a line is cut off before any byte beyond the limit is retained.
+        let offset = 0
+        while (offset < chunk.length) {
+          const newline = chunk.indexOf(10, offset)
+          const end = newline < 0 ? chunk.length : newline
+          if (bufferBytes + end - offset > MAX_STDOUT_LINE_BYTES) return failFrameLimit()
+          buffer += chunk.toString('utf8', offset, end)
+          bufferBytes += end - offset
+          if (newline < 0) return
+          const line = buffer.trim()
+          buffer = ''
+          bufferBytes = 0
+          offset = newline + 1
           if (!line) continue
           let msg
           try { msg = JSON.parse(line) } catch { continue }
@@ -320,20 +368,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
     dispose() {
       closed = true
       rejectAll(new Error('MCP 连接已关闭'))
-      const target = proc
-      proc = null
-      if (target && target.exitCode == null && target.signalCode == null) {
-        // A shim launched through ComSpec makes cmd.exe the direct child only;
-        // the server itself is a grandchild, so terminate the tree on Windows.
-        const killChild = () => {
-          if (target.exitCode == null && target.signalCode == null) {
-            try { target.kill() } catch {}
-          }
-        }
-        if (platform === 'win32' && Number.isInteger(target.pid)) {
-          void killProcessTree(target.pid).then(killChild, killChild)
-        } else killChild()
-      }
+      stopProcess()
     },
   }
 }
@@ -428,13 +463,19 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
     const map = new Map()
     if (raw.trim()) {
+      let parsed
       try {
-        const parsed = JSON.parse(raw)
-        const bag = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {}
-        for (const [name, cfg] of Object.entries(bag)) {
-          try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
-        }
-      } catch {}
+        parsed = JSON.parse(raw)
+      } catch {
+        throw Object.assign(new Error('本机外部 MCP 配置文件已损坏，未覆盖或清空现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw Object.assign(new Error('本机外部 MCP 配置文件格式无效，未覆盖现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
+      }
+      const bag = parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers) ? parsed.mcpServers : {}
+      for (const [name, cfg] of Object.entries(bag)) {
+        try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
+      }
     }
     serversCache = map
     return serversCache
@@ -443,22 +484,13 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
   async function persistConfig(map) {
     const file = filePath()
     if (!file) return
-    await mkdir(path.dirname(file), { recursive: true })
     const mcpServers = {}
     for (const [name, entry] of map.entries()) {
       const copy = { ...entry }
       delete copy.name
       mcpServers[name] = copy
     }
-    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-    await writeFile(tmp, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
-    try {
-      await rename(tmp, file)
-      await chmod(file, 0o600).catch(() => {})
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => {})
-      throw err
-    }
+    await writeFileAtomic(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
   }
 
   function disconnectOne(name) {
@@ -561,19 +593,33 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         disconnectOne(name)
         const client = entry.transport === 'http'
           ? createHttpClient(entry, fetchImpl)
-          : createStdioClient(entry, env, platform)
+          : createStdioClient(entry, env, platform, err => {
+            // Nothing awaits an already connected client, so a failure on its
+            // stdout has to move the runtime to `error` from here.
+            if (runtimes.get(name) === rt) {
+              rt.connected = false
+              rt.status = 'error'
+              rt.error = String(err?.message || '连接失败')
+            }
+          })
         const rt = { entry, client, connected: false, status: 'connecting', error: '', tools: [] }
         runtimes.set(name, rt)
         try {
           const tools = await client.connect()
+          if (runtimes.get(name) !== rt) {
+            try { client.dispose() } catch {}
+            return fail(new Error(`MCP 服务器 ${name} 连接已被更新操作替代`), 'MCP_SUPERSEDED')
+          }
           rt.connected = true
           rt.status = 'connected'
           rt.tools = tools
           return { status: 'ok', server: redactServer(entry, rt) }
         } catch (err) {
-          rt.connected = false
-          rt.status = 'error'
-          rt.error = String(err?.message || '连接失败')
+          if (runtimes.get(name) === rt) {
+            rt.connected = false
+            rt.status = 'error'
+            rt.error = String(err?.message || '连接失败')
+          }
           try { client.dispose() } catch {}
           return fail(err, 'MCP_CONNECT')
         }

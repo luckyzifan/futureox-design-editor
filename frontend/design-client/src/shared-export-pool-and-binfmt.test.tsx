@@ -134,61 +134,61 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('30-preset batch reuses 1 worker and 1 load_document while staying 100% byte-identical across profiles', async () => {
+// Give each raster profile an independent worker lifecycle, including
+// cleanup, so a slow cold run cannot contaminate a later profile's counters.
+test.each(['analytic', 'figma', 'figmaSoftware'] as const)('30-preset batch reuses 1 worker and 1 load_document with identical bytes for %s', async profile => {
   await initializePicking({ wasm: bundledWasmBytes, font: bundledFontBytes })
   vi.stubGlobal('Worker', InstrumentedExportWorker)
 
-  for (const profile of ['analytic', 'figma', 'figmaSoftware'] as const) {
-    const editor = new Editor(blank())
-    expect(editor.load(buildIconsDocument(10, profile))).toBe(true)
-    try {
-      const doc = editor.state.doc
-      const pageId = editor.state.page
-      const plan = planAllAssets(doc, { scope: 'page', pageId, revision: 1 })
-      expect(plan.tasks).toHaveLength(30)
-      const selectedIds = new Set(plan.tasks.map((task) => task.id))
+  const editor = new Editor(blank())
+  expect(editor.load(buildIconsDocument(10, profile))).toBe(true)
+  try {
+    const doc = editor.state.doc
+    const pageId = editor.state.page
+    const plan = planAllAssets(doc, { scope: 'page', pageId, revision: 1 })
+    expect(plan.tasks).toHaveLength(30)
+    const selectedIds = new Set(plan.tasks.map((task) => task.id))
 
-      // Oracle: standalone per-task export (spawns 1 cold worker + 1 load_document per task).
-      InstrumentedExportWorker.reset()
-      const coldStart = performance.now()
-      const oracleDigests = new Map<string, string>()
-      const signal = new AbortController().signal
-      for (const task of plan.tasks) {
-        const single = await encodeAllAssetTask(task, doc, signal, '')
-        oracleDigests.set(task.id, await sha256Hex(single.bytes))
-      }
-      const coldMs = performance.now() - coldStart
-      expect(InstrumentedExportWorker.instances).toHaveLength(30)
-      expect(InstrumentedExportWorker.loadDocumentCalls).toBe(30)
-      expect(InstrumentedExportWorker.instances.every((w) => w.terminated)).toBe(true)
-
-      // Shared session batch: 1 worker, 1 load_document, 30 region renders, 0 leaked clients.
-      InstrumentedExportWorker.reset()
-      const sharedStart = performance.now()
-      const run = await runAllAssets({ document: doc, plan, selectedIds, encoding: '' })
-      const sharedMs = performance.now() - sharedStart
-
-      expect(run.complete).toBe(true)
-      expect(run.counts.delivered).toBe(30)
-      expect(InstrumentedExportWorker.instances).toHaveLength(1)
-      expect(InstrumentedExportWorker.loadDocumentCalls).toBe(1)
-      expect(InstrumentedExportWorker.renderCalls).toBe(30)
-      expect(InstrumentedExportWorker.instances[0].terminated).toBe(true)
-      expect(activeKernelClients()).toHaveLength(0)
-
-      for (const item of run.items) {
-        expect(item.status).toBe('delivered')
-        expect(item.sha256).toBe(oracleDigests.get(item.task.id))
-      }
-
-      if (profile === 'figmaSoftware') {
-        console.info(
-          `[bench:30-presets:${profile}] cold=${coldMs.toFixed(1)}ms (workers=30, loads=30) -> shared=${sharedMs.toFixed(1)}ms (workers=1, loads=1, speedup=${(coldMs / Math.max(sharedMs, 0.1)).toFixed(2)}x)`,
-        )
-      }
-    } finally {
-      editor.dispose()
+    // Oracle: standalone per-task export (spawns 1 cold worker + 1 load_document per task).
+    InstrumentedExportWorker.reset()
+    const coldStart = performance.now()
+    const oracleDigests = new Map<string, string>()
+    const signal = new AbortController().signal
+    for (const task of plan.tasks) {
+      const single = await encodeAllAssetTask(task, doc, signal, '')
+      oracleDigests.set(task.id, await sha256Hex(single.bytes))
     }
+    const coldMs = performance.now() - coldStart
+    expect(InstrumentedExportWorker.instances).toHaveLength(30)
+    expect(InstrumentedExportWorker.loadDocumentCalls).toBe(30)
+    expect(InstrumentedExportWorker.instances.every((w) => w.terminated)).toBe(true)
+
+    // Shared session batch: 1 worker, 1 load_document, 30 region renders, 0 leaked clients.
+    InstrumentedExportWorker.reset()
+    const sharedStart = performance.now()
+    const run = await runAllAssets({ document: doc, plan, selectedIds, encoding: '' })
+    const sharedMs = performance.now() - sharedStart
+
+    expect(run.complete).toBe(true)
+    expect(run.counts.delivered).toBe(30)
+    expect(InstrumentedExportWorker.instances).toHaveLength(1)
+    expect(InstrumentedExportWorker.loadDocumentCalls).toBe(1)
+    expect(InstrumentedExportWorker.renderCalls).toBe(30)
+    expect(InstrumentedExportWorker.instances[0].terminated).toBe(true)
+    expect(activeKernelClients()).toHaveLength(0)
+
+    for (const item of run.items) {
+      expect(item.status).toBe('delivered')
+      expect(item.sha256, `profile=${profile} task=${item.task.path}`).toBe(oracleDigests.get(item.task.id))
+    }
+
+    if (profile === 'figmaSoftware') {
+      console.info(
+        `[bench:30-presets:${profile}] cold=${coldMs.toFixed(1)}ms (workers=30, loads=30) -> shared=${sharedMs.toFixed(1)}ms (workers=1, loads=1, speedup=${(coldMs / Math.max(sharedMs, 0.1)).toFixed(2)}x)`,
+      )
+    }
+  } finally {
+    editor.dispose()
   }
 }, 60_000)
 

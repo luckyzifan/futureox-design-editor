@@ -28,7 +28,7 @@ function copyTransform(patch: Partial<DesignNode>): Matrix | undefined {
 
 /** The producer makes the entire transition. A list of changed IDs from a
  * caller cannot certify an unchanged subtree or authorize graph operations. */
-export function producePoseDocument(before: DesignDocument, patches: Readonly<Record<string,Partial<DesignNode>>>, reuseOwnedPose = false): DesignDocument | undefined {
+export function producePoseDocument(before: DesignDocument, patches: Readonly<Record<string,Partial<DesignNode>>>, reuseOwnedPose = false, currentPreview?: DesignDocument): DesignDocument | undefined {
   const ids = Object.keys(patches)
   if (!ids.length || ids.length>4096) return
   const transforms: Record<string,Matrix> = {}
@@ -43,14 +43,27 @@ export function producePoseDocument(before: DesignDocument, patches: Readonly<Re
   const combined = root ? {...previous!.transforms,...transforms} : transforms
   if (Object.keys(combined).length>4096) return
   const base = root ?? before
+  // Reuse only this editor's live preview with an exact, still-active receipt.
+  // Retiring on commit invalidates this path even for identical matrices.
+  if (reuseOwnedPose && currentPreview) {
+    const source = activePose(currentPreview)
+    if (source && source.before.deref() === base) {
+      const previousIds = Object.keys(source.transforms)
+      const currentIds = Object.keys(combined)
+      if (currentIds.length === previousIds.length && currentIds.every((id, i) =>
+        id === previousIds[i] && combined[id].every((v, j) => Object.is(v, source.transforms[id][j]))))
+        return currentPreview
+    }
+  }
   const owned = immutableDocument(base) && Object.keys(combined).length <= 256
     ? produceBoundedPose(base,Object.fromEntries(Object.entries(combined).map(([id,transform])=>[id,{transform}])),true)
     : undefined
   const doc = owned ?? produceDocumentDraft(base,draft=>{
     for (const [id,transform] of Object.entries(combined)) draft.nodes[id].transform=transform
   })
-  if (doc !== base && immutableDocument(base) && (immutableDocument(doc) || freezeOwnedDocument(doc)))
+  if (doc !== base && immutableDocument(base) && (immutableDocument(doc) || freezeOwnedDocument(doc))) {
     sources.set(doc,{before:new WeakRef(base),transforms:Object.freeze(combined)})
+  }
   return doc
 }
 

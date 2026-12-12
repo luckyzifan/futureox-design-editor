@@ -84,6 +84,19 @@ async function arrow(id: string, key: string, init: KeyboardEventInit = {}) {
   })
 }
 const camera = () => ({ x: editor.state.view.x, y: editor.state.view.y, zoom: editor.state.view.zoom })
+async function optionKey(pressed: boolean) {
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent(pressed ? 'keydown' : 'keyup', {
+      key: 'Alt', code: 'AltLeft', altKey: pressed, bubbles: true, cancelable: true,
+    }))
+  })
+}
+async function hoverRow(id: string, inside = true) {
+  await act(async () => {
+    row(id)!.dispatchEvent(new MouseEvent(inside ? 'pointerover' : 'pointerout', { bubbles: true }))
+  })
+}
+const locateButton = (id: string) => row(id)?.querySelector<HTMLButtonElement>('[data-layer-locate]')
 
 beforeEach(async () => {
   dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://design.invalid/' })
@@ -253,6 +266,77 @@ test('Option disclosure recursively opens or closes visible branches in each lay
   expect(editor.authoredDocument).toBe(before)
   expect(editor.canUndo).toBe(false)
   expect(camera()).toEqual(view)
+})
+
+test('Sketch Option hover exposes locate only on the active row until release, exit, or window blur', async () => {
+  const [left, right] = editor.state.doc.pages[0].children
+  const before = camera(), selection = editor.state.selection, document = editor.state.doc
+  await hoverRow(right)
+  expect(row(right)?.dataset.hovered).toBe('true')
+  expect(locateButton(right)).toBeNull()
+  expect(row(right)?.querySelector('[data-layer-toggle="lock"]')).not.toBeNull()
+  expect(row(right)?.querySelector('[data-layer-toggle="visible"]')).not.toBeNull()
+
+  await optionKey(true)
+  expect(locateButton(right)).not.toBeNull()
+  expect(locateButton(left)).toBeNull()
+  await act(async () => {
+    row(right)!.querySelector('.layer-name')!.dispatchEvent(new MouseEvent('pointermove', {
+      bubbles: true, altKey: true, clientX: 7,
+    }))
+  })
+  expect(locateButton(right)).not.toBeNull()
+  expect(camera()).toEqual(before)
+  expect(editor.state.selection).toEqual(selection)
+  expect(editor.state.doc).toBe(document)
+  expect(editor.state.renamingLayer).toBeNull()
+
+  await optionKey(false)
+  expect(locateButton(right)).toBeNull()
+  await optionKey(true)
+  expect(locateButton(right)).not.toBeNull()
+  await hoverRow(right, false)
+  expect(locateButton(right)).toBeNull()
+
+  await hoverRow(left)
+  expect(locateButton(left)).not.toBeNull()
+  expect(locateButton(right)).toBeNull()
+  await act(async () => { window.dispatchEvent(new Event('blur')) })
+  expect(locateButton(left)).toBeNull()
+  await hoverRow(right)
+  expect(locateButton(right)).toBeNull()
+  expect(camera()).toEqual(before)
+  expect(editor.state.selection).toEqual(selection)
+  expect(editor.state.doc).toBe(document)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Sketch Option locate selects and zooms only when its arrow is clicked', async () => {
+  const right = editor.state.doc.pages[0].children[1]
+  const before = camera(), document = editor.state.doc
+  await hoverRow(right)
+  await optionKey(true)
+  const controls = Array.from(row(right)!.querySelectorAll<HTMLButtonElement>('[data-layer-locate], [data-layer-toggle]'))
+  expect(controls.map(control => control.dataset.layerLocate !== undefined ? 'locate' : control.dataset.layerToggle)).toEqual([
+    'locate', 'lock', 'visible',
+  ])
+  expect(camera()).toEqual(before)
+  expect(editor.state.selection).toEqual([])
+
+  await act(async () => {
+    locateButton(right)!.dispatchEvent(new MouseEvent('click', {
+      bubbles: true, cancelable: true, altKey: true, detail: 1,
+    }))
+  })
+  expect(editor.state.selection).toEqual([right])
+  expect(editor.state.view.zoom).toBeGreaterThan(before.zoom)
+  expect(revealInView(editor.state.view, layerBounds(right), SIZE)).toBeNull()
+  expect(revealSpy).not.toHaveBeenCalled()
+  expect(editor.state.doc).toBe(document)
+  expect(editor.state.doc.nodes[right].locked).toBe(false)
+  expect(editor.state.doc.nodes[right].visible).toBe(true)
+  expect(editor.state.renamingLayer).toBeNull()
+  expect(editor.canUndo).toBe(false)
 })
 
 test('Sketch double-clicks zoom on the layer icon and rename on the layer name', async () => {

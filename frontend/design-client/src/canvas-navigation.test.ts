@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, uid } from './model'
 import { scene } from './geometry'
-import { hitPrototypeHead, hitPrototypeLink, jumpFrame, stepSketchFrame, jumpPage, jumpToNode, orderedFrames, pageOfNode, prototypeLinks } from './canvas-navigation'
+import { hitPrototypeHead, hitPrototypeLink, jumpFrame, stepSketchFrame, jumpPage, jumpToNode, orderedFrames, pageOfNode, prototypeArrowPoints, prototypeLinks } from './canvas-navigation'
 
 const editors: Editor[] = []
 afterEach(() => { editors.splice(0).forEach(editor => editor.dispose()) })
@@ -36,6 +36,11 @@ test('frame order, page ownership and prototype noodles follow the canvas', () =
   expect(remote.label).toBe('第二页')
   expect(hitPrototypeLink(links, local.from, 1)?.id).toBe(local.id)
   expect(hitPrototypeHead(local, local.to, 1)).toBe(true)
+  const arrow = prototypeArrowPoints(local.to, local.c2, 1)
+  expect(arrow[0]).toEqual(local.to)
+  const base = { x: (arrow[1].x + arrow[2].x) / 2, y: (arrow[1].y + arrow[2].y) / 2 }
+  const along = (local.to.x - base.x) * (local.to.x - local.c2.x) + (local.to.y - base.y) * (local.to.y - local.c2.y)
+  expect(along).toBeGreaterThan(0)
   expect(hitPrototypeLink(links, { x: -100, y: -100 }, 1)).toBeNull()
   expect(scene(doc, doc.pages[0].id).some(entry => entry.id === other.id)).toBe(false)
 })

@@ -47,9 +47,10 @@ export type SketchAppearance = 'system' | 'light' | 'dark'
 const appearanceValue = (value: unknown): SketchAppearance => value === 'light' || value === 'dark' ? value : 'system'
 export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance; sketchCanvas: SketchAppearance;
   sketchFrameOrder: SketchFrameOrder;
-  sketchComments: boolean; sketchResolved: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean }>
+  figmaComments: boolean; figmaAnnotations: boolean;
+  sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, sketchComments: true, sketchResolved: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -97,7 +98,8 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
       sketchOutlines: value.sketchOutlines !== false,
       sketchHighlights: value.sketchHighlights !== false,
       sketchGuides: value.sketchGuides !== false,
-      sketchComments: value.sketchComments !== false, sketchResolved: value.sketchResolved === true,
+      figmaComments: value.figmaComments !== false, figmaAnnotations: value.figmaAnnotations !== false,
+      sketchComments: value.sketchComments !== false, sketchResolved: value.sketchResolved === true, sketchPrototyping: value.sketchPrototyping === true,
       ...Object.fromEntries(['reducedMotion', 'rememberViewport'].flatMap(key => typeof value[key] === 'boolean' ? [[key, value[key]]] : [])),
       leftWidths,
       leftWidth: leftWidths[uiMode],

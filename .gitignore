@@ -11,7 +11,6 @@
 /testing/*
 !/testing/README.md
 !/testing/.gitignore
-!/testing/automation-sqlite-benchmark.py
 !/testing/fixture-policy.test.mjs
 !/testing/generate-multifont-fixtures.py
 !/testing/fixtures/
@@ -21,6 +20,7 @@
 *.mac-local.*
 /evidence/
 /futureoxdesgin/
+/.local/
 /frontend/design-client/verification/
 
 # Generated kernel outputs (rebuilt via design-client `build:kernel`)

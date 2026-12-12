@@ -33,6 +33,7 @@
 .variables-panel .variables-scopes label { display: flex; gap: 4px; align-items: center; margin: 2px 0; }
 .variables-panel .variables-group th { font-weight: 600; padding: 8px; background: var(--workspace-selected, #efebff); overflow-wrap: anywhere; }
 .variables-panel .variables-cell { display: grid; }
+.variables-panel .variables-cell input { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 .variables-panel .variables-pager { display: flex; gap: 5px; align-items: center; justify-content: flex-end; margin: 8px 0; color: var(--variables-muted); }
 .variables-panel .variables-pager span { margin-right: auto; }
 .variables-panel .variables-empty { margin: 12px 0; padding: 28px 16px; text-align: center; border: 1px solid var(--workspace-border); border-radius: 16px; background: var(--workspace-field, #f6f1ea); }
@@ -42,8 +43,10 @@
 .variables-panel .variables-details { display: grid; gap: 8px; margin: 12px 0; padding: 12px; border: 1px solid var(--workspace-border, #ddd); border-radius: 8px; }
 .variables-panel .variables-details label { display: grid; gap: 4px; }
 .variables-panel .variables-details textarea, .variables-panel .variables-details input { width: 100%; box-sizing: border-box; }
-.variables-panel .variables-import { display: grid; gap: 2px; font-size: 11px; }
-.variables-panel .variables-import input { max-width: 180px; }
+.variables-panel .variables-import { position: relative; display: inline-flex; align-items: center; flex: none; cursor: pointer; }
+.variables-panel .variables-import-trigger { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--workspace-border, #ddd); border-radius: 6px; background: var(--workspace-panel, #fff); font-size: 12px; white-space: nowrap; }
+.variables-panel .variables-import:hover .variables-import-trigger { background: var(--workspace-hover, #f5f5f5); }
+.variables-panel .variables-import:focus-within .variables-import-trigger { outline: 2px solid var(--workspace-accent, #7755dd); outline-offset: 2px; }
 .variables-panel [role="menu"] { display: grid; gap: 4px; margin-top: 4px; }
 .variables-panel .variables-removal ul { max-height: 150px; overflow: auto; line-height: 1.6; padding-left: 20px; }
 .variables-panel .variables-removal button { margin-right: 6px; }
@@ -74,7 +77,7 @@
 }
 .variables-workspace[data-floating=true] {
   position: fixed;
-  z-index: 40;
+  z-index: 44;
   margin: 0;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
@@ -152,7 +155,7 @@
   color: var(--workspace-text);
   background: var(--workspace-field);
 }
-.variables-workspace button:hover:not(:disabled),
+.variables-workspace button:not(.variables-resize):hover:not(:disabled),
 .variables-workspace .variables-collections [aria-pressed=true] { background: var(--workspace-selected); }
 @container (max-width: 650px) {
   .variables-workspace .variables-layout { grid-template-columns: 1fr; }

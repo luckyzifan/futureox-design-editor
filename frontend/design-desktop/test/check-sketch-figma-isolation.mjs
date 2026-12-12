@@ -98,6 +98,10 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
     await press('Control+2')
     const assets = shell.locator('.sketch-components-view')
     await expect(assets).toBeVisible()
+    assert.equal(await page.evaluate(() => {
+      const node = document.querySelector('[data-testid="canvas"]')
+      return !!node && node.isConnected
+    }), true)
     await shell.locator('.ui-mode-switch').getByRole('button', { name: 'Figma', exact: true }).click()
     await checkMode('figma')
     await expect(assets).toHaveCount(0)
@@ -105,8 +109,7 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
     await selected()
     await press('Meta+Alt+s')
     await checkMode('sketch')
-    await expect(assets).toBeVisible()
-    await page.keyboard.press('Control+1')
+    await expect(assets).toHaveCount(0)
     await expect(canvas).toBeVisible()
     await press('Meta+f')
     await expect(find).toHaveCount(0)

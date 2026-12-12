@@ -18,6 +18,12 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.design-agent-panel,
+.nomi-settings-backdrop,
+.nomi-settings-modal,
+.nomi-model-popover,
+.nomi-ctx-ring-tip {
   /* Nomi design tokens mapped cleanly to Futureox light/dark theme */
   --cd-radius-xs: 4px;
   --cd-radius-sm: 6px;
@@ -284,6 +290,13 @@
   cursor: pointer;
 }
 .nomi-node-chip:hover, .nomi-undo-chip:hover { filter: brightness(0.95); }
+.nomi-layer-pill { font-family: inherit; font-weight: 500; }
+.nomi-layer-pill.is-missing { opacity: 0.65; border-style: dashed; color: var(--cd-color-text-muted); background: var(--cd-color-surface-sunken); }
+.nomi-layer-pill-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px 0; }
+.nomi-layer-pill-wrap { display: inline-flex; align-items: center; gap: 2px; }
+.nomi-layer-pill-remove { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--cd-color-text-muted); cursor: pointer; }
+.nomi-layer-pill-remove:hover { background: var(--cd-color-hover); color: var(--cd-color-text); }
+.design-agent-layer-notice { margin: 4px 0 0; font-size: 11px; color: var(--cd-color-warning, #b45309); }
 .nomi-md-codeblock {
   margin: 6px 0 8px;
   border: 1px solid var(--cd-color-border);
@@ -579,7 +592,7 @@
 .nomi-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 10000;
+  z-index: 1260;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -921,7 +934,7 @@
 .nomi-settings-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 9500;
+  z-index: 1220;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1039,12 +1052,10 @@
 .nomi-model-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nomi-mini-tag { padding: 0 4px; border-radius: 4px; background: var(--cd-color-accent-soft); color: var(--cd-color-accent-strong); font-size: 9px; font-weight: 600; }
 .nomi-model-popover {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 80;
+  position: fixed;
+  z-index: 970;
   width: 280px;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100vw - 16px);
   border-radius: 12px;
   border: 1px solid var(--cd-color-border);
   background: var(--cd-color-surface-raised);
@@ -1239,11 +1250,10 @@
 .nomi-ctx-ring-prog[data-level='high'] { stroke: var(--cd-color-danger); }
 .nomi-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .nomi-ctx-ring-tip {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  right: 0;
-  z-index: 90;
+  position: fixed;
+  z-index: 970;
   width: 248px;
+  max-width: calc(100vw - 16px);
   padding: 10px 11px;
   border-radius: 10px;
   border: 1px solid var(--cd-color-border);
@@ -1254,6 +1264,14 @@
   gap: 6px;
   font-size: 11px;
   color: var(--cd-color-text);
+}
+.nomi-ctx-ring-tip::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 12px;
 }
 .nomi-ctx-ring-tip-main { font-weight: 600; font-size: 11px; color: var(--cd-color-text); }
 .nomi-ctx-ring-tip-rows { display: flex; flex-direction: column; gap: 3px; }

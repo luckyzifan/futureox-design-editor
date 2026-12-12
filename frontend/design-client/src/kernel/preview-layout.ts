@@ -2,6 +2,7 @@ import type { DesignDocument, DesignNode } from '../model'
 import { produceDocumentDraft, shareDocument } from '../document-patch'
 import { connectorIntoSubtree } from '../page-edit-scope'
 import { kernelLayout, pickingGeometryEpoch } from './picking'
+import { produceBoundedResizeDraft } from './resize-preview-draft'
 
 /** One pointer transaction owns this topology. Dimensions still pass through
  * the existing Rust layout/constraint/Boolean resolver, on complete independent
@@ -69,6 +70,14 @@ export class PreviewLayout {
     // patches. Transport normalization drops explicit null optionals and
     // turns a pure pose into a content edit. Preserve the complete shape and
     // establish the usual producer witness for only these changed records.
+    // The strict opt-in bounded draft places the resolved records directly
+    // over the base tables with the same complete producer witness, instead
+    // of running a full document draft. Any decline keeps the established
+    // route below; both publish the same complete document.
+    if (import.meta.env.VITE_DESIGN_BOUNDED_RESIZE_PREVIEW === '1') {
+      const bounded = produceBoundedResizeDraft(this.base, changed)
+      if (bounded) return shareDocument(this.base, bounded)
+    }
     return shareDocument(this.base, produceDocumentDraft(this.base, draft => {
       for (const [id, n] of Object.entries(changed)) draft.nodes[id] = n
     }))

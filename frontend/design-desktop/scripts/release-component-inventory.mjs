@@ -391,7 +391,7 @@ function importedPackages(root) {
   }
 }
 
-function parseBunLock(file) {
+export function parseBunLock(file) {
   return parseJsonLoose(readFileSync(file, 'utf8'))
 }
 
@@ -617,8 +617,8 @@ function buildFontsAndPublic(root) {
   }
   const licenseInputs = [
     { path: 'LICENSE', full: path.join(root, 'LICENSE') },
-    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE.md') },
-    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE-APACHE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE-APACHE.md') },
+    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md') },
+    { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md') },
   ].filter(item => existsSync(item.full)).map(item => ({
     path: item.path,
     sha256: sha256File(item.full),

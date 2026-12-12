@@ -24,21 +24,28 @@ function sceneTransport(transport: boolean | ScenePacketTransport | undefined): 
   return 'exact'
 }
 
-/** Host platform fallback faces are a renderer-session transfer, not a
- * per-document one. The native preparation resolves them once from its trusted
- * directories; every lane installs the same payload into its own WASM engine,
- * and `load_local_fonts` keeps those faces across later document payloads. */
-const hostPlatformFontPayloads = new WeakMap<PreparationChannel, Promise<string>>()
+/** Host platform fallback faces are transferred once per session without
+ * permanently pinning the multi-MB JSON payload in a WeakMap. Concurrent lanes
+ * share only the in-flight request; once settled, the transfer string is
+ * immediately eligible for GC, and empty ('[]') hosts are remembered cleanly. */
+const hostPlatformFontInFlight = new WeakMap<PreparationChannel, Promise<string>>()
+const hostPlatformFontsEmpty = new WeakSet<PreparationChannel>()
 function hostPlatformFontPayload(preparation: PreparationChannel): Promise<string> {
-  let payload = hostPlatformFontPayloads.get(preparation)
+  if (hostPlatformFontsEmpty.has(preparation)) return Promise.resolve('[]')
+  let payload = hostPlatformFontInFlight.get(preparation)
   if (!payload) {
     payload = preparation.request('canvas', 'host_platform_fonts_v1').then(reply => {
       const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value, 'platform') : undefined
       if (json === undefined) throw Error('HOST_PLATFORM_FONTS_UNAVAILABLE')
+      if (json === '[]') hostPlatformFontsEmpty.add(preparation)
       return json
     })
-    hostPlatformFontPayloads.set(preparation, payload)
-    void payload.catch(() => hostPlatformFontPayloads.delete(preparation))
+    hostPlatformFontInFlight.set(preparation, payload)
+    void payload.finally(() => {
+      if (hostPlatformFontInFlight.get(preparation) === payload) {
+        hostPlatformFontInFlight.delete(preparation)
+      }
+    }).catch(() => {})
   }
   return payload
 }
@@ -52,7 +59,7 @@ export class RenderKernel {
   private documentLoadForked = false
   get lastDocumentLoadWasForked() { return this.documentLoadForked }
   private settings = 'null'
-  private assetLease = { users: 1 }
+  private assetLease = { users: 1, platformFontsInstalled: false }
   private imageMips = false
   imageDecodeRecoveries = 0
   private resources = new FrameResources()
@@ -95,8 +102,6 @@ export class RenderKernel {
   get frameResourceBytes() { return this.resources.bytes }
   private localFontsInstalled = false
   private remoteLocalFontsInstalled = false
-  /** Set once this lane's engine received the host platform fallback set. */
-  private platformFontsInstalled = false
   constructor(private assets: VectorEngine, private lane: string, private preparation?: PreparationChannel, private hostFonts?: HostFontSource) {
     if(!preparation)assets.bind_frame_scene_scope(crypto.randomUUID())
   }
@@ -117,7 +122,7 @@ export class RenderKernel {
   private detachImageDecoder() {
     if (this.assetLease.users === 1) return
     this.assetLease.users--
-    this.assetLease = { users: 1 }
+    this.assetLease = { users: 1, platformFontsInstalled: false }
     this.assets = new VectorEngine()
     this.assets.set_image_mips(this.imageMips)
     const colorManagement=JSON.parse(this.settings)||undefined
@@ -137,7 +142,7 @@ export class RenderKernel {
           rasterProfile:colorManagement?'figma':'analytic',colorManagement}))
       }catch(failure){next.free();throw failure}
       const previous=this.assets,lease=this.assetLease
-      this.assets=next;this.assetLease={users:1}
+      this.assets=next;this.assetLease={users:1,platformFontsInstalled:false}
       if(--lease.users===0)previous.free()
       // One exact retry, with the same bytes, mip and colour policy. A genuine
       // malformed image still fails, and another lane keeps its old decoder.
@@ -193,16 +198,18 @@ export class RenderKernel {
       throw markRenderFailure(error, { failureStage: stage })
     }
   }
-  private applyLocalFontsToAssets(json: string) {
+  private applyLocalFontsToAssets(json: string, isPlatform = false) {
     const install = (this.assets as { load_local_fonts?(value: string): number }).load_local_fonts
     if (typeof install !== 'function') return
     if (this.preparation) this.detachImageDecoder()
     try {
       const count = install.call(this.assets, json)
-      this.localFontsInstalled = Number(count) > 0 || (json !== '[]' && json.trim() !== '[]' && count === undefined)
+      if (!isPlatform) {
+        this.localFontsInstalled = Number(count) > 0 || (json !== '[]' && json.trim() !== '[]' && count === undefined)
+      }
     } catch {
       try { install.call(this.assets, '[]') } catch { /* Best-effort reset on malformed optional font payload. */ }
-      this.localFontsInstalled = false
+      if (!isPlatform) this.localFontsInstalled = false
     }
   }
   async load_document(value: string, localFonts?: Uint8Array | string | null) {
@@ -236,24 +243,27 @@ export class RenderKernel {
     }
     if (!this.preparation.hostFonts) return
     try {
-      if (!this.platformFontsInstalled) {
-        const platform = await hostPlatformFontPayload(this.preparation).catch(() => undefined)
-        if (this.revision !== revision || this.contentOwner !== owner) return
-        if (platform !== undefined) {
-          try {
-            if (platform !== '[]') this.applyLocalFontsToAssets(platform)
-            this.platformFontsInstalled = true
-          } catch {
-            // Continue loading the authored document's faces. A later document
-            // can retry the platform set once the renderer's owner changes.
-          }
+      const needsPlatform = !this.assetLease.platformFontsInstalled && !hostPlatformFontsEmpty.has(this.preparation)
+      // Pipeline platform + document host-font IPC requests concurrently while
+      // preserving deterministic request & install ordering (platform before doc).
+      const platformPromise = needsPlatform
+        ? hostPlatformFontPayload(this.preparation).catch(() => undefined)
+        : undefined
+      const docPromise = this.preparation.request(this.lane, 'host_fonts_v1')
+      const [platform, reply] = await Promise.all([platformPromise, docPromise])
+      if (this.revision !== revision || this.contentOwner !== owner) return
+      if (needsPlatform && platform !== undefined) {
+        try {
+          if (platform !== '[]') this.applyLocalFontsToAssets(platform, true)
+          this.assetLease.platformFontsInstalled = true
+        } catch {
+          // Continue loading the authored document's faces. A later document
+          // can retry the platform set once the renderer's owner changes.
         }
       }
-      const reply = await this.preparation.request(this.lane, 'host_fonts_v1')
-      if (this.revision !== revision || this.contentOwner !== owner) return
       const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value) : undefined
       if (json !== undefined) {
-        this.applyLocalFontsToAssets(json)
+        if (json !== '[]' || this.localFontsInstalled) this.applyLocalFontsToAssets(json)
       } else if (this.localFontsInstalled) {
         this.applyLocalFontsToAssets('[]')
       }

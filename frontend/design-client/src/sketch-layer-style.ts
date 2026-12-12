@@ -1,12 +1,25 @@
 import type { DesignSystem } from './design-system'
 import { applySharedCorners, captureSharedCorners } from './sketch-shared-corners'
+import { applySharedFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import type { Editor } from './engine'
-import type { DesignDocument, DesignNode, Paint } from './model'
+import type { DesignDocument, DesignNode, Effect, Paint, SketchFade } from './model'
 import { commitPendingEdits } from './pending-edits'
 
 export type LayerStyle = DesignSystem['styles'][string]
+
+export function bumpStyleEffectsSchema(doc: DesignDocument, effects?: readonly Effect[], fade?: SketchFade) {
+  if (fade && doc.schemaVersion < 38) doc.schemaVersion = 38
+  if (!effects?.length) return
+  for (const fx of effects) {
+    if (fx.kind === 'zoom-blur' && doc.schemaVersion < 19) doc.schemaVersion = 19
+    else if ((fx.kind === 'gaussian-blur' || fx.kind === 'motion-blur') && doc.schemaVersion < 18) doc.schemaVersion = 18
+    else if (fx.colorControls && doc.schemaVersion < 17) doc.schemaVersion = 17
+    else if ((fx.gradientBlur || fx.inactiveGradientBlur) && doc.schemaVersion < 9) doc.schemaVersion = 9
+    else if ((fx.glass || fx.texture) && doc.schemaVersion < 5) doc.schemaVersion = 5
+  }
+}
 
 export function captureLayerStyle(node: DesignNode, name: string): LayerStyle {
   const corners = captureSharedCorners(node)
@@ -17,7 +30,7 @@ export function captureLayerStyle(node: DesignNode, name: string): LayerStyle {
   }
 }
 
-export function copyLayerStyle(node: DesignNode, style: LayerStyle) {
+export function copyLayerStyle(node: DesignNode, style: LayerStyle, fade?: SketchFade, doc?: DesignDocument) {
   applySharedCorners(node, style.sketchCorners)
   node.fills = cloneValue(style.value as Paint[])
   if (style.strokes?.length && !node.styleRefs?.strokes) node.strokes = cloneValue(style.strokes)
@@ -25,11 +38,14 @@ export function copyLayerStyle(node: DesignNode, style: LayerStyle) {
     node.effects = cloneValue(style.effects)
     if (node.styleRefs) delete node.styleRefs.effects
   }
+  if (fade !== undefined) applySharedFade(node, fade, doc)
   delete node.sketchLayerStyleOverridden
 }
 
-export function applySketchLayerStyle(node: DesignNode, id: string, style: LayerStyle) {
-  copyLayerStyle(node, style)
+export function applySketchLayerStyle(node: DesignNode, id: string, style: LayerStyle, doc?: DesignDocument) {
+  const fade = doc ? readSharedStyleFade(doc, id) : undefined
+  copyLayerStyle(node, style, fade, doc)
+  if (doc && fade === undefined) applySharedFade(node, undefined, doc)
   node.styleRefs = { ...node.styleRefs, fills: id }
 }
 
@@ -46,6 +62,7 @@ export function keepSketchLayerStyleEdit(doc: DesignDocument, node: DesignNode, 
         (!equalValue(node.cornerStyles, before.cornerStyles) ||
           !equalValue(captureSharedCorners(node), captureSharedCorners(before)))) ||
       !equalValue(node.fills, before.fills) ||
+      !equalValue(node.sketchFade, before.sketchFade) ||
       (!node.styleRefs?.strokes && !equalValue(node.strokes, before.strokes)) ||
       (!node.styleRefs?.effects && !equalValue(node.effects, before.effects))) {
     node.sketchLayerStyleOverridden = true
@@ -78,33 +95,40 @@ function editLayerStyle(editor: Editor, styleId: string | undefined, label: stri
   return result.status === 'committed' || result.status === 'unchanged'
 }
 
-function restoreLayerStyle(node: DesignNode, style: LayerStyle) {
+function restoreLayerStyle(node: DesignNode, style: LayerStyle, fade?: SketchFade, doc?: DesignDocument) {
   applySharedCorners(node, style.sketchCorners)
   node.fills = cloneValue(style.value as Paint[])
   if (!node.styleRefs?.strokes) node.strokes = cloneValue(style.strokes ?? [])
   if (!node.styleRefs?.effects) node.effects = cloneValue(style.effects ?? [])
+  applySharedFade(node, fade, doc)
   delete node.sketchLayerStyleOverridden
 }
 
 export function resetSketchLayerStyle(editor: Editor) {
-  return editLayerStyle(editor, undefined, '还原共享样式', (_doc, node, _id, style) => restoreLayerStyle(node, style))
+  return editLayerStyle(editor, undefined, '还原共享样式', (doc, node, id, style) =>
+    restoreLayerStyle(node, style, readSharedStyleFade(doc, id), doc))
 }
 
 export function updateSketchLayerStyle(editor: Editor, styleId?: string) {
   return editLayerStyle(editor, styleId, '更新共享样式', (doc, source, id, style) => {
     const updated = captureLayerStyle(source, style.name)
+    const previousFade = readSharedStyleFade(doc, id)
+    const nextFade = source.sketchFade ? cloneValue(source.sketchFade) : undefined
     // Updating paint does not opt a legacy or disabled style into corners.
     if (!style.sketchCorners) delete updated.sketchCorners
     else updated.sketchCorners = cloneValue(style.sketchCorners.enabled
       ? captureSharedCorners(source, style.sketchCorners) ?? style.sketchCorners : style.sketchCorners)
     if (!source.sketchLayerStyleOverridden && equalValue(updated.sketchCorners, style.sketchCorners) &&
         equalValue(updated.value, style.value) &&
-        equalValue(updated.strokes, style.strokes ?? []) && equalValue(updated.effects, style.effects ?? [])) return
+        equalValue(updated.strokes, style.strokes ?? []) && equalValue(updated.effects, style.effects ?? []) &&
+        equalValue(nextFade, previousFade)) return
     Object.assign(style, updated)
+    writeSharedStyleFade(doc, id, nextFade)
     if (doc.schemaVersion < 12) doc.schemaVersion = 12
+    bumpStyleEffectsSchema(doc, updated.effects, nextFade)
     for (const node of Object.values(doc.nodes)) {
       if (node.styleRefs?.fills === id && (!node.sketchLayerStyleOverridden || node.id === source.id))
-        restoreLayerStyle(node, updated)
+        restoreLayerStyle(node, updated, nextFade, doc)
     }
   })
 }

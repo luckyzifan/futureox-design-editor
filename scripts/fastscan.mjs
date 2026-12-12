@@ -1,0 +1,50 @@
+// Shared build-input hasher. The Node path is the byte-identical default every
+// caller already gets. When FUTUREOX_FASTSCAN=1 and a fastscan binary exists
+// (tools/fastscan, built with Go), hashing is delegated to the parallel Go
+// scanner; scripts/fastscan.test.mjs proves the two produce identical digests.
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+export async function hashFilesNode(core, files, concurrency = 32) {
+  const hashes = new Array(files.length)
+  let next = 0
+  async function worker() {
+    while (next < files.length) {
+      const index = next++
+      const data = await readFile(path.join(core, files[index]))
+      hashes[index] = createHash('sha256').update(data).digest('hex')
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker))
+  const result = {}
+  for (let index = 0; index < files.length; index += 1) result[files[index]] = hashes[index]
+  return result
+}
+
+export function fastscanBinary() {
+  if (process.env.FUTUREOX_FASTSCAN_BIN) return process.env.FUTUREOX_FASTSCAN_BIN
+  const local = path.join(repo, 'tools/fastscan/fastscan')
+  return existsSync(local) ? local : null
+}
+
+export function goFastscanEnabled() {
+  return process.env.FUTUREOX_FASTSCAN === '1' && !!fastscanBinary()
+}
+
+export async function hashFiles(core, files) {
+  if (!goFastscanEnabled()) return hashFilesNode(core, files)
+  const proc = spawnSync(fastscanBinary(), [], {
+    input: JSON.stringify({ root: core, files }),
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  })
+  if (proc.error) throw proc.error
+  if (proc.status !== 0) throw new Error(`fastscan exited ${proc.status}: ${String(proc.stderr).trim()}`)
+  return JSON.parse(proc.stdout)
+}

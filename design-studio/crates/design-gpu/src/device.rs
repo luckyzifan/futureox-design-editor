@@ -4,11 +4,17 @@ use futureox_design_kernel::{
     memory::{GpuMemoryCategory, GpuMemoryLedger},
 };
 use serde::Serialize;
-use std::{cell::OnceCell, collections::HashMap};
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
+    cell::OnceCell,
+    collections::HashMap,
     num::NonZeroU64,
-    sync::{Arc, Mutex},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -18,12 +24,16 @@ pub(crate) const MAX_COMMANDS: usize = 262_144;
 pub(crate) const MAX_SCENE_NODES: usize = 20_000;
 pub(crate) const MAX_SCENE_CURVE_WORDS: usize = 2_000_000;
 pub(crate) const SCENE_WORK_BUDGET_ERROR: &str = "GPU scene work budget exceeded";
-const MAX_SURFACES: u64 = 256 * 1024 * 1024;
+const DEFAULT_MAX_SURFACES: u64 = 256 * 1024 * 1024;
+const MAX_NATIVE_SURFACES_CEILING: u64 = 512 * 1024 * 1024;
+const MAX_PIPELINE_JOURNAL_BYTES: usize = 64 * 1024;
 const MAX_INSTANCES: usize = 20_000 * 20;
 // Bound native command-buffer work independently of uniform memory. Mobile
 // and Metal watchdogs must not receive a frame's thousands of layer passes as
 // one uninterrupted submission. Ordered queue submissions preserve sampling.
+// DX12 uses a smaller slice to stay comfortably below Windows' 2s WDDM TDR.
 const COMMANDS_PER_SUBMISSION: usize = 128;
+const DX12_COMMANDS_PER_SUBMISSION: usize = 32;
 // Native mode values are internal command codes. Mode 98 is the largest
 // currently emitted by the compositor (Sketch layer Gaussian).
 const MAX_FLOAT_PAINT_MODE: usize = 98;
@@ -77,7 +87,13 @@ pub struct NativeGpu {
     solid_planes: wgpu::RenderPipeline,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
+    compile_journal: Option<PipelineCompileJournal>,
     errors: Arc<Mutex<Vec<String>>>,
+    device_lost: Arc<AtomicBool>,
+    surface_budget_bytes: u64,
+    commands_per_submission: usize,
+    compile_budget: Option<Duration>,
+    frame_compile_elapsed: std::cell::Cell<Duration>,
     description: AdapterDescription,
     /// Persistent CPU-side asset decoder so repeated compositions reuse
     /// decoded assets (and materialized mip levels) instead of re-decoding
@@ -114,6 +130,12 @@ pub struct NativeGpu {
     curve_upload_bytes: std::cell::Cell<usize>,
     uniform_upload_bytes: std::cell::Cell<usize>,
     instance_upload_bytes: std::cell::Cell<usize>,
+    /// Present only when `FUTUREOX_GPU_TIMESTAMPS` opted in and the adapter
+    /// exposes timestamp queries.
+    timings: Option<GpuTimings>,
+    /// Opt-in `FUTUREOX_PIPELINED_READBACK`: overlap the next band's GPU copy
+    /// with the current band's mapping. Off keeps the serial copy/map loop.
+    pipelined_readback: bool,
 }
 
 struct ResidentWords {
@@ -165,7 +187,9 @@ fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
             }
         }
         "dxc" => (
-            wgpu::Dx12Compiler::DynamicDxc { dxc_path: "dxcompiler.dll".into() },
+            wgpu::Dx12Compiler::DynamicDxc {
+                dxc_path: "dxcompiler.dll".into(),
+            },
             "dynamic-dxc",
         ),
         "fxc" => (wgpu::Dx12Compiler::Fxc, "fxc"),
@@ -180,6 +204,46 @@ fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
         _ => (wgpu::Dx12Compiler::Fxc, "fxc"),
     }
 }
+
+/// Opt-in switches follow the DX12 compiler convention: anything that is not
+/// an explicit true token keeps the documented default (off), and the host
+/// alone decides through its environment.
+fn switch_from_str(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+fn env_switch(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|raw| switch_from_str(&raw))
+}
+
+fn gpu_timestamps_from_env() -> bool {
+    env_switch("FUTUREOX_GPU_TIMESTAMPS")
+}
+
+fn pipelined_readback_from_env() -> bool {
+    env_switch("FUTUREOX_PIPELINED_READBACK")
+}
+
+/// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
+/// recorded outside render passes, so the device needs the extended query
+/// feature as well; absent by default, which means no feature request, no
+/// query set and no extra submission. The resolve/readback pair is three
+/// fixed 8-byte query slots, so the diagnostics are memory-bounded.
+struct GpuTimings {
+    query_set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    period_ns: f32,
+}
+
+/// Frame encode start, band-copy start and band-copy end.
+const TIMESTAMP_ENCODE_START: u32 = 0;
+const TIMESTAMP_COPY_START: u32 = 1;
+const TIMESTAMP_COPY_END: u32 = 2;
+const TIMESTAMP_MARKS: u32 = 3;
 
 fn float_paint_mode(raw: f32) -> Result<usize, String> {
     let mode = raw as usize;
@@ -204,6 +268,101 @@ const FLOAT_PAINT_OPTIONS: VectorPipelineOptions = VectorPipelineOptions {
     area: false,
     exact_mode: None,
 };
+
+/// Safe, bounded, content-free host journal recording which lazy shader modes
+/// have compiled for this `(adapter, driver, compiler, shader_digest)` tuple.
+/// Keeps `design-gpu` strictly `#![forbid(unsafe_code)]` while giving the host
+/// deterministic per-compiler cache keying across runs.
+struct PipelineCompileJournal {
+    path: PathBuf,
+    entries: std::cell::RefCell<std::collections::BTreeMap<String, u64>>,
+}
+
+impl PipelineCompileJournal {
+    fn open(path: PathBuf) -> Self {
+        let entries = load_pipeline_journal(&path).unwrap_or_default();
+        Self {
+            path,
+            entries: std::cell::RefCell::new(entries),
+        }
+    }
+
+    fn record(&self, label: &str, elapsed: Duration) {
+        let mut entries = self.entries.borrow_mut();
+        if entries.len() < 512 || entries.contains_key(label) {
+            entries.insert(label.to_owned(), elapsed.as_millis() as u64);
+        }
+        drop(entries);
+        self.persist();
+    }
+
+    fn persist(&self) {
+        let Ok(data) = serde_json::to_vec(&*self.entries.borrow()) else {
+            return;
+        };
+        if data.is_empty() || data.len() > MAX_PIPELINE_JOURNAL_BYTES {
+            return;
+        }
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = self
+            .path
+            .with_extension(format!("tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &self.path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+impl Drop for PipelineCompileJournal {
+    fn drop(&mut self) {
+        self.persist();
+    }
+}
+
+fn pipeline_cache_filename(
+    vendor: u32,
+    device: u32,
+    backend: wgpu::Backend,
+    driver: &str,
+    driver_info: &str,
+    shader_compiler: Option<&str>,
+    shader_parts: &[&str],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(vendor.to_le_bytes());
+    hasher.update(device.to_le_bytes());
+    hasher.update(format!("{backend:?}").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(driver.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(driver_info.as_bytes());
+    hasher.update(b"\0");
+    if let Some(compiler) = shader_compiler {
+        hasher.update(compiler.as_bytes());
+    }
+    for part in shader_parts {
+        hasher.update(b"\0");
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("pipeline-cache-{hex}.json")
+}
+
+fn load_pipeline_journal(path: &Path) -> Option<std::collections::BTreeMap<String, u64>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() == 0 || meta.len() > MAX_PIPELINE_JOURNAL_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
 
 fn create_vector_pipeline(
     device: &wgpu::Device,
@@ -347,31 +506,151 @@ struct ImageDomain {
 /// budget conceptually and evict least-recently-used beyond it.
 const PERSISTENT_IMAGE_BYTES: u64 = 96 * 1024 * 1024;
 
-/// Rank enumerated adapters by capability for this renderer. The CPU fallback
-/// device is never acceptable because these programs exceed its practical
-/// compile budget.
-fn adapter_rank(device_type: wgpu::DeviceType) -> Option<u8> {
-    match device_type {
-        wgpu::DeviceType::DiscreteGpu => Some(0),
-        wgpu::DeviceType::IntegratedGpu => Some(1),
-        wgpu::DeviceType::VirtualGpu => Some(2),
-        wgpu::DeviceType::Other => Some(3),
-        wgpu::DeviceType::Cpu => None,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuPreference {
+    Auto,
+    Discrete,
+    Integrated,
+}
+
+fn parse_gpu_preference(raw: Option<&str>) -> Result<GpuPreference, String> {
+    match raw {
+        None | Some("auto") => Ok(GpuPreference::Auto),
+        Some("discrete") => Ok(GpuPreference::Discrete),
+        Some("integrated") => Ok(GpuPreference::Integrated),
+        Some(_) => Err("CORE_GPU_PREFERENCE must be auto, integrated or discrete".into()),
     }
 }
 
-fn best_adapter(adapters: Vec<wgpu::Adapter>) -> Option<wgpu::Adapter> {
+fn power_preference_for(preference: GpuPreference) -> wgpu::PowerPreference {
+    match preference {
+        GpuPreference::Integrated => wgpu::PowerPreference::LowPower,
+        GpuPreference::Auto | GpuPreference::Discrete => wgpu::PowerPreference::HighPerformance,
+    }
+}
+
+/// Rank enumerated adapters by host policy and capability for this renderer.
+/// The CPU fallback device is never acceptable because these programs exceed
+/// its practical compile budget.
+#[cfg(any(windows, test))]
+fn adapter_rank_for(device_type: wgpu::DeviceType, preference: GpuPreference) -> Option<u8> {
+    match (preference, device_type) {
+        (GpuPreference::Integrated, wgpu::DeviceType::IntegratedGpu) => Some(0),
+        (GpuPreference::Integrated, wgpu::DeviceType::DiscreteGpu) => Some(1),
+        (_, wgpu::DeviceType::DiscreteGpu) => Some(0),
+        (_, wgpu::DeviceType::IntegratedGpu) => Some(1),
+        (_, wgpu::DeviceType::VirtualGpu) => Some(2),
+        (_, wgpu::DeviceType::Other) => Some(3),
+        (_, wgpu::DeviceType::Cpu) => None,
+    }
+}
+
+#[cfg(test)]
+fn adapter_rank(device_type: wgpu::DeviceType) -> Option<u8> {
+    adapter_rank_for(device_type, GpuPreference::Auto)
+}
+
+#[cfg(windows)]
+fn best_adapter_for(
+    adapters: Vec<wgpu::Adapter>,
+    preference: GpuPreference,
+) -> Option<wgpu::Adapter> {
     adapters
         .into_iter()
         .filter_map(|adapter| {
-            adapter_rank(adapter.get_info().device_type).map(|rank| (rank, adapter))
+            adapter_rank_for(adapter.get_info().device_type, preference).map(|rank| (rank, adapter))
         })
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, adapter)| adapter)
 }
 
+/// Request the same adapter capabilities as the WebGPU renderer. The native
+/// surface budget is a separate admission bound.
+fn native_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
+    let mut required = wgpu::Limits::default();
+    if adapter_limits.max_texture_dimension_2d > required.max_texture_dimension_2d {
+        required.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d;
+    }
+    if adapter_limits.max_buffer_size > required.max_buffer_size {
+        required.max_buffer_size = adapter_limits.max_buffer_size;
+    }
+    if adapter_limits.max_storage_buffer_binding_size > required.max_storage_buffer_binding_size {
+        required.max_storage_buffer_binding_size = adapter_limits.max_storage_buffer_binding_size;
+    }
+    if adapter_limits.max_color_attachment_bytes_per_sample
+        > required.max_color_attachment_bytes_per_sample
+    {
+        required.max_color_attachment_bytes_per_sample =
+            adapter_limits.max_color_attachment_bytes_per_sample;
+    }
+    required
+}
+
+/// Host-owned native surface budget derived from `CORE_GPU_WORKING_BUDGET_MIB`.
+/// Defaults to 256 MiB and never widens past the 512 MiB native surface ceiling.
+fn native_surface_budget_bytes(raw: Option<&str>) -> Result<u64, String> {
+    match raw {
+        None | Some("auto") => Ok(DEFAULT_MAX_SURFACES),
+        Some(value) => {
+            if value.is_empty()
+                || value.starts_with('0')
+                || !value.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
+                        .into(),
+                );
+            }
+            let mib: u64 = value.parse().map_err(
+                |_| "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096",
+            )?;
+            if !(256..=4096).contains(&mib) {
+                return Err(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
+                        .into(),
+                );
+            }
+            Ok((mib * 1024 * 1024).min(MAX_NATIVE_SURFACES_CEILING))
+        }
+    }
+}
+
+fn parse_compile_budget(raw: Option<&str>) -> Result<Option<Duration>, String> {
+    match raw {
+        None | Some("") | Some("auto") | Some("0") => Ok(None),
+        Some(value) => {
+            if value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(
+                    "FUTUREOX_GPU_COMPILE_BUDGET_MS must be auto, 0, or an integer from 1000 to 1800000"
+                        .into(),
+                );
+            }
+            let ms: u64 = value.parse().map_err(|_| {
+                "FUTUREOX_GPU_COMPILE_BUDGET_MS must be auto, 0, or an integer from 1000 to 1800000"
+            })?;
+            if !(1_000..=1_800_000).contains(&ms) {
+                return Err(
+                    "FUTUREOX_GPU_COMPILE_BUDGET_MS must be auto, 0, or an integer from 1000 to 1800000"
+                        .into(),
+                );
+            }
+            Ok(Some(Duration::from_millis(ms)))
+        }
+    }
+}
+
 impl NativeGpu {
     pub async fn new(backends: wgpu::Backends) -> Result<Self, String> {
+        let gpu_preference =
+            parse_gpu_preference(std::env::var("CORE_GPU_PREFERENCE").ok().as_deref())?;
+        let surface_budget_bytes = native_surface_budget_bytes(
+            std::env::var("CORE_GPU_WORKING_BUDGET_MIB").ok().as_deref(),
+        )?;
+        let compile_budget = parse_compile_budget(
+            std::env::var("FUTUREOX_GPU_COMPILE_BUDGET_MS")
+                .ok()
+                .as_deref(),
+        )?;
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backends;
         // wgpu only reads its compile-time DX12 backend options through
@@ -386,6 +665,7 @@ impl NativeGpu {
         #[cfg(not(windows))]
         let shader_compiler: Option<&'static str> = None;
         let instance = wgpu::Instance::new(descriptor);
+        let power_preference = power_preference_for(gpu_preference);
         let adapter = {
             #[cfg(windows)]
             {
@@ -394,7 +674,10 @@ impl NativeGpu {
                 // these large vector programs, so an auto instance prefers the
                 // DX12 adapter; explicit single-backend requests are unaffected.
                 let preferred = if backends.contains(wgpu::Backends::DX12) {
-                    best_adapter(instance.enumerate_adapters(wgpu::Backends::DX12).await)
+                    best_adapter_for(
+                        instance.enumerate_adapters(wgpu::Backends::DX12).await,
+                        gpu_preference,
+                    )
                 } else {
                     None
                 };
@@ -402,7 +685,7 @@ impl NativeGpu {
                     Some(adapter) => adapter,
                     None => instance
                         .request_adapter(&wgpu::RequestAdapterOptions {
-                            power_preference: wgpu::PowerPreference::HighPerformance,
+                            power_preference,
                             force_fallback_adapter: false,
                             compatible_surface: None,
                             ..Default::default()
@@ -415,7 +698,7 @@ impl NativeGpu {
             {
                 instance
                     .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: wgpu::PowerPreference::HighPerformance,
+                        power_preference,
                         force_fallback_adapter: false,
                         compatible_surface: None,
                         ..Default::default()
@@ -425,14 +708,58 @@ impl NativeGpu {
             }
         };
         let info = adapter.get_info();
+        // Timestamp diagnostics are opt-in twice over: the host must ask, and
+        // the adapter must expose both the query feature and the encoder-level
+        // writes this path uses. Otherwise nothing is requested and the
+        // default device is described exactly as before.
+        let adapter_features = adapter.features();
+        let timings_requested = gpu_timestamps_from_env();
+        let timestamps = timings_requested
+            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY)
+            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        if timings_requested && !timestamps {
+            eprintln!("gpu_timings unavailable=adapter");
+        }
+        let required_features = if timestamps {
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        } else {
+            wgpu::Features::empty()
+        };
+        let required_limits = native_required_limits(&adapter.limits());
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Core self-developed vector engine"),
+                required_features,
+                required_limits,
                 ..Default::default()
             })
             .await
             .map_err(|e| format!("Native GPU device: {e}"))?;
+        let timings = timestamps.then(|| {
+            let size = u64::from(TIMESTAMP_MARKS) * u64::from(wgpu::QUERY_SIZE);
+            GpuTimings {
+                query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("GPU timing marks"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: TIMESTAMP_MARKS,
+                }),
+                resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("GPU timing resolve"),
+                    size,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                readback: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("GPU timing readback"),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                period_ns: queue.get_timestamp_period(),
+            }
+        });
         let errors = Arc::new(Mutex::new(Vec::new()));
+        let device_lost = Arc::new(AtomicBool::new(false));
         let sink = errors.clone();
         device.on_uncaptured_error(Arc::new(move |e| {
             if let Ok(mut errors) = sink.lock()
@@ -442,27 +769,72 @@ impl NativeGpu {
             }
         }));
         let sink = errors.clone();
+        let lost_flag = device_lost.clone();
         device.set_device_lost_callback(move |reason, message| {
+            lost_flag.store(true, Ordering::SeqCst);
             if let Ok(mut errors) = sink.lock()
                 && errors.len() < 32
             {
                 errors.push(format!("GPU device lost ({reason:?}): {message}"));
             }
         });
-        let lazy_dx12 = info.backend == wgpu::Backend::Dx12;
-        let shader_sources = (
+        let lazy_dx12 = cfg!(windows) && info.backend == wgpu::Backend::Dx12;
+        let commands_per_submission = if lazy_dx12 {
+            DX12_COMMANDS_PER_SUBMISSION
+        } else {
+            COMMANDS_PER_SUBMISSION
+        };
+        let shader_sources: (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>) = (
             Cow::Borrowed(VECTOR_SHADER),
             Cow::Borrowed(BYTE_VECTOR_SHADER),
             Cow::Owned(futureox_design_kernel::gpu::area_shader()),
         );
         #[cfg(windows)]
-        let shader_sources = if lazy_dx12 {
+        let shader_sources: (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>) = if lazy_dx12
+        {
             let dx12 = crate::dx12_shader::sources()?;
-            (Cow::Owned(dx12.vector), Cow::Owned(dx12.byte_vector), Cow::Owned(dx12.area))
+            (
+                Cow::Owned(dx12.vector),
+                Cow::Owned(dx12.byte_vector),
+                Cow::Owned(dx12.area),
+            )
         } else {
             shader_sources
         };
         let (vector_source, byte_source, area_source) = shader_sources;
+        // Specialize before fingerprinting the program for the device cache.
+        let byte_source = if std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING")
+            .is_ok_and(|value| value == "1")
+        {
+            Cow::Owned(byte_source.replacen(
+                "const SMP_POINT_FAST:bool=false;",
+                "const SMP_POINT_FAST:bool=true;",
+                1,
+            ))
+        } else {
+            byte_source
+        };
+        let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
+        let compile_journal = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| {
+                PipelineCompileJournal::open(dir.join(pipeline_cache_filename(
+                    info.vendor,
+                    info.device,
+                    info.backend,
+                    &info.driver,
+                    &info.driver_info,
+                    shader_compiler,
+                    &[
+                        vector_source.as_ref(),
+                        byte_source.as_ref(),
+                        area_source.as_ref(),
+                        SOLID_BATCH_SHADER,
+                        slide_source,
+                    ],
+                )))
+            });
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shared self-developed vector WGSL"),
@@ -537,7 +909,11 @@ impl NativeGpu {
                 wgpu::ShaderStages::VERTEX_FRAGMENT,
             )],
         });
-        let pipeline = |solid: bool, over: bool, format: wgpu::TextureFormat, area: bool, exact_mode: Option<f64>| {
+        let pipeline = |solid: bool,
+                        over: bool,
+                        format: wgpu::TextureFormat,
+                        area: bool,
+                        exact_mode: Option<f64>| {
             let module = if area {
                 &area_module
             } else if solid {
@@ -577,7 +953,8 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout), Some(&solid_layout)],
             ..Default::default()
         });
-        let solid_planes = create_planes_pipeline(&device, &solid_module, &planes_layout, true, None);
+        let solid_planes =
+            create_planes_pipeline(&device, &solid_module, &planes_layout, true, None);
         let paint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vector sample plane seeds"),
             bind_group_layouts: &[Some(&layout)],
@@ -686,12 +1063,17 @@ impl NativeGpu {
         };
         let slide_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Integer sliding box blur"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../design-kernel/shaders/slide-blur.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(slide_source.into()),
         });
         let slide_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Sliding box"),
             entries: &[
-                buffer_entry(0, wgpu::BufferBindingType::Uniform, 1024, wgpu::ShaderStages::COMPUTE),
+                buffer_entry(
+                    0,
+                    wgpu::BufferBindingType::Uniform,
+                    1024,
+                    wgpu::ShaderStages::COMPUTE,
+                ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -716,11 +1098,13 @@ impl NativeGpu {
         });
         let slide_box = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Sliding box"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Sliding box"),
-                bind_group_layouts: &[Some(&slide_layout)],
-                immediate_size: 0,
-            })),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Sliding box"),
+                    bind_group_layouts: &[Some(&slide_layout)],
+                    immediate_size: 0,
+                }),
+            ),
             module: &slide_module,
             entry_point: Some("slideBox"),
             compilation_options: Default::default(),
@@ -750,7 +1134,13 @@ impl NativeGpu {
             solid_planes,
             slide_layout,
             slide_box,
+            compile_journal,
             errors,
+            device_lost,
+            surface_budget_bytes,
+            commands_per_submission,
+            compile_budget,
+            frame_compile_elapsed: std::cell::Cell::new(Duration::ZERO),
             description: AdapterDescription {
                 name: info.name,
                 backend: format!("{:?}", info.backend),
@@ -774,18 +1164,40 @@ impl NativeGpu {
             curve_upload_bytes: std::cell::Cell::new(0),
             uniform_upload_bytes: std::cell::Cell::new(0),
             instance_upload_bytes: std::cell::Cell::new(0),
+            timings,
+            pipelined_readback: pipelined_readback_from_env(),
         })
+    }
+    fn begin_lazy_compile(&self) -> Result<Instant, String> {
+        if let Some(budget) = self.compile_budget
+            && self.frame_compile_elapsed.get() >= budget
+        {
+            return Err("GPU shader compile budget exceeded".into());
+        }
+        eprintln!("FUTUREOX_NATIVE_PROGRESS compiling");
+        Ok(Instant::now())
+    }
+    fn finish_lazy_compile(&self, label: &str, started: Instant) {
+        let elapsed = started.elapsed();
+        self.frame_compile_elapsed
+            .set(self.frame_compile_elapsed.get() + elapsed);
+        if let Some(journal) = &self.compile_journal {
+            journal.record(label, elapsed);
+        }
+        eprintln!("FUTUREOX_NATIVE_PROGRESS compiled");
     }
     fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
         if let Some(pipeline) = self.float_filter.get() {
             return Ok(pipeline);
         }
+        let started = self.begin_lazy_compile()?;
         let pipeline = create_vector_pipeline(
             &self.device,
             &self.float_filter_module,
             &self.float_filter_layout,
             FLOAT_PAINT_OPTIONS,
         );
+        self.finish_lazy_compile("float_filter", started);
         self.check_errors()?;
         Ok(self.float_filter.get_or_init(|| pipeline))
     }
@@ -802,6 +1214,7 @@ impl NativeGpu {
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
+                let started = self.begin_lazy_compile()?;
                 let pipeline = create_vector_pipeline(
                     &self.device,
                     module,
@@ -811,6 +1224,7 @@ impl NativeGpu {
                         ..FLOAT_PAINT_OPTIONS
                     },
                 );
+                self.finish_lazy_compile(&format!("float_mode_{mode}"), started);
                 // Native wgpu reports pipeline creation errors through the
                 // existing uncaptured-error callback. Only cache success.
                 self.check_errors()?;
@@ -825,16 +1239,25 @@ impl NativeGpu {
         over: bool,
     ) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
-            ComposePipelines::Generic { paint, over: over_pipe, .. } => {
-                Ok(if over { over_pipe } else { paint })
-            }
-            ComposePipelines::PerMode { module, layout, paint, over: over_table, .. } => {
+            ComposePipelines::Generic {
+                paint,
+                over: over_pipe,
+                ..
+            } => Ok(if over { over_pipe } else { paint }),
+            ComposePipelines::PerMode {
+                module,
+                layout,
+                paint,
+                over: over_table,
+                ..
+            } => {
                 let mode = float_paint_mode(raw_mode)?;
                 let slots = if over { over_table } else { paint };
                 let slot = &slots[mode];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
+                let started = self.begin_lazy_compile()?;
                 let pipeline = create_vector_pipeline(
                     &self.device,
                     module,
@@ -847,6 +1270,10 @@ impl NativeGpu {
                         exact_mode: Some(mode as f64),
                     },
                 );
+                self.finish_lazy_compile(
+                    &format!("byte_{}_{mode}", if over { "over" } else { "paint" }),
+                    started,
+                );
                 self.check_errors()?;
                 Ok(slot.get_or_init(|| pipeline))
             }
@@ -855,21 +1282,32 @@ impl NativeGpu {
     fn byte_planes_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
             ComposePipelines::Generic { planes, .. } => Ok(planes),
-            ComposePipelines::PerMode { module, layout, planes, .. } => {
+            ComposePipelines::PerMode {
+                module,
+                layout,
+                planes,
+                ..
+            } => {
                 let mode = float_paint_mode(raw_mode)?;
                 let slot = &planes[mode];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
+                let started = self.begin_lazy_compile()?;
                 let pipeline =
                     create_planes_pipeline(&self.device, module, layout, false, Some(mode as f64));
+                self.finish_lazy_compile(&format!("byte_planes_{mode}"), started);
                 self.check_errors()?;
                 Ok(slot.get_or_init(|| pipeline))
             }
         }
     }
     fn byte_exact_pipeline(&self, mode: u32) -> Result<&wgpu::RenderPipeline, String> {
-        let slot = if mode == 61 { &self.byte_motion } else { &self.byte_zoom };
+        let slot = if mode == 61 {
+            &self.byte_motion
+        } else {
+            &self.byte_zoom
+        };
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
@@ -877,6 +1315,7 @@ impl NativeGpu {
             .byte_exact_module
             .as_ref()
             .ok_or("Byte exact program is not staged for lazy compilation")?;
+        let started = self.begin_lazy_compile()?;
         let pipeline = create_vector_pipeline(
             &self.device,
             module,
@@ -889,12 +1328,17 @@ impl NativeGpu {
                 exact_mode: Some(mode as f64),
             },
         );
+        self.finish_lazy_compile(&format!("byte_exact_{mode}"), started);
         self.check_errors()?;
         Ok(slot.get_or_init(|| pipeline))
     }
 
     fn area_pipeline(&self, floating: bool) -> Result<&wgpu::RenderPipeline, String> {
-        let slot = if floating { &self.area } else { &self.byte_area };
+        let slot = if floating {
+            &self.area
+        } else {
+            &self.byte_area
+        };
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
@@ -902,6 +1346,7 @@ impl NativeGpu {
             .area_module
             .as_ref()
             .ok_or("Analytic interval program is not staged for lazy compilation")?;
+        let started = self.begin_lazy_compile()?;
         let pipeline = create_vector_pipeline(
             &self.device,
             module,
@@ -918,6 +1363,7 @@ impl NativeGpu {
                 exact_mode: None,
             },
         );
+        self.finish_lazy_compile(if floating { "area_float" } else { "area_byte" }, started);
         self.check_errors()?;
         Ok(slot.get_or_init(|| pipeline))
     }
@@ -984,6 +1430,15 @@ impl NativeGpu {
     pub fn set_instanced_area_batch(&mut self, enabled: bool) {
         self.instanced_area_batch.set(enabled);
     }
+    /// Returns true once wgpu has reported device loss (for example Windows
+    /// WDDM TDR `DXGI_ERROR_DEVICE_REMOVED`), signalling callers to clear
+    /// cached tile surfaces and recreate the device.
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::SeqCst)
+    }
+    pub fn surface_budget_bytes(&self) -> u64 {
+        self.surface_budget_bytes
+    }
     /// Surface for the tile cache to observe asynchronous device errors after
     /// sub-frame compositions without re-entering the device borrow.
     pub(crate) fn check_public_errors(&self) -> Result<(), String> {
@@ -991,6 +1446,14 @@ impl NativeGpu {
     }
     fn check_errors(&self) -> Result<(), String> {
         let mut errors = self.errors.lock().map_err(|_| "GPU error state poisoned")?;
+        if self.is_device_lost() {
+            let detail = std::mem::take(&mut *errors).join("\n");
+            return Err(if detail.is_empty() {
+                "GPU_DEVICE_LOST: GPU device was lost".into()
+            } else {
+                format!("GPU_DEVICE_LOST: {detail}")
+            });
+        }
         if errors.is_empty() {
             Ok(())
         } else {
@@ -1001,10 +1464,16 @@ impl NativeGpu {
     /// skip the upload; a moved subtree writes only the differing span.
     fn sync_curves(&self, values: &[f32]) -> (wgpu::Buffer, usize, usize) {
         let empty = [0.; 4];
-        let words = if values.is_empty() { &empty[..] } else { values };
+        let words = if values.is_empty() {
+            &empty[..]
+        } else {
+            values
+        };
         let logical = words.len() * 4;
         let mut resident = self.resident_curves.borrow_mut();
-        let replace = resident.as_ref().is_none_or(|entry| entry.capacity < logical);
+        let replace = resident
+            .as_ref()
+            .is_none_or(|entry| entry.capacity < logical);
         if replace {
             let capacity = logical.max(16);
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1080,8 +1549,9 @@ impl NativeGpu {
             output,
             width,
             height,
-            scene.presentation.as_ref().is_some_and(|preview|
-                scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)),
+            scene.presentation.as_ref().is_some_and(|preview| {
+                scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)
+            }),
         );
         self.check_errors()?;
         let mut result = readback?;
@@ -1400,6 +1870,7 @@ impl<'a> Frame<'a> {
         floating: bool,
         software_raster: bool,
     ) -> Self {
+        gpu.frame_compile_elapsed.set(Duration::ZERO);
         let (curves, curve_capacity, curve_upload) = gpu.sync_curves(curves);
         gpu.curve_upload_bytes
             .set(gpu.curve_upload_bytes.get() + curve_upload);
@@ -1422,7 +1893,11 @@ impl<'a> Frame<'a> {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                (uniform, instances, Vec::with_capacity(UNIFORM_BYTES as usize))
+                (
+                    uniform,
+                    instances,
+                    Vec::with_capacity(UNIFORM_BYTES as usize),
+                )
             }
         };
         uniforms.clear();
@@ -1436,12 +1911,18 @@ impl<'a> Frame<'a> {
         ledger.alloc(GpuMemoryCategory::FixedArray, (MAX_INSTANCES * 4) as u64);
         ledger.alloc(GpuMemoryCategory::FixedArray, curve_capacity as u64);
         let ledger_curves_bytes = curve_capacity as u64;
+        // The first encoder is the one every later `submit` drains first, so
+        // this mark brackets the frame's whole encode on the GPU timeline.
+        let mut first_encoder = gpu.device.create_command_encoder(&Default::default());
+        if let Some(timings) = gpu.timings.as_ref() {
+            first_encoder.write_timestamp(&timings.query_set, TIMESTAMP_ENCODE_START);
+        }
         let mut frame = Self {
             gpu,
             color,
             floating,
             software_raster: software_raster && !floating,
-            encoder: Some(gpu.device.create_command_encoder(&Default::default())),
+            encoder: Some(first_encoder),
             textures: Vec::new(),
             uniform: Some(uniform),
             uniforms,
@@ -1452,7 +1933,7 @@ impl<'a> Frame<'a> {
             bind_groups: HashMap::new(),
             solid_bind: OnceCell::new(),
             pending_target: None,
-            pending_draws: Vec::with_capacity(COMMANDS_PER_SUBMISSION),
+            pending_draws: Vec::with_capacity(gpu.commands_per_submission),
             commands: 0,
             command_limit: MAX_COMMANDS,
             draw_calls: 0,
@@ -1629,13 +2110,26 @@ impl<'a> Frame<'a> {
     }
     pub fn snapshot(&mut self, source: Surface) -> Result<Surface, String> {
         self.commands += 1;
-        if self.commands > self.command_limit { return Err("Native GPU command budget exceeded".into()); }
+        if self.commands > self.command_limit {
+            return Err("Native GPU command budget exceeded".into());
+        }
         self.flush_pending_draws();
         let target = self.acquire_impl(source.rect, true, self.textures[source.id].floating)?;
-        let image = |id: usize| wgpu::TexelCopyTextureInfo { texture: &self.textures[id].texture, mip_level: 0,
-            origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
-        self.encoder.as_mut().unwrap().copy_texture_to_texture(image(source.id),image(target.id),
-            wgpu::Extent3d{width:source.rect.w,height:source.rect.h,depth_or_array_layers:1});
+        let image = |id: usize| wgpu::TexelCopyTextureInfo {
+            texture: &self.textures[id].texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        };
+        self.encoder.as_mut().unwrap().copy_texture_to_texture(
+            image(source.id),
+            image(target.id),
+            wgpu::Extent3d {
+                width: source.rect.w,
+                height: source.rect.h,
+                depth_or_array_layers: 1,
+            },
+        );
         Ok(target)
     }
     fn acquire_impl(&mut self, rect: Rect, reuse: bool, floating: bool) -> Result<Surface, String> {
@@ -1650,9 +2144,12 @@ impl<'a> Frame<'a> {
             return Ok(Surface { id, rect });
         }
         let required = rect.w as u64 * rect.h as u64 * if floating { 16 } else { 4 };
-        if self.bytes + required > MAX_SURFACES {
+        if self.bytes + required > self.gpu.surface_budget_bytes {
             self.ledger.note_rejection(required);
-            return Err("GPU surface budget exceeds 256 MiB".into());
+            return Err(format!(
+                "GPU surface budget exceeds {} MiB",
+                self.gpu.surface_budget_bytes / (1024 * 1024)
+            ));
         }
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Vector layer"),
@@ -1673,7 +2170,11 @@ impl<'a> Frame<'a> {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST
-                | if floating { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::STORAGE_BINDING },
+                | if floating {
+                    wgpu::TextureUsages::empty()
+                } else {
+                    wgpu::TextureUsages::STORAGE_BINDING
+                },
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -1875,7 +2376,8 @@ impl<'a> Frame<'a> {
         Ok(Surface { id, rect })
     }
     fn ensure_bind_group(&mut self, inputs: &[Surface]) -> [usize; 4] {
-        let key: [usize; 4] = std::array::from_fn(|i| inputs.get(i).copied().unwrap_or(self.blank).id);
+        let key: [usize; 4] =
+            std::array::from_fn(|i| inputs.get(i).copied().unwrap_or(self.blank).id);
         if !self.bind_groups.contains_key(&key) {
             let uniform_buf = self.uniform.as_ref().unwrap();
             let entries = [
@@ -1946,27 +2448,27 @@ impl<'a> Frame<'a> {
         let full_overwrite = !self.pending_draws[0].over
             && self.pending_draws[0].scissor.is_none()
             && self.pending_draws[0].instances.is_none();
-        let mut pass = self
-            .encoder
-            .as_mut()
-            .unwrap()
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Self-developed vector pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.textures[target_id].view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: if full_overwrite {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                        } else {
-                            wgpu::LoadOp::Load
+        let mut pass =
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Self-developed vector pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.textures[target_id].view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if full_overwrite {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
                         },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+                    })],
+                    ..Default::default()
+                });
         let full_scissor = [0, 0, target_w, target_h];
         let mut current_scissor = full_scissor;
         let mut current_pipeline_ptr: usize = 0;
@@ -2002,7 +2504,7 @@ impl<'a> Frame<'a> {
             }
         }
     }
-    fn submit(&mut self) {
+    fn submit(&mut self) -> wgpu::SubmissionIndex {
         self.flush_pending_draws();
         if !self.uniforms.is_empty() {
             let uploaded = upload_bytes(
@@ -2030,12 +2532,14 @@ impl<'a> Frame<'a> {
                 .instance_upload_bytes
                 .set(self.gpu.instance_upload_bytes.get() + uploaded);
         }
-        self.gpu
+        let submission = self
+            .gpu
             .queue
             .submit([self.encoder.take().unwrap().finish()]);
         self.submissions += 1;
         self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
         self.uniforms.clear();
+        submission
     }
     pub fn add_instances(&mut self, data: &[f32]) -> Result<(u32, u32), String> {
         if !data.len().is_multiple_of(20) || self.instance_data.len() + data.len() > MAX_INSTANCES {
@@ -2130,7 +2634,7 @@ impl<'a> Frame<'a> {
             self.gpu.byte_paint_pipeline(u[16], over)?
         };
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
-            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
+            || self.uniforms.len() / 1024 >= self.gpu.commands_per_submission
         {
             self.submit();
         }
@@ -2229,7 +2733,7 @@ impl<'a> Frame<'a> {
             return Err("GPU command work budget exceeded".into());
         }
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
-            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
+            || self.uniforms.len() / 1024 >= self.gpu.commands_per_submission
         {
             self.submit();
         }
@@ -2292,10 +2796,19 @@ impl<'a> Frame<'a> {
         self.draw(out, u, inputs, false, None)?;
         Ok(out)
     }
-    pub(crate) fn byte_targets(&self) -> bool { !self.floating }
+    pub(crate) fn byte_targets(&self) -> bool {
+        !self.floating
+    }
     /// Byte uniform box with a per-scanline sliding sum. Same rounding as shader mode 22
     /// when the fourth blur uniform is above 1.5. Float and tent paths stay on that fragment loop.
-    pub fn slide_uniform_box(&mut self, input: Surface, output_rect: Rect, radius: f32, axis: f32, clamp_edges: bool) -> Result<Surface, String> {
+    pub fn slide_uniform_box(
+        &mut self,
+        input: Surface,
+        output_rect: Rect,
+        radius: f32,
+        axis: f32,
+        clamp_edges: bool,
+    ) -> Result<Surface, String> {
         if self.floating || self.textures[input.id].floating || radius < 1. {
             return Err("Sliding box is the byte uniform path".into());
         }
@@ -2317,27 +2830,44 @@ impl<'a> Frame<'a> {
         u[39] = 2.;
         let offset = self.uniforms.len() as u64;
         extend_floats(&mut self.uniforms, &u);
-        let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Sliding box"),
-            layout: &self.gpu.slide_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: self.uniform.as_ref().unwrap(),
-                        offset,
-                        size: NonZeroU64::new(1024),
-                    }),
-                },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.textures[input.id].view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.textures[out.id].view) },
-            ],
-        });
-        let lines = if axis < 0.5 { output_rect.h } else { output_rect.w };
-        let mut pass = self.encoder.as_mut().unwrap().begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Sliding box"),
-            timestamp_writes: None,
-        });
+        let bind = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Sliding box"),
+                layout: &self.gpu.slide_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: self.uniform.as_ref().unwrap(),
+                            offset,
+                            size: NonZeroU64::new(1024),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.textures[input.id].view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.textures[out.id].view),
+                    },
+                ],
+            });
+        let lines = if axis < 0.5 {
+            output_rect.h
+        } else {
+            output_rect.w
+        };
+        let mut pass =
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Sliding box"),
+                    timestamp_writes: None,
+                });
         pass.set_pipeline(&self.gpu.slide_box);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(lines.div_ceil(64), 1, 1);
@@ -2390,7 +2920,8 @@ impl<'a> Frame<'a> {
         };
         let stride = (width * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let band_rows = (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
+        let band_rows =
+            (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
         if band_rows == 0 {
             return Err("GPU readback row exceeds the staging budget".into());
         }
@@ -2399,6 +2930,23 @@ impl<'a> Frame<'a> {
         let mut rgba = Vec::new();
         rgba.try_reserve_exact(row_bytes * height as usize)
             .map_err(|_| "Cannot allocate GPU readback output".to_owned())?;
+        if self.gpu.pipelined_readback {
+            let readback_started = Instant::now();
+            self.read_bands_pipelined(
+                output,
+                width,
+                height,
+                origin_x,
+                origin_y,
+                stride,
+                band_rows,
+                staging_bytes,
+                row_bytes,
+                &mut rgba,
+            )?;
+            self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
+            return Ok(rgba);
+        }
         // Reuse one staging buffer after each completed map. Its ledger
         // charge covers the actual allocation, even for a final partial band.
         self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes);
@@ -2410,6 +2958,13 @@ impl<'a> Frame<'a> {
             mapped_at_creation: false,
         });
         let deadline = Instant::now() + Duration::from_secs(10);
+        let readback_started = Instant::now();
+        if let Some(timings) = self.gpu.timings.as_ref() {
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+        }
         for row_offset in (0..height).step_by(band_rows as usize) {
             let rows = band_rows.min(height - row_offset);
             let band_bytes = u64::from(stride) * u64::from(rows);
@@ -2438,11 +2993,21 @@ impl<'a> Frame<'a> {
                     depth_or_array_layers: 1,
                 },
             );
+            if row_offset + rows == height
+                && let Some(timings) = self.gpu.timings.as_ref()
+            {
+                self.encoder
+                    .as_mut()
+                    .unwrap()
+                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+            }
             self.submit();
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            buffer.slice(0..band_bytes).map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
+            buffer
+                .slice(0..band_bytes)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
             self.gpu
                 .device
                 .poll(wgpu::PollType::Wait {
@@ -2450,9 +3015,13 @@ impl<'a> Frame<'a> {
                     timeout: Some(deadline.saturating_duration_since(Instant::now())),
                 })
                 .map_err(|e| format!("GPU completion: {e}"))?;
-            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(1)))
-                .map_err(|e| format!("GPU mapping callback: {e}"))?
-                .map_err(|e| format!("GPU readback: {e}"))?;
+            rx.recv_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1)),
+            )
+            .map_err(|e| format!("GPU mapping callback: {e}"))?
+            .map_err(|e| format!("GPU readback: {e}"))?;
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
@@ -2466,7 +3035,239 @@ impl<'a> Frame<'a> {
             drop(mapped);
             buffer.unmap();
         }
+        self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
         Ok(rgba)
+    }
+    /// Pipelined band reader for `FUTUREOX_PIPELINED_READBACK`. Two staging
+    /// buffers alternate so band N+1's copy is in flight on the GPU while band
+    /// N is mapped and copied on the CPU. The copy descriptors, the row
+    /// stripping and the append order are the serial loop's, so the bytes are
+    /// identical; only the placement of the wait changes.
+    #[allow(clippy::too_many_arguments)]
+    fn read_bands_pipelined(
+        &mut self,
+        output: Surface,
+        width: u32,
+        height: u32,
+        origin_x: u32,
+        origin_y: u32,
+        stride: u32,
+        band_rows: u32,
+        staging_bytes: u64,
+        row_bytes: usize,
+        rgba: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        // Both staging allocations are charged; the guard frees them on every
+        // return path, early errors included.
+        self.ledger
+            .alloc(GpuMemoryCategory::Blob, staging_bytes * 2);
+        let _blob = LedgerBlob(self.ledger.clone(), staging_bytes * 2);
+        let staging = |label: &str| {
+            self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: staging_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        };
+        let buffers = [
+            staging("Pipelined RGBA readback A"),
+            staging("Pipelined RGBA readback B"),
+        ];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        if let Some(timings) = self.gpu.timings.as_ref() {
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+        }
+        // (slot, submission, mapping callback, band bytes) awaiting a CPU copy.
+        let mut inflight: Option<(
+            usize,
+            wgpu::SubmissionIndex,
+            std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+            u64,
+        )> = None;
+        let mut slot = 0;
+        let mut row_offset = 0;
+        while row_offset < height {
+            let rows = band_rows.min(height - row_offset);
+            let band_bytes = u64::from(stride) * u64::from(rows);
+            self.encoder.as_mut().unwrap().copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.textures[output.id].texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: origin_x,
+                        y: origin_y + row_offset,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffers[slot],
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(rows),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            if row_offset + rows == height
+                && let Some(timings) = self.gpu.timings.as_ref()
+            {
+                self.encoder
+                    .as_mut()
+                    .unwrap()
+                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+            }
+            let submission = self.submit();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            buffers[slot]
+                .slice(0..band_bytes)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
+            if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
+                self.consume_band(
+                    &buffers[prev_slot],
+                    prev_submission,
+                    prev_rx,
+                    prev_bytes,
+                    row_bytes,
+                    stride,
+                    deadline,
+                    rgba,
+                )?;
+            }
+            inflight = Some((slot, submission, rx, band_bytes));
+            slot ^= 1;
+            row_offset += rows;
+        }
+        if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
+            self.consume_band(
+                &buffers[prev_slot],
+                prev_submission,
+                prev_rx,
+                prev_bytes,
+                row_bytes,
+                stride,
+                deadline,
+                rgba,
+            )?;
+        }
+        Ok(())
+    }
+    /// Wait for one submitted band, append its rows in band order and unmap so
+    /// the staging buffer can be recorded into again.
+    #[allow(clippy::too_many_arguments)]
+    fn consume_band(
+        &self,
+        buffer: &wgpu::Buffer,
+        submission: wgpu::SubmissionIndex,
+        receiver: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+        band_bytes: u64,
+        row_bytes: usize,
+        stride: u32,
+        deadline: Instant,
+        rgba: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let window = || deadline.saturating_duration_since(Instant::now());
+        let waited = self
+            .gpu
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(window()),
+            })
+            .map_err(|e| format!("GPU completion: {e}"));
+        let consumed = waited.and_then(|_| {
+            let mut received = receiver.recv_timeout(window().min(Duration::from_secs(1)));
+            if received.is_err() {
+                // A backend may defer this submission's mapping callbacks
+                // under a targeted wait; drain the queue once and retry.
+                self.gpu
+                    .device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(window()),
+                    })
+                    .map_err(|e| format!("GPU completion: {e}"))?;
+                received = receiver.recv_timeout(window().min(Duration::from_secs(1)));
+            }
+            received
+                .map_err(|e| format!("GPU mapping callback: {e}"))?
+                .map_err(|e| format!("GPU readback: {e}"))?;
+            let mapped = buffer
+                .get_mapped_range(0..band_bytes)
+                .map_err(|e| format!("GPU mapped range: {e}"))?;
+            if row_bytes == stride as usize {
+                rgba.extend_from_slice(&mapped);
+            } else {
+                for row in mapped.chunks_exact(stride as usize) {
+                    rgba.extend_from_slice(&row[..row_bytes]);
+                }
+            }
+            Ok(())
+        });
+        // Always drop the mapping: a timed-out callback may still arrive, and
+        // the next frame reuses this buffer.
+        buffer.unmap();
+        consumed
+    }
+    /// Resolve the opt-in timestamp marks and print one content-free line.
+    /// Nothing here runs unless `FUTUREOX_GPU_TIMESTAMPS` created the marks,
+    /// and a failure to read them never fails the readback.
+    fn report_timings(&self, readback_ms: f64) {
+        let Some(timings) = self.gpu.timings.as_ref() else {
+            return;
+        };
+        let size = u64::from(TIMESTAMP_MARKS) * u64::from(wgpu::QUERY_SIZE);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.resolve_query_set(&timings.query_set, 0..TIMESTAMP_MARKS, &timings.resolve, 0);
+        encoder.copy_buffer_to_buffer(&timings.resolve, 0, &timings.readback, 0, size);
+        self.gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        timings
+            .readback
+            .slice(0..size)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        let wait = Duration::from_secs(1);
+        let read = self
+            .gpu
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(wait),
+            })
+            .is_ok()
+            && matches!(rx.recv_timeout(wait), Ok(Ok(())));
+        let mut ticks = [0u64; TIMESTAMP_MARKS as usize];
+        if read {
+            if let Ok(mapped) = timings.readback.get_mapped_range(0..size) {
+                for (slot, chunk) in ticks.iter_mut().zip(mapped.chunks_exact(8)) {
+                    *slot = u64::from_le_bytes(chunk.try_into().expect("eight-byte query"));
+                }
+            }
+            timings.readback.unmap();
+        }
+        let micros = |ticks: u64| ticks as f64 * f64::from(timings.period_ns) / 1000.;
+        let start = ticks[TIMESTAMP_ENCODE_START as usize];
+        let copy = ticks[TIMESTAMP_COPY_START as usize].max(start);
+        let end = ticks[TIMESTAMP_COPY_END as usize].max(copy);
+        eprintln!(
+            "gpu_timings encode_us={:.1} copy_us={:.1} readback_us={:.1}",
+            micros(copy - start),
+            micros(end - copy),
+            readback_ms * 1000.
+        );
     }
     /// Counters for callers composing sub-frames (the tile cache).
     pub(crate) fn stats(&self) -> FrameStats {
@@ -2520,8 +3321,7 @@ impl Drop for Frame<'_> {
         // buckets give their bytes back here. Persistent images are not
         // frame-scoped: Frame::new's eviction path and NativeGpu::drop free
         // those. Blob readbacks free through LedgerBlob at their own scope.
-        self.ledger
-            .free(GpuMemoryCategory::Buffer, UNIFORM_BYTES);
+        self.ledger.free(GpuMemoryCategory::Buffer, UNIFORM_BYTES);
         self.ledger.free(
             GpuMemoryCategory::FixedArray,
             (MAX_INSTANCES as u64) * 4 + self.ledger_curves_bytes,
@@ -2543,31 +3343,29 @@ pub(crate) fn present_bytes(
 ) -> Result<(Vec<u8>, Option<Vec<f32>>), String> {
     if !floating {
         let mut rgba = rgba;
+        if !straight_bytes && !software_raster {
+            futureox_design_kernel::figma_sampling::unpremultiply_rgba8_in_place(&mut rgba)?;
+            return Ok((rgba, None));
+        }
         for p in rgba.chunks_exact_mut(4) {
             if straight_bytes {
                 // Minified pixel preview has a Q12 premultiplied-byte resolve
                 // followed by the CPU preview's half-up integer conversion.
                 // Ordinary Metal byte display uses a different reciprocal/tie
-                // contract, e.g. [36,72,108,136] must become [68,135,203,136].
+                // contract, yielding [67,135,202,136] where Q12 gives [68,135,203,136].
                 let alpha = u32::from(p[3]);
                 for c in 0..3 {
-                    p[c] = if alpha == 0 { 0 } else {
+                    p[c] = if alpha == 0 {
+                        0
+                    } else {
                         ((u32::from(p[c]) * 510 + alpha) / (alpha * 2)).min(255) as u8
                     };
                 }
-                continue;
-            }
-            if software_raster {
+            } else {
                 p.copy_from_slice(&futureox_design_kernel::software_raster::straight_rgba8([
                     p[0], p[1], p[2], p[3],
                 ]));
-                continue;
             }
-            p.copy_from_slice(
-                &futureox_design_kernel::figma_sampling::unpremultiply_rgba8([
-                    p[0], p[1], p[2], p[3],
-                ]),
-            );
         }
         return Ok((rgba, None));
     }
@@ -2611,6 +3409,23 @@ pub(crate) fn present_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_keeps_byte_surface_preview_and_software_rounding_separate() {
+        let sample = [36, 72, 108, 136];
+        let read = |software, preview| {
+            present_bytes(sample.to_vec(), false, None, software, preview)
+                .unwrap()
+                .0
+        };
+        assert_eq!(read(false, false), [67, 135, 202, 136]);
+        assert_eq!(read(false, true), [68, 135, 203, 136]);
+        assert_eq!(read(true, true), [68, 135, 203, 136]);
+        assert_eq!(
+            read(true, false),
+            futureox_design_kernel::software_raster::straight_rgba8(sample)
+        );
+    }
 
     #[test]
     fn adapter_rank_prefers_discrete_and_rejects_cpu() {
@@ -2659,6 +3474,70 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_switches_default_off_and_accept_explicit_true_tokens() {
+        for raw in ["1", "true", "TRUE", " on ", "Yes", "On"] {
+            assert!(switch_from_str(raw), "{raw:?} must opt in");
+        }
+        for raw in [
+            "", " ", "0", "false", "off", "no", "2", "enable", "pipeline",
+        ] {
+            assert!(!switch_from_str(raw), "{raw:?} must keep the default");
+        }
+        // Unset names are the normal case: the switches are off.
+        assert!(!env_switch("FUTUREOX_NO_SUCH_DIAGNOSTIC_SWITCH"));
+    }
+
+    /// Compare the two readers using a real, explicitly initialized texture.
+    /// Aligned rows in the second case exceed the 32 MiB single-band limit.
+    #[tokio::test]
+    #[ignore = "requires a real GPU adapter"]
+    async fn pipelined_readback_is_byte_identical_to_serial() {
+        let mut gpu = NativeGpu::new(wgpu::Backends::PRIMARY).await.unwrap();
+        for (width, height, multi_band) in [(97u32, 73u32, false), (2049, 4094, true)] {
+            let rect = Rect::new(0, 0, width, height);
+            let stride = width * 4;
+            let source: Vec<u8> = (0..stride * height)
+                .map(|index| (index % 251) as u8)
+                .collect();
+            let padded = stride.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            assert_eq!(
+                u64::from(padded) * u64::from(height) > MAX_READBACK_STAGING_BYTES,
+                multi_band
+            );
+            for pipelined in [false, true] {
+                gpu.pipelined_readback = pipelined;
+                let mut frame = Frame::new(&mut gpu, &[], None, false, false);
+                let surface = frame.acquire(rect).unwrap();
+                frame.gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &frame.textures[surface.id].texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &source,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(height),
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let actual = frame.read_surface_rect(surface, rect).unwrap();
+                assert!(
+                    actual == source,
+                    "{width}x{height} byte mismatch (pipelined={pipelined})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn resident_uploads_skip_an_unchanged_prefix_and_suffix() {
         let gpu = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
         assert_eq!(resident_upload_span(&gpu, &gpu), None);
@@ -2673,5 +3552,210 @@ mod tests {
         let mut head = gpu;
         head[0] = 9;
         assert_eq!(resident_upload_span(&gpu, &head), Some((0, 4)));
+    }
+
+    #[test]
+    fn issue_2028_adapter_preference_limits_and_surface_budget_align_with_renderer() {
+        assert_eq!(parse_gpu_preference(None), Ok(GpuPreference::Auto));
+        assert_eq!(parse_gpu_preference(Some("auto")), Ok(GpuPreference::Auto));
+        assert_eq!(
+            parse_gpu_preference(Some("discrete")),
+            Ok(GpuPreference::Discrete)
+        );
+        assert_eq!(
+            parse_gpu_preference(Some("integrated")),
+            Ok(GpuPreference::Integrated)
+        );
+        assert!(parse_gpu_preference(Some("high-performance")).is_err());
+
+        assert_eq!(
+            adapter_rank_for(wgpu::DeviceType::IntegratedGpu, GpuPreference::Integrated),
+            Some(0)
+        );
+        assert_eq!(
+            adapter_rank_for(wgpu::DeviceType::DiscreteGpu, GpuPreference::Integrated),
+            Some(1)
+        );
+        assert_eq!(
+            adapter_rank_for(wgpu::DeviceType::Cpu, GpuPreference::Integrated),
+            None
+        );
+        assert_eq!(
+            power_preference_for(GpuPreference::Integrated),
+            wgpu::PowerPreference::LowPower
+        );
+        assert_eq!(
+            power_preference_for(GpuPreference::Discrete),
+            wgpu::PowerPreference::HighPerformance
+        );
+
+        let mut high = wgpu::Limits::default();
+        high.max_texture_dimension_2d = 32_768;
+        high.max_buffer_size = 2 * 1024 * 1024 * 1024;
+        high.max_storage_buffer_binding_size = 1024 * 1024 * 1024;
+        high.max_color_attachment_bytes_per_sample = 128;
+        let requested = native_required_limits(&high);
+        assert_eq!(
+            requested.max_texture_dimension_2d,
+            high.max_texture_dimension_2d
+        );
+        assert_eq!(requested.max_buffer_size, high.max_buffer_size);
+        assert_eq!(
+            requested.max_storage_buffer_binding_size,
+            high.max_storage_buffer_binding_size
+        );
+        assert_eq!(
+            requested.max_color_attachment_bytes_per_sample,
+            high.max_color_attachment_bytes_per_sample
+        );
+
+        let base = wgpu::Limits::default();
+        assert_eq!(
+            native_required_limits(&base).max_texture_dimension_2d,
+            base.max_texture_dimension_2d
+        );
+
+        assert_eq!(native_surface_budget_bytes(None), Ok(256 * 1024 * 1024));
+        assert_eq!(
+            native_surface_budget_bytes(Some("auto")),
+            Ok(256 * 1024 * 1024)
+        );
+        assert_eq!(
+            native_surface_budget_bytes(Some("384")),
+            Ok(384 * 1024 * 1024)
+        );
+        assert_eq!(
+            native_surface_budget_bytes(Some("512")),
+            Ok(512 * 1024 * 1024)
+        );
+        assert_eq!(
+            native_surface_budget_bytes(Some("2048")),
+            Ok(512 * 1024 * 1024)
+        );
+        assert!(native_surface_budget_bytes(Some("128")).is_err());
+        assert!(native_surface_budget_bytes(Some("0512")).is_err());
+    }
+
+    #[test]
+    fn issue_2026_compile_budget_and_pipeline_cache_key_are_deterministic_and_bounded() {
+        assert_eq!(parse_compile_budget(None), Ok(None));
+        assert_eq!(parse_compile_budget(Some("auto")), Ok(None));
+        assert_eq!(parse_compile_budget(Some("0")), Ok(None));
+        assert_eq!(
+            parse_compile_budget(Some("30000")),
+            Ok(Some(Duration::from_millis(30_000)))
+        );
+        assert!(parse_compile_budget(Some("500")).is_err());
+        assert!(parse_compile_budget(Some("abc")).is_err());
+
+        let a = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("fxc"),
+            &["shader-v1"],
+        );
+        let b = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("fxc"),
+            &["shader-v1"],
+        );
+        let c = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("fxc"),
+            &["shader-v2"],
+        );
+        let d = pipeline_cache_filename(
+            0x10de,
+            0x2482,
+            wgpu::Backend::Dx12,
+            "dx12",
+            "1.0",
+            Some("dxc"),
+            &["shader-v1"],
+        );
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(a, d);
+        assert!(a.starts_with("pipeline-cache-") && a.ends_with(".json"));
+    }
+
+    #[test]
+    fn issue_2030_portable_atan2_rn_matches_f64_oracle_within_binary32_tolerance() {
+        // Mirror the WGSL atan2RN algorithm in f32 (IEEE round-to-nearest-even)
+        // and verify accuracy across 10,000 angles and all axis/octant boundaries.
+        fn atan2_rn_f32(y: f32, x: f32) -> f32 {
+            let ax = x.abs();
+            let ay = y.abs();
+            if ax == 0.0 && ay == 0.0 {
+                return 0.0;
+            }
+            let swap = ay > ax;
+            let z = if swap { ax / ay } else { ay / ax };
+            let (u, base) = if z > 0.41421357_f32 {
+                ((z - 1.0_f32) / (z + 1.0_f32), std::f32::consts::FRAC_PI_4)
+            } else {
+                (z, 0.0_f32)
+            };
+            let u2 = u * u;
+            let mut p = -0.06666667_f32;
+            p = p * u2 + 0.07692308_f32;
+            p = p * u2 - 0.09090909_f32;
+            p = p * u2 + 0.11111111_f32;
+            p = p * u2 - 0.14285715_f32;
+            p = p * u2 + 0.2_f32;
+            p = p * u2 - 0.33333334_f32;
+            let poly = u + (u * u2) * p;
+            let mut a = base + poly;
+            if swap {
+                a = std::f32::consts::FRAC_PI_2 - a;
+            }
+            if x < 0.0 {
+                a = std::f32::consts::PI - a;
+            }
+            if y < 0.0 {
+                a = -a;
+            }
+            a
+        }
+        let mut max_err = 0.0_f64;
+        for i in 0..10_000 {
+            let theta = -std::f64::consts::PI + (i as f64 / 10_000.0) * std::f64::consts::TAU;
+            let x = theta.cos() as f32;
+            let y = theta.sin() as f32;
+            let got = f64::from(atan2_rn_f32(y, x));
+            let expected = f64::from(y).atan2(f64::from(x));
+            let err = (got - expected).abs();
+            if err > max_err {
+                max_err = err;
+            }
+        }
+        // Must beat D3D12 hardware atan2 (~1e-5) by orders of magnitude: <= 1e-6 rad.
+        assert!(
+            max_err <= 1e-6,
+            "portable atan2RN max error {max_err:e} exceeds 1e-6 rad"
+        );
+        // Exact axes & diagonals
+        assert_eq!(atan2_rn_f32(0.0, 0.0), 0.0);
+        assert_eq!(atan2_rn_f32(0.0, 1.0), 0.0);
+        assert!((atan2_rn_f32(1.0, 1.0) - std::f32::consts::FRAC_PI_4).abs() <= 1e-7);
+        assert!((atan2_rn_f32(1.0, 0.0) - std::f32::consts::FRAC_PI_2).abs() <= 1e-7);
+        assert!((atan2_rn_f32(-1.0, 0.0) + std::f32::consts::FRAC_PI_2).abs() <= 1e-7);
+        assert!((atan2_rn_f32(0.0, -1.0) - std::f32::consts::PI).abs() <= 1e-7);
+        // Also ensure WGSL no longer calls hardware atan2(...) in gradientT or box sqrt(...) in progressive blur.
+        let wgsl = futureox_design_kernel::gpu::VECTOR_SHADER;
+        assert!(wgsl.contains("fn atan2RN("));
+        assert!(!wgsl.contains("atan2(uv.y"));
+        assert!(!wgsl.contains("sqrt(12.*variance+1.)"));
     }
 }

@@ -24,7 +24,7 @@ if (process.env.DESIGN_WEBGPU_SOURCE)
 // import paths change; shader bytes remain identical to the owned source.
 await mkdir(join(output, 'src/generated/native-shaders'), { recursive: true })
 await cp(
-  join(root, '../../design-studio/crates/design-kernel/shaders'),
+  join(root, '../../design-studio/crates/design-gpu-packet/shaders'),
   join(output, 'src/generated/native-shaders'),
   { recursive: true },
 )
@@ -46,7 +46,7 @@ for (const filename of await readdir(join(output, 'src/kernel/gpu')))
     await writeFile(
       file,
       (await readFile(file, 'utf8')).replaceAll(
-        '../../../../../design-studio/crates/design-kernel/shaders/',
+        '../../../../../design-studio/crates/design-gpu-packet/shaders/',
         '../../generated/native-shaders/',
       ),
     )

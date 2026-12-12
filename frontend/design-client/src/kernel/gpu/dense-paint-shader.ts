@@ -1,4 +1,4 @@
-import compositor from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import compositor from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import {sampleCoverageKernelWgsl} from './sample-only-area-shader'
 export const DENSE_PAINT_MODE=78
 const arithmetic=compositor.slice(compositor.indexOf('fn wideMultiply('),compositor.indexOf('fn sqrtRN('))

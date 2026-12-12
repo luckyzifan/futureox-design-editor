@@ -91,7 +91,7 @@ fn encode(response: Response) -> io::Result<Vec<u8>> {
     let bytes = crate::bounded_json(
         &response,
         crate::document_transport::transfer_byte_limit(),
-        "FRAME_TOO_LARGE",
+        futureox_design_foundation::error_codes::FRAME_TOO_LARGE,
     )
     .map_err(io::Error::other)?;
     Ok(bytes)
@@ -224,7 +224,7 @@ where
             let parsed = if frame.1 {
                 Err(failed(
                     Value::Null,
-                    "FRAME_TOO_LARGE",
+                    futureox_design_foundation::error_codes::FRAME_TOO_LARGE,
                     "IPC frame exceeds 64 MiB",
                 ))
             } else {

@@ -59,8 +59,8 @@ test('Inspector matches shared toolbar applicability for a single child, roots, 
 })
 test.each(['mac', 'windows', 'linux'] as const)('file and editor menu labels share %s primary modifiers', platform => {
   const context = { platform, profile: 'figma-like' as const }
-  expect(formatShortcutCombo('Mod+S', platform)).toBe(platform === 'mac' ? '⌘ S' : 'Ctrl+S')
-  expect(formatShortcutCombo('Mod+O', platform)).toBe(platform === 'mac' ? '⌘ O' : 'Ctrl+O')
+  expect(formatShortcutCombo('Mod+S', platform)).toBe(platform === 'mac' ? '⌘S' : 'Ctrl+S')
+  expect(formatShortcutCombo('Mod+O', platform)).toBe(platform === 'mac' ? '⌘O' : 'Ctrl+O')
   expect(shortcutLabel('group', context)).toBe(formatShortcutCombo('Mod+G', platform))
   expect(shortcutLabel('undo', context)).toBe(formatShortcutCombo('Mod+Z', platform))
 })

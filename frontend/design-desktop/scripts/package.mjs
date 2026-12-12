@@ -38,7 +38,7 @@ for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-
 }
 await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), {
   recursive: true,
-  filter: packageRendererFilter(path.join(root, 'dist/renderer')),
+  filter: packageRendererFilter(path.join(root, 'dist/renderer'), { externalizeNotoSansSc: true }),
 })
 assertCleanRendererStaging(staging)
 const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))

@@ -54,14 +54,51 @@ function sliceCubic(c: Cubic, t0: number, t1: number): Cubic {
   return splitCubic(right, Math.min(1, Math.max(0, u)))[0]
 }
 
-function insidePoint(point: Point, circles: Circle[]) {
-  return circles.some(circle => distance(point, circle.c) <= circle.r + 1e-6)
+const MAX_ERASER_POINTS = 2048
+const FILLED_CAPSULE_BATCH = 24
+
+function segmentDistance(point: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lenSq = dx * dx + dy * dy
+  if (lenSq <= 1e-12) return distance(point, a)
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lenSq))
+  return Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t))
 }
 
-function insideIntervals(c: Cubic, circles: Circle[]): [number, number][] {
+function insidePoint(point: Point, circles: Circle[]) {
+  if (circles.length === 1) return distance(point, circles[0].c) <= circles[0].r + 1e-6
+  for (let i = 0; i < circles.length - 1; i++) {
+    const a = circles[i], b = circles[i + 1]
+    if (segmentDistance(point, a.c, b.c) <= Math.max(a.r, b.r) + 1e-6) return true
+  }
+  return false
+}
+
+function circlesBounds(circles: Circle[]): Box {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const circle of circles) {
+    if (circle.c.x - circle.r < minX) minX = circle.c.x - circle.r
+    if (circle.c.y - circle.r < minY) minY = circle.c.y - circle.r
+    if (circle.c.x + circle.r > maxX) maxX = circle.c.x + circle.r
+    if (circle.c.y + circle.r > maxY) maxY = circle.c.y + circle.r
+  }
+  return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
+}
+
+function boxesOverlap(a: Box, b: Box): boolean {
+  return a.x <= b.x + b.width + 1e-6 && a.x + a.width + 1e-6 >= b.x &&
+    a.y <= b.y + b.height + 1e-6 && a.y + a.height + 1e-6 >= b.y
+}
+
+function insideIntervals(c: Cubic, circles: Circle[], brushBox?: Box): [number, number][] {
+  if (brushBox) {
+    const cubicBox = bounds(c)
+    if (!boxesOverlap(cubicBox, brushBox)) return []
+  }
   const length = distance(c[0], c[1]) + distance(c[1], c[2]) + distance(c[2], c[3])
   const radius = Math.max(1e-3, Math.min(...circles.map(circle => circle.r)))
-  const steps = Math.max(8, Math.min(64, Math.ceil(length / (radius * 0.5))))
+  const steps = Math.max(8, Math.min(512, Math.ceil(length / (radius * 0.5))))
   const flags: boolean[] = []
   for (let i = 0; i <= steps; i++) flags.push(insidePoint(pointAt(c, i / steps), circles))
   const refine = (lo: number, hi: number, wantInside: boolean) => {
@@ -97,6 +134,7 @@ function edgeCubic(network: Network, edge: Network['edges'][number]): Cubic | nu
  * new points sit on the original curve at the brush boundary. */
 export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network | null | 'unchanged' {
   if (!circles.length || !network.edges.length) return 'unchanged'
+  const brushBox = circlesBounds(circles)
   const next: Network = { vertices: [], edges: [], fillRule: network.fillRule }
   const keep = new Map<string, string>()
   let changed = false
@@ -111,7 +149,7 @@ export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network
   for (const edge of network.edges) {
     const cubic = edgeCubic(network, edge)
     if (!cubic) { changed = true; continue }
-    const cuts = insideIntervals(cubic, circles)
+    const cuts = insideIntervals(cubic, circles, brushBox)
     if (!cuts.length) {
       const from = reuse(edge.from, cubic[0])
       const to = reuse(edge.to, cubic[3])
@@ -164,10 +202,70 @@ function networkContours(network: Network): Point[][] {
   })
 }
 
-function brushFootprint(circles: Circle[]): Point[][] {
-  const shapes = circles.map(circle => [circlePoly(circle.c, circle.r)])
-  if (shapes.length === 1) return shapes[0]
-  return booleanContours(shapes, 'union')
+function capsulePoly(a: Point, b: Point, radius: number): Point[] {
+  if (distance(a, b) <= 1e-6) return circlePoly(a, radius)
+  const angle = Math.atan2(b.y - a.y, b.x - a.x)
+  const halfSteps = 8
+  const points: Point[] = []
+  for (let i = 0; i <= halfSteps; i++) {
+    const theta = angle - Math.PI / 2 + (i / halfSteps) * Math.PI
+    points.push({ x: b.x + Math.cos(theta) * radius, y: b.y + Math.sin(theta) * radius })
+  }
+  for (let i = 0; i <= halfSteps; i++) {
+    const theta = angle + Math.PI / 2 + (i / halfSteps) * Math.PI
+    points.push({ x: a.x + Math.cos(theta) * radius, y: a.y + Math.sin(theta) * radius })
+  }
+  return points
+}
+
+function simplifyPolyline(circles: Circle[], tolerance: number): Circle[] {
+  if (circles.length <= 2) return circles
+  const keep = new Uint8Array(circles.length)
+  keep[0] = 1
+  keep[circles.length - 1] = 1
+  const stack: [number, number][] = [[0, circles.length - 1]]
+  while (stack.length) {
+    const [start, end] = stack.pop()!
+    let bestIndex = -1
+    let bestDistance = tolerance
+    const a = circles[start].c, b = circles[end].c
+    for (let i = start + 1; i < end; i++) {
+      const delta = segmentDistance(circles[i].c, a, b)
+      if (delta > bestDistance) {
+        bestDistance = delta
+        bestIndex = i
+      }
+    }
+    if (bestIndex >= 0) {
+      keep[bestIndex] = 1
+      stack.push([start, bestIndex], [bestIndex, end])
+    }
+  }
+  return circles.filter((_, index) => keep[index] === 1)
+}
+
+function capsuleShapesForBox(circles: Circle[], targetBox: Box): Point[][][] {
+  if (!circles.length) return []
+  const radius = Math.max(1e-3, Math.min(...circles.map(circle => circle.r)))
+  const simplified = simplifyPolyline(circles, Math.max(radius * 0.05, 1e-3))
+  if (simplified.length === 1) {
+    const only = simplified[0]
+    const box = { x: only.c.x - only.r, y: only.c.y - only.r, width: only.r * 2, height: only.r * 2 }
+    return boxesOverlap(box, targetBox) ? [[circlePoly(only.c, only.r)]] : []
+  }
+  const shapes: Point[][][] = []
+  for (let i = 0; i < simplified.length - 1; i++) {
+    const a = simplified[i], b = simplified[i + 1]
+    const r = Math.max(a.r, b.r)
+    const box = {
+      x: Math.min(a.c.x, b.c.x) - r,
+      y: Math.min(a.c.y, b.c.y) - r,
+      width: Math.abs(b.c.x - a.c.x) + r * 2,
+      height: Math.abs(b.c.y - a.c.y) + r * 2,
+    }
+    if (boxesOverlap(box, targetBox)) shapes.push([capsulePoly(a.c, b.c, r)])
+  }
+  return shapes
 }
 
 /** Filled shapes lose the brush region and stay one layer. Untouched cubics are
@@ -175,16 +273,25 @@ function brushFootprint(circles: Circle[]): Point[][] {
 export function eraseFilledNetwork(network: Network, circles: Circle[]): Network | null | 'unchanged' {
   const contours = networkContours(network)
   if (!contours.length) return eraseStrokeNetwork(network, circles)
+  const brushBox = circlesBounds(circles)
   const hitsOutline = network.edges.some(edge => {
     const cubic = edgeCubic(network, edge)
-    return !!cubic && insideIntervals(cubic, circles).length > 0
+    return !!cubic && insideIntervals(cubic, circles, brushBox).length > 0
   })
   const hitsInterior = circles.some(circle => pointInContours(circle.c, contours, network.fillRule))
   if (!hitsOutline && !hitsInterior) return 'unchanged'
   try {
-    const result = booleanContours([contours, brushFootprint(circles)], 'subtract')
-    if (!result.length) return null
-    const rebuilt = contoursToNetwork(result)
+    const shapeBox = bounds(contours.flat())
+    const shapes = capsuleShapesForBox(circles, shapeBox)
+    if (!shapes.length) return 'unchanged'
+    let current = contours
+    for (let offset = 0; offset < shapes.length; offset += FILLED_CAPSULE_BATCH) {
+      const batch = shapes.slice(offset, offset + FILLED_CAPSULE_BATCH)
+      const footprint = batch.length === 1 ? batch[0] : booleanContours(batch, 'union')
+      current = booleanContours([current, footprint], 'subtract')
+      if (!current.length) return null
+    }
+    const rebuilt = contoursToNetwork(current)
     rebuilt.fillRule = 'evenodd'
     return rebuilt
   } catch {
@@ -193,7 +300,7 @@ export function eraseFilledNetwork(network: Network, circles: Circle[]): Network
 }
 
 export function downsampleEraserPoints(points: Point[], radius: number): Point[] {
-  const min = Math.max(radius * 0.45, 0.5)
+  const min = Math.max(radius * 0.45, 1e-3)
   const kept: Point[] = []
   for (const point of points) {
     const last = kept.at(-1)
@@ -201,9 +308,8 @@ export function downsampleEraserPoints(points: Point[], radius: number): Point[]
   }
   const tail = points.at(-1)
   if (tail && (!kept.length || distance(kept.at(-1)!, tail) > 1e-6)) kept.push(tail)
-  const max = 24
-  if (kept.length <= max) return kept
-  return Array.from({ length: max }, (_, index) => kept[Math.round(index * (kept.length - 1) / (max - 1))])
+  if (kept.length <= MAX_ERASER_POINTS) return kept
+  return Array.from({ length: MAX_ERASER_POINTS }, (_, index) => kept[Math.round(index * (kept.length - 1) / (MAX_ERASER_POINTS - 1))])
 }
 
 function lockedNode(doc: DesignDocument, id: string, parents: ReturnType<typeof allParents>) {
@@ -237,12 +343,51 @@ function expandedBounds(doc: DesignDocument, id: string, radius: number) {
   return { x: box.x - radius, y: box.y - radius, width: box.width + radius * 2, height: box.height + radius * 2 }
 }
 
-function hitsBox(box: { x: number; y: number; width: number; height: number }, circles: EraserCircle[]) {
-  return circles.some(circle => {
-    const x = Math.max(box.x, Math.min(circle.x, box.x + box.width))
-    const y = Math.max(box.y, Math.min(circle.y, box.y + box.height))
-    return Math.hypot(circle.x - x, circle.y - y) <= circle.r
-  })
+function segmentHitsBox(box: Box, a: EraserCircle, b: EraserCircle): boolean {
+  const r = Math.max(a.r, b.r)
+  const segBox: Box = {
+    x: Math.min(a.x, b.x) - r,
+    y: Math.min(a.y, b.y) - r,
+    width: Math.abs(b.x - a.x) + r * 2,
+    height: Math.abs(b.y - a.y) + r * 2,
+  }
+  if (!boxesOverlap(box, segBox)) return false
+  if (distance(a, b) <= 1e-6) {
+    const x = Math.max(box.x, Math.min(a.x, box.x + box.width))
+    const y = Math.max(box.y, Math.min(a.y, box.y + box.height))
+    return Math.hypot(a.x - x, a.y - y) <= r
+  }
+  // Check endpoints and box corners against the capsule segment (exact for AABB vs capsule).
+  const minX = box.x, maxX = box.x + box.width, minY = box.y, maxY = box.y + box.height
+  const clampPoint = (p: Point) => ({ x: Math.max(minX, Math.min(p.x, maxX)), y: Math.max(minY, Math.min(p.y, maxY)) })
+  if (distance(a, clampPoint(a)) <= r || distance(b, clampPoint(b)) <= r) return true
+  const corners: Point[] = [
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    { x: maxX, y: maxY },
+    { x: minX, y: maxY },
+  ]
+  for (const corner of corners) if (segmentDistance(corner, a, b) <= r) return true
+  // Also test if the segment crosses the AABB interior via Liang-Barsky.
+  let t0 = 0, t1 = 1
+  const dx = b.x - a.x, dy = b.y - a.y
+  const clip = (p: number, q: number) => {
+    if (Math.abs(p) <= 1e-12) return q >= 0
+    const t = q / p
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t }
+    else { if (t < t0) return false; if (t < t1) t1 = t }
+    return true
+  }
+  return clip(-dx, a.x - minX) && clip(dx, maxX - a.x) && clip(-dy, a.y - minY) && clip(dy, maxY - a.y)
+}
+
+function hitsBox(box: Box, circles: EraserCircle[]) {
+  if (!circles.length) return false
+  if (circles.length === 1) return segmentHitsBox(box, circles[0], circles[0])
+  for (let i = 0; i < circles.length - 1; i++) {
+    if (segmentHitsBox(box, circles[i], circles[i + 1])) return true
+  }
+  return false
 }
 /** A box more than this many cells wide is kept out of the grid; those nodes
  * are box-tested directly, which stays cheap because there are few of them. */
@@ -311,21 +456,30 @@ export function createEraserPlanCache(doc: DesignDocument, pageId: string, radiu
   return cache
 }
 
-function gridCandidates(cache: EraserPlanCache, circle: EraserCircle, out: Set<string>) {
-  const gx0 = Math.floor((circle.x - circle.r) / cache.cell), gx1 = Math.floor((circle.x + circle.r) / cache.cell)
-  const gy0 = Math.floor((circle.y - circle.r) / cache.cell), gy1 = Math.floor((circle.y + circle.r) / cache.cell)
+function gridCandidatesForSegment(cache: EraserPlanCache, a: EraserCircle, b: EraserCircle, out: Set<string>) {
+  const r = Math.max(a.r, b.r)
+  const gx0 = Math.floor((Math.min(a.x, b.x) - r) / cache.cell)
+  const gx1 = Math.floor((Math.max(a.x, b.x) + r) / cache.cell)
+  const gy0 = Math.floor((Math.min(a.y, b.y) - r) / cache.cell)
+  const gy1 = Math.floor((Math.max(a.y, b.y) + r) / cache.cell)
   for (let gx = gx0; gx <= gx1; gx++)
     for (let gy = gy0; gy <= gy1; gy++)
       for (const id of cache.grid.get(cellKey(gx, gy)) ?? []) out.add(id)
 }
 
-/** Brush samples the cache has not seen. Downsampling is only prefix-stable
- * below its 24-point cap, so a rewritten prefix invalidates every edit. */
+/** Brush samples the cache has not seen. Downsampling is prefix-stable up to
+ * MAX_ERASER_POINTS, and a rewritten prefix invalidates every cached edit. */
 function addedCircles(cache: EraserPlanCache, circles: EraserCircle[]) {
   const prev = cache.prev
   const same = prev.length <= circles.length &&
     prev.every((circle, index) => circle.x === circles[index].x && circle.y === circles[index].y && circle.r === circles[index].r)
-  if (same) return { fresh: circles.slice(prev.length), reset: false }
+  if (same) {
+    const fresh = circles.slice(prev.length)
+    // Include the trailing previous sample so the swept capsule from prev.at(-1)
+    // to fresh[0] also gathers candidates in intermediate grid cells.
+    const swept = fresh.length && prev.length ? [prev[prev.length - 1], ...fresh] : fresh
+    return { fresh: swept, reset: false }
+  }
   cache.edits.clear()
   cache.rejected.clear()
   return { fresh: circles, reset: true }
@@ -389,7 +543,8 @@ function planWithCache(doc: DesignDocument, cache: EraserPlanCache, circles: Era
   const { fresh, reset } = addedCircles(cache, circles)
   if (reset) cache.prev.length = 0
   const candidates = new Set<string>()
-  for (const circle of fresh) gridCandidates(cache, circle, candidates)
+  if (fresh.length === 1) gridCandidatesForSegment(cache, fresh[0], fresh[0], candidates)
+  else for (let i = 0; i < fresh.length - 1; i++) gridCandidatesForSegment(cache, fresh[i], fresh[i + 1], candidates)
   for (const id of cache.overflow) if (hitsBox(cache.boxes.get(id)!, fresh)) candidates.add(id)
   const ids = [...candidates]
     .filter(id => hitsBox(cache.boxes.get(id)!, fresh))

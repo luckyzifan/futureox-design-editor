@@ -62,13 +62,19 @@ test('padding guides end on the box edges and their pills sit below or to the ri
   expect(horizontal?.offset.x).toBe(0)
   expect(vertical?.offset.x).toBeGreaterThan(0)
 })
-test('a 1px gap labels both widths and repeats the gap at each end of the seam', () => {
-  const diagram = spacingDiagram({ x: 0, y: 0, width: 48, height: 40 }, { x: 49, y: 0, width: 50, height: 40 }, 1)
-  expect(diagram.pills.map(pill => pill.text).sort()).toEqual(['1', '1', '48', '50'])
-  expect(diagram.lines.some(line => line.role === 'box')).toBe(true)
-  expect(diagram.lines.some(line => line.role === 'span')).toBe(true)
+test('separated siblings show only the outer gap, not widths drawn through the shapes', () => {
+  const diagram = spacingDiagram({ x: 0, y: 0, width: 100, height: 100 }, { x: 140, y: 0, width: 100, height: 100 }, 1)
+  expect(diagram.pills.map(pill => pill.text)).toEqual(['40'])
+  expect(diagram.lines).toEqual([{ from: { x: 100, y: 50 }, to: { x: 140, y: 50 }, distance: 40, axis: 'horizontal', tick: true, role: 'gap' }])
+  const tight = spacingDiagram({ x: 0, y: 0, width: 48, height: 40 }, { x: 49, y: 0, width: 50, height: 40 }, 1)
+  expect(tight.pills.map(pill => pill.text).sort()).toEqual(['1', '1'])
+  expect(tight.lines.every(line => line.role === 'gap')).toBe(true)
+  const stacked = spacingDiagram({ x: 0, y: 0, width: 100, height: 100 }, { x: 0, y: 140, width: 100, height: 100 }, 1)
+  expect(stacked.pills.map(pill => pill.text)).toEqual(['40'])
+  expect(stacked.lines.map(line => [line.role, line.axis])).toEqual([['gap', 'vertical']])
   const wide = spacingDiagram({ x: 0, y: 0, width: 20, height: 10 }, { x: 50, y: 0, width: 20, height: 10 }, 1)
   expect(wide.pills.filter(pill => pill.text === '30')).toHaveLength(1)
+  expect(wide.lines.some(line => line.role === 'span' || line.role === 'box')).toBe(false)
 })
 test('Alt measures the hovered layer, not the selection, and stays off during drag or Space', () => {
   expect(SPACING_RED).toBe('#e05634')
@@ -169,7 +175,7 @@ test('Space repeats the measurement under the pointer and ignores the box outlin
   const lines = spacingDiagram({ x: 0, y: 0, width: 20, height: 10 }, { x: 50, y: 0, width: 20, height: 10 }, 1).lines
   const gap = lines.find(line => line.role === 'gap')!
   expect(readoutAtPoint(lines, [], { x: (gap.from.x + gap.to.x) / 2, y: gap.from.y }, 1)).toBe('30')
-  const edge = lines.find(line => line.role === 'box')!
+  const edge = spacingDiagram({ x: 0, y: 0, width: 200, height: 160 }, { x: 40, y: 30, width: 50, height: 40 }, 1).lines.find(line => line.role === 'box')!
   expect(readoutAtPoint([edge], [], { x: (edge.from.x + edge.to.x) / 2, y: edge.from.y }, 1)).toBeNull()
   expect(readoutAtPoint([], [{ text: '120', anchor: { x: 4, y: 4 }, offset: { x: 0, y: 0 } }], { x: 4, y: 4 }, 1)).toBe('120')
 })

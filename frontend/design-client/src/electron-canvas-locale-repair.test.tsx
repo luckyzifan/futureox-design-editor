@@ -8,6 +8,7 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { DesignToolbar, WorkspaceRail } from './EditorChrome'
+import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
 import { canvasMenuItems } from './canvas-menu-model'
 import { commandSearchEntries, runCommandSearch } from './command-search'
 import { interfacePreference } from './interface-preference'
@@ -80,6 +81,7 @@ test('open menu reclamps after longer translation without resetting focus, ident
 
 test('workspace rail switches accessible labels in place and keeps section/action routing', async () => {
   const onSection = vi.fn(), onFiles = vi.fn(), onTools = vi.fn(), onVariables = vi.fn()
+  interfacePreference.set({ figmaPropertyLabels: true })
   await act(async () => root.render(<WorkspaceRail section="layers" onSection={onSection} onFiles={onFiles} onTools={onTools} onVariables={onVariables} toolsOpen={false} />))
   const nav = document.querySelector('nav')!, buttons = [...nav.querySelectorAll('button')]
   buttons[2].focus()
@@ -92,8 +94,37 @@ test('workspace rail switches accessible labels in place and keeps section/actio
   expect(onTools).toHaveBeenCalledTimes(1); expect(onVariables).toHaveBeenCalledTimes(1)
 })
 
+test('workspace rail additional labels hide only text and preserve control identity, focus, and selected state', async () => {
+  const onSection = vi.fn(), onTools = vi.fn(), onVariables = vi.fn()
+  await act(async () => root.render(<WorkspaceRail section="layers" onSection={onSection} onTools={onTools} onVariables={onVariables} toolsOpen={false}
+    agents={<DesignAgentLauncher editor={editor} disabled={false} />} />))
+  const nav = document.querySelector('nav')!, buttons = [...nav.querySelectorAll<HTMLButtonElement>(':scope > button')]
+  expect(buttons).toHaveLength(5)
+  expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['图层', '资源', '工具', '变量', '设计助手'])
+  expect(nav.querySelectorAll(':scope > button > span')).toHaveLength(0)
+  const titles = buttons.map(button => button.title), selected = buttons.map(button => button.getAttribute('aria-pressed'))
+  const before = editor.state
+  buttons[3].focus()
+
+  await act(async () => { interfacePreference.set({ figmaPropertyLabels: true }) })
+  expect(document.querySelector('nav')).toBe(nav)
+  expect([...nav.querySelectorAll(':scope > button')]).toEqual(buttons)
+  expect([...nav.querySelectorAll(':scope > button > span')].map(span => span.textContent)).toEqual(['图层', '资源', '工具', '变量', '设计助手'])
+  expect(document.activeElement).toBe(buttons[3])
+
+  await act(async () => { interfacePreference.set({ figmaPropertyLabels: false }) })
+  expect(nav.querySelectorAll(':scope > button > span')).toHaveLength(0)
+  expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['图层', '资源', '工具', '变量', '设计助手'])
+  expect(buttons.map(button => button.title)).toEqual(titles)
+  expect(buttons.map(button => button.getAttribute('aria-pressed'))).toEqual(selected)
+  expect(document.activeElement).toBe(buttons[3])
+  expect(editor.state).toBe(before)
+  expect(editor.canUndo).toBe(false)
+})
+
 test('omitting the rail file action removes that control and its divider without shifting the other sections', async () => {
   const onSection = vi.fn(), onTools = vi.fn(), onVariables = vi.fn()
+  interfacePreference.set({ figmaPropertyLabels: true })
   await act(async () => root.render(<WorkspaceRail section="layers" onSection={onSection} onTools={onTools} onVariables={onVariables} toolsOpen={false} />))
   const nav = document.querySelector('nav')!
   expect(nav.querySelector('[title="本机设计文件"]')).toBeNull()
@@ -164,7 +195,7 @@ test('App source wires locale into tool-label memoization while keeping Editor i
   expect(source).toMatch(/<CommandSearch\s+editor=\{editor\}/)
   expect(source).toContain('localizedToolLabel(id, locale, utilityToolNames[id])')
   expect(source).toContain('localizedToolLabel(id, locale, label)')
-  expect(source).toContain('const [editor] = useState(() => source?.editor || new Editor(blank()))')
+  expect(source).toContain('const [editor] = useState(() => source?.editor || new Editor(blankForLocale(interfacePreference.getSnapshot().locale)))')
   expect(source).not.toMatch(/key=\{locale\}/)
 })
 

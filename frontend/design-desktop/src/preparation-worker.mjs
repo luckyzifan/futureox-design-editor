@@ -4,7 +4,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { spawn } from 'node:child_process'
 import { NativePreparationFrame } from './preparation-frame.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
-import { documentWrites } from './document-transport.mjs'
+import { preparationWrites } from './document-transport.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { killProcessTree } from './process-tree.mjs'
 const fontFallbacks=platformFontFallbackSpec()
@@ -29,7 +29,7 @@ function next(){
  active=queue.shift()
  progress(active,10)
  const writing=active
- const frames=documentWrites(writing.bytes,String(writing.id),68*1024*1024)
+ const frames=preparationWrites(writing.bytes,String(writing.id))
  const send=()=>{
   if(stopped||active!==writing)return
   const item=frames.next();if(item.done){writing.sent=true;if(writing.cancelled)child.stdin.write(JSON.stringify({cancel:writing.id})+'\n');return}

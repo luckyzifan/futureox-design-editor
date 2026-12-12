@@ -1,0 +1,30 @@
+[package]
+name = "futureox-design-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Host-owned memory capacity admission, streaming large-JSON indexing, bounded render telemetry, native worker pool, and FFmpeg video encoding for Futureox Design."
+
+[features]
+default = ["video-export"]
+video-export = []
+
+[dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-native-accel = { path = "../design-native-accel" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Windows has no safe in-process memory-status query in `std`; this crate is the
+# safe wrapper over GlobalMemoryStatusEx and keeps `#![forbid(unsafe_code)]`.
+# Only the `system` feature is enabled (no disk, network, component or user tables).
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
+
+[dev-dependencies]
+png.workspace = true

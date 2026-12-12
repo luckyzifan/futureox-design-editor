@@ -57,7 +57,7 @@ try {
   await layout('Sketch')
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file)
   await expect(row(3)).toBeVisible({timeout:60000})
-  await expect(shell.locator('footer').last()).toContainText('导入完成',{timeout:60000})
+  await expect(shell).toHaveAttribute('aria-busy','false',{timeout:60000})
   await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:60000})
   const notice=page.getByRole('button',{name:'关闭导入提示'})
   if(await notice.isVisible())await notice.click()

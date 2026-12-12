@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
-import { NavigationRefinementScheduler, type NavigationRefinementGoal } from './navigation-refinement'
+import { readFileSync } from 'node:fs'
+import { NavigationRefinementScheduler, NAVIGATION_REFINEMENT_BUDGET_MS, navigationRefinementBudgetMs, type NavigationRefinementGoal } from './navigation-refinement'
 import { RenderMailbox } from './render-mailbox'
 const deferred = () => { let resolve!: () => void; return { promise: new Promise<void>(r => { resolve = r }), resolve: () => resolve() } }
 const goal = (scope = 'one', sequence = 1): NavigationRefinementGoal => ({ scope, sequence,
@@ -87,4 +88,25 @@ test('continuous work obeys measured time and the hard four-job burst ceiling',a
     scheduler.update(current);expect(await scheduler.request()).toBe(true)
     expect(current.run).toHaveBeenCalledTimes(budgetMs===0?1:4)
   }
+})
+
+test('the refinement budget is one host-reported display frame with an exact 16 ms default', () => {
+  expect(NAVIGATION_REFINEMENT_BUDGET_MS).toBe(16)
+  // 60 Hz, Electron's 0 "unknown", web bridges and malformed pushes keep the
+  // exact product default: no regression without a trusted host report.
+  for (const hz of [undefined, 60, 0, -60, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 1001])
+    expect(navigationRefinementBudgetMs(hz)).toBe(16)
+  expect(navigationRefinementBudgetMs(90)).toBeCloseTo(1000 / 90, 5)
+  expect(navigationRefinementBudgetMs(120)).toBeCloseTo(1000 / 120, 5)
+  // A 144 Hz panel used to burst across 2-3 of its 6.9 ms frames.
+  expect(navigationRefinementBudgetMs(144)).toBeCloseTo(1000 / 144, 5)
+  expect(navigationRefinementBudgetMs(240)).toBeCloseTo(1000 / 240, 5)
+  // Faster panels keep the 4 ms floor instead of a zero-length turn budget.
+  expect(navigationRefinementBudgetMs(360)).toBe(4)
+  expect(navigationRefinementBudgetMs(1000)).toBe(4)
+})
+
+test('the surface derives the refinement budget from the shared host display-frequency policy', () => {
+  const surface = readFileSync(new URL('./ProgressiveSurface.tsx', import.meta.url), 'utf8')
+  expect(surface).toContain('budgetMs: navigationRefinementBudgetMs(currentTileSchedulePolicy().displayFrequencyHz)')
 })

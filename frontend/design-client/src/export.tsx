@@ -441,14 +441,19 @@ function targetName(doc: DesignDocument, target: ExportTarget) {
     ? `${doc.name}-${doc.nodes[ids[0]].name || ids[0]}`
     : `${doc.name}-selection`
 }
+const WINDOWS_RESERVED_NAME_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i
+
+export function sanitizeWindowsReservedFilename(name: string) {
+  return WINDOWS_RESERVED_NAME_RE.test(name) ? name.replace(WINDOWS_RESERVED_NAME_RE, '$1_') : name
+}
+
 export function filename(name: string) {
-  return (
-    Array.from(name, (character) => (character.charCodeAt(0) < 32 ? '_' : character))
-      .join('')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .replace(/[. ]+$/g, '')
-      .slice(0, 180) || 'design'
-  )
+  const cleaned = Array.from(name, (character) => (character.charCodeAt(0) < 32 ? '_' : character))
+    .join('')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .slice(0, 180)
+  return sanitizeWindowsReservedFilename(cleaned || 'design').slice(0, 180)
 }
 export function svgExportIssues(doc: DesignDocument, pageId: string) {
   return svgIssues(doc,pageId)

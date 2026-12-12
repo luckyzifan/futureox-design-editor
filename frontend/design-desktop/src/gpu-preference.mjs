@@ -59,6 +59,29 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
   return platform === 'win32' ? WINDOWS_GPU_COLD_START_FALLBACK_MS : undefined
 }
 
+function parseWindowsOptInSwitch(name, value, { platform = process.platform, cpuOnly = false } = {}) {
+  if (platform !== 'win32' || cpuOnly) return false
+  if (value === undefined || value === 'auto' || value === 'off') return false
+  if (value !== 'on') throw new TypeError(`${name} must be auto, on or off`)
+  return true
+}
+
+/** Host-owned opt-in switch (`CORE_GPU_COLD_START_REFERENCE=on`) allowing
+ * Windows GPU launches to present an exact CPU reference first frame while
+ * cold Dawn/DX12 pipelines finish compiling in the background. Strictly
+ * disabled on non-win32 platforms and cpuOnly launches. */
+export function selectGpuColdStartReference(value, options = {}) {
+  return parseWindowsOptInSwitch('CORE_GPU_COLD_START_REFERENCE', value, options)
+}
+
+/** Host-owned opt-in switch (`CORE_GPU_COLD_START_PROGRAMS=on`) allowing
+ * Windows GPU launches to defer optional secondary pipelines (`shadow-over`,
+ * `analytic-solid`) until after the first presented frame. Strictly disabled
+ * on non-win32 platforms and cpuOnly launches. */
+export function selectGpuColdStartPrograms(value, options = {}) {
+  return parseWindowsOptInSwitch('CORE_GPU_COLD_START_PROGRAMS', value, options)
+}
+
 // The native design-render bridge owns no CPU handoff while it waits, so its
 // own request bound only decides when the host stops waiting and retires the
 // sidecar. Windows compiles the first native programs for a minute or more on

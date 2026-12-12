@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, validateDocument } from './model'
 import { initialPrototype } from './prototype'
-import { addPrototypeFlow, prototypeFlowsOnPage, removePrototypeFlow, updatePrototypeFlow } from './prototype-flows'
+import { addPrototypeFlow, presentationFrame, prototypeFlowsOnPage, removePrototypeFlow, updatePrototypeFlow } from './prototype-flows'
 
 function fixture() {
   const doc = blank()
@@ -67,4 +67,21 @@ test('document admission rejects older schemas and duplicate or missing flow sta
   expect(() => validateDocument(doc)).toThrow(/原型流程/)
   doc.prototype!.flows![1].startNode = 'missing'
   expect(() => validateDocument(doc)).toThrow(/原型流程/)
+})
+
+test('presentation starts on the first variant frame inside a component set', () => {
+  const doc = blank('组件集')
+  const set = node('section', 0, 0, 280, 160)
+  const variant = node('frame', 24, 48, 80, 50)
+  const shape = node('rectangle', 0, 0, 80, 50)
+  set.componentSet = true
+  set.fills = []
+  set.name = '矩形 组件集'
+  set.children = [variant.id]
+  variant.children = [shape.id]
+  variant.component = { variants: { 状态: '默认' }, properties: {} }
+  doc.nodes = { [set.id]: set, [variant.id]: variant, [shape.id]: shape }
+  doc.pages[0].children = [set.id]
+  expect(presentationFrame(doc, doc.pages[0].id)).toBe(variant.id)
+  expect(presentationFrame(doc, doc.pages[0].id, variant.id)).toBe(variant.id)
 })

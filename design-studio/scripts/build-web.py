@@ -6,6 +6,8 @@ wasm-opt stays isolated: Binaryen 108 rewrites the wasm-bindgen externref
 table and the optimized module fails to instantiate.
 """
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -17,6 +19,56 @@ ROOT = Path(__file__).resolve().parents[2]
 # Windows executables carry .exe; the fallback path below is used when the tool
 # is not on PATH, so it has to name the real file on this host.
 EXE = '.exe' if os.name == 'nt' else ''
+GENERATED_ARTIFACTS = (
+    'design_kernel.js',
+    'design_kernel.d.ts',
+    'design_kernel_bg.wasm.d.ts',
+    'design_kernel_bg.wasm',
+)
+STAMP_NAME = '.build-stamp.json'
+KERNEL_INPUT_FILES = (
+    'design-studio/Cargo.toml',
+    'design-studio/Cargo.lock',
+    'design-studio/crates/design-foundation/Cargo.toml',
+    'design-studio/crates/design-noise/Cargo.toml',
+    'design-studio/crates/design-noise/build.rs',
+    'design-studio/crates/design-geometry/Cargo.toml',
+    'design-studio/crates/design-color/Cargo.toml',
+    'design-studio/crates/design-raster/Cargo.toml',
+    'design-studio/crates/design-native-accel/Cargo.toml',
+    'design-studio/crates/design-native-accel/build.rs',
+    'design-studio/crates/design-runtime/Cargo.toml',
+    'design-studio/crates/design-formats/Cargo.toml',
+    'design-studio/crates/design-gpu-packet/Cargo.toml',
+    'design-studio/crates/design-kernel/Cargo.toml',
+    'design-studio/crates/design-kernel/build.rs',
+    # Inputs outside Cargo's source tree read by build.rs and fig/export.rs.
+    'frontend/design-desktop/src/preparation-methods-v1.ts',
+    'frontend/design-desktop/assets/branding/futureox-desgin-32.png',
+    'design-studio/scripts/build-web.py',
+    'rust-toolchain.toml',
+    '.cargo/config.toml',
+    'vendor/moxcms/Cargo.toml',
+    'vendor/flo_curves/Cargo.toml',
+    'vendor/ttf-parser/Cargo.toml',
+)
+KERNEL_INPUT_DIRS = (
+    'design-studio/crates/design-foundation/src',
+    'design-studio/crates/design-noise/src',
+    'design-studio/crates/design-geometry/src',
+    'design-studio/crates/design-color/src',
+    'design-studio/crates/design-raster/src',
+    'design-studio/crates/design-native-accel/src',
+    'design-studio/crates/design-native-accel/csrc',
+    'design-studio/crates/design-runtime/src',
+    'design-studio/crates/design-formats/src',
+    'design-studio/crates/design-gpu-packet/src',
+    'design-studio/crates/design-kernel/src',
+    'design-studio/crates/design-gpu-packet/shaders',
+    'vendor/moxcms/src',
+    'vendor/flo_curves/src',
+    'vendor/ttf-parser/src',
+)
 
 
 def _uleb(data, offset):
@@ -78,6 +130,8 @@ def _tool(variable, name, fallback=None):
 
 
 def _atomic_write(path, data):
+    if path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', delete=False) as stream:
         temporary = Path(stream.name)
@@ -94,8 +148,146 @@ def reject_unisolated_experiment(args):
         raise ValueError('wasm-opt experiments require --output-dir; they do not replace the production kernel')
 
 
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def kernel_input_fingerprint(args, root=ROOT):
+    """Hash all Rust/vendor/config inputs and build options affecting the WASM kernel."""
+    digest = hashlib.sha256()
+    options = {
+        'profile': args.profile,
+        'simd': bool(args.simd),
+        'wasmOpt': bool(args.wasm_opt),
+        'keepNames': bool(args.keep_names),
+    }
+    digest.update(json.dumps(options, sort_keys=True).encode('utf-8'))
+    digest.update(b'\0')
+    paths = []
+    for rel in KERNEL_INPUT_FILES:
+        file_path = root / rel
+        if file_path.is_file():
+            paths.append((rel, file_path))
+    for rel_dir in KERNEL_INPUT_DIRS:
+        base = root / rel_dir
+        if not base.is_dir():
+            continue
+        for file_path in sorted(p for p in base.rglob('*') if p.is_file()):
+            rel = file_path.relative_to(root).as_posix()
+            paths.append((rel, file_path))
+    for rel, file_path in sorted(paths, key=lambda item: item[0]):
+        digest.update(rel.encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(_sha256_file(file_path).encode('ascii'))
+        digest.update(b'\n')
+    return digest.hexdigest()
+
+
+def _can_reuse_existing(output, public, expected_fingerprint):
+    stamp_path = output / STAMP_NAME
+    if not stamp_path.is_file():
+        return None
+    try:
+        stamp = json.loads(stamp_path.read_text('utf-8'))
+    except (OSError, ValueError):
+        return None
+    if stamp.get('format') != 1 or stamp.get('inputSha256') != expected_fingerprint:
+        return None
+    expected_outputs = stamp.get('outputs')
+    if not isinstance(expected_outputs, dict):
+        return None
+    for name in GENERATED_ARTIFACTS:
+        target = output / name
+        if not target.is_file() or _sha256_file(target) != expected_outputs.get(name):
+            return None
+    if public is not None:
+        pub_wasm = public / 'design_kernel_bg.wasm'
+        if not pub_wasm.is_file() or _sha256_file(pub_wasm) != expected_outputs.get('design_kernel_bg.wasm'):
+            return None
+    return stamp
+
+
+def _shared_cache_slot(fingerprint, isolated_output):
+    raw = os.environ.get('FUTUREOX_BUILD_CACHE_DIR')
+    if raw == '0':
+        return None
+    if raw:
+        return Path(raw).expanduser().resolve() / 'wasm' / fingerprint
+    if isolated_output:
+        return None
+    return Path.home() / '.cache' / 'futureox-build' / 'wasm' / fingerprint
+
+
+def _hydrate_from_shared_cache(slot, output, public, expected_fingerprint):
+    if slot is None or not slot.is_dir():
+        return None
+    stamp = _can_reuse_existing(slot, None, expected_fingerprint)
+    if stamp is None:
+        return None
+    contents = {}
+    for name in GENERATED_ARTIFACTS:
+        data = (slot / name).read_bytes()
+        if _sha256_bytes(data) != stamp['outputs'].get(name):
+            return None
+        contents[name] = data
+    for name, data in contents.items():
+        _atomic_write(output / name, data)
+    if public is not None:
+        _atomic_write(public / 'design_kernel_bg.wasm', contents['design_kernel_bg.wasm'])
+        for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
+            (public / name).unlink(missing_ok=True)
+    _atomic_write(output / STAMP_NAME, (json.dumps(stamp, indent=2) + '\n').encode('utf-8'))
+    return stamp
+
+
+def _populate_shared_cache(slot, contents, stamp_bytes):
+    if slot is None:
+        return
+    try:
+        for name, data in contents.items():
+            _atomic_write(slot / name, data)
+        _atomic_write(slot / STAMP_NAME, stamp_bytes)
+    except OSError:
+        pass
+
+
 def build(args):
     reject_unisolated_experiment(args)
+    isolated = args.output_dir is not None
+    output = args.output_dir or ROOT / 'frontend/design-client/src/generated/design-kernel'
+    public = None if isolated else ROOT / 'frontend/design-client/public/kernel'
+    fingerprint = kernel_input_fingerprint(args) if getattr(args, 'if_stale', False) or not isolated else None
+    cache_slot = _shared_cache_slot(fingerprint, isolated) if fingerprint else None
+    if getattr(args, 'if_stale', False):
+        reused = _can_reuse_existing(output, public, fingerprint)
+        if reused is not None:
+            return {
+                'profile': args.profile,
+                'simd': args.simd,
+                'wasmOpt': bool(args.wasm_opt),
+                'reused': True,
+                'bytes': (output / 'design_kernel_bg.wasm').stat().st_size,
+                'output': str(output),
+            }
+        hydrated = _hydrate_from_shared_cache(cache_slot, output, public, fingerprint)
+        if hydrated is not None:
+            return {
+                'profile': args.profile,
+                'simd': args.simd,
+                'wasmOpt': bool(args.wasm_opt),
+                'reused': True,
+                'cacheHit': True,
+                'bytes': (output / 'design_kernel_bg.wasm').stat().st_size,
+                'output': str(output),
+            }
     tools_bin = ROOT / '.local/design-tools/bin'
     binder = _tool('WASM_BINDGEN', 'wasm-bindgen', str(tools_bin / f'wasm-bindgen{EXE}'))
     optimizer_fallback = str(tools_bin / 'wasm-opt.exe') if os.name == 'nt' else None
@@ -103,7 +295,12 @@ def build(args):
     env = build_environment(args.simd)
     target = Path(env['CARGO_TARGET_DIR']).resolve() if env.get('CARGO_TARGET_DIR') else ROOT / 'design-studio/target'
     profile_dir = 'debug' if args.profile == 'dev' else args.profile
-    subprocess.run(['cargo', 'build', '--locked', '--profile', args.profile,
+    # Preserve the WASM `target_features` custom section so wasm-bindgen keeps
+    # `+simd128` metadata; strip_names() below removes only the optional `name` section.
+    # Emit `cdylib` only for wasm32 so native builds never link an unused ~45 MiB dylib/dll.
+    subprocess.run(['cargo', 'rustc', '--locked', '--profile', args.profile,
+                    '--config', f'profile.{args.profile}.strip="none"',
+                    '--crate-type=cdylib',
                     '--manifest-path', str(ROOT / 'design-studio/Cargo.toml'),
                     '-p', 'futureox-design-kernel', '--lib', '--target', 'wasm32-unknown-unknown'], check=True, env=env)
     with tempfile.TemporaryDirectory(prefix='design-kernel-bindings-') as directory:
@@ -121,18 +318,27 @@ def build(args):
         original_bytes = wasm.stat().st_size
         if not args.keep_names:
             wasm.write_bytes(strip_names(wasm.read_bytes()))
-        output = args.output_dir or ROOT / 'frontend/design-client/src/generated/design-kernel'
-        contents = {name: (staged / name).read_bytes() for name in
-                    ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts', 'design_kernel_bg.wasm']}
+        contents = {name: (staged / name).read_bytes() for name in GENERATED_ARTIFACTS}
         for name, data in contents.items():
             _atomic_write(output / name, data)
-        if args.output_dir is None:
-            public = ROOT / 'frontend/design-client/public/kernel'
-            _atomic_write(public / 'design_kernel_bg.wasm', wasm.read_bytes())
+        if public is not None:
+            _atomic_write(public / 'design_kernel_bg.wasm', contents['design_kernel_bg.wasm'])
             for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
                 (public / name).unlink(missing_ok=True)
+        if fingerprint is None:
+            fingerprint = kernel_input_fingerprint(args)
+        stamp = {
+            'format': 1,
+            'profile': args.profile,
+            'simd': bool(args.simd),
+            'inputSha256': fingerprint,
+            'outputs': {name: _sha256_bytes(data) for name, data in contents.items()},
+        }
+        stamp_bytes = (json.dumps(stamp, indent=2) + '\n').encode('utf-8')
+        _atomic_write(output / STAMP_NAME, stamp_bytes)
+        _populate_shared_cache(_shared_cache_slot(fingerprint, isolated), contents, stamp_bytes)
         return {'profile': args.profile, 'simd': args.simd, 'wasmOpt': bool(optimizer),
-                'originalBytes': original_bytes, 'bytes': wasm.stat().st_size, 'output': str(output)}
+                'reused': False, 'originalBytes': original_bytes, 'bytes': wasm.stat().st_size, 'output': str(output)}
 
 
 def argument_parser():
@@ -143,6 +349,8 @@ def argument_parser():
                         help='Standard simd128 (default). --no-simd keeps the portable scalar module. Never enables relaxed-simd.')
     parser.add_argument('--wasm-opt', action='store_true', help='Run installed wasm-opt -O2; isolated output required')
     parser.add_argument('--keep-names', action='store_true', help='Retain function names for profiling')
+    parser.add_argument('--if-stale', action='store_true',
+                        help='Skip cargo/wasm-bindgen when existing generated bindings match current Rust kernel inputs')
     return parser
 
 

@@ -1,5 +1,6 @@
 import { cloneValue } from './draft'
 import { geometry_json } from './generated/design-kernel/design_kernel'
+import { compiledKernelModule } from './kernel/module'
 import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
 import { node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint } from './model'
@@ -340,46 +341,7 @@ function canUseGeometryWorker(): boolean {
   )
 }
 
-const defaultTransport: ShapeBuilderTransport = (payload, signal) => {
-  if (signal.aborted) return Promise.reject(new ShapeBuilderCancelledError())
-  if (canUseGeometryWorker()) {
-    return new Promise<ShapeBuilderResponse>((resolve, reject) => {
-      const worker = new Worker(new URL('./kernel/geometry-worker.ts', import.meta.url), {
-        type: 'module',
-      })
-      let settled = false
-      const cleanup = () => {
-        clearTimeout(timer)
-        signal.removeEventListener('abort', onAbort)
-        worker.onmessage = null
-        worker.onerror = null
-        worker.terminate()
-      }
-      const finish = (fn: () => void) => {
-        if (settled) return
-        settled = true
-        cleanup()
-        fn()
-      }
-      const onAbort = () => finish(() => reject(new ShapeBuilderCancelledError()))
-      signal.addEventListener('abort', onAbort, { once: true })
-      const timer = setTimeout(() => {
-        finish(() => reject(new Error('形状构建计算超时，原图层已保留')))
-      }, 15_000)
-      worker.onmessage = (event) => {
-        if (event.data?.error) finish(() => reject(new Error(String(event.data.error))))
-        else finish(() => resolve(event.data.results as ShapeBuilderResponse))
-      }
-      worker.onerror = (event) => {
-        finish(() => reject(new Error(event.message || '形状构建后台线程异常')))
-      }
-      try {
-        worker.postMessage(payload)
-      } catch (error) {
-        finish(() => reject(error))
-      }
-    })
-  }
+function runMicrotaskGeometry(payload: unknown, signal: AbortSignal): Promise<ShapeBuilderResponse> {
   return new Promise<ShapeBuilderResponse>((resolve, reject) => {
     queueMicrotask(() => {
       if (signal.aborted) {
@@ -398,6 +360,77 @@ const defaultTransport: ShapeBuilderTransport = (payload, signal) => {
       }
     })
   })
+}
+
+/** Session-scoped resident geometry Worker: reuses one warm WASM worker and its
+ * in-memory curve/region cache across consecutive preview -> apply gestures,
+ * terminating immediately on abort, timeout, worker fault, or session disposal. */
+function createResidentSessionTransport(): { transport: ShapeBuilderTransport; dispose: () => void } {
+  let worker: Worker | null = null
+  let sentWasmModule = false
+  let requestId = 0
+
+  const killWorker = () => {
+    if (!worker) return
+    worker.onmessage = null
+    worker.onerror = null
+    worker.terminate()
+    worker = null
+    sentWasmModule = false
+  }
+
+  const transport: ShapeBuilderTransport = (payload, signal) => {
+    if (signal.aborted) return Promise.reject(new ShapeBuilderCancelledError())
+    if (!canUseGeometryWorker()) return runMicrotaskGeometry(payload, signal)
+    return new Promise<ShapeBuilderResponse>((resolve, reject) => {
+      const id = ++requestId
+      if (!worker) {
+        worker = new Worker(new URL('./kernel/geometry-worker.ts', import.meta.url), { type: 'module' })
+        sentWasmModule = false
+      }
+      const owned = worker
+      let settled = false
+      const detach = (terminate: boolean) => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        if (owned === worker) {
+          if (terminate) killWorker()
+          else {
+            owned.onmessage = null
+            owned.onerror = null
+          }
+        }
+      }
+      const finish = (terminate: boolean, fn: () => void) => {
+        if (settled) return
+        settled = true
+        detach(terminate)
+        fn()
+      }
+      const onAbort = () => finish(true, () => reject(new ShapeBuilderCancelledError()))
+      signal.addEventListener('abort', onAbort, { once: true })
+      const timer = setTimeout(() => {
+        finish(true, () => reject(new Error('形状构建计算超时，原图层已保留')))
+      }, 15_000)
+      owned.onmessage = (event) => {
+        if (event.data?.id !== undefined && event.data.id !== id) return
+        if (event.data?.error) finish(false, () => reject(new Error(String(event.data.error))))
+        else finish(false, () => resolve(event.data.results as ShapeBuilderResponse))
+      }
+      owned.onerror = (event) => {
+        finish(true, () => reject(new Error(event.message || '形状构建后台线程异常')))
+      }
+      try {
+        const wasmModule = !sentWasmModule ? compiledKernelModule() : undefined
+        if (wasmModule) sentWasmModule = true
+        owned.postMessage(wasmModule ? { id, payload, wasmModule } : { id, payload })
+      } catch (error) {
+        finish(true, () => reject(error))
+      }
+    })
+  }
+
+  return { transport, dispose: killWorker }
 }
 
 export interface ShapeBuilderSessionStats {
@@ -423,8 +456,10 @@ export interface ShapeBuilderSession {
 /** Cancellable Shape Builder session. Superseding or cancelling a request
  * aborts any in-flight Worker immediately and prevents stale completions. */
 export function createShapeBuilderSession(
-  transport: ShapeBuilderTransport = defaultTransport,
+  customTransport?: ShapeBuilderTransport,
 ): ShapeBuilderSession {
+  const ownedTransport = customTransport ? null : createResidentSessionTransport()
+  const transport = customTransport ?? ownedTransport!.transport
   let activeController: AbortController | null = null
   let sequence = 0
   let disposed = false
@@ -466,6 +501,7 @@ export function createShapeBuilderSession(
     dispose() {
       disposed = true
       this.cancel()
+      ownedTransport?.dispose()
     },
     async preview(doc, ids) {
       if (disposed) throw new ShapeBuilderCancelledError()

@@ -1,3 +1,4 @@
+#![cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 //! A wide three-box Gaussian on a fully covered, separable image. The
 //! device lattice stays intact: only the two axes of the bilinear source
 //! basis are convolved instead of allocating the Cartesian source surface.

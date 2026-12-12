@@ -1,13 +1,35 @@
-export {
+import {
   EMBEDDED_RASTER_PREFIXES,
   GIF_FIRST_FRAME_RULE,
   RASTER_FILE_ACCEPT,
   RASTER_IMPORT_EXTENSION,
   RASTER_MIME_ACCEPT,
 } from './embedded-raster'
+export {
+  EMBEDDED_RASTER_PREFIXES,
+  GIF_FIRST_FRAME_RULE,
+  RASTER_FILE_ACCEPT,
+  RASTER_IMPORT_EXTENSION,
+  RASTER_MIME_ACCEPT,
+}
 
 const STILL_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
 const TRUSTED_MIME = new Set(['image/gif', 'image/tiff'])
+const EXTENSION_MIME: Readonly<Record<string, string>> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+}
+
+export function rasterMimeFromName(name: string): string | null {
+  if (typeof name !== 'string' || !name) return null
+  const extension = /\.([^.]+)$/.exec(name)?.[1].toLowerCase()
+  return extension ? EXTENSION_MIME[extension] ?? null : null
+}
 
 /** Preserve the original encoded asset. Import admission must never silently
  * resize, canvas-reencode, remove color metadata or introduce a lossy format.
@@ -22,7 +44,9 @@ export async function imageData(
   if (!Number.isSafeInteger(maxPixels) || maxPixels < 1 || maxPixels > 16_777_216)
     throw new Error('无效的图片像素预算')
   const mime = declaredMime(file)
-  if (!mime || file.size > 8 * 1024 * 1024)
+  if (!mime)
+    throw new Error('仅支持 PNG、JPEG、WebP、GIF 或 TIFF 图片格式')
+  if (file.size > 8 * 1024 * 1024)
     throw new Error('请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF 或 TIFF 图片')
   const raw = await readDataUrl(file)
   if (raw.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
@@ -41,12 +65,11 @@ export async function imageData(
 
 function declaredMime(file: File): string | null {
   if (file.type === 'image/x-tiff') return 'image/tiff'
+  if (file.type === 'image/x-png') return 'image/png'
+  if (file.type === 'image/jpg') return 'image/jpeg'
   if (STILL_MIME.has(file.type) || TRUSTED_MIME.has(file.type)) return file.type
   if (file.type && file.type !== 'application/octet-stream') return null
-  const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase()
-  if (extension === 'gif') return 'image/gif'
-  if (extension === 'tif' || extension === 'tiff') return 'image/tiff'
-  return null
+  return rasterMimeFromName(file.name)
 }
 
 function readDataUrl(file: File): Promise<string> {
@@ -67,6 +90,7 @@ function canonicalDataUrl(data: string, mime: string): string {
   const prefix = `data:${mime};base64,`
   if (data.startsWith(prefix)) return data
   if (mime === 'image/gif' || mime === 'image/tiff') return prefix + data.slice(comma + 1)
+  if (!EMBEDDED_RASTER_PREFIXES.some(known => data.startsWith(known))) return prefix + data.slice(comma + 1)
   return data
 }
 

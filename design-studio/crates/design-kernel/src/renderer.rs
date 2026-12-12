@@ -18,6 +18,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod linear_shadow;
+#[cfg(not(target_arch = "wasm32"))]
+mod source_bands;
+
 /// Device-pixel camera scale for 2%–25600% navigation, including DPR.
 /// Pixel, path, coordinate, effect and allocation guards remain independent.
 pub(crate) const MAX_CANVAS_SAMPLE_SCALE: f64 = 4096.;
@@ -76,14 +80,19 @@ struct SettledCut {
 
 impl Default for SettledCuts {
     fn default() -> Self {
-        Self { entries: Vec::new(), bytes: 0 }
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+        }
     }
 }
 
 /// One late checkpoint in a long child list. A rigid pose after this index can
 /// restore it; anything earlier still paints the list.
 fn settled_cut_index(children: usize) -> Option<usize> {
-    if children < 24 { return None; }
+    if children < 24 {
+        return None;
+    }
     let index = children * 4 / 5;
     (index > 0 && index < children).then_some(index)
 }
@@ -154,7 +163,13 @@ pub fn shift_viewport_bytes(previous: &[u8], width: u32, height: u32, dx: i32, d
 /// direction whose source row has not been overwritten yet, and the exposed
 /// margins are zeroed exactly like the allocating form. Returns `false`
 /// (frame untouched) when the storage cannot describe `width`×`height`.
-pub fn shift_viewport_bytes_in_place(frame: &mut [u8], width: u32, height: u32, dx: i32, dy: i32) -> bool {
+pub fn shift_viewport_bytes_in_place(
+    frame: &mut [u8],
+    width: u32,
+    height: u32,
+    dx: i32,
+    dy: i32,
+) -> bool {
     let Some(len) = (width as usize)
         .checked_mul(4)
         .and_then(|stride| stride.checked_mul(height as usize))
@@ -207,7 +222,15 @@ pub fn shift_viewport_bytes_in_place(frame: &mut [u8], width: u32, height: u32, 
     true
 }
 
-fn copy_packed_rect(frame: &mut [u8], frame_w: u32, x: u32, y: u32, w: u32, h: u32, packed: &[u8]) -> bool {
+fn copy_packed_rect(
+    frame: &mut [u8],
+    frame_w: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    packed: &[u8],
+) -> bool {
     if w == 0 || h == 0 || packed.len() != w as usize * h as usize * 4 {
         return false;
     }
@@ -226,7 +249,13 @@ fn copy_packed_rect(frame: &mut [u8], frame_w: u32, x: u32, y: u32, w: u32, h: u
 /// Device rectangles that an integer pan must raster again: the newly
 /// exposed strip, plus `halo` pixels into the overlap so viewport-edge
 /// coverage and effect support are not reused from the clipped previous frame.
-pub fn pan_repaint_rects(width: u32, height: u32, dx: i32, dy: i32, halo: i32) -> Vec<(u32, u32, u32, u32)> {
+pub fn pan_repaint_rects(
+    width: u32,
+    height: u32,
+    dx: i32,
+    dy: i32,
+    halo: i32,
+) -> Vec<(u32, u32, u32, u32)> {
     let w = width as i32;
     let h = height as i32;
     let mut rects = Vec::new();
@@ -346,7 +375,11 @@ fn outer_shadow_hidden_in_fill_interior(
     node: &Node,
     prepared: &crate::geometry_snapshot::Prepared,
 ) -> bool {
-    if !node.effects.iter().any(|effect| effect.visible && effect.kind == "shadow") {
+    if !node
+        .effects
+        .iter()
+        .any(|effect| effect.visible && effect.kind == "shadow")
+    {
         return true;
     }
     if node.mask || prepared.fill_program_bounds.empty() || doc.mask_child(node).is_some() {
@@ -553,10 +586,9 @@ fn node_needs_extended_target(n: &Node) -> bool {
         return true;
     }
     n.passes_backdrop()
-        && n.effects.iter().any(|e| {
-            e.visible
-                && !matches!(e.kind.as_str(), "noise" | "color-controls")
-        })
+        && n.effects
+            .iter()
+            .any(|e| e.visible && !matches!(e.kind.as_str(), "noise" | "color-controls"))
 }
 
 /// Per-revision scene facts that several frame-level scans each ask for.
@@ -609,55 +641,120 @@ fn paints_opaque_clip_in_place(doc: &Document, node: &Node) -> bool {
         && doc.mask_child(node).is_none()
         && !node.effects.iter().any(|effect| effect.visible)
         && !crate::individual_stroke::node_has_visible_stroke(node)
-        && node.background_fills().find(|paint| paint.visible).is_some_and(|paint| {
-            paint.opacity == 1.
-                && paint.blend == "normal"
-                && paint.kind != "image"
-                && crate::color::pixel(doc.color_management, &paint.color, 1.)
-                    .is_ok_and(|color| color.0[3] == 1.)
-                && paint.stops.iter().all(|stop| {
-                    crate::color::pixel(doc.color_management, &stop.color, 1.)
+        && node
+            .background_fills()
+            .find(|paint| paint.visible)
+            .is_some_and(|paint| {
+                paint.opacity == 1.
+                    && paint.blend == "normal"
+                    && paint.kind != "image"
+                    && crate::color::pixel(doc.color_management, &paint.color, 1.)
                         .is_ok_and(|color| color.0[3] == 1.)
-                })
-        })
+                    && paint.stops.iter().all(|stop| {
+                        crate::color::pixel(doc.color_management, &stop.color, 1.)
+                            .is_ok_and(|color| color.0[3] == 1.)
+                    })
+            })
 }
 
 pub(crate) fn clipped_opaque_frame<'a>(doc: &'a Document, roots: &[String]) -> Option<&'a Node> {
     let [id] = roots else { return None };
-    doc.nodes.get(id).filter(|node| node.visible && node.kind == "frame" && !node.mask
-        && paints_opaque_clip_in_place(doc, node))
+    doc.nodes.get(id).filter(|node| {
+        node.visible && node.kind == "frame" && !node.mask && paints_opaque_clip_in_place(doc, node)
+    })
 }
 
-fn fitted_display_halo(viewport: Rect, mut halo: i32) -> i32 {
-    let cap = display_surface_pixel_cap();
-    while halo > 0 {
-        let extent = viewport.expand(halo);
-        let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
-        if pixels <= cap && extent.w <= 8192 && extent.h <= 8192 {
-            return halo;
+/// The regional painter can trace one ordinary glass capture through its
+/// ancestors. Other neighbourhood effects, masks and chained readers keep
+/// their own admission rules. This proof never authorizes less support.
+fn regional_glass_page(doc: &Document, roots: &[String]) -> bool {
+    fn visit(doc: &Document, id: &str, found: &mut bool) -> bool {
+        let Some(n) = doc.nodes.get(id) else {
+            return false;
+        };
+        if !n.visible || n.opacity <= 0. {
+            return true;
         }
-        halo /= 2;
+        if n.mask || doc.mask_child(n).is_some() {
+            return false;
+        }
+        for effect in n.effects.iter().filter(|e| e.visible) {
+            if *found
+                || effect.kind != "glass"
+                || effect.sketch_backdrop
+                || effect.glass.is_none()
+                || effect.gradient_blur.is_some()
+                || crate::optics::GlassShape::from_node(n).is_none()
+                || !n
+                    .backdrop_effect()
+                    .is_some_and(|fx| std::ptr::eq(fx, effect))
+            {
+                return false;
+            }
+            *found = true;
+        }
+        n.render_children()
+            .iter()
+            .all(|child| visit(doc, child, found))
     }
-    0
+    let mut found = false;
+    roots.iter().all(|root| visit(doc, root, &mut found)) && found
 }
 
-/// Degraded display also drops an effect whose own support cannot share the
-/// ledger with the other live surfaces. Exact attempts never call this.
+fn fitted_display_halo(viewport: Rect, halo: i32) -> i32 {
+    if halo <= 0 {
+        return 0;
+    }
+    let cap = display_surface_pixel_cap();
+    let fits = |candidate: i32| {
+        let pad = u64::from(candidate as u32).saturating_mul(2);
+        let w = u64::from(viewport.w).saturating_add(pad);
+        let h = u64::from(viewport.h).saturating_add(pad);
+        w <= 8192 && h <= 8192 && w.saturating_mul(h) <= cap
+    };
+    if fits(halo) {
+        return halo;
+    }
+    if !fits(0) {
+        return 0;
+    }
+    let mut lo = 0_i32;
+    let mut hi = halo.min(4096);
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// Degraded display also drops an effect whose own working surface cannot
+/// share the ledger with the other live surfaces. Exact attempts never call
+/// this.
 fn effect_exceeds_display_budget(fx: &crate::scene::Effect, scale: f64, layer: Rect) -> bool {
     if effect_exceeds_display(fx, scale) {
         return true;
     }
-    let halo = if fx.sketch_backdrop {
-        fx.backdrop_outset(scale)
+    // `layer` is already expanded by `effect_outset` and clamped to the
+    // degraded tile's `extent`. Only rotated Sketch progressive backdrops
+    // allocate a local capture surface expanded beyond `layer`.
+    let (w, h) = if fx.sketch_backdrop && fx.sketch_ramp().is_some() {
+        let halo = fx.backdrop_outset(scale);
+        if !halo.is_finite() || halo.ceil() > 16_000_000. {
+            return true;
+        }
+        let pad = (halo.ceil().max(0.) as u64).saturating_mul(2);
+        (
+            u64::from(layer.w).saturating_add(pad),
+            u64::from(layer.h).saturating_add(pad),
+        )
     } else {
-        (fx.blur_radius() * 2. + fx.spread.abs() + fx.x.abs() + fx.y.abs() + fx.material_halo()) * scale
+        (u64::from(layer.w), u64::from(layer.h))
     };
-    if !halo.is_finite() || halo.ceil() > 16_000_000. {
-        return true;
-    }
-    let extent = layer.expand(halo.ceil() as i32);
-    let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
-    pixels > display_surface_pixel_cap()
+    w.saturating_mul(h) > display_surface_pixel_cap()
 }
 
 /// Oversized device-pixel filters are dropped on the degraded display retry.
@@ -679,7 +776,8 @@ fn effect_exceeds_display(fx: &crate::scene::Effect, scale: f64) -> bool {
     let halo = if fx.sketch_backdrop {
         fx.backdrop_outset(scale)
     } else {
-        (fx.blur_radius() * 2. + fx.spread.abs() + fx.x.abs() + fx.y.abs() + fx.material_halo()) * scale
+        (fx.blur_radius() * 2. + fx.spread.abs() + fx.x.abs() + fx.y.abs() + fx.material_halo())
+            * scale
     };
     !halo.is_finite() || halo > 2048.
 }
@@ -795,17 +893,25 @@ impl SharedDocument {
     }
 }
 impl From<Document> for SharedDocument {
-    fn from(document: Document) -> Self { Self(Arc::new(document)) }
+    fn from(document: Document) -> Self {
+        Self(Arc::new(document))
+    }
 }
 impl From<SharedDocument> for Document {
-    fn from(document: SharedDocument) -> Self { Arc::unwrap_or_clone(document.0) }
+    fn from(document: SharedDocument) -> Self {
+        Arc::unwrap_or_clone(document.0)
+    }
 }
 impl std::ops::Deref for SharedDocument {
     type Target = Document;
-    fn deref(&self) -> &Document { &self.0 }
+    fn deref(&self) -> &Document {
+        &self.0
+    }
 }
 impl std::ops::DerefMut for SharedDocument {
-    fn deref_mut(&mut self) -> &mut Document { Arc::make_mut(&mut self.0) }
+    fn deref_mut(&mut self) -> &mut Document {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -816,8 +922,14 @@ struct RetainedPose<'a> {
 }
 
 enum DocumentInstall {
-    Load { document: Document, measure_size: bool },
-    Patch { applied: crate::editing::AppliedDocument, retain_index: bool },
+    Load {
+        document: Document,
+        measure_size: bool,
+    },
+    Patch {
+        applied: crate::editing::AppliedDocument,
+        retain_index: bool,
+    },
 }
 
 // A size receipt is tied to the exact immutable authored allocation, not
@@ -832,7 +944,10 @@ struct RetainedSourceSize {
 }
 impl RetainedSourceSize {
     fn new(source: &SharedDocument, serialized_bytes: usize) -> Self {
-        Self { source: Arc::downgrade(&source.0), serialized_bytes }
+        Self {
+            source: Arc::downgrade(&source.0),
+            serialized_bytes,
+        }
     }
     fn bytes_for(&self, source: &SharedDocument) -> Option<usize> {
         (self.source.as_ptr() == Arc::as_ptr(&source.0)).then_some(self.serialized_bytes)
@@ -888,9 +1003,14 @@ enum TiledAssembly {
     Preview,
     BudgetFallback,
 }
+struct PanRepair {
+    pixels: u64,
+    rects: Vec<(u32, u32, u32, u32)>,
+}
 struct ExactViewport {
     key: ExactViewportKey,
     bytes: Vec<u8>,
+    shifted: bool,
 }
 struct PanTile {
     key: ExactViewportKey,
@@ -899,7 +1019,10 @@ struct PanTile {
 }
 impl ExactViewportKey {
     fn from_options(revision: u64, options: &RenderOptions) -> Option<Self> {
-        if ![options.view.x, options.view.y, options.view.zoom].iter().all(|value| value.is_finite()) {
+        if ![options.view.x, options.view.y, options.view.zoom]
+            .iter()
+            .all(|value| value.is_finite())
+        {
             return None;
         }
         Some(Self {
@@ -995,7 +1118,7 @@ pub struct Engine {
     pub(crate) camera_residency: crate::gpu::CameraResidency,
     pub(crate) frame_scene: crate::gpu::FrameSceneContext,
     pub(crate) page_support: Option<crate::dirty_region::PageSupportCache>,
-    render_index: Option<Arc<crate::render_index::RenderIndex>>,
+    pub(crate) render_index: Option<Arc<crate::render_index::RenderIndex>>,
     /// Sketch-parity tiled renderer state (tile residency, instructions,
     /// caches, telemetry). Lazily created so export-only engines pay nothing.
     tiled: Option<crate::tiled_renderer::TiledRenderer>,
@@ -1010,7 +1133,11 @@ pub struct Engine {
     /// Cached per-revision scene effect facts (see `SceneFeatures`).
     scene_features: Option<(u64, SceneFeatures)>,
     /// Cached per-revision root cull classification for the unplanned path.
-    plain_root_cache: Option<(u64, String, std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>)>,
+    plain_root_cache: Option<(
+        u64,
+        String,
+        std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>,
+    )>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
     /// captured while the previous frame was painted.
@@ -1090,7 +1217,9 @@ impl Engine {
     pub fn load_font(&mut self, data: &[u8]) -> Result<(), String> {
         self.prepare_animation(None)?;
         self.fonts.load(data)?;
-        if self.has_sketch_masks() { self.doc = self.source_doc.clone(); }
+        if self.has_sketch_masks() {
+            self.doc = self.source_doc.clone();
+        }
         self.layout_dirty = true;
         self.layout_noop_verified = false;
         self.pending_camera = None;
@@ -1138,10 +1267,16 @@ impl Engine {
     pub fn color_settings(&self) -> Option<crate::color::ColorSettings> {
         self.doc.as_ref().and_then(|d| d.color_management)
     }
-    pub(crate) fn static_scene_revision(&self) -> Option<(u64,bool,bool)> {
-        let source=self.source_doc.as_ref()?;
-        (!self.layout_dirty&&source.animations.is_empty()&&self.animation_sample.is_none())
-            .then(||(self.geo_revision,self.fonts.glyph_origin_quantization(),self.image_mips()))
+    pub(crate) fn static_scene_revision(&self) -> Option<(u64, bool, bool)> {
+        let source = self.source_doc.as_ref()?;
+        (!self.layout_dirty && source.animations.is_empty() && self.animation_sample.is_none())
+            .then(|| {
+                (
+                    self.geo_revision,
+                    self.fonts.glyph_origin_quantization(),
+                    self.image_mips(),
+                )
+            })
     }
     /// Rendering-side glyph-origin quantisation (Sketch's
     /// `allowFontSubpixelQuantization` counterpart). Default off; toggling
@@ -1158,8 +1293,11 @@ impl Engine {
         }
         self.fonts.set_glyph_origin_quantization(on);
     }
-    #[cfg(not(target_arch="wasm32"))]
-    pub(crate) fn set_source_bitmaps(&mut self, access: Option<crate::source_bitmap_pixels::Access>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_source_bitmaps(
+        &mut self,
+        access: Option<crate::source_bitmap_pixels::Access>,
+    ) {
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.exact_viewports.clear();
@@ -1173,9 +1311,22 @@ impl Engine {
         self.images.image_at(uri, level)
     }
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn image_at_selected_level(&mut self, uri: &str, level: u32) -> Result<Arc<Surface>, String> {
+    pub(crate) fn image_at_selected_level(
+        &mut self,
+        uri: &str,
+        level: u32,
+    ) -> Result<Arc<Surface>, String> {
         self.images.image_at_selected_level(uri, level)
     }
+    // Region export can temporarily replace the page roots, their transforms
+    // and frame fills without changing geo_revision. Neither side may reuse
+    // the other's positional cull table or page-wide effect classifications.
+    pub(crate) fn invalidate_page_projection(&mut self) {
+        self.plain_root_cache = None;
+        self.analytic_backdrop_page = None;
+        self.scene_features = None;
+    }
+
     pub(crate) fn with_png_region<T>(
         &mut self,
         sketch_footprint: bool,
@@ -1193,7 +1344,10 @@ impl Engine {
     }
 
     pub fn set_image_mips(&mut self, mips: bool) {
-        if self.image_mips() != mips { self.pose_prefix = None; self.clear_settled_cuts(); }
+        if self.image_mips() != mips {
+            self.pose_prefix = None;
+            self.clear_settled_cuts();
+        }
         self.images.set_mip_enabled(mips);
     }
     pub fn image_mips(&self) -> bool {
@@ -1214,37 +1368,78 @@ impl Engine {
         // Native indexed source navigation has no whole-document edit receipt.
         // Validation is mandatory; an optional normalized JSON size used only
         // by the small-edit fast path need not serialize the whole source here.
-        self.install_document_policy(DocumentInstall::Load { document, measure_size: false })
+        self.install_document_policy(DocumentInstall::Load {
+            document,
+            measure_size: false,
+        })
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn release_source_compile_caches(&mut self){
-        self.camera_prepare=None;self.cpu_geometry.clear();self.pending_cpu_geometry=None;self.line_basis.clear();self.world_support=None;self.camera_residency.clear();self.paths.clear();
-        self.local_strokes=Default::default();self.page_support=None;self.pose_prefix=None;self.clear_settled_cuts();
+    pub(crate) fn release_source_compile_caches(&mut self) {
+        self.camera_prepare = None;
+        self.cpu_geometry.clear();
+        self.pending_cpu_geometry = None;
+        self.line_basis.clear();
+        self.world_support = None;
+        self.camera_residency.clear();
+        self.paths.clear();
+        self.local_strokes = Default::default();
+        self.page_support = None;
+        self.pose_prefix = None;
+        self.clear_settled_cuts();
     }
-    pub(crate) fn authored_document(&self)->Option<&Document>{self.source_doc.as_deref()}
-    #[cfg(not(target_arch="wasm32"))]
-    pub(crate) fn cold_source_shell(&self,settings:Option<crate::color::ColorSettings>)->Result<Engine,String> {
-        let mut next=Engine::with_fonts(self.fonts.with_resources(&Default::default())?);
-        next.set_image_mips(self.image_mips());next.images.set_color_settings(settings);next.gpu_memory=self.gpu_memory.clone();Ok(next)
+    pub(crate) fn authored_document(&self) -> Option<&Document> {
+        self.source_doc.as_deref()
     }
-    #[cfg(all(not(target_arch="wasm32"),feature="mapped-source-snapshot"))]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cold_source_shell(
+        &self,
+        settings: Option<crate::color::ColorSettings>,
+    ) -> Result<Engine, String> {
+        let mut next = Engine::with_fonts(self.fonts.with_resources(&Default::default())?);
+        next.set_image_mips(self.image_mips());
+        next.images.set_color_settings(settings);
+        next.gpu_memory = self.gpu_memory.clone();
+        Ok(next)
+    }
+    #[cfg(all(not(target_arch = "wasm32"), feature = "mapped-source-snapshot"))]
     pub(crate) fn park_source_authority(&mut self) {
         // An immutable source still owns every record on disk. Retire only
         // materialized CPU authority; keep the one live transfer/resource scope.
-        self.source_doc=None;self.doc=None;self.source_doc_bytes=None;self.retained_source_size=None;
-        self.text_base=None;self.animation_base=None;self.animation_sample=None;self.layout_dirty=true;self.layout_noop_verified=false;
-        self.pending_camera=None;self.pending_layout=None;self.render_index=None;self.tiled=None;
-        self.linear_tiles.clear();self.linear_tiles_order.clear();self.linear_tiles_options=None;
+        self.source_doc = None;
+        self.doc = None;
+        self.source_doc_bytes = None;
+        self.retained_source_size = None;
+        self.text_base = None;
+        self.animation_base = None;
+        self.animation_sample = None;
+        self.layout_dirty = true;
+        self.layout_noop_verified = false;
+        self.pending_camera = None;
+        self.pending_layout = None;
+        self.render_index = None;
+        self.tiled = None;
+        self.linear_tiles.clear();
+        self.linear_tiles_order.clear();
+        self.linear_tiles_options = None;
         self.release_source_compile_caches();
     }
     /// A private render working set, only after an authenticated archive has
     /// proved independent root closure. Never installed as a preparation lane's
     /// authored state; edits/exports materialize that lane's complete source.
-    #[cfg(all(not(target_arch="wasm32"),feature="mapped-source-snapshot"))]
-    pub(crate) fn resolve_source_projection(&mut self,document:Document,revision:u64)->Result<Engine,String> {
-        let mut compiler=Engine::with_fonts(self.fonts.clone());compiler.images=self.images.clone();
-        compiler.load_source_document(document)?;compiler.resolve_layout()?;compiler.geo_revision=revision;
-        self.fonts=compiler.fonts.clone();self.images=compiler.images.clone();Ok(compiler)
+    #[cfg(all(not(target_arch = "wasm32"), feature = "mapped-source-snapshot"))]
+    pub(crate) fn resolve_source_projection(
+        &mut self,
+        document: Document,
+        revision: u64,
+    ) -> Result<Engine, String> {
+        let mut compiler = Engine::with_fonts(self.fonts.clone());
+        compiler.images = self.images.clone();
+        compiler.load_source_document(document)?;
+        compiler.resolve_layout()?;
+        compiler.geo_revision = revision;
+        self.fonts = compiler.fonts.clone();
+        self.images = compiler.images.clone();
+        Ok(compiler)
     }
 
     /// Freeze node payloads only when this source first needs a private
@@ -1270,9 +1465,19 @@ impl Engine {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn resolved_source_compiler(&self, nodes:crate::scene::DocumentNodes, page_id:&str, revision:u64)->Result<Engine,String>{
-        let source=self.doc.as_ref().ok_or("Missing resolved source")?;
-        let page=source.pages.iter().find(|p|p.id==page_id).ok_or("Missing source page")?.clone();
+    pub(crate) fn resolved_source_compiler(
+        &self,
+        nodes: crate::scene::DocumentNodes,
+        page_id: &str,
+        revision: u64,
+    ) -> Result<Engine, String> {
+        let source = self.doc.as_ref().ok_or("Missing resolved source")?;
+        let page = source
+            .pages
+            .iter()
+            .find(|p| p.id == page_id)
+            .ok_or("Missing source page")?
+            .clone();
         // Keep render-relevant Sketch provenance for the demanded nodes.
         // Inert metadata outside this working set remains with the source.
         let mut render_metadata = serde_json::Map::new();
@@ -1280,17 +1485,26 @@ impl Engine {
         for node in nodes.values() {
             crate::render_cancellation::checkpoint()?;
             let mut bindings = serde_json::Map::new();
-            for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill", crate::sketch_round::RECEIPT] {
+            for key in [
+                "sketchSourceBitmap",
+                "sketchSourceCoverImageFill",
+                crate::sketch_round::RECEIPT,
+            ] {
                 if crate::interop::sketch_binding(source, node, key) == Some("true") {
                     bindings.insert(key.into(), serde_json::json!("true"));
                 }
             }
-            if node.backdrop_effect().is_some() && crate::interop::sketch_binding(source, node, "sketchSourceBlur").is_some() {
+            if node.backdrop_effect().is_some()
+                && crate::interop::sketch_binding(source, node, "sketchSourceBlur").is_some()
+            {
                 // The painter checks presence only. The raw archive payload
                 // belongs to the complete document's exporter.
                 bindings.insert("sketchSourceBlur".into(), serde_json::json!(""));
             }
-            if node.fills.first().is_some_and(|paint| paint.kind == "linear")
+            if node
+                .fills
+                .first()
+                .is_some_and(|paint| paint.kind == "linear")
                 && let Some(binding) = crate::sketch_gradient::render_paint_binding(source, node)
             {
                 has_sketch_gradient = true;
@@ -1301,19 +1515,42 @@ impl Engine {
             }
         }
         let design_system = (!render_metadata.is_empty()).then(|| {
-            let mut sketch_containers = std::collections::BTreeMap::from([("nodeMetadata".into(), render_metadata.into())]);
+            let mut sketch_containers =
+                std::collections::BTreeMap::from([("nodeMetadata".into(), render_metadata.into())]);
             if has_sketch_gradient {
                 sketch_containers.insert("sketchDocumentColorSpace".into(), serde_json::json!(1));
             }
-            crate::design_system::DesignSystem { sketch_containers, ..Default::default() }
+            crate::design_system::DesignSystem {
+                sketch_containers,
+                ..Default::default()
+            }
         });
         // This already-resolved projection can compile but cannot edit/export.
-        let document=Document{fd_compatibility:None,reviews:vec![],design_system,prototype:None,
-            schema_version:source.schema_version,color_management:source.color_management,raster_profile:source.raster_profile,
-            id:source.id.clone(),name:source.name.clone(),pages:vec![page],nodes,fonts:Default::default(),animations:vec![]};
-        let mut compiler=Engine::new();compiler.fonts=self.fonts.clone();compiler.images=self.images.clone();
-        let document=SharedDocument::from(document);compiler.source_doc=Some(document.clone());compiler.doc=Some(document);
-        compiler.layout_dirty=false;compiler.layout_noop_verified=false;compiler.geo_revision=revision;Ok(compiler)
+        let document = Document {
+            fd_compatibility: None,
+            reviews: vec![],
+            design_system,
+            prototype: None,
+            schema_version: source.schema_version,
+            color_management: source.color_management,
+            raster_profile: source.raster_profile,
+            id: source.id.clone(),
+            name: source.name.clone(),
+            pages: vec![page],
+            nodes,
+            fonts: Default::default(),
+            animations: vec![],
+        };
+        let mut compiler = Engine::new();
+        compiler.fonts = self.fonts.clone();
+        compiler.images = self.images.clone();
+        let document = SharedDocument::from(document);
+        compiler.source_doc = Some(document.clone());
+        compiler.doc = Some(document);
+        compiler.layout_dirty = false;
+        compiler.layout_noop_verified = false;
+        compiler.geo_revision = revision;
+        Ok(compiler)
     }
     pub fn apply_document_patch(
         &mut self,
@@ -1333,89 +1570,177 @@ impl Engine {
         display_damage: Option<(f64, &mut Option<crate::dirty_region::AnalyticDisplayDamage>)>,
     ) -> Result<crate::dirty_region::PatchDamage, String> {
         if self.inert_boolean_pose(patch) {
-            let transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter().map(|(id,node)|(id.clone(),node.as_ref().unwrap().transform)).collect();
-            let affine = transforms.iter().any(|(id, transform): (&String, &Transform)|
-                self.source_doc.as_ref().unwrap().nodes[id].transform.0[..4] != transform.0[..4]);
-            if self.apply_retained_pose(RetainedPose { patch, revision: self.geo_revision, affine })? {
-                if let Some(bytes)=self.source_doc_bytes.take() {
-                    self.retained_source_size=Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(),bytes));
+            let transforms: std::collections::BTreeMap<_, _> = patch
+                .nodes
+                .iter()
+                .map(|(id, node)| (id.clone(), node.as_ref().unwrap().transform))
+                .collect();
+            let affine = transforms
+                .iter()
+                .any(|(id, transform): (&String, &Transform)| {
+                    self.source_doc.as_ref().unwrap().nodes[id].transform.0[..4] != transform.0[..4]
+                });
+            if self.apply_retained_pose(RetainedPose {
+                patch,
+                revision: self.geo_revision,
+                affine,
+            })? {
+                if let Some(bytes) = self.source_doc_bytes.take() {
+                    self.retained_source_size = Some(RetainedSourceSize::new(
+                        self.source_doc.as_ref().unwrap(),
+                        bytes,
+                    ));
                 }
-                return Ok(crate::dirty_region::PatchDamage {full:false,reason:None,bounds:None,rects:Some(vec![]),translation_only:None});
+                return Ok(crate::dirty_region::PatchDamage {
+                    full: false,
+                    reason: None,
+                    bounds: None,
+                    rects: Some(vec![]),
+                    translation_only: None,
+                });
             }
         }
         let pose = self.retained_pose(patch, true);
         let translation = pose.is_some_and(|proof| !proof.affine);
-        if patch.nodes.len()<=16 && let Some(proof) = pose {
+        if patch.nodes.len() <= crate::dirty_region::MAX_INDEXED_POSE_NODES
+            && let Some(proof) = pose
+        {
             let source = self.source_doc.as_ref().unwrap();
             let resolved = self.doc.as_ref().unwrap();
             let index = self.render_index.as_ref().unwrap();
-            let transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter().map(|(id, node)| {
-                let next = node.as_ref().unwrap();
-                let transform = Self::resolved_pose_transform(&source.nodes[id], next, &resolved.nodes[id], proof.affine)
+            let transforms: std::collections::BTreeMap<_, _> = patch
+                .nodes
+                .iter()
+                .map(|(id, node)| {
+                    let next = node.as_ref().unwrap();
+                    let transform = Self::resolved_pose_transform(
+                        &source.nodes[id],
+                        next,
+                        &resolved.nodes[id],
+                        proof.affine,
+                    )
                     .unwrap_or(next.transform);
-                (id.clone(), transform)
-            }).collect();
-            if let Some(damage)=crate::dirty_region::resolved_leaf_pose_damage_indexed(resolved,
-                index,&transforms,&self.fonts){
-                let computed_display = if translation && !damage.full
+                    (id.clone(), transform)
+                })
+                .collect();
+            if let Some(damage) = crate::dirty_region::resolved_leaf_pose_damage_indexed(
+                resolved,
+                index,
+                &transforms,
+                &self.fonts,
+            ) {
+                let computed_display = if translation
+                    && !damage.full
                     && let Some((native_zoom, _)) = &display_damage
                     && damage.rects.as_ref().is_some_and(|rects| rects.len() > 2)
                     && patch.nodes.len() == 1
                     && let Some((id, _)) = patch.nodes.first_key_value()
                 {
                     crate::dirty_region::analytic_display_damage(
-                        resolved, &index.parents, id, transforms[id], *native_zoom, &self.fonts,
+                        resolved,
+                        &index.parents,
+                        id,
+                        transforms[id],
+                        *native_zoom,
+                        &self.fonts,
                     )
-                } else { None };
+                } else {
+                    None
+                };
                 // The existing pose entry validates changed nodes and exact
                 // serialized-size deltas before mutating any snapshot.
-                if self.apply_retained_pose(proof)?{
-                    if let Some((_, slot)) = display_damage { *slot = computed_display; }
+                if self.apply_retained_pose(proof)? {
+                    if let Some((_, slot)) = display_damage {
+                        *slot = computed_display;
+                    }
                     // Ordinary patches retain only the exact size receipt,
                     // not the stronger whole-install/root-translation gate.
-                    if let Some(bytes)=self.source_doc_bytes.take(){
-                        self.retained_source_size=Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(),bytes));
+                    if let Some(bytes) = self.source_doc_bytes.take() {
+                        self.retained_source_size = Some(RetainedSourceSize::new(
+                            self.source_doc.as_ref().unwrap(),
+                            bytes,
+                        ));
                     }
-                    return Ok(damage)
+                    return Ok(damage);
                 }
             }
         }
         // Unknown optical read dependencies still invalidate all paint. A
         // proven translation need not clone the entire authored document just
         // to discover that same conservative certificate.
-        if self.source_doc_bytes.is_some() && patch.nodes.len() <= 16 && translation
-            && crate::dirty_region::has_unbounded_backdrop_for_patch(self.source_doc.as_ref().unwrap(), patch) {
+        if self.source_doc_bytes.is_some()
+            && patch.nodes.len() <= 16
+            && translation
+            && crate::dirty_region::has_unbounded_backdrop_for_patch(
+                self.source_doc.as_ref().unwrap(),
+                patch,
+            )
+        {
             if self.apply_retained_pose(pose.unwrap())? {
-                return Ok(crate::dirty_region::PatchDamage { full:true,reason:Some("glass-effect"),
-                    bounds:None,rects:None,translation_only:Some(true) });
+                return Ok(crate::dirty_region::PatchDamage {
+                    full: true,
+                    reason: Some("glass-effect"),
+                    bounds: None,
+                    rects: None,
+                    translation_only: Some(true),
+                });
             }
         }
-        if let Some(damage) = self.apply_clipped_root_patch(patch, pose)? { return Ok(damage); }
-        let nested_translation = if self.layout_dirty { None } else {
+        if let Some(damage) = self.apply_clipped_root_patch(patch, pose)? {
+            return Ok(damage);
+        }
+        let nested_translation = if self.layout_dirty {
+            None
+        } else {
             let fonts = &self.fonts;
-            self.source_doc.as_ref().zip(self.doc.as_ref()).zip(self.render_index.as_ref()).and_then(|((source, resolved), index)| {
-                let moves = crate::component_updates::nested_drag::translation(source, patch)?;
-                // Authored and derived copies of every patched node must still
-                // be the same materialized instance. A layout rewrite on the
-                // owner cannot be patched as a pure translation.
-                if !patch.nodes.keys().all(|id| source.nodes.get(id) == resolved.nodes.get(id)) {
-                    return None;
-                }
-                let damage = crate::dirty_region::resolved_leaf_pose_damage(resolved, &index.parents, &moves, fonts)?;
-                Some((moves, damage))
-            })
+            self.source_doc
+                .as_ref()
+                .zip(self.doc.as_ref())
+                .zip(self.render_index.as_ref())
+                .and_then(|((source, resolved), index)| {
+                    let moves = crate::component_updates::nested_drag::translation(source, patch)?;
+                    // Authored and derived copies of every patched node must still
+                    // be the same materialized instance. A layout rewrite on the
+                    // owner cannot be patched as a pure translation.
+                    if !patch
+                        .nodes
+                        .keys()
+                        .all(|id| source.nodes.get(id) == resolved.nodes.get(id))
+                    {
+                        return None;
+                    }
+                    let damage = crate::dirty_region::resolved_leaf_pose_damage(
+                        resolved,
+                        &index.parents,
+                        &moves,
+                        fonts,
+                    )?;
+                    Some((moves, damage))
+                })
         };
         if let Some((moves, damage)) = nested_translation {
-            if self.apply_nested_instance_translation(patch, &moves)? { return Ok(damage); }
+            if self.apply_nested_instance_translation(patch, &moves)? {
+                return Ok(damage);
+            }
         }
         let source = self
             .source_doc
             .as_ref()
             .ok_or("Load document before applying a patch")?;
-        let baseline_bytes = self.source_doc_bytes.or_else(|| self.retained_source_size.as_ref().and_then(|r| r.bytes_for(source)));
-        let local = baseline_bytes.map(|bytes| patch.apply_local_with_size(source, bytes)).transpose()
-            .map_err(|e| e.to_string())?.flatten();
-        let applied = match local { Some(applied) => applied, None => patch.apply_with_size(source).map_err(|e| e.to_string())? };
+        let baseline_bytes = self.source_doc_bytes.or_else(|| {
+            self.retained_source_size
+                .as_ref()
+                .and_then(|r| r.bytes_for(source))
+        });
+        let local = baseline_bytes
+            .map(|bytes| patch.apply_local_with_size(source, bytes))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        let applied = match local {
+            Some(applied) => applied,
+            None => patch.apply_with_size(source).map_err(|e| e.to_string())?,
+        };
         let next = applied.document();
         let keep_pixels = export_metadata_keeps_pixels(source, next, patch);
         if keep_pixels {
@@ -1434,32 +1759,67 @@ impl Engine {
         } else {
             None
         };
-        let mut damage = if retained_paint.as_ref().is_some_and(|(dirty, _)| dirty.is_empty()) {
+        let mut damage = if retained_paint
+            .as_ref()
+            .is_some_and(|(dirty, _)| dirty.is_empty())
+        {
             // Certify once from resolved placement. The exact material proof
             // preserves geometry, effect support and optical isolation.
-            crate::dirty_region::resolved_material_damage(self.doc.as_ref().unwrap(), patch, &self.fonts)
+            crate::dirty_region::resolved_material_damage(
+                self.doc.as_ref().unwrap(),
+                patch,
+                &self.fonts,
+            )
         } else {
             crate::dirty_region::patch_damage_with_fonts(source, next, patch, &self.fonts)
         };
-        let in_sketch_mask_chain = patch.nodes.iter().any(|(id, node)|
-            self.render_index.as_ref().is_some_and(|i| i.in_sketch_mask_chain(id))
-                || node.as_ref().is_some_and(|n| crate::sketch_masks::starts(n) || crate::sketch_fade::active(n)));
+        let in_sketch_mask_chain = patch.nodes.iter().any(|(id, node)| {
+            self.render_index
+                .as_ref()
+                .is_some_and(|i| i.in_sketch_mask_chain(id))
+                || node.as_ref().is_some_and(|n| {
+                    crate::sketch_masks::starts(n) || crate::sketch_fade::active(n)
+                })
+        });
         if in_sketch_mask_chain && !(damage.full && damage.reason != Some("masked-chain")) {
             // A page-root mask still has no finite container. Glass and other
             // unbounded proofs stay full. A nested chain repaints its owner
             // subtree, including backdrop readers that actually intersect it.
             // The mask projection itself is still rebuilt below.
-            let local = (!damage.full).then(|| {
-                let index = self.render_index.as_ref()?;
-                if !crate::sketch_masks::stable_consumer_translation(source, &index.parents, patch) { return None; }
-                let (id, moved) = patch.nodes.first_key_value()?;
-                let resolved = self.doc.as_ref()?;
-                if resolved.nodes.get(id)?.transform != source.nodes.get(id)?.transform { return None; }
-                crate::dirty_region::resolved_mask_consumer_damage(resolved, id, moved.as_ref()?.transform, &self.fonts)
-            }).flatten();
-            damage = local.or_else(|| crate::dirty_region::sketch_mask_range(source, next, patch, &self.fonts)).unwrap_or(
-                crate::dirty_region::PatchDamage { full: true, reason: Some("masked-chain"),
-                    bounds: None, rects: None, translation_only: None });
+            let local = (!damage.full)
+                .then(|| {
+                    let index = self.render_index.as_ref()?;
+                    if !crate::sketch_masks::stable_consumer_translation(
+                        source,
+                        &index.parents,
+                        patch,
+                    ) {
+                        return None;
+                    }
+                    let (id, moved) = patch.nodes.first_key_value()?;
+                    let resolved = self.doc.as_ref()?;
+                    if resolved.nodes.get(id)?.transform != source.nodes.get(id)?.transform {
+                        return None;
+                    }
+                    crate::dirty_region::resolved_mask_consumer_damage(
+                        resolved,
+                        id,
+                        moved.as_ref()?.transform,
+                        &self.fonts,
+                    )
+                })
+                .flatten();
+            damage = local
+                .or_else(|| {
+                    crate::dirty_region::sketch_mask_range(source, next, patch, &self.fonts)
+                })
+                .unwrap_or(crate::dirty_region::PatchDamage {
+                    full: true,
+                    reason: Some("masked-chain"),
+                    bounds: None,
+                    rects: None,
+                    translation_only: None,
+                });
         }
         if crate::repeat::has_repeats(source) || crate::repeat::has_repeats(next) {
             let repeat_disjoint = patch.fields.is_empty()
@@ -1471,23 +1831,42 @@ impl Engine {
                     })
                 })
                 && self.doc.as_ref().is_some_and(|resolved| {
-                    !resolved.nodes.values().any(|n| n.repeat_origin.is_some() && n.backdrop_effect().is_some())
+                    !resolved
+                        .nodes
+                        .values()
+                        .any(|n| n.repeat_origin.is_some() && n.backdrop_effect().is_some())
                 });
             if !repeat_disjoint {
-                damage.full = true; damage.reason = Some("repeat-derived-scene"); damage.bounds = None; damage.rects = None;
+                damage.full = true;
+                damage.reason = Some("repeat-derived-scene");
+                damage.bounds = None;
+                damage.rects = None;
             }
         }
-        if translation && !in_sketch_mask_chain && !damage.full &&
-            let Some((native_zoom, display_damage)) = display_damage &&
-            damage.rects.as_ref().is_some_and(|rects| rects.len() > 2) && patch.nodes.len() == 1
+        if translation
+            && !in_sketch_mask_chain
+            && !damage.full
+            && let Some((native_zoom, display_damage)) = display_damage
+            && damage.rects.as_ref().is_some_and(|rects| rects.len() > 2)
+            && patch.nodes.len() == 1
             && let Some((id, Some(moved))) = patch.nodes.first_key_value()
             && let (Some(resolved), Some(index)) = (&self.doc, &self.render_index)
         {
-            let resolved_moved = source.nodes.get(id).zip(resolved.nodes.get(id))
-                .and_then(|(old, derived)| Self::resolved_pose_transform(old, moved, derived, false))
+            let resolved_moved = source
+                .nodes
+                .get(id)
+                .zip(resolved.nodes.get(id))
+                .and_then(|(old, derived)| {
+                    Self::resolved_pose_transform(old, moved, derived, false)
+                })
                 .unwrap_or(moved.transform);
             *display_damage = crate::dirty_region::analytic_display_damage(
-                resolved, &index.parents, id, resolved_moved, native_zoom, &self.fonts,
+                resolved,
+                &index.parents,
+                id,
+                resolved_moved,
+                native_zoom,
+                &self.fonts,
             );
         }
         // A proven rigid translation does not change local layout, shaped text,
@@ -1500,18 +1879,34 @@ impl Engine {
             self.clear_settled_cuts();
             for (id, node) in &patch.nodes {
                 let moved = node.as_ref().expect("validated translation");
-                let transform = source.nodes.get(id).zip(self.doc.as_ref().and_then(|doc| doc.nodes.get(id)))
-                    .and_then(|(old, derived)| Self::resolved_pose_transform(old, moved, derived, false))
+                let transform = source
+                    .nodes
+                    .get(id)
+                    .zip(self.doc.as_ref().and_then(|doc| doc.nodes.get(id)))
+                    .and_then(|(old, derived)| {
+                        Self::resolved_pose_transform(old, moved, derived, false)
+                    })
                     .unwrap_or(moved.transform);
-                self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().transform = transform;
+                self.doc
+                    .as_mut()
+                    .unwrap()
+                    .nodes
+                    .get_mut(id)
+                    .unwrap()
+                    .transform = transform;
                 if let Some(base) = &mut self.text_base {
-                    if let Some(node) = base.nodes.get_mut(id) { node.transform = transform; }
+                    if let Some(node) = base.nodes.get_mut(id) {
+                        node.transform = transform;
+                    }
                 }
             }
             let (next, next_bytes) = applied.into_parts();
             self.source_doc = Some(SharedDocument::from_edit(next));
             self.source_doc_bytes = None;
-            self.retained_source_size = Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(), next_bytes));
+            self.retained_source_size = Some(RetainedSourceSize::new(
+                self.source_doc.as_ref().unwrap(),
+                next_bytes,
+            ));
             let prior_revision = self.geo_revision;
             self.geo_revision += 1;
             let parents = &self.render_index.as_ref().unwrap().parents;
@@ -1520,14 +1915,30 @@ impl Engine {
                 && cache.revision == prior_revision
                 && let Some(support) = Arc::get_mut(&mut cache.index)
             {
-                support.invalidate_transforms(self.doc.as_ref().unwrap(), patch.nodes.keys(), parents);
+                support.invalidate_transforms(
+                    self.doc.as_ref().unwrap(),
+                    patch.nodes.keys(),
+                    parents,
+                );
                 cache.revision = self.geo_revision;
             }
             if let Some(pcache) = &mut self.page_support {
-                pcache.invalidate_nodes(prior_revision, self.geo_revision, patch.nodes.keys(), parents, false);
+                pcache.invalidate_nodes(
+                    prior_revision,
+                    self.geo_revision,
+                    patch.nodes.keys(),
+                    parents,
+                    false,
+                );
             }
             if let Some(cache) = &mut self.camera_prepare {
-                cache.translated(self.doc.as_ref().unwrap(), patch.nodes.keys().cloned(), self.geo_revision, parents, None);
+                cache.translated(
+                    self.doc.as_ref().unwrap(),
+                    patch.nodes.keys().cloned(),
+                    self.geo_revision,
+                    parents,
+                    None,
+                );
             }
             let pose_ids: Vec<String> = patch.nodes.keys().cloned().collect();
             self.note_pose_ids(&pose_ids);
@@ -1537,20 +1948,29 @@ impl Engine {
             self.clear_settled_cuts();
             for id in patch.nodes.keys() {
                 let node = &next.nodes[id];
-                crate::derived_invalidation::apply_paint(self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap(), node);
+                crate::derived_invalidation::apply_paint(
+                    self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap(),
+                    node,
+                );
                 if let Some(base) = &mut self.text_base {
-                    if let Some(target) = base.nodes.get_mut(id) { crate::derived_invalidation::apply_paint(target, node); }
+                    if let Some(target) = base.nodes.get_mut(id) {
+                        crate::derived_invalidation::apply_paint(target, node);
+                    }
                 }
             }
             let (next, next_bytes) = applied.into_parts();
             self.source_doc = Some(SharedDocument::from_edit(next));
             self.source_doc_bytes = None;
-            self.retained_source_size = Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(), next_bytes));
+            self.retained_source_size = Some(RetainedSourceSize::new(
+                self.source_doc.as_ref().unwrap(),
+                next_bytes,
+            ));
             let prior_revision = self.geo_revision;
             self.geo_revision += 1;
             let parents = &self.render_index.as_ref().unwrap().parents;
             if focus_only {
-                self.camera_residency.retain_zoom_focus(prior_revision, self.geo_revision);
+                self.camera_residency
+                    .retain_zoom_focus(prior_revision, self.geo_revision);
                 if let Some(support) = &mut self.world_support
                     && support.revision == prior_revision
                 {
@@ -1562,20 +1982,40 @@ impl Engine {
                     pcache.revision = self.geo_revision;
                 }
             } else if let Some(pcache) = &mut self.page_support {
-                pcache.invalidate_nodes(prior_revision, self.geo_revision, patch.nodes.keys(), parents, true);
+                pcache.invalidate_nodes(
+                    prior_revision,
+                    self.geo_revision,
+                    patch.nodes.keys(),
+                    parents,
+                    true,
+                );
             }
             if let Some(cache) = &mut self.camera_prepare {
                 if !bounds_dirty.is_empty() {
-                    cache.translated(self.doc.as_ref().unwrap(), bounds_dirty.iter().cloned(), self.geo_revision, parents, None);
+                    cache.translated(
+                        self.doc.as_ref().unwrap(),
+                        bounds_dirty.iter().cloned(),
+                        self.geo_revision,
+                        parents,
+                        None,
+                    );
                 }
-                cache.paint_changed(self.geo_revision,self.doc.as_ref().unwrap(),patch.nodes.keys().cloned(),parents,focus_only);
+                cache.paint_changed(
+                    self.geo_revision,
+                    self.doc.as_ref().unwrap(),
+                    patch.nodes.keys().cloned(),
+                    parents,
+                    focus_only,
+                );
             }
             if bounds_dirty.is_empty() {
                 self.cpu_geometry.retag(self.geo_revision);
             } else {
                 self.note_pose_ids(&bounds_dirty);
             }
-        } else if !damage.full && let Some(fragment_ids) = retained_reorder {
+        } else if !damage.full
+            && let Some(fragment_ids) = retained_reorder
+        {
             self.pose_prefix = None;
             self.clear_settled_cuts();
             if patch.fields.contains_key("pages") {
@@ -1586,7 +2026,13 @@ impl Engine {
             }
             for id in patch.nodes.keys() {
                 let next_children = next.nodes[id].children.clone();
-                self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().children = next_children.clone();
+                self.doc
+                    .as_mut()
+                    .unwrap()
+                    .nodes
+                    .get_mut(id)
+                    .unwrap()
+                    .children = next_children.clone();
                 if let Some(base) = &mut self.text_base
                     && let Some(target) = base.nodes.get_mut(id)
                 {
@@ -1596,7 +2042,10 @@ impl Engine {
             let (next, next_bytes) = applied.into_parts();
             self.source_doc = Some(SharedDocument::from_edit(next));
             self.source_doc_bytes = None;
-            self.retained_source_size = Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(), next_bytes));
+            self.retained_source_size = Some(RetainedSourceSize::new(
+                self.source_doc.as_ref().unwrap(),
+                next_bytes,
+            ));
             let prior_revision = self.geo_revision;
             self.geo_revision += 1;
             if let Some(support) = &mut self.world_support
@@ -1614,7 +2063,9 @@ impl Engine {
                 cache.children_reordered(self.geo_revision, fragment_ids.into_iter(), parents);
             }
             self.cpu_geometry.retag(self.geo_revision);
-        } else if !damage.full && let Some(proof) = pose {
+        } else if !damage.full
+            && let Some(proof) = pose
+        {
             // Leaf certificates decline when any backdrop shares the page, even
             // if the patch damage above is already a finite union. The pose
             // proof still says layout, masks and components do not move, so
@@ -1624,11 +2075,17 @@ impl Engine {
             drop(applied);
             self.apply_retained_pose(proof)?;
             if let Some(bytes) = self.source_doc_bytes.take() {
-                self.retained_source_size = Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(), bytes));
+                self.retained_source_size = Some(RetainedSourceSize::new(
+                    self.source_doc.as_ref().unwrap(),
+                    bytes,
+                ));
             }
         } else {
             let retain_index = crate::render_index::RenderIndex::preserved_by(source, patch);
-            self.install_document_policy(DocumentInstall::Patch { applied, retain_index })?;
+            self.install_document_policy(DocumentInstall::Patch {
+                applied,
+                retain_index,
+            })?;
         }
         Ok(damage)
     }
@@ -1676,11 +2133,18 @@ impl Engine {
         self.source_doc_bytes = None;
         self.source_doc = Some(source);
     }
-    fn repeat_disjoint_node(doc: &Document, parents: &crate::render_index::Parents, id: &str) -> bool {
+    fn repeat_disjoint_node(
+        doc: &Document,
+        parents: &crate::render_index::Parents,
+        id: &str,
+    ) -> bool {
         if doc.nodes.get(id).is_none_or(|n| n.repeat.is_some()) {
             return false;
         }
-        if parents.ancestors(id).any(|anc| doc.nodes.get(anc).is_none_or(|n| n.repeat.is_some())) {
+        if parents
+            .ancestors(id)
+            .any(|anc| doc.nodes.get(anc).is_none_or(|n| n.repeat.is_some()))
+        {
             return false;
         }
         let mut stack = vec![id];
@@ -1690,7 +2154,9 @@ impl Engine {
             if visited > 1024 {
                 return false;
             }
-            let Some(node) = doc.nodes.get(cur) else { return false; };
+            let Some(node) = doc.nodes.get(cur) else {
+                return false;
+            };
             if node.repeat.is_some() {
                 return false;
             }
@@ -1701,7 +2167,9 @@ impl Engine {
         true
     }
     fn has_active_variable_bindings(bindings: &std::collections::BTreeMap<String, String>) -> bool {
-        bindings.keys().any(|k| crate::design_system::valid_property(k))
+        bindings
+            .keys()
+            .any(|k| crate::design_system::valid_property(k))
     }
     fn retainable_child_reorder(
         &self,
@@ -1714,8 +2182,11 @@ impl Engine {
         if index.has_spatial {
             return None;
         }
-        if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
-            || !source.animations.is_empty() || !next.animations.is_empty()
+        if self.layout_dirty
+            || self.animation_base.is_some()
+            || self.animation_sample.is_some()
+            || !source.animations.is_empty()
+            || !next.animations.is_empty()
         {
             return None;
         }
@@ -1728,16 +2199,25 @@ impl Engine {
             }
             let mut displaced_roots = Vec::new();
             for ((bp, ap), rp) in source.pages.iter().zip(&next.pages).zip(&resolved.pages) {
-                if bp.id != ap.id || bp.name != ap.name || bp.background != ap.background || bp.children != rp.children {
+                if bp.id != ap.id
+                    || bp.name != ap.name
+                    || bp.background != ap.background
+                    || bp.children != rp.children
+                {
                     return None;
                 }
                 if bp.children == ap.children {
                     continue;
                 }
-                let displaced = crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children)?;
+                let displaced = crate::dirty_region::displaced_child_permutation_ids(
+                    &bp.children,
+                    &ap.children,
+                )?;
                 if displaced.is_empty()
                     || bp.children.iter().any(|cid| {
-                        source.nodes.get(cid).is_none_or(|n| n.mask || n.mask_chain.is_some() || crate::sketch_fade::active(n))
+                        source.nodes.get(cid).is_none_or(|n| {
+                            n.mask || n.mask_chain.is_some() || crate::sketch_fade::active(n)
+                        })
                     })
                 {
                     return None;
@@ -1753,14 +2233,23 @@ impl Engine {
         let next_node = next_node.as_ref()?;
         let old_node = source.nodes.get(parent_id)?;
         let derived_parent = resolved.nodes.get(parent_id)?;
-        if index.has_repeats && (derived_parent.repeat_origin.is_some() || !Self::repeat_disjoint_node(source, &index.parents, parent_id)) {
+        if index.has_repeats
+            && (derived_parent.repeat_origin.is_some()
+                || !Self::repeat_disjoint_node(source, &index.parents, parent_id))
+        {
             return None;
         }
         if index.in_sketch_mask_chain(parent_id) || old_node.children != derived_parent.children {
             return None;
         }
-        if old_node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
-            || next_node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+        if old_node
+            .layout
+            .as_ref()
+            .is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || next_node
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.mode != crate::layout::Flow::None)
             || crate::sketch_smart_layout::has_model(source, old_node)
             || crate::sketch_smart_layout::has_model(next, next_node)
             || old_node.boolean_operation.is_some()
@@ -1773,16 +2262,25 @@ impl Engine {
         }
         for anc in index.parents.ancestors(parent_id) {
             let anc_node = source.nodes.get(anc)?;
-            if anc_node.component.is_some() || anc_node.component_set || anc_node.boolean_operation.is_some() {
+            if anc_node.component.is_some()
+                || anc_node.component_set
+                || anc_node.boolean_operation.is_some()
+            {
                 return None;
             }
         }
-        let displaced = crate::dirty_region::displaced_child_permutation_ids(&old_node.children, &next_node.children)?;
+        let displaced = crate::dirty_region::displaced_child_permutation_ids(
+            &old_node.children,
+            &next_node.children,
+        )?;
         if displaced.is_empty()
             || displaced.iter().any(|cid| {
                 index.in_sketch_mask_chain(cid)
                     || source.nodes.get(cid).is_none_or(|n| {
-                        n.mask || n.mask_chain.is_some() || crate::sketch_masks::starts(n) || crate::sketch_fade::active(n)
+                        n.mask
+                            || n.mask_chain.is_some()
+                            || crate::sketch_masks::starts(n)
+                            || crate::sketch_fade::active(n)
                     })
             })
         {
@@ -1795,37 +2293,66 @@ impl Engine {
         }
         Some(vec![parent_id.clone()])
     }
-    fn retainable_paint_changes(&self, patch: &crate::editing::DocumentPatch) -> Option<(Vec<String>, bool)> {
+    fn retainable_paint_changes(
+        &self,
+        patch: &crate::editing::DocumentPatch,
+    ) -> Option<(Vec<String>, bool)> {
         let source = self.source_doc.as_ref()?;
         let resolved = self.doc.as_ref()?;
         let index = self.render_index.as_ref()?;
-        if index.has_repeats || index.has_spatial { return None; }
-        if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
+        if index.has_repeats || index.has_spatial {
+            return None;
+        }
+        if self.layout_dirty
+            || self.animation_base.is_some()
+            || self.animation_sample.is_some()
             || !source.animations.is_empty()
-            || !patch.fields.is_empty() || patch.nodes.is_empty() { return None; }
+            || !patch.fields.is_empty()
+            || patch.nodes.is_empty()
+        {
+            return None;
+        }
         let mut bounds = Vec::new();
         let mut focus_only = true;
         for (id, next) in &patch.nodes {
-            if index.in_sketch_mask_chain(id) { return None; }
+            if index.in_sketch_mask_chain(id) {
+                return None;
+            }
             let (old, next) = (source.nodes.get(id)?, next.as_ref()?);
             let derived = resolved.nodes.get(id)?;
             // Shared styles/bindings are rejected below. Font-source metadata
             // elsewhere in a real imported document must not disable this
             // local proof. Check the actual material before retaining it.
-            if derived.fills != old.fills || derived.opacity != old.opacity || derived.effects != old.effects
-                || derived.strokes != old.strokes { return None; }
+            if derived.fills != old.fills
+                || derived.opacity != old.opacity
+                || derived.effects != old.effects
+                || derived.strokes != old.strokes
+            {
+                return None;
+            }
             let change = crate::derived_invalidation::paint_change(old, next)?;
             let edited_id = id.as_str();
             for id in std::iter::once(edited_id).chain(index.parents.ancestors(edited_id)) {
                 let node = source.nodes.get(id)?;
                 if Self::has_active_variable_bindings(&node.bindings)
-                    || (id == edited_id && (node.bindings.contains_key("sketchSourceGradients") || node.bindings.contains_key("sketchSourceBlur")))
-                    || !node.style_refs.is_empty() || !node.variable_modes.is_empty()
-                    || node.component.is_some() || node.component_set || node.instance.is_some()
-                    || node.instance_origin.is_some() || node.component_key.is_some()
-                    || node.boolean_operation.is_some() { return None; }
+                    || (id == edited_id
+                        && (node.bindings.contains_key("sketchSourceGradients")
+                            || node.bindings.contains_key("sketchSourceBlur")))
+                    || !node.style_refs.is_empty()
+                    || !node.variable_modes.is_empty()
+                    || node.component.is_some()
+                    || node.component_set
+                    || node.instance.is_some()
+                    || node.instance_origin.is_some()
+                    || node.component_key.is_some()
+                    || node.boolean_operation.is_some()
+                {
+                    return None;
+                }
             }
-            if change == crate::derived_invalidation::PaintChange::Bounds { bounds.push(id.clone()); }
+            if change == crate::derived_invalidation::PaintChange::Bounds {
+                bounds.push(id.clone());
+            }
             focus_only &= change == crate::derived_invalidation::PaintChange::ZoomFocus;
         }
         Some((bounds, focus_only))
@@ -1834,109 +2361,216 @@ impl Engine {
     /// (rotation/scale): the moved subtree's prepared entries and aggregate
     /// ancestor bounds are always rebuilt, so only translation-specific cache
     /// retention (camera metadata) differs, which the caller invalidates.
-    fn inert_boolean_pose(&self, patch:&crate::editing::DocumentPatch) -> bool {
-        if patch.nodes.len()!=1 || !patch.fields.is_empty() || self.source_compile_context.is_some() { return false; }
-        let (id,next)=patch.nodes.first_key_value().unwrap();
-        let (Some(next),Some(index),Some(resolved))=(next,&self.render_index,&self.doc) else {return false;};
-        let Some(parent)=index.parents.ancestors(id).next() else {return false;};
-        resolved.nodes.get(parent).is_some_and(|n| n.boolean_operation.is_some()) &&
-            self.can_retain_pose(patch,true,true) && crate::curve_boolean::operand_keeps_outline(resolved,parent,id,next.transform)
+    fn inert_boolean_pose(&self, patch: &crate::editing::DocumentPatch) -> bool {
+        if patch.nodes.len() != 1
+            || !patch.fields.is_empty()
+            || self.source_compile_context.is_some()
+        {
+            return false;
+        }
+        let (id, next) = patch.nodes.first_key_value().unwrap();
+        let (Some(next), Some(index), Some(resolved)) = (next, &self.render_index, &self.doc)
+        else {
+            return false;
+        };
+        let Some(parent) = index.parents.ancestors(id).next() else {
+            return false;
+        };
+        resolved
+            .nodes
+            .get(parent)
+            .is_some_and(|n| n.boolean_operation.is_some())
+            && self.can_retain_pose(patch, true, true)
+            && crate::curve_boolean::operand_keeps_outline(resolved, parent, id, next.transform)
     }
     fn can_retain_interaction(&self, patch: &crate::editing::DocumentPatch, affine: bool) -> bool {
-        self.can_retain_pose(patch,affine,false)
+        self.can_retain_pose(patch, affine, false)
     }
     /// Exact resolved transform for a retained node pose. Ordinary nodes keep
     /// authored size and transform untouched. A rigidly translated standalone
     /// `Hug` text leaf retains its measured intrinsic size and reproduces the
     /// exact IEEE-754 horizontal anchor shift from `layout.rs::resize` when the
     /// same formula reproduces `derived.transform` from `old.transform`.
-    fn resolved_pose_transform(old: &Node, next: &Node, derived: &Node, affine: bool) -> Option<Transform> {
-        let same_bits = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+    fn resolved_pose_transform(
+        old: &Node,
+        next: &Node,
+        derived: &Node,
+        affine: bool,
+    ) -> Option<Transform> {
+        let same_bits =
+            |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
         let changes_linear = old.transform.0[..4] != next.transform.0[..4];
-        if !affine && changes_linear { return None; }
+        if !affine && changes_linear {
+            return None;
+        }
         if derived.transform == old.transform
             && next.width.to_bits() == derived.width.to_bits()
             && next.height.to_bits() == derived.height.to_bits()
         {
             return Some(next.transform);
         }
-        if !same_bits(&old.transform.0[..4], &next.transform.0[..4]) || old.kind != "text" || !old.children.is_empty()
+        if !same_bits(&old.transform.0[..4], &next.transform.0[..4])
+            || old.kind != "text"
+            || !old.children.is_empty()
             || !same_bits(&derived.transform.0[..4], &old.transform.0[..4])
-            || old.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
-            || old.text_path.is_some() || old.board.is_some()
+            || old
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || old.text_path.is_some()
+            || old.board.is_some()
         {
             return None;
         }
         let sizing = old.sizing.as_ref()?;
-        if (sizing.width != crate::layout::SizeMode::Hug && sizing.height != crate::layout::SizeMode::Hug)
-            || matches!(sizing.width, crate::layout::SizeMode::Fill | crate::layout::SizeMode::Relative)
-            || matches!(sizing.height, crate::layout::SizeMode::Fill | crate::layout::SizeMode::Relative)
+        if (sizing.width != crate::layout::SizeMode::Hug
+            && sizing.height != crate::layout::SizeMode::Hug)
+            || matches!(
+                sizing.width,
+                crate::layout::SizeMode::Fill | crate::layout::SizeMode::Relative
+            )
+            || matches!(
+                sizing.height,
+                crate::layout::SizeMode::Fill | crate::layout::SizeMode::Relative
+            )
         {
             return None;
         }
-        if derived.sizing != old.sizing || derived.constraints != old.constraints
-            || derived.text != old.text || derived.text_style != old.text_style
+        if derived.sizing != old.sizing
+            || derived.constraints != old.constraints
+            || derived.text != old.text
+            || derived.text_style != old.text_style
             || derived.font_size.to_bits() != old.font_size.to_bits()
-            || !derived.width.is_finite() || derived.width <= 0.
-            || !derived.height.is_finite() || derived.height <= 0.
+            || !derived.width.is_finite()
+            || derived.width <= 0.
+            || !derived.height.is_finite()
+            || derived.height <= 0.
         {
             return None;
         }
         let s = old.sizing_value();
         if derived.width.to_bits() != derived.width.clamp(s.min_width, s.max_width).to_bits()
-            || derived.height.to_bits() != derived.height.clamp(s.min_height, s.max_height).to_bits()
+            || derived.height.to_bits()
+                != derived.height.clamp(s.min_height, s.max_height).to_bits()
         {
             return None;
         }
         let w0 = old.width.clamp(s.min_width, s.max_width);
         let anchor = crate::layout::text_anchor_factor(old);
-        let shift0 = if s.width == crate::layout::SizeMode::Hug { (old.width - w0) * anchor } else { 0. };
-        let shift1 = if s.width == crate::layout::SizeMode::Hug { (w0 - derived.width) * anchor } else { 0. };
+        let shift0 = if s.width == crate::layout::SizeMode::Hug {
+            (old.width - w0) * anchor
+        } else {
+            0.
+        };
+        let shift1 = if s.width == crate::layout::SizeMode::Hug {
+            (w0 - derived.width) * anchor
+        } else {
+            0.
+        };
         let apply_shifts = |mut t: Transform| {
-            if shift0 != 0. { t.0[4] += t.0[0] * shift0; t.0[5] += t.0[1] * shift0; }
-            if shift1 != 0. { t.0[4] += t.0[0] * shift1; t.0[5] += t.0[1] * shift1; }
+            if shift0 != 0. {
+                t.0[4] += t.0[0] * shift0;
+                t.0[5] += t.0[1] * shift0;
+            }
+            if shift1 != 0. {
+                t.0[4] += t.0[0] * shift1;
+                t.0[5] += t.0[1] * shift1;
+            }
             t
         };
         let witness = apply_shifts(old.transform);
-        if !same_bits(&witness.0, &derived.transform.0) { return None; }
+        if !same_bits(&witness.0, &derived.transform.0) {
+            return None;
+        }
         let resolved_next = apply_shifts(next.transform);
-        if !resolved_next.0.iter().all(|v| v.is_finite()) { return None; }
+        if !resolved_next.0.iter().all(|v| v.is_finite()) {
+            return None;
+        }
         Some(resolved_next)
     }
-    fn can_retain_pose(&self, patch:&crate::editing::DocumentPatch, affine:bool, checked_boolean:bool) -> bool {
-        let (Some(source), Some(resolved)) = (&self.source_doc, &self.doc) else { return false; };
-        let Some(index) = &self.render_index else { return false; };
-        if index.has_spatial { return false; }
-        if index.has_repeats && !patch.nodes.iter().all(|(id, next)| {
-            next.as_ref().is_some_and(|n| n.repeat.is_none())
-                && resolved.nodes.get(id).is_some_and(|d| d.repeat_origin.is_none())
-                && Self::repeat_disjoint_node(source, &index.parents, id)
-        }) {
+    fn can_retain_pose(
+        &self,
+        patch: &crate::editing::DocumentPatch,
+        affine: bool,
+        checked_boolean: bool,
+    ) -> bool {
+        let (Some(source), Some(resolved)) = (&self.source_doc, &self.doc) else {
+            return false;
+        };
+        let Some(index) = &self.render_index else {
+            return false;
+        };
+        if index.has_spatial {
             return false;
         }
-        if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
-            || !source.animations.is_empty() || !patch.fields.is_empty() || patch.nodes.is_empty()
-            || index.has_connectors || index.has_instance_slots { return false; }
+        if index.has_repeats
+            && !patch.nodes.iter().all(|(id, next)| {
+                next.as_ref().is_some_and(|n| n.repeat.is_none())
+                    && resolved
+                        .nodes
+                        .get(id)
+                        .is_some_and(|d| d.repeat_origin.is_none())
+                    && Self::repeat_disjoint_node(source, &index.parents, id)
+            })
+        {
+            return false;
+        }
+        if self.layout_dirty
+            || self.animation_base.is_some()
+            || self.animation_sample.is_some()
+            || !source.animations.is_empty()
+            || !patch.fields.is_empty()
+            || patch.nodes.is_empty()
+            || index.has_connectors
+            || index.has_instance_slots
+        {
+            return false;
+        }
         let parents = &index.parents;
         patch.nodes.iter().all(|(id, next)| {
-            let (Some(old), Some(next), Some(derived)) = (source.nodes.get(id), next, resolved.nodes.get(id)) else { return false; };
+            let (Some(old), Some(next), Some(derived)) =
+                (source.nodes.get(id), next, resolved.nodes.get(id))
+            else {
+                return false;
+            };
             let changes_linear_transform = old.transform.0[..4] != next.transform.0[..4];
-            if index.in_sketch_mask_chain(id) &&
-                !crate::sketch_masks::stable_consumer_translation(source, parents, patch) &&
-                !crate::sketch_masks::stable_mask_owner_pose(
-                    source, resolved, parents, &index.sketch_mask_owners, id,
-                ) &&
-                (patch.nodes.len() != 1 || !crate::sketch_masks::stable_bitmap_pose(
-                    source, resolved, parents, id, affine && changes_linear_transform,
-                )) {
+            if index.in_sketch_mask_chain(id)
+                && !crate::sketch_masks::stable_consumer_translation(source, parents, patch)
+                && !crate::sketch_masks::stable_mask_owner_pose(
+                    source,
+                    resolved,
+                    parents,
+                    &index.sketch_mask_owners,
+                    id,
+                )
+                && (patch.nodes.len() != 1
+                    || !crate::sketch_masks::stable_bitmap_pose(
+                        source,
+                        resolved,
+                        parents,
+                        id,
+                        affine && changes_linear_transform,
+                    ))
+            {
                 return false;
             }
-            let Some(resolved_transform) = Self::resolved_pose_transform(old, next, derived, affine) else { return false; };
+            let Some(resolved_transform) =
+                Self::resolved_pose_transform(old, next, derived, affine)
+            else {
+                return false;
+            };
             let hug_text_resolved = next.width.to_bits() != derived.width.to_bits()
                 || next.height.to_bits() != derived.height.to_bits()
-                || resolved_transform.0.iter().zip(next.transform.0).any(|(a, b)| a.to_bits() != b.to_bits());
-            let mut translated = old.clone(); translated.transform = next.transform;
-            if translated != *next { return false; }
+                || resolved_transform
+                    .0
+                    .iter()
+                    .zip(next.transform.0)
+                    .any(|(a, b)| a.to_bits() != b.to_bits());
+            let mut translated = old.clone();
+            translated.transform = next.transform;
+            if translated != *next {
+                return false;
+            }
             for id in std::iter::once(id.as_str()).chain(parents.ancestors(id)) {
                 let node = &source.nodes[id];
                 // A boolean group's resolved outline lives in its local space and
@@ -1952,35 +2586,74 @@ impl Engine {
                 // Generated layers, slots, definitions, and component keys
                 // still take the resolver.
                 let top_level_instance = id == old.id
-                    && node.instance.as_ref().is_some_and(|spec| spec.slot_contents.is_empty())
-                    && node.instance_origin.is_none() && node.component.is_none() && !node.component_set
-                    && node.component_key.is_none() && node.style_refs.is_empty()
-                    && node.boolean_operation.is_none() && node.repeat.is_none() && node.connector.is_none();
+                    && node
+                        .instance
+                        .as_ref()
+                        .is_some_and(|spec| spec.slot_contents.is_empty())
+                    && node.instance_origin.is_none()
+                    && node.component.is_none()
+                    && !node.component_set
+                    && node.component_key.is_none()
+                    && node.style_refs.is_empty()
+                    && node.boolean_operation.is_none()
+                    && node.repeat.is_none()
+                    && node.connector.is_none();
                 let derived = &resolved.nodes[id];
                 let boolean_size_mismatch = node.boolean_operation.is_some()
-                    && (node.width.to_bits() != derived.width.to_bits() || node.height.to_bits() != derived.height.to_bits());
+                    && (node.width.to_bits() != derived.width.to_bits()
+                        || node.height.to_bits() != derived.height.to_bits());
                 if node.component.is_some()
-                    || node.component_set || node.instance_origin.is_some() || node.component_key.is_some()
+                    || node.component_set
+                    || node.instance_origin.is_some()
+                    || node.component_key.is_some()
                     || (node.instance.is_some() && !top_level_instance)
                     || (!checked_boolean && ancestor_boolean)
-                    || boolean_size_mismatch { return false; }
+                    || boolean_size_mismatch
+                {
+                    return false;
+                }
                 // Descendant local layout survives rigid movement. An ancestor
                 // flow/hug layout can reposition siblings and must resolve normally.
-                if id != old.id && (node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
-                    || node.sizing.as_ref().is_some_and(|s| s.width == crate::layout::SizeMode::Hug || s.height == crate::layout::SizeMode::Hug)
-                    || (hug_text_resolved && crate::sketch_smart_layout::has_model(source, node))) { return false; }
-                let parent = parents.ancestors(id).next().and_then(|id| resolved.nodes.get(id));
+                if id != old.id
+                    && (node
+                        .layout
+                        .as_ref()
+                        .is_some_and(|l| l.mode != crate::layout::Flow::None)
+                        || node.sizing.as_ref().is_some_and(|s| {
+                            s.width == crate::layout::SizeMode::Hug
+                                || s.height == crate::layout::SizeMode::Hug
+                        })
+                        || (hug_text_resolved
+                            && crate::sketch_smart_layout::has_model(source, node)))
+                {
+                    return false;
+                }
+                let parent = parents
+                    .ancestors(id)
+                    .next()
+                    .and_then(|id| resolved.nodes.get(id));
                 let is_page_root = index.page_roots.contains(id);
                 if id == old.id {
                     let mut candidate = next.clone();
                     candidate.width = derived.width;
                     candidate.height = derived.height;
                     candidate.transform = resolved_transform;
-                    if !crate::layout::pose_constraint_fixed(&candidate, parent, is_page_root) { return false; }
+                    if !crate::layout::pose_constraint_fixed(&candidate, parent, is_page_root) {
+                        return false;
+                    }
                 } else {
-                    if node.width.to_bits() != derived.width.to_bits() || node.height.to_bits() != derived.height.to_bits()
-                        || node.transform.0.iter().zip(derived.transform.0).any(|(a, b)| a.to_bits() != b.to_bits())
-                        || !crate::layout::pose_constraint_fixed(node, parent, is_page_root) { return false; }
+                    if node.width.to_bits() != derived.width.to_bits()
+                        || node.height.to_bits() != derived.height.to_bits()
+                        || node
+                            .transform
+                            .0
+                            .iter()
+                            .zip(derived.transform.0)
+                            .any(|(a, b)| a.to_bits() != b.to_bits())
+                        || !crate::layout::pose_constraint_fixed(node, parent, is_page_root)
+                    {
+                        return false;
+                    }
                 }
             }
             true
@@ -1996,103 +2669,211 @@ impl Engine {
     /// atomically.
     /// Local old/new support for a pose that has not been applied yet.
     /// `None` means the dependency proof did not close; callers keep a full redraw.
-    pub fn interaction_pose_damage(&self, transforms: &std::collections::BTreeMap<String, Transform>) -> Result<Option<crate::dirty_region::PatchDamage>, String> {
-        if transforms.is_empty() || transforms.len() > 256 { return Err("Invalid interaction transform count".into()); }
-        for transform in transforms.values() {
-            if !transform.0.iter().all(|value| value.is_finite()) { return Err("Non-finite interaction transform".into()); }
+    pub fn interaction_pose_damage(
+        &self,
+        transforms: &std::collections::BTreeMap<String, Transform>,
+    ) -> Result<Option<crate::dirty_region::PatchDamage>, String> {
+        if transforms.is_empty() || transforms.len() > 256 {
+            return Err("Invalid interaction transform count".into());
         }
-        let (Some(doc), Some(index)) = (&self.doc, &self.render_index) else { return Ok(None); };
-        let resolved_transforms: std::collections::BTreeMap<_, _> = transforms.iter().map(|(id, transform)| {
-            let resolved = self.source_doc.as_ref()
-                .and_then(|source| source.nodes.get(id).zip(doc.nodes.get(id)))
-                .and_then(|(old, derived)| {
-                    let mut next = old.clone();
-                    next.transform = *transform;
-                    Self::resolved_pose_transform(old, &next, derived, true)
-                })
-                .unwrap_or(*transform);
-            (id.clone(), resolved)
-        }).collect();
-        Ok(crate::dirty_region::resolved_leaf_pose_damage(doc, &index.parents, &resolved_transforms, &self.fonts))
+        for transform in transforms.values() {
+            if !transform.0.iter().all(|value| value.is_finite()) {
+                return Err("Non-finite interaction transform".into());
+            }
+        }
+        let (Some(doc), Some(index)) = (&self.doc, &self.render_index) else {
+            return Ok(None);
+        };
+        let resolved_transforms: std::collections::BTreeMap<_, _> = transforms
+            .iter()
+            .map(|(id, transform)| {
+                let resolved = self
+                    .source_doc
+                    .as_ref()
+                    .and_then(|source| source.nodes.get(id).zip(doc.nodes.get(id)))
+                    .and_then(|(old, derived)| {
+                        let mut next = old.clone();
+                        next.transform = *transform;
+                        Self::resolved_pose_transform(old, &next, derived, true)
+                    })
+                    .unwrap_or(*transform);
+                (id.clone(), resolved)
+            })
+            .collect();
+        Ok(crate::dirty_region::resolved_leaf_pose_damage(
+            doc,
+            &index.parents,
+            &resolved_transforms,
+            &self.fonts,
+        ))
     }
-    pub fn apply_interaction_transforms(&mut self, transforms: &std::collections::BTreeMap<String, Transform>) -> Result<bool, String> {
-        if transforms.is_empty() || transforms.len() > 256 { return Err("Invalid interaction transform count".into()); }
-        let source = self.source_doc.as_ref().ok_or("Load document before interaction")?;
+    pub fn apply_interaction_transforms(
+        &mut self,
+        transforms: &std::collections::BTreeMap<String, Transform>,
+    ) -> Result<bool, String> {
+        if transforms.is_empty() || transforms.len() > 256 {
+            return Err("Invalid interaction transform count".into());
+        }
+        let source = self
+            .source_doc
+            .as_ref()
+            .ok_or("Load document before interaction")?;
         let affine = transforms.iter().any(|(id, transform)| {
-            source.nodes.get(id).map(|old| old.transform.0[..4] != transform.0[..4]).unwrap_or(true)
+            source
+                .nodes
+                .get(id)
+                .map(|old| old.transform.0[..4] != transform.0[..4])
+                .unwrap_or(true)
         });
         let mut nodes = std::collections::BTreeMap::new();
         for (id, transform) in transforms {
-            let mut node = source.nodes.get(id).ok_or("Unknown interaction node")?.clone();
-            if !transform.0.iter().all(|v| v.is_finite()) { return Err("Non-finite interaction transform".into()); }
+            let mut node = source
+                .nodes
+                .get(id)
+                .ok_or("Unknown interaction node")?
+                .clone();
+            if !transform.0.iter().all(|v| v.is_finite()) {
+                return Err("Non-finite interaction transform".into());
+            }
             node.transform = *transform;
             nodes.insert(id.clone(), Some(node));
         }
-        let patch = crate::editing::DocumentPatch { nodes, fields: Default::default() };
-        let proof = self.retained_pose(&patch, affine).or_else(|| self.inert_boolean_pose(&patch)
-            .then_some(RetainedPose { patch: &patch, revision: self.geo_revision, affine }));
-        let Some(proof) = proof else { return Ok(false); };
+        let patch = crate::editing::DocumentPatch {
+            nodes,
+            fields: Default::default(),
+        };
+        let proof = self.retained_pose(&patch, affine).or_else(|| {
+            self.inert_boolean_pose(&patch).then_some(RetainedPose {
+                patch: &patch,
+                revision: self.geo_revision,
+                affine,
+            })
+        });
+        let Some(proof) = proof else {
+            return Ok(false);
+        };
         self.apply_retained_pose(proof)
     }
-    fn retained_pose<'a>(&self, patch: &'a crate::editing::DocumentPatch, allow_affine: bool) -> Option<RetainedPose<'a>> {
-        if !self.can_retain_interaction(patch, allow_affine) { return None; }
+    fn retained_pose<'a>(
+        &self,
+        patch: &'a crate::editing::DocumentPatch,
+        allow_affine: bool,
+    ) -> Option<RetainedPose<'a>> {
+        if !self.can_retain_interaction(patch, allow_affine) {
+            return None;
+        }
         let source = self.source_doc.as_ref()?;
-        let affine = patch.nodes.iter().any(|(id, next)| source.nodes[id].transform.0[..4] != next.as_ref().unwrap().transform.0[..4]);
-        Some(RetainedPose { patch, revision: self.geo_revision, affine })
+        let affine = patch.nodes.iter().any(|(id, next)| {
+            source.nodes[id].transform.0[..4] != next.as_ref().unwrap().transform.0[..4]
+        });
+        Some(RetainedPose {
+            patch,
+            revision: self.geo_revision,
+            affine,
+        })
     }
     fn apply_retained_pose(&mut self, proof: RetainedPose<'_>) -> Result<bool, String> {
-        if proof.revision != self.geo_revision { return Err("Pose proof no longer matches the document".into()); }
+        if proof.revision != self.geo_revision {
+            return Err("Pose proof no longer matches the document".into());
+        }
         let patch = proof.patch;
         let affine = proof.affine;
-        let source = self.source_doc.as_ref().ok_or("Load document before interaction")?;
-        let transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter()
-            .map(|(id, next)| (id.clone(), next.as_ref().unwrap().transform)).collect();
-        let resolved_transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter()
+        let source = self
+            .source_doc
+            .as_ref()
+            .ok_or("Load document before interaction")?;
+        let transforms: std::collections::BTreeMap<_, _> = patch
+            .nodes
+            .iter()
+            .map(|(id, next)| (id.clone(), next.as_ref().unwrap().transform))
+            .collect();
+        let resolved_transforms: std::collections::BTreeMap<_, _> = patch
+            .nodes
+            .iter()
             .map(|(id, next)| {
                 let next = next.as_ref().unwrap();
-                let resolved = self.doc.as_ref().and_then(|doc| doc.nodes.get(id))
-                    .and_then(|derived| Self::resolved_pose_transform(&source.nodes[id], next, derived, affine))
+                let resolved = self
+                    .doc
+                    .as_ref()
+                    .and_then(|doc| doc.nodes.get(id))
+                    .and_then(|derived| {
+                        Self::resolved_pose_transform(&source.nodes[id], next, derived, affine)
+                    })
                     .unwrap_or(next.transform);
                 (id.clone(), resolved)
-            }).collect();
-        source.validate_nodes(patch.nodes.iter().map(|(id,node)| (id,node.as_ref().unwrap())))?;
+            })
+            .collect();
+        source.validate_nodes(
+            patch
+                .nodes
+                .iter()
+                .map(|(id, node)| (id, node.as_ref().unwrap())),
+        )?;
         // The full apply already counted this exact, still-unchanged source.
         // Capacity is pinned for the process; keep node validation before this
         // point and the final adjusted-size admission below exactly as before.
         // Do not take the receipt until success: rejection must preserve it.
-        let mut bytes = match self.source_doc_bytes.or_else(||
-            self.retained_source_size.as_ref().and_then(|receipt| receipt.bytes_for(source))) {
+        let mut bytes = match self.source_doc_bytes.or_else(|| {
+            self.retained_source_size
+                .as_ref()
+                .and_then(|receipt| receipt.bytes_for(source))
+        }) {
             Some(bytes) => bytes,
             None => crate::editing::serialized_document_size(source).map_err(|e| e.to_string())?,
         };
         for (id, next) in &patch.nodes {
             // Only the always-serialized transform changes in this validated
             // lane; every other byte of the node is identical.
-            bytes = bytes - crate::editing::serialized_size(&source.nodes[id].transform).map_err(|e| e.to_string())?
-                + crate::editing::serialized_size(&next.as_ref().unwrap().transform).map_err(|e| e.to_string())?;
+            bytes = bytes
+                - crate::editing::serialized_size(&source.nodes[id].transform)
+                    .map_err(|e| e.to_string())?
+                + crate::editing::serialized_size(&next.as_ref().unwrap().transform)
+                    .map_err(|e| e.to_string())?;
         }
         crate::capacity::check_document_bytes(bytes)?;
         // Pointer-up can repeat the exact last accepted pose. Keep all
         // validation/admission above, but do not detach snapshots, advance
         // geometry lineage or invalidate exact programs for an unchanged
         // authored AND resolved transform. Signed zero remains significant.
-        let same = |a: &Transform, b: &Transform| a.0.iter().zip(b.0).all(|(a,b)| a.to_bits()==b.to_bits());
-        if transforms.iter().all(|(id,transform)| {
+        let same = |a: &Transform, b: &Transform| {
+            a.0.iter().zip(b.0).all(|(a, b)| a.to_bits() == b.to_bits())
+        };
+        if transforms.iter().all(|(id, transform)| {
             let resolved = &resolved_transforms[id];
-            same(&source.nodes[id].transform,transform) &&
-            self.doc.as_ref().and_then(|doc|doc.nodes.get(id)).is_some_and(|n|same(&n.transform,resolved)) &&
-            self.text_base.as_ref().and_then(|doc|doc.nodes.get(id)).is_none_or(|n|same(&n.transform,resolved))
-        }) { return Ok(true); }
+            same(&source.nodes[id].transform, transform)
+                && self
+                    .doc
+                    .as_ref()
+                    .and_then(|doc| doc.nodes.get(id))
+                    .is_some_and(|n| same(&n.transform, resolved))
+                && self
+                    .text_base
+                    .as_ref()
+                    .and_then(|doc| doc.nodes.get(id))
+                    .is_none_or(|n| same(&n.transform, resolved))
+        }) {
+            return Ok(true);
+        }
         let index = self.render_index.as_ref().unwrap();
         // A retained masked bitmap also dirties its private clip group.
         // Ordinary poses continue to borrow the authored parent index.
-        let resolved_parents = transforms.keys().any(|id| index.in_sketch_mask_chain(id))
+        let resolved_parents = transforms
+            .keys()
+            .any(|id| index.in_sketch_mask_chain(id))
             .then(|| crate::render_index::Parents::new(self.doc.as_ref().unwrap()));
         let parents = resolved_parents.as_ref().unwrap_or(&index.parents);
-        let shifted_resolved = transforms.iter().any(|(id, t)| !same(t, &resolved_transforms[id]));
-        let device_shift = if affine || shifted_resolved { None } else {
-            integer_page_root_device_shift(self.source_doc.as_ref().unwrap(), &transforms, &index.page_roots,
-                self.camera_prepare.as_ref().map(|cache| cache.key.2.2))
+        let shifted_resolved = transforms
+            .iter()
+            .any(|(id, t)| !same(t, &resolved_transforms[id]));
+        let device_shift = if affine || shifted_resolved {
+            None
+        } else {
+            integer_page_root_device_shift(
+                self.source_doc.as_ref().unwrap(),
+                &transforms,
+                &index.page_roots,
+                self.camera_prepare.as_ref().map(|cache| cache.key.2.2),
+            )
         };
         // All fallible checks have completed. Release the Weak receipt before
         // mutating so a sole owner need not detach only because of this cache.
@@ -2104,13 +2885,29 @@ impl Engine {
         for (id, transform) in &transforms {
             let resolved = resolved_transforms[id];
             source.nodes.get_mut(id).unwrap().transform = *transform;
-            self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().transform = resolved;
-            if let Some(node) = self.text_base.as_mut().and_then(|doc| doc.nodes.get_mut(id)) { node.transform = resolved; }
+            self.doc
+                .as_mut()
+                .unwrap()
+                .nodes
+                .get_mut(id)
+                .unwrap()
+                .transform = resolved;
+            if let Some(node) = self
+                .text_base
+                .as_mut()
+                .and_then(|doc| doc.nodes.get_mut(id))
+            {
+                node.transform = resolved;
+            }
         }
         self.source_doc_bytes = Some(bytes);
         let previous_revision = self.geo_revision;
         self.geo_revision += 1;
-        self.interaction_transform_revision = Some((previous_revision, self.geo_revision, transforms.keys().cloned().collect()));
+        self.interaction_transform_revision = Some((
+            previous_revision,
+            self.geo_revision,
+            transforms.keys().cloned().collect(),
+        ));
         // The pose proof preserves effect topology and page predicates.
         // Affine poses still invalidate camera metadata below: the sparse
         // margin walk will compose the new resolved matrices in tree order.
@@ -2124,18 +2921,36 @@ impl Engine {
             cache.revision = self.geo_revision;
         }
         if let Some(pcache) = &mut self.page_support {
-            pcache.invalidate_nodes(previous_revision, self.geo_revision, transforms.keys(), parents, false);
+            pcache.invalidate_nodes(
+                previous_revision,
+                self.geo_revision,
+                transforms.keys(),
+                parents,
+                false,
+            );
         }
         if let Some(cache) = &mut self.camera_prepare {
             if affine {
-                cache.transformed(self.doc.as_ref().unwrap(), transforms.keys().cloned(), self.geo_revision, parents);
+                cache.transformed(
+                    self.doc.as_ref().unwrap(),
+                    transforms.keys().cloned(),
+                    self.geo_revision,
+                    parents,
+                );
             } else {
-                cache.translated(self.doc.as_ref().unwrap(), transforms.keys().cloned(), self.geo_revision, parents, device_shift);
+                cache.translated(
+                    self.doc.as_ref().unwrap(),
+                    transforms.keys().cloned(),
+                    self.geo_revision,
+                    parents,
+                    device_shift,
+                );
             }
         }
         let pose_ids: Vec<String> = transforms.keys().cloned().collect();
         // The private clip group is an ancestor in the resolved tree only.
-        let dirty = crate::pose_geometry::dirty_pose(self.doc.as_ref().unwrap(), &pose_ids, parents);
+        let dirty =
+            crate::pose_geometry::dirty_pose(self.doc.as_ref().unwrap(), &pose_ids, parents);
         self.cpu_geometry.apply_removal(dirty, self.geo_revision);
         self.note_pose_prefix(patch);
         Ok(true)
@@ -2172,17 +2987,25 @@ impl Engine {
         }
         let doc = self.doc.as_ref()?;
         let index = self.render_index.as_ref()?;
-        if index.has_repeats || index.has_instance_slots || index.has_connectors
+        if index.has_repeats
+            || index.has_instance_slots
+            || index.has_connectors
             || index.in_sketch_mask_chain(edited)
         {
             return None;
         }
         let node = doc.nodes.get(edited)?;
-        if node.mask || node.boolean_operation.is_some() || node.repeat.is_some() || node.instance.is_some() {
+        if node.mask
+            || node.boolean_operation.is_some()
+            || node.repeat.is_some()
+            || node.instance.is_some()
+        {
             return None;
         }
         let parent = index.parents.ancestors(edited).next()?.to_owned();
-        if index.sketch_mask_owners.contains(&parent) || self.source_doc.as_ref()?.nodes.get(&parent).is_none() {
+        if index.sketch_mask_owners.contains(&parent)
+            || self.source_doc.as_ref()?.nodes.get(&parent).is_none()
+        {
             return None;
         }
         let parent_node = doc.nodes.get(&parent)?;
@@ -2199,7 +3022,10 @@ impl Engine {
         {
             return None;
         }
-        let child_index = parent_node.render_children().iter().position(|id| id == edited)?;
+        let child_index = parent_node
+            .render_children()
+            .iter()
+            .position(|id| id == edited)?;
         if child_index == 0 {
             return None;
         }
@@ -2213,10 +3039,20 @@ impl Engine {
         patch: &crate::editing::DocumentPatch,
         moves: &std::collections::BTreeMap<String, Transform>,
     ) -> Result<bool, String> {
-        let source = self.source_doc.as_ref().ok_or("Load document before interaction")?;
-        source.validate_nodes(patch.nodes.iter().map(|(id, node)| (id, node.as_ref().unwrap())))?;
+        let source = self
+            .source_doc
+            .as_ref()
+            .ok_or("Load document before interaction")?;
+        source.validate_nodes(
+            patch
+                .nodes
+                .iter()
+                .map(|(id, node)| (id, node.as_ref().unwrap())),
+        )?;
         let mut bytes = match self.source_doc_bytes.or_else(|| {
-            self.retained_source_size.as_ref().and_then(|receipt| receipt.bytes_for(source))
+            self.retained_source_size
+                .as_ref()
+                .and_then(|receipt| receipt.bytes_for(source))
         }) {
             Some(bytes) => bytes,
             None => crate::editing::serialized_document_size(source).map_err(|e| e.to_string())?,
@@ -2225,17 +3061,21 @@ impl Engine {
             let old = &source.nodes[id];
             let next = next.as_ref().unwrap();
             if old.transform != next.transform {
-                bytes = bytes - crate::editing::serialized_size(&old.transform).map_err(|e| e.to_string())?
-                    + crate::editing::serialized_size(&next.transform).map_err(|e| e.to_string())?;
+                bytes = bytes
+                    - crate::editing::serialized_size(&old.transform).map_err(|e| e.to_string())?
+                    + crate::editing::serialized_size(&next.transform)
+                        .map_err(|e| e.to_string())?;
             }
             if old.instance != next.instance {
-                bytes = bytes - crate::editing::serialized_size(&old.instance).map_err(|e| e.to_string())?
+                bytes = bytes
+                    - crate::editing::serialized_size(&old.instance).map_err(|e| e.to_string())?
                     + crate::editing::serialized_size(&next.instance).map_err(|e| e.to_string())?;
             }
         }
         crate::capacity::check_document_bytes(bytes)?;
         #[cfg(test)]
-        crate::component_updates::nested_drag::FAST_REDRAW.with(|count| count.set(count.get().saturating_add(1)));
+        crate::component_updates::nested_drag::FAST_REDRAW
+            .with(|count| count.set(count.get().saturating_add(1)));
         self.retained_source_size = None;
         self.pose_prefix = None;
         self.clear_settled_cuts();
@@ -2254,7 +3094,11 @@ impl Engine {
             let node = self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap();
             node.transform = next.transform;
             node.instance.clone_from(&next.instance);
-            if let Some(node) = self.text_base.as_mut().and_then(|doc| doc.nodes.get_mut(id)) {
+            if let Some(node) = self
+                .text_base
+                .as_mut()
+                .and_then(|doc| doc.nodes.get_mut(id))
+            {
                 node.transform = next.transform;
                 node.instance.clone_from(&next.instance);
             }
@@ -2262,7 +3106,11 @@ impl Engine {
         self.source_doc_bytes = Some(bytes);
         let previous_revision = self.geo_revision;
         self.geo_revision += 1;
-        self.interaction_transform_revision = Some((previous_revision, self.geo_revision, moves.keys().cloned().collect()));
+        self.interaction_transform_revision = Some((
+            previous_revision,
+            self.geo_revision,
+            moves.keys().cloned().collect(),
+        ));
         let parents = &self.render_index.as_ref().unwrap().parents;
         if self.source_compile_context.is_none()
             && let Some(cache) = &mut self.world_support
@@ -2273,10 +3121,22 @@ impl Engine {
             cache.revision = self.geo_revision;
         }
         if let Some(pcache) = &mut self.page_support {
-            pcache.invalidate_nodes(previous_revision, self.geo_revision, moves.keys(), parents, false);
+            pcache.invalidate_nodes(
+                previous_revision,
+                self.geo_revision,
+                moves.keys(),
+                parents,
+                false,
+            );
         }
         if let Some(cache) = &mut self.camera_prepare {
-            cache.translated(self.doc.as_ref().unwrap(), moves.keys().cloned(), self.geo_revision, parents, None);
+            cache.translated(
+                self.doc.as_ref().unwrap(),
+                moves.keys().cloned(),
+                self.geo_revision,
+                parents,
+                None,
+            );
         }
         let pose_ids: Vec<String> = moves.keys().cloned().collect();
         self.note_pose_ids(&pose_ids);
@@ -2353,14 +3213,18 @@ impl Engine {
             let Some(next) = next_opt.as_ref() else {
                 return Ok(None);
             };
-            let (Some(authored), Some(res_node)) =
-                (source.nodes.get(id), resolved.nodes.get(id))
+            let (Some(authored), Some(res_node)) = (source.nodes.get(id), resolved.nodes.get(id))
             else {
                 return Ok(None);
             };
             if authored.width.to_bits() != res_node.width.to_bits()
                 || authored.height.to_bits() != res_node.height.to_bits()
-                || authored.transform.0.iter().zip(res_node.transform.0).any(|(a, b)| a.to_bits() != b.to_bits())
+                || authored
+                    .transform
+                    .0
+                    .iter()
+                    .zip(res_node.transform.0)
+                    .any(|(a, b)| a.to_bits() != b.to_bits())
                 || authored.children != res_node.children
                 || res_node.derived_text_paint
             {
@@ -2392,11 +3256,21 @@ impl Engine {
                     || next.text_path.is_some()
                     || next.board.is_some()
                     || Self::has_active_variable_bindings(&next.bindings)
-                    || next.bindings.keys().any(|k| matches!(k.as_str(),
-                        "sketchLegacyConstraints" | "sketchFixedUnpinnedAxes" | "sketchModernLayout" | "sketchSourceTransform"))
+                    || next.bindings.keys().any(|k| {
+                        matches!(
+                            k.as_str(),
+                            "sketchLegacyConstraints"
+                                | "sketchFixedUnpinnedAxes"
+                                | "sketchModernLayout"
+                                | "sketchSourceTransform"
+                        )
+                    })
                     || !next.style_refs.is_empty()
                     || !next.variable_modes.is_empty()
-                    || next.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+                    || next
+                        .layout
+                        .as_ref()
+                        .is_some_and(|l| l.mode != crate::layout::Flow::None)
                     || crate::sketch_smart_layout::has_model(source, next)
                 {
                     return Ok(None);
@@ -2409,7 +3283,8 @@ impl Engine {
                     || !(0.01..=1e7).contains(&next.width)
                     || !(0.01..=1e7).contains(&next.height)
                     || next.width.clamp(s.min_width, s.max_width).to_bits() != next.width.to_bits()
-                    || next.height.clamp(s.min_height, s.max_height).to_bits() != next.height.to_bits()
+                    || next.height.clamp(s.min_height, s.max_height).to_bits()
+                        != next.height.to_bits()
                 {
                     return Ok(None);
                 }
@@ -2431,7 +3306,12 @@ impl Engine {
         if all_identical {
             return Ok(None);
         }
-        source.validate_nodes(patch.nodes.iter().map(|(id, node)| (id, node.as_ref().unwrap())))?;
+        source.validate_nodes(
+            patch
+                .nodes
+                .iter()
+                .map(|(id, node)| (id, node.as_ref().unwrap())),
+        )?;
         let corners_ok = |node: &crate::scene::Node| {
             [
                 Point::new(0., 0.),
@@ -2441,11 +3321,15 @@ impl Engine {
             ]
             .into_iter()
             .map(|point| node.transform.point(point))
-            .all(|point| point.finite() && point.x.abs() <= 16_000_000. && point.y.abs() <= 16_000_000.)
+            .all(|point| {
+                point.finite() && point.x.abs() <= 16_000_000. && point.y.abs() <= 16_000_000.
+            })
         };
-        if patch.nodes.iter().any(|(id, next)| {
-            !corners_ok(&source.nodes[id]) || !corners_ok(next.as_ref().unwrap())
-        }) {
+        if patch
+            .nodes
+            .iter()
+            .any(|(id, next)| !corners_ok(&source.nodes[id]) || !corners_ok(next.as_ref().unwrap()))
+        {
             return Ok(None);
         }
         let mut pure_translation = true;
@@ -2475,16 +3359,24 @@ impl Engine {
                 subtree_ids.push(id.clone());
             }
             let old_sz = crate::editing::serialized_size(&old_node.transform)
-                .and_then(|t| Ok(t + if same_size { 0 } else {
-                    crate::editing::serialized_size(&old_node.width)?
-                        + crate::editing::serialized_size(&old_node.height)?
-                }))
+                .and_then(|t| {
+                    Ok(t + if same_size {
+                        0
+                    } else {
+                        crate::editing::serialized_size(&old_node.width)?
+                            + crate::editing::serialized_size(&old_node.height)?
+                    })
+                })
                 .map_err(|e| e.to_string())?;
             let new_sz = crate::editing::serialized_size(&next_node.transform)
-                .and_then(|t| Ok(t + if same_size { 0 } else {
-                    crate::editing::serialized_size(&next_node.width)?
-                        + crate::editing::serialized_size(&next_node.height)?
-                }))
+                .and_then(|t| {
+                    Ok(t + if same_size {
+                        0
+                    } else {
+                        crate::editing::serialized_size(&next_node.width)?
+                            + crate::editing::serialized_size(&next_node.height)?
+                    })
+                })
                 .map_err(|e| e.to_string())?;
             bytes = bytes - old_sz + new_sz;
         }
@@ -2501,7 +3393,12 @@ impl Engine {
                 .map(|point| node.transform.point(point)),
             )
             .expand(2);
-            [bounds.x as f64, bounds.y as f64, bounds.w as f64, bounds.h as f64]
+            [
+                bounds.x as f64,
+                bounds.y as f64,
+                bounds.w as f64,
+                bounds.h as f64,
+            ]
         };
         let rects: Vec<_> = patch
             .nodes
@@ -2626,36 +3523,82 @@ impl Engine {
         )))
     }
     fn install_document(&mut self, doc: impl Into<Document>) -> Result<(), String> {
-        self.install_document_policy(DocumentInstall::Load { document: doc.into(), measure_size: true })
+        self.install_document_policy(DocumentInstall::Load {
+            document: doc.into(),
+            measure_size: true,
+        })
     }
     fn install_document_policy(&mut self, input: DocumentInstall) -> Result<(), String> {
-        let (mut doc, retain_index, measure_size, checked_bytes, local_nodes, stable_images) = match input {
-            DocumentInstall::Load { mut document, measure_size } => {
-                document.validate()?;
-                document.normalize_spatial_schema();
-                (document, false, measure_size, None, None, false)
-            }
-            DocumentInstall::Patch { applied, retain_index } => {
-                let (mut document, bytes, local_nodes, stable_images) = applied.into_install_parts();
-                document.normalize_spatial_schema();
-                (document, retain_index, false, Some(bytes), local_nodes, stable_images)
-            }
-        };
+        let (mut doc, retain_index, measure_size, checked_bytes, local_nodes, stable_images) =
+            match input {
+                DocumentInstall::Load {
+                    mut document,
+                    measure_size,
+                } => {
+                    document.validate()?;
+                    document.normalize_spatial_schema();
+                    (document, false, measure_size, None, None, false)
+                }
+                DocumentInstall::Patch {
+                    applied,
+                    retain_index,
+                } => {
+                    let (mut document, bytes, local_nodes, stable_images) =
+                        applied.into_install_parts();
+                    document.normalize_spatial_schema();
+                    (
+                        document,
+                        retain_index,
+                        false,
+                        Some(bytes),
+                        local_nodes,
+                        stable_images,
+                    )
+                }
+            };
         // Preserve exact authored strings while sharing identical immutable
         // payload allocations. Derived snapshots and packet preparation can
         // then recognize a retained image without copying/hash-scanning it at
         // every camera. This changes no serialized value or resource grant.
-        let mut image_owners=std::collections::HashMap::<std::sync::Arc<str>,std::sync::Arc<str>>::new();
-        if local_nodes.is_none() { for n in doc.nodes.values_mut(){n.compact_storage();for paint in n.fills.iter_mut().chain(n.strokes.iter_mut().map(|s|&mut s.paint)){
-            if let Some(uri)=&mut paint.image {
-                *uri=image_owners.entry(uri.clone()).or_insert_with(||uri.clone()).clone();
+        let mut image_owners =
+            std::collections::HashMap::<std::sync::Arc<str>, std::sync::Arc<str>>::new();
+        if local_nodes.is_none() {
+            for n in doc.nodes.values_mut() {
+                n.compact_storage();
+                for paint in n
+                    .fills
+                    .iter_mut()
+                    .chain(n.strokes.iter_mut().map(|s| &mut s.paint))
+                {
+                    if let Some(uri) = &mut paint.image {
+                        *uri = image_owners
+                            .entry(uri.clone())
+                            .or_insert_with(|| uri.clone())
+                            .clone();
+                    }
+                }
             }
-        }} }
-        let fonts = if local_nodes.is_some() { self.fonts.clone() } else { self.fonts.with_resources(&doc.fonts)? };
-        let previous = self.doc.as_ref().filter(|old| !self.layout_dirty && self.animation_sample.is_none()
-            && old.id==doc.id && old.pages==doc.pages && old.fonts==doc.fonts
-            && old.color_management==doc.color_management && old.raster_profile==doc.raster_profile
-            && old.animations.is_empty() && doc.animations.is_empty()).cloned();
+        }
+        let fonts = if local_nodes.is_some() {
+            self.fonts.clone()
+        } else {
+            self.fonts.with_resources(&doc.fonts)?
+        };
+        let previous = self
+            .doc
+            .as_ref()
+            .filter(|old| {
+                !self.layout_dirty
+                    && self.animation_sample.is_none()
+                    && old.id == doc.id
+                    && old.pages == doc.pages
+                    && old.fonts == doc.fonts
+                    && old.color_management == doc.color_management
+                    && old.raster_profile == doc.raster_profile
+                    && old.animations.is_empty()
+                    && doc.animations.is_empty()
+            })
+            .cloned();
         let pre_rich_base = self.text_base.as_ref().or(self.doc.as_ref());
         let resolved_source = previous.is_some()
             && self
@@ -2675,18 +3618,33 @@ impl Engine {
         // A material edit or shared interaction can invalidate these page
         // facts lazily. Never retag an older snapshot as the current one
         // during a second install before the next compilation.
-        let stashed_world = self.world_support.take().filter(|cache| cache.revision == self.geo_revision);
+        let stashed_world = self
+            .world_support
+            .take()
+            .filter(|cache| cache.revision == self.geo_revision);
         let stashed_page = self.page_support.take();
         self.pending_camera = if stashed_camera.is_some()
             || stashed_world.is_some()
             || stashed_page.is_some()
             || stashed_cpu.has_entries()
         {
-            previous.map(|doc| (doc, stashed_camera, stashed_world, stashed_page, resolved_source))
+            previous.map(|doc| {
+                (
+                    doc,
+                    stashed_camera,
+                    stashed_world,
+                    stashed_page,
+                    resolved_source,
+                )
+            })
         } else {
             None
         };
-        self.pending_cpu_geometry = if self.pending_camera.is_some() { Some(stashed_cpu) } else { None };
+        self.pending_cpu_geometry = if self.pending_camera.is_some() {
+            Some(stashed_cpu)
+        } else {
+            None
+        };
         self.images.set_color_settings(doc.color_management);
         if !stable_images {
             self.images.retain_document(&doc);
@@ -2722,22 +3680,38 @@ impl Engine {
                 .is_some_and(|(old, new)| old.same_geometry(new))
         };
         if let Some(ids) = &local_nodes {
-            for id in ids { if !same_path(id) { self.paths.remove(id); } }
-        } else { self.paths.retain(|id, _| same_path(id)); }
+            for id in ids {
+                if !same_path(id) {
+                    self.paths.remove(id);
+                }
+            }
+        } else {
+            self.paths.retain(|id, _| same_path(id));
+        }
         self.text_base = None;
         // Loading historically admits by input size; oversized normalized
         // documents keep that behaviour, but cannot take the local fast path.
-        self.source_doc_bytes = if measure_size { crate::editing::serialized_document_size(&doc).ok() } else { checked_bytes };
-        if self.source_doc_bytes.is_some() { doc.nodes.share(); }
+        self.source_doc_bytes = if measure_size {
+            crate::editing::serialized_document_size(&doc).ok()
+        } else {
+            checked_bytes
+        };
+        if self.source_doc_bytes.is_some() {
+            doc.nodes.share();
+        }
         self.retained_source_size = None;
-        if !retain_index||self.render_index.is_none(){
+        if !retain_index || self.render_index.is_none() {
             self.render_index = Some(Arc::new(crate::render_index::RenderIndex::new(&doc)));
         }
         let doc = SharedDocument::from(doc);
         self.source_doc = Some(doc.clone());
         self.doc = Some(doc);
         self.fonts = fonts;
-        if self.doc.as_ref().is_some_and(|document| self.fonts.adopt_sketch_source_fonts(document)) {
+        if self
+            .doc
+            .as_ref()
+            .is_some_and(|document| self.fonts.adopt_sketch_source_fonts(document))
+        {
             self.paths.clear();
             self.line_basis.clear();
             self.pending_camera = None;
@@ -2760,15 +3734,26 @@ impl Engine {
         Ok(())
     }
     fn clear_settled_cuts(&self) {
-        let mut cuts = self.settled_cuts.lock().unwrap_or_else(|err| err.into_inner());
+        let mut cuts = self
+            .settled_cuts
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         cuts.entries.clear();
         cuts.bytes = 0;
     }
     /// Keep only checkpoints that cannot contain the moved node.
     fn retain_settled_cuts(&self, parent: &str, edited: usize) {
-        let mut cuts = self.settled_cuts.lock().unwrap_or_else(|err| err.into_inner());
-        cuts.entries.retain(|cut| cut.parent == parent && cut.index <= edited);
-        cuts.bytes = cuts.entries.iter().map(|cut| cut.pixels.len() * std::mem::size_of::<Pixel>()).sum();
+        let mut cuts = self
+            .settled_cuts
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        cuts.entries
+            .retain(|cut| cut.parent == parent && cut.index <= edited);
+        cuts.bytes = cuts
+            .entries
+            .iter()
+            .map(|cut| cut.pixels.len() * std::mem::size_of::<Pixel>())
+            .sum();
     }
     pub fn stats(&self) -> &Stats {
         &self.stats
@@ -2878,7 +3863,11 @@ impl Engine {
         if let Some(request) = request {
             let candidate = if self.animation_base.is_none() {
                 self.resolve_layout()?;
-                if self.has_sketch_masks() || self.source_doc.as_ref().is_some_and(|d| crate::repeat::has_repeats(d) || crate::spatial::has_spatial(d)) {
+                if self.has_sketch_masks()
+                    || self.source_doc.as_ref().is_some_and(|d| {
+                        crate::repeat::has_repeats(d) || crate::spatial::has_spatial(d)
+                    })
+                {
                     // Sample editable sources first, then regenerate every appearance.
                     let mut base = self.source_doc.as_ref().unwrap().clone();
                     crate::design_system::resolve_authored(&mut base)?;
@@ -2887,7 +3876,13 @@ impl Engine {
                     crate::curve_boolean::resolve(&mut base)?;
                     Some(base)
                 } else {
-                    Some(self.text_base.as_ref().or(self.doc.as_ref()).ok_or("Load document first")?.clone())
+                    Some(
+                        self.text_base
+                            .as_ref()
+                            .or(self.doc.as_ref())
+                            .ok_or("Load document first")?
+                            .clone(),
+                    )
                 }
             } else {
                 None
@@ -2910,7 +3905,9 @@ impl Engine {
             crate::curve_boolean::resolve(&mut sampled)?;
             crate::repeat::resolve(&mut sampled)?;
             crate::vector_brush::resolve_layers(&mut sampled)?;
-            if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut sampled, &self.fonts)?; }
+            if self.has_sketch_masks() {
+                crate::sketch_masks::resolve(&mut sampled, &self.fonts)?;
+            }
             crate::font::expand_rich_text(&mut sampled, &self.fonts)?;
             crate::spatial::resolve_with_fonts(&mut sampled, &self.fonts)?;
             self.doc = Some(sampled.into());
@@ -2930,7 +3927,9 @@ impl Engine {
             });
             crate::repeat::resolve(&mut base)?;
             crate::vector_brush::resolve_layers(&mut base)?;
-            if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut base, &self.fonts)?; }
+            if self.has_sketch_masks() {
+                crate::sketch_masks::resolve(&mut base, &self.fonts)?;
+            }
             crate::font::expand_rich_text(&mut base, &self.fonts)?;
             crate::spatial::resolve_with_fonts(&mut base, &self.fonts)?;
             self.doc = Some(base);
@@ -2940,9 +3939,7 @@ impl Engine {
         }
         // Sampling and restoring the authored page replace the resolved
         // scene without changing its geometry revision.
-        self.scene_features = None;
-        self.plain_root_cache = None;
-        self.analytic_backdrop_page = None;
+        self.invalidate_page_projection();
         Ok(())
     }
     fn note_pose_ids(&mut self, ids: &[String]) {
@@ -2973,15 +3970,22 @@ impl Engine {
     }
     fn restore_resolved_camera(&mut self) {
         let pending_cpu = self.pending_cpu_geometry.take();
-        let Some((before, camera_cache, world_cache, page_cache, _)) = self.pending_camera.take() else { return };
-        let Some(after) = self.doc.as_ref() else { return };
+        let Some((before, camera_cache, world_cache, page_cache, _)) = self.pending_camera.take()
+        else {
+            return;
+        };
+        let Some(after) = self.doc.as_ref() else {
+            return;
+        };
         // Reparenting, generated-node insertion/removal and order changes need
         // the old full rebuild. Never infer unchanged topology from a patch hint.
         if before.nodes.len() != after.nodes.len()
-            || before
-                .nodes
-                .iter()
-                .any(|(id, n)| after.nodes.get(id).is_none_or(|next| n.children != next.children))
+            || before.nodes.iter().any(|(id, n)| {
+                after
+                    .nodes
+                    .get(id)
+                    .is_none_or(|next| n.children != next.children)
+            })
         {
             return;
         }
@@ -3074,7 +4078,9 @@ impl Engine {
         }
     }
     fn has_sketch_masks(&self) -> bool {
-        self.render_index.as_ref().is_some_and(|index| !index.sketch_mask_owners.is_empty())
+        self.render_index
+            .as_ref()
+            .is_some_and(|index| !index.sketch_mask_owners.is_empty())
     }
     pub(crate) fn resolve_layout(&mut self) -> Result<(), String> {
         if !self.layout_dirty {
@@ -3085,16 +4091,18 @@ impl Engine {
             self.layout_dirty = false;
             return Ok(());
         }
-        let scope=match (&self.pending_layout,&self.doc){
-            (Some(before),Some(after))=>crate::component_updates::plan(before,after)?, _=>None,
+        let scope = match (&self.pending_layout, &self.doc) {
+            (Some(before), Some(after)) => crate::component_updates::plan(before, after)?,
+            _ => None,
         };
         let sketch_masks = self.has_sketch_masks();
         if let Some(doc) = &mut self.doc {
-            if !doc
-                .nodes
-                .values()
-                .any(|n| n.auto_corners || n.layout.is_some() || n.sizing.is_some() || n.constraints.is_some())
-                && !crate::repeat::has_repeats(doc)
+            if !doc.nodes.values().any(|n| {
+                n.auto_corners
+                    || n.layout.is_some()
+                    || n.sizing.is_some()
+                    || n.constraints.is_some()
+            }) && !crate::repeat::has_repeats(doc)
                 && !crate::vector_brush::has_layered_brushes(doc)
                 && !crate::components::has_components(doc)
                 && !crate::spatial::has_spatial(doc)
@@ -3117,17 +4125,18 @@ impl Engine {
                 return Ok(());
             }
             let before = doc.clone();
-            let resolved=if let Some(scope)=&scope{
-                crate::component_updates::resolve_plan(doc,&self.fonts,scope)
-            }else{
+            let resolved = if let Some(scope) = &scope {
+                crate::component_updates::resolve_plan(doc, &self.fonts, scope)
+            } else {
                 crate::design_system::resolve_authored(doc)
-                .and_then(|()| crate::components::resolve(doc))
-                .and_then(|()| crate::layout::resolve(doc, &self.fonts))
-                .and_then(|()| crate::curve_boolean::resolve(doc))
-                .and_then(|()| crate::components::check_budget(doc))
-                .and_then(|()| doc.validate())
+                    .and_then(|()| crate::components::resolve(doc))
+                    .and_then(|()| crate::layout::resolve(doc, &self.fonts))
+                    .and_then(|()| crate::curve_boolean::resolve(doc))
+                    .and_then(|()| crate::components::check_budget(doc))
+                    .and_then(|()| doc.validate())
             };
-            if let Err(error) = resolved.and_then(|()| crate::repeat::resolve(doc))
+            if let Err(error) = resolved
+                .and_then(|()| crate::repeat::resolve(doc))
                 .and_then(|()| crate::vector_brush::resolve_layers(doc))
                 .and_then(|()| {
                     self.text_base = doc
@@ -3139,7 +4148,9 @@ impl Engine {
                                 .any(|r| r.color.is_some() || r.underline || r.strikethrough)
                         })
                         .then(|| doc.clone());
-                    if sketch_masks { crate::sketch_masks::resolve(doc, &self.fonts)?; }
+                    if sketch_masks {
+                        crate::sketch_masks::resolve(doc, &self.fonts)?;
+                    }
                     if scope.is_some()
                         && !sketch_masks
                         && let (Some(old_pre_rich), Some((old_resolved, _, _, _, _))) =
@@ -3150,9 +4161,9 @@ impl Engine {
                             .values()
                             .filter(|n| {
                                 n.kind == "text"
-                                    && n.text_runs
-                                        .iter()
-                                        .any(|r| r.color.is_some() || r.underline || r.strikethrough)
+                                    && n.text_runs.iter().any(|r| {
+                                        r.color.is_some() || r.underline || r.strikethrough
+                                    })
                                     && old_pre_rich.nodes.get(&n.id) == Some(*n)
                                     && old_resolved.nodes.get(&n.id).is_some_and(|exp| {
                                         exp.derived_text_paint
@@ -3174,7 +4185,8 @@ impl Engine {
                                         .saturating_add(usize::from(!doc.nodes.contains_key(cid))),
                                     doc.pages.len(),
                                 )?;
-                                doc.nodes.insert(cid.clone(), old_resolved.nodes[cid].clone());
+                                doc.nodes
+                                    .insert(cid.clone(), old_resolved.nodes[cid].clone());
                             }
                             doc.nodes.insert(id, expanded);
                         }
@@ -3218,7 +4230,10 @@ impl Engine {
     /// Opt in to retained tiles for an interactive native analytic display.
     /// Byte exports and readback use the ordinary render entry points.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn render_display_with_tiles(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+    pub fn render_display_with_tiles(
+        &mut self,
+        options: &RenderOptions,
+    ) -> Result<Vec<u8>, String> {
         if options.raster_profile == crate::fidelity::RasterProfile::Analytic
             && !self.should_budget_display(options)
             && let Some(bytes) = self.tiled_exact_display(options)?
@@ -3248,7 +4263,11 @@ impl Engine {
         if options.raster_profile != crate::fidelity::RasterProfile::Analytic {
             return false;
         }
-        if self.doc.as_ref().is_some_and(|d| d.color_management.is_some()) {
+        if self
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.color_management.is_some())
+        {
             return false;
         }
         if options.width == 0
@@ -3271,7 +4290,13 @@ impl Engine {
         };
         let mut max_halo = 0.0f64;
         let mut seen = HashSet::new();
-        fn walk(doc: &Document, id: &str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<String>) -> bool {
+        fn walk(
+            doc: &Document,
+            id: &str,
+            scale: f64,
+            max_halo: &mut f64,
+            seen: &mut HashSet<String>,
+        ) -> bool {
             if !seen.insert(id.to_owned()) {
                 return false;
             }
@@ -3292,7 +4317,9 @@ impl Engine {
             }
             *max_halo = max_halo.max(halo);
             let children = n.children.clone();
-            children.into_iter().any(|child| walk(doc, &child, next, max_halo, seen))
+            children
+                .into_iter()
+                .any(|child| walk(doc, &child, next, max_halo, seen))
         }
         let unbounded = page
             .children
@@ -3307,15 +4334,23 @@ impl Engine {
         let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
         // Target, layer, and two filter buffers. This is a lower bound on a
         // single effect stack, not a sum across sibling layers.
-        pixels.saturating_mul(4).saturating_mul(std::mem::size_of::<Pixel>() as u64)
+        let oversized = pixels
+            .saturating_mul(4)
+            .saturating_mul(std::mem::size_of::<Pixel>() as u64)
             > COMPOSITING_BYTES as u64
-            || pixels > 16_000_000
+            || pixels > 16_000_000;
+        // A single analytic lens reads a certified subset of this rectangle.
+        // Let the exact planner try those reads before choosing a preview.
+        oversized && (max_halo > 2048. || !regional_glass_page(doc, &page.children))
     }
     fn page_background_rgba8(&self, options: &RenderOptions) -> Result<[u8; 4], String> {
         if options.transparent {
             return Ok([0, 0, 0, 0]);
         }
-        let doc = self.doc.as_ref().ok_or("Load a document before rendering")?;
+        let doc = self
+            .doc
+            .as_ref()
+            .ok_or("Load a document before rendering")?;
         let page = doc
             .pages
             .iter()
@@ -3378,7 +4413,8 @@ impl Engine {
                         let bytes = planes.remove(0);
                         painted = true;
                         for row in 0..h as usize {
-                            let dst = ((y as usize + row) * options.width as usize + x as usize) * 4;
+                            let dst =
+                                ((y as usize + row) * options.width as usize + x as usize) * 4;
                             let src = row * w as usize * 4;
                             let n = w as usize * 4;
                             result[dst..dst + n].copy_from_slice(&bytes[src..src + n]);
@@ -3393,7 +4429,12 @@ impl Engine {
                 }
             }
         }
-        if !painted && pressure_only && !options.raster_profile.is_export() && options.width > 0 && options.height > 0 {
+        if !painted
+            && pressure_only
+            && !options.raster_profile.is_export()
+            && options.width > 0
+            && options.height > 0
+        {
             // When device sigma or filter halo exceeds single-tile bounds at extreme zoom,
             // render into a strictly capped (<= 4 MiB) scale-space buffer and reconstruct.
             const MAX_REDUCED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
@@ -3401,7 +4442,12 @@ impl Engine {
                 let factor = 1u32 << shift;
                 let sw = options.width.div_ceil(factor).max(1);
                 let sh = options.height.div_ceil(factor).max(1);
-                let Some(bytes_needed) = (sw as usize).checked_mul(sh as usize).and_then(|p| p.checked_mul(4)) else { continue };
+                let Some(bytes_needed) = (sw as usize)
+                    .checked_mul(sh as usize)
+                    .and_then(|p| p.checked_mul(4))
+                else {
+                    continue;
+                };
                 if bytes_needed > MAX_REDUCED_SCRATCH_BYTES {
                     continue;
                 }
@@ -3437,9 +4483,12 @@ impl Engine {
                             let p01 = (y1 * sw as usize + x0) * 4;
                             let p11 = (y1 * sw as usize + x1) * 4;
                             for c in 0..4 {
-                                let top = f64::from(small[p00 + c]) * (1. - wx) + f64::from(small[p10 + c]) * wx;
-                                let bot = f64::from(small[p01 + c]) * (1. - wx) + f64::from(small[p11 + c]) * wx;
-                                result[dst + c] = (top * (1. - wy) + bot * wy).round().clamp(0., 255.) as u8;
+                                let top = f64::from(small[p00 + c]) * (1. - wx)
+                                    + f64::from(small[p10 + c]) * wx;
+                                let bot = f64::from(small[p01 + c]) * (1. - wx)
+                                    + f64::from(small[p11 + c]) * wx;
+                                result[dst + c] =
+                                    (top * (1. - wy) + bot * wy).round().clamp(0., 255.) as u8;
                             }
                         }
                     }
@@ -3533,15 +4582,19 @@ impl Engine {
                 // address would assemble transparent holes. Compare the
                 // composed tile count with the addresses this viewport needs
                 // and keep the certified viewport when they disagree.
-                let expected = self.render_instruction_for(options).ok().and_then(|instruction| {
-                    self.tiled_renderer()
-                        .and_then(|renderer| {
-                            renderer
-                                .level(crate::tiled_renderer::level_index_for_scale(instruction.level_scale))
-                        })
-                        .and_then(|level| level.addresses_for_world(instruction.viewport).ok())
-                        .map(|addresses| addresses.len())
-                });
+                let expected = self
+                    .render_instruction_for(options)
+                    .ok()
+                    .and_then(|instruction| {
+                        self.tiled_renderer()
+                            .and_then(|renderer| {
+                                renderer.level(crate::tiled_renderer::level_index_for_scale(
+                                    instruction.level_scale,
+                                ))
+                            })
+                            .and_then(|level| level.addresses_for_world(instruction.viewport).ok())
+                            .map(|addresses| addresses.len())
+                    });
                 if expected != Some(frame.visible_tiles) {
                     return Ok(None);
                 }
@@ -3554,7 +4607,11 @@ impl Engine {
     }
     fn recall_exact_viewport(&self, options: &RenderOptions) -> Option<Vec<u8>> {
         let key = ExactViewportKey::from_options(self.content_revision(), options)?;
-        self.exact_viewports.iter().rev().find(|frame| frame.key == key).map(|frame| frame.bytes.clone())
+        self.exact_viewports
+            .iter()
+            .rev()
+            .find(|frame| frame.key == key)
+            .map(|frame| frame.bytes.clone())
     }
 
     /// Scene effect facts for the current revision. Every frame-level walk
@@ -3563,12 +4620,16 @@ impl Engine {
     /// a dirty layout never publishes the scan, because resolving it can
     /// still change the authored graph without a revision bump.
     fn scene_features(&mut self) -> SceneFeatures {
-        if !self.layout_dirty && let Some((revision, features)) = self.scene_features
+        if !self.layout_dirty
+            && let Some((revision, features)) = self.scene_features
             && revision == self.geo_revision
         {
             return features;
         }
-        let features = self.doc.as_ref().map_or_default(|doc| scan_scene_features(doc));
+        let features = self
+            .doc
+            .as_ref()
+            .map_or_default(|doc| scan_scene_features(doc));
         if !self.layout_dirty {
             self.scene_features = Some((self.geo_revision, features));
         }
@@ -3586,7 +4647,8 @@ impl Engine {
         &mut self,
         page_id: &str,
     ) -> Option<std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>> {
-        if !self.layout_dirty && let Some((revision, page, roots)) = &self.plain_root_cache
+        if !self.layout_dirty
+            && let Some((revision, page, roots)) = &self.plain_root_cache
             && *revision == self.geo_revision
             && page == page_id
         {
@@ -3596,8 +4658,11 @@ impl Engine {
         let page = doc.pages.iter().find(|page| page.id == page_id)?;
         let roots = std::sync::Arc::new(crate::display_cull::classify(doc, &page.children));
         if !self.layout_dirty {
-            self.plain_root_cache =
-                Some((self.geo_revision, page_id.to_owned(), std::sync::Arc::clone(&roots)));
+            self.plain_root_cache = Some((
+                self.geo_revision,
+                page_id.to_owned(),
+                std::sync::Arc::clone(&roots),
+            ));
         }
         Some(roots)
     }
@@ -3605,14 +4670,22 @@ impl Engine {
     /// proves `export::visit_backdrops` emits nothing and every backdrop
     /// padding term is zero for this page.
     fn page_has_backdrop_effects(&mut self, page_id: &str) -> Result<bool, String> {
-        if !self.layout_dirty && let Some((revision, page, backdrop)) = &self.analytic_backdrop_page
+        if !self.layout_dirty
+            && let Some((revision, page, backdrop)) = &self.analytic_backdrop_page
             && *revision == self.geo_revision
             && page == page_id
         {
             return Ok(*backdrop);
         }
-        let doc = self.doc.as_ref().ok_or("Load a document before rendering")?;
-        let page = doc.pages.iter().find(|page| page.id == page_id).ok_or("Page not found")?;
+        let doc = self
+            .doc
+            .as_ref()
+            .ok_or("Load a document before rendering")?;
+        let page = doc
+            .pages
+            .iter()
+            .find(|page| page.id == page_id)
+            .ok_or("Page not found")?;
         let mut pending: Vec<_> = page.children.iter().map(String::as_str).collect();
         let mut backdrop = false;
         while let Some(id) = pending.pop() {
@@ -3632,10 +4705,16 @@ impl Engine {
         }
         Ok(backdrop)
     }
-    fn analytic_backdrop_requires_viewport(&mut self, options: &RenderOptions) -> Result<bool, String> {
+    fn analytic_backdrop_requires_viewport(
+        &mut self,
+        options: &RenderOptions,
+    ) -> Result<bool, String> {
         if options.raster_profile != crate::fidelity::RasterProfile::Analytic
-            || options.interactive_effects || options.checkerboard || self.display_degrade
-            || options.animation.is_some() || self.color_settings().is_some()
+            || options.interactive_effects
+            || options.checkerboard
+            || self.display_degrade
+            || options.animation.is_some()
+            || self.color_settings().is_some()
         {
             return Ok(false);
         }
@@ -3647,6 +4726,14 @@ impl Engine {
         &mut self,
         options: &RenderOptions,
         bytes: &[u8],
+    ) -> Result<(), String> {
+        self.store_exact_viewport(options, bytes, false)
+    }
+    fn store_exact_viewport(
+        &mut self,
+        options: &RenderOptions,
+        bytes: &[u8],
+        shifted: bool,
     ) -> Result<(), String> {
         let Some(key) = ExactViewportKey::from_options(self.content_revision(), options) else {
             return Ok(());
@@ -3670,7 +4757,12 @@ impl Engine {
         } else {
             None
         };
-        if let Some(slot) = self.exact_viewports.iter_mut().find(|frame| frame.key == key) {
+        if let Some(slot) = self
+            .exact_viewports
+            .iter_mut()
+            .find(|frame| frame.key == key)
+        {
+            slot.shifted = shifted;
             if let Some(staged) = staged {
                 slot.bytes = staged;
             } else {
@@ -3678,6 +4770,25 @@ impl Engine {
                 slot.bytes.extend_from_slice(bytes);
             }
             return Ok(());
+        }
+        // Consecutive backdrop pans need one stable origin and the latest
+        // shifted frame. A round trip can then copy the original exact pixels
+        // instead of rasterising its expensive trailing edge again. Change
+        // slots only after the cancellable copy has passed its last fence.
+        if shifted
+            && let [origin, recent] = self.exact_viewports.as_slice()
+            && !origin.shifted
+            && recent.shifted
+            && integer_pan_delta(
+                &origin.key,
+                origin.bytes.len(),
+                options,
+                key.revision,
+                expected,
+            )
+            .is_some()
+        {
+            self.exact_viewports.pop();
         }
         while !self.exact_viewports.is_empty()
             && (self.exact_viewports.len() >= EXACT_VIEWPORT_LIMIT
@@ -3687,12 +4798,16 @@ impl Engine {
         }
         self.exact_viewports.push(ExactViewport {
             key,
+            shifted,
             bytes: staged.unwrap_or_else(|| bytes.to_vec()),
         });
         Ok(())
     }
     fn exact_viewport_bytes(&self) -> usize {
-        self.exact_viewports.iter().map(|frame| frame.bytes.len()).sum()
+        self.exact_viewports
+            .iter()
+            .map(|frame| frame.bytes.len())
+            .sum()
     }
     fn pan_tile_admitted(options: &RenderOptions, bytes: &[u8]) -> bool {
         let pixels = (options.width as usize).saturating_mul(options.height as usize);
@@ -3704,11 +4819,23 @@ impl Engine {
             && bytes.len() == pixels.saturating_mul(4)
             && bytes.len() <= PAN_TILE_MAX_FRAME
     }
-    pub(crate) fn recall_pan_tile(&self, options: &RenderOptions) -> Option<(Vec<u8>, &'static str)> {
+    pub(crate) fn recall_pan_tile(
+        &self,
+        options: &RenderOptions,
+    ) -> Option<(Vec<u8>, &'static str)> {
         let key = ExactViewportKey::from_options(self.content_revision(), options)?;
-        self.pan_tiles.iter().rev().find(|tile| tile.key == key).map(|tile| (tile.bytes.clone(), tile.mode))
+        self.pan_tiles
+            .iter()
+            .rev()
+            .find(|tile| tile.key == key)
+            .map(|tile| (tile.bytes.clone(), tile.mode))
     }
-    pub(crate) fn remember_pan_tile(&mut self, options: &RenderOptions, bytes: &[u8], mode: &'static str) {
+    pub(crate) fn remember_pan_tile(
+        &mut self,
+        options: &RenderOptions,
+        bytes: &[u8],
+        mode: &'static str,
+    ) {
         if !Self::pan_tile_admitted(options, bytes) {
             return;
         }
@@ -3725,14 +4852,21 @@ impl Engine {
         }
         let mut used: usize = self.pan_tiles.iter().map(|tile| tile.bytes.len()).sum();
         while !self.pan_tiles.is_empty()
-            && (self.pan_tiles.len() >= PAN_TILE_LIMIT || used.saturating_add(bytes.len()) > PAN_TILE_BYTES)
+            && (self.pan_tiles.len() >= PAN_TILE_LIMIT
+                || used.saturating_add(bytes.len()) > PAN_TILE_BYTES)
         {
             used = used.saturating_sub(self.pan_tiles.remove(0).bytes.len());
         }
-        if self.pan_tiles.len() >= PAN_TILE_LIMIT || used.saturating_add(bytes.len()) > PAN_TILE_BYTES {
+        if self.pan_tiles.len() >= PAN_TILE_LIMIT
+            || used.saturating_add(bytes.len()) > PAN_TILE_BYTES
+        {
             return;
         }
-        self.pan_tiles.push(PanTile { key, bytes: bytes.to_vec(), mode });
+        self.pan_tiles.push(PanTile {
+            key,
+            bytes: bytes.to_vec(),
+            mode,
+        });
     }
     /// Analytic cameras that can keep an exact viewport, including a fractional
     /// phase. Checkerboards stay on their own sampling. A screen-anchored grid
@@ -3763,7 +4897,10 @@ impl Engine {
         }
         // No visible effect anywhere leaves the base one-pixel halo intact for
         // every node, which is the loop's result without walking the document.
-        if self.cached_scene_features().is_some_and(|features| !features.visible_effects) {
+        if self
+            .cached_scene_features()
+            .is_some_and(|features| !features.visible_effects)
+        {
             return Some(1);
         }
         let mut halo = 1.0f64;
@@ -3888,8 +5025,26 @@ impl Engine {
         }
         Ok((1..=256).contains(&halo).then_some(halo))
     }
-    /// Rebuild an analytic frame from the closest retained exact camera when
-    /// the move is an integer number of device pixels on both axes.
+    /// Bound each possible integer shift by the actual work of both edge strips.
+    fn pan_repair(
+        &mut self,
+        options: &RenderOptions,
+        dx: i32,
+        dy: i32,
+    ) -> Result<Option<PanRepair>, String> {
+        let Some(halo) = self.pan_translation_halo(options, dx, dy)? else {
+            return Ok(None);
+        };
+        let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
+        let pixels = rects
+            .iter()
+            .map(|&(_, _, w, h)| u64::from(w) * u64::from(h))
+            .sum::<u64>();
+        let frame_pixels = u64::from(options.width) * u64::from(options.height);
+        Ok((pixels > 0 && pixels.saturating_mul(2) <= frame_pixels)
+            .then_some(PanRepair { pixels, rects }))
+    }
+
     fn shift_exact_pan(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
         if options.grid {
             return Ok(None);
@@ -3908,10 +5063,15 @@ impl Engine {
                         index: usize,
                         key: &ExactViewportKey,
                         byte_len: usize| {
-            let Some((dx_i, dy_i, score)) = integer_pan_delta(key, byte_len, options, revision, expected) else {
+            let Some((dx_i, dy_i, score)) =
+                integer_pan_delta(key, byte_len, options, revision, expected)
+            else {
                 return;
             };
-            if best.as_ref().is_none_or(|(_, _, _, _, previous)| score < *previous) {
+            if best
+                .as_ref()
+                .is_none_or(|(_, _, _, _, previous)| score < *previous)
+            {
                 *best = Some((kind, index, dx_i, dy_i, score));
             }
         };
@@ -3924,21 +5084,30 @@ impl Engine {
         let Some((kind, index, dx, dy, _)) = best else {
             return Ok(None);
         };
-        // Backdrop samples can see the viewport edge. Grow the repaint until
-        // every reader that touches the moved edge is inside it, and keep the
-        // full frame when that reach is not bounded.
-        let Some(halo) = self.pan_translation_halo(options, dx, dy)? else {
+        // A shorter translation can expose a much wider filter halo than
+        // the same destination reached from the other end of a pan. Price
+        // both certified sources by the actual device bands to repaint.
+        let mut chosen = self
+            .pan_repair(options, dx, dy)?
+            .map(|repair| (kind, index, dx, dy, repair));
+        if kind == 0 && self.exact_viewports.len() == 2 && self.exact_viewports[1].shifted {
+            let other = 1 - index;
+            let frame = &self.exact_viewports[other];
+            if let Some((ox, oy, _)) =
+                integer_pan_delta(&frame.key, frame.bytes.len(), options, revision, expected)
+                && (ox.signum() != dx.signum() || oy.signum() != dy.signum())
+                && let Some(repair) = self.pan_repair(options, ox, oy)?
+                && chosen
+                    .as_ref()
+                    .is_none_or(|(_, _, _, _, prior)| repair.pixels < prior.pixels)
+            {
+                chosen = Some((0, other, ox, oy, repair));
+            }
+        }
+        let Some((kind, index, dx, dy, repair)) = chosen else {
             return Ok(None);
         };
-        let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
-        let mut repaint = 0u64;
-        for (_, _, w, h) in &rects {
-            repaint = repaint.saturating_add(u64::from(*w).saturating_mul(u64::from(*h)));
-        }
-        let frame_pixels = u64::from(options.width).saturating_mul(u64::from(options.height));
-        if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
-            return Ok(None);
-        }
+        let rects = repair.rects;
         // Shift one working copy in place. Keep the source slot live until
         // the replacement commits, including when strip work is cancelled.
         let mut shifted = if kind == 0 {
@@ -3972,7 +5141,7 @@ impl Engine {
     fn integer_bucket_residency(&self, options: &RenderOptions) -> bool {
         // File-backed image rows share an in-flight read budget. Keep their
         // exact viewport path until tile workers can share that admission.
-        #[cfg(not(target_arch="wasm32"))]
+        #[cfg(not(target_arch = "wasm32"))]
         if self.images.source.is_some() {
             return false;
         }
@@ -3993,7 +5162,10 @@ impl Engine {
             return false;
         }
         // `fract` of an integer is signed zero, which compares equal to 0.
-        if options.view.x.fract() != 0. || options.view.y.fract() != 0. || !options.view.zoom.is_finite() {
+        if options.view.x.fract() != 0.
+            || options.view.y.fract() != 0.
+            || !options.view.zoom.is_finite()
+        {
             return false;
         }
         if options.view.zoom != crate::tile_stack::exact_bucket_scale(options.view.zoom) {
@@ -4027,7 +5199,8 @@ impl Engine {
             return Ok(linear
                 .into_iter()
                 .flat_map(|p| {
-                    transform.apply(p)
+                    transform
+                        .apply(p)
                         .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
                 })
                 .collect());
@@ -4132,11 +5305,25 @@ impl Engine {
         extra_halo: i32,
         budget: Budget,
     ) -> Result<Vec<Surface>, String> {
-        self.render_surfaces_budget_plan(options, synchronized, viewport, ExportPadding::Extra(extra_halo), budget, None, false)
+        self.render_surfaces_budget_plan(
+            options,
+            synchronized,
+            viewport,
+            ExportPadding::Extra(extra_halo),
+            budget,
+            None,
+            false,
+        )
     }
     fn render_surfaces_budget_plan(
-        &mut self, options: &RenderOptions, synchronized: bool, viewport: Rect,
-        padding: ExportPadding, budget: Budget, plan: Option<&mut CpuFramePlan>, use_pose_prefix: bool,
+        &mut self,
+        options: &RenderOptions,
+        synchronized: bool,
+        viewport: Rect,
+        padding: ExportPadding,
+        budget: Budget,
+        plan: Option<&mut CpuFramePlan>,
+        use_pose_prefix: bool,
     ) -> Result<Vec<Surface>, String> {
         // The ledger clone shares the budget's usage Arc, so pressure events
         // stay observable even when the render below fails and returns early.
@@ -4149,7 +5336,14 @@ impl Engine {
             None
         };
         let result = self.render_surfaces_planned(
-            options, synchronized, viewport, padding, budget, true, plan, use_pose_prefix,
+            options,
+            synchronized,
+            viewport,
+            padding,
+            budget,
+            true,
+            plan,
+            use_pose_prefix,
         );
         let ledger_usage = ledger_budget.usage();
         self.scene_peak_bytes = self.scene_peak_bytes.max(ledger_usage.peak_bytes);
@@ -4164,14 +5358,35 @@ impl Engine {
     }
     #[cfg(test)]
     fn render_surfaces_regions(
-        &mut self, options: &RenderOptions, synchronized: bool, viewport: Rect,
-        extra_halo: i32, budget: Budget, regional: bool,
+        &mut self,
+        options: &RenderOptions,
+        synchronized: bool,
+        viewport: Rect,
+        extra_halo: i32,
+        budget: Budget,
+        regional: bool,
     ) -> Result<Vec<Surface>, String> {
-        self.render_surfaces_planned(options, synchronized, viewport, ExportPadding::Extra(extra_halo), budget, regional, None, false)
+        self.render_surfaces_planned(
+            options,
+            synchronized,
+            viewport,
+            ExportPadding::Extra(extra_halo),
+            budget,
+            regional,
+            None,
+            false,
+        )
     }
     fn render_surfaces_planned(
-        &mut self, options: &RenderOptions, synchronized: bool, viewport: Rect,
-        padding: ExportPadding, budget: Budget, regional: bool, plan: Option<&mut CpuFramePlan>, use_pose_prefix: bool,
+        &mut self,
+        options: &RenderOptions,
+        synchronized: bool,
+        viewport: Rect,
+        padding: ExportPadding,
+        budget: Budget,
+        regional: bool,
+        plan: Option<&mut CpuFramePlan>,
+        use_pose_prefix: bool,
     ) -> Result<Vec<Surface>, String> {
         self.false_half_fixes.clear();
         let (extra_halo, required) = match padding {
@@ -4228,8 +5443,19 @@ impl Engine {
         let tile_halo;
         let (halo, zoom_result, mut geometry) = match plan {
             Some(frame) => {
-                let (analysis, geometry) = frame.analysis(doc, &page.children, camera, coherent, &self.fonts)?;
-                (&analysis.halo, analysis.zoom_guard(doc, &page.children, viewport.expand(extra_halo), camera, &self.fonts), Some(geometry))
+                let (analysis, geometry) =
+                    frame.analysis(doc, &page.children, camera, coherent, &self.fonts)?;
+                (
+                    &analysis.halo,
+                    analysis.zoom_guard(
+                        doc,
+                        &page.children,
+                        viewport.expand(extra_halo),
+                        camera,
+                        &self.fonts,
+                    ),
+                    Some(geometry),
+                )
             }
             None => {
                 // Without any visible effect the page halo is zero and no
@@ -4238,10 +5464,19 @@ impl Engine {
                 tile_halo = if scene.visible_effects {
                     PageHalo::build(doc, &page.children, camera, coherent)?
                 } else {
-                    PageHalo { pixels: 0, concealed: HashSet::new() }
+                    PageHalo {
+                        pixels: 0,
+                        concealed: HashSet::new(),
+                    }
                 };
                 let zoom = if scene.zoom {
-                    crate::zoom_support::scene_guard(doc, &page.children, camera, viewport.expand(extra_halo), &self.fonts)
+                    crate::zoom_support::scene_guard(
+                        doc,
+                        &page.children,
+                        camera,
+                        viewport.expand(extra_halo),
+                        &self.fonts,
+                    )
                 } else {
                     Ok(None)
                 };
@@ -4254,10 +5489,19 @@ impl Engine {
             Err(error) if self.display_degrade && display_pressure(&error) => None,
             Err(error) => return Err(error),
         };
-        let guard=zoom_guard.map_or(guard,|z|guard.union(z));
+        let guard = zoom_guard.map_or(guard, |z| guard.union(z));
         let prepare_guard = self.degrade_prepare_guard(options).unwrap_or(guard);
-        let pose_view = (options.view.x.to_bits(), options.view.y.to_bits(), options.view.zoom.to_bits());
-        let pose_guard = (prepare_guard.x, prepare_guard.y, prepare_guard.w, prepare_guard.h);
+        let pose_view = (
+            options.view.x.to_bits(),
+            options.view.y.to_bits(),
+            options.view.zoom.to_bits(),
+        );
+        let pose_guard = (
+            prepare_guard.x,
+            prepare_guard.y,
+            prepare_guard.w,
+            prepare_guard.h,
+        );
         let pose_reuse = !self.display_degrade
             && self.animation_sample.is_none()
             && options.animation.is_none()
@@ -4265,14 +5509,23 @@ impl Engine {
         let mut prepared = HashMap::new();
         if self.display_degrade {
             if let Some(cache) = self.degrade_prepared.take() {
-                if self.degrade_frame.as_ref().is_some_and(|frame| frame.epoch == cache.epoch)
+                if self
+                    .degrade_frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.epoch == cache.epoch)
                     && cache.guard == prepare_guard
                 {
                     prepared = cache.map;
                 }
             }
         } else if pose_reuse {
-            prepared = self.cpu_geometry.take_prepared(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible);
+            prepared = self.cpu_geometry.take_prepared(
+                self.geo_revision,
+                &options.page_id,
+                pose_view,
+                pose_guard,
+                coverage_compatible,
+            );
         }
         let epoch = self.degrade_frame.as_ref().map(|frame| frame.epoch);
         // Plain offscreen leaves match the early geometry reject. Skipping
@@ -4290,25 +5543,58 @@ impl Engine {
                 .as_ref()
                 .and_then(|roots| roots.get(index))
                 .and_then(|plain| plain.as_ref())
-                .is_some_and(|plain| crate::display_cull::outside_guard(plain, camera, prepare_guard))
+                .is_some_and(|plain| {
+                    crate::display_cull::outside_guard(plain, camera, prepare_guard)
+                })
             {
                 draw_root[index] = false;
                 self.stats.culled += 1;
                 continue;
             }
-            let context = (doc as &Document, &self.fonts, prepare_guard, coverage_compatible);
+            let context = (
+                doc as &Document,
+                &self.fonts,
+                prepare_guard,
+                coverage_compatible,
+            );
             if let Some(cache) = geometry.as_deref_mut() {
-                crate::geometry_snapshot::prepare_cpu_frame_geometry(root, camera, context, &mut self.paths,
-                    &mut self.local_strokes, &mut prepared, &mut self.stats.path_segments, cache, Some(&mut self.line_basis))?;
+                crate::geometry_snapshot::prepare_cpu_frame_geometry(
+                    root,
+                    camera,
+                    context,
+                    &mut self.paths,
+                    &mut self.local_strokes,
+                    &mut prepared,
+                    &mut self.stats.path_segments,
+                    cache,
+                    Some(&mut self.line_basis),
+                )?;
             } else {
-                crate::geometry_snapshot::prepare_node_geometry_with_lines(root, camera, context, &mut self.paths, &mut self.local_strokes,
-                    &mut prepared, &mut self.stats.path_segments, Some(&mut self.line_basis))?;
+                crate::geometry_snapshot::prepare_node_geometry_with_lines(
+                    root,
+                    camera,
+                    context,
+                    &mut self.paths,
+                    &mut self.local_strokes,
+                    &mut prepared,
+                    &mut self.stats.path_segments,
+                    Some(&mut self.line_basis),
+                )?;
             }
         }
         if pose_reuse {
-            self.cpu_geometry.store(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible, prepared.clone());
+            self.cpu_geometry.store(
+                self.geo_revision,
+                &options.page_id,
+                pose_view,
+                pose_guard,
+                coverage_compatible,
+                prepared.clone(),
+            );
         }
-        if let Some(cache) = geometry.as_deref_mut() { cache.retire_if_finished(); }
+        if let Some(cache) = geometry.as_deref_mut() {
+            cache.retire_if_finished();
+        }
         if self.display_degrade {
             if let Some(epoch) = epoch {
                 self.degrade_prepared = Some(DegradePrepared {
@@ -4329,7 +5615,11 @@ impl Engine {
             })
             .max()
             .unwrap_or(0);
-        let mut used_halo = if required.is_some() { 0 } else { max_halo.saturating_add(extra_halo) };
+        let mut used_halo = if required.is_some() {
+            0
+        } else {
+            max_halo.saturating_add(extra_halo)
+        };
         if used_halo > 2048 {
             if self.display_degrade {
                 used_halo = fitted_display_halo(viewport, 2048);
@@ -4339,12 +5629,27 @@ impl Engine {
         } else if self.display_degrade {
             used_halo = fitted_display_halo(viewport, used_halo);
         }
-        let mut extent=required.or(zoom_guard).unwrap_or_else(||viewport.expand(used_halo));
-        if zoom_guard.is_some() && [viewport.x-extent.x,viewport.y-extent.y,extent.right()-viewport.right(),extent.bottom()-viewport.bottom()].into_iter().max().unwrap_or(0)>2048 {
+        let mut extent = required
+            .or(zoom_guard)
+            .unwrap_or_else(|| viewport.expand(used_halo));
+        if zoom_guard.is_some()
+            && [
+                viewport.x - extent.x,
+                viewport.y - extent.y,
+                extent.right() - viewport.right(),
+                extent.bottom() - viewport.bottom(),
+            ]
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+                > 2048
+        {
             if self.display_degrade {
                 extent = viewport.expand(fitted_display_halo(viewport, 2048));
             } else {
-                return Err("Combined zoom source dependency halo exceeds 2048 device pixels".into());
+                return Err(
+                    "Combined zoom source dependency halo exceeds 2048 device pixels".into(),
+                );
             }
         }
         // Target, layer, filter and shadow each need a surface. A halo that
@@ -4360,18 +5665,32 @@ impl Engine {
         // The only root paints directly into its clip on transparent planes.
         // Outside its coverage the backdrop is transparent for every sample,
         // so those target texels need no storage even with a large filter halo.
-        let clipped_export_target = if extended_target && compatible && coherent
+        let clipped_export_target = if extended_target
+            && compatible
+            && coherent
             && options.raster_profile.is_device_export()
-            && options.transparent && !self.display_degrade
+            && options.transparent
+            && !self.display_degrade
         {
-            clipped_opaque_frame(doc, &page.children).and_then(|frame| prepared.get(&frame.id).map(|p| p.fill_program_bounds))
-        } else { None };
-        if extended_target
+            clipped_opaque_frame(doc, &page.children)
+                .and_then(|frame| prepared.get(&frame.id).map(|p| p.fill_program_bounds))
+        } else {
+            None
+        };
+        let oversized = extended_target
             && zoom_guard.is_none()
             && clipped_export_target.is_none()
-            && pixels.saturating_mul(slot).saturating_mul(4) > COMPOSITING_BYTES as u64
-        {
-            if required.is_some() { return Err("Compositing memory budget exceeded".into()); }
+            && pixels.saturating_mul(slot).saturating_mul(4) > COMPOSITING_BYTES as u64;
+        if oversized && required.is_some() {
+            return Err("Compositing memory budget exceeded".into());
+        }
+        let regional_glass = oversized
+            && !coverage_compatible
+            && !synchronized
+            && !self.display_degrade
+            && doc.color_management.is_none()
+            && regional_glass_page(doc, &page.children);
+        if oversized && !regional_glass {
             used_halo = fitted_display_halo(viewport, used_halo);
             extent = viewport.expand(used_halo);
         }
@@ -4379,22 +5698,154 @@ impl Engine {
         // unpainted root isolates its children on transparent planes, so its
         // constant page background need not occupy four halo-sized allocations
         // during the entire descendant traversal.
-        let isolated_root = if geometry.is_some() && synchronized && doc.color_management.is_some()
-            && !options.grid && !options.checkerboard && extent.pixels() <= 16_777_216 {
+        let isolated_root = if geometry.is_some()
+            && synchronized
+            && doc.color_management.is_some()
+            && !options.grid
+            && !options.checkerboard
+            && extent.pixels() <= 16_777_216
+        {
             match page.children.as_slice() {
-                [id] => doc.nodes.get(id).filter(|n| n.visible && n.opacity == 1. && n.blend == "normal"
-                    && matches!(n.kind.as_str(), "frame" | "group") && !n.clip && !n.mask
-                    && n.boolean_operation.is_none() && !n.render_children().is_empty()
-                    && doc.mask_child(n).is_none() && n.fills.iter().all(|p| !p.visible)
-                    && !crate::individual_stroke::node_has_visible_stroke(n)
-                    && n.effects.iter().all(|e| !e.visible) && !prepared[id].bounds.intersect(extent).empty()),
+                [id] => doc.nodes.get(id).filter(|n| {
+                    n.visible
+                        && n.opacity == 1.
+                        && n.blend == "normal"
+                        && matches!(n.kind.as_str(), "frame" | "group")
+                        && !n.clip
+                        && !n.mask
+                        && n.boolean_operation.is_none()
+                        && !n.render_children().is_empty()
+                        && doc.mask_child(n).is_none()
+                        && n.fills.iter().all(|p| !p.visible)
+                        && !crate::individual_stroke::node_has_visible_stroke(n)
+                        && n.effects.iter().all(|e| !e.visible)
+                        && !prepared[id].bounds.intersect(extent).empty()
+                }),
                 _ => None,
             }
-        } else { None };
+        } else {
+            None
+        };
+        let prefix_view = PrefixView {
+            viewport,
+            extent,
+            x: options.view.x.to_bits(),
+            y: options.view.y.to_bits(),
+            zoom: options.view.zoom.to_bits(),
+            width: options.width,
+            height: options.height,
+            transparent: options.transparent,
+            grid: options.grid,
+            checkerboard: options.checkerboard,
+            interactive: options.interactive_effects,
+            compatible,
+            profile: options.raster_profile,
+        };
+        let sketch_reduced_group = match page.children.as_slice() {
+            [id] if self.images.sketch_png_footprint => doc.nodes.get(id).filter(|node| {
+                node.kind == "group"
+                    && node.blend == "normal"
+                    && node.opacity == 1.
+                    && crate::interop::sketch_binding(doc, node, "sketchSourceGroup")
+                        == Some("true")
+            }),
+            _ => None,
+        };
+        let mut painter = Painter {
+            concealed_glass: &halo.concealed,
+            doc,
+            parents: self.render_index.as_ref().map(|index| &index.parents),
+            prepared: &prepared,
+            images: &mut self.images,
+            image_planes: &mut self.image_planes,
+            stats: &mut self.stats,
+            budget,
+            extent,
+            viewport,
+            compatible,
+            coverage_compatible,
+            profile: options.raster_profile,
+            interactive_effects: options.interactive_effects,
+            display_degrade: self.display_degrade,
+            sketch_reduced_group,
+            clipped_export_target: clipped_export_target.is_some(),
+            png_region: self.rendering_png_region,
+            png_frame: self.png_frame,
+            // PNG export already samples the flush frame's outside tap. The
+            // Figma profile's direct render used the clamped capture and kept
+            // that edge at alpha 255. Software export stays on its PNG gate.
+            flush_backdrop_frame: (compatible
+                && (options.raster_profile.is_device_export()
+                    || (self.rendering_png_region && options.raster_profile.is_export())))
+            .then(|| match page.children.as_slice() {
+                [id] => doc.nodes.get(id).filter(|n| {
+                    n.kind == "frame"
+                        && !n.clip
+                        && !n.mask
+                        && n.visible
+                        && n.opacity == 1.
+                        && n.blend == "normal"
+                        && prepared
+                            .get(id)
+                            .is_some_and(|p| p.matrix.0[1] == 0. && p.matrix.0[2] == 0.)
+                }),
+                _ => None,
+            })
+            .flatten(),
+            compact_export_groups: required.is_some(),
+            sample: None,
+            post_byte_opacity: None,
+            raster_workspace: RasterWorkspace::default(),
+            pose_prefix: self
+                .pose_prefix
+                .as_mut()
+                .filter(|_| use_pose_prefix && !self.display_degrade && !synchronized),
+            settled_cuts: Arc::clone(&self.settled_cuts),
+            prefix_view,
+            prefix_allocations: Vec::new(),
+            false_half_fixes: Vec::new(),
+        };
+        let mut needed = viewport;
+        let mut outputs = Vec::new();
+        let mut root_capture = None;
+        if !synchronized {
+            outputs.reserve(page.children.len());
+            // Reverse paint order: earlier layers must retain every input read
+            // by later backdrop consumers, not merely their own visible output.
+            // Hidden plain leaves were not prepared; they add no backdrop input.
+            for (index, root) in page.children.iter().enumerate().rev() {
+                if !draw_root[index] {
+                    outputs.push(Rect::default());
+                    continue;
+                }
+                let output = if regional && painter.bounded_node(root) {
+                    needed
+                } else {
+                    extent
+                };
+                if regional {
+                    let (input, capture) = painter.backdrop_input(root, output)?;
+                    needed = needed.union(input);
+                    // Only a root can surrender the page target. A nested
+                    // reader may still need its parent's expanded pixels.
+                    if regional_glass
+                        && output == viewport
+                        && let Some(rect) = capture
+                    {
+                        root_capture = Some((index, rect));
+                    }
+                }
+                outputs.push(output);
+            }
+        }
         let target_rect = if let Some(root) = isolated_root {
             prepared[&root.id].bounds.intersect(extent)
         } else if let Some(clip) = clipped_export_target {
             extent.intersect(clip)
+        } else if regional_glass && regional {
+            // Capture all rays, bilinear neighbours and Gaussian support.
+            // Only the physical target is cropped, never the geometry domain.
+            needed.intersect(extent)
         } else if extended_target {
             extent
         } else {
@@ -4406,9 +5857,9 @@ impl Engine {
             crate::color::pixel(doc.color_management, &page.background, 1.)?
         };
         let mut target = if isolated_root.is_none() {
-            Surface::new_in_filled(target_rect, background, &budget)?
+            Surface::new_in_filled(target_rect, background, &painter.budget)?
         } else {
-            Surface::new_in(target_rect, &budget)?
+            Surface::new_in(target_rect, &painter.budget)?
         };
         // Figma renders canvas chrome in the engine (its checkerboardStyle
         // shader family); this is the kernel tier of that contract —
@@ -4416,7 +5867,11 @@ impl Engine {
         // content and skipped for transparent exports.
         if options.checkerboard && !options.transparent {
             let alt = crate::color::pixel(doc.color_management, "#eeeeee", 1.)?;
-            let cell = if options.raster_profile.is_export() { 32 } else { 16 };
+            let cell = if options.raster_profile.is_export() {
+                32
+            } else {
+                16
+            };
             // Row-level optimization: precompute y.div_euclid(cell) once per row
             for y in target.rect.y..target.rect.bottom() {
                 let y_cell = y.div_euclid(cell);
@@ -4458,70 +5913,6 @@ impl Engine {
                 }
             }
         }
-        let prefix_view = PrefixView {
-            viewport,
-            extent,
-            x: options.view.x.to_bits(),
-            y: options.view.y.to_bits(),
-            zoom: options.view.zoom.to_bits(),
-            width: options.width,
-            height: options.height,
-            transparent: options.transparent,
-            grid: options.grid,
-            checkerboard: options.checkerboard,
-            interactive: options.interactive_effects,
-            compatible,
-            profile: options.raster_profile,
-        };
-        let sketch_reduced_group = match page.children.as_slice() {
-            [id] if self.images.sketch_png_footprint => doc.nodes.get(id).filter(|node| {
-                node.kind == "group" && node.blend == "normal" && node.opacity == 1.
-                    && crate::interop::sketch_binding(doc, node, "sketchSourceGroup") == Some("true")
-            }),
-            _ => None,
-        };
-        let mut painter = Painter {
-            concealed_glass: &halo.concealed,
-            doc,
-            parents: self.render_index.as_ref().map(|index| &index.parents),
-            prepared: &prepared,
-            images: &mut self.images,
-            image_planes: &mut self.image_planes,
-            stats: &mut self.stats,
-            budget,
-            extent,
-            viewport,
-            compatible,
-            coverage_compatible,
-            profile: options.raster_profile,
-            interactive_effects: options.interactive_effects,
-            display_degrade: self.display_degrade,
-            sketch_reduced_group,
-            clipped_export_target: clipped_export_target.is_some(),
-            png_region: self.rendering_png_region,
-            png_frame: self.png_frame,
-            // PNG export already samples the flush frame's outside tap. The
-            // Figma profile's direct render used the clamped capture and kept
-            // that edge at alpha 255. Software export stays on its PNG gate.
-            flush_backdrop_frame: (compatible
-                && (options.raster_profile.is_device_export()
-                    || (self.rendering_png_region && options.raster_profile.is_export())))
-                .then(|| match page.children.as_slice() {
-                    [id] => doc.nodes.get(id).filter(|n| n.kind == "frame" && !n.clip && !n.mask
-                        && n.visible && n.opacity == 1. && n.blend == "normal"
-                        && prepared.get(id).is_some_and(|p| p.matrix.0[1] == 0. && p.matrix.0[2] == 0.)),
-                    _ => None,
-                }).flatten(),
-            compact_export_groups: required.is_some(),
-            sample: None,
-            post_byte_opacity: None,
-            raster_workspace: RasterWorkspace::default(),
-            pose_prefix: self.pose_prefix.as_mut().filter(|_| use_pose_prefix && !self.display_degrade && !synchronized),
-            settled_cuts: Arc::clone(&self.settled_cuts),
-            prefix_view,
-            prefix_allocations: Vec::new(),
-            false_half_fixes: Vec::new(),
-        };
         let rendered = if synchronized {
             let mut targets = vec![target];
             for _ in 1..4 {
@@ -4535,7 +5926,11 @@ impl Engine {
                 painter.stats.nodes += 1;
                 // Keep the same coverage/segment checks and child read domain
                 // as node_bundle_with_outline. The root owns no paint or clip.
-                let _fill = painter.rasterize_bundle(&prepared[&root.id].fill, target_rect, root.fill_even_odd())?;
+                let _fill = painter.rasterize_bundle(
+                    &prepared[&root.id].fill,
+                    target_rect,
+                    root.fill_even_odd(),
+                )?;
                 painter.paint_siblings(root.render_children(), &mut targets, None, false, None)?;
                 drop(_fill);
                 let mut output = Vec::with_capacity(4);
@@ -4543,8 +5938,12 @@ impl Engine {
                     if target_rect.intersect(viewport) == viewport {
                         for y in viewport.y..viewport.bottom() {
                             let at = plane.rect.index(viewport.x, y).expect("covered viewport");
-                            for p in &mut plane.pixels[at..at+viewport.w as usize] {
-                                *p = crate::blend::over_mode(background, p.opacity(1.), crate::blend::BlendMode::Normal);
+                            for p in &mut plane.pixels[at..at + viewport.w as usize] {
+                                *p = crate::blend::over_mode(
+                                    background,
+                                    p.opacity(1.),
+                                    crate::blend::BlendMode::Normal,
+                                );
                             }
                         }
                         output.push(plane);
@@ -4561,29 +5960,38 @@ impl Engine {
             if draw_root.iter().all(|draw| *draw) {
                 painter.paint_siblings(&page.children, &mut targets, None, false, None)?;
             } else {
-                let roots: Vec<String> = page.children.iter().enumerate().filter(|(index, _)| draw_root[*index]).map(|(_, id)| id.clone()).collect();
+                let roots: Vec<String> = page
+                    .children
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| draw_root[*index])
+                    .map(|(_, id)| id.clone())
+                    .collect();
                 painter.paint_siblings(&roots, &mut targets, None, false, None)?;
             }
             self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
             Ok(targets.into_iter().collect())
         } else {
-            // Reverse paint order: earlier layers must retain every input read
-            // by later backdrop consumers, not merely their own visible output.
-            // Hidden plain leaves were not prepared; they add no backdrop input.
-            let mut needed = viewport;
-            let mut outputs = Vec::with_capacity(page.children.len());
-            for (index, root) in page.children.iter().enumerate().rev() {
+            for (index, (root, output)) in page
+                .children
+                .iter()
+                .zip(outputs.into_iter().rev())
+                .enumerate()
+            {
                 if !draw_root[index] {
-                    outputs.push(Rect::default());
                     continue;
                 }
-                let output = if regional && painter.bounded_node(root) { needed } else { extent };
-                if regional { needed = needed.union(painter.leaf_backdrop_input(root, output)?); }
-                outputs.push(output);
-            }
-            for (index, (root, output)) in page.children.iter().zip(outputs.into_iter().rev()).enumerate() {
-                if !draw_root[index] { continue; }
-                painter.node_region(root, &mut target, None, regional.then_some(output), extent, false)?;
+                // Reuse only an exact capture. A larger buffer would move
+                // the Gaussian's transparent boundary; a smaller one clips it.
+                let window =
+                    if root_capture == Some((index, target.rect)) && target.rect != viewport {
+                        NodeWindow::OwnedBackdrop(viewport)
+                    } else if regional {
+                        NodeWindow::Regional(output)
+                    } else {
+                        NodeWindow::Full
+                    };
+                painter.node_region(root, &mut target, None, window, extent, false)?;
             }
             self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
             Ok(vec![target])
@@ -4595,7 +6003,10 @@ impl Engine {
     /// Normal display preserves full sampling and effects, including under
     /// compositing pressure. Resource errors are surfaced, never converted
     /// into an implicit single-plane or reduced-effect frame.
-    fn render_managed_interactive(&mut self, options: &RenderOptions) -> Result<Vec<Pixel>, String> {
+    fn render_managed_interactive(
+        &mut self,
+        options: &RenderOptions,
+    ) -> Result<Vec<Pixel>, String> {
         let mut exact = options.clone();
         exact.interactive_effects = false;
         self.render_linear(&exact)
@@ -4630,7 +6041,8 @@ impl Engine {
             || u64::from(options.width) * u64::from(options.height) > 8_388_608
         {
             return Err(format!(
-                "Float frame exceeds 8192 per side / 8 million pixels (got {}x{})", options.width, options.height
+                "Float frame exceeds 8192 per side / 8 million pixels (got {}x{})",
+                options.width, options.height
             ));
         }
         let instruction = self.render_instruction_for(options)?;
@@ -4678,8 +6090,15 @@ impl Engine {
                 };
                 tile_options.width = side as u32;
                 tile_options.height = side as u32;
-                let pixels = Arc::new(self.linear_rect_pixels(&tile_options, 0, 0, side as u32, side as u32)?);
-                self.linear_tiles.insert(key, (revision, Arc::clone(&pixels)));
+                let pixels = Arc::new(self.linear_rect_pixels(
+                    &tile_options,
+                    0,
+                    0,
+                    side as u32,
+                    side as u32,
+                )?);
+                self.linear_tiles
+                    .insert(key, (revision, Arc::clone(&pixels)));
                 pixels
             };
             // One LRU record per key, including a tile rebuilt at a new
@@ -4729,7 +6148,8 @@ impl Engine {
             || u64::from(options.width) * u64::from(options.height) > 8_388_608
         {
             return Err(format!(
-                "Float frame exceeds 8192 per side / 8 million pixels (got {}x{})", options.width, options.height
+                "Float frame exceeds 8192 per side / 8 million pixels (got {}x{})",
+                options.width, options.height
             ));
         }
         let density = if options.raster_profile.is_export() {
@@ -4740,13 +6160,17 @@ impl Engine {
         let mut pixels = vec![Pixel::default(); options.width as usize * options.height as usize];
         let mut stats = Stats::default();
         let tile_side = 512 / density;
-        let mut plan = (!self.display_degrade && (options.width > tile_side || options.height > tile_side))
+        let mut plan = (!self.display_degrade
+            && (options.width > tile_side || options.height > tile_side))
             .then(CpuFramePlan::new);
         for y in (0..options.height).step_by(tile_side as usize) {
             for x in (0..options.width).step_by(tile_side as usize) {
                 let w = (options.width - x).min(tile_side);
                 let h = (options.height - y).min(tile_side);
-                if x+w==options.width && y+h==options.height && let Some(frame) = &mut plan {
+                if x + w == options.width
+                    && y + h == options.height
+                    && let Some(frame) = &mut plan
+                {
                     frame.last_tile();
                 }
                 let rect = self.linear_rect_pixels_planned(options, x, y, w, h, plan.as_mut())?;
@@ -4778,10 +6202,19 @@ impl Engine {
         self.linear_rect_pixels_planned(options, x, y, w, h, None)
     }
     fn linear_rect_pixels_planned(
-        &mut self, options: &RenderOptions, x: u32, y: u32, w: u32, h: u32,
+        &mut self,
+        options: &RenderOptions,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
         mut plan: Option<&mut CpuFramePlan>,
     ) -> Result<Vec<Pixel>, String> {
-        let density = if options.raster_profile.is_export() { 2 } else { 1 };
+        let density = if options.raster_profile.is_export() {
+            2
+        } else {
+            1
+        };
         let tile = Rect::new(x as i32, y as i32, w, h);
         // The original first padding query precedes layout resolution. Never
         // use that provisional document to populate the frame's backdrop list.
@@ -4804,11 +6237,20 @@ impl Engine {
             h * density,
         );
         let coherent = crate::fidelity::coherent_samples(
-                self.doc.as_ref().unwrap_or_else(|| panic!("document loaded")),
-                options,
-            );
-        let surfaces = self.render_surfaces_budget_plan(&source, coherent, viewport, ExportPadding::Extra(extra * density as i32),
-            Budget::new(COMPOSITING_BYTES), plan, false)?;
+            self.doc
+                .as_ref()
+                .unwrap_or_else(|| panic!("document loaded")),
+            options,
+        );
+        let surfaces = self.render_surfaces_budget_plan(
+            &source,
+            coherent,
+            viewport,
+            ExportPadding::Extra(extra * density as i32),
+            Budget::new(COMPOSITING_BYTES),
+            plan,
+            false,
+        )?;
         let mut pixels = Vec::with_capacity((w * h) as usize);
         // The divisor is invariant per rectangle; dividing by one is the
         // identity, so the common single-surface frame skips the division.
@@ -4866,7 +6308,11 @@ impl Engine {
             Ok(bytes) => Ok(bytes),
             // Only an explicitly interactive byte preview may drop an oversized
             // effect. The tiled exact cache calls the strict implementation below.
-            Err(error) if options.interactive_effects && display_pressure(&error) && !self.display_degrade => {
+            Err(error)
+                if options.interactive_effects
+                    && display_pressure(&error)
+                    && !self.display_degrade =>
+            {
                 self.display_degrade = true;
                 let degraded = self.render_device_rect_once(options, x, y, w, h);
                 self.display_degrade = false;
@@ -4906,7 +6352,8 @@ impl Engine {
             return Ok(pixels
                 .into_iter()
                 .flat_map(|p| {
-                    transform.apply(p)
+                    transform
+                        .apply(p)
                         .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
                 })
                 .collect());
@@ -4930,12 +6377,24 @@ impl Engine {
             cropped.height = h;
             let reuse = self.pose_prefix.is_some() && options.animation.is_none();
             let mut result = self.render_surfaces_budget_plan(
-                &cropped, coherent, tile, ExportPadding::Extra(padding), Budget::new(COMPOSITING_BYTES), None, reuse,
+                &cropped,
+                coherent,
+                tile,
+                ExportPadding::Extra(padding),
+                Budget::new(COMPOSITING_BYTES),
+                None,
+                reuse,
             );
             if reuse && result.as_ref().is_err_and(|error| display_pressure(error)) {
                 self.pose_prefix = None;
                 result = self.render_surfaces_budget_plan(
-                    &cropped, coherent, tile, ExportPadding::Extra(padding), Budget::new(COMPOSITING_BYTES), None, false,
+                    &cropped,
+                    coherent,
+                    tile,
+                    ExportPadding::Extra(padding),
+                    Budget::new(COMPOSITING_BYTES),
+                    None,
+                    false,
                 );
             }
             let planes: Vec<_> = result?.iter().map(|surface| surface.rgba8(tile)).collect();
@@ -4983,9 +6442,15 @@ impl Engine {
             self.export_tile_with_padding(options, coherent, tile, ExportPadding::Extra(padding))
         });
         if options.raster_profile.is_device_export()
-            && options.animation.is_none() && !self.rendering_png_region
-            && result.as_ref().is_err_and(|error| matches!(error.as_str(),
-                crate::export::BACKDROP_PADDING_BUDGET_ERROR | "Compositing memory budget exceeded"))
+            && options.animation.is_none()
+            && !self.rendering_png_region
+            && result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.as_str(),
+                    crate::export::BACKDROP_PADDING_BUDGET_ERROR
+                        | "Compositing memory budget exceeded"
+                )
+            })
         {
             return self.render_sketch_viewport_tile(options, coherent, tile);
         }
@@ -4993,25 +6458,41 @@ impl Engine {
     }
 
     fn render_sketch_viewport_tile(
-        &mut self, options: &RenderOptions, coherent: bool, tile: Rect,
+        &mut self,
+        options: &RenderOptions,
+        coherent: bool,
+        tile: Rect,
     ) -> Result<Vec<u8>, String> {
         let viewport = Rect::new(tile.x * 2, tile.y * 2, tile.w * 2, tile.h * 2);
         let required = crate::export::sketch_viewport_backdrop_extent(self, options, viewport)?;
-        let result = self.export_tile_with_padding(options, coherent, tile, ExportPadding::Required(required));
+        let result = self.export_tile_with_padding(
+            options,
+            coherent,
+            tile,
+            ExportPadding::Required(required),
+        );
         // Keep the same camera, absolute sampling lattice and complete lens
         // captures while reducing the output extent held by one allocation.
         // Stop if even a small tile's actual dependency cannot fit.
-        if tile.w.max(tile.h) <= 64 || !result.as_ref().is_err_and(|error| error == "Compositing memory budget exceeded") {
+        if tile.w.max(tile.h) <= 64
+            || !result
+                .as_ref()
+                .is_err_and(|error| error == "Compositing memory budget exceeded")
+        {
             return result;
         }
         let (first, second) = if tile.w >= tile.h {
             let left = tile.w / 2;
-            (Rect::new(tile.x, tile.y, left, tile.h),
-             Rect::new(tile.x + left as i32, tile.y, tile.w - left, tile.h))
+            (
+                Rect::new(tile.x, tile.y, left, tile.h),
+                Rect::new(tile.x + left as i32, tile.y, tile.w - left, tile.h),
+            )
         } else {
             let top = tile.h / 2;
-            (Rect::new(tile.x, tile.y, tile.w, top),
-             Rect::new(tile.x, tile.y + top as i32, tile.w, tile.h - top))
+            (
+                Rect::new(tile.x, tile.y, tile.w, top),
+                Rect::new(tile.x, tile.y + top as i32, tile.w, tile.h - top),
+            )
         };
         let mut pixels = vec![0; tile.pixels() * 4];
         let mut stats = Stats::default();
@@ -5030,23 +6511,47 @@ impl Engine {
         Ok(pixels)
     }
     pub(crate) fn export_tile_with_padding(
-        &mut self, options: &RenderOptions, coherent: bool, tile: Rect, padding: ExportPadding,
+        &mut self,
+        options: &RenderOptions,
+        coherent: bool,
+        tile: Rect,
+        padding: ExportPadding,
     ) -> Result<Vec<u8>, String> {
         let Rect { x, y, w, h } = tile;
         if options.raster_profile.is_export() {
             let source = self.export_source(options, w, h)?;
             let viewport = Rect::new(x * 2, y * 2, w * 2, h * 2);
             let mut planes = match padding {
-                ExportPadding::Extra(halo) => self.render_scene_inner_at(&source, coherent, viewport, halo * 2)?,
-                ExportPadding::Required(_) => self.render_surfaces_budget_plan(
-                    &source, coherent, viewport, padding, Budget::new(COMPOSITING_BYTES), None, false,
-                )?.iter().map(|surface| surface.rgba8(viewport)).collect(),
+                ExportPadding::Extra(halo) => {
+                    self.render_scene_inner_at(&source, coherent, viewport, halo * 2)?
+                }
+                ExportPadding::Required(_) => self
+                    .render_surfaces_budget_plan(
+                        &source,
+                        coherent,
+                        viewport,
+                        padding,
+                        Budget::new(COMPOSITING_BYTES),
+                        None,
+                        false,
+                    )?
+                    .iter()
+                    .map(|surface| surface.rgba8(viewport))
+                    .collect(),
             };
             if coherent {
-                let samples = [&planes[0][..], &planes[1][..], &planes[2][..], &planes[3][..]];
+                let samples = [
+                    &planes[0][..],
+                    &planes[1][..],
+                    &planes[2][..],
+                    &planes[3][..],
+                ];
                 let mut bytes = if source.raster_profile.is_software() {
                     crate::fidelity::resolve_software_sample_planes_2x(
-                        samples, w, h, self.allows_software_color_coverage(options),
+                        samples,
+                        w,
+                        h,
+                        self.allows_software_color_coverage(options),
                     )
                 } else {
                     crate::fidelity::resolve_sample_planes_2x(samples, w, h)
@@ -5072,8 +6577,19 @@ impl Engine {
             let mut cropped = options.clone();
             cropped.width = w;
             cropped.height = h;
-            let planes: Vec<_> = self.render_surfaces_budget_plan(&cropped, coherent, tile, padding,
-                Budget::new(COMPOSITING_BYTES), None, false)?.iter().map(|surface| surface.rgba8(tile)).collect();
+            let planes: Vec<_> = self
+                .render_surfaces_budget_plan(
+                    &cropped,
+                    coherent,
+                    tile,
+                    padding,
+                    Budget::new(COMPOSITING_BYTES),
+                    None,
+                    false,
+                )?
+                .iter()
+                .map(|surface| surface.rgba8(tile))
+                .collect();
             if coherent {
                 Ok(crate::fidelity::resolve_sample_planes([
                     &planes[0], &planes[1], &planes[2], &planes[3],
@@ -5094,11 +6610,17 @@ struct AccountedSamples {
 }
 impl std::ops::Deref for AccountedSamples {
     type Target = SampleMasks;
-    fn deref(&self) -> &SampleMasks { &self.masks }
+    fn deref(&self) -> &SampleMasks {
+        &self.masks
+    }
 }
 impl Coverage for AccountedMask {
-    fn rect(&self) -> Rect { self.mask.rect }
-    fn at(&self, x: i32, y: i32) -> f32 { self.mask.at(x, y) }
+    fn rect(&self) -> Rect {
+        self.mask.rect
+    }
+    fn at(&self, x: i32, y: i32) -> f32 {
+        self.mask.at(x, y)
+    }
 }
 
 /// Axis-aligned bounds of mask samples that can change a composited pixel.
@@ -5123,7 +6645,12 @@ fn nonzero_coverage_bounds(mask: &impl Coverage) -> Option<Rect> {
     if max_x < min_x || max_y < min_y {
         return None;
     }
-    Some(Rect::new(min_x, min_y, (max_x - min_x + 1) as u32, (max_y - min_y + 1) as u32))
+    Some(Rect::new(
+        min_x,
+        min_y,
+        (max_x - min_x + 1) as u32,
+        (max_y - min_y + 1) as u32,
+    ))
 }
 impl Engine {
     /// Content revision of the loaded scene: bumped on every document
@@ -5148,10 +6675,9 @@ impl Engine {
     /// engine. Created on first use with default (sequential) flags.
     /// `render_tiled_frame` and `update_tiled_frame` enable native parallelism
     /// when those flags are still the default.
-    pub fn tiled_renderer_mut(
-        &mut self,
-    ) -> &mut crate::tiled_renderer::TiledRenderer {
-        self.tiled.get_or_insert_with(crate::tiled_renderer::TiledRenderer::default)
+    pub fn tiled_renderer_mut(&mut self) -> &mut crate::tiled_renderer::TiledRenderer {
+        self.tiled
+            .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default)
     }
 
     pub fn tiled_renderer(&self) -> Option<&crate::tiled_renderer::TiledRenderer> {
@@ -5162,7 +6688,10 @@ impl Engine {
     /// the tiled renderer compares against what it already rendered. The
     /// viewport is the world rectangle the device viewport shows
     /// (`device = world * zoom + view.xy`, the camera matrix below).
-    pub fn render_instruction_for(&self, options: &RenderOptions) -> Result<crate::render_instruction::RenderInstruction, String> {
+    pub fn render_instruction_for(
+        &self,
+        options: &RenderOptions,
+    ) -> Result<crate::render_instruction::RenderInstruction, String> {
         use crate::render_instruction::{ColorSpaceId, InstructionOptions};
         let zoom = options.view.zoom;
         if !zoom.is_finite() || zoom <= 0. {
@@ -5204,7 +6733,8 @@ impl Engine {
         // The renderer drives this engine as its raster source, so it must
         // step outside the struct for the duration of the update.
         let mut renderer = std::mem::take(
-            self.tiled.get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
+            self.tiled
+                .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
         let status = renderer.update_with_instruction(self, options, &instruction, damage);
@@ -5232,7 +6762,11 @@ impl Engine {
         // Ensure the level exists even before any update ran.
         self.tiled_renderer_mut()
             .tile_level_with_scale(instruction.level_scale)?;
-        Ok(self.tiled_frame_payload(options, &instruction, crate::tiled_renderer::UpdateStatus::Completed))
+        Ok(self.tiled_frame_payload(
+            options,
+            &instruction,
+            crate::tiled_renderer::UpdateStatus::Completed,
+        ))
     }
 
     fn tiled_frame_payload(
@@ -5320,7 +6854,9 @@ impl Engine {
         let fractional_phase = options.view.x.fract() != 0. || options.view.y.fract() != 0.;
         let backdrop_viewport = assembly == TiledAssembly::Exact
             && self.analytic_backdrop_requires_viewport(options)?;
-        if assembly != TiledAssembly::Preview && (backdrop_viewport || off_bucket || fractional_phase) {
+        if assembly != TiledAssembly::Preview
+            && (backdrop_viewport || off_bucket || fractional_phase)
+        {
             // The returned pixels stay on the requested lattice. Paint that
             // frame before the bucket update so tile workers cannot change
             // the samples this camera certifies. An off-bucket zoom used to
@@ -5332,22 +6868,25 @@ impl Engine {
                 crate::render_cancellation::checkpoint()?;
                 let bytes = self.render_unretained(options)?;
                 crate::render_cancellation::checkpoint()?;
-                self.exact_viewports.retain(|frame| frame.key.page != options.page_id);
-                self.pan_tiles.retain(|tile| tile.key.page != options.page_id);
+                self.exact_viewports
+                    .retain(|frame| frame.key.page != options.page_id);
+                self.pan_tiles
+                    .retain(|tile| tile.key.page != options.page_id);
                 bytes
             } else if self.analytic_exact_display(options) {
                 // Backdrop and fractional cameras stay on the certified
                 // viewport. An integer device pan reuses the overlap and
                 // repaints the exposed band, including backdrop support.
                 crate::render_cancellation::checkpoint()?;
-                if let Some(bytes) = self.recall_exact_viewport(options).or_else(|| {
-                    self.recall_pan_tile(options).map(|(bytes, _)| bytes)
-                }) {
+                if let Some(bytes) = self
+                    .recall_exact_viewport(options)
+                    .or_else(|| self.recall_pan_tile(options).map(|(bytes, _)| bytes))
+                {
                     crate::render_cancellation::checkpoint()?;
                     bytes
                 } else if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
                     crate::render_cancellation::checkpoint()?;
-                    self.remember_exact_viewport(options, &bytes)?;
+                    self.store_exact_viewport(options, &bytes, backdrop_viewport)?;
                     bytes
                 } else {
                     let bytes = self.render_unretained(options)?;
@@ -5514,7 +7053,9 @@ impl Engine {
     /// complete source document is identical.
     pub(crate) fn snapshot_static_worker(&self) -> Option<Engine> {
         let source = self.source_doc.as_ref()?;
-        if !source.animations.is_empty() || self.animation_sample.is_some() { return None; }
+        if !source.animations.is_empty() || self.animation_sample.is_some() {
+            return None;
+        }
         let mut forked = self.snapshot_worker();
         forked.camera_prepare = self
             .camera_prepare
@@ -5527,60 +7068,146 @@ impl Engine {
     /// Render-only root scope over the same authoritative document. The
     /// existing COW snapshot and patch admission keep component dependencies
     /// reachable without sending a second whole document through the UI.
-    pub(crate) fn snapshot_render_roots(&self, page_id: &str, roots: &[String], neutral_page_group:bool) -> Result<Engine,String> {
-        let source=self.source_doc.as_ref().ok_or("Load document before selecting render roots")?;
-        let page=source.pages.iter().find(|page|page.id==page_id).ok_or("Unknown render page")?;
-        let selected:std::collections::HashSet<_>=roots.iter().collect();
-        if selected.len()!=roots.len() {return Err("Render roots must be unique roots of the requested page".into());}
-        let parents:std::collections::HashMap<_,_>=source.nodes.iter().flat_map(|(id,n)|n.children.iter().map(move|child|(child,id))).collect();
-        let mut ancestors=std::collections::HashSet::new();
+    pub(crate) fn snapshot_render_roots(
+        &self,
+        page_id: &str,
+        roots: &[String],
+        neutral_page_group: bool,
+    ) -> Result<Engine, String> {
+        let source = self
+            .source_doc
+            .as_ref()
+            .ok_or("Load document before selecting render roots")?;
+        let page = source
+            .pages
+            .iter()
+            .find(|page| page.id == page_id)
+            .ok_or("Unknown render page")?;
+        let selected: std::collections::HashSet<_> = roots.iter().collect();
+        if selected.len() != roots.len() {
+            return Err("Render roots must be unique roots of the requested page".into());
+        }
+        let parents: std::collections::HashMap<_, _> = source
+            .nodes
+            .iter()
+            .flat_map(|(id, n)| n.children.iter().map(move |child| (child, id)))
+            .collect();
+        let mut ancestors = std::collections::HashSet::new();
         for id in roots {
-            let mut at=id;
+            let mut at = id;
             while !page.children.contains(at) {
-                let parent=parents.get(at).ok_or("Render roots must belong to the requested page")?;
-                if selected.contains(parent) {return Err("Overlapping render roots".into());}
-                let n=&source.nodes[*parent];
+                let parent = parents
+                    .get(at)
+                    .ok_or("Render roots must belong to the requested page")?;
+                if selected.contains(parent) {
+                    return Err("Overlapping render roots".into());
+                }
+                let n = &source.nodes[*parent];
                 // The opt-in normal case is the sole empty group on a page.
                 // Keep that ancestor in the scoped document; only sibling
                 // visibility changes. Every interval still gets its own pixels.
-                let neutral=neutral_page_group&&n.kind=="group"&&n.blend=="normal"&&page.children.len()==1&&page.children[0]==n.id;
-                if (n.blend!="pass-through"&&!neutral) || n.opacity!=1. || n.clip || n.mask ||
-                    n.fills.iter().any(|p|p.visible) || n.strokes.iter().any(|p|p.visible) || n.effects.iter().any(|e|e.visible) ||
-                    n.layout.is_some() || n.sizing.is_some() || n.constraints.is_some() || n.boolean_operation.is_some() ||
-                    n.instance.is_some() || n.instance_origin.is_some() || n.component.is_some() || n.component_set || n.repeat.is_some() ||
-                    !n.bindings.is_empty() || !n.variable_modes.is_empty() {return Err("Nested render scope crosses a dependent ancestor".into());}
-                if neutral {
-                    fn independent(doc:&Document,id:&str)->bool {
-                        let Some(n)=doc.nodes.get(id)else{return false};if !n.visible{return true}
-                        if n.mask||n.effects.iter().any(|e|e.visible&&matches!(e.kind.as_str(),"background-blur"|"glass")){return false}
-                        if n.blend=="normal"{return true}
-                        n.blend=="pass-through"&&n.opacity==1.&&!n.clip&&!n.effects.iter().any(|e|e.visible)&&
-                            n.fills.iter().filter(|p|p.visible).all(|p|p.blend=="normal")&&
-                            n.strokes.iter().filter(|s|s.visible).all(|s|s.paint.blend=="normal")&&
-                            n.children.iter().all(|id|independent(doc,id))
-                    }
-                    if !n.children.iter().all(|id|independent(source,id)){return Err("Neutral group contains a dependent painter".into());}
+                let neutral = neutral_page_group
+                    && n.kind == "group"
+                    && n.blend == "normal"
+                    && page.children.len() == 1
+                    && page.children[0] == n.id;
+                if (n.blend != "pass-through" && !neutral)
+                    || n.opacity != 1.
+                    || n.clip
+                    || n.mask
+                    || n.fills.iter().any(|p| p.visible)
+                    || n.strokes.iter().any(|p| p.visible)
+                    || n.effects.iter().any(|e| e.visible)
+                    || n.layout.is_some()
+                    || n.sizing.is_some()
+                    || n.constraints.is_some()
+                    || n.boolean_operation.is_some()
+                    || n.instance.is_some()
+                    || n.instance_origin.is_some()
+                    || n.component.is_some()
+                    || n.component_set
+                    || n.repeat.is_some()
+                    || !n.bindings.is_empty()
+                    || !n.variable_modes.is_empty()
+                {
+                    return Err("Nested render scope crosses a dependent ancestor".into());
                 }
-                ancestors.insert(*parent);at=parent;
+                if neutral {
+                    fn independent(doc: &Document, id: &str) -> bool {
+                        let Some(n) = doc.nodes.get(id) else {
+                            return false;
+                        };
+                        if !n.visible {
+                            return true;
+                        }
+                        if n.mask
+                            || n.effects.iter().any(|e| {
+                                e.visible && matches!(e.kind.as_str(), "background-blur" | "glass")
+                            })
+                        {
+                            return false;
+                        }
+                        if n.blend == "normal" {
+                            return true;
+                        }
+                        n.blend == "pass-through"
+                            && n.opacity == 1.
+                            && !n.clip
+                            && !n.effects.iter().any(|e| e.visible)
+                            && n.fills
+                                .iter()
+                                .filter(|p| p.visible)
+                                .all(|p| p.blend == "normal")
+                            && n.strokes
+                                .iter()
+                                .filter(|s| s.visible)
+                                .all(|s| s.paint.blend == "normal")
+                            && n.children.iter().all(|id| independent(doc, id))
+                    }
+                    if !n.children.iter().all(|id| independent(source, id)) {
+                        return Err("Neutral group contains a dependent painter".into());
+                    }
+                }
+                ancestors.insert(*parent);
+                at = parent;
             }
         }
         // Hiding an ordered mask to isolate one of its consumers changes that
         // consumer's pixels. Keep the complete parent interval on the live lane.
-        for siblings in std::iter::once(&page.children).chain(ancestors.iter().map(|id| &source.nodes[*id].children)) {
-            if siblings.iter().any(|id| crate::sketch_masks::starts(&source.nodes[id]))
-                && siblings.iter().any(|id| !selected.contains(id) && !ancestors.contains(id)) {
+        for siblings in std::iter::once(&page.children)
+            .chain(ancestors.iter().map(|id| &source.nodes[*id].children))
+        {
+            if siblings
+                .iter()
+                .any(|id| crate::sketch_masks::starts(&source.nodes[id]))
+                && siblings
+                    .iter()
+                    .any(|id| !selected.contains(id) && !ancestors.contains(id))
+            {
                 return Err("Render root scope crosses a Sketch mask chain".into());
             }
         }
-        let mut scoped=self.snapshot_static_worker().ok_or("Animated render root scope is unsupported")?;
-        let mut patch=crate::editing::DocumentPatch{fields:Default::default(),nodes:Default::default()};
-        for id in page.children.iter().chain(ancestors.iter().flat_map(|id|source.nodes[*id].children.iter())) {
+        let mut scoped = self
+            .snapshot_static_worker()
+            .ok_or("Animated render root scope is unsupported")?;
+        let mut patch = crate::editing::DocumentPatch {
+            fields: Default::default(),
+            nodes: Default::default(),
+        };
+        for id in page.children.iter().chain(
+            ancestors
+                .iter()
+                .flat_map(|id| source.nodes[*id].children.iter()),
+        ) {
             if !selected.contains(id) && !ancestors.contains(id) && source.nodes[id].visible {
-                let mut node=source.nodes[id].clone();node.visible=false;
-                patch.nodes.insert(id.clone(),Some(node));
+                let mut node = source.nodes[id].clone();
+                node.visible = false;
+                patch.nodes.insert(id.clone(), Some(node));
             }
         }
-        if !patch.nodes.is_empty(){scoped.apply_document_patch_with_damage(&patch)?;}
+        if !patch.nodes.is_empty() {
+            scoped.apply_document_patch_with_damage(&patch)?;
+        }
         Ok(scoped)
     }
     /// Render-only slice of one page-root parent's children. The authored
@@ -5595,9 +7222,19 @@ impl Engine {
         paint_parent: bool,
         clip_children: bool,
     ) -> Result<Engine, String> {
-        let source = self.source_doc.as_ref().ok_or("Load document before selecting a sibling interval")?;
-        let page = source.pages.iter().find(|page| page.id == page_id).ok_or("Unknown render page")?;
-        let parent = source.nodes.get(parent_id).ok_or("Unknown sibling interval parent")?;
+        let source = self
+            .source_doc
+            .as_ref()
+            .ok_or("Load document before selecting a sibling interval")?;
+        let page = source
+            .pages
+            .iter()
+            .find(|page| page.id == page_id)
+            .ok_or("Unknown render page")?;
+        let parent = source
+            .nodes
+            .get(parent_id)
+            .ok_or("Unknown sibling interval parent")?;
         if !page.children.contains(&parent.id) {
             return Err("Sibling interval parent must be a page root".into());
         }
@@ -5621,15 +7258,24 @@ impl Engine {
             || parent.sketch_fade.is_some()
             || !parent.bindings.is_empty()
             || !parent.variable_modes.is_empty()
-            || parent.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+            || parent
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
             || parent.effects.iter().any(|effect| effect.visible)
             || crate::individual_stroke::node_has_visible_stroke(parent)
-            || linear[1] != 0. || linear[2] != 0. || linear[0] <= 0. || linear[3] <= 0.
+            || linear[1] != 0.
+            || linear[2] != 0.
+            || linear[0] <= 0.
+            || linear[3] <= 0.
         {
             return Err("Sibling interval parent is not an isolated axis-aligned frame".into());
         }
         let redundant_mask_id = (|| -> Option<&str> {
-            if !parent.clip || parent.radii.iter().any(|&r| r > 0.) || !(parent.width > 0. && parent.height > 0.) {
+            if !parent.clip
+                || parent.radii.iter().any(|&r| r > 0.)
+                || !(parent.width > 0. && parent.height > 0.)
+            {
                 return None;
             }
             let first_id = parent.children.first()?.as_str();
@@ -5651,7 +7297,9 @@ impl Engine {
                 return None;
             }
             let m = mask.transform.0;
-            if m[1] != 0. || m[2] != 0. || !(m[0] > 0. && m[3] > 0.)
+            if m[1] != 0.
+                || m[2] != 0.
+                || !(m[0] > 0. && m[3] > 0.)
                 || !(mask.width > 0. && mask.height > 0.)
                 || m[4] > 0.
                 || m[5] > 0.
@@ -5663,29 +7311,48 @@ impl Engine {
             Some(first_id)
         })();
         if page.children.iter().any(|id| {
-            source.nodes.get(id).is_some_and(|node| node.mask || node.mask_chain.is_some() || node.mask_type.is_some())
+            source.nodes.get(id).is_some_and(|node| {
+                node.mask || node.mask_chain.is_some() || node.mask_type.is_some()
+            })
         }) || parent.children.iter().any(|id| {
             redundant_mask_id != Some(id.as_str())
-                && source.nodes.get(id).is_some_and(|node| node.mask || node.mask_chain.is_some() || node.mask_type.is_some())
+                && source.nodes.get(id).is_some_and(|node| {
+                    node.mask || node.mask_chain.is_some() || node.mask_type.is_some()
+                })
         }) {
             return Err("Sibling interval crosses a mask".into());
         }
         if redundant_mask_id.is_some() && start == 0 && end == 1 && !clip_children {
             return Err("Sibling interval cannot isolate a redundant full-frame mask".into());
         }
-        let mut scoped = self.snapshot_static_worker().ok_or("Animated sibling interval is unsupported")?;
-        let mut patch = crate::editing::DocumentPatch { fields: Default::default(), nodes: Default::default() };
+        let mut scoped = self
+            .snapshot_static_worker()
+            .ok_or("Animated sibling interval is unsupported")?;
+        let mut patch = crate::editing::DocumentPatch {
+            fields: Default::default(),
+            nodes: Default::default(),
+        };
         for id in page.children.iter().filter(|id| id.as_str() != parent_id) {
-            let Some(node) = source.nodes.get(id) else { continue };
-            if !node.visible { continue; }
+            let Some(node) = source.nodes.get(id) else {
+                continue;
+            };
+            if !node.visible {
+                continue;
+            }
             let mut hidden = node.clone();
             hidden.visible = false;
             patch.nodes.insert(id.clone(), Some(hidden));
         }
         for (index, id) in parent.children.iter().enumerate() {
-            if (start..end).contains(&index) { continue; }
-            let Some(node) = source.nodes.get(id) else { continue };
-            if !node.visible { continue; }
+            if (start..end).contains(&index) {
+                continue;
+            }
+            let Some(node) = source.nodes.get(id) else {
+                continue;
+            };
+            if !node.visible {
+                continue;
+            }
             let mut hidden = node.clone();
             hidden.visible = false;
             patch.nodes.insert(id.clone(), Some(hidden));
@@ -5697,51 +7364,82 @@ impl Engine {
                 edited.strokes.clear();
                 edited.stroke_weights = None;
             }
-            if !clip_children { edited.clip = false; }
+            if !clip_children {
+                edited.clip = false;
+            }
             patch.nodes.insert(parent.id.clone(), Some(edited));
         }
-        if !patch.nodes.is_empty() { scoped.apply_document_patch_with_damage(&patch)?; }
+        if !patch.nodes.is_empty() {
+            scoped.apply_document_patch_with_damage(&patch)?;
+        }
         Ok(scoped)
     }
     /// Renew a native lane certificate after ordered patches. Compare the full
     /// canonical authored representation, including float spelling/sign and
     /// array order. IDs, revisions and approximate hashes are not evidence.
     pub(crate) fn snapshot_static_worker_matching(&self, json: &str) -> Option<Engine> {
-        if crate::capacity::check_document_bytes(json.len()).is_err() { return None; }
+        if crate::capacity::check_document_bytes(json.len()).is_err() {
+            return None;
+        }
         let source = self.source_doc.as_ref()?;
-        if !source.animations.is_empty() || self.animation_sample.is_some() { return None; }
+        if !source.animations.is_empty() || self.animation_sample.is_some() {
+            return None;
+        }
         let candidate: Document = serde_json::from_str(json).ok()?;
-        if candidate.nodes.len() != source.nodes.len() || candidate.pages.len() != source.pages.len() { return None; }
+        if candidate.nodes.len() != source.nodes.len()
+            || candidate.pages.len() != source.pages.len()
+        {
+            return None;
+        }
         struct BoundedBytes(Vec<u8>);
         impl std::io::Write for BoundedBytes {
             fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
-                if self.0.len().saturating_add(chunk.len()) > crate::capacity::document_byte_limit() {
-                    return Err(std::io::Error::other("snapshot exceeds document byte budget"));
+                if self.0.len().saturating_add(chunk.len()) > crate::capacity::document_byte_limit()
+                {
+                    return Err(std::io::Error::other(
+                        "snapshot exceeds document byte budget",
+                    ));
                 }
                 self.0.extend_from_slice(chunk);
                 Ok(chunk.len())
             }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
         let mut encoded = BoundedBytes(Vec::new());
         serde_json::to_writer(&mut encoded, &candidate).ok()?;
         let bytes = encoded.0;
-        struct EqualBytes<'a> { bytes: &'a [u8], offset: usize }
+        struct EqualBytes<'a> {
+            bytes: &'a [u8],
+            offset: usize,
+        }
         impl std::io::Write for EqualBytes<'_> {
             fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
-                let end = self.offset.checked_add(chunk.len()).ok_or_else(|| std::io::Error::other("snapshot mismatch"))?;
-                if self.bytes.get(self.offset..end) != Some(chunk) { return Err(std::io::Error::other("snapshot mismatch")); }
+                let end = self
+                    .offset
+                    .checked_add(chunk.len())
+                    .ok_or_else(|| std::io::Error::other("snapshot mismatch"))?;
+                if self.bytes.get(self.offset..end) != Some(chunk) {
+                    return Err(std::io::Error::other("snapshot mismatch"));
+                }
                 self.offset = end;
                 Ok(chunk.len())
             }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
-        let mut equal = EqualBytes { bytes: &bytes, offset: 0 };
+        let mut equal = EqualBytes {
+            bytes: &bytes,
+            offset: 0,
+        };
         serde_json::to_writer(&mut equal, source).ok()?;
-        if equal.offset != bytes.len() { return None; }
+        if equal.offset != bytes.len() {
+            return None;
+        }
         self.snapshot_static_worker()
     }
-
 }
 
 impl crate::tiled_renderer::TileRasterizer for Engine {
@@ -5749,9 +7447,10 @@ impl crate::tiled_renderer::TileRasterizer for Engine {
         &mut self,
         request: &crate::tiled_renderer::TileRequest,
     ) -> Result<Vec<u8>, String> {
-        let (x, y, w, h) = request
-            .clip
-            .unwrap_or((0, 0, request.options.width, request.options.height));
+        let (x, y, w, h) =
+            request
+                .clip
+                .unwrap_or((0, 0, request.options.width, request.options.height));
         self.render_device_rect_once(&request.options, x, y, w, h)
     }
 }
@@ -5788,6 +7487,26 @@ impl std::ops::Deref for AccountedMask {
         &self.mask
     }
 }
+// A backdrop dependency region and a pointwise storage band have different
+// sampling contracts. A band never changes the enclosing paint domain.
+#[derive(Clone, Copy)]
+enum NodeWindow {
+    Full,
+    Regional(Rect),
+    // The sole root-level glass reader owns the full filter input. Only
+    // this output rectangle must survive for compositing and later roots.
+    OwnedBackdrop(Rect),
+    Band(Rect),
+}
+
+impl NodeWindow {
+    // Count a logical layer once, when its first row is visited. The surface
+    // ledger still accounts for the actual allocations of every band.
+    fn first_visit(self, bounds: Rect) -> bool {
+        !matches!(self, Self::Band(part) if part.y > bounds.y)
+    }
+}
+
 struct Painter<'a> {
     concealed_glass: &'a HashSet<String>,
     parents: Option<&'a crate::render_index::Parents>,
@@ -5950,7 +7669,12 @@ fn shade_shared_row(
             let mut painted = if let Some(solid) = flags.solid {
                 solid
             } else {
-                shared.at(Point::new(x as f64 + sx, y as f64 + sy))
+                let point = Point::new(x as f64 + sx, y as f64 + sy);
+                if flags.compatible && flags.sample.is_some() && alpha == 1. {
+                    shared.at_rgba8(point)
+                } else {
+                    shared.at(point)
+                }
             }
             .opacity(alpha);
             if flags.compatible && flags.sample.is_some() {
@@ -5970,7 +7694,11 @@ fn shade_shared_row(
 impl Painter<'_> {
     fn clipped_backdrop_base(&self, node: &Node) -> Option<Pixel> {
         let parent = self.parents?.ancestors(&node.id).next()?;
-        crate::sketch_progressive_blur::clipped_backdrop_base(self.doc, self.doc.nodes.get(parent)?, node)
+        crate::sketch_progressive_blur::clipped_backdrop_base(
+            self.doc,
+            self.doc.nodes.get(parent)?,
+            node,
+        )
     }
 
     fn clamp_sketch_backdrop_controls(&self, surface: &mut Surface) {
@@ -6100,11 +7828,21 @@ impl Painter<'_> {
         let ([paint], [effect]) = (node.fills.as_slice(), node.effects.as_slice()) else {
             return Ok(false);
         };
-        let Some(gradient) = &effect.gradient_blur else { return Ok(false) };
-        if node.kind != "rectangle" || node.opacity != 1. || node.blend != "normal"
-            || node.mask || node.clip || !node.children.is_empty() || !node.strokes.is_empty()
-            || !paint.visible || paint.kind != "solid" || paint.blend != "normal"
-            || !effect.visible || effect.kind != "blur"
+        let Some(gradient) = &effect.gradient_blur else {
+            return Ok(false);
+        };
+        if node.kind != "rectangle"
+            || node.opacity != 1.
+            || node.blend != "normal"
+            || node.mask
+            || node.clip
+            || !node.children.is_empty()
+            || !node.strokes.is_empty()
+            || !paint.visible
+            || paint.kind != "solid"
+            || paint.blend != "normal"
+            || !effect.visible
+            || effect.kind != "blur"
         {
             return Ok(false);
         }
@@ -6115,15 +7853,25 @@ impl Painter<'_> {
         // A solid over a clear layer has one byte color per covered sample.
         // Resolve the original four coverage bits directly. The tent's
         // integer support bounds all nonzero pixels of this isolated layer.
-        let rgba = crate::color::pixel(self.doc.color_management, &paint.color, paint.opacity as f32)?
-            .0.map(|value| u32::from(crate::figma_sampling::encode_unorm8(value)));
-        let rect = prepared.fill_program_bounds.expand(radius as i32)
-            .intersect(prepared.bounds).intersect(self.extent);
+        let rgba = crate::color::pixel(
+            self.doc.color_management,
+            &paint.color,
+            paint.opacity as f32,
+        )?
+        .0
+        .map(|value| u32::from(crate::figma_sampling::encode_unorm8(value)));
+        let rect = prepared
+            .fill_program_bounds
+            .expand(radius as i32)
+            .intersect(prepared.bounds)
+            .intersect(self.extent);
         let fill = self.rasterize_bundle(&prepared.fill, rect, node.fill_even_odd())?;
         let mut sharp = self.allocate(rect)?;
         for y in rect.y..rect.bottom() {
             for x in rect.x..rect.right() {
-                let covered = (0..4).map(|sample| fill.at(sample, x, y) as u32).sum::<u32>();
+                let covered = (0..4)
+                    .map(|sample| fill.at(sample, x, y) as u32)
+                    .sum::<u32>();
                 sharp.pixels[rect.index(x, y).expect("solid blur source")] =
                     Pixel(rgba.map(|byte| ((byte * covered + 2) / 4) as f32 / 255.));
                 self.stats.shaded_pixels += covered as usize;
@@ -6142,8 +7890,11 @@ impl Painter<'_> {
                     let opacity = clip.map_or(1., |mask| mask.at(sample, x, y));
                     let index = target.rect.index(x, y).expect("solid blur destination");
                     target.pixels[index] = crate::blend::over_mode(
-                        target.pixels[index], sharp.at(x, y).opacity(opacity), crate::blend::BlendMode::Normal,
-                    ).rgba8_quantized();
+                        target.pixels[index],
+                        sharp.at(x, y).opacity(opacity),
+                        crate::blend::BlendMode::Normal,
+                    )
+                    .rgba8_quantized();
                 }
             }
         }
@@ -6160,7 +7911,10 @@ impl Painter<'_> {
     ) -> Result<Surface, String> {
         let mut out = self.allocate(r)?;
         let location = |x: i32, y: i32| {
-            let p = Point::new(origin.x + f64::from(x - r.x) + 0.5, origin.y + f64::from(y - r.y) + 0.5);
+            let p = Point::new(
+                origin.x + f64::from(x - r.x) + 0.5,
+                origin.y + f64::from(y - r.y) + 0.5,
+            );
             rotated.map_or(p, |capture| capture.sample(p))
         };
         if !self.compatible {
@@ -6185,17 +7939,25 @@ impl Painter<'_> {
         // pre-rounding change by 255 * (|dx| + |dy|) codes. This threshold
         // keeps that change below half a code even across a transparent edge.
         let centered = rotated.is_none()
-            && (origin.x - rounded_origin.x).abs() + (origin.y - rounded_origin.y).abs() <= 1. / 1024.;
+            && (origin.x - rounded_origin.x).abs() + (origin.y - rounded_origin.y).abs()
+                <= 1. / 1024.;
         for y in r.y..r.bottom() {
             for x in r.x..r.right() {
                 let mut sum = [0_u32; 4];
                 let at = if centered {
-                    Point::new(rounded_origin.x + f64::from(x - r.x), rounded_origin.y + f64::from(y - r.y))
+                    Point::new(
+                        rounded_origin.x + f64::from(x - r.x),
+                        rounded_origin.y + f64::from(y - r.y),
+                    )
                 } else {
                     location(x, y)
                 };
                 for t in targets {
-                    let p = if centered { t.at(at.x as i32, at.y as i32) } else { t.sample_rgba8(at.x, at.y) };
+                    let p = if centered {
+                        t.at(at.x as i32, at.y as i32)
+                    } else {
+                        t.sample_rgba8(at.x, at.y)
+                    };
                     for (c, value) in sum.iter_mut().enumerate() {
                         *value += (p.0[c].clamp(0., 1.) * 255.).round_ties_even() as u32;
                     }
@@ -6207,42 +7969,89 @@ impl Painter<'_> {
         self.stats.backdrop_reads += 1;
         Ok(out)
     }
-    fn paint_siblings(&mut self, ids: &[String], targets: &mut [Surface;4], clip: Option<&AccountedSamples>,
-        outline: bool, skip: Option<&str>) -> Result<(),String> {
-        let mut clean: Option<[Surface;4]> = None;
-        for (i,id) in ids.iter().enumerate() {
-            if skip==Some(id) { clean=None; continue; }
-            let n=&self.doc.nodes[id];
-            let continues=!outline && !n.effects.is_empty() &&
-                crate::optics::next_glass_consumer(self.doc,n,ids.get(i+1)).is_some_and(|upper|
-                    self.prepared.get(id).zip(self.prepared.get(&upper.id)).is_some_and(|(a,b)| !a.bounds.intersect(b.bounds).empty()));
-            let reads_prior=clean.is_some();
+    fn paint_siblings(
+        &mut self,
+        ids: &[String],
+        targets: &mut [Surface; 4],
+        clip: Option<&AccountedSamples>,
+        outline: bool,
+        skip: Option<&str>,
+    ) -> Result<(), String> {
+        let mut clean: Option<[Surface; 4]> = None;
+        for (i, id) in ids.iter().enumerate() {
+            if skip == Some(id) {
+                clean = None;
+                continue;
+            }
+            let n = &self.doc.nodes[id];
+            let continues = !outline
+                && !n.effects.is_empty()
+                && crate::optics::next_glass_consumer(self.doc, n, ids.get(i + 1)).is_some_and(
+                    |upper| {
+                        self.prepared
+                            .get(id)
+                            .zip(self.prepared.get(&upper.id))
+                            .is_some_and(|(a, b)| !a.bounds.intersect(b.bounds).empty())
+                    },
+                );
+            let reads_prior = clean.is_some();
             if continues && clean.is_none() && !self.concealed_glass.contains(id) {
-                let mut reads=Rect::default();
+                let mut reads = Rect::default();
                 for pair in ids[i..].windows(2) {
-                    let Some(front)=crate::optics::next_glass_consumer(self.doc,&self.doc.nodes[&pair[0]],Some(&pair[1])) else {break};
-                    let Some(prepared)=self.prepared.get(&front.id) else {break};
-                    let capture=if front.backdrop_effect().is_some_and(|e|e.kind=="background-blur") {
-                        let [x,y,w,h]=crate::coverage::backdrop_box(prepared.fill_bounds,self.extent);
-                        Rect::from_points([Point::new(x,y),Point::new(x+w,y+h)].into_iter())
-                    }else{prepared.bounds.intersect(self.extent)};
-                    reads=reads.union(capture.expand(2).intersect(targets[0].rect));
+                    let Some(front) = crate::optics::next_glass_consumer(
+                        self.doc,
+                        &self.doc.nodes[&pair[0]],
+                        Some(&pair[1]),
+                    ) else {
+                        break;
+                    };
+                    let Some(prepared) = self.prepared.get(&front.id) else {
+                        break;
+                    };
+                    let capture = if front
+                        .backdrop_effect()
+                        .is_some_and(|e| e.kind == "background-blur")
+                    {
+                        let [x, y, w, h] =
+                            crate::coverage::backdrop_box(prepared.fill_bounds, self.extent);
+                        Rect::from_points([Point::new(x, y), Point::new(x + w, y + h)].into_iter())
+                    } else {
+                        prepared.bounds.intersect(self.extent)
+                    };
+                    reads = reads.union(capture.expand(2).intersect(targets[0].rect));
                 }
                 if !reads.empty() {
-                    let mut original=self.allocate_bundle(reads)?;
-                    for (dst,src) in original.iter_mut().zip(&*targets) {
-                        for (row,y) in dst.pixels.chunks_exact_mut(reads.w as usize).zip(reads.y..reads.bottom()) {
-                            let start=src.rect.index(reads.x,y).expect("optical prefix in target");
-                            row.copy_from_slice(&src.pixels[start..start+reads.w as usize]);
+                    let mut original = self.allocate_bundle(reads)?;
+                    for (dst, src) in original.iter_mut().zip(&*targets) {
+                        for (row, y) in dst
+                            .pixels
+                            .chunks_exact_mut(reads.w as usize)
+                            .zip(reads.y..reads.bottom())
+                        {
+                            let start = src
+                                .rect
+                                .index(reads.x, y)
+                                .expect("optical prefix in target");
+                            row.copy_from_slice(&src.pixels[start..start + reads.w as usize]);
                         }
                     }
-                    clean=Some(original);
+                    clean = Some(original);
                 }
             }
-            self.node_bundle_with_outline(id,targets,clip,outline,if reads_prior {clean.as_ref()} else {None},false)?;
-            if !continues { clean=None; }
-            else if let Some(base)=&mut clean && !crate::optics::unpainted_lens(n) {
-                self.node_bundle_with_outline(id,base,clip,outline,None,true)?;
+            self.node_bundle_with_outline(
+                id,
+                targets,
+                clip,
+                outline,
+                if reads_prior { clean.as_ref() } else { None },
+                false,
+            )?;
+            if !continues {
+                clean = None;
+            } else if let Some(base) = &mut clean
+                && !crate::optics::unpainted_lens(n)
+            {
+                self.node_bundle_with_outline(id, base, clip, outline, None, true)?;
             }
         }
         Ok(())
@@ -6253,18 +8062,23 @@ impl Painter<'_> {
         targets: &mut [Surface; 4],
         clip: Option<&AccountedSamples>,
         inherited_outline: bool,
-        clean_backdrop: Option<&[Surface;4]>,
+        clean_backdrop: Option<&[Surface; 4]>,
         omit_optics: bool,
     ) -> Result<(), String> {
         let original = &self.doc.nodes[id];
-        let geometric=inherited_outline || original.mask && original.mask_type.as_deref()==Some("outline");
-        let outline=original.outline_mask_node(inherited_outline);
-        let n=outline.as_ref().unwrap_or(original);
+        let geometric =
+            inherited_outline || original.mask && original.mask_type.as_deref() == Some("outline");
+        let outline = original.outline_mask_node(inherited_outline);
+        let n = outline.as_ref().unwrap_or(original);
         if !n.visible || n.opacity <= 0. {
             return Ok(());
         }
-        let Some(prepared) = self.prepared.get(id) else { return Ok(()) };
-        if prepared.bounds.intersect(targets[0].rect).empty() && prepared.bounds.intersect(self.viewport).empty() {
+        let Some(prepared) = self.prepared.get(id) else {
+            return Ok(());
+        };
+        if prepared.bounds.intersect(targets[0].rect).empty()
+            && prepared.bounds.intersect(self.viewport).empty()
+        {
             self.stats.culled += 1;
             return Ok(());
         }
@@ -6272,7 +8086,8 @@ impl Painter<'_> {
         let scale = m.max_scale();
         let full = prepared.bounds.intersect(self.extent);
         let r = if outline.is_none() {
-            self.shadow_composite_rect(original, prepared, scale).unwrap_or(full)
+            self.shadow_composite_rect(original, prepared, scale)
+                .unwrap_or(full)
         } else {
             full
         };
@@ -6287,7 +8102,8 @@ impl Painter<'_> {
         {
             return Ok(());
         }
-        let fill = self.rasterize_bundle(&prepared.fill, r, n.fill_even_odd() && n.kind != "text")?;
+        let fill =
+            self.rasterize_bundle(&prepared.fill, r, n.fill_even_odd() && n.kind != "text")?;
         let mask_id = self.doc.mask_child(n).map(|m| &m.id);
         // A clipped, opaque container completely replaces the destination under
         // every covered sample. Painting it in place avoids four viewport copies.
@@ -6296,7 +8112,15 @@ impl Painter<'_> {
             for sample in 0..4 {
                 self.sample = Some(sample);
                 for paint in n.background_fills() {
-                    self.paint(n, paint, m, &fill.plane(sample), &mut targets[sample], true, |_, _| 1.)?;
+                    self.paint(
+                        n,
+                        paint,
+                        m,
+                        &fill.plane(sample),
+                        &mut targets[sample],
+                        true,
+                        |_, _| 1.,
+                    )?;
                 }
             }
             self.paint_siblings(n.render_children(), targets, Some(&fill), geometric, None)?;
@@ -6315,11 +8139,16 @@ impl Painter<'_> {
                 (true, Some(parent)) => {
                     let masks = fill.intersect(parent);
                     let allocation = self.budget.reserve(masks.rect.pixels(), 1, false)?;
-                    Some(AccountedSamples { masks, _allocation: allocation })
+                    Some(AccountedSamples {
+                        masks,
+                        _allocation: allocation,
+                    })
                 }
                 _ => None,
             };
-            let child_clip = combined.as_ref().or(if n.clip { Some(&fill) } else { clip });
+            let child_clip = combined
+                .as_ref()
+                .or(if n.clip { Some(&fill) } else { clip });
             self.paint_siblings(n.render_children(), targets, child_clip, geometric, None)?;
             self.sample = None;
             return Ok(());
@@ -6420,7 +8249,15 @@ impl Painter<'_> {
             for sample in 0..4 {
                 self.sample = Some(sample);
                 for paint in n.background_fills() {
-                    self.paint(n, paint, m, &fill.plane(sample), &mut targets[sample], true, |_, _| 1.)?;
+                    self.paint(
+                        n,
+                        paint,
+                        m,
+                        &fill.plane(sample),
+                        &mut targets[sample],
+                        true,
+                        |_, _| 1.,
+                    )?;
                 }
             }
             self.sample = None;
@@ -6435,15 +8272,22 @@ impl Painter<'_> {
                 let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
                 for sample in 0..4 {
                     self.sample = Some(sample);
-                    self.paint(n, &stroke.paint, m, &masks.plane(sample), &mut targets[sample],
+                    self.paint(
+                        n,
+                        &stroke.paint,
+                        m,
+                        &masks.plane(sample),
+                        &mut targets[sample],
                         pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
-                        |x, y| if pre_aligned {
-                            1.
-                        } else {
-                            match stroke.align.as_str() {
-                                "inside" => fill.at(sample, x, y),
-                                "outside" => 1. - fill.at(sample, x, y),
-                                _ => 1.,
+                        |x, y| {
+                            if pre_aligned {
+                                1.
+                            } else {
+                                match stroke.align.as_str() {
+                                    "inside" => fill.at(sample, x, y),
+                                    "outside" => 1. - fill.at(sample, x, y),
+                                    _ => 1.,
+                                }
                             }
                         },
                     )?;
@@ -6465,11 +8309,14 @@ impl Painter<'_> {
             }
         }
         let mut coverage: Option<[Arc<Surface>; 4]> = None;
-        let backdrop = n.backdrop_effect().filter(|_| !omit_optics && !self.concealed_glass.contains(id));
+        let backdrop = n
+            .backdrop_effect()
+            .filter(|_| !omit_optics && !self.concealed_glass.contains(id));
         if let Some(fx) = backdrop {
             let resolved_glass = fx.evaluated_glass();
             let optical = crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref());
-            let replay = if clean_backdrop.is_none() && self.compatible && self.profile.is_export() {
+            let replay = if clean_backdrop.is_none() && self.compatible && self.profile.is_export()
+            {
                 crate::glass_capture::recipe(self.doc, n, m, fx)?
             } else {
                 None
@@ -6478,10 +8325,13 @@ impl Painter<'_> {
             let bounds = crate::coverage::backdrop_box(prepared.fill_bounds, self.extent);
             let rotated_backdrop =
                 crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m);
-            let covering_frame_pre = self.flush_backdrop_frame.filter(|frame| {
-                crate::fidelity::full_frame_vector(frame, n)
-                    && frame.render_children().iter().any(|child| child == id)
-            }).and_then(|frame| self.prepared[&frame.id].fill_bounds);
+            let covering_frame_pre = self
+                .flush_backdrop_frame
+                .filter(|frame| {
+                    crate::fidelity::full_frame_vector(frame, n)
+                        && frame.render_children().iter().any(|child| child == id)
+                })
+                .and_then(|frame| self.prepared[&frame.id].fill_bounds);
             let dither_frame_pre = covering_frame_pre.filter(|frame| {
                 self.profile.is_device_export()
                     && (frame.x - frame.x.round()).abs() <= 1e-8
@@ -6495,8 +8345,13 @@ impl Painter<'_> {
             });
             // Most backdrop layers need coverage only at the final composite.
             // Keep their raster masks instead of making four RGBA copies.
-            let filters_coverage = n.effects.iter().any(|e| e.visible &&
-                matches!(e.kind.as_str(), "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"));
+            let filters_coverage = n.effects.iter().any(|e| {
+                e.visible
+                    && matches!(
+                        e.kind.as_str(),
+                        "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+                    )
+            });
             let legacy_glass = fx.kind == "glass" && optical.is_none() && replay.is_none();
             let captured_backdrop_bounds = (cropped
                 && replay.is_none()
@@ -6509,19 +8364,16 @@ impl Painter<'_> {
                 && dither_frame_pre.is_none()
                 && scale > 0.
                 && crate::glass_capture::backdrop_blur_supported(self.doc, n, m, fx))
-                .then_some(prepared.fill_bounds)
-                .flatten()
-                .and_then(|b| {
-                    let lx0 = f64::from(b.x as f32);
-                    let ly0 = f64::from(b.y as f32);
-                    let lx1 = lx0 + b.width;
-                    let ly1 = ly0 + b.height;
-                    (lx1 > lx0
-                        && ly1 > ly0
-                        && (lx1 - lx0) <= 512.
-                        && (ly1 - ly0) <= 512.)
-                        .then_some([lx0, ly0, lx1, ly1])
-                });
+            .then_some(prepared.fill_bounds)
+            .flatten()
+            .and_then(|b| {
+                let lx0 = f64::from(b.x as f32);
+                let ly0 = f64::from(b.y as f32);
+                let lx1 = lx0 + b.width;
+                let ly1 = ly0 + b.height;
+                (lx1 > lx0 && ly1 > ly0 && (lx1 - lx0) <= 512. && (ly1 - ly0) <= 512.)
+                    .then_some([lx0, ly0, lx1, ly1])
+            });
             let backdrop_inputs = clean_backdrop.unwrap_or(targets);
             if let Some(lens_bounds) = captured_backdrop_bounds {
                 let anchor = self.export_backdrop_tile_anchor(id, n, m);
@@ -6538,255 +8390,381 @@ impl Painter<'_> {
                 )?;
                 self.stats.backdrop_reads += reads;
             } else {
-            let capture = if cropped {
-                Rect::new(0, 0, bounds[2] as u32, bounds[3] as u32)
-            } else {
-                r
-            };
-            let origin = if cropped {
-                Point::new(bounds[0], bounds[1])
-            } else {
-                Point::new(f64::from(r.x), f64::from(r.y))
-            };
-            let mut background = if replay.is_some() {
-                self.allocate(capture)?
-            } else {
-                self.resolve_backdrop(capture, origin, backdrop_inputs, rotated_backdrop)?
-            };
-            let masks = if filters_coverage || legacy_glass {
-                let mut masks = self.allocate_bundle(r)?;
-                for (sample, surface) in masks.iter_mut().enumerate() {
-                    let mask = fill.plane(sample);
-                    for y in r.y..r.bottom() {
-                        for x in r.x..r.right() {
-                            let a = mask.at(x, y);
-                            surface.pixels[r.index(x, y).expect("mask")] = Pixel([a; 4]);
-                        }
-                    }
-                }
-                Some(masks.map(Arc::new))
-            } else {
-                None
-            };
-            if replay.is_none() {
-                if let Some(gradient) = fx.sketch_ramp() {
-                    background = crate::sketch_progressive_blur::apply(
-                        background, gradient, m, origin, fx.sketch_backdrop_sigma(scale), true, self.compatible, false,
-                    )?;
-                } else if let Some(gradient) = fx.gradient_blur.clone() {
-                    let radius = fx.radius;
-                    let inverse = m.inverse_composed(r)?;
-                    let filtered = self.mix_background_endpoints(
-                        &background, radius, &gradient, scale, inverse, origin, cropped,
-                    )?;
-                    background = filtered;
+                let capture = if cropped {
+                    Rect::new(0, 0, bounds[2] as u32, bounds[3] as u32)
                 } else {
-                    let radius = fx.backdrop_radius() * scale;
-                    background = if fx.sketch_backdrop {
-                        effects::gaussian_backdrop(background.try_clone()?, fx.sketch_backdrop_sigma(scale), self.compatible)?
-                    } else if cropped && !self.compatible {
-                        effects::linear_tent_blur(&background, radius, true)?
-                    } else if cropped {
-                        let right = origin.x + f64::from(capture.w);
-                        let covering_frame = self.flush_backdrop_frame.filter(|frame| {
-                            crate::fidelity::full_frame_vector(frame, n)
-                                && frame.render_children().iter().any(|child| child == id)
-                        }).and_then(|frame| self.prepared[&frame.id].fill_bounds);
-                        let flush = covering_frame.filter(|bounds| {
-                            (bounds.x + bounds.width - right).abs() <= 1e-8
-                                && (right.round() - right).abs() <= 1e-8
-                        });
-                        // The trailing half of a fractional capture texel can
-                        // cross a device pixel edge. Retain that edge sample
-                        // for the first tap beyond the cropped export surface.
-                        // figma and figmaSoftware share the tap. The read stays
-                        // at origin + i + 0.5. Exact-frame dither stays on figma.
-                        let edge = right.floor();
-                        let input = backdrop_inputs[0].rect;
-                        let trailing = (self.profile.is_export()
-                            && radius > 0. && edge > right - 0.5 && edge < right
-                            && n.kind == "rectangle"
-                            && edge > f64::from(input.x) && edge < f64::from(input.right())
-                            && crate::coverage::rectangle(&prepared.fill).is_some_and(|b| b[2] == right))
-                            .then_some(edge);
-                        let dither_frame = covering_frame.filter(|frame| {
-                            self.profile.is_device_export()
-                                && (frame.x - frame.x.round()).abs() <= 1e-8
-                                && (frame.y - frame.y.round()).abs() <= 1e-8
-                                && prepared.fill_bounds.is_some_and(|bounds| {
-                                    (bounds.x - frame.x).abs() <= 1e-8
-                                        && (bounds.y - frame.y).abs() <= 1e-8
-                                        && (bounds.width - frame.width).abs() <= 1e-8
-                                        && (bounds.height - frame.height).abs() <= 1e-8
-                                })
-                        });
-                        // Native exports show a blurred edge tail. The right inset and
-                        // 1/64 mix are the 2x fit for both radii. The bottom guard is
-                        // 15/16 inside the edge and the last row mixes 3/256 of the
-                        // outside sample. 13/16 plus 7/256 left three radius-12 pixels
-                        // at alpha 248, one code under the measured floor of 249.
-                        let bottom = origin.y + f64::from(capture.h);
-                        let right_edge = dither_frame.and(flush).map(|_| right);
-                        let bottom_edge = dither_frame
-                            .filter(|frame| (frame.y + frame.height - bottom).abs() <= 1e-8)
-                            .map(|_| bottom);
-                        let right_inset = if right_edge.is_some() { 9. / 16. } else { 0.5 };
-                        let right_guard = flush.map(|_| right).or(trailing).map(|edge| {
-                            self.resolve_backdrop(
-                                Rect::new(0, 0, 1, capture.h), Point::new(edge - right_inset, origin.y),
-                                backdrop_inputs, None,
-                            )
-                        }).transpose()?;
-                        let bottom_guard = bottom_edge.map(|edge| {
-                            let y = edge - 15. / 16.;
-                            let row = self.resolve_backdrop(Rect::new(0, 0, capture.w, 1),
-                                Point::new(origin.x, y), backdrop_inputs, None)?;
-                            let corner = right_edge.map(|x| self.resolve_backdrop(Rect::new(0, 0, 1, 1),
-                                Point::new(x - right_inset, y), backdrop_inputs, None)).transpose()?;
-                            effects::portable_tent_blur_with_trailing_samples(row, radius, true, [
-                                corner.as_ref().map(|sample| sample.pixels.as_slice()), None,
-                            ])
-                        }).transpose()?;
-                        let mut filtered = effects::portable_tent_blur_with_trailing_samples(background, radius, true, [
-                            right_guard.as_ref().map(|column| column.pixels.as_slice()),
-                            bottom_guard.as_ref().map(|row| row.pixels.as_slice()),
-                        ])?;
-                        if let Some(frame) = dither_frame {
-                            let width = capture.w as usize;
-                            if let Some(edge) = right_edge {
-                                let outside = self.resolve_backdrop(Rect::new(0, 0, 1, capture.h),
-                                    Point::new(edge, origin.y), backdrop_inputs, None)?;
-                                for (row, sample) in filtered.pixels.chunks_exact_mut(width).zip(outside.pixels.iter()) {
-                                    row[width - 1] = row[width - 1].interpolate(*sample, 1. / 64., true);
-                                }
-                            }
-                            if let Some(edge) = bottom_edge {
-                                let outside = self.resolve_backdrop(Rect::new(0, 0, capture.w, 1),
-                                    Point::new(origin.x, edge), backdrop_inputs, None)?;
-                                for (pixel, sample) in filtered.pixels.rchunks_exact_mut(width).next()
-                                    .expect("backdrop bottom row").iter_mut().zip(outside.pixels.iter())
-                                {
-                                    *pixel = pixel.interpolate(*sample, 3. / 256., true);
-                                }
-                            }
-                            // The complete frame and its crops share one 2x
-                            // dither lattice, including internal export tile edges.
-                            let x0 = (origin.x - frame.x).round() as i32;
-                            let y0 = (origin.y - frame.y).round() as i32;
-                            for (y, row) in filtered.pixels.chunks_exact_mut(width).enumerate() {
-                                crate::render_cancellation::checkpoint()?;
-                                for (x, pixel) in row.iter_mut().enumerate() {
-                                    let alpha = pixel.0[3];
-                                    if alpha == 0. {
-                                        continue;
-                                    }
-                                    let phase = [
-                                        (x0 + x as i32).rem_euclid(512) as u32,
-                                        (y0 + y as i32).rem_euclid(512) as u32,
-                                    ];
-                                    let noise = crate::figma_gradient::dither_offset(phase)
-                                        .map_err(|error| error.to_string())?;
-                                    let mut rgba = pixel.0.map(|value| (value + noise).abs().min(1.));
-                                    if alpha == 1. {
-                                        rgba[3] = 1.;
-                                    }
-                                    *pixel = Pixel(rgba).rgba8_quantized();
-                                }
+                    r
+                };
+                let origin = if cropped {
+                    Point::new(bounds[0], bounds[1])
+                } else {
+                    Point::new(f64::from(r.x), f64::from(r.y))
+                };
+                let mut background = if replay.is_some() {
+                    self.allocate(capture)?
+                } else {
+                    self.resolve_backdrop(capture, origin, backdrop_inputs, rotated_backdrop)?
+                };
+                let masks = if filters_coverage || legacy_glass {
+                    let mut masks = self.allocate_bundle(r)?;
+                    for (sample, surface) in masks.iter_mut().enumerate() {
+                        let mask = fill.plane(sample);
+                        for y in r.y..r.bottom() {
+                            for x in r.x..r.right() {
+                                let a = mask.at(x, y);
+                                surface.pixels[r.index(x, y).expect("mask")] = Pixel([a; 4]);
                             }
                         }
-                        filtered
+                    }
+                    Some(masks.map(Arc::new))
+                } else {
+                    None
+                };
+                if replay.is_none() {
+                    if let Some(gradient) = fx.sketch_ramp() {
+                        background = crate::sketch_progressive_blur::apply(
+                            background,
+                            gradient,
+                            m,
+                            origin,
+                            fx.sketch_backdrop_sigma(scale),
+                            true,
+                            self.compatible,
+                            false,
+                        )?;
+                    } else if let Some(gradient) = fx.gradient_blur.clone() {
+                        let radius = fx.radius;
+                        let inverse = m.inverse_composed(r)?;
+                        let filtered = self.mix_background_endpoints(
+                            &background,
+                            radius,
+                            &gradient,
+                            scale,
+                            inverse,
+                            origin,
+                            cropped,
+                        )?;
+                        background = filtered;
                     } else {
-                        self.blur_filter(radius).apply(&background)?
-                    };
-                }
-                if let Some(controls) = &fx.color_controls {
-                    controls.apply(&mut background, self.doc.color_management);
-                    if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
-                        self.clamp_sketch_backdrop_controls(&mut background);
+                        let radius = fx.backdrop_radius() * scale;
+                        background = if fx.sketch_backdrop {
+                            effects::gaussian_backdrop(
+                                background.try_clone()?,
+                                fx.sketch_backdrop_sigma(scale),
+                                self.compatible,
+                            )?
+                        } else if cropped && !self.compatible {
+                            effects::linear_tent_blur(&background, radius, true)?
+                        } else if cropped {
+                            let right = origin.x + f64::from(capture.w);
+                            let covering_frame = self
+                                .flush_backdrop_frame
+                                .filter(|frame| {
+                                    crate::fidelity::full_frame_vector(frame, n)
+                                        && frame.render_children().iter().any(|child| child == id)
+                                })
+                                .and_then(|frame| self.prepared[&frame.id].fill_bounds);
+                            let flush = covering_frame.filter(|bounds| {
+                                (bounds.x + bounds.width - right).abs() <= 1e-8
+                                    && (right.round() - right).abs() <= 1e-8
+                            });
+                            // The trailing half of a fractional capture texel can
+                            // cross a device pixel edge. Retain that edge sample
+                            // for the first tap beyond the cropped export surface.
+                            // figma and figmaSoftware share the tap. The read stays
+                            // at origin + i + 0.5. Exact-frame dither stays on figma.
+                            let edge = right.floor();
+                            let input = backdrop_inputs[0].rect;
+                            let trailing = (self.profile.is_export()
+                                && radius > 0.
+                                && edge > right - 0.5
+                                && edge < right
+                                && n.kind == "rectangle"
+                                && edge > f64::from(input.x)
+                                && edge < f64::from(input.right())
+                                && crate::coverage::rectangle(&prepared.fill)
+                                    .is_some_and(|b| b[2] == right))
+                            .then_some(edge);
+                            let dither_frame = covering_frame.filter(|frame| {
+                                self.profile.is_device_export()
+                                    && (frame.x - frame.x.round()).abs() <= 1e-8
+                                    && (frame.y - frame.y.round()).abs() <= 1e-8
+                                    && prepared.fill_bounds.is_some_and(|bounds| {
+                                        (bounds.x - frame.x).abs() <= 1e-8
+                                            && (bounds.y - frame.y).abs() <= 1e-8
+                                            && (bounds.width - frame.width).abs() <= 1e-8
+                                            && (bounds.height - frame.height).abs() <= 1e-8
+                                    })
+                            });
+                            // Native exports show a blurred edge tail. The right inset and
+                            // 1/64 mix are the 2x fit for both radii. The bottom guard is
+                            // 15/16 inside the edge and the last row mixes 3/256 of the
+                            // outside sample. 13/16 plus 7/256 left three radius-12 pixels
+                            // at alpha 248, one code under the measured floor of 249.
+                            let bottom = origin.y + f64::from(capture.h);
+                            let right_edge = dither_frame.and(flush).map(|_| right);
+                            let bottom_edge = dither_frame
+                                .filter(|frame| (frame.y + frame.height - bottom).abs() <= 1e-8)
+                                .map(|_| bottom);
+                            let right_inset = if right_edge.is_some() { 9. / 16. } else { 0.5 };
+                            let right_guard = flush
+                                .map(|_| right)
+                                .or(trailing)
+                                .map(|edge| {
+                                    self.resolve_backdrop(
+                                        Rect::new(0, 0, 1, capture.h),
+                                        Point::new(edge - right_inset, origin.y),
+                                        backdrop_inputs,
+                                        None,
+                                    )
+                                })
+                                .transpose()?;
+                            let bottom_guard = bottom_edge
+                                .map(|edge| {
+                                    let y = edge - 15. / 16.;
+                                    let row = self.resolve_backdrop(
+                                        Rect::new(0, 0, capture.w, 1),
+                                        Point::new(origin.x, y),
+                                        backdrop_inputs,
+                                        None,
+                                    )?;
+                                    let corner = right_edge
+                                        .map(|x| {
+                                            self.resolve_backdrop(
+                                                Rect::new(0, 0, 1, 1),
+                                                Point::new(x - right_inset, y),
+                                                backdrop_inputs,
+                                                None,
+                                            )
+                                        })
+                                        .transpose()?;
+                                    effects::portable_tent_blur_with_trailing_samples(
+                                        row,
+                                        radius,
+                                        true,
+                                        [
+                                            corner.as_ref().map(|sample| sample.pixels.as_slice()),
+                                            None,
+                                        ],
+                                    )
+                                })
+                                .transpose()?;
+                            let mut filtered = effects::portable_tent_blur_with_trailing_samples(
+                                background,
+                                radius,
+                                true,
+                                [
+                                    right_guard.as_ref().map(|column| column.pixels.as_slice()),
+                                    bottom_guard.as_ref().map(|row| row.pixels.as_slice()),
+                                ],
+                            )?;
+                            if let Some(frame) = dither_frame {
+                                let width = capture.w as usize;
+                                if let Some(edge) = right_edge {
+                                    let outside = self.resolve_backdrop(
+                                        Rect::new(0, 0, 1, capture.h),
+                                        Point::new(edge, origin.y),
+                                        backdrop_inputs,
+                                        None,
+                                    )?;
+                                    for (row, sample) in filtered
+                                        .pixels
+                                        .chunks_exact_mut(width)
+                                        .zip(outside.pixels.iter())
+                                    {
+                                        row[width - 1] =
+                                            row[width - 1].interpolate(*sample, 1. / 64., true);
+                                    }
+                                }
+                                if let Some(edge) = bottom_edge {
+                                    let outside = self.resolve_backdrop(
+                                        Rect::new(0, 0, capture.w, 1),
+                                        Point::new(origin.x, edge),
+                                        backdrop_inputs,
+                                        None,
+                                    )?;
+                                    for (pixel, sample) in filtered
+                                        .pixels
+                                        .rchunks_exact_mut(width)
+                                        .next()
+                                        .expect("backdrop bottom row")
+                                        .iter_mut()
+                                        .zip(outside.pixels.iter())
+                                    {
+                                        *pixel = pixel.interpolate(*sample, 3. / 256., true);
+                                    }
+                                }
+                                // The complete frame and its crops share one 2x
+                                // dither lattice, including internal export tile edges.
+                                let x0 = (origin.x - frame.x).round() as i32;
+                                let y0 = (origin.y - frame.y).round() as i32;
+                                for (y, row) in filtered.pixels.chunks_exact_mut(width).enumerate()
+                                {
+                                    crate::render_cancellation::checkpoint()?;
+                                    for (x, pixel) in row.iter_mut().enumerate() {
+                                        let alpha = pixel.0[3];
+                                        if alpha == 0. {
+                                            continue;
+                                        }
+                                        let phase = [
+                                            (x0 + x as i32).rem_euclid(512) as u32,
+                                            (y0 + y as i32).rem_euclid(512) as u32,
+                                        ];
+                                        let noise = crate::figma_gradient::dither_offset(phase)
+                                            .map_err(|error| error.to_string())?;
+                                        let mut rgba =
+                                            pixel.0.map(|value| (value + noise).abs().min(1.));
+                                        if alpha == 1. {
+                                            rgba[3] = 1.;
+                                        }
+                                        *pixel = Pixel(rgba).rgba8_quantized();
+                                    }
+                                }
+                            }
+                            filtered
+                        } else {
+                            self.blur_filter(radius).apply(&background)?
+                        };
                     }
-                }
-                if legacy_glass {
-                    let geometry = self.resolve_effect_planes(masks.as_ref().expect("legacy glass coverage"))?;
-                    background = effects::glass_unmasked(
-                        &background,
-                        &geometry,
-                        crate::material::GlassMaterial::new(fx, scale),
-                        self.compatible,
-                    )?;
-                }
-            }
-            let sample_x = |x: i32| (f64::from(x) + 0.5 - origin.x + f64::from(capture.x)).clamp(
-                f64::from(capture.x) + 0.5, f64::from(capture.right()) - 0.5);
-            let sample_y = |y: i32| (f64::from(y) + 0.5 - origin.y + f64::from(capture.y)).clamp(
-                f64::from(capture.y) + 0.5, f64::from(capture.bottom()) - 0.5);
-            if self.compatible && optical.is_none() {
-                // The filtered backdrop is shared. Each coverage plane still
-                // masks and quantizes its own result.
-                for y in r.y..r.bottom() {
-                    crate::render_cancellation::checkpoint()?;
-                    let sy = sample_y(y);
-                    for x in r.x..r.right() {
-                        let pixel = background.sample_rgba8(sample_x(x), sy);
-                        let index = r.index(x, y).expect("background");
-                        for (sample, layer) in layers.iter_mut().enumerate() {
-                            layer.pixels[index] = pixel.opacity(fill.at(sample, x, y)).rgba8_quantized();
+                    if let Some(controls) = &fx.color_controls {
+                        controls.apply(&mut background, self.doc.color_management);
+                        if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
+                            self.clamp_sketch_backdrop_controls(&mut background);
                         }
                     }
+                    if legacy_glass {
+                        let geometry = self.resolve_effect_planes(
+                            masks.as_ref().expect("legacy glass coverage"),
+                        )?;
+                        background = effects::glass_unmasked(
+                            &background,
+                            &geometry,
+                            crate::material::GlassMaterial::new(fx, scale),
+                            self.compatible,
+                        )?;
+                    }
                 }
-            } else {
-                for sample in 0..4 {
-                    let optical_surface = optical
-                        .map(|(shape, glass)| {
-                            if let Some(replay) = &replay {
-                                self.stats.backdrop_reads += replay.tiles(r.intersect(self.viewport)).len();
-                                return crate::optics::render_captured_with_raster(
-                                    &background, replay, shape, m, glass, sample, self.viewport, self.profile.is_software(),
-                                );
-                            }
-                            crate::optics::render_with_raster(
-                                &background, shape, m, glass, Some(sample), !self.compatible, self.profile.is_software(),
-                            )
-                        })
-                        .transpose()?;
-                    let background = optical_surface.as_ref().unwrap_or(&background);
+                let sample_x = |x: i32| {
+                    (f64::from(x) + 0.5 - origin.x + f64::from(capture.x))
+                        .clamp(f64::from(capture.x) + 0.5, f64::from(capture.right()) - 0.5)
+                };
+                let sample_y = |y: i32| {
+                    (f64::from(y) + 0.5 - origin.y + f64::from(capture.y)).clamp(
+                        f64::from(capture.y) + 0.5,
+                        f64::from(capture.bottom()) - 0.5,
+                    )
+                };
+                if self.compatible && optical.is_none() {
+                    // The filtered backdrop is shared. Each coverage plane still
+                    // masks and quantizes its own result.
                     for y in r.y..r.bottom() {
+                        crate::render_cancellation::checkpoint()?;
                         let sy = sample_y(y);
                         for x in r.x..r.right() {
-                            let sx = sample_x(x);
-                            let coverage = fill.at(sample, x, y);
-                            layers[sample].pixels[r.index(x, y).expect("background")] = if self.compatible {
-                                background.sample_rgba8(sx, sy).opacity(coverage).rgba8_quantized()
-                            } else {
-                                background.sample_linear(sx, sy).opacity(coverage)
-                            };
+                            let pixel = background.sample_rgba8(sample_x(x), sy);
+                            let index = r.index(x, y).expect("background");
+                            for (sample, layer) in layers.iter_mut().enumerate() {
+                                layer.pixels[index] =
+                                    pixel.opacity(fill.at(sample, x, y)).rgba8_quantized();
+                            }
+                        }
+                    }
+                } else {
+                    for sample in 0..4 {
+                        let optical_surface = optical
+                            .map(|(shape, glass)| {
+                                if let Some(replay) = &replay {
+                                    self.stats.backdrop_reads +=
+                                        replay.tiles(r.intersect(self.viewport)).len();
+                                    return crate::optics::render_captured_with_raster(
+                                        &background,
+                                        replay,
+                                        shape,
+                                        m,
+                                        glass,
+                                        sample,
+                                        self.viewport,
+                                        self.profile.is_software(),
+                                    );
+                                }
+                                crate::optics::render_with_raster(
+                                    &background,
+                                    shape,
+                                    m,
+                                    glass,
+                                    Some(sample),
+                                    !self.compatible,
+                                    self.profile.is_software(),
+                                )
+                            })
+                            .transpose()?;
+                        let background = optical_surface.as_ref().unwrap_or(&background);
+                        for y in r.y..r.bottom() {
+                            let sy = sample_y(y);
+                            for x in r.x..r.right() {
+                                let sx = sample_x(x);
+                                let coverage = fill.at(sample, x, y);
+                                layers[sample].pixels[r.index(x, y).expect("background")] =
+                                    if self.compatible {
+                                        background
+                                            .sample_rgba8(sx, sy)
+                                            .opacity(coverage)
+                                            .rgba8_quantized()
+                                    } else {
+                                        background.sample_linear(sx, sy).opacity(coverage)
+                                    };
+                            }
                         }
                     }
                 }
-            }
 
-            if filters_coverage {
-                coverage = masks;
-            }
+                if filters_coverage {
+                    coverage = masks;
+                }
             }
         }
         for sample in 0..4 {
             self.sample = Some(sample);
             for paint in n.background_fills() {
-                self.paint(n, paint, m, &fill.plane(sample), &mut layers[sample], true, |_, _| 1.)?;
+                self.paint(
+                    n,
+                    paint,
+                    m,
+                    &fill.plane(sample),
+                    &mut layers[sample],
+                    true,
+                    |_, _| 1.,
+                )?;
             }
         }
         if let Some(mask_id) = mask_id {
             // An isolated, still-transparent carrier has no previous pixels
             // to save. Let the mask occupy its four planes until the children
             // are ready; each mask texel is consumed before being overwritten.
-            let use_clear_layers = self.doc.color_management.is_some() && !passthrough
-                && n.backdrop_effect().is_none() && n.background_fills().all(|p| !p.visible);
-            let mut masks = if use_clear_layers { None } else { Some(self.allocate_bundle(r)?) };
+            let use_clear_layers = self.doc.color_management.is_some()
+                && !passthrough
+                && n.backdrop_effect().is_none()
+                && n.background_fills().all(|p| !p.visible);
+            let mut masks = if use_clear_layers {
+                None
+            } else {
+                Some(self.allocate_bundle(r)?)
+            };
             let target = masks.as_mut().unwrap_or(&mut layers);
-            let stencil = !geometric && self.png_region && self.profile == crate::fidelity::RasterProfile::Figma
-                && self.doc.color_management.is_some_and(|s| s.uses_encoded_p3())
-                && self.prepared.get(mask_id).is_some_and(|p|
-                    crate::sketch_round::paint_p3_stencil(&self.doc.nodes[mask_id], p.matrix, target));
+            let stencil = !geometric
+                && self.png_region
+                && self.profile == crate::fidelity::RasterProfile::Figma
+                && self
+                    .doc
+                    .color_management
+                    .is_some_and(|s| s.uses_encoded_p3())
+                && self.prepared.get(mask_id).is_some_and(|p| {
+                    crate::sketch_round::paint_p3_stencil(
+                        &self.doc.nodes[mask_id],
+                        p.matrix,
+                        target,
+                    )
+                });
             if !stencil {
                 self.node_bundle_with_outline(mask_id, target, None, geometric, None, false)?;
             }
@@ -6798,7 +8776,13 @@ impl Painter<'_> {
                         .clone_from_slice(&layers[sample].pixels);
                 }
             }
-            self.paint_siblings(n.render_children(), &mut content, if n.clip { Some(&fill) } else { None }, geometric, Some(mask_id))?;
+            self.paint_siblings(
+                n.render_children(),
+                &mut content,
+                if n.clip { Some(&fill) } else { None },
+                geometric,
+                Some(mask_id),
+            )?;
             let luminance = self.doc.nodes[mask_id].mask_type.as_deref() == Some("luminance");
             for sample in 0..4 {
                 if let Some(masks) = &masks {
@@ -6815,9 +8799,17 @@ impl Painter<'_> {
                     }
                 } else {
                     debug_assert_eq!(layers[sample].rect, content[sample].rect);
-                    for (mask, src) in layers[sample].pixels.iter_mut().zip(&content[sample].pixels) {
+                    for (mask, src) in layers[sample]
+                        .pixels
+                        .iter_mut()
+                        .zip(&content[sample].pixels)
+                    {
                         let opacity = mask.mask_alpha(luminance);
-                        *mask = crate::blend::over_mode(Pixel::default(), src.opacity(opacity), crate::blend::BlendMode::Normal);
+                        *mask = crate::blend::over_mode(
+                            Pixel::default(),
+                            src.opacity(opacity),
+                            crate::blend::BlendMode::Normal,
+                        );
                     }
                 }
                 if self.compatible {
@@ -6829,7 +8821,13 @@ impl Painter<'_> {
         {
             self.paint_projected_inset_stroke(stroke, m, &mut layers)?;
         } else {
-            self.paint_siblings(n.render_children(), &mut layers, if n.clip { Some(&fill) } else { None }, geometric, None)?;
+            self.paint_siblings(
+                n.render_children(),
+                &mut layers,
+                if n.clip { Some(&fill) } else { None },
+                geometric,
+                None,
+            )?;
         }
         for (i, stroke) in n
             .strokes
@@ -6841,15 +8839,22 @@ impl Painter<'_> {
             let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
             for sample in 0..4 {
                 self.sample = Some(sample);
-                self.paint(n, &stroke.paint, m, &masks.plane(sample), &mut layers[sample],
+                self.paint(
+                    n,
+                    &stroke.paint,
+                    m,
+                    &masks.plane(sample),
+                    &mut layers[sample],
                     pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
-                    |x, y| if pre_aligned {
-                        1.
-                    } else {
-                        match stroke.align.as_str() {
-                            "inside" => fill.at(sample, x, y),
-                            "outside" => 1. - fill.at(sample, x, y),
-                            _ => 1.,
+                    |x, y| {
+                        if pre_aligned {
+                            1.
+                        } else {
+                            match stroke.align.as_str() {
+                                "inside" => fill.at(sample, x, y),
+                                "outside" => 1. - fill.at(sample, x, y),
+                                _ => 1.,
+                            }
                         }
                     },
                 )?;
@@ -6857,11 +8862,8 @@ impl Painter<'_> {
         }
         self.sample = None;
         if let Some(tint) = n.tint_paint() {
-            let pixel = crate::color::pixel(
-                self.doc.color_management,
-                &tint.color,
-                tint.opacity as f32,
-            )?;
+            let pixel =
+                crate::color::pixel(self.doc.color_management, &tint.color, tint.opacity as f32)?;
             let quantize = self.compatible && self.doc.color_management.is_none();
             for layer in &mut layers {
                 layer.apply_tint(pixel, &tint.blend, quantize);
@@ -6892,7 +8894,8 @@ impl Painter<'_> {
                         let opacity = n.opacity as f32 * clip.map_or(1., |m| m.at(sample, x, y));
                         let dst = target.at(x, y);
                         if s_byte_opacity {
-                            target.pixels[target.rect.index(x, y).expect("shadow opacity composite")] =
+                            target.pixels
+                                [target.rect.index(x, y).expect("shadow opacity composite")] =
                                 dst.over_rgba8_mode(source.at(x, y), opacity, s_mode);
                             continue;
                         }
@@ -6908,17 +8911,30 @@ impl Painter<'_> {
                 }
             }
         }
-        let blend_mode=crate::blend::BlendMode::from_name(n.composite_blend());
+        let blend_mode = crate::blend::BlendMode::from_name(n.composite_blend());
         // Partial opacity, including an alpha mask used as coverage, takes the
         // same UNORM weight as official WebGPU mode 29: round(opacity*65535).
         // Keeping an authored 0.5 exact and quantizing only the final composite
         // is one code above that contract (128 instead of 127 over white).
-        let browser_mask = self.profile == crate::fidelity::RasterProfile::FigmaBrowser &&
-            n.mask && matches!(n.mask_type.as_deref(), None | Some("alpha")) && n.opacity < 1. &&
-            blend_mode == crate::blend::BlendMode::Normal && backdrop.is_none();
-        let byte_opacity=self.compatible && !browser_mask && matches!(blend_mode,crate::blend::BlendMode::Normal|crate::blend::BlendMode::Multiply|crate::blend::BlendMode::Screen)
-            && n.opacity<1. && backdrop.is_none();
-        let backdrop_base = backdrop.as_ref().and_then(|_| self.clipped_backdrop_base(n));
+        let browser_mask = self.profile == crate::fidelity::RasterProfile::FigmaBrowser
+            && n.mask
+            && matches!(n.mask_type.as_deref(), None | Some("alpha"))
+            && n.opacity < 1.
+            && blend_mode == crate::blend::BlendMode::Normal
+            && backdrop.is_none();
+        let byte_opacity = self.compatible
+            && !browser_mask
+            && matches!(
+                blend_mode,
+                crate::blend::BlendMode::Normal
+                    | crate::blend::BlendMode::Multiply
+                    | crate::blend::BlendMode::Screen
+            )
+            && n.opacity < 1.
+            && backdrop.is_none();
+        let backdrop_base = backdrop
+            .as_ref()
+            .and_then(|_| self.clipped_backdrop_base(n));
         for sample in 0..4 {
             let source = &planes[sample];
             let target = &mut targets[sample];
@@ -6941,13 +8957,17 @@ impl Painter<'_> {
                     let mut value = crate::blend::over_mode(dst, src, blend_mode);
                     // A filtered backdrop replaces the covered destination; normal
                     // source-over would count semi-transparent backdrop alpha twice.
-                    let alpha = coverage.as_ref().map(|mask| mask[sample].at(x, y).0[3])
+                    let alpha = coverage
+                        .as_ref()
+                        .map(|mask| mask[sample].at(x, y).0[3])
                         .or_else(|| raw_coverage.as_ref().map(|mask| mask.at(sample, x, y)));
                     if let Some(alpha) = alpha {
                         let extra = (alpha * opacity - src.0[3]).max(0.);
                         for c in 0..4 {
                             value.0[c] -= dst.0[c] * extra;
-                            if dst.0[3] == 1. && let Some(base) = backdrop_base {
+                            if dst.0[3] == 1.
+                                && let Some(base) = backdrop_base
+                            {
                                 value.0[c] += base.0[c] * extra;
                             }
                         }
@@ -6984,7 +9004,8 @@ impl Painter<'_> {
                         return false;
                     }
                 }
-                "inner-shadow" | "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur" | "glass" | "texture" | "background-blur" => {
+                "inner-shadow" | "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+                | "glass" | "texture" | "background-blur" => {
                     return false;
                 }
                 _ => {}
@@ -7000,12 +9021,24 @@ impl Painter<'_> {
         prepared: &crate::geometry_snapshot::Prepared,
     ) -> bool {
         let sigma = fx.radius * scale / 2.;
-        let Ok(radii) = effects::gaussian_box_radii(sigma) else { return false };
+        let Ok(radii) = effects::gaussian_box_radii(sigma) else {
+            return false;
+        };
         let support = radii.into_iter().sum::<u32>() as i32;
+        let spread = fx.spread.abs() * scale;
+        if !offset.x.is_finite()
+            || !offset.y.is_finite()
+            || !spread.is_finite()
+            || offset.x.abs().ceil() > i32::MAX as f64
+            || offset.y.abs().ceil() > i32::MAX as f64
+            || spread.ceil() > i32::MAX as f64
+        {
+            return false;
+        }
         let reach = support
             .saturating_add(offset.x.abs().ceil() as i32)
             .saturating_add(offset.y.abs().ceil() as i32)
-            .saturating_add(fx.spread.abs().ceil() as i32)
+            .saturating_add(spread.ceil() as i32)
             .saturating_add(2);
         let shape = if prepared.fill_program_bounds.empty() {
             prepared.bounds
@@ -7023,8 +9056,7 @@ impl Painter<'_> {
     fn uses_figma_shadow_output_grid(&self, radius: f64, spread: f64, inner: bool) -> bool {
         // The frozen SDR reference establishes only a four-output-pixel
         // outer shadow, without spread, on the 2× Figma export grid.
-        self.compatible && !inner && radius == 8. && spread == 0.
-            && self.profile.is_device_export()
+        self.compatible && !inner && radius == 8. && spread == 0. && self.profile.is_device_export()
     }
     fn shadow_mask(
         &self,
@@ -7067,7 +9099,13 @@ impl Painter<'_> {
         // editor profile, so its ramp has to be that same Gaussian at each end.
         if self.doc.color_management.is_none() && !cropped {
             let projection = crate::gradient_blur::projection(&inverse, gradient);
-            return effects::variable_endpoint_gaussian(source, projection, r0 * 0.5, r1 * 0.5, origin);
+            return effects::variable_endpoint_gaussian(
+                source,
+                projection,
+                r0 * 0.5,
+                r1 * 0.5,
+                origin,
+            );
         }
         let blur_one = |radius: f64| -> Result<crate::blend::Surface, String> {
             if !(radius > 0.) {
@@ -7095,18 +9133,26 @@ impl Painter<'_> {
         fn contains(doc: &Document, cur: &str, target: &str) -> bool {
             cur == target
                 || doc.nodes.get(cur).is_some_and(|node| {
-                    node.children.iter().any(|child| contains(doc, child, target))
+                    node.children
+                        .iter()
+                        .any(|child| contains(doc, child, target))
                 })
         }
         let root_id = if let Some(parents) = self.parents {
             parents.ancestors(id).last()
         } else {
-            self.doc.pages.iter().flat_map(|page| &page.children)
+            self.doc
+                .pages
+                .iter()
+                .flat_map(|page| &page.children)
                 .find(|root| root.as_str() != id && contains(self.doc, root, id))
                 .map(String::as_str)
         };
         if let Some(root) = root_id.and_then(|root| self.prepared.get(root)) {
-            return [root.matrix.0[4].floor() as i32, root.matrix.0[5].floor() as i32];
+            return [
+                root.matrix.0[4].floor() as i32,
+                root.matrix.0[5].floor() as i32,
+            ];
         }
         if let Ok(inv) = n.transform.inverse() {
             let camera = m.concat(inv);
@@ -7136,16 +9182,24 @@ impl Painter<'_> {
         // outline of the inner paint only owns the two opaque colors, so
         // neither a shared-edge rounding tie nor a very thin stroke can
         // punch a transparent seam in the partition.
-        let mut silhouette = style.outline.paths()?.0.flatten(matrix, crate::spatial_curve::PAGE_TOLERANCE)?;
+        let mut silhouette = style
+            .outline
+            .paths()?
+            .0
+            .flatten(matrix, crate::spatial_curve::PAGE_TOLERANCE)?;
         crate::spatial_material::snap_inset_contours(&mut silhouette);
         let outline = self.rasterize_bundle(
-            &silhouette, layers[0].rect, style.outline.fill_rule == "evenodd",
+            &silhouette,
+            layers[0].rect,
+            style.outline.fill_rule == "evenodd",
         )?;
         let rect = outline.rect;
         if rect.empty() {
             return Ok(());
         }
-        let mut contours = self.prepared.get(&stroke.interior)
+        let mut contours = self
+            .prepared
+            .get(&stroke.interior)
             .map_or_else(Vec::new, |prepared| prepared.fill.as_ref().clone());
         crate::spatial_material::snap_inset_contours(&mut contours);
         let even_odd = self.doc.nodes[&stroke.interior].fill_even_odd();
@@ -7165,9 +9219,14 @@ impl Painter<'_> {
                     *point = *point + (shift - previous);
                 }
                 previous = shift;
-                let allocation = self.budget.reserve(rect.pixels(), size_of::<f32>(), false)?;
+                let allocation = self
+                    .budget
+                    .reserve(rect.pixels(), size_of::<f32>(), false)?;
                 let mask = self.raster_workspace.area(&contours, rect, even_odd)?;
-                Some(AccountedMask { mask, _allocation: allocation })
+                Some(AccountedMask {
+                    mask,
+                    _allocation: allocation,
+                })
             } else {
                 None
             };
@@ -7186,9 +9245,17 @@ impl Painter<'_> {
                     } else {
                         inner.at(sample, x, y)
                     };
-                    let pixel = if coverage <= 0. { edge } else if coverage >= 1. { fill }
-                        else { edge.interpolate(fill, coverage, true) };
-                    let index = layers[sample].rect.index(x, y).expect("projected inset within layer");
+                    let pixel = if coverage <= 0. {
+                        edge
+                    } else if coverage >= 1. {
+                        fill
+                    } else {
+                        edge.interpolate(fill, coverage, true)
+                    };
+                    let index = layers[sample]
+                        .rect
+                        .index(x, y)
+                        .expect("projected inset within layer");
                     layers[sample].pixels[index] = pixel;
                 }
             }
@@ -7222,7 +9289,10 @@ impl Painter<'_> {
                     );
                     for sample in 0..4 {
                         for (dx, dy) in [(0_i32, 0_i32), (1, 0), (0, 1), (1, 1)] {
-                            let index = layers[sample].rect.index(x + dx, y + dy).expect("inset export block");
+                            let index = layers[sample]
+                                .rect
+                                .index(x + dx, y + dy)
+                                .expect("inset export block");
                             layers[sample].pixels[index] = pixel;
                         }
                     }
@@ -7238,24 +9308,41 @@ impl Painter<'_> {
         let mut first = None;
         let mut mixed = false;
         for sample in 0..4 {
-            for (corner, (dx, dy)) in [(0_i32, 0_i32), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                let Some(index) = layers[sample].rect.index(x + dx, y + dy) else { return None };
+            for (corner, (dx, dy)) in [(0_i32, 0_i32), (1, 0), (0, 1), (1, 1)]
+                .into_iter()
+                .enumerate()
+            {
+                let Some(index) = layers[sample].rect.index(x + dx, y + dy) else {
+                    return None;
+                };
                 let pixel = layers[sample].pixels[index];
-                if pixel.0[3] != 1. { return None; }
+                if pixel.0[3] != 1. {
+                    return None;
+                }
                 mixed |= first.is_some_and(|seen: Pixel| seen != pixel);
                 first.get_or_insert(pixel);
                 stored[sample][corner] = pixel;
             }
         }
-        if !mixed { return None; }
+        if !mixed {
+            return None;
+        }
         let planes = stored.map(|plane| plane.map(|pixel| pixel.straight_rgba8()));
         crate::fidelity::lift_opaque_inset_sample(planes)
     }
 
-    fn rasterize_bundle(&mut self, contours: &[Contour], limit: Rect, even_odd: bool) -> Result<AccountedSamples, String> {
+    fn rasterize_bundle(
+        &mut self,
+        contours: &[Contour],
+        limit: Rect,
+        even_odd: bool,
+    ) -> Result<AccountedSamples, String> {
         let allocation = self.budget.reserve(limit.pixels(), 1, false)?;
         let masks = self.raster_workspace.samples(contours, limit, even_odd)?;
-        Ok(AccountedSamples { masks, _allocation: allocation })
+        Ok(AccountedSamples {
+            masks,
+            _allocation: allocation,
+        })
     }
     fn rasterize(
         &mut self,
@@ -7267,9 +9354,11 @@ impl Painter<'_> {
             .budget
             .reserve(limit.pixels(), size_of::<f32>(), false)?;
         let mask = if self.coverage_compatible && self.doc.color_management.is_some() {
-            self.raster_workspace.sample(contours, limit, even_odd, self.sample, false)?
+            self.raster_workspace
+                .sample(contours, limit, even_odd, self.sample, false)?
         } else if self.coverage_compatible {
-            self.raster_workspace.sample(contours, limit, even_odd, self.sample, true)?
+            self.raster_workspace
+                .sample(contours, limit, even_odd, self.sample, true)?
         } else {
             self.raster_workspace.area(contours, limit, even_odd)?
         };
@@ -7285,9 +9374,16 @@ impl Painter<'_> {
     fn sketch_reduced_rectangle(&self, node: &Node, prepared: &Prepared) -> Option<[f64; 4]> {
         let group = self.sketch_reduced_group?;
         let [sx, b, c, sy, _, _] = prepared.matrix.0;
-        if sx != sy || !(0.2..=0.5).contains(&sx) || b != 0. || c != 0.
-            || node.kind != "rectangle" || node.opacity != 1. || node.blend != "normal" || node.mask
-            || !node.render_children().is_empty() || !group.render_children().contains(&node.id)
+        if sx != sy
+            || !(0.2..=0.5).contains(&sx)
+            || b != 0.
+            || c != 0.
+            || node.kind != "rectangle"
+            || node.opacity != 1.
+            || node.blend != "normal"
+            || node.mask
+            || !node.render_children().is_empty()
+            || !group.render_children().contains(&node.id)
             || crate::individual_stroke::node_has_visible_stroke(node)
             || node.effects.iter().any(|effect| effect.visible)
         {
@@ -7295,7 +9391,10 @@ impl Painter<'_> {
         }
         let mut fills = node.fills.iter().filter(|paint| paint.visible);
         let fill = fills.next()?;
-        if fills.next().is_some() || fill.kind != "solid" || fill.opacity != 1. || fill.blend != "normal"
+        if fills.next().is_some()
+            || fill.kind != "solid"
+            || fill.opacity != 1.
+            || fill.blend != "normal"
             || !crate::color::pixel(None, &fill.color, 1.).is_ok_and(|pixel| pixel.0[3] == 1.)
         {
             return None;
@@ -7317,22 +9416,31 @@ impl Painter<'_> {
         self.paint_region(n, p, m, mask, layer, basis, unit_extra, extra)
     }
     fn paint_region(
-        &mut self, n: &Node, p: &Paint, m: Transform, mask: &(impl Coverage + Sync),
-        layer: &mut Surface, basis: Rect, unit_extra: bool, extra: impl Fn(i32, i32) -> f32,
+        &mut self,
+        n: &Node,
+        p: &Paint,
+        m: Transform,
+        mask: &(impl Coverage + Sync),
+        layer: &mut Surface,
+        basis: Rect,
+        unit_extra: bool,
+        extra: impl Fn(i32, i32) -> f32,
     ) -> Result<(), String> {
         if !p.visible {
             return Ok(());
         }
-        let blend_mode=crate::blend::BlendMode::from_name(&p.blend);
+        let blend_mode = crate::blend::BlendMode::from_name(&p.blend);
         let r = layer.rect.intersect(mask.rect());
-        let sketch_bitmap = p.kind == "image" && self.profile == crate::fidelity::RasterProfile::Analytic
+        let sketch_bitmap = p.kind == "image"
+            && self.profile == crate::fidelity::RasterProfile::Analytic
             && crate::interop::sketch_binding(self.doc, n, "sketchSourceBitmap") == Some("true");
         let mut sampler = if sketch_bitmap {
             let motion_axis = crate::paint::sketch_motion_phase_axis(self.doc, n);
             Sampler::with_sketch_bitmap(p, n, m, basis, self.images, true, motion_axis)?
         } else {
             Sampler::new(p, n, m, basis, self.images)?
-        }.with_sketch_cover_fill_footprint(
+        }
+        .with_sketch_cover_fill_footprint(
             self.profile == crate::fidelity::RasterProfile::Analytic
                 && crate::paint::sketch_cover_fill_footprint(self.doc, n, p),
         );
@@ -7389,7 +9497,9 @@ impl Painter<'_> {
         } else {
             None
         };
-        let plain = if measured_gradient.is_none() && direct_constant.is_none() && quantized_solid.is_none()
+        let plain = if measured_gradient.is_none()
+            && direct_constant.is_none()
+            && quantized_solid.is_none()
             && !(self.compatible && self.sample.is_some())
             && u64::from(r.w).saturating_mul(u64::from(r.h)) >= 4096
         {
@@ -7404,7 +9514,11 @@ impl Painter<'_> {
         // source-row window once, then sample it. Axis-aligned paints pass
         // through with an empty window and keep the scanline cache.
         let passes = sampler.take_rotated_windows();
-        let baseline = [crate::paint::RotatedWindow { rect: r, y0: 0, y1: 0 }];
+        let baseline = [crate::paint::RotatedWindow {
+            rect: r,
+            y0: 0,
+            y1: 0,
+        }];
         for window in passes.as_deref().unwrap_or(&baseline) {
             if passes.is_some() {
                 sampler.cover_rotated_rows(window.y0, window.y1, &self.budget)?;
@@ -7421,7 +9535,9 @@ impl Painter<'_> {
                 let x_off = (area.x - layer.rect.x) as usize;
                 let width = area.w as usize;
                 let height = area.h as usize;
-                let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
+                let end = y0
+                    .saturating_mul(stride)
+                    .saturating_add(height.saturating_mul(stride));
                 if stride > 0 && x_off + width <= stride && end <= layer.pixels.len() {
                     let shaded = std::sync::atomic::AtomicUsize::new(0);
                     let flags = SharedShade {
@@ -7509,7 +9625,8 @@ impl Painter<'_> {
                         let factor = 1. - source.0[3];
                         layer.pixels[i] = Pixel(std::array::from_fn(|c| {
                             let value = layer.pixels[i].0[c].mul_add(factor, source.0[c]);
-                            f32::from(crate::figma_sampling::encode_unorm8(value.clamp(0., 1.))) / 255.
+                            f32::from(crate::figma_sampling::encode_unorm8(value.clamp(0., 1.)))
+                                / 255.
                         }));
                         self.stats.shaded_pixels += 1;
                         continue;
@@ -7591,7 +9708,8 @@ impl Painter<'_> {
                 .map(|((x, y), count)| (key, x, y, count)),
             _ => None,
         };
-        let mut stored = capture.map_or_else(Vec::new, |(_, _, _, count)| Vec::with_capacity(count));
+        let mut stored =
+            capture.map_or_else(Vec::new, |(_, _, _, count)| Vec::with_capacity(count));
         let mut rows = capture.map_or_else(Vec::new, |_| Vec::with_capacity(area.h as usize));
         for y in area.y..area.bottom() {
             let row = plain.y_sample(y as f64 + sy);
@@ -7641,7 +9759,13 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn fill_opaque_solid(&mut self, mask: &(impl Coverage + Sync), layer: &mut Surface, r: Rect, src: Pixel) {
+    fn fill_opaque_solid(
+        &mut self,
+        mask: &(impl Coverage + Sync),
+        layer: &mut Surface,
+        r: Rect,
+        src: Pixel,
+    ) {
         if r.w == 0 || r.h == 0 {
             return;
         }
@@ -7650,7 +9774,9 @@ impl Painter<'_> {
         let x_off = (r.x - layer.rect.x) as usize;
         let width = r.w as usize;
         let height = r.h as usize;
-        let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
+        let end = y0
+            .saturating_mul(stride)
+            .saturating_add(height.saturating_mul(stride));
         if stride == 0 || x_off + width > stride || end > layer.pixels.len() {
             for y in r.y..r.bottom() {
                 let i0 = match layer.rect.index(r.x, y) {
@@ -7665,7 +9791,13 @@ impl Painter<'_> {
         let shaded = std::sync::atomic::AtomicUsize::new(0);
         let rows = &mut layer.pixels[y0 * stride..end];
         let _ = crate::scanline_parallel::map_rows(rows, stride, |local, row| {
-            let count = fill_opaque_row(mask, r.y + local as i32, r.x, &mut row[x_off..x_off + width], src);
+            let count = fill_opaque_row(
+                mask,
+                r.y + local as i32,
+                r.x,
+                &mut row[x_off..x_off + width],
+                src,
+            );
             shaded.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
             Ok::<(), String>(())
         });
@@ -7732,139 +9864,144 @@ impl Painter<'_> {
                 }
                 let mut outputs: Vec<Arc<Surface>> = Vec::new();
                 for (i, source) in planes.iter().enumerate() {
-                    if let Some(previous) = planes[..i].iter().position(|p|Arc::ptr_eq(p,source)) {
-                        outputs.push(outputs[previous].clone()); continue;
+                    if let Some(previous) = planes[..i].iter().position(|p| Arc::ptr_eq(p, source))
+                    {
+                        outputs.push(outputs[previous].clone());
+                        continue;
                     }
                     let mut output = source.try_clone()?;
                     controls.apply(&mut output, self.doc.color_management);
-                    if self.compatible { output.quantize_rgba8(); }
+                    if self.compatible {
+                        output.quantize_rgba8();
+                    }
                     outputs.push(Arc::new(output));
                 }
-                planes = outputs.try_into().map_err(|_| "Invalid color control planes")?;
+                planes = outputs
+                    .try_into()
+                    .map_err(|_| "Invalid color control planes")?;
                 shadow_basis = planes.clone();
                 continue;
             }
             let shadow_effect = matches!(fx.kind.as_str(), "shadow" | "inner-shadow");
-            if matches!(fx.kind.as_str(), "gaussian-blur" | "motion-blur" | "zoom-blur") {
+            if matches!(
+                fx.kind.as_str(),
+                "gaussian-blur" | "motion-blur" | "zoom-blur"
+            ) {
                 let resolved = self.resolve_effect_planes(&planes)?;
                 let kernel = if fx.kind == "motion-blur" {
-                    Some(crate::spatial_blur::MotionFilter::for_effect(self.doc, n, fx, m, !self.compatible)?)
-                } else { None };
-                let sketch_gaussian = (!self.compatible).then(|| {
-                    crate::sketch_layer_gaussian::SketchLayerGaussian::for_effect(self.doc, n, fx, m)
-                }).flatten();
-                let bitmap = sketch_gaussian.as_ref().map(|plan| plan.source_bitmap(n, self.images))
-                    .transpose()?.flatten();
-                let compatible=self.compatible;
-                let sketch_sdr_png = self.png_region && self.doc.color_management.is_none();
-                let filter=|source:&Surface, is_mask:bool| -> Result<Surface,String> {
-                    let mut value=if let Some(z)=fx.zoom_blur {crate::zoom_blur::apply_sampled(source, z, m, [n.width, n.height],
-                        crate::zoom_blur::sketch_sampling(self.doc, n))?}
-                        else if let Some(kernel)=&kernel {kernel.apply(source)?}
-                        else if let Some(sketch_gaussian)=sketch_gaussian.as_ref().filter(|plan| !is_mask || !plan.reads_bitmap()) {
-                            sketch_gaussian.apply(source,bitmap.as_deref())?
-                        }
-                        else if let Some(gradient) = fx.sketch_ramp() {
-                            let preserve_sharp = crate::sketch_progressive_blur::sharp_linear_layer(n) &&
-                                crate::sketch_progressive_blur::layer_edges_on_pixels([n.width, n.height], m);
-                            let mut filtered = crate::sketch_progressive_blur::apply(source.try_clone()?, gradient, m, Point::default(),
-                                fx.radius * scale, false, compatible, preserve_sharp)?;
-                            if !is_mask && sketch_sdr_png {
-                                filtered.quantize_rgba8();
-                            }
-                            filtered
-                        } else {effects::gaussian_surface(source,fx.radius*scale,compatible)?};
-                    if compatible {value.quantize_rgba8();} Ok(value)
+                    Some(crate::spatial_blur::MotionFilter::for_effect(
+                        self.doc,
+                        n,
+                        fx,
+                        m,
+                        !self.compatible,
+                    )?)
+                } else {
+                    None
                 };
-                let out=Arc::new(filter(&resolved,false)?);planes=std::array::from_fn(|_|out.clone());
+                let sketch_gaussian = (!self.compatible)
+                    .then(|| {
+                        crate::sketch_layer_gaussian::SketchLayerGaussian::for_effect(
+                            self.doc, n, fx, m,
+                        )
+                    })
+                    .flatten();
+                let bitmap = sketch_gaussian
+                    .as_ref()
+                    .map(|plan| plan.source_bitmap(n, self.images))
+                    .transpose()?
+                    .flatten();
+                let compatible = self.compatible;
+                let sketch_sdr_png = self.png_region && self.doc.color_management.is_none();
+                let filter = |source: &Surface, is_mask: bool| -> Result<Surface, String> {
+                    let mut value = if let Some(z) = fx.zoom_blur {
+                        crate::zoom_blur::apply_sampled(
+                            source,
+                            z,
+                            m,
+                            [n.width, n.height],
+                            crate::zoom_blur::sketch_sampling(self.doc, n),
+                        )?
+                    } else if let Some(kernel) = &kernel {
+                        kernel.apply(source)?
+                    } else if let Some(sketch_gaussian) = sketch_gaussian
+                        .as_ref()
+                        .filter(|plan| !is_mask || !plan.reads_bitmap())
+                    {
+                        sketch_gaussian.apply(source, bitmap.as_deref())?
+                    } else if let Some(gradient) = fx.sketch_ramp() {
+                        let preserve_sharp = crate::sketch_progressive_blur::sharp_linear_layer(n)
+                            && crate::sketch_progressive_blur::layer_edges_on_pixels(
+                                [n.width, n.height],
+                                m,
+                            );
+                        let mut filtered = crate::sketch_progressive_blur::apply(
+                            source.try_clone()?,
+                            gradient,
+                            m,
+                            Point::default(),
+                            fx.radius * scale,
+                            false,
+                            compatible,
+                            preserve_sharp,
+                        )?;
+                        if !is_mask && sketch_sdr_png {
+                            filtered.quantize_rgba8();
+                        }
+                        filtered
+                    } else {
+                        effects::gaussian_surface(source, fx.radius * scale, compatible)?
+                    };
+                    if compatible {
+                        value.quantize_rgba8();
+                    }
+                    Ok(value)
+                };
+                let out = Arc::new(filter(&resolved, false)?);
+                planes = std::array::from_fn(|_| out.clone());
                 shadow_basis = planes.clone();
-                if let Some(mask)=coverage {let value=Arc::new(filter(&self.resolve_effect_planes(mask)?,true)?);*mask=std::array::from_fn(|_|value.clone());}
+                if let Some(mask) = coverage {
+                    let value = Arc::new(filter(&self.resolve_effect_planes(mask)?, true)?);
+                    *mask = std::array::from_fn(|_| value.clone());
+                }
             } else if fx.kind == "blur" {
                 let resolved = self.resolve_effect_planes(&planes)?;
                 let authored_radius = fx.blur_radius() * scale;
-                let figma_layer_blur = fx.gradient_blur.is_none()
-                    && self.compatible
-                    && self.profile.is_device_export();
-                let figma_uniform_dither =
-                    figma_layer_blur && n.blend != "pass-through" && n.opacity == 1.;
-                let figma_rect_export_blur =
-                    figma_layer_blur && n.kind == "rectangle" && authored_radius >= 4.;
-                // Group and pass-through blurs keep the authored radius. The
-                // shorter tent moves those frozen exports the wrong way.
-                let tent_radius = if n.kind == "rectangle" && figma_layer_blur {
-                    effects::figma_export_tent_radius(authored_radius)
-                } else {
-                    authored_radius
-                };
+                let device_blur = effects::DeviceLayerBlur::for_node(
+                    n, self.profile, self.compatible && fx.gradient_blur.is_none()
+                        && self.doc.color_management.is_none(),
+                );
+                let tent_radius = device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
                 let blur_filter = self.blur_filter(tent_radius);
                 let compatible = self.compatible;
-                let correct_export_ties = figma_layer_blur && authored_radius == 1.;
-                let filter_profile = self.profile;
-                let filter = |mut source: Surface, is_mask: bool| -> Result<Surface, String> {
+                let filter = |mut source: Surface, is_mask: bool,
+                              fixes: &mut Vec<crate::fidelity::FalseHalfFix>| -> Result<Surface, String> {
                     if let Some(g) = &fx.gradient_blur {
                         let blurred = blur_filter.apply(&source)?;
                         let inverse = m.inverse_composed(source.rect)?;
-                        effects::gradient_blur_composite(
-                            &mut source,
-                            &blurred,
-                            &inverse,
-                            g,
-                        );
+                        effects::gradient_blur_composite(&mut source, &blurred, &inverse, g);
                         if compatible {
                             source.quantize_rgba8();
                         }
                         Ok(source)
                     } else if is_mask {
                         blur_filter.apply(&source)
-                    } else if correct_export_ties {
-                        // Correct half-code ties on the layer before later
-                        // siblings and clips composite with the device samples.
-                        effects::figma_portable_layer_blur(source, filter_profile)
-                    } else if figma_rect_export_blur {
-                        effects::figma_dithered_tent_blur(source, tent_radius, filter_profile)
+                    } else if let Some(plan) = device_blur {
+                        plan.apply(source, authored_radius, fixes)
                     } else {
-                        let mut blurred = blur_filter.apply(&source)?;
-                        if figma_uniform_dither {
-                            effects::apply_figma_uniform_opaque_dither(
-                                &source,
-                                &mut blurred,
-                                tent_radius,
-                                filter_profile,
-                            )?;
-                        }
-                        Ok(blurred)
+                        blur_filter.apply(&source)
                     }
                 };
                 // This blur replaces all four source planes and the shadow
                 // basis. Release them before allocating the filter's buffers.
                 drop(planes);
                 drop(shadow_basis);
-                // Radius 1 lifts its constant half on the layer. Other figma
-                // layer blurs keep those bytes for later samples and only
-                // record a 2×2 whose byte average is a false half. The means
-                // are read from the sharp layer before the byte blur allocates.
-                let means = if !correct_export_ties
-                    && !figma_rect_export_blur
-                    && figma_layer_blur
-                {
-                    effects::figma_false_half_means(&resolved, tent_radius)
-                } else {
-                    Vec::new()
-                };
-                let output = Arc::new(filter(resolved, false)?);
-                if !means.is_empty() {
-                    self.false_half_fixes.extend(effects::figma_false_half_fixes(
-                        &means,
-                        output.as_ref(),
-                        filter_profile,
-                    )?);
-                }
-
+                let output = Arc::new(filter(resolved, false, &mut self.false_half_fixes)?);
                 planes = std::array::from_fn(|_| output.clone());
                 shadow_basis = planes.clone();
                 if let Some(mask) = coverage {
                     let resolved_mask = self.resolve_effect_planes(mask)?;
-                    let filtered = Arc::new(filter(resolved_mask, true)?);
+                    let filtered = Arc::new(filter(resolved_mask, true, &mut self.false_half_fixes)?);
 
                     *mask = std::array::from_fn(|_| filtered.clone());
                 }
@@ -7883,7 +10020,12 @@ impl Painter<'_> {
                     fx.blur_radius() * scale
                 };
                 let alpha = if paint_alpha < 1. {
-                    effects::sketch_shadow_alpha(&resolved, shadow_radius / 2., fx.spread * scale, paint_alpha)?
+                    effects::sketch_shadow_alpha(
+                        &resolved,
+                        shadow_radius / 2.,
+                        fx.spread * scale,
+                        paint_alpha,
+                    )?
                 } else if let Some(alpha) =
                     crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
                         self.doc,
@@ -7901,40 +10043,43 @@ impl Painter<'_> {
                     self.shadow_mask(&resolved, shadow_radius, fx.spread * scale, inner)?
                 };
                 let offset = m.point(Point::new(fx.x, fx.y)) - m.point(Point::default());
-                let pointwise = paint_alpha == 1. && fx.radius == 0.
+                let pointwise = paint_alpha == 1.
+                    && fx.radius == 0.
                     && fx.spread == 0.
                     && offset.x.fract() == 0.
                     && offset.y.fract() == 0.;
                 // Color alpha and the effect's own opacity multiply. The byte
                 // shadow path used to keep only the effect opacity and drop the
                 // color's alpha; the linear path already multiplied both.
-                let painted = crate::color::pixel(
-                    self.doc.color_management,
-                    &fx.color,
-                    fx.opacity as f32,
-                )?;
+                let painted =
+                    crate::color::pixel(self.doc.color_management, &fx.color, fx.opacity as f32)?;
                 let (color, shadow_opacity) = (painted.rgb(), painted.0[3]);
                 let mut outputs: Vec<Arc<Surface>> = Vec::with_capacity(4);
                 for (i, source) in planes.iter().enumerate() {
                     let silhouette = &shadow_basis[i];
-                    if let Some(previous) = planes[..i].iter().zip(&shadow_basis).position(|(p, basis)| {
-                        Arc::ptr_eq(p, source) && Arc::ptr_eq(basis, silhouette)
-                    })
+                    if let Some(previous) =
+                        planes[..i]
+                            .iter()
+                            .zip(&shadow_basis)
+                            .position(|(p, basis)| {
+                                Arc::ptr_eq(p, source) && Arc::ptr_eq(basis, silhouette)
+                            })
                     {
                         outputs.push(outputs[previous].clone());
                         continue;
                     }
-                    let shape = if inner || knock_out { silhouette } else { source };
-                    let sample = if pointwise { silhouette.as_ref() } else { &alpha };
+                    let shape = if inner || knock_out {
+                        silhouette
+                    } else {
+                        source
+                    };
+                    let sample = if pointwise {
+                        silhouette.as_ref()
+                    } else {
+                        &alpha
+                    };
                     let mut shadow = if !self.compatible {
-                        effects::color_shadow_linear(
-                            shape,
-                            sample,
-                            painted,
-                            offset.x,
-                            offset.y,
-                            inner,
-                        )?
+                        linear_shadow::color(shape, sample, painted, offset.x, offset.y, inner)?
                     } else {
                         effects::color_shadow_rgba8(
                             shape,
@@ -8048,14 +10193,14 @@ impl Painter<'_> {
         {
             return None;
         }
-                    let spread_factor = if prepared.matrix.0[1] != 0. || prepared.matrix.0[2] != 0. {
-                        std::f64::consts::SQRT_2
-                    } else {
-                        1.
-                    };
+        let spread_factor = if prepared.matrix.0[1] != 0. || prepared.matrix.0[2] != 0. {
+            std::f64::consts::SQRT_2
+        } else {
+            1.
+        };
         let own = (n.effect_outset(scale)
             + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, prepared.matrix, scale))
-            .ceil() as i32;
+        .ceil() as i32;
         let content = if own > 0 {
             prepared.bounds.expand(-own)
         } else {
@@ -8064,12 +10209,16 @@ impl Painter<'_> {
         if content.empty() {
             return None;
         }
-        let analytic_single = !self.compatible && self.doc.color_management.is_none()
-            && n.kind != "text" && !n.derived_text_paint
+        let analytic_single = !self.compatible
+            && self.doc.color_management.is_none()
+            && n.kind != "text"
+            && !n.derived_text_paint
             && shadows.len() == 1
             && matches!(shadows[0].kind.as_str(), "shadow" | "inner-shadow");
-        let analytic_chain = !self.compatible && self.doc.color_management.is_none()
-            && n.kind != "text" && !n.derived_text_paint;
+        let analytic_chain = !self.compatible
+            && self.doc.color_management.is_none()
+            && n.kind != "text"
+            && !n.derived_text_paint;
         // Each shadow blurs the pre-shadow silhouette. A later, smaller
         // shadow must not shrink the box support of an earlier wide one:
         // a display band then loses that wide shadow along its edge.
@@ -8082,13 +10231,19 @@ impl Painter<'_> {
                 effect.blur_radius() * scale / 2.
             };
             let boxes = effects::gaussian_box_radii(sigma).ok()?;
-            let offset = (effect.spread.abs() * spread_factor + effect.x.abs() + effect.y.abs()) * scale;
+            let offset =
+                (effect.spread.abs() * spread_factor + effect.x.abs() + effect.y.abs()) * scale;
             if !sigma.is_finite() || !offset.is_finite() {
                 return None;
             }
-            Some(boxes.into_iter().map(|radius| radius as i32).sum::<i32>()
-                .saturating_add(offset.ceil() as i32)
-                .saturating_add(2))
+            Some(
+                boxes
+                    .into_iter()
+                    .map(|radius| radius as i32)
+                    .sum::<i32>()
+                    .saturating_add(offset.ceil() as i32)
+                    .saturating_add(2),
+            )
         };
         let last_pad = |effect: &crate::scene::Effect| -> Option<i32> {
             let pad = (effect.blur_radius() * 2.
@@ -8116,7 +10271,9 @@ impl Painter<'_> {
             0
         };
         let widen_export = analytic_single
-            || (analytic_chain && shadows.len() > 1 && read > last_pad(shadows[shadows.len() - 1]).unwrap_or(0));
+            || (analytic_chain
+                && shadows.len() > 1
+                && read > last_pad(shadows[shadows.len() - 1]).unwrap_or(0));
         let full = prepared.bounds.intersect(self.extent);
         let mut needed = content.union(self.viewport.expand(read));
         if self.png_frame.is_none()
@@ -8184,7 +10341,9 @@ impl Painter<'_> {
             || n.boolean_operation.is_some()
             || n.effects.iter().any(|effect| effect.visible)
             || crate::individual_stroke::node_has_visible_stroke(n)
-            || n.fills.iter().any(|paint| paint.visible && paint.opacity > 0.)
+            || n.fills
+                .iter()
+                .any(|paint| paint.visible && paint.opacity > 0.)
         {
             return false;
         }
@@ -8210,7 +10369,10 @@ impl Painter<'_> {
         {
             return false;
         }
-        let mut visible = child.fills.iter().filter(|paint| paint.visible && paint.opacity > 0.);
+        let mut visible = child
+            .fills
+            .iter()
+            .filter(|paint| paint.visible && paint.opacity > 0.);
         let Some(paint) = visible.next() else {
             return false;
         };
@@ -8235,54 +10397,82 @@ impl Painter<'_> {
             && n.tint_paint().is_none()
             && !n.passes_backdrop()
             && !self.group_samples_backdrop(n)
-            && n.render_children().iter().all(|id| self.doc.nodes[id].blend != "plus-lighter")
+            && n.render_children()
+                .iter()
+                .all(|id| self.doc.nodes[id].blend != "plus-lighter")
     }
     // The regional Gaussian proof is analytic and unmanaged. Unsupported
     // effects and mask subtrees keep their original full-domain evaluation.
     fn bounded_node(&self, id: &str) -> bool {
         let n = &self.doc.nodes[id];
-        if !n.visible || n.opacity <= 0. { return true; }
-        !self.coverage_compatible && self.doc.color_management.is_none()
-            && !n.mask && self.doc.mask_child(n).is_none()
-            && n.render_children().iter().all(|child| self.bounded_node(child))
+        if !n.visible || n.opacity <= 0. {
+            return true;
+        }
+        !self.coverage_compatible
+            && self.doc.color_management.is_none()
+            && !n.mask
+            && self.doc.mask_child(n).is_none()
+            && n.render_children()
+                .iter()
+                .all(|child| self.bounded_node(child))
             && n.effects.iter().filter(|e| e.visible).all(|e| {
                 n.backdrop_effect().is_some_and(|b| std::ptr::eq(e, b))
                     && !e.sketch_backdrop
-                    && (e.kind != "glass" || (e.glass.is_some()
-                        && crate::optics::GlassShape::from_node(n).is_some()))
+                    && (e.kind != "glass"
+                        || (e.glass.is_some() && crate::optics::GlassShape::from_node(n).is_some()))
             })
     }
-    fn regional_children(&self, children: &[String], output: Rect) -> Result<(Rect, Vec<Rect>), String> {
+    fn regional_children(
+        &self,
+        children: &[String],
+        output: Rect,
+    ) -> Result<(Rect, Vec<Rect>), String> {
         let mut needed = output;
         let mut outputs = Vec::with_capacity(children.len());
         for child in children.iter().rev() {
             outputs.push(needed);
-            needed = needed.union(self.leaf_backdrop_input(child, needed)?);
+            let (input, _) = self.backdrop_input(child, needed)?;
+            needed = needed.union(input);
         }
         outputs.reverse();
         Ok((needed, outputs))
     }
-    fn leaf_backdrop_input(&self, id: &str, output: Rect) -> Result<Rect, String> {
+    /// Return the input needed by earlier siblings and the exact Gaussian
+    /// capture (if any) of this node, excluding its descendants' captures.
+    fn backdrop_input(&self, id: &str, output: Rect) -> Result<(Rect, Option<Rect>), String> {
         let n = &self.doc.nodes[id];
-        if !n.visible || n.opacity <= 0. { return Ok(output); }
-        if !self.bounded_node(id) { return Ok(self.extent); }
-        let Some(p) = self.prepared.get(id) else { return Ok(Rect::default()) };
+        if !n.visible || n.opacity <= 0. {
+            return Ok((output, None));
+        }
+        if !self.bounded_node(id) {
+            return Ok((self.extent, None));
+        }
+        let Some(p) = self.prepared.get(id) else {
+            return Ok((Rect::default(), None));
+        };
         let basis = p.bounds.intersect(self.extent);
         let output = output.intersect(basis);
-        if output.empty() { return Ok(output); }
+        if output.empty() {
+            return Ok((output, None));
+        }
         let (working, _) = self.regional_children(n.render_children(), output)?;
         let working = working.intersect(basis);
-        let mut input = if n.passes_backdrop() { working } else { output };
+        let input = if n.passes_backdrop() { working } else { output };
         if let Some(fx) = n.backdrop_effect() {
             let resolved = fx.evaluated_glass();
-            let samples = if let Some((shape, glass)) = crate::optics::GlassShape::from_node(n).zip(resolved.as_ref()) {
+            let samples = if let Some((shape, glass)) =
+                crate::optics::GlassShape::from_node(n).zip(resolved.as_ref())
+            {
                 crate::optics::input_region(basis, working, shape, p.matrix, glass, None)?
-            } else { working };
+            } else {
+                working
+            };
             let sigma = fx.backdrop_radius() * p.matrix.max_scale() / 2.;
             let support: u32 = effects::gaussian_box_radii(sigma)?.into_iter().sum();
-            input = input.union(samples.expand(support as i32).intersect(basis));
+            let capture = samples.expand(support as i32).intersect(basis);
+            return Ok((input.union(capture), Some(capture)));
         }
-        Ok(input)
+        Ok((input, None))
     }
     fn prefix_index(&self, parent: &str, children: &[String]) -> Option<usize> {
         if self.display_degrade {
@@ -8296,8 +10486,14 @@ impl Painter<'_> {
     }
     fn restore_prefix(&mut self, layer: &mut Surface) -> bool {
         let view = self.prefix_view;
-        let Some(prefix) = self.pose_prefix.as_ref() else { return false };
-        let Some(slot) = prefix.entries.iter().find(|entry| entry.view == view && entry.rect == layer.rect) else {
+        let Some(prefix) = self.pose_prefix.as_ref() else {
+            return false;
+        };
+        let Some(slot) = prefix
+            .entries
+            .iter()
+            .find(|entry| entry.view == view && entry.rect == layer.rect)
+        else {
             return false;
         };
         if slot.pixels.len() != layer.pixels.len() {
@@ -8307,7 +10503,9 @@ impl Painter<'_> {
         true
     }
     fn settled_lock(&self) -> std::sync::MutexGuard<'_, SettledCuts> {
-        self.settled_cuts.lock().unwrap_or_else(|err| err.into_inner())
+        self.settled_cuts
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
     }
     fn publish_settled_cut(&self, parent: &str, index: usize, layer: &Surface) {
         let pixels = layer.pixels.len();
@@ -8319,26 +10517,39 @@ impl Painter<'_> {
             return;
         }
         let add = pixels.saturating_mul(std::mem::size_of::<Pixel>());
-        if add > PREFIX_BYTE_LIMIT { return; }
+        if add > PREFIX_BYTE_LIMIT {
+            return;
+        }
         let mut cuts = self.settled_lock();
         if cuts.entries.iter().any(|cut| {
-            cut.parent == parent && cut.index == index && cut.view == self.prefix_view && cut.rect == layer.rect
+            cut.parent == parent
+                && cut.index == index
+                && cut.view == self.prefix_view
+                && cut.rect == layer.rect
         }) {
             return;
         }
-        let prefix_bytes = self.pose_prefix.as_ref().map(|prefix| prefix.bytes).unwrap_or(0);
+        let prefix_bytes = self
+            .pose_prefix
+            .as_ref()
+            .map(|prefix| prefix.bytes)
+            .unwrap_or(0);
         while !cuts.entries.is_empty()
             && (cuts.entries.len() >= 24
                 || cuts.bytes.saturating_add(prefix_bytes).saturating_add(add) > PREFIX_BYTE_LIMIT)
         {
             let removed = cuts.entries.remove(0);
-            cuts.bytes = cuts.bytes.saturating_sub(removed.pixels.len() * std::mem::size_of::<Pixel>());
+            cuts.bytes = cuts
+                .bytes
+                .saturating_sub(removed.pixels.len() * std::mem::size_of::<Pixel>());
         }
         if cuts.bytes.saturating_add(prefix_bytes).saturating_add(add) > PREFIX_BYTE_LIMIT {
             return;
         }
         let mut copy = Vec::new();
-        if copy.try_reserve_exact(pixels).is_err() { return; }
+        if copy.try_reserve_exact(pixels).is_err() {
+            return;
+        }
         copy.extend_from_slice(&layer.pixels);
         cuts.bytes += add;
         cuts.entries.push(SettledCut {
@@ -8350,16 +10561,25 @@ impl Painter<'_> {
         });
     }
     /// Highest saved child boundary at or before `edited` for this tile.
-    fn restore_settled_cut(&self, parent: &str, edited: usize, layer: &mut Surface) -> Option<usize> {
+    fn restore_settled_cut(
+        &self,
+        parent: &str,
+        edited: usize,
+        layer: &mut Surface,
+    ) -> Option<usize> {
         let view = self.prefix_view;
         let cuts = self.settled_lock();
-        let best = cuts.entries.iter().filter(|cut| {
-            cut.parent == parent
-                && cut.index <= edited
-                && cut.view == view
-                && cut.rect == layer.rect
-                && cut.pixels.len() == layer.pixels.len()
-        }).max_by_key(|cut| cut.index)?;
+        let best = cuts
+            .entries
+            .iter()
+            .filter(|cut| {
+                cut.parent == parent
+                    && cut.index <= edited
+                    && cut.view == view
+                    && cut.rect == layer.rect
+                    && cut.pixels.len() == layer.pixels.len()
+            })
+            .max_by_key(|cut| cut.index)?;
         let pixels = Arc::clone(&best.pixels);
         let index = best.index;
         drop(cuts);
@@ -8375,27 +10595,51 @@ impl Painter<'_> {
         {
             return;
         }
-        let Some(prefix) = self.pose_prefix.as_mut() else { return };
-        if let Some(slot) = prefix.entries.iter_mut().find(|entry| entry.view == view && entry.rect == layer.rect) {
+        let Some(prefix) = self.pose_prefix.as_mut() else {
+            return;
+        };
+        if let Some(slot) = prefix
+            .entries
+            .iter_mut()
+            .find(|entry| entry.view == view && entry.rect == layer.rect)
+        {
             if slot.pixels.len() == pixels {
                 Arc::make_mut(&mut slot.pixels).copy_from_slice(&layer.pixels);
             }
             return;
         }
         let add = pixels.saturating_mul(std::mem::size_of::<Pixel>());
-        if prefix.entries.len() >= PREFIX_ENTRY_LIMIT || prefix.bytes.saturating_add(add) > PREFIX_BYTE_LIMIT {
+        if prefix.entries.len() >= PREFIX_ENTRY_LIMIT
+            || prefix.bytes.saturating_add(add) > PREFIX_BYTE_LIMIT
+        {
             return;
         }
-        let Ok(allocation) = self.budget.reserve(pixels, std::mem::size_of::<Pixel>(), false) else { return };
+        let Ok(allocation) = self
+            .budget
+            .reserve(pixels, std::mem::size_of::<Pixel>(), false)
+        else {
+            return;
+        };
         let mut copy = Vec::new();
-        if copy.try_reserve_exact(pixels).is_err() { return; }
+        if copy.try_reserve_exact(pixels).is_err() {
+            return;
+        }
         copy.extend_from_slice(&layer.pixels);
         prefix.bytes += add;
-        prefix.entries.push(PrefixEntry { view, rect: layer.rect, pixels: Arc::new(copy) });
+        prefix.entries.push(PrefixEntry {
+            view,
+            rect: layer.rect,
+            pixels: Arc::new(copy),
+        });
         self.prefix_allocations.push(allocation);
     }
     fn paint_cached_list(
-        &mut self, parent: &str, children: &[String], layer: &mut Surface, clip: Option<&Mask>, geometric: bool,
+        &mut self,
+        parent: &str,
+        children: &[String],
+        layer: &mut Surface,
+        clip: Option<&Mask>,
+        geometric: bool,
     ) -> Result<(), String> {
         if geometric || self.display_degrade {
             for child in children {
@@ -8425,33 +10669,95 @@ impl Painter<'_> {
         }
         let mark = settled_cut_index(children.len());
         for (ordinal, child) in children.iter().enumerate() {
-            if mark == Some(ordinal) { self.publish_settled_cut(parent, ordinal, layer); }
+            if mark == Some(ordinal) {
+                self.publish_settled_cut(parent, ordinal, layer);
+            }
             self.node_with_outline(child, layer, clip, geometric)?;
         }
         Ok(())
     }
-    fn node_with_outline(&mut self,id:&str,target:&mut Surface,clip:Option<&Mask>,inherited_outline:bool)->Result<(),String>{
-        let original_target=target.rect;
-        self.node_region(id,target,clip,None,original_target,inherited_outline)
+    fn node_with_outline(
+        &mut self,
+        id: &str,
+        target: &mut Surface,
+        clip: Option<&Mask>,
+        inherited_outline: bool,
+    ) -> Result<(), String> {
+        let original_target = target.rect;
+        self.node_region(
+            id,
+            target,
+            clip,
+            NodeWindow::Full,
+            original_target,
+            inherited_outline,
+        )
     }
-    fn node_region(&mut self, id: &str, target: &mut Surface, clip: Option<&Mask>, output: Option<Rect>, original_target: Rect, inherited_outline:bool) -> Result<(), String> {
+    fn node_region(
+        &mut self,
+        id: &str,
+        target: &mut Surface,
+        clip: Option<&Mask>,
+        window: NodeWindow,
+        original_target: Rect,
+        inherited_outline: bool,
+    ) -> Result<(), String> {
         let n = &self.doc.nodes[id];
-        let geometric=inherited_outline || n.mask && n.mask_type.as_deref()==Some("outline");
-        let outline=n.outline_mask_node(inherited_outline);
-        let n=outline.as_ref().unwrap_or(n);
+        let geometric = inherited_outline || n.mask && n.mask_type.as_deref() == Some("outline");
+        let outline = n.outline_mask_node(inherited_outline);
+        let n = outline.as_ref().unwrap_or(n);
         if !n.visible || n.opacity <= 0. {
             return Ok(());
         }
-        if !geometric && self.profile == crate::fidelity::RasterProfile::Analytic
+        if !geometric
+            && self.profile == crate::fidelity::RasterProfile::Analytic
             && n.fills.first().is_some_and(|paint| paint.kind == "linear")
             && let Some(prepared) = self.prepared.get(id)
             && let Some(edges) = crate::coverage::rectangle(&prepared.fill)
-            && let Some(gradient) = crate::sketch_gradient::SketchGradient::for_node(self.doc, n, prepared.matrix, edges)
+            && let Some(gradient) = crate::sketch_gradient::SketchGradient::for_node(
+                self.doc,
+                n,
+                prepared.matrix,
+                edges,
+            )
         {
-            self.stats.nodes += 1;
+            self.stats.nodes += usize::from(window.first_visit(original_target));
+            let output = match window {
+                NodeWindow::Full => None,
+                NodeWindow::Regional(rect)
+                | NodeWindow::OwnedBackdrop(rect)
+                | NodeWindow::Band(rect) => Some(rect),
+            };
             return gradient.composite(target, output, clip);
         }
-        let Some((layer, backdrop_coverage, under_shadows)) = self.node_layer(id, target, true, output, original_target, geometric)? else {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(window, NodeWindow::Full)
+            && !geometric
+            && let Some((domain, rows)) = self.source_group_bands(n, original_target)?
+        {
+            // The destination stays private until the entire frame succeeds.
+            for offset in (0..domain.h).step_by(rows as usize) {
+                crate::render_cancellation::checkpoint()?;
+                let part = Rect::new(
+                    domain.x,
+                    domain.y + offset as i32,
+                    domain.w,
+                    rows.min(domain.h - offset),
+                );
+                self.node_region(
+                    id,
+                    target,
+                    clip,
+                    NodeWindow::Band(part),
+                    original_target,
+                    geometric,
+                )?;
+            }
+            return Ok(());
+        }
+        let Some((layer, backdrop_coverage, under_shadows)) =
+            self.node_layer(id, target, true, window, original_target, geometric)?
+        else {
             return Ok(());
         };
         for (shadow, shadow_blend) in under_shadows.iter().rev() {
@@ -8463,7 +10769,7 @@ impl Painter<'_> {
                 });
             }
             if self.compatible {
-                target.quantize_rgba8();
+                target.quantize_rgba8_after_composite(shadow.rect);
             }
         }
         if n.passes_backdrop() {
@@ -8501,7 +10807,9 @@ impl Painter<'_> {
                     let extra = (bg_cov * opacity - src.0[3]).max(0.);
                     for c in 0..4 {
                         value.0[c] -= dst.0[c] * extra;
-                        if dst.0[3] == 1. && let Some(base) = backdrop_base {
+                        if dst.0[3] == 1.
+                            && let Some(base) = backdrop_base
+                        {
                             value.0[c] += base.0[c] * extra;
                         }
                     }
@@ -8516,7 +10824,9 @@ impl Painter<'_> {
             });
         }
         if self.compatible {
-            target.quantize_rgba8();
+            // Each composite above wrote exactly target ∩ layer; the rest of
+            // the target is already byte-rounded (see Surface).
+            target.quantize_rgba8_after_composite(layer.rect);
         }
 
         Ok(())
@@ -8524,20 +10834,23 @@ impl Painter<'_> {
     fn node_layer(
         &mut self,
         id: &str,
-        target: &Surface,
+        target: &mut Surface,
         apply_effects: bool,
-        output: Option<Rect>,
+        window: NodeWindow,
         original_target: Rect,
         inherited_outline: bool,
     ) -> Result<Option<(Surface, Option<AccountedMask>, Vec<(Surface, String)>)>, String> {
         let original = &self.doc.nodes[id];
-        let geometric=inherited_outline || original.mask && original.mask_type.as_deref()==Some("outline");
-        let outline=original.outline_mask_node(inherited_outline);
-        let n=outline.as_ref().unwrap_or(original);
+        let geometric =
+            inherited_outline || original.mask && original.mask_type.as_deref() == Some("outline");
+        let outline = original.outline_mask_node(inherited_outline);
+        let n = outline.as_ref().unwrap_or(original);
         if !n.visible {
             return Ok(None);
         }
-        let Some(prepared) = self.prepared.get(id) else { return Ok(None) };
+        let Some(prepared) = self.prepared.get(id) else {
+            return Ok(None);
+        };
         // Nonlocal effects read their source/geometry before ancestor clipping.
         // Cropping first creates artificial blur edges AND glass distance-field
         // boundaries, especially when a deep or dispersed lens crosses a frame.
@@ -8545,28 +10858,58 @@ impl Painter<'_> {
             e.visible
                 && matches!(
                     e.kind.as_str(),
-                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur" | "shadow" | "inner-shadow" | "glass" | "texture"
+                    "blur"
+                        | "gaussian-blur"
+                        | "motion-blur"
+                        | "zoom-blur"
+                        | "shadow"
+                        | "inner-shadow"
+                        | "glass"
+                        | "texture"
                 )
         });
         let m = prepared.matrix;
         let scale = m.max_scale();
-        let shadow_inset = !self.compatible && self.viewport_hides_outer_shadows(n, prepared, scale);
+        let shadow_inset =
+            !self.compatible && self.viewport_hides_outer_shadows(n, prepared, scale);
         let basis = prepared
             .bounds
-            .intersect(if filtered && !shadow_inset { self.extent } else { original_target })
-            .intersect(if shadow_inset { self.viewport } else { self.extent });
+            .intersect(if filtered && !shadow_inset {
+                self.extent
+            } else {
+                original_target
+            })
+            .intersect(if shadow_inset {
+                self.viewport
+            } else {
+                self.extent
+            });
         // Preparation can reject a clipped frame without preparing descendants.
         // Do not run dependency planning inside that already-culled subtree.
         if basis.empty() {
-            self.stats.culled += 1;
+            self.stats.culled += usize::from(window.first_visit(original_target));
             return Ok(None);
         }
+        let (output, band) = match window {
+            NodeWindow::Full => (None, None),
+            NodeWindow::Regional(rect) | NodeWindow::OwnedBackdrop(rect) => (Some(rect), None),
+            NodeWindow::Band(rect) => (None, Some(rect)),
+        };
         let bounded = output.is_some() && self.bounded_node(id);
-        let mut r = if bounded {
-            self.regional_children(n.render_children(), basis.intersect(output.unwrap()))?.0.intersect(basis)
-        } else { basis };
-        if self.compact_export_groups && !n.render_children().is_empty() && !n.passes_backdrop()
-            && !n.mask && self.doc.mask_child(n).is_none()
+        let mut r = if let Some(part) = band {
+            basis.intersect(part)
+        } else if bounded {
+            self.regional_children(n.render_children(), basis.intersect(output.unwrap()))?
+                .0
+                .intersect(basis)
+        } else {
+            basis
+        };
+        if self.compact_export_groups
+            && !n.render_children().is_empty()
+            && !n.passes_backdrop()
+            && !n.mask
+            && self.doc.mask_child(n).is_none()
             && n.tint_paint().is_none()
             && n.background_fills().all(|paint| !paint.visible)
             && !crate::individual_stroke::node_has_visible_stroke(n)
@@ -8575,20 +10918,27 @@ impl Painter<'_> {
             // An unpainted isolated group is transparent outside the union
             // of its children. Keep each child's entire old domain inside
             // the group, including backdrop reads and the actual clip mask.
-            r = n.render_children().iter().filter_map(|id| self.prepared.get(id))
-                .fold(Rect::default(), |used, child| used.union(child.bounds.intersect(r)));
+            r = n
+                .render_children()
+                .iter()
+                .filter_map(|id| self.prepared.get(id))
+                .fold(Rect::default(), |used, child| {
+                    used.union(child.bounds.intersect(r))
+                });
         }
         if outline.is_none() {
             if let Some(needed) = self.shadow_composite_rect(original, prepared, scale) {
                 let needed = needed.intersect(basis);
-                if !needed.empty() && needed.pixels() < r.pixels() { r = needed; }
+                if !needed.empty() && needed.pixels() < r.pixels() {
+                    r = needed;
+                }
             }
         }
         if r.empty() {
-            self.stats.culled += 1;
+            self.stats.culled += usize::from(band.is_none());
             return Ok(None);
         }
-        self.stats.nodes += 1;
+        self.stats.nodes += usize::from(window.first_visit(basis));
         let mut layer = self.allocate(r)?;
         let passthrough = n.passes_backdrop();
         if passthrough {
@@ -8598,11 +10948,7 @@ impl Painter<'_> {
                 }
             }
         }
-        let mut fill = self.rasterize(
-            &prepared.fill,
-            r,
-            n.fill_even_odd() && n.kind != "text",
-        )?;
+        let mut fill = self.rasterize(&prepared.fill, r, n.fill_even_odd() && n.kind != "text")?;
         if let Some(edges) = self.sketch_reduced_rectangle(n, prepared) {
             crate::coverage::sketch_reduced_rectangle_edges(&mut fill.mask, edges, scale);
         }
@@ -8613,20 +10959,29 @@ impl Painter<'_> {
             let resolved_glass = fx.evaluated_glass();
             if (fx.sketch_backdrop && fx.kind == "background-blur") || fx.sketch_ramp().is_some() {
                 let rotated = (!self.compatible)
-                    .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m))
+                    .then(|| {
+                        crate::sketch_progressive_blur::RotatedBackdrop::for_node(
+                            self.doc, n, fx, m,
+                        )
+                    })
                     .flatten();
                 let color_capture = (self.png_region
                     && self.profile == crate::fidelity::RasterProfile::Analytic
                     && self.doc.color_management.is_none())
-                    .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_color_only(self.doc, n, fx, m))
-                    .flatten();
+                .then(|| {
+                    crate::sketch_progressive_blur::RotatedBackdrop::for_color_only(
+                        self.doc, n, fx, m,
+                    )
+                })
+                .flatten();
                 if let (Some(rot), Some(gradient)) = (rotated, fx.sketch_ramp()) {
                     // Native Sketch captures rotated progressive backdrops into
                     // the rectangle's own local texel grid before Gaussian plate
                     // filtering and bilinearly reconstructs them under the lens
                     // clip (multiplying the backdrop coverage by the layer clip).
                     let sigma = fx.sketch_backdrop_sigma(scale);
-                    let reach = crate::sketch_progressive_blur::plate_read_reach(gradient, sigma, true);
+                    let reach =
+                        crate::sketch_progressive_blur::plate_read_reach(gradient, sigma, true);
                     let local_rect = rot
                         .local_capture_rect(r, reach)
                         .ok_or("Invalid rotated Sketch backdrop capture")?;
@@ -8648,7 +11003,8 @@ impl Painter<'_> {
                             let iy = local_rect.y + row as i32;
                             for column in 0..local_rect.w {
                                 let ix = local_rect.x + column as i32;
-                                surface.pixels[row as usize * local_rect.w as usize + column as usize] =
+                                surface.pixels
+                                    [row as usize * local_rect.w as usize + column as usize] =
                                     rot.sample_world(ix, iy, target);
                             }
                         }
@@ -8684,16 +11040,23 @@ impl Painter<'_> {
                 } else {
                     // Native Sketch clamps to its frame capture. Capture the
                     // same texel phase in the single-plane analytic painter.
-                    let [x, y, w, h] = crate::coverage::backdrop_box(prepared.fill_bounds, self.extent);
+                    let [x, y, w, h] =
+                        crate::coverage::backdrop_box(prepared.fill_bounds, self.extent);
                     let capture = Rect::new(0, 0, w as u32, h as u32);
                     let mut surface = self.allocate(capture)?;
-                    let compat_rotated = self.compatible
-                        .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m))
+                    let compat_rotated = self
+                        .compatible
+                        .then(|| {
+                            crate::sketch_progressive_blur::RotatedBackdrop::for_node(
+                                self.doc, n, fx, m,
+                            )
+                        })
                         .flatten();
                     for row in 0..capture.h {
                         crate::render_cancellation::checkpoint()?;
                         for column in 0..capture.w {
-                            let p = Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
+                            let p =
+                                Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
                             surface.pixels[row as usize * capture.w as usize + column as usize] =
                                 if let Some(capture) = color_capture {
                                     capture.sample_color_only(p, target)
@@ -8705,10 +11068,22 @@ impl Painter<'_> {
                     }
                     let mut filtered = if let Some(gradient) = fx.sketch_ramp() {
                         progressive_backdrop = compat_rotated.is_some() || color_capture.is_some();
-                        crate::sketch_progressive_blur::apply(surface, gradient, m, Point::new(x, y),
-                            fx.sketch_backdrop_sigma(scale), true, self.compatible, false)?
+                        crate::sketch_progressive_blur::apply(
+                            surface,
+                            gradient,
+                            m,
+                            Point::new(x, y),
+                            fx.sketch_backdrop_sigma(scale),
+                            true,
+                            self.compatible,
+                            false,
+                        )?
                     } else {
-                        effects::gaussian_backdrop(surface, fx.sketch_backdrop_sigma(scale), self.compatible)?
+                        effects::gaussian_backdrop(
+                            surface,
+                            fx.sketch_backdrop_sigma(scale),
+                            self.compatible,
+                        )?
                     };
                     if let Some(controls) = &fx.color_controls {
                         controls.apply(&mut filtered, self.doc.color_management);
@@ -8729,75 +11104,141 @@ impl Painter<'_> {
                 // Foreground paint, children and their layout keep the usual path.
                 self.stats.backdrop_reads += 1;
             } else {
-            let mut blurred = if let Some(gradient) = fx.gradient_blur.clone() {
-                let radius = fx.radius;
-                let inverse = m.inverse_composed(r)?;
-                let source = effects::copy_region(target, r)?;
-                self.mix_background_endpoints(&source, radius, &gradient, scale, inverse, crate::math::Point::default(), false)?
-            } else if bounded {
-                let samples = if let Some((shape, glass)) = crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref()) {
-                    crate::optics::input_region(basis, r, shape, m, glass, None)?
-                } else { r };
-                effects::gaussian_region(target, basis, samples, fx.backdrop_radius() * scale / 2.)?
-            } else if fx.sketch_backdrop && fx.kind == "glass" {
-                let copy = effects::copy_region(target, r)?;
-                effects::gaussian_backdrop(copy, fx.sketch_backdrop_sigma(scale), self.compatible)?
-            } else {
-                let copy = effects::copy_region(target, r)?;
-                self.blur_filter(fx.backdrop_radius() * scale).apply_owned(copy)?
-            };
-            if let Some(controls) = &fx.color_controls { controls.apply(&mut blurred, self.doc.color_management); }
-            let background = if let Some((shape, glass)) =
-                crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
-            {
-                let shade = nonzero_coverage_bounds(&fill).unwrap_or(r);
-                let (domain, output) = if bounded {
-                    (basis, shade)
+                let mut blurred = if let Some(gradient) = fx.gradient_blur.clone() {
+                    let radius = fx.radius;
+                    let inverse = m.inverse_composed(r)?;
+                    let source = effects::copy_region(target, r)?;
+                    self.mix_background_endpoints(
+                        &source,
+                        radius,
+                        &gradient,
+                        scale,
+                        inverse,
+                        crate::math::Point::default(),
+                        false,
+                    )?
+                } else if let NodeWindow::OwnedBackdrop(output) = window {
+                    // The reverse pass proved this allocation is exactly the
+                    // input gaussian_region would copy. Keep the original
+                    // destination pixels and blur the owned capture in place.
+                    let destination = effects::copy_region(target, output)?;
+                    let capture = std::mem::replace(target, destination);
+                    effects::BlurFilter::Gaussian(fx.backdrop_radius() * scale / 2.)
+                        .apply_owned(capture)?
+                } else if bounded {
+                    let samples = if let Some((shape, glass)) =
+                        crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
+                    {
+                        crate::optics::input_region(basis, r, shape, m, glass, None)?
+                    } else {
+                        r
+                    };
+                    effects::gaussian_region(
+                        target,
+                        basis,
+                        samples,
+                        fx.backdrop_radius() * scale / 2.,
+                    )?
+                } else if fx.sketch_backdrop && fx.kind == "glass" {
+                    let copy = effects::copy_region(target, r)?;
+                    effects::gaussian_backdrop(
+                        copy,
+                        fx.sketch_backdrop_sigma(scale),
+                        self.compatible,
+                    )?
                 } else {
-                    (blurred.rect, shade.intersect(blurred.rect))
+                    let copy = effects::copy_region(target, r)?;
+                    self.blur_filter(fx.backdrop_radius() * scale)
+                        .apply_owned(copy)?
                 };
-                if output.empty() {
-                    blurred.new_like(output)?
-                } else {
-                    crate::optics::render_region_with_raster(&blurred, domain, output, shape, m, glass, None, !self.compatible, false)?
+                if let Some(controls) = &fx.color_controls {
+                    controls.apply(&mut blurred, self.doc.color_management);
                 }
-            } else if fx.kind == "glass" {
-                let mut geometry = self.allocate(r)?;
+                let background = if let Some((shape, glass)) =
+                    crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
+                {
+                    let shade = nonzero_coverage_bounds(&fill).unwrap_or(r);
+                    let (domain, output) = if bounded {
+                        (basis, shade)
+                    } else {
+                        (blurred.rect, shade.intersect(blurred.rect))
+                    };
+                    if output.empty() {
+                        blurred.new_like(output)?
+                    } else {
+                        crate::optics::render_region_with_raster(
+                            &blurred,
+                            domain,
+                            output,
+                            shape,
+                            m,
+                            glass,
+                            None,
+                            !self.compatible,
+                            false,
+                        )?
+                    }
+                } else if fx.kind == "glass" {
+                    let mut geometry = self.allocate(r)?;
+                    for y in r.y..r.bottom() {
+                        for x in r.x..r.right() {
+                            geometry.pixels[r.index(x, y).expect("in-bounds glass geometry")] =
+                                Pixel([fill.at(x, y); 4]);
+                        }
+                    }
+                    effects::glass_unmasked(
+                        &blurred,
+                        &geometry,
+                        crate::material::GlassMaterial::new(fx, scale),
+                        self.compatible,
+                    )?
+                } else {
+                    blurred
+                };
                 for y in r.y..r.bottom() {
                     for x in r.x..r.right() {
-                        geometry.pixels[r.index(x, y).expect("in-bounds glass geometry")] =
-                            Pixel([fill.at(x, y); 4]);
+                        layer.pixels[r.index(x, y).expect("in-bounds backdrop")] =
+                            background.at(x, y).opacity(fill.at(x, y));
                     }
                 }
-                effects::glass_unmasked(
-                    &blurred,
-                    &geometry,
-                    crate::material::GlassMaterial::new(fx, scale),
-                    self.compatible,
-                )?
-            } else {
-                blurred
-            };
-            for y in r.y..r.bottom() {
-                for x in r.x..r.right() {
-                    layer.pixels[r.index(x, y).expect("in-bounds backdrop")] =
-                        background.at(x, y).opacity(fill.at(x, y));
-                }
-            }
             }
         }
         for paint in n.background_fills() {
-            if bounded {
-                self.paint_region(n, paint, m, &fill, &mut layer, basis.intersect(prepared.fill_program_bounds), true, |_, _| 1.)?;
+            if bounded || band.is_some() {
+                // Mip choice and inverse validation use the same sample domain
+                // as the unsplit mask, even on the last partial band.
+                let samples = if band.is_some() {
+                    crate::raster::clipped_rect(&prepared.fill, basis)?
+                } else {
+                    basis.intersect(prepared.fill_program_bounds)
+                };
+                self.paint_region(n, paint, m, &fill, &mut layer, samples, true, |_, _| 1.)?;
             } else {
                 self.paint(n, paint, m, &fill, &mut layer, true, |_, _| 1.)?;
             }
         }
+        // Descendants inherit the original bounds separately from the storage
+        // band. Masks and pass-through groups read only their own output pixel.
+        let render_child =
+            |painter: &mut Self, child: &str, surface: &mut Surface, clip: Option<&Mask>| {
+                if let Some(part) = band {
+                    painter.node_region(
+                        child,
+                        surface,
+                        clip,
+                        NodeWindow::Band(part),
+                        basis,
+                        geometric,
+                    )
+                } else {
+                    painter.node_with_outline(child, surface, clip, geometric)
+                }
+            };
         let mask_id = self.doc.mask_child(n).map(|m| &m.id);
         let mut mask_surface = None;
         if let Some(id) = mask_id {
             let mut mask = self.allocate(r)?;
-            self.node_with_outline(id, &mut mask, None, geometric)?;
+            render_child(self, id, &mut mask, None)?;
             mask_surface = Some(mask);
         }
         let child_mask = if n.clip { Some(&*fill) } else { None };
@@ -8808,7 +11249,7 @@ impl Painter<'_> {
             }
             for child in n.render_children() {
                 if Some(child) != mask_id {
-                    self.node_with_outline(child, &mut content, child_mask, geometric)?;
+                    render_child(self, child, &mut content, child_mask)?;
                 }
             }
             if passthrough {
@@ -8836,25 +11277,49 @@ impl Painter<'_> {
             self.paint_cached_list(id, &children, &mut layer, child_mask, geometric)?;
         } else if bounded {
             let children: Vec<String> = n.render_children().to_vec();
-            let (_, outputs) = self.regional_children(&children, basis.intersect(output.unwrap()))?;
-            let edited = (!geometric).then(|| self.prefix_index(id, &children)).flatten();
+            let (_, outputs) =
+                self.regional_children(&children, basis.intersect(output.unwrap()))?;
+            let edited = (!geometric)
+                .then(|| self.prefix_index(id, &children))
+                .flatten();
             let start = match edited {
                 Some(index) if self.restore_prefix(&mut layer) => index,
                 Some(index) => self.restore_settled_cut(id, index, &mut layer).unwrap_or(0),
                 None => 0,
             };
-            let mark = if edited.is_none() && !geometric { settled_cut_index(children.len()) } else { None };
+            let mark = if edited.is_none() && !geometric {
+                settled_cut_index(children.len())
+            } else {
+                None
+            };
             for (ordinal, (child, region)) in children.iter().zip(outputs).enumerate().skip(start) {
-                if mark == Some(ordinal) { self.publish_settled_cut(id, ordinal, &layer); }
-                if edited == Some(ordinal) && start == 0 { self.store_prefix(&layer); }
-                self.node_region(child, &mut layer, child_mask, Some(region), basis, geometric)?;
+                if mark == Some(ordinal) {
+                    self.publish_settled_cut(id, ordinal, &layer);
+                }
+                if edited == Some(ordinal) && start == 0 {
+                    self.store_prefix(&layer);
+                }
+                self.node_region(
+                    child,
+                    &mut layer,
+                    child_mask,
+                    NodeWindow::Regional(region),
+                    basis,
+                    geometric,
+                )?;
             }
         } else {
             let children = n.render_children().to_vec();
-            let mark = if geometric { None } else { settled_cut_index(children.len()) };
+            let mark = if geometric || band.is_some() {
+                None
+            } else {
+                settled_cut_index(children.len())
+            };
             for (ordinal, child) in children.iter().enumerate() {
-                if mark == Some(ordinal) { self.publish_settled_cut(id, ordinal, &layer); }
-                self.node_with_outline(child, &mut layer, child_mask, geometric)?;
+                if mark == Some(ordinal) {
+                    self.publish_settled_cut(id, ordinal, &layer);
+                }
+                render_child(self, child, &mut layer, child_mask)?;
             }
         }
         for (i, s) in n.strokes.iter().enumerate() {
@@ -8863,26 +11328,37 @@ impl Painter<'_> {
                 continue;
             }
             let mask = self.rasterize(&prepared.strokes[i], r, false)?;
-            let paint_basis = if bounded { basis.intersect(prepared.stroke_program_bounds[i]) }
-                else { layer.rect.intersect(mask.rect) };
-            self.paint_region(n, &s.paint, m, &mask, &mut layer, paint_basis, pre_aligned || !matches!(s.align.as_str(), "inside" | "outside"), |x, y| {
-                if pre_aligned {
-                    1.
-                } else {
-                    match s.align.as_str() {
-                        "inside" => fill.at(x, y),
-                        "outside" => 1. - fill.at(x, y),
-                        _ => 1.,
+            let paint_basis = if band.is_some() {
+                crate::raster::clipped_rect(&prepared.strokes[i], basis)?
+            } else if bounded {
+                basis.intersect(prepared.stroke_program_bounds[i])
+            } else {
+                layer.rect.intersect(mask.rect)
+            };
+            self.paint_region(
+                n,
+                &s.paint,
+                m,
+                &mask,
+                &mut layer,
+                paint_basis,
+                pre_aligned || !matches!(s.align.as_str(), "inside" | "outside"),
+                |x, y| {
+                    if pre_aligned {
+                        1.
+                    } else {
+                        match s.align.as_str() {
+                            "inside" => fill.at(x, y),
+                            "outside" => 1. - fill.at(x, y),
+                            _ => 1.,
+                        }
                     }
-                }
-            })?;
+                },
+            )?;
         }
         if let Some(tint) = n.tint_paint() {
-            let pixel = crate::color::pixel(
-                self.doc.color_management,
-                &tint.color,
-                tint.opacity as f32,
-            )?;
+            let pixel =
+                crate::color::pixel(self.doc.color_management, &tint.color, tint.opacity as f32)?;
             layer.apply_tint(
                 pixel,
                 &tint.blend,
@@ -8909,21 +11385,44 @@ impl Painter<'_> {
                 continue;
             }
             match fx.kind.as_str() {
-                "zoom-blur" => { shadow_basis=None; layer=crate::zoom_blur::apply_sampled(&layer, fx.zoom_blur.ok_or("Missing zoom parameters")?, m,
-                    [n.width, n.height], crate::zoom_blur::sketch_sampling(self.doc, n))?; }
+                "zoom-blur" => {
+                    shadow_basis = None;
+                    layer = crate::zoom_blur::apply_sampled(
+                        &layer,
+                        fx.zoom_blur.ok_or("Missing zoom parameters")?,
+                        m,
+                        [n.width, n.height],
+                        crate::zoom_blur::sketch_sampling(self.doc, n),
+                    )?;
+                }
                 "gaussian-blur" => {
                     shadow_basis = None;
-                    let sketch_gaussian = (!self.compatible).then(|| {
-                        crate::sketch_layer_gaussian::SketchLayerGaussian::for_effect(self.doc, n, fx, m)
-                    }).flatten();
+                    let sketch_gaussian = (!self.compatible)
+                        .then(|| {
+                            crate::sketch_layer_gaussian::SketchLayerGaussian::for_effect(
+                                self.doc, n, fx, m,
+                            )
+                        })
+                        .flatten();
                     layer = if let Some(sketch_gaussian) = sketch_gaussian {
                         let bitmap = sketch_gaussian.source_bitmap(n, self.images)?;
                         sketch_gaussian.apply(&layer, bitmap.as_deref())?
                     } else if let Some(gradient) = fx.sketch_ramp() {
-                        let preserve_sharp = crate::sketch_progressive_blur::sharp_linear_layer(n) &&
-                            crate::sketch_progressive_blur::layer_edges_on_pixels([n.width, n.height], m);
-                        let mut filtered = crate::sketch_progressive_blur::apply(layer, gradient, m, Point::default(),
-                            fx.radius * scale, false, self.compatible, preserve_sharp)?;
+                        let preserve_sharp = crate::sketch_progressive_blur::sharp_linear_layer(n)
+                            && crate::sketch_progressive_blur::layer_edges_on_pixels(
+                                [n.width, n.height],
+                                m,
+                            );
+                        let mut filtered = crate::sketch_progressive_blur::apply(
+                            layer,
+                            gradient,
+                            m,
+                            Point::default(),
+                            fx.radius * scale,
+                            false,
+                            self.compatible,
+                            preserve_sharp,
+                        )?;
                         // Sketch's SDR PNG exposes the native filter's associated
                         // RGBA8 components before converting them to straight RGB.
                         if self.png_region && self.doc.color_management.is_none() {
@@ -8936,12 +11435,21 @@ impl Painter<'_> {
                 }
                 "motion-blur" => {
                     shadow_basis = None;
-                    layer = crate::spatial_blur::MotionFilter::for_effect(self.doc, n, fx, m, !self.compatible)?
-                        .apply(&layer)?;
+                    layer = crate::spatial_blur::MotionFilter::for_effect(
+                        self.doc,
+                        n,
+                        fx,
+                        m,
+                        !self.compatible,
+                    )?
+                    .apply(&layer)?;
                 }
                 "color-controls" => {
                     shadow_basis = None;
-                    fx.color_controls.as_ref().ok_or("Missing color controls")?.apply(&mut layer, self.doc.color_management);
+                    fx.color_controls
+                        .as_ref()
+                        .ok_or("Missing color controls")?
+                        .apply(&mut layer, self.doc.color_management);
                 }
                 "shadow" | "inner-shadow" => {
                     let offset = m.point(Point::new(fx.x, fx.y)) - m.point(Point::default());
@@ -8969,8 +11477,17 @@ impl Painter<'_> {
                         1.
                     };
                     let mut shadow = if paint_alpha < 1. {
-                        let alpha = effects::sketch_shadow_alpha(basis, fx.radius * scale / 2., fx.spread * scale, paint_alpha)?;
-                        let color = crate::color::pixel(self.doc.color_management, &fx.color, fx.opacity as f32)?;
+                        let alpha = effects::sketch_shadow_alpha(
+                            basis,
+                            fx.radius * scale / 2.,
+                            fx.spread * scale,
+                            paint_alpha,
+                        )?;
+                        let color = crate::color::pixel(
+                            self.doc.color_management,
+                            &fx.color,
+                            fx.opacity as f32,
+                        )?;
                         if self.compatible {
                             effects::color_shadow_rgba8(
                                 basis,
@@ -8982,16 +11499,12 @@ impl Painter<'_> {
                                 false,
                             )?
                         } else {
-                            effects::color_shadow_linear(basis, &alpha, color, offset.x, offset.y, false)?
+                            linear_shadow::color(basis, &alpha, color, offset.x, offset.y, false)?
                         }
                     } else if self.compatible {
                         let inner = fx.kind == "inner-shadow";
-                        let alpha = self.shadow_mask(
-                            basis,
-                            fx.radius * scale,
-                            fx.spread * scale,
-                            inner,
-                        )?;
+                        let alpha =
+                            self.shadow_mask(basis, fx.radius * scale, fx.spread * scale, inner)?;
                         let painted = crate::color::pixel(
                             self.doc.color_management,
                             &fx.color,
@@ -9181,17 +11694,33 @@ mod image_payload_owner_tests {
     use serde_json::json;
     #[test]
     fn equal_image_payloads_share_storage_without_changing_document_bytes() {
-        let uri="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a14cAAAAASUVORK5CYII=";
-        let value=json!({"schemaVersion":16,"id":"images","name":"images","pages":[{"id":"p","name":"p","children":["a","b"],"background":"#ffffff"}],"nodes":{
+        let uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a14cAAAAASUVORK5CYII=";
+        let value = json!({"schemaVersion":16,"id":"images","name":"images","pages":[{"id":"p","name":"p","children":["a","b"],"background":"#ffffff"}],"nodes":{
             "a":{"id":"a","kind":"rectangle","width":10,"height":10,"fills":[{"kind":"image","color":"#ffffff","image":uri}]},
             "b":{"id":"b","kind":"rectangle","width":10,"height":10,"fills":[{"kind":"image","color":"#ffffff","image":uri}]}
         }});
-        let document:Document=serde_json::from_value(value).unwrap();let before=serde_json::to_vec(&document).unwrap();
-        assert_ne!(document.nodes["a"].fills[0].image.as_ref().unwrap().as_ptr(),document.nodes["b"].fills[0].image.as_ref().unwrap().as_ptr());
-        let mut engine=Engine::new();engine.install_document(document).unwrap();
-        let stored=engine.doc.as_ref().unwrap();
-        assert_eq!(stored.nodes["a"].fills[0].image.as_ref().unwrap().as_ptr(),stored.nodes["b"].fills[0].image.as_ref().unwrap().as_ptr());
-        assert_eq!(serde_json::to_vec(&**stored).unwrap(),before);
+        let document: Document = serde_json::from_value(value).unwrap();
+        let before = serde_json::to_vec(&document).unwrap();
+        assert_ne!(
+            document.nodes["a"].fills[0]
+                .image
+                .as_ref()
+                .unwrap()
+                .as_ptr(),
+            document.nodes["b"].fills[0]
+                .image
+                .as_ref()
+                .unwrap()
+                .as_ptr()
+        );
+        let mut engine = Engine::new();
+        engine.install_document(document).unwrap();
+        let stored = engine.doc.as_ref().unwrap();
+        assert_eq!(
+            stored.nodes["a"].fills[0].image.as_ref().unwrap().as_ptr(),
+            stored.nodes["b"].fills[0].image.as_ref().unwrap().as_ptr()
+        );
+        assert_eq!(serde_json::to_vec(&**stored).unwrap(), before);
     }
 }
 
@@ -9207,11 +11736,15 @@ fn integer_page_root_device_shift(
     let zoom = zoom.filter(|zoom| zoom.is_finite() && *zoom > 0.)?;
     let mut delta: Option<(f64, f64)> = None;
     for (id, next) in transforms {
-        if !page_roots.contains(id) { return None; }
+        if !page_roots.contains(id) {
+            return None;
+        }
         let old = &source.nodes.get(id)?.transform;
         let (dx, dy) = (next.0[4] - old.0[4], next.0[5] - old.0[5]);
         if let Some((px, py)) = delta {
-            if (dx - px).abs() > 1e-9 || (dy - py).abs() > 1e-9 { return None; }
+            if (dx - px).abs() > 1e-9 || (dy - py).abs() > 1e-9 {
+                return None;
+            }
         } else {
             delta = Some((dx, dy));
         }
@@ -9219,8 +11752,12 @@ fn integer_page_root_device_shift(
     let (dx, dy) = delta?;
     let (sx, sy) = (dx * zoom, dy * zoom);
     let (rx, ry) = (sx.round(), sy.round());
-    if !sx.is_finite() || !sy.is_finite() || (sx - rx).abs() > 1e-6 || (sy - ry).abs() > 1e-6
-        || rx.abs() > i32::MAX as f64 || ry.abs() > i32::MAX as f64
+    if !sx.is_finite()
+        || !sy.is_finite()
+        || (sx - rx).abs() > 1e-6
+        || (sy - ry).abs() > 1e-6
+        || rx.abs() > i32::MAX as f64
+        || ry.abs() > i32::MAX as f64
     {
         return None;
     }
@@ -9228,18 +11765,32 @@ fn integer_page_root_device_shift(
     (shift != (0, 0)).then_some(shift)
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod source_load_measurement_tests {
     use super::*;
     #[test]
-    fn indexed_source_load_keeps_validation_without_granting_an_unmeasured_edit_receipt(){
+    fn indexed_source_load_keeps_validation_without_granting_an_unmeasured_edit_receipt() {
         let document:Document=serde_json::from_value(serde_json::json!({"schemaVersion":20,"id":"source","name":"source","pages":[{"id":"p","name":"p","children":["n"],"background":"#ffffff"}],
             "nodes":{"n":{"id":"n","kind":"rectangle","width":10,"height":20,"fills":[{"kind":"solid","color":"#abcdef"}]}}})).unwrap();
-        let mut native=Engine::new();crate::capacity::with_source_storage_scope(true,||native.load_source_document(document.clone())).unwrap();
-        assert!(native.source_doc_bytes.is_none());assert!(native.retained_source_size.is_none());
-        let mut ordinary=Engine::new();ordinary.load_document(&serde_json::to_string(&document).unwrap()).unwrap();assert!(ordinary.source_doc_bytes.is_some());
-        let mut invalid=document.clone();invalid.nodes.get_mut("n").unwrap().width=-1.;
-        assert!(crate::capacity::with_source_storage_scope(true,||native.load_source_document(invalid)).is_err());
-        assert_eq!(native.source_doc.as_deref(),Some(&document));
+        let mut native = Engine::new();
+        crate::capacity::with_source_storage_scope(true, || {
+            native.load_source_document(document.clone())
+        })
+        .unwrap();
+        assert!(native.source_doc_bytes.is_none());
+        assert!(native.retained_source_size.is_none());
+        let mut ordinary = Engine::new();
+        ordinary
+            .load_document(&serde_json::to_string(&document).unwrap())
+            .unwrap();
+        assert!(ordinary.source_doc_bytes.is_some());
+        let mut invalid = document.clone();
+        invalid.nodes.get_mut("n").unwrap().width = -1.;
+        assert!(
+            crate::capacity::with_source_storage_scope(true, || native
+                .load_source_document(invalid))
+            .is_err()
+        );
+        assert_eq!(native.source_doc.as_deref(), Some(&document));
     }
 }

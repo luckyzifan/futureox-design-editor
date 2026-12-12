@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { initializePicking } from './kernel/picking'
 import { KernelClient } from './kernel/client'
 import { KernelSurface } from './kernel/Surface'
@@ -42,7 +42,15 @@ function Harness() {
     [results, setResults] = useState<unknown[]>([]),
     [assets, setAssets] = useState<{ url: string; name: string }[]>([]),
     [busy, setBusy] = useState(false)
+  const urlsRef = useRef<string[]>([])
+  const revokeUrls = () => {
+    for (const u of urlsRef.current) URL.revokeObjectURL(u)
+    urlsRef.current = []
+  }
+  useEffect(() => () => revokeUrls(), [])
   async function check() {
+    revokeUrls()
+    setAssets([])
     setBusy(true)
     setStatus('正在验证')
     const records: unknown[] = [],
@@ -96,6 +104,7 @@ function Harness() {
         })
         const name = `HDR-cpu-export-after-${backend}-preview-rec2100-pq.png`,
           url = URL.createObjectURL(new Blob([new Uint8Array(png.bytes)], { type: 'image/png' }))
+        urlsRef.current.push(url)
         setAssets((a) => [...a, { url, name }])
       }
       setResults(records)

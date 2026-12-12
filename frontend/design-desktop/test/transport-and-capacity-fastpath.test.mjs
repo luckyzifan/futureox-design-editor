@@ -7,11 +7,33 @@ import {
   DocumentFrameAssembler,
   canonicalBase64DecodedLength,
   documentFrames,
+  preparationWrites,
+  PREPARATION_LINE_BYTES,
   isCanonicalBase64,
 } from '../src/document-transport.mjs'
 import { createWorkspaceSqliteCodec } from '../src/workspace-sqlite-worker-host.mjs'
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+test('preparation counts LF against the native line cap and chunks at equality', () => {
+  const max = 68 * 1024 * 1024
+  assert.equal(PREPARATION_LINE_BYTES, max)
+  const bytes = Buffer.alloc(max + 1, 97)
+  const body = bytes.subarray(0, max - 1)
+  const parts = [...preparationWrites(body, '1')]
+  assert.equal(parts[0], body)
+  assert.equal(parts[1].toString(), '\n')
+  assert.equal(parts.length, 2)
+  for (const size of [max, max + 1]) {
+    // The first chunk proves selection of the bounded multipart route.
+    const first = preparationWrites(bytes.subarray(0, size), '1').next().value
+    assert.ok(first.length < max && first.at(-1) === 10)
+    const { desktopChunk } = JSON.parse(first.toString())
+    assert.equal(desktopChunk.total, size)
+    assert.equal(desktopChunk.offset, 0)
+    assert.equal(Buffer.from(desktopChunk.data, 'base64').length, DOCUMENT_CHUNK_BYTES)
+  }
+})
 
 function referenceCanonicalBase64(data) {
   if (typeof data !== 'string' || !data.length) return { valid: false, length: -1 }

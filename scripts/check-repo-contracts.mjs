@@ -8,15 +8,12 @@ const CLIENT_NODE_ALLOWLIST = new Set([
   'frontend/design-client/src/design-ai/comparison-fixtures.ts',
   'frontend/design-client/src/font-test-fixtures.ts',
   'frontend/design-client/src/kernel/camera-handoff-kernel-setup.ts',
-  'frontend/design-client/src/kernel/electron/native-render-preload.ts',
   'frontend/design-client/src/kernel/gpu/renderer-regression-cases.ts',
   'frontend/design-client/src/kernel/gpu/renderer-test-plan.mjs',
   'frontend/design-client/src/kernel/gpu/renderer-test-types.mjs',
   'frontend/design-client/src/kernel/gpu/translation-regression-cases.ts',
-  'frontend/design-client/src/kernel/native-render-bridge.ts',
   'frontend/design-client/src/kernel/pan-zoom-retained-swap.preload.mjs',
   'frontend/design-client/src/kernel/pointer-up-e2e-bench.measure.ts',
-  'frontend/design-client/src/plugins/test-support.ts',
   'frontend/design-client/src/test-setup.ts',
 ])
 
@@ -220,6 +217,36 @@ export function checkRepoContracts(repoRoot) {
     const content = readFileSync(full, 'utf8')
     if (reactImportRe.test(content)) {
       add('pure-policy-no-react', rel, 'Pure kernel policy/diagnostics module must not import react or React-coupled presentation modules')
+    }
+  }
+
+  // 11. Documentation hygiene: no corrupted control characters in Markdown and
+  // no duplicated rows in the Figma plugin coverage table. Both shipped as real
+  // defects; a form-feed or NUL silently breaks copy-paste commands, and a
+  // duplicated row lets the table claim two different states for one member.
+  const corruptedDocRe = /[\u0000\u000c\ufffd]/
+  for (const rel of [
+    'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md',
+    ...walkFiles(root, 'docs'), ...walkFiles(root, 'testing'),
+  ]) {
+    if (!rel.endsWith('.md')) continue
+    const full = path.join(root, rel)
+    if (!existsSync(full)) continue
+    const content = readFileSync(full, 'utf8')
+    if (corruptedDocRe.test(content)) {
+      add('docs-control-characters', rel, 'Markdown must not contain NUL, form-feed (0x0C), or replacement characters')
+    }
+  }
+  const pluginHostDoc = path.join(root, 'docs/FIGMA_PLUGIN_HOST_V1.md')
+  if (existsSync(pluginHostDoc)) {
+    const coverageRows = new Set()
+    for (const line of readFileSync(pluginHostDoc, 'utf8').split(/\r?\n/)) {
+      const member = /^\|\s*`([^`]+)`\s*\|/.exec(line)?.[1]
+      if (!member) continue
+      if (coverageRows.has(member)) {
+        add('docs-duplicate-table-rows', 'docs/FIGMA_PLUGIN_HOST_V1.md', `Duplicate coverage row: ${member}`)
+      }
+      coverageRows.add(member)
     }
   }
 

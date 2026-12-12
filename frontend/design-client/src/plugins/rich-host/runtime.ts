@@ -1,4 +1,5 @@
-import { getQuickJS, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime } from 'quickjs-emscripten'
+import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
+import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
 import type { PluginStorage, PluginStorageRequest } from './client-storage'
 import { PluginApiError, PluginClosed } from './errors'
@@ -13,10 +14,10 @@ import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
-let quickJsModule: ReturnType<typeof getQuickJS> | null = null
+let quickJsModule: Promise<QuickJSWASMModule> | null = null
 
 async function quickJs() {
-  quickJsModule ??= getQuickJS()
+  quickJsModule ??= newQuickJSWASMModuleFromVariant(RELEASE_SYNC)
   return quickJsModule
 }
 
@@ -108,60 +109,63 @@ export class PluginController {
     if (hooks?.isModeCurrent && !hooks.isModeCurrent())
       throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin started')
     const runtime = quick.newRuntime()
-    runtime.setMemoryLimit(PLUGIN_LIMITS.guestMemoryBytes)
-    runtime.setMaxStackSize(PLUGIN_LIMITS.guestStackBytes)
-    const context = runtime.newContext()
-    const session = createPluginSession(editor, {
-      name: bundle.manifest.name,
-      pluginId: bundle.manifest.id,
-      command: hooks?.command,
-      mode: launch.mode,
-      codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
-      isModeCurrent: hooks?.isModeCurrent,
-      uiHtml: bundle.ui,
-      storage: hooks?.storage,
-      storageRequest: hooks?.storageRequest,
-      networkDomains: bundle.manifest.networkDomains,
-      permissions: bundle.manifest.permissionsIgnored,
-      parameters: hooks?.parameters ?? null,
-      fetch: hooks?.fetch,
-      systemFonts: hooks?.systemFonts,
-      fileKey: hooks?.fileKey ?? null,
-      hooks,
-    })
-    const controller = new PluginController(session, runtime, context, hooks?.fetch, bundle.manifest.networkDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError)
-    const host = context.newFunction('__host', (opHandle, payloadHandle) => {
-      try {
-        const op = context.getString(opHandle)
-        if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
-        const payloadText = context.getString(payloadHandle)
-        if (payloadText.length > PLUGIN_LIMITS.payloadBytes) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
-        const payload = JSON.parse(payloadText) as unknown
-        const result = session.call(op, payload)
-        return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
-      } catch (error) {
-        if (error instanceof PluginClosed) return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
-        const code = error instanceof PluginApiError ? error.code : 'plugin_failed'
-        const message = error instanceof Error ? error.message : String(error)
-        return context.newString(JSON.stringify({ ok: false, code, message: message.slice(0, 2000) }))
-      }
-    })
-    context.setProp(context.global, '__host', host)
-    host.dispose()
-    const html = context.newString(bundle.ui ?? '')
-    context.setProp(context.global, '__html__', html)
-    html.dispose()
-    if (bundle.uiFiles) {
-      const uiFiles = context.newObject(context.null)
-      for (const [name, content] of Object.entries(bundle.uiFiles)) {
-        const file = context.newString(content)
-        context.setProp(uiFiles, name, file)
-        file.dispose()
-      }
-      context.setProp(context.global, '__uiFiles__', uiFiles)
-      uiFiles.dispose()
-    }
+    // Each step releases what the earlier ones created if it throws.
+    let release = (): void => { runtime.dispose() }
     try {
+      runtime.setMemoryLimit(PLUGIN_LIMITS.guestMemoryBytes)
+      runtime.setMaxStackSize(PLUGIN_LIMITS.guestStackBytes)
+      const context = runtime.newContext()
+      release = () => { try { context.dispose() } finally { runtime.dispose() } }
+      const session = createPluginSession(editor, {
+        name: bundle.manifest.name,
+        pluginId: bundle.manifest.id,
+        command: hooks?.command,
+        mode: launch.mode,
+        codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
+        isModeCurrent: hooks?.isModeCurrent,
+        uiHtml: bundle.ui,
+        storage: hooks?.storage,
+        storageRequest: hooks?.storageRequest,
+        networkDomains: bundle.manifest.networkDomains,
+        permissions: bundle.manifest.permissionsIgnored,
+        parameters: hooks?.parameters ?? null,
+        fetch: hooks?.fetch,
+        systemFonts: hooks?.systemFonts,
+        fileKey: hooks?.fileKey ?? null,
+        hooks,
+      })
+      const controller = new PluginController(session, runtime, context, hooks?.fetch, bundle.manifest.networkDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError)
+      release = () => { session.abandonTurn(); controller.release() }
+      const host = context.newFunction('__host', (opHandle, payloadHandle) => {
+        try {
+          const op = context.getString(opHandle)
+          if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
+          const payloadText = context.getString(payloadHandle)
+          if (payloadText.length > PLUGIN_LIMITS.payloadBytes) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
+          const payload = JSON.parse(payloadText) as unknown
+          const result = session.call(op, payload)
+          return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
+        } catch (error) {
+          if (error instanceof PluginClosed) return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
+          const code = error instanceof PluginApiError ? error.code : 'plugin_failed'
+          const message = error instanceof Error ? error.message : String(error)
+          return context.newString(JSON.stringify({ ok: false, code, message: message.slice(0, 2000) }))
+        }
+      })
+      // A handle that outlives its write aborts QuickJS when the runtime is freed.
+      try { context.setProp(context.global, '__host', host) } finally { host.dispose() }
+      const html = context.newString(bundle.ui ?? '')
+      try { context.setProp(context.global, '__html__', html) } finally { html.dispose() }
+      if (bundle.uiFiles) {
+        const uiFiles = context.newObject(context.null)
+        try {
+          for (const [name, content] of Object.entries(bundle.uiFiles)) {
+            const file = context.newString(content)
+            try { context.setProp(uiFiles, name, file) } finally { file.dispose() }
+          }
+          context.setProp(context.global, '__uiFiles__', uiFiles)
+        } finally { uiFiles.dispose() }
+      }
       // The first guest expression can begin with '(' after Node strips a type-only import.
       const pending = controller.evaluate(PLUGIN_PRELUDE + '\n;\n' + bundle.main)
       if (pending) await pending
@@ -173,8 +177,7 @@ export class PluginController {
     } catch (error) {
       // A failed turn drops only the unflushed queue. commitUndo, closePlugin,
       // export, and reads that already flushed stay in the undo history.
-      session.abandonTurn()
-      controller.release()
+      release()
       throw error
     }
   }

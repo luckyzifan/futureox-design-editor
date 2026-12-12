@@ -1,11 +1,10 @@
-import { importSvgArtifact } from '../import-svg-artifact'
 import { SVG_ARTIFACT_LIMITS } from '../svg-artifact'
+import { KERNEL_ERROR_CODES } from '../kernel/error-codes'
 import { captureSvgArtifact, vectorArtifactMethods, vectorArtifactParams } from './vector-artifact'
 import type { Editor, EditorEditEvent } from '../engine'
 import type { AutomationCapabilities, AutomationMethod, AutomationRequest, AutomationResponse } from './types'
 import { createEditorDesignAutomation } from './index'
 import { captureDesignPreview, PREVIEW_FORMATS, PREVIEW_LIMITS } from './export'
-import { runUseFigmaCode } from '../plugins/use-figma'
 import { captureRaster, rasterMethods, rasterParams, RASTER_LIMITS } from './raster'
 
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024
@@ -118,7 +117,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   const respond = async (requestId: string, result: unknown, allowLarge = false) => {
     if (disposed) return
     try {
-      if (new TextEncoder().encode(JSON.stringify({ requestId, result })).byteLength > (allowLarge ? MAX_MESSAGE_BYTES : STANDARD_MESSAGE_BYTES)) throw bridgeError('FRAME_TOO_LARGE', 'Automation result exceeds the transport limit; request a smaller selection')
+      if (new TextEncoder().encode(JSON.stringify({ requestId, result })).byteLength > (allowLarge ? MAX_MESSAGE_BYTES : STANDARD_MESSAGE_BYTES)) throw bridgeError(KERNEL_ERROR_CODES.FRAME_TOO_LARGE, 'Automation result exceeds the transport limit; request a smaller selection')
       await transport.respond({ requestId, result })
     } catch (error) {
       if (disposed) return
@@ -177,7 +176,12 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         if (request.expectedRevision !== revision) throw bridgeError('STALE_REVISION', 'The document changed. Read it again before use_figma.')
         const params = pluginRunArguments(request.params)
         if (!params) throw bridgeError('INVALID_PARAMS', 'plugin.run requires fileKey, description, and Plugin API code')
-        const outcome = await runAsync(() => runUseFigmaCode(editor, { ...request, params, signal: controller.signal }))
+        // The QuickJS plugin host (plugins/rich-host) loads on the first
+        // plugin.run instead of app startup; a failed load rejects exactly like
+        // any other runUseFigmaCode failure and reaches the caller as the same
+        // structured error envelope.
+        const outcome = await runAsync(() => import('../plugins/use-figma').then(module =>
+          module.runUseFigmaCode(editor, { ...request, params, signal: controller.signal })))
         check()
         await respond(payload.requestId, outcome)
         return
@@ -222,6 +226,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         const bytes=await runAsync(async()=>new Uint8Array(await artifact.blob.arrayBuffer()))
         check()
         if(artifact.expires<=Date.now()||artifacts.get(params.artifactId)!==artifact)throw bridgeError('ARTIFACT_NOT_FOUND','SVG artifact expired during import')
+        const { importSvgArtifact } = await import('../import-svg-artifact')
         const imported=importSvgArtifact(bytes,artifact.format,controller.signal,typeof params.name==='string'?params.name:undefined)
         // Let queued cancellation/session events run before the atomic commit.
         await runAsync(()=>new Promise<void>(resolve=>setTimeout(resolve,0)))

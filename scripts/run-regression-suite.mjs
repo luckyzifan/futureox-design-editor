@@ -28,6 +28,11 @@ export const REGRESSION_STAGES = [
       {
         cwd: '.',
         cmd: process.execPath,
+        args: ['--test', 'frontend/design-client/scripts/drag-benchmark-gates.test.mjs'],
+      },
+      {
+        cwd: '.',
+        cmd: process.execPath,
         args: [
           '--test',
           'scripts/repo-contracts.test.mjs',

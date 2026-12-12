@@ -55,7 +55,7 @@ function maskCommandFixture() {
   return { doc, mask, selected, unselected }
 }
 
-test('Figma uses one selected layer as an in-place alpha mask', async () => {
+test('Figma wraps one selected layer in a Mask group and removes the wrapper as one undo step', async () => {
   const previous = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'figma' })
   const { doc, mask } = maskCommandFixture()
@@ -67,10 +67,14 @@ test('Figma uses one selected layer as an in-place alpha mask', async () => {
     expect(item.disabled).toBe(false)
     await dispatchEditorCommand(editor, 'mask-selection')
     const after = editor.authoredDocument
+    const groupId = allParents(after).get(mask.id)!
+    const group = after.nodes[groupId]
+    expect(group).toMatchObject({ kind: 'group', children: [mask.id] })
+    expect(group.name).toMatch(/蒙版组|Mask group/)
     expect(after.nodes[mask.id]).toMatchObject({ mask: true, maskType: 'alpha', maskChain: 'start' })
-    expect(after.pages[0].children).toEqual(before.pages[0].children)
-    expect(Object.keys(after.nodes)).toEqual(Object.keys(before.nodes))
-    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[255, 0, 0, 255], [0, 255, 0, 255]])
+    expect(after.pages[0].children).toEqual([before.pages[0].children[0], groupId, ...before.pages[0].children.slice(2)])
+    expect(Object.keys(after.nodes)).toHaveLength(Object.keys(before.nodes).length + 1)
+    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
     expect(editor.state.selection).toEqual([mask.id])
     expect(canvasMenuItems(editor).find(item => item.command === 'mask-selection')?.label).toMatch(/移除蒙版|Remove mask/)
     editor.undo()
@@ -78,8 +82,10 @@ test('Figma uses one selected layer as an in-place alpha mask', async () => {
     expect(editor.canUndo).toBe(false)
     editor.redo()
     await dispatchEditorCommand(editor, 'mask-selection')
+    expect(editor.authoredDocument.nodes[groupId]).toBeUndefined()
     expect(editor.authoredDocument.nodes[mask.id].mask).toBe(false)
     expect(editor.authoredDocument.nodes[mask.id].maskChain).toBeUndefined()
+    expect(editor.state.selection).toEqual([mask.id])
     expect(canvasPixels(editor.authoredDocument, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
   } finally {
     editor.dispose()
@@ -350,7 +356,7 @@ test('Paste here into a translated frame preserves animated world poses even wit
   } finally { kernel.free(); editor.dispose() }
 })
 
-test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move right at unchanged y', () => {
+test('ordinary Figma Duplicate steps 10px; Sketch top-level layers still step and nested ordinary layers stay in place', () => {
   interfacePreference.set({ uiMode: 'figma' })
   const { editor, a, parent } = rotatedFixture()
   editor.select([a.id]); const before = worldMatrix(editor.state.doc, a.id)
@@ -359,10 +365,17 @@ test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move righ
   expect(copied[5] - before[5]).toBeCloseTo(10, 8)
   editor.undo()
   interfacePreference.set({ uiMode: 'sketch' })
-  editor.select([a.id]); editor.duplicate()
+  editor.select([parent.id]); const parentBefore = worldMatrix(editor.state.doc, parent.id)
+  editor.duplicate()
+  expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('画板备份')
   const stepped = worldMatrix(editor.state.doc, editor.state.selection[0])
-  expect(stepped[4] - before[4]).toBeCloseTo(10, 8)
-  expect(stepped[5] - before[5]).toBeCloseTo(10, 8)
+  expect(stepped[4] - parentBefore[4]).toBeCloseTo(10, 8)
+  expect(stepped[5] - parentBefore[5]).toBeCloseTo(10, 8)
+  editor.undo()
+  editor.select([a.id]); editor.duplicate()
+  const nested = worldMatrix(editor.state.doc, editor.state.selection[0])
+  expect(nested[4] - before[4]).toBeCloseTo(0, 8)
+  expect(nested[5] - before[5]).toBeCloseTo(0, 8)
   editor.undo()
   interfacePreference.set({ uiMode: 'figma' })
   editor.select([parent.id]); const box = editor.selectionBounds()!
@@ -440,13 +453,15 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   const items = canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true })
   const commands = items.map(item => item.command)
   expect(commands).toEqual([
-    'copy', 'paste-here', 'paste-to-replace',
-    'copy-as-svg', 'copy-as-png', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
-    'bring-to-front', 'send-to-back',
-    'group', 'frame-selection', 'flatten', 'outline-stroke', 'mask-selection',
-    'auto-layout', 'create-component',
+    'copy', 'paste', 'paste-to-replace',
+    'copy-as-svg', 'copy-as-png', 'copy-link', 'copy-properties', 'paste-properties',
+    'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
+    'group', 'frame-selection', 'rename',
+    'auto-layout',
+    'create-component',
+    'flatten', 'outline-stroke', 'mask-selection',
     'hide-selection', 'lock-selection',
-    'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+    'flip-horizontal', 'flip-vertical',
   ])
   expect(items.find(item => item.command === 'outline-stroke')?.disabled).toBe(true)
   expect(items.find(item => item.command === 'hide-selection')?.label).toBe('显示/隐藏')
@@ -457,9 +472,10 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   expect(english.find(item => item.command === 'lock-selection')?.label).toBe('Lock/Unlock')
   expect(english.find(item => item.command === 'outline-stroke')?.label).toBe('Outline stroke')
   interfacePreference.set({ locale: 'zh-CN' })
-  expect(moveToPageIndex(commands)).toBe(commands.indexOf('bring-to-front'))
-  expect(pluginsMenuIndex(commands)).toBe(commands.indexOf('hide-selection'))
-  for (const absent of ['cut', 'duplicate', 'delete', 'paste-in-place', 'bring-forward', 'send-backward', 'undo', 'select-inverse', 'paste-over-selection'] as const)
+  expect(moveToPageIndex(commands)).toBe(commands.length)
+  expect(pluginsMenuIndex(commands)).toBe(commands.length)
+  expect(commands.indexOf('flip-vertical')).toBeLessThan(moveToPageIndex(commands))
+  for (const absent of ['cut', 'duplicate', 'delete', 'paste-in-place', 'paste-here', 'undo', 'select-inverse', 'paste-over-selection', 'copy-fills', 'copy-strokes', 'copy-effects', 'rotate-180', 'rotate-90-left', 'rotate-90-right'] as const)
     expect(commands, absent).not.toContain(absent)
   editor.select([])
   expect(canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).map(item => item.command))
@@ -468,11 +484,12 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
 })
 
 test('context origin and layout choose the menu while the shortcut preference supplies key labels', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const { editor, parent, a, b } = rotatedFixture()
   const keys = { profile: 'figma-like', platform: 'mac', desktop: true } as const
   editor.select([parent.id])
   const layers = canvasContextItems(editor, keys, 'figma', 'layers').map(item => item.command)
-  expect(layers.slice(0, 5)).toEqual(['copy', 'cut', 'paste-to-replace', 'duplicate', 'delete'])
+  expect(layers.slice(0, 6)).toEqual(['copy', 'cut', 'paste', 'paste-to-replace', 'duplicate', 'delete'])
   expect(layers).not.toContain('paste-here')
   expect(layers).toContain('convert-section')
   expect(layers.indexOf('rename')).toBeGreaterThan(layers.indexOf('ungroup'))
@@ -483,7 +500,12 @@ test('context origin and layout choose the menu while the shortcut preference su
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: false, canSendBackward: false, canCombine: false })
   editor.select([a.id])
   const sketch = canvasContextItems(editor, keys, 'sketch', 'layers')
-  expect(sketch.slice(0, 7).map(item => item.command)).toEqual(['cut', 'copy', 'paste', 'paste-in-place', 'paste-to-replace', 'duplicate', 'delete'])
+  expect(sketch.slice(0, 6).map(item => item.command)).toEqual(['cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete'])
+  expect(sketch.map(item => item.command)).not.toContain('paste-to-replace')
+  expect(sketch.find(item => item.command === 'bring-forward')?.label).toBe('向前移动')
+  expect(sketch.find(item => item.command === 'bring-forward')?.shortcut).toBe('⌥⌘↑')
+  expect(sketch.find(item => item.command === 'bring-to-front')?.shortcut).toBe('⌃⌥⌘↑')
+  expect(sketch.at(-1)?.command).toBe('export-selected')
   expect(sketch.find(item => item.command === 'ungroup')?.disabled).toBe(true)
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: true, canSendBackward: false, canCombine: false })
   editor.select([a.id, b.id])
@@ -623,10 +645,10 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
     expect(figma.map(item => item.command)).toEqual([
       'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
     ])
-    expect(figma.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '标尺', checked: false, shortcut: '⇧ R' })
-    expect(figma.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局参考线', checked: true, shortcut: '⇧ G' })
-    expect(figma.find(item => item.command === 'toggle-pixel-grid')).toMatchObject({ checked: false, shortcut: "⇧ '" })
-    expect(figma.find(item => item.command === 'toggle-outlines')).toMatchObject({ label: '轮廓', checked: false, shortcut: '⌘ Y' })
+    expect(figma.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '标尺', checked: false, shortcut: '⇧R' })
+    expect(figma.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局参考线', checked: true, shortcut: '⇧G' })
+    expect(figma.find(item => item.command === 'toggle-pixel-grid')).toMatchObject({ checked: false, shortcut: "⇧'" })
+    expect(figma.find(item => item.command === 'toggle-outlines')).toMatchObject({ label: '轮廓', checked: false, shortcut: '⌘Y' })
     expect(figma.find(item => item.command === 'toggle-pixel-snapping')).toMatchObject({ label: '对齐像素网格', checked: true })
     expect(figma.find(item => item.command === 'select-all')?.disabled).toBe(true)
     const before = editor.state.doc
@@ -642,11 +664,11 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
       'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
     ])
     expect(sketch.find(item => item.command === 'paste-here')?.label).toBe('粘贴')
-    expect(sketch.find(item => item.command === 'zoom-100')).toMatchObject({ label: '缩放至实际尺寸', shortcut: '⌘ 0' })
-    expect(sketch.find(item => item.command === 'zoom-fit')).toMatchObject({ label: '适应画布', shortcut: '⌘ 1' })
-    expect(sketch.find(item => item.command === 'toggle-rulers')?.shortcut).toBe('⌃ R')
-    expect(sketch.find(item => item.command === 'toggle-grid')).toMatchObject({ label: '网格', checked: false, shortcut: '⌃ G' })
-    expect(sketch.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局', shortcut: '⌃ L' })
+    expect(sketch.find(item => item.command === 'zoom-100')).toMatchObject({ label: '缩放至实际尺寸', shortcut: '⌘0' })
+    expect(sketch.find(item => item.command === 'zoom-fit')).toMatchObject({ label: '适应画布', shortcut: '⌘1' })
+    expect(sketch.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '显示标尺', shortcut: '⌃R' })
+    expect(sketch.find(item => item.command === 'toggle-grid')).toMatchObject({ label: '网格', checked: false, shortcut: '⌃G' })
+    expect(sketch.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局', shortcut: '⌃L' })
     expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画框')
     await dispatchEditorCommand(editor, 'set-tool-frame')
     expect(editor.state.tool).toBe('frame')

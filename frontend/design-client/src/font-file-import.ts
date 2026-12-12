@@ -6,6 +6,7 @@ import { importStep, type ImportRequest } from './import-ownership'
 import { initializeKernelModule } from './kernel/module'
 import type { DesignDocument } from './model'
 import { translateProperty } from './property-interface-messages'
+import { bytesToBase64 as encodeBase64, digestToHex } from './shared/encoding'
 
 export const FONT_IMPORT_ACCEPT = '.ttf,.otf,.ttc,.otc'
 export const MAX_IMPORT_FONT_BYTES = 20 * 1024 * 1024
@@ -50,24 +51,16 @@ type RawKernelFace = {
   axes?: ParsedFontAxis[]
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  }
-  return btoa(binary)
-}
-
 async function sha256Hex(bytes: Uint8Array, request?: ImportRequest): Promise<string> {
   const digest = await (request
     ? importStep(request, () => crypto.subtle.digest('SHA-256', bytes as BufferSource))
     : crypto.subtle.digest('SHA-256', bytes as BufferSource))
-  return Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('')
+  return digestToHex(digest)
 }
 
 /**
  * Parses all faces inside one `.ttf` / `.otf` / `.ttc` / `.otc` byte buffer.
- * Face 0 keeps the historical bare SHA-256 digest ID; collection faces > 0 use `${digest}-${index}`.
+ * All imported faces, including face 0, use `${digest}-${index}`.
  */
 export async function parseFontFileBytes(
   bytes: Uint8Array,
@@ -87,22 +80,31 @@ export async function parseFontFileBytes(
   const faces: ImportedFontFace[] = []
   for (const face of rawFaces) {
     const familyName = (face.typographicFamily || '').trim() || (face.family || '').trim()
-    const styleName = (face.typographicStyle || '').trim() || (face.style || '').trim()
+    let styleName = (face.typographicStyle || '').trim() || (face.style || '').trim()
     if (!familyName) continue
     const index = Number.isSafeInteger(face.index) && face.index >= 0 ? face.index : 0
     const id = `${digest}-${index}`
     const postscript = (face.postscript || '').trim()
-    const fullLabel = `${familyName} ${styleName}`.trim().slice(0, 200)
+    const axes = Array.isArray(face.axes) ? face.axes : []
+    const variable = !!face.variable
+    let weight = typeof face.weight === 'number' && Number.isFinite(face.weight) ? face.weight : 400
+    const wghtAxis = variable ? axes.find(axis => axis.tag === 'wght') : undefined
+    if (wghtAxis && wghtAxis.min <= 400 && wghtAxis.max >= 400 && weight <= 100 && (!styleName || /^(thin|hairline|extralight|ultralight)(\s+italic)?$/i.test(styleName))) {
+      weight = 400
+      styleName = face.italic ? 'Italic' : 'Regular'
+    }
+    const resolvedStyle = styleName || (face.italic ? 'Italic' : 'Regular')
+    const fullLabel = `${familyName} ${resolvedStyle}`.trim().slice(0, 200)
     faces.push({
       id,
       familyName,
-      styleName: styleName || 'Regular',
+      styleName: resolvedStyle,
       postscript,
       index,
-      weight: typeof face.weight === 'number' && Number.isFinite(face.weight) ? face.weight : 400,
+      weight,
       italic: !!face.italic,
-      variable: !!face.variable,
-      axes: Array.isArray(face.axes) ? face.axes : [],
+      variable,
+      axes,
       resource: {
         family: fullLabel,
         ...(postscript ? { postscript } : {}),

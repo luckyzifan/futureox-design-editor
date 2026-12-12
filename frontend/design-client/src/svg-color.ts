@@ -6,8 +6,10 @@ import type { DesignDocument } from './model'
  * Assign a profile only for explicit colors on actually admitted layers. */
 export function assignSvgProfile(doc:DesignDocument) {
   const paints=Object.values(doc.nodes).flatMap(n=>[...n.fills,...n.strokes.map(s=>s.paint)])
+  // Explicit interpolation, including the straight RGB marker that keeps SVG
+  // stop alpha independent, is a schema-38 paint feature.
+  if(paints.some(p=>p.colorInterpolation != null)&&doc.schemaVersion<38) doc.schemaVersion=38
   if(paints.some(p=>p.colorInterpolation==='oklab'||p.colorInterpolation==='oklch')) {
-    doc.schemaVersion=38
     const system=doc.designSystem ??= emptySystem()
     const metadata=system.sketchContainers ??= {}
     metadata.sketchDocumentColorSpace=1
@@ -32,12 +34,19 @@ export function assignSvgProfile(doc:DesignDocument) {
   doc.rasterProfile='figma'
 }
 
-/** Preserve P3 stop coordinates even at alpha zero. */
+/** Preserve stop coordinates and opacity for P3, sRGB, and #rrggbb stops. */
 export function svgStopOpacity(value:string,opacity:number) {
+  if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error('SVG 渐变色标透明度必须为 0–1')
   if (opacity===1)return value
-  const match=/^color\(display-p3 ([^/]+?)(?:\s*\/\s*([^)]*))?\)$/.exec(value)
-  if(!match || !(opacity>=0 && opacity<=1)) throw new Error('当前 SVG 导入不支持此色标透明度')
-  return 'color(display-p3 '+match[1].trim()+' / '+(Number(match[2]??1)*opacity)+')'
+  const p3Match=/^color\(display-p3 ([^/]+?)(?:\s*\/\s*([^)]*))?\)$/.exec(value)
+  if (p3Match) return 'color(display-p3 '+p3Match[1].trim()+' / '+(Number(p3Match[2]??1)*opacity)+')'
+  const srgbMatch=/^color\(srgb ([^/]+?)(?:\s*\/\s*([^)]*))?\)$/.exec(value)
+  if (srgbMatch) return 'color(srgb '+srgbMatch[1].trim()+' / '+(Number(srgbMatch[2]??1)*opacity)+')'
+  if (/^#[0-9a-f]{6}$/i.test(value)) {
+    const channels = [1, 3, 5].map(i => parseInt(value.slice(i, i + 2), 16) / 255)
+    return `color(srgb ${channels.join(' ')} / ${opacity})`
+  }
+  throw new Error('当前 SVG 导入不支持此色标透明度')
 }
 
 /** One cache/context per import: no retained document state and no asset loads. */

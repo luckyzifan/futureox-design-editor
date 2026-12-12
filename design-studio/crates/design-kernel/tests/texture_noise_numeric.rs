@@ -138,7 +138,7 @@ const OFF_GRID_VECTORS: [(u32, u32); 64] = [
 
 #[test]
 fn mathematical_assets_are_sha_bound() {
-    let bytes = include_bytes!("../src/texture_noise/sine-q19.bin");
+    let bytes = include_bytes!("../../design-noise/src/sine-q19.bin");
     assert_eq!(bytes.len(), texture_noise::LUT_BYTES);
     assert_eq!(
         (Sha256::digest(bytes)).iter().map(|b| format!("{b:02x}")).collect::<String>(),
@@ -146,13 +146,14 @@ fn mathematical_assets_are_sha_bound() {
     );
     let mut total = bytes.len();
     for asset in texture_noise::RESIDUAL_ASSETS {
+        let asset_bytes = asset.bytes();
         assert_eq!(
-            (Sha256::digest(asset.bytes)).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            (Sha256::digest(asset_bytes)).iter().map(|b| format!("{b:02x}")).collect::<String>(),
             asset.sha256,
             "{}",
             asset.name
         );
-        total += asset.bytes.len();
+        total += asset_bytes.len();
     }
     assert_eq!(total, texture_noise::TOTAL_MATH_BYTES);
     let mut seed_bytes = Vec::new();

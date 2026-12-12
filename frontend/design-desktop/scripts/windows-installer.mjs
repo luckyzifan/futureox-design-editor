@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readAsarJson } from './release-deb-install.mjs'
+import { peFileArchitecture } from './install-sidecar.mjs'
 
 export const AUMID = 'com.futureox.design'
 export const UNINSTALL_KEY = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FutureoxDesign'
@@ -191,6 +192,17 @@ export async function buildWindowsInstaller({
   const version = String(pkg.version ?? '')
   const executable = 'futureox-design.exe'
   if (!existsSync(path.join(packageDir, executable))) throw new Error(`Missing packaged executable ${executable}`)
+  // The architecture is a property of the packaged payload, not a filename
+  // label: an arm64-named installer must not wrap an x64 tree.
+  for (const relative of [executable, path.join('resources', 'sidecar', 'futureox-design-desktop-backend.exe')]) {
+    const file = path.join(packageDir, relative)
+    if (!existsSync(file)) throw new Error(`Missing packaged ${relative}`)
+    const actual = await peFileArchitecture(file)
+    if (actual !== arch) {
+      const found = actual ?? 'a non-PE file'
+      throw new Error(`Packaged ${relative} is ${found}, but the ${arch} installer requires ${arch} payloads`)
+    }
+  }
   const installBytes = treeSizeBytes(packageDir)
   const script = installerScript({ packageDir: path.resolve(packageDir), version, installBytes, executable, arch })
   await mkdir(outDir, { recursive: true })
@@ -210,7 +222,7 @@ export async function buildWindowsInstaller({
     script: 'installer.nsi',
     status: 'script_only',
   }
-  const tool = makensis ?? findMakensis({ env, platform })
+  const tool = scriptOnly ? null : (makensis === undefined ? findMakensis({ env, platform }) : makensis)
   if (!tool) {
     if (!scriptOnly) throw new Error('makensis is unavailable; pass --script-only to record an uncompiled installer script')
     await writeFile(path.join(outDir, 'installer-report.json'), `${JSON.stringify(report, null, 2)}\n`)

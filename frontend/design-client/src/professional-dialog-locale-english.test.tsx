@@ -22,6 +22,10 @@ import type { DesktopSession } from './desktop-session'
 import type { SketchSessionBridge } from './desktop'
 import type { SketchInspection } from './sketch-inspection'
 
+// The variables panel loads on first use; have the module ready so it mounts
+// with the queued work of the render that opens it.
+await import('./VariablesPanel')
+
 const historyApi = vi.hoisted(() => ({
   route: 'local' as const,
   list: vi.fn(async () => ({ entries: [
@@ -191,7 +195,9 @@ test('design system and native sketch dialogs switch with the interface language
   editor = new Editor(doc)
   editor.select([frame.id])
   const unchanged = editor.state.doc
-  await act(async () => root.render(<DesignTools editor={editor} onClose={() => {}} />))
+  // The variables panel loads on first use; the module is loaded above, so
+  // draining the queued work inside act mounts it.
+  await act(async () => { root.render(<DesignTools editor={editor} onClose={() => {}} />); for (let i = 0; i < 40; i++) await Promise.resolve() })
   expect(text()).toContain('设计系统与交互')
   expect(text()).toContain('变量与主题')
   await locale('en')

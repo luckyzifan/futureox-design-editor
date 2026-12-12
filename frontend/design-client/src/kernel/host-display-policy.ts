@@ -18,6 +18,12 @@
 import { isOptInFlagEnabled } from './render-flag-policy'
 
 export type HostDisplayColorSpace = 'srgb' | 'display-p3'
+/** Not supported, by design: Electron exposes no public API for the display's
+ * ICC profile, the Windows DisplayConfig target/advanced-color state, or peak
+ * luminance. Nothing here fabricates those values from the CSS media queries,
+ * the document, or a render request — `colorSpace` and the advisory bit depths
+ * are exactly what `screen.getPrimaryDisplay()` reported, and HDR tone mapping
+ * stays an explicit host launch decision. */
 export type HostDisplayCapability = Readonly<{
   colorSpace?: HostDisplayColorSpace
   depthPerComponent?: number

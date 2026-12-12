@@ -10,6 +10,7 @@ import { screenToWorld, worldToScreen, type CanvasCamera, type CanvasSize } from
 import { apply, inverse, type SceneEntry } from './geometry'
 import type { DesignDocument, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { prototypeArrowPoints } from './canvas-navigation'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 
 export function PrototypeFlowBadges({ document, page, entries, view, size, locale, onPreview }: {
@@ -169,6 +170,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       }} onDoubleClick={event => event.stopPropagation()} />}
     {to && <svg className="prototype-wire-preview" aria-hidden="true">
       <path d={`M${from.x} ${from.y} C${from.x+bend} ${from.y} ${to.x-bend} ${to.y} ${to.x} ${to.y}`} />
+      <polygon data-testid="prototype-wire-arrow" points={prototypeArrowPoints(to, { x: from.x + bend, y: from.y }, 1).map(point => `${point.x},${point.y}`).join(' ')} />
       {outline && <rect x={outline.x*view.zoom+view.x} y={outline.y*view.zoom+view.y}
         width={outline.width*view.zoom} height={outline.height*view.zoom} />}
     </svg>}

@@ -2,15 +2,34 @@
 import {
   color_encode_display,
   float16_decode,
-  float16_encode,
 } from '../generated/design-kernel/design_kernel'
 import { defaultColorSettings, type ColorSettings } from '../color'
 import { currentDisplayPresentation } from './host-display-policy'
+import { encodeDisplayHalfFloat } from './display-encode'
+import type { DisplayEncodeLane } from './display-encode-channel'
+import { DisplayEncodeChannel } from './display-encode-channel'
+import { displaySurfaceColorSpace } from './display-presentation-plan'
 import {
   FloatDisplayError,
   floatCanvasConfigurationMismatch,
   floatCanvasExpectation,
 } from './float-canvas-configuration'
+
+/** Per-device presenter group: forks share the reference count and, strictly
+ * opt-in, one display-encode Worker. */
+type PresenterShared = {
+  references: number
+  encode?: DisplayEncodeChannel
+  encodeUnavailable?: FloatDisplayError
+}
+
+/** Strict opt-in evaluator, exported pure for negative-control tests: only the
+ * exact string `'1'` enables the worker encode. Every other value — unset,
+ * `'0'`, `'true'`, numeric `1`, `true` — keeps the synchronous main-thread
+ * encode, which is bit-identical by construction. */
+export function workerDisplayEncodeEnabled(env: Readonly<Record<string, unknown>>): boolean {
+  return env.VITE_DESIGN_HDR_WORKER_ENCODE === '1'
+}
 
 /** Display encoding is separate from composition. A tiny transport probe guards
  * the fast ImageBitmap route; browsers that clamp it retain float readback. */
@@ -18,6 +37,9 @@ export class ColorPresenter {
   private lost = false
   private disposed = false
   bitmapTransport = false
+  /** This presenter's serial present stream on the shared encode Worker.
+   * Forks (progressive tiles) present concurrently on their own lanes. */
+  private readonly encodeLane: DisplayEncodeLane = {}
   private constructor(
     private canvas: HTMLCanvasElement,
     private device: GPUDevice,
@@ -27,7 +49,7 @@ export class ColorPresenter {
     /** Host launch policy bit. It only permits float/HDR display payloads; the
      * presenter still narrows the actual tone mapping to the display. */
     private hdrCompositing: boolean,
-    private shared = { references: 1 },
+    private shared: PresenterShared = { references: 1 },
   ) {
     device.lost.then(() => {
       this.lost = true
@@ -69,7 +91,10 @@ export class ColorPresenter {
         canvas,
         device,
         context,
-        display.space,
+        // This is the only surface that encodes into the presentation space
+        // (`color_encode_display(..., space)` below); every compositor-owned
+        // canvas stays tagged sRGB because its shaders emit sRGB primaries.
+        displaySurfaceColorSpace('presentation-encoded', display),
         hdrCompositing && display.extendedRange,
         hdrCompositing,
       )
@@ -102,7 +127,7 @@ export class ColorPresenter {
     }
   }
   private prepare(width: number, height: number) {
-    if (this.lost) throw new FloatDisplayError('浮点显示设备已丢失', 'device-lost')
+    if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
     if (
       width > this.device.limits.maxTextureDimension2D ||
       height > this.device.limits.maxTextureDimension2D
@@ -119,6 +144,8 @@ export class ColorPresenter {
     if (this.canvas.height !== height) this.canvas.height = height
     this.canvas.dataset.colorSpace = this.space
     this.canvas.dataset.dynamicRange = this.hdr ? 'extended' : 'standard'
+    this.canvas.dataset.displayMode = 'float16'
+    this.canvas.dataset.displayBits = '16'
     this.canvas.dataset.workingSpace = 'srgb-linear'
   }
   private async copyBitmap(bitmap: ImageBitmap, width: number, height: number, capture = false) {
@@ -179,10 +206,11 @@ export class ColorPresenter {
       if (context.getConfiguration()?.toneMapping?.mode !== 'extended') return false
       const values = new Float32Array([4, 2, 1, 1, 0.5, -0.025, 0.125, 0.5]),
         settings = JSON.stringify(defaultColorSettings())
-      const encoded = float16_encode(color_encode_display(values, settings, 'srgb'))
+      // The probe uses the one shared display encode, exactly like present().
+      const encoded = encodeDisplayHalfFloat(values, settings, 'srgb')
       this.device.queue.writeTexture(
         { texture: context.getCurrentTexture() },
-        new Uint16Array(encoded),
+        encoded,
         { bytesPerRow: 16 },
         [2, 1],
       )
@@ -209,8 +237,8 @@ export class ColorPresenter {
     if (linear.length !== width * height * 4) throw new Error('浮点显示尺寸不匹配')
     this.prepare(width, height)
     this.canvas.dataset.workingSpace = settings.compositingSpace ?? 'srgb-linear'
-    const encoded = color_encode_display(linear, JSON.stringify(settings), this.space),
-      half = float16_encode(encoded)
+    const half = await this.encodeHalf(linear, JSON.stringify(settings))
+    if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
     this.device.pushErrorScope('validation')
     this.device.queue.writeTexture(
       { texture: this.context.getCurrentTexture() },
@@ -222,6 +250,36 @@ export class ColorPresenter {
     const error = await this.device.popErrorScope()
     if (error) throw new Error(error.message)
     this.canvas.dataset.transport = 'linear-float-buffer'
+  }
+  /** Strict opt-in read at use time: only the exact string `'1'` moves the
+   * display encode off the main thread. Unset, `'0'`, `'true'` or numeric `1`
+   * keep today's synchronous path, bit-identical by construction. */
+  private workerEncodeEnabled() {
+    return workerDisplayEncodeEnabled(import.meta.env)
+  }
+  /** The single encode entry. Both branches run the one shared pure
+   * `encodeDisplayHalfFloat` sequence — the worker realm imports the same
+   * module — so the returned half-float bytes are bit-identical; only the
+   * thread differs. Worker unavailability is sticky and fails closed with a
+   * structured error (existing HDR failure semantics), never a silent
+   * fallback. */
+  private encodeHalf(
+    linear: Float32Array,
+    settingsJson: string,
+  ): Uint16Array | Promise<Uint16Array> {
+    if (!this.workerEncodeEnabled()) return encodeDisplayHalfFloat(linear, settingsJson, this.space)
+    const shared = this.shared
+    if (shared.encodeUnavailable) throw shared.encodeUnavailable
+    try {
+      shared.encode ??= DisplayEncodeChannel.create()
+    } catch {
+      shared.encodeUnavailable = new FloatDisplayError(
+        '显示编码 Worker 不可用',
+        'encode-worker-unavailable',
+      )
+      throw shared.encodeUnavailable
+    }
+    return shared.encode.encode(this.encodeLane, linear, settingsJson, this.space)
   }
   fork(canvas: HTMLCanvasElement) {
     if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
@@ -248,7 +306,13 @@ export class ColorPresenter {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.shared.encode?.releaseLane(this.encodeLane)
     this.context.unconfigure()
-    if (--this.shared.references === 0) this.device.destroy()
+    if (--this.shared.references === 0) {
+      // The shared encode Worker terminates with the last presenter of the
+      // device group (component unmount or float surface close).
+      this.shared.encode?.dispose()
+      this.device.destroy()
+    }
   }
 }

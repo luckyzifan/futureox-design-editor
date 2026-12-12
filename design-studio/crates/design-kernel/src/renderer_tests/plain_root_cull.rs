@@ -70,3 +70,38 @@ fn offscreen_plain_rectangles_keep_visible_pixels_and_skip_their_paths() {
         bare.render(&zoomed_bare).unwrap()
     );
 }
+
+#[test]
+fn selection_exports_do_not_share_root_culling_with_other_regions() {
+    use crate::export::{ExportBounds, RegionRequest};
+    let source = scene(2);
+    let engine = || {
+        let mut engine = Engine::new();
+        engine.load_document(&source).unwrap();
+        engine
+    };
+    let mut shared = engine();
+    for (id, x) in [
+        (Some("on"), 8.),
+        (Some("off0000"), 4000.),
+        (Some("off0001"), 4020.),
+        (None, 4000.),
+        (Some("on"), 8.),
+    ] {
+        let request = RegionRequest {
+            page_id: "p".into(),
+            bounds: ExportBounds {
+                x,
+                y: 0.,
+                width: 32.,
+                height: 32.,
+            },
+            scale: 1.,
+            node_ids: id.map(|id| vec![id.into()]),
+            raster_profile: Some(crate::fidelity::RasterProfile::Analytic),
+            color_output: None,
+        };
+        let cold = engine().render_region_png(&request).unwrap();
+        assert_eq!(shared.render_region_png(&request).unwrap(), cold, "{id:?}");
+    }
+}
