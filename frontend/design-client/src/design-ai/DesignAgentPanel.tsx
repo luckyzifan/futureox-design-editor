@@ -21,6 +21,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react'
+import { userPages } from '../fig-document'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
 import { agentAvailability, AGENT_CONNECTION_CHANGED, type AgentAvailability } from './agent-availability'
@@ -209,6 +210,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [failurePrompt, setFailurePrompt] = useState<{ message: string; pageId: string } | null>(null)
   const [gaps, setGaps] = useState<DesignGap[]>([])
   const [gapLabel, setGapLabel] = useState('')
+  const [comparisonFile, setComparisonFile] = useState<File | null>(null)
   const [actor, setActor] = useState('')
   const [availability, setAvailability] = useState<AgentAvailability | { tone: 'pending'; text: string } | null>(null)
   const [providers, setProviders] = useState<PickerProvider[]>([])
@@ -248,18 +250,17 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }, [])
   const history = useRef<string[]>([])
   const generation = useRef(0)
-  const file = useRef<HTMLInputElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
-  const chosen = useRef<File | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const lastFocusSerial = useRef(0)
   const lastResumeSerial = useRef(0)
 
   const target = pinned && pinnedDocument.current === snapshot.doc.id ? pinned : snapshot.page
-  const page = snapshot.doc.pages.find(item => item.id === target)
+  const page = useMemo(() => userPages(snapshot.doc).find(item => item.id === target), [snapshot.doc, target])
   const followingCurrent = target === snapshot.page
-  const knownNodeIds = useMemo(() => new Set(Object.keys(snapshot.doc.nodes)), [snapshot.doc.nodes])
+  const nodes = snapshot.doc.nodes
+  const knownNodeIds = useMemo(() => ({ has: (id: string) => Object.hasOwn(nodes, id) }), [nodes])
   const slashMatches = useMemo(() => filterSlashCommands(input), [input])
   const atMention = useMemo(() => (slashMatches.length ? null : activeAtMention(input, cursorPos)), [input, cursorPos, slashMatches.length])
   const mentionPageId = page ? target : snapshot.page
@@ -847,7 +848,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }
     }
 
-    if (!editor.state.doc.pages.some(item => item.id === pageId)) {
+    if (!userPages(editor.state.doc).some(item => item.id === pageId)) {
       setError('指定的页面不在当前文档中')
       return
     }
@@ -1223,7 +1224,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }, [rows, busy, pendingPermission, pendingQueue, showJump])
 
   const compare = async () => {
-    const selected = chosen.current
+    const selected = comparisonFile
     if (!selected) { setError('先选择一个 .fig 或 .sketch 文件'); return }
     setBusy(true); setError('')
     try {
@@ -1500,12 +1501,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
       <details className="design-agent-compare">
         <summary>{tr('导入导出与 Fig / Sketch 差距')}</summary>
-        <label className="design-agent-file">{tr('选择文件')}<input ref={file} aria-label={tr('选择 Fig 或 Sketch')} type="file" accept=".fig,.sketch" disabled={busy}
-          onChange={event => { chosen.current = event.target.files?.[0] || null }} /></label>
+        <label className="design-agent-file">{tr('选择文件')}<input aria-label={tr('选择 Fig 或 Sketch')} type="file" accept=".fig,.sketch" disabled={busy}
+          onChange={event => setComparisonFile(event.currentTarget.files?.[0] ?? null)} /></label>
         <div className="design-ai-actions">
           <button type="button" disabled={busy} onClick={() => void compare()}>{tr('查看差距')}</button>
-          <button type="button" disabled={busy || !chosen.current} onClick={() => { const selected = chosen.current; if (selected) onImport?.(selected, 'append') }}>{tr('追加导入')}</button>
-          <button type="button" disabled={busy || !chosen.current} onClick={() => { const selected = chosen.current; if (selected) onImport?.(selected, 'open') }}>{tr('打开为文档')}</button>
+          <button type="button" disabled={busy || !comparisonFile || !onImport} onClick={() => { if (comparisonFile) onImport?.(comparisonFile, 'append') }}>{tr('追加导入')}</button>
+          <button type="button" disabled={busy || !comparisonFile || !onImport} onClick={() => { if (comparisonFile) onImport?.(comparisonFile, 'open') }}>{tr('打开为文档')}</button>
           <button type="button" disabled={busy} onClick={roundTrip}>{tr('导出 Sketch 并比较往返')}</button>
         </div>
         {gapLabel && <p role="status">{tr(gapLabel)}{gaps.length ? tr(` · ${gaps.length} 处差距`) : tr(' · 没有列出差距')}</p>}

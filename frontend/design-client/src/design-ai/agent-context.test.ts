@@ -86,3 +86,25 @@ test('titles past the 64 node bound are reported omitted instead of treated as a
   expect(context.omissions.some(item => item.includes('标题') && item.includes('省略'))).toBe(true)
   editor.dispose()
 })
+
+test('explicit references and their shared ancestor keep priority when titles fill the context', () => {
+  const doc = blank()
+  const page = doc.pages[0]
+  for (let i = 0; i < AGENT_CONTEXT_NODE_LIMIT; i++) {
+    chain(doc, page.id, [{ kind: 'text', name: '标题', text: String(i) }])
+  }
+  const parent = chain(doc, page.id, [{ kind: 'frame', name: 'Target frame' }])
+  const a = node('rectangle'), b = node('rectangle')
+  doc.nodes[a.id] = a
+  doc.nodes[b.id] = b
+  doc.nodes[parent].children = [a.id, b.id]
+  const editor = new Editor(doc)
+  try {
+    const context = snapshotContext(editor, page.id, `总结标题 [A](layer:${a.id}) [B](layer:${b.id})`)
+    expect(context.nodes).toHaveLength(AGENT_CONTEXT_NODE_LIMIT)
+    expect(context.nodes.slice(0, 3).map(item => item.id)).toEqual([a.id, parent, b.id])
+    expect(context.omissions.some(item => item.includes('标题没有全部'))).toBe(true)
+  } finally {
+    editor.dispose()
+  }
+})

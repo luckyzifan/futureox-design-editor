@@ -3,7 +3,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from '../engine'
-import { blank, node } from '../model'
+import { snapshotContext } from './agent-client'
+import { emptySystem } from '../design-system'
+import { blank, node, uid } from '../model'
 import type { DesktopBridge } from '../desktop'
 import { DesignMcpBridge, DesignToolGate } from './mcp-tool-bridge'
 import { runStreamingAgentTurn } from './agent-loop'
@@ -295,4 +297,29 @@ test('AgentSettings Coding Plan preset prefills Anthropic wire and saves without
   expect(upserted[0].coding_plan).toBe(true)
   expect(upserted[0].preset_id).toBe('zhipu-coding')
   expect(document.body.textContent).not.toContain('glm-coding-secret-demo')
+})
+
+test('agent page discovery follows the visible Figma page list in both turn paths', async () => {
+  const doc = blank('Imported design')
+  doc.schemaVersion = 4
+  const master = node('frame')
+  const internal = { ...doc.pages[0], id: uid(), name: 'Internal Only Canvas', children: [master.id] }
+  doc.pages.push(internal)
+  doc.nodes[master.id] = master
+  doc.designSystem = emptySystem()
+  doc.designSystem.sketchContainers = { figDocument: { source: 'figma', internalPages: [internal.id] } }
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const visible = editor.state.doc.pages[0]
+  const context = snapshotContext(editor, visible.id)
+  expect(context.pages.map(page => page.id)).toEqual([visible.id])
+  expect(context.nodes).toEqual([])
+  const bridge = new DesignMcpBridge(editor)
+  const gate = new DesignToolGate()
+  const metadata = await bridge.executeTool('get_metadata', {}, gate)
+  expect(metadata.ok).toBe(true)
+  for (const text of [metadata.output, bridge.buildSystemPrompt(visible.id, gate)]) {
+    expect(text).toContain(visible.name)
+    expect(text).not.toContain(internal.name)
+  }
 })
