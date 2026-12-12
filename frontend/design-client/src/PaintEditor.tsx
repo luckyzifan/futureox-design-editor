@@ -10,7 +10,7 @@ import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
-import { commitPaintReadout, nearestStopIndex, paintReadout } from './color-field'
+import { commitPaintEntry, commitPaintReadout, nearestStopIndex, normalizePaintEntry, paintReadout, parseColorInput } from './color-field'
 import { validColor } from './color'
 import { InputFamily } from './input-diagnostics'
 import { rememberPaintChannel } from './eyedropper-target'
@@ -220,7 +220,15 @@ export function PaintEditor({
       </div>
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
   const inline = !!target && !!editor?.canEditSolidFill(target)
-  const displayInlineColor = (value: string) => commitPaintReadout(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
+  const normalizeInlineColor = (value: string) => {
+    if (parseColorInput(value)?.opacity !== undefined) return normalizePaintEntry(value)
+    return commitPaintReadout(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
+  }
+  const commitInlineColor = (value: string) => {
+    const entry = commitPaintEntry(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
+    updateInline(entry ?? { color: value })
+  }
+  const validInlineColor = (value: string) => !!parseColorInput(value.trim()) || validColor(value, !!editor?.authoredDocument.colorManagement)
   const decimalOpacity = /^(?:\d+(?:\.\d*)?|\.\d+)$/
   const updateInline = (patch: Pick<Partial<Paint>, 'color' | 'opacity'>) => {
     if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
@@ -256,10 +264,10 @@ export function PaintEditor({
             <DraftInput className="paint-inline-color"
               aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke color' : '描边颜色') : tr('填充颜色')}
               diagnosticFamily={InputFamily.color}
-              value={paintReadout(p.color)} normalize={displayInlineColor}
-              validate={value => validColor(value, !!editor?.authoredDocument.colorManagement)}
+              value={paintReadout(p.color)} normalize={normalizeInlineColor}
+              validate={validInlineColor}
               onFocus={event => event.currentTarget.select()} spellCheck={false}
-              onCommit={value => updateInline({ color: value })} />
+              onCommit={commitInlineColor} />
             <span className="paint-inline-alpha">
               <DraftInput
                 aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke opacity' : '描边不透明度') : tr('填充不透明度')}

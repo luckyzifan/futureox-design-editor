@@ -1506,3 +1506,60 @@
   min-width: 2.5em;
   flex: 0 1 4.5em;
 }
+
+/* Single paint rows: pointer reorder, focus selection and drag landing line. */
+.paint-row-shell {
+  position: relative;
+  margin-left: -14px;
+  padding-left: 14px;
+  border-radius: 4px;
+  outline: none;
+}
+.paint-row-shell[data-paint-selected] {
+  background: color-mix(in srgb, var(--workspace-accent) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--workspace-accent);
+}
+.paint-row-shell:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--workspace-accent);
+}
+.paint-row-shell[data-paint-dragging] {
+  opacity: .6;
+}
+.paint-row-shell[data-paint-drop="before"]::before,
+.paint-row-shell[data-paint-drop="after"]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--workspace-accent);
+  pointer-events: none;
+  z-index: 3;
+}
+.paint-row-shell[data-paint-drop="before"]::before { top: -1px; }
+.paint-row-shell[data-paint-drop="after"]::after { bottom: -1px; }
+.paint-row-drag-handle {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--workspace-muted);
+  opacity: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.paint-row-shell:hover .paint-row-drag-handle,
+.paint-row-shell:focus-within .paint-row-drag-handle,
+.paint-row-shell[data-paint-selected] .paint-row-drag-handle {
+  opacity: .75;
+}
+.paint-row-drag-handle:active { cursor: grabbing; }
+.paint-row-drag-handle:disabled { visibility: hidden; }

@@ -13,6 +13,7 @@ import { commitPendingEdits } from './pending-edits'
 import { interfacePreference } from './interface-preference'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
+import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
   // In Sketch the vertical Arrange shortcuts also crop an eligible frame.
@@ -32,7 +33,7 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
 }
 
 export function shortcutTargetOwnsKeyboard(target: EventTarget | null): boolean {
-  return editableOwnsKeyboard(target) || modalOwnsKeyboard(target)
+  return editableOwnsKeyboard(target) || modalOwnsKeyboard(target) || paintRowOwnsKeyboard(target)
 }
 
 export type CanvasRichTextToggle = 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough'

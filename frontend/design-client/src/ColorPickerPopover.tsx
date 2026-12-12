@@ -10,7 +10,7 @@ import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
-  gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, normalizePaintHex, notationReadout, pageBackgroundRgb, parseCssColorEntry, parsePickerColor, pickerCss,
+  gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
   reencodeParsed, rgbToHsb, swatchPaint, type ChannelDepth, type ColorNotation,
 } from './color-field'
 import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
@@ -270,6 +270,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
       }, { pageId: page, selection })
     })
   }
+  const gesture = useRef(false)
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview
     color={draft.color} opacity={draft.opacity} valid={session.canCommit} error={session.error} kind={kind}
     bindingPath={bindingPath}
@@ -279,6 +280,14 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     onComposition={composing => session.setComposing(composing)}
     onCommit={() => session.commit()}
     onCancel={() => session.cancel()}
+    onUndo={() => session.undo()}
+    onRedo={() => session.redo()}
+    onGestureStart={() => { gesture.current = true }}
+    onGestureEnd={action => {
+      if (!gesture.current) return
+      gesture.current = false
+      if (action === 'commit') session.checkpoint()
+    }}
     onSample={() => void session.sample((signal, lease) => requestCanvasColor(session.editor, signal, lease))}
     onKind={onKind ? kindName => {
       const keepOpen = isEditableGradient(kindName)
@@ -319,7 +328,7 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
@@ -330,6 +339,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   onCommit: () => boolean
   onCancel: () => void
   onUndo?: () => void
+  onRedo?: () => void
   onSample: () => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
@@ -358,6 +368,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const [menu, setMenu] = useState(false)
   const [displayMode, setDisplayMode] = useState<'native' | 'hex'>('native')
   const [cssDraft, setCssDraft] = useState<string | null>(null)
+  const [hexDraft, setHexDraft] = useState<string | null>(null)
+  const lastColor = useRef(colorValue)
+  useEffect(() => {
+    if (lastColor.current === colorValue) return
+    lastColor.current = colorValue
+    // Keep what the user is typing; adopt externally changed colors.
+    if (document.activeElement !== color.current) setHexDraft(null)
+  }, [colorValue])
   const [depth, setDepth] = useState<ChannelDepth>(() => { const parsed = parsePickerColor(colorValue); return parsed?.editable ? inferChannelDepth(parsed.rgb) : 8 })
   const [clipped, setClipped] = useState(false)
   const [heldHue, setHeldHue] = useState(() => { const parsed = parsePickerColor(colorValue); return parsed ? rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255).h : 0 })
@@ -432,7 +450,13 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     return () => document.removeEventListener('pointerdown', outside, true)
   }, [editor, preview, liveGradient, valid, onCommit])
   const update = (next: Partial<ColorDraft>) => onUpdate(next)
-  const updateColorText = (text: string) => update({ color: uiMode === 'figma' ? normalizePaintHex(text) : text })
+  /** Figma and Sketch both accept `#`-less hex, 1–4/6/8 digit shorthand and CSS
+   * names. An `#rrggbbaa` entry also writes the trailing byte into opacity. */
+  const updateColorText = (text: string) => {
+    const entry = parseColorInput(text)
+    if (!entry) { update({ color: text }); return }
+    update(entry.opacity === undefined ? { color: entry.color } : { color: entry.color, opacity: entry.opacity })
+  }
   const cancelDrag = () => {
     const previous = drag.current; drag.current = null
     if (previous) update({ color: previous.color, opacity: previous.opacity })
@@ -480,14 +504,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && (parsed.alpha === undefined || Math.abs(parsed.alpha - 1) <= 1e-6)
   const isMedia = kind === 'image' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
-  const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setNotation(next); setMenu(false) }
-  return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false"
+  const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
+  return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
     className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
-    data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={position}
+    data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ ...position, outline: 'none' }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
       if (eyedropperChord(event, platform)) { event.preventDefault(); event.stopPropagation(); onSample(); return }
-      if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z' && !event.shiftKey)) {
+      if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z')) {
         if (event.key === 'Escape' && (menu || variablesOpen || namingStyle)) {
           const restoreNotation = menu
           event.preventDefault(); event.stopPropagation(); setMenu(false); setVariablesOpen(false)
@@ -496,9 +520,21 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           if (namingStyle) { setStyleName(null); styleTrigger.current?.focus({ preventScroll: true }) }
           return
         }
+        // ⌘Z while a text field owns native editing is left to the browser.
+        const editing = !!(event.target as Element | null)?.closest?.('input:not([type="range"]),textarea,[contenteditable]:not([contenteditable="false"])')
+        if (event.key !== 'Escape' && editing) return
         event.preventDefault()
         event.stopPropagation()
-        if (event.key !== 'Escape' && onUndo) onUndo()
+        if (event.key === 'Escape') {
+          setHexDraft(null)
+          // Live color popovers are non-modal inspectors: Esc keeps what is
+          // already applied. An unusable draft falls back to the last valid color.
+          if (liveColor) { if (!onCommit()) onCancel() }
+          else onCancel()
+          return
+        }
+        if (event.shiftKey) { onRedo?.(); return }
+        if (onUndo) onUndo()
         else onCancel()
         return
       }
@@ -515,7 +551,12 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     onPointerDownCapture={event => {
       if (!event.isPrimary || event.button !== 0) return
       const target = event.target as Element | null
-      if (target?.closest('.gradient-stop-thumb, [data-color-area], input[type="range"]')) onGestureStart?.()
+      if (target?.closest('.gradient-stop-thumb, [data-color-area], input[type="range"]')) {
+        // Picker gestures own the keyboard so ⌘Z is a document undo rather than
+        // native undo of the Hex field left focused before the drag.
+        if (target.closest('[data-color-area], input[type="range"]')) panel.current?.focus({ preventScroll: true })
+        onGestureStart?.()
+      }
     }}
     onPointerUp={event => { if (event.isPrimary) onGestureEnd?.('commit', event.pointerId) }}
     onPointerCancel={event => { if (event.isPrimary) onGestureEnd?.('cancel', event.pointerId) }}>
@@ -640,8 +681,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           onBlur={() => setCssDraft(null)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
-          : notation === 'HEX' || !editable ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={draft.color} data-hex-mask={eightBitSrgb ? 'true' : undefined} spellCheck={false}
-          aria-invalid={!valid} onChange={event => updateColorText(event.target.value)}
+          : notation === 'HEX' || !editable ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={hexDraft ?? draft.color} data-hex-mask={eightBitSrgb ? 'true' : undefined} spellCheck={false}
+          aria-invalid={!valid} onChange={event => { setHexDraft(event.target.value); updateColorText(event.target.value) }}
+          onBlur={() => setHexDraft(null)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
           : <div className="property-color-channels">{channels!.map((value, index) => {

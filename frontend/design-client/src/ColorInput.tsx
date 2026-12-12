@@ -6,7 +6,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Pipette } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { displayColorHex, validColor } from './color'
-import { commitPaintReadout, paintReadout, swatchPaint } from './color-field'
+import { commitPaintReadout, normalizePaintHex, paintReadout, parseColorInput, swatchPaint } from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { requestCanvasColor } from './canvas-color-picker'
@@ -16,9 +16,7 @@ export function ColorInput(props: ColorInputProps) {
 }
 const hexColor = /^#[0-9a-f]{6}$/i
 function normalizeHexEntry(input: string) {
-  const value = input.trim()
-  const hex = value.startsWith('#') ? value : `#${value}`
-  return hexColor.test(hex) ? hex.toUpperCase() : value
+  return normalizePaintHex(input).toUpperCase()
 }
 /** Legacy callback controls have no preview authority. Stroke/effect/mixed
  * adapters remain unchanged until their separately reviewed target slice. */
@@ -76,7 +74,7 @@ function LegacyColorInput({
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
               value={shown} diagnosticFamily={InputFamily.color} normalize={normalizeHexEntry}
-              validate={next => hexColor.test(next)} onCommit={next => onChange(commitPaintReadout(next, value, documentSpace))} />
+              validate={next => hexColor.test(next) || !!parseColorInput(next)} onCommit={next => onChange(commitPaintReadout(next, value, documentSpace))} />
           ) : <span className="color-readout">{shown}</span>}
         </>
       ) : previewPaint ? (

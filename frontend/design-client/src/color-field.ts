@@ -1,4 +1,5 @@
 import { validColor } from './color'
+import { CSS_NAMED_COLORS } from './css-color-names'
 
 /** sRGB field math for the color popover and the eyedropper readout.
  * Document colors stay `#rrggbb` or authored CSS. These helpers only format
@@ -7,9 +8,49 @@ export type ColorNotation = 'HEX' | 'RGB' | 'CSS' | 'HSB' | 'HSL'
 type ChannelNotation = Exclude<ColorNotation, 'HEX' | 'CSS'>
 const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
+export type ColorEntry = Readonly<{ color: string; opacity?: string }>
+
+/** Resolve an authored hex entry the way Figma/Sketch do: optional `#`,
+ * 1/2/3/4/6/8 digits, an `#rrggbbaa` alpha byte split into a percent opacity,
+ * and standard CSS color names. Documents still store only `#rrggbb`. */
+export function parseColorInput(input: string): ColorEntry | null {
+  const text = input.trim()
+  if (!text) return null
+  const named = CSS_NAMED_COLORS[text.toLowerCase()]
+  if (named) return { color: named }
+  const digits = (text.startsWith('#') ? text.slice(1) : text).toLowerCase()
+  if (!/^[0-9a-f]+$/.test(digits)) return null
+  if (digits.length === 1) return { color: `#${digits.repeat(6)}` }
+  if (digits.length === 2) return { color: `#${digits.repeat(3)}` }
+  if (digits.length === 3) return { color: '#' + [...digits].map(digit => digit + digit).join('') }
+  if (digits.length === 4) {
+    const expanded = [...digits].map(digit => digit + digit).join('')
+    return { color: `#${expanded.slice(0, 6)}`, opacity: hexAlphaOpacity(expanded.slice(6, 8)) }
+  }
+  if (digits.length === 6) return { color: `#${digits}` }
+  if (digits.length === 8) return { color: `#${digits.slice(0, 6)}`, opacity: hexAlphaOpacity(digits.slice(6, 8)) }
+  return null
+}
+
+function hexAlphaOpacity(byte: string) {
+  const percent = Math.round((Number.parseInt(byte, 16) / 255) * 1000) / 10
+  return String(Object.is(percent, -0) ? 0 : percent)
+}
+
 export function normalizePaintHex(input: string) {
-  const value = input.trim()
-  return /^[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value) ? `#${value}` : input
+  return parseColorInput(input)?.color ?? input
+}
+
+/** Canonical `#rrggbb` while keeping an authored alpha byte, so a deferred
+ * field can validate and split it in one commit. */
+export function normalizePaintEntry(input: string) {
+  const entry = parseColorInput(input)
+  if (!entry) return input
+  if (entry.opacity === undefined) return entry.color
+  const digits = (input.trim().startsWith('#') ? input.trim().slice(1) : input.trim()).toLowerCase()
+  const alpha = digits.length === 8 ? digits.slice(6)
+    : digits.length === 4 ? digits.slice(3).repeat(2) : ''
+  return alpha ? entry.color + alpha : entry.color
 }
 
 export function parseHex(color: string): [number, number, number] | null {
@@ -272,14 +313,14 @@ export function paintReadout(color: string) {
 
 export function commitPaintReadout(text: string, previous: string, documentSpace?: string) {
   const trimmed = text.trim()
-  const hex = normalizePaintHex(trimmed)
-  const hexRgb = parseHex(hex)
+  const entry = parseColorInput(trimmed)
+  const hexRgb = entry ? parseHex(entry.color) : null
   const prior = documentPickerColor(previous, documentSpace)
   if (hexRgb) {
     if (prior?.space === 'srgb' && /^color\(/i.test(previous.trim())) {
       return formatPickerColor('srgb', [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255], 8, prior.alpha, documentSpace)
     }
-    return hex.toLowerCase()
+    return entry!.color
   }
   if (/^color\(/i.test(trimmed)) return trimmed
   const parts = trimmed.split(/[\s,]+/)
@@ -289,6 +330,15 @@ export function commitPaintReadout(text: string, previous: string, documentSpace
     return formatPickerColor(prior?.space ?? 'srgb', rgb, inferChannelDepth(rgb), prior?.alpha, documentSpace)
   }
   return trimmed
+}
+
+/** Hex/name entry that may also carry an `#rrggbbaa` alpha byte. Opacity is a
+ * 0–1 paint opacity so one commit writes color and alpha together. */
+export function commitPaintEntry(text: string, previous: string, documentSpace?: string): { color: string; opacity?: number } | null {
+  const entry = parseColorInput(text.trim())
+  if (!entry) return null
+  const color = commitPaintReadout(text, previous, documentSpace)
+  return entry.opacity === undefined ? { color } : { color, opacity: Number(entry.opacity) / 100 }
 }
 
 export function reencodeParsed(parsed: PickerColor, space: PickerSpace, depth: ChannelDepth, documentSpace?: string) {
