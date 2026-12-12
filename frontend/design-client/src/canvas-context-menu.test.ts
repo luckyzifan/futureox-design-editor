@@ -479,7 +479,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
     expect(commands, absent).not.toContain(absent)
   editor.select([])
   expect(canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).map(item => item.command))
-    .toEqual(['paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100'])
+    .toEqual(['paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100'])
   editor.dispose()
 })
 
@@ -494,7 +494,7 @@ test('context origin and layout choose the menu while the shortcut preference su
   expect(layers).toContain('convert-section')
   expect(layers.indexOf('rename')).toBeGreaterThan(layers.indexOf('ungroup'))
   expect(canvasContextItems(editor, keys, 'figma', 'empty-canvas').map(item => item.command)).toEqual([
-    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
+    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
   ])
   expect(editor.state.selection).toEqual([parent.id])
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: false, canSendBackward: false, canCombine: false })
@@ -643,7 +643,7 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
   try {
     const figma = canvasContextItems(editor, mac, 'figma', 'empty-canvas')
     expect(figma.map(item => item.command)).toEqual([
-      'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
+      'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
     ])
     expect(figma.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '标尺', checked: false, shortcut: '⇧R' })
     expect(figma.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局参考线', checked: true, shortcut: '⇧G' })

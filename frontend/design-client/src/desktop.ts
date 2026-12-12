@@ -165,6 +165,7 @@ export interface LargeDocumentBridge {
   close(request:LargeDocumentRequest):Promise<DesktopResult>
 }
 export type LocalPeer={id:string;name:string;documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[]}
+export type LocalCursorChat = { sessionId: string; documentId: string; pageId: string; text: string; expiresAt: number }
 /** Admission signals are structured: QUEUE_FULL or SUPERSEDED. */
 export type NativeRenderReply<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
 /** design-kernel `GpuMemoryBreakdown` serde camelCase 导出(E6 四桶台账)。 */
@@ -440,6 +441,10 @@ export interface DesktopBridge {
     initial():Promise<DesktopResult<{documentId:string|null;sessionId:string}>>
     observe(value:{documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[];viewHash:string}):Promise<DesktopResult<{viewHash:string;changed:boolean;peers:LocalPeer[];documents:WorkspaceDocument[]|null}>>
     openWindow(value:{id:string}):Promise<DesktopResult<{windowId:string}>>
+  }
+  readonly cursorChat?: {
+    post(value: { text: string; documentId: string; pageId: string }): Promise<DesktopResult>
+    onMessage(listener: (message: LocalCursorChat) => void): () => void
   }
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>

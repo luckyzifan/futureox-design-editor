@@ -88,6 +88,7 @@ import { compilePluginTypeScript } from './plugin-source.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
+import { createLocalCursorChat, validCursorChatText } from './local-cursor-chat.mjs'
 
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
@@ -214,7 +215,7 @@ if (desktopProfile) {
   if (desktopProfile.source === 'acceptance-profile') console.log(`DESKTOP_ACCEPTANCE_PROFILE ${desktopProfile.profile}`)
 }
 const peerWindowId=process.argv.find(value=>value.startsWith('--local-peer='))?.slice('--local-peer='.length)
-const localSessionId=randomUUID()
+const localSessionId=peerWindowId ?? randomUUID()
 let workspaceRoot=app.getPath('userData')
 let initialWorkspaceId
 let peerProfilePath = null
@@ -995,15 +996,34 @@ register('workspace-root-activate', rootAction(async value => {
   return activateWorkspaceRoot(request.selectionId)
 }), 'workspace-root')
 register('live-initial',()=>({status:'ok',documentId:initialWorkspaceId||null,sessionId:localSessionId}),false)
+const localCursorChat = createLocalCursorChat({
+  sessionId: localSessionId, peerDocumentId: initialWorkspaceId, parent: process,
+  deliver: message => {
+    if (interfaceMode === 'figma' && window && !window.isDestroyed() && rendererReady)
+      window.webContents.send('design-desktop:cursor-chat', message)
+  },
+})
+if (peerWindowId !== undefined && process.connected) process.on('message', localCursorChat.receiveFromParent)
+let chatViewRequest = 0
 register('live-observe',async value=>{
   const request=record(value,['documentId','pageId','view','cursor','selection','viewHash'])
   if(request.viewHash!==undefined&&(typeof request.viewHash!=='string'||request.viewHash.length>128))throw new Error('Invalid local view version')
+  const viewRequest = ++chatViewRequest
   const result=await backend.request('workspace.observe',{
     control:{messageType:'subscribe',view_name:'workspace',view_hash:typeof request.viewHash==='string'?request.viewHash:''},
     presence:{id:localSessionId,name:`本机窗口 ${localSessionId.slice(0,4)}`,documentId:request.documentId,pageId:request.pageId,view:request.view,cursor:request.cursor??null,selection:request.selection},
   })
+  if (viewRequest === chatViewRequest) localCursorChat.setView(request.documentId, request.pageId)
   return {status:'ok',...result}
 },false)
+register('live-cursor-chat', value => {
+  const request = record(value, ['text', 'documentId', 'pageId'])
+  if (!validCursorChatText(request.text)) throw new TypeError('Invalid cursor chat text')
+  if (closePending || quitRequested || interfaceMode !== 'figma' && request.text) return { status: 'cancelled' }
+  // These IDs only reject stale renderers. The relay scopes the recipients
+  // using the document grant recorded when each local window was opened.
+  return localCursorChat.post(request.text, request) ? { status: 'ok' } : { status: 'cancelled' }
+}, false)
 register('live-new-window',async value=>{
   const request=record(value,['id']);workspaceIdentity(request.id)
   // All peer processes are direct children of the main host, so its close gate
@@ -1016,10 +1036,11 @@ register('live-new-window',async value=>{
     await backend.request('workspace.open',{id:request.id})
     if (closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested) throw Object.assign(new Error('Closing'), { code: 'BUSY' })
     const id=randomUUID(),child=spawn(process.execPath,[...(app.isPackaged?[]:[app.getAppPath()]),`--local-peer=${id}`],{
-      detached:true,stdio:'ignore',env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_DOCUMENT_ID:request.id}),
+      detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_DOCUMENT_ID:request.id}),
     })
     // Track before waiting for spawn; a simultaneous native close cannot overlook it.
     localChildren.add(child)
+    localCursorChat.attach(child, id, request.id)
     child.once('exit', () => {
       localChildren.delete(child)
       sweepOrphanedLocalWindowProfiles(workspaceRoot)
