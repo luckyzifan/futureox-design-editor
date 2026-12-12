@@ -293,7 +293,7 @@ contextBridge.exposeInMainWorld(
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     rendererReady: () => invoke('renderer-ready'),
     performTextCommand: (value) => invoke('text-command', value),
-    fonts: Object.freeze({ list: () => invoke('fonts-list'), read: (value) => invoke('fonts-read', value) }),
+    fonts: Object.freeze({ list: (value) => invoke('fonts-list', value), refresh: () => invoke('fonts-refresh'), read: (value) => invoke('fonts-read', value) }),
     workspaceRoot: Object.freeze({
       status: () => invoke('workspace-root-status'),
       select: () => invoke('workspace-root-select'),

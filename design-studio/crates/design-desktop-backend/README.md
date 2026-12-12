@@ -199,9 +199,23 @@ contract and must not be reported as UI frame time.
 ## Native system fonts
 
 `fonts.list {}` returns `{fonts, truncated, skippedCollections, skippedInvalid,
-skippedTooLarge, unavailableDirectories}`. Each font is
+skippedTooLarge, unavailableDirectories, complete, scanId?}`. Each font is
 `{id, family, style, postscript, index, sourceIndex}`; both index fields identify
-the face in the source file. `fonts.read {id}` returns
+the face in the source file. Unlike the older blocking enumeration the response
+is chunked: work is bounded per request (files, entries, source bytes and wall
+time), `complete: false` means the accumulated page is partial, and the next
+`fonts.list {}` resumes the same scan until it reports `complete: true`. A scan
+chunk therefore never occupies the serial save/open lane (font enumeration runs
+on the parallel lane) and a partial page stays importable because its IDs are
+granted as they are discovered. `fonts.list {fresh:true}` abandons any paused
+scan and restarts from the first configured root; the desktop host sends it only
+for the picker's explicit refresh, which also bypasses the host listing TTL.
+The host persists a versioned font metadata cache (path, size, mtime and file
+identity; `font-catalog-v1.json` beside the recovery data) so unchanged files are
+not re-read, re-hashed or re-parsed every scan. A missing, unreadable, wrong
+version or damaged cache is discarded and rebuilt from the font files; changed
+or replaced files are re-read and their SHA-256 is still checked at read time.
+`fonts.read {id}` returns
 `{font, data, index: 0, sourceIndex, extracted}`. The returned base64 `data` is
 always a standalone face that the existing kernel can load at index zero.
 `id` is an opaque access handle, not a path or
