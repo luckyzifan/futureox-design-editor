@@ -543,9 +543,14 @@ export interface DesktopBridge {
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */
   exportProductFile?(request: {
-    kind: 'fd' | 'html-zip' | 'assets-zip'
+    kind: 'fd' | 'html-zip' | 'assets-zip' | 'pdf'
     filename: string
     bytes: Uint8Array
+  }): Promise<DesktopResult<{ displayName: string }>>
+  /** Saves one new folder of frame PDFs inside a native directory selection. */
+  exportPdfSet?(request: {
+    filename: string
+    files: Array<{ filename: string; bytes: Uint8Array }>
   }): Promise<DesktopResult<{ displayName: string }>>
   readRecovery(): Promise<DesktopResult<{ documentJson: string; displayName: string; recoveryHandle: string }>>
   acceptRecovery(request: { recoveryHandle: string }): Promise<DesktopResult>

@@ -1,16 +1,24 @@
 // Explicit desktop writes for exports that must not use the
 // generic blob allowlist. The renderer cannot choose a directory, an extension,
 // or a network URL. FD bytes must be a version-2 checksum container. ZIP bytes
-// carry a validated HTML/CSS manifest or a verified preset asset manifest.
+// carry a validated manifest. PDF panel exports use the kernel's PDF container.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
 export const FD_EXPORT_BYTE_LIMIT = 512 * 1024 * 1024
 export const HTML_ZIP_BYTE_LIMIT = 8 * 1024 * 1024
 export const ASSET_ZIP_BYTE_LIMIT = 64 * 1024 * 1024
+const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024
+const MAX_PDF_SET_FILES = 512
+const PRODUCT_TYPES = new Map([
+  ['fd', { extension: '.fd', filename: 'design.fd', limit: FD_EXPORT_BYTE_LIMIT }],
+  ['html-zip', { extension: '.zip', filename: 'design-html.zip', limit: HTML_ZIP_BYTE_LIMIT }],
+  ['assets-zip', { extension: '.zip', filename: 'design-assets.zip', limit: ASSET_ZIP_BYTE_LIMIT }],
+  ['pdf', { extension: '.pdf', filename: 'design.pdf', limit: PDF_EXPORT_BYTE_LIMIT }],
+])
 const MAX_ZIP_ENTRIES = 503
 const ZIP_LOCAL = 0x04034b50
 const ZIP_CENTRAL = 0x02014b50
@@ -140,10 +148,9 @@ function assertAssetBundle(files) {
   if (!names.size || names.size !== files.size - 1) reject('entries')
 }
 function productLimit(kind) {
-  if (kind === 'fd') return FD_EXPORT_BYTE_LIMIT
-  if (kind === 'html-zip') return HTML_ZIP_BYTE_LIMIT
-  if (kind === 'assets-zip') return ASSET_ZIP_BYTE_LIMIT
-  reject('kind')
+  const product = PRODUCT_TYPES.get(kind)
+  if (!product) reject('kind')
+  return product.limit
 }
 
 function validateZip(bytes, limit, validateBundle, minEntries) {
@@ -237,14 +244,46 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
   const bounded = Math.min(limit, productLimit(kind))
   const bytes = coerceExportBytes(value, bounded)
   if (kind === 'fd') return validateFd(bytes)
+  if (kind === 'pdf') {
+    const tail = bytes.subarray(-64).toString('latin1')
+    const offset = Number(/\nstartxref\n(\d{1,8})\n%%EOF\n$/.exec(tail)?.[1])
+    if (bytes.toString('latin1', 0, 9) !== '%PDF-1.7\n' ||
+        !Number.isSafeInteger(offset) || offset < 15 || offset >= bytes.length - 24 ||
+        bytes.toString('latin1', offset, offset + 5) !== 'xref\n') reject('container')
+    return bytes
+  }
   return kind === 'html-zip' ? validateZip(bytes, bounded, assertBundle, REQUIRED.length)
     : validateZip(bytes, bounded, assertAssetBundle, 2)
 }
 
+function validPdfName(filename) {
+  return typeof filename === 'string' && filename.length > 4 && filename.length <= 80 &&
+    filename === filename.normalize('NFC') && !/^[. ]|[. ]\.pdf$/i.test(filename) &&
+    !/[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]/.test(filename) &&
+    !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(filename) &&
+    path.extname(filename).toLowerCase() === '.pdf'
+}
+
+export function validatePdfSet(value) {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_PDF_SET_FILES) reject('entries')
+  const names = new Set()
+  let remaining = PDF_EXPORT_BYTE_LIMIT
+  return Array.from(value, file => {
+    if (!file || typeof file !== 'object' || Object.keys(file).some(key => key !== 'filename' && key !== 'bytes') ||
+        !validPdfName(file.filename)) reject('name')
+    const key = file.filename.toLowerCase()
+    if (names.has(key)) reject('name')
+    names.add(key)
+    const bytes = validateProductExport('pdf', file.bytes, remaining)
+    remaining -= bytes.length
+    return { filename: file.filename, bytes }
+  })
+}
+
 export function exportDialogName(kind, filename) {
-  const fallback = kind === 'fd' ? 'design.fd' : kind === 'assets-zip' ? 'design-assets.zip' : 'design-html.zip'
-  const expected = kind === 'fd' ? '.fd' : '.zip'
-  if ((kind !== 'fd' && kind !== 'html-zip' && kind !== 'assets-zip') || typeof filename !== 'string') return fallback
+  const { filename: fallback, extension: expected } = PRODUCT_TYPES.get(kind) ?? PRODUCT_TYPES.get('html-zip')
+  if (!PRODUCT_TYPES.has(kind) || typeof filename !== 'string') return fallback
+  if (kind === 'pdf') return validPdfName(filename) ? filename : fallback
   if (filename.length > 80 || filename.length < expected.length + 1 || path.basename(filename) !== filename) return fallback
   if (/[\u0000-\u001f\u007f\\/]/.test(filename) || filename === '.' || filename === '..') return fallback
   if (path.extname(filename).toLowerCase() !== expected) return fallback
@@ -252,7 +291,7 @@ export function exportDialogName(kind, filename) {
 }
 
 export function normalizeExportChoice(kind, filePath) {
-  const expected = kind === 'fd' ? '.fd' : kind === 'html-zip' || kind === 'assets-zip' ? '.zip' : ''
+  const expected = PRODUCT_TYPES.get(kind)?.extension
   if (!expected) reject('kind')
   if (typeof filePath !== 'string' || !filePath || filePath.includes('\0') || !path.isAbsolute(filePath)) reject('path', { actual: '' })
   let selected = filePath
@@ -314,4 +353,28 @@ export async function publishProductExport(choice, bytes) {
   if (existing && choice.appended) reject('exists')
   await writeProductExportFile(target, bytes)
   return target
+}
+
+export async function publishPdfSet(selectedDirectory, filename, files) {
+  if (typeof selectedDirectory !== 'string' || !path.isAbsolute(selectedDirectory)) reject('path')
+  const directory = await realpath(selectedDirectory)
+  if (!(await lstat(directory)).isDirectory()) reject('path')
+  const base = exportDialogName('pdf', filename).slice(0, -4)
+  const displayName = `${base}-PDF-${randomUUID()}`
+  const target = path.join(directory, displayName)
+  const staging = await mkdtemp(path.join(directory, '.futureox-pdf-'))
+  try {
+    for (const file of files) await writeProductExportFile(path.join(staging, file.filename), file.bytes)
+    const exists = await lstat(target).then(() => true, error => {
+      if (error?.code !== 'ENOENT') throw error
+      return false
+    })
+    if (exists) reject('exists')
+    await rename(staging, target)
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+  await syncExportDirectory(directory)
+  return displayName
 }
