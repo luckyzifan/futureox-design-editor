@@ -1,4 +1,5 @@
-import { bundledFontPath, bundledImportFonts, digestSourceFonts, isBundledTypeface } from './bundled-import-fonts'
+import { bundledFontPath, bundledImportFonts, digestSourceFonts, isBundledCjkTypeface, isBundledTypeface } from './bundled-import-fonts'
+import { BUNDLED_CJK_FONTS, bundledCjkFontId } from './bundled-cjk-fonts'
 import { BUNDLED_NOTO_SANS_SC, catalogEntryFor, catalogFamilyForKey, parseFontStyle, recognizedFontStyle } from './font-catalog'
 import type { FontResource } from './font-matching'
 import type { DesignDocument } from './model'
@@ -318,10 +319,35 @@ export function buildUnifiedFontFamilies(params: {
     }
   }
 
+  // 2b. Bundled regional Noto Sans CJK faces. They are selected like any other
+  // built-in family; the bytes join the document only when picked or confirmed
+  // as a missing-font substitute, so they stay out of `bundledImportFonts`.
+  for (const face of BUNDLED_CJK_FONTS) {
+    const id = bundledCjkFontId(face)
+    const inDoc = Object.hasOwn(mergedDocFonts, id)
+    const group = ensureGroup(face.family)
+    group.sources.builtin = true
+    if (inDoc) group.sources.document = true
+    group.samplePostscript ??= face.postscript
+    group.variable = true
+    for (const [weightLabel, weight] of VARIABLE_WEIGHT_PRESETS) {
+      group.styles.push({
+        key: `builtin:${id}:${weight}`,
+        label: weightLabel,
+        weight,
+        italic: false,
+        source: inDoc ? 'document' : 'builtin',
+        fontId: id,
+        postscript: face.postscript,
+        variable: true,
+      })
+    }
+  }
+
   // 3. Document-embedded fonts (imported .ttf/.otf/.ttc or previously chosen system fonts)
   for (const [id, font] of Object.entries(mergedDocFonts)) {
     const split = splitFamilyAndStyle(font.family, font.postscript)
-    if (isBundledTypeface(id)) {
+    if (isBundledTypeface(id) || isBundledCjkTypeface(id)) {
       const existingGroup = map.get(normalizeFamilyKey(split.family))
       if (existingGroup?.styles.some((s) => s.fontId === id)) continue
     }
@@ -616,8 +642,8 @@ export function ensureLiveFontPreviews(
     }
   }
   for (const [id, resource] of Object.entries(merged)) {
-    // Bundled fonts are previewed lazily via immutable-cached URLs rather than main-thread base64 decode.
-    if (isBundledTypeface(id)) continue
+// Bundled fonts are previewed lazily via immutable-cached URLs rather than main-thread base64 decode.
+    if (isBundledTypeface(id) || isBundledCjkTypeface(id)) continue
     if (livePreviewFaces.has(id) || (resource.index && resource.index > 0)) continue
     if (livePreviewFaces.size >= MAX_LIVE_PREVIEW_FACES) break
     livePreviewFaces.set(id, null)

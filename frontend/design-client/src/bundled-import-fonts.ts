@@ -1,6 +1,7 @@
 import type { DesignDocument } from './model'
 import { applyMatchedFonts, fontMatchKey, matchFont, unmatchedSourceFontRequests, unmatchedSourceFonts, type FontResource, type SourceFontRequest } from './font-matching'
 import { abeezeeAbsentFaceDiagnosis, parseFontStyle, recognizedFontStyle } from './font-catalog'
+import { bundledCjkFaceById, type BundledCjkFace } from './bundled-cjk-fonts'
 import { font_faces_json } from './generated/design-kernel/design_kernel'
 import { readKernelAsset } from './kernel/initialization'
 import { initializeKernelModule } from './kernel/module'
@@ -163,6 +164,10 @@ export const bundledTypefaceOptions = [...bundledImportFonts, ...digestSourceFon
   return { id: fontId(face), label: `${face.family} ${style}${version ? ` (v${version})` : ''}` }
 })
 const MAX_ASSET_BYTES=2*1024*1024
+/** The kernel rejects a document font file above 20 MiB. Bundled regional
+ * Noto Sans CJK faces are 9.6–11.9 MiB, so they use this bounded transfer
+ * instead of the 2 MiB Latin-face budget. */
+const MAX_CJK_ASSET_BYTES=20*1024*1024
 export const fontDownloads = [
   { family: 'Noto Sans SC', url: 'https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf', license: 'OFL-1.1', note: '本仓库已带 public/fonts/NotoSansSC.ttf，供画布渲染；不把 17MB 写进每份文档。' },
   { family: 'Roboto', url: 'https://github.com/googlefonts/roboto/releases', license: 'Apache-2.0' },
@@ -306,7 +311,7 @@ export function fontDigestDiagnostic(name: string, digest: string) {
   return `字体 ${name} 的来源摘要 ${digest} 与随包文件不一致，不能把同名的另一个文件当成这份文字的字形或换行。文字已保留，显示用当前回退。`
 }
 
-async function readBundledFont(face:Face):Promise<Uint8Array>{
+async function readBundledFont(face:Face, maxBytes=MAX_ASSET_BYTES):Promise<Uint8Array>{
   // Worker scripts live in src/ during development and assets/ in a build.
   // Their sibling fonts/ directory retains the application's deployment base.
   // Node tests read the same files from public/fonts when that fetch has no origin.
@@ -316,7 +321,7 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
       const reader=response.body.getReader(),parts:Uint8Array[]=[];let length=0
       try{
         while(true){const {value,done}=await reader.read();if(done)break
-          length+=value.byteLength;if(length>MAX_ASSET_BYTES){await reader.cancel();throw Error('Bundled font exceeds its bounded asset size')}
+          length+=value.byteLength;if(length>maxBytes){await reader.cancel();throw Error('Bundled font exceeds its bounded asset size')}
           parts.push(value)
         }
       }finally{reader.releaseLock()}
@@ -357,8 +362,8 @@ function bundledFontCacheKey(face: Face, hash = face.sha): string {
   return `${hash}\0${face.family}\0${face.style}\0${face.postscript}\0${face.file ?? ''}`
 }
 
-async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontResource> {
-  if (bytes.byteLength > MAX_ASSET_BYTES) throw new Error('内置字体资源超过大小限制')
+async function verifyBundledFont(face: Face, bytes: Uint8Array, maxBytes=MAX_ASSET_BYTES): Promise<FontResource> {
+  if (bytes.byteLength > maxBytes) throw new Error('内置字体资源超过大小限制')
   const hash = sha256Hex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
   if (hash !== face.sha) throw new Error(`内置字体 ${face.family} ${face.style} 的文件校验不匹配`)
   const cacheKey = bundledFontCacheKey(face, hash)
@@ -413,6 +418,27 @@ export async function loadBundledTypeface(id: string, signal: AbortSignal): Prom
     )
   })
   return { ...resolved }
+}
+
+/** True when `id` names one of the bundled regional Noto Sans CJK faces.
+ * These faces stay out of `bundledImportFonts`: their 9.6–11.9 MiB payload
+ * must never be attached to a document implicitly by the import matcher. */
+export function isBundledCjkTypeface(id: string): boolean {
+  return bundledCjkFaceById(id) !== undefined
+}
+
+/** Load one bundled regional CJK face as a document font resource. The face is
+ * verified by SHA-256 and by the kernel name table, exactly like the Latin
+ * bundled faces; the caller decides whether the document budget admits it. */
+export async function loadBundledCjkTypeface(id: string, signal: AbortSignal): Promise<FontResource> {
+  const face: BundledCjkFace | undefined = bundledCjkFaceById(id)
+  if (!face) throw new Error('内置 CJK 字体不存在，请重新选择')
+  await initializeKernelModule()
+  signal.throwIfAborted()
+  const bytes = typeof document === 'undefined'
+    ? await readBundledFont(face, MAX_CJK_ASSET_BYTES)
+    : await readKernelAsset(`/fonts/${face.file}`, MAX_CJK_ASSET_BYTES, signal)
+  return verifyBundledFont(face, bytes, MAX_CJK_ASSET_BYTES)
 }
 
 /** Only a fresh imported document is mutated. The import worker owns this

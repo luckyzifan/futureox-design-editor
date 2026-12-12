@@ -2,7 +2,8 @@ import { expect, test } from 'vitest'
 import { blank, defaultTextStyle, node } from './model'
 import { emptySystem } from './design-system'
 import { unmatchedSourceFonts } from './font-matching'
-import { abeezeeAbsentFaceDiagnosis, catalogEntryFor, matchFontStyle, parseFontStyle, resolveListedFace, suggestFontFace, unshippedAbeezeeFace } from './font-catalog'
+import { abeezeeAbsentFaceDiagnosis, catalogEntryFor, CJK_SUBSTITUTES, FONT_CATALOG, matchFontStyle, parseFontStyle, resolveListedFace, suggestFontFace, unshippedAbeezeeFace } from './font-catalog'
+import { BUNDLED_CJK_FONTS, bundledCjkFontId } from './bundled-cjk-fonts'
 import { applyFontSubstitutions, suggestDocumentFont } from './font-substitution'
 import { svgFontFaceCss, cssFontStyle } from './svg-font-face'
 
@@ -65,15 +66,58 @@ test('an unshipped ABeeZee face is not offered as Regular line breaks', () => {
 
 test('CJK and web names suggest the built-in face until a real family is present', () => {
   const none: [] = []
+  const tc = BUNDLED_CJK_FONTS.find(face => face.family === 'Noto Sans TC')!
   const ping = suggestDocumentFont('PingFang TC', none)
-  expect(ping.fontId).toBe('default')
-  expect(ping.kind === 'substitute' || ping.kind === 'builtin').toBe(true)
+  expect(ping.kind).toBe('substitute')
+  expect(ping.family).toBe('Noto Sans TC')
+  expect(ping.fontId).toBe(bundledCjkFontId(tc))
   expect(suggestDocumentFont('思源黑体', none).fontId).toBe('default')
   expect(suggestFontFace('思源黑体', [{ id: 'default', family: 'Noto Sans SC', style: 'Regular', postscript: '' }]).kind).toMatch(/alias|exact|substitute/)
   expect(suggestDocumentFont('Inter', none).kind).toBe('builtin')
   const embedded = suggestDocumentFont('Arial', [face('Arimo', 'Regular', { id: 'arimo', weight: 400 }) as ReturnType<typeof face> & { id: string }])
   expect(embedded.fontId).toBe('arimo')
   expect(embedded.kind).toBe('substitute')
+})
+
+test('missing Traditional, Japanese and Korean names select their own bundled script face', () => {
+  const id = (family: string) => bundledCjkFontId(BUNDLED_CJK_FONTS.find(face => face.family === family)!)
+  for (const [name, family] of [
+    ['PingFang TC', 'Noto Sans TC'],
+    ['Microsoft JhengHei', 'Noto Sans TC'],
+    ['Heiti TC', 'Noto Sans TC'],
+    ['Hiragino Sans', 'Noto Sans JP'],
+    ['MS Gothic', 'Noto Sans JP'],
+    ['Malgun Gothic', 'Noto Sans KR'],
+    ['Apple SD Gothic Neo', 'Noto Sans KR'],
+    ['Noto Sans JP', 'Noto Sans JP'],
+    ['Noto Sans KR', 'Noto Sans KR'],
+    ['Noto Sans HK', 'Noto Sans HK'],
+  ] as const) {
+    const suggestion = suggestDocumentFont(name, [])
+    expect(suggestion.kind, name).toBe('substitute')
+    expect(suggestion.family, name).toBe(family)
+    expect(suggestion.fontId, name).toBe(id(family))
+  }
+  // The built-in SC default still answers simplified Chinese requests.
+  expect(suggestDocumentFont('PingFang SC', []).fontId).toBe('default')
+  expect(suggestDocumentFont('Microsoft YaHei', []).fontId).toBe('default')
+  // A regional face already present in the document is preferred over a load.
+  const hk = { id: 'hk-doc', family: 'Noto Sans HK', style: 'Regular', postscript: 'NotoSansHK-Regular', weight: 400 }
+  expect(suggestDocumentFont('PingFang TC', [hk]).fontId).toBe('hk-doc')
+})
+
+test('each CJK script keeps an explicit fallback order and never defaults to SC first', () => {
+  expect(CJK_SUBSTITUTES.tc).toEqual(['Noto Sans TC', 'Noto Sans HK', 'Noto Sans SC'])
+  expect(CJK_SUBSTITUTES.jp).toEqual(['Noto Sans JP', 'Noto Sans SC'])
+  expect(CJK_SUBSTITUTES.kr).toEqual(['Noto Sans KR', 'Noto Sans SC'])
+  expect(CJK_SUBSTITUTES.sc).toEqual(['Noto Sans SC'])
+  const chain = (family: string) => FONT_CATALOG.find(item => item.family === family)!.substitutes
+  expect(chain('PingFang TC')).toEqual(['PingFang TC', 'Noto Sans TC', 'Noto Sans HK', 'Noto Sans SC'])
+  expect(chain('Noto Sans HK')).toEqual(['Noto Sans HK', 'Noto Sans TC', 'Noto Sans SC'])
+  expect(chain('Noto Sans JP')).toEqual(['Noto Sans JP', 'Noto Sans SC'])
+  expect(chain('Malgun Gothic')).toEqual(['Malgun Gothic', 'Noto Sans KR', 'Noto Sans SC'])
+  // A pan-CJK fallback family keeps the simplified chain ahead of TC/JP/KR.
+  expect(chain('Droid Sans Fallback')).toEqual(['Droid Sans Fallback', 'Noto Sans SC'])
 })
 
 test('Chinese design-file aliases, macOS system faces, and newly bundled families resolve in FONT_CATALOG', () => {

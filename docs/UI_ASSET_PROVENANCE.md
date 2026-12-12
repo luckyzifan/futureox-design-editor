@@ -14,6 +14,7 @@ See [LICENSE_COVERAGE.md](LICENSE_COVERAGE.md) and
 | --- | --- | --- |
 | Futureox F/D branding | `frontend/design-mcp/examples/branding.test.ts` authors native vector networks; `docs/BRANDING.md`; `public/branding/` and desktop assets | Original authoring path inspected; no imported image/font in generator. Trademark clearance not established. |
 | Noto Sans SC | `frontend/design-client/public/fonts/source.json`, `OFL.txt` | OFL-1.1; retain full notice and font license. Native font staging now copies source/license alongside TTF. |
+| Noto Sans TC / HK / JP / KR | `frontend/design-client/public/fonts/notosans{tc,hk,jp,kr}/sources.json`, `OFL.txt` | OFL-1.1; full OFL text ships beside each variable TTF. SHA-256 and SHA-1 of the exact upstream bytes are recorded per family; these are renderer assets embedded into a document only after an explicit script-matched substitution or selection. |
 | Lucide icons | UI imports `lucide-react`; installed package LICENSE | Conditional on full ISC plus Feather-derived MIT attribution. Exact text retained under `public/licenses/`. |
 | React and other JS runtime code | Installed package license texts and `public/licenses/inventory.json` | Notices preserved; scope is listed packages, not a complete application SBOM. |
 | moxcms | `vendor/moxcms/Cargo.toml`, LICENSE.md, LICENSE-APACHE.md | BSD-3-Clause OR Apache-2.0. Both original texts retained. |

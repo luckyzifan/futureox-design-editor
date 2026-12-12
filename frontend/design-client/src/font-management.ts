@@ -1,4 +1,5 @@
-import { isBundledTypeface } from './bundled-import-fonts'
+import { isBundledCjkTypeface, isBundledTypeface } from './bundled-import-fonts'
+import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -161,7 +162,7 @@ function pruneReplacedBundledFonts(doc: DesignDocument, candidates: ReadonlySet<
   if (!doc.fonts || !candidates.size) return
   let next: DesignDocument['fonts'] | undefined
   for (const id of candidates) {
-    if (id === keepId || !isBundledTypeface(id) || !Object.hasOwn(doc.fonts, id)) continue
+    if (id === keepId || !Object.hasOwn(doc.fonts, id)) continue
     if (isFontReferencedInDocument(doc, id)) continue
     next ??= { ...doc.fonts }
     delete next[id]
@@ -172,6 +173,8 @@ function pruneReplacedBundledFonts(doc: DesignDocument, candidates: ReadonlySet<
 /** Whole-layer application intentionally clears only run font overrides. */
 export function applySelectionFont(editor: Editor, ids: readonly string[], fontId: string, options: FontEditOptions = {}, resource?: FontResource): FontEditResult {
   if (!commitPendingEdits(editor)) return emptyResult(editor.state.message)
+  const bundledCjk = resource ? bundledCjkFaceById(fontId) : undefined
+  const isBundled = (id: string) => isBundledTypeface(id) || isBundledCjkTypeface(id)
   const targets = fontTargets(editor.state.doc, { kind: 'selection', ids }, options)
   if (targets.skippedLinked) { editor.notify('所选文字引用共享样式；请先勾选「转为本地文字样式」', { key: 'sharedFontStyleNeedsLocalOverride' }); return emptyResult(editor.state.message) }
   if (!targets.targets.length) return emptyResult('请选择文字图层')
@@ -180,9 +183,9 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
     const replacedBundled = new Set<string>()
     for (const { id } of targets.targets) {
       const n = doc.nodes[id]
-      if (n.textStyle?.fontId && isBundledTypeface(n.textStyle.fontId)) replacedBundled.add(n.textStyle.fontId)
+      if (n.textStyle?.fontId && isBundled(n.textStyle.fontId)) replacedBundled.add(n.textStyle.fontId)
       for (const run of n.textRuns || []) {
-        if (run.fontId && isBundledTypeface(run.fontId)) replacedBundled.add(run.fontId)
+        if (run.fontId && isBundled(run.fontId)) replacedBundled.add(run.fontId)
       }
     }
     if (options.extraResources) {
@@ -190,8 +193,7 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
         doc.fonts = withFontResource(doc.fonts, item.id, item.resource)
       }
     }
-    if (resource) doc.fonts = withFontResource(doc.fonts, fontId, resource)
-    assertFont(doc, fontId)
+    if (resource && !bundledCjk) doc.fonts = withFontResource(doc.fonts, fontId, resource)
     if (options.extraSourceMatches?.size) matchSourceFontsInDocument(doc, options.extraSourceMatches)
     else if (options.matchSourceFonts && resource?.postscript) matchSourceFontsInDocument(doc, new Map([[resource.postscript, { id: fontId, resource }]]))
     for (const { id } of targets.targets) {
@@ -216,6 +218,15 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       }
     }
     pruneReplacedBundledFonts(doc, replacedBundled, fontId)
+    if (resource && bundledCjk) {
+      // Test the final referenced resources after replacing the previous face.
+      const otherFonts = { ...doc.fonts }
+      delete otherFonts[fontId]
+      if (!documentFontBudgetAllows(otherFonts, bundledCjk))
+        throw Error('文档字体预算不足，无法加入内置 CJK 字体')
+      doc.fonts = withFontResource(doc.fonts, fontId, resource)
+    }
+    assertFont(doc, fontId)
   }, undefined, targets.targets.map(target => target.id))
   return { ...targets, status: change?.status === 'rejected' ? 'rejected' : change?.status === 'committed' ? 'committed' : 'unchanged', changedNodes, changedReferences, visitedRuns,
     message: change?.status === 'rejected' ? change.message : `已应用 ${changedNodes} 个文字图层` }

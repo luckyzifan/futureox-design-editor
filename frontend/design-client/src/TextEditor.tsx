@@ -10,7 +10,7 @@ import type { Editor } from './engine'
 import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource, type FontSourceRecord } from './font-matching'
-import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
 import { splitFamilyAndStyle } from './font-family-groups'
 import { boundedBatchFacesForDocument, parseImportedFontFiles, pickPrimaryImportedFace } from './font-file-import'
@@ -414,7 +414,7 @@ export function CanvasTextEditor({
     pendingFont.current = undefined
     finishAfterFont.current = false
     const patch = { fontId: id || undefined }
-    if (!isBundledTypeface(id) || selection[0] === selection[1]) {
+    if ((!isBundledTypeface(id) && !isBundledCjkTypeface(id)) || selection[0] === selection[1]) {
       style(patch)
       pendingEditsChanged(editor)
       return
@@ -425,7 +425,9 @@ export function CanvasTextEditor({
     pendingFont.current = request
     pendingEditsChanged(editor)
     try {
-      const resource = await importStep(request, () => loadBundledTypeface(id, request.signal))
+      const resource = await importStep(request, () => isBundledCjkTypeface(id)
+        ? loadBundledCjkTypeface(id, request.signal)
+        : loadBundledTypeface(id, request.signal))
       const field = input.current
       if (done.current || composing.current || (isCurrent && !isCurrent()) || latest.current !== before ||
           editor.state.doc.nodes[node.id] !== original.current ||

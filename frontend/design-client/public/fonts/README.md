@@ -52,5 +52,9 @@
 | Noto Sans | `notosans/{NotoSans-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notosans （可变字重 100–900，校验见 `notosans/sources.json`） |
 | Noto Serif | `notoserif/{NotoSerif-Variable.ttf}` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notoserif （可变字重 100–900，校验见 `notoserif/sources.json`） |
 | Noto Sans SC | `NotoSansSC.ttf` | OFL-1.1 | 画布中文渲染已经使用。约 17MB，不复制进每一份导入文档。上游：https://github.com/notofonts/noto-cjk |
+| Noto Sans TC | `notosanstc/NotoSansTC-Variable.ttf` | OFL-1.1，见同目录 `OFL.txt` | https://github.com/google/fonts/tree/main/ofl/notosanstc （可变字重 100–900，缺省实例为 Thin，与上游一致；校验见 `notosanstc/sources.json`）。缺繁体字体时按脚本首选，选用后才写入文档。 |
+| Noto Sans HK | `notosanshk/NotoSansHK-Variable.ttf` | OFL-1.1，见同目录 `OFL.txt` | https://github.com/google/fonts/tree/main/ofl/notosanshk （可变字重 100–900；校验见 `notosanshk/sources.json`）。繁体请求的第二个候选。 |
+| Noto Sans JP | `notosansjp/NotoSansJP-Variable.ttf` | OFL-1.1，见同目录 `OFL.txt` | https://github.com/google/fonts/tree/main/ofl/notosansjp （可变字重 100–900；校验见 `notosansjp/sources.json`）。缺日文字体时按脚本首选。 |
+| Noto Sans KR | `notosanskr/NotoSansKR-Variable.ttf` | OFL-1.1，见同目录 `OFL.txt` | https://github.com/google/fonts/tree/main/ofl/notosanskr （可变字重 100–900；校验见 `notosanskr/sources.json`）。缺韩文字体时按脚本首选。 |
 
-上述 47 套开源字体家族（46 套按需嵌入 + 1 套默认 CJK `Noto Sans SC`）均随包携带并经过 SHA-256 与 WASM 字体表校验。未随包携带的斜体或特定历史版本摘要（如 `Noto Sans Italic` 或其他上游发行版）仍会在导入提示中保留下载链接与原始字体身份，不会静默猜测替代。
+上述 51 套开源字体家族（46 套按需嵌入 + 4 套按脚本载入的区域 Noto Sans CJK + 1 套默认 CJK `Noto Sans SC`）均随包携带并经过 SHA-256 与 WASM 字体表校验。区域 CJK 字体每个约 9.6–11.9MB，只在缺字体替换或字体选择器选中时加入文档，不复制进每一份文档；文档字体总预算仍由内核的 24MB 上限约束。未随包携带的斜体或特定历史版本摘要（如 `Noto Sans Italic` 或其他上游发行版）仍会在导入提示中保留下载链接与原始字体身份，不会静默猜测替代。

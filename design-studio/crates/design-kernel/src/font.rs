@@ -5894,6 +5894,63 @@ mod tests {
     }
 
     #[test]
+    fn bundled_regional_noto_faces_resolve_as_distinct_document_resources() {
+        // Both files fit the 24 MiB document budget together (11.9 + 9.6 MiB),
+        // exactly as the client pre-check assumes; the regionally divergent
+        // glyphs must come from the new face, not the built-in SC default.
+        let read = |name: &str| {
+            std::fs::read(format!(
+                "{}/../../../frontend/design-client/public/fonts/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let tc = read("notosanstc/NotoSansTC-Variable.ttf");
+        let jp = read("notosansjp/NotoSansJP-Variable.ttf");
+        let encode = |bytes: &[u8]| -> Arc<str> {
+            base64::engine::general_purpose::STANDARD
+                .encode(bytes)
+                .into()
+        };
+        let resources = BTreeMap::from([
+            (
+                "tc".to_string(),
+                FontResource {
+                    family: "Noto Sans TC Regular".into(),
+                    data: encode(&tc),
+                    index: 0,
+                    postscript: Some("NotoSansTC-Thin".into()),
+                },
+            ),
+            (
+                "jp".to_string(),
+                FontResource {
+                    family: "Noto Sans JP Regular".into(),
+                    data: encode(&jp),
+                    index: 0,
+                    postscript: Some("NotoSansJP-Thin".into()),
+                },
+            ),
+        ]);
+        let fonts = fonts().with_resources(&resources).unwrap();
+        let sc = fonts.face("default", 400.).unwrap();
+        let tc_face = fonts.face("tc", 400.).unwrap();
+        let jp_face = fonts.face("jp", 400.).unwrap();
+        for face in [&sc, &tc_face, &jp_face] {
+            for ch in ['骨', '直'] {
+                assert!(face.borrow_face().glyph_index(ch).is_some(), "face lacks {ch}");
+            }
+        }
+        // Both regional faces stay distinct document resources with their own
+        // bytes, so the kernel never collapses them onto the SC default.
+        let tc_bytes = fonts.bytes("tc").unwrap();
+        let jp_bytes = fonts.bytes("jp").unwrap();
+        assert_ne!(tc_bytes, jp_bytes);
+        assert!(tc_bytes.len() as u64 > 10_000_000);
+        assert!(jp_bytes.len() as u64 > 9_000_000);
+    }
+
+    #[test]
     fn figma_auto_line_box_follows_the_faces_used_on_each_line() {
         let mut fonts = Fonts::new();
         fonts.load(include_bytes!(

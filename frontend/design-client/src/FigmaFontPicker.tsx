@@ -10,7 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
 import {
@@ -97,6 +97,12 @@ export async function resolveFontStyleResource(
   if (option.fontId && isBundledTypeface(option.fontId)) {
     const signal = request?.signal ?? new AbortController().signal
     const resource = await step(() => loadBundledTypeface(option.fontId!, signal))
+    return { fontId: option.fontId, weight: option.weight, italic: option.italic, resource }
+  }
+
+  if (option.fontId && isBundledCjkTypeface(option.fontId)) {
+    const signal = request?.signal ?? new AbortController().signal
+    const resource = await step(() => loadBundledCjkTypeface(option.fontId!, signal))
     return { fontId: option.fontId, weight: option.weight, italic: option.italic, resource }
   }
 

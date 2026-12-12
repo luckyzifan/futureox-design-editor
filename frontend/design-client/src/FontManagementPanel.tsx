@@ -7,7 +7,11 @@ import { immutableDocument } from './immutable-document'
 import { SystemFontPicker } from './SystemFontPicker'
 import { applySelectionFont, documentFontChoices, replaceFontReferences, searchFontChoices, unmatchedEditableSourceFonts } from './font-management'
 import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
-import { suggestDocumentFont, substituteMissingFonts, suggestionNote } from './font-substitution'
+import { loadBundledCjkTypeface } from './bundled-import-fonts'
+import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
+import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
+import { commitPendingEdits } from './pending-edits'
+import type { FontResource } from './font-matching'
 
 function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
   for (const id of changed) {
@@ -33,6 +37,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const [message, setMessage] = useState<PropertyStatus>('')
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
   const missingNamesCache = useRef<{ doc: DesignDocument; names: string[] } | null>(null)
+  const confirming = useRef(false)
   const missingNames = useMemo(() => {
     const prev = missingNamesCache.current
     if (prev && prev.doc === doc) return prev.names
@@ -53,9 +58,45 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
     return missingNames.map(name => ({ name, suggestion: suggestDocumentFont(name, faces) }))
   }, [choices, missingNames])
-  const confirmMissing = (items: typeof missing) => {
-    const result = substituteMissingFonts(editor, items.map(item => ({ name: item.name, fontId: item.suggestion.fontId || 'default' })))
-    setMessage(result.status === 'blocked' || result.status === 'rejected' ? result.message : { zh: result.message, en: `Confirmed ${result.changedReferences} missing-font references in ${result.changedNodes} text layers.` })
+  const confirmMissing = async (items: typeof missing) => {
+    if (confirming.current || !commitPendingEdits(editor)) return
+    confirming.current = true
+    const source = editor.state.doc
+    const session = editor.sessionGeneration
+    const stillCurrent = () => editor.sessionGeneration === session && editor.state.doc === source
+    const signal = new AbortController().signal
+    try {
+      const decisions: FontDecision[] = []
+      const loaded = new Map<string, FontResource>()
+      let pendingBytes = 0
+      for (const item of items) {
+        const fontId = item.suggestion.fontId || 'default'
+        const face = bundledCjkFaceById(fontId)
+        if (!face || Object.hasOwn(source.fonts ?? {}, fontId) || loaded.has(fontId)) {
+          decisions.push({ name: item.name, fontId })
+          continue
+        }
+        if (!documentFontBudgetAllows(source.fonts, face, pendingBytes, loaded.size)) {
+          setMessage({ zh: '替换所需的字体超出文档容量。请分次或选择其他字体。', en: 'The replacement exceeds the document font capacity. Select fewer faces or use different fonts.' })
+          return
+        }
+        try {
+          const resource = await loadBundledCjkTypeface(fontId, signal)
+          if (!stillCurrent()) return
+          decisions.push({ name: item.name, fontId, resource })
+          loaded.set(fontId, resource)
+          pendingBytes += face.bytes
+        } catch {
+          if (stillCurrent()) setMessage({ zh: '无法验证内置字体，未替换文档字体。', en: 'The bundled font could not be verified. Document fonts were kept.' })
+          return
+        }
+      }
+      if (!stillCurrent()) return
+      const result = substituteMissingFonts(editor, decisions)
+      setMessage(result.status === 'blocked' || result.status === 'rejected' ? result.message : { zh: result.message, en: `Confirmed ${result.changedReferences} missing-font references in ${result.changedNodes} text layers.` })
+    } finally {
+      confirming.current = false
+    }
   }
   const textIds = useMemo(() => selected.filter(id => doc.nodes[id]?.kind === 'text'), [doc.nodes, selected])
   const available = (id: string) => choices.some(font => font.id === id)
@@ -73,17 +114,21 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     {missing.length > 0 && <details open><summary>{tr('缺失字体')} ({missing.length})</summary>
       <small>{tr('下列原字体没有对应的字体文件。确认后才替换，不会下载或安装字体。本机若已安装同名字体，用「匹配文档原字体」。')}</small>
       {missing.map(item => {
-        const note = suggestionNote(item.suggestion.kind, item.suggestion.scripts)
+        const suggestion = item.suggestion
+        const note = suggestionNote(suggestion.kind, suggestion.scripts)
         const absent = abeezeeAbsentFaceDiagnosis(item.name)
+        const bundledFamily = suggestion.family
         const label = absent
           ? (locale === 'en' ? `ABeeZee does not include ${item.name}. Regular line breaks are not this request.` : absent)
-          : note === 'exact' ? tr('与文档中的字体一致') : note === 'nearest' ? tr('同一家族里最接近的字重') : note === 'han-variant' ? tr('内置 Noto Sans SC。繁体、日文或韩文可能显示简体字形') : tr('没有同名字体。内置 Noto Sans SC 能显示文字，但字宽和字形会不同')
+          : note === 'exact' ? tr('与文档中的字体一致') : note === 'nearest' ? tr('同一家族里最接近的字重')
+          : bundledFamily ? (locale === 'en' ? `Script-matched bundled ${bundledFamily}.` : `按脚本使用内置 ${bundledFamily}。`)
+          : note === 'han-variant' ? tr('内置 Noto Sans SC。繁体、日文或韩文可能显示简体字形') : tr('没有同名字体。内置 Noto Sans SC 能显示文字，但字宽和字形会不同')
         return <div key={item.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
           <span>{item.name}<br /><small>{label}</small></span>
-          <button type="button" onClick={() => confirmMissing([item])}>{tr('替换这一项')}</button>
+          <button type="button" onClick={() => void confirmMissing([item])}>{tr('替换这一项')}</button>
         </div>
       })}
-      <button type="button" onClick={() => confirmMissing(missing)}>{tr('用建议字体替换全部')}</button>
+      <button type="button" onClick={() => void confirmMissing(missing)}>{tr('用建议字体替换全部')}</button>
     </details>}
     <details><summary>{tr("按原字体批量替换")}</summary>
       <label className="labeled-select">{tr("范围")}<select aria-label={tr("字体替换范围")} value={scope} onChange={event => setScope(event.target.value)}>
