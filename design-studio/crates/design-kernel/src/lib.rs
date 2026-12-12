@@ -2170,13 +2170,17 @@ mod wasm {
             .map(|v| half::f16::from_bits(*v).to_f32())
             .collect()
     }
-    fn linear_pixels(values: &[f32]) -> Result<Vec<blend::Pixel>, JsValue> {
+    fn validate_linear_pixels(values: &[f32]) -> Result<(), JsValue> {
         if values.len() > 8_388_608 * 4
             || !values.len().is_multiple_of(4)
             || values.iter().any(|v| !v.is_finite())
         {
             return Err(JsValue::from_str("Invalid float color buffer"));
         }
+        Ok(())
+    }
+    fn linear_pixels(values: &[f32]) -> Result<Vec<blend::Pixel>, JsValue> {
+        validate_linear_pixels(values)?;
         Ok(values
             .chunks_exact(4)
             .map(|p| blend::Pixel([p[0], p[1], p[2], p[3]]))
@@ -2197,30 +2201,65 @@ mod wasm {
             })
             .collect())
     }
-    #[wasm_bindgen]
-    pub fn color_encode_display(
-        values: &[f32],
+    fn display_color_transform(
         settings: &str,
         space: &str,
-    ) -> Result<Vec<f32>, JsValue> {
+    ) -> Result<color::OutputTransform, JsValue> {
         let settings: color::ColorSettings =
             serde_json::from_str(settings).map_err(|e| JsValue::from_str(&format!("{e}")))?;
         let space: color::ColorSpace =
             serde_json::from_value(serde_json::Value::String(space.into()))
                 .map_err(|e| JsValue::from_str(&format!("{e}")))?;
         settings.validate().map_err(|e| JsValue::from_str(&e))?;
-        let output = color::ColorOutput {
+        Ok(settings.prepare_output(color::ColorOutput {
             space,
             tone_map: color::ToneMap::None,
-        };
-        let transform = settings.prepare_output(output);
+        }))
+    }
+    #[inline]
+    fn premultiplied_display(transform: &color::OutputTransform, pixel: blend::Pixel) -> [f32; 4] {
+        let [r, g, b, a] = transform.apply(pixel);
+        [r * a, g * a, b * a, a]
+    }
+    #[wasm_bindgen]
+    pub fn color_encode_display(
+        values: &[f32],
+        settings: &str,
+        space: &str,
+    ) -> Result<Vec<f32>, JsValue> {
+        let transform = display_color_transform(settings, space)?;
         Ok(linear_pixels(values)?
             .into_iter()
-            .flat_map(|p| {
-                let c = transform.apply(p);
-                [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]]
-            })
+            .flat_map(|pixel| premultiplied_display(&transform, pixel))
             .collect())
+    }
+    #[wasm_bindgen]
+    pub fn color_encode_display_f16(
+        values: &[f32],
+        settings: &str,
+        space: &str,
+    ) -> Result<Vec<u16>, JsValue> {
+        let transform = display_color_transform(settings, space)?;
+        validate_linear_pixels(values)?;
+        let encode = |pixel| {
+            premultiplied_display(&transform, blend::Pixel(pixel))
+                .map(|channel| half::f16::from_f32(channel).to_bits())
+        };
+        // Pixel::rgb treats a positive-zero alpha as black regardless of the
+        // stored RGB. Bitwise comparison preserves signed zeros in other pixels.
+        let clear = encode([0.; 4]);
+        let mut previous = [0_u32; 4];
+        let mut packed = clear;
+        let mut output = Vec::with_capacity(values.len());
+        for &pixel in values.as_chunks::<4>().0 {
+            let bits = pixel.map(f32::to_bits);
+            if bits != previous {
+                previous = bits;
+                packed = if bits[3] == 0 { clear } else { encode(pixel) };
+            }
+            output.extend_from_slice(&packed);
+        }
+        Ok(output)
     }
     #[wasm_bindgen]
     pub fn color_encode_png(
