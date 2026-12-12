@@ -350,6 +350,13 @@ try {
   console.log('Source override settings and Sketch roundtrip passed')
   assert.deepEqual(errors,[])
   assert.deepEqual(await readFile(input), originalBytes)
+  const saved = path.join(scratch.root, 'inspected-design.fd')
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+  }, saved)
+  await canvas.focus()
+  await page.keyboard.press('Meta+Alt+Shift+s')
+  await expect.poll(async () => (await readFile(saved).catch(() => Buffer.alloc(0))).length).toBeGreaterThan(0)
   if (process.argv[2]) await writeFile(process.argv[2],JSON.stringify(proven,null,2))
   console.log(JSON.stringify(proven))
 }catch(error){failure=error}

@@ -214,6 +214,13 @@ try {
     assert.equal(persisted.nodes[first.id].bindings['fills.0.color'], 'teal')
     assert.equal(persisted.nodes[text.id].styleRefs.textStyle, 'body')
     assert.equal(persisted.designSystem.sketchContainers.detachedLibraryComponents[placement.id], library)
+    const saved = path.join(window.scratch.root, 'checked-design.fd')
+    await window.app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, saved)
+    await canvas.focus()
+    await page.keyboard.press(`${primary}+Shift+s`)
+    await expect.poll(async () => (await readFile(saved).catch(() => Buffer.alloc(0))).length).toBeGreaterThan(0)
     return { contextMenu: true, commandSearch: true, sectionStatusAction: true, matching: true, selectedAlternative: true,
       livePreview: true, previewHistoryClean: true, exactUndoGpu: true, applyAll: true, typography: true,
       contrastAAA: true, missingLibrary: true, excludedComponent: true, detachedComponent: true, fdRoundtrip: true }
