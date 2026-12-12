@@ -396,3 +396,54 @@ test('text, frames, locked shapes, and in-progress drags keep their existing Ent
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
 })
+
+test('Sketch deletes a single interior point with one atomic geometry and selection edit', async () => {
+  useLayout('sketch')
+  const path = node('vector', 12, 20, 60, 16)
+  path.network = {
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 20, y: 16 },
+      { id: 'c', x: 40, y: 8 }, { id: 'd', x: 60, y: 14 }],
+    // The network edge array need not be in traversal order.
+    edges: [{ id: 'cd', from: 'c', to: 'd' },
+      { id: 'bc', from: 'b', to: 'c', c2: { x: 34, y: 9 } },
+      { id: 'ab', from: 'a', to: 'b', c1: { x: 10, y: 0 } }],
+    curveModes: { b: 'independent', c: 'independent' },
+    fillRule: 'nonzero',
+  }
+  const fixture = place([path])
+  fixture.schemaVersion = 28
+  const before = await show(fixture)
+  await act(async () => { editor.select([path.id]); key('Enter') })
+  const middle = mount.querySelectorAll('[data-testid="vector-anchor"]')[1]
+  await act(async () => { pointer('pointerdown', 32, 36, {}, middle); pointer('pointerup', 32, 36) })
+  expect(editor.state.editingVertex).toBe('b')
+  const versions: (string | null)[] = []
+  let seen = editor.state.version
+  const unsubscribe = editor.subscribe(() => {
+    if (editor.state.version === seen) return
+    seen = editor.state.version
+    versions.push(editor.state.editingVertex)
+  })
+  try {
+    await act(async () => { expect(key('Backspace').defaultPrevented).toBe(true) })
+    const healed = editor.state.doc.nodes[path.id].network!
+    expect(healed.vertices.map(point => point.id)).toEqual(['a', 'c', 'd'])
+    expect(healed.edges).toEqual([
+      { id: expect.any(String), from: 'a', to: 'c', c1: { x: 10, y: 0 }, c2: { x: 34, y: 9 } },
+      { id: 'cd', from: 'c', to: 'd' },
+    ])
+    expect(healed.curveModes).toEqual({ c: 'independent' })
+    expect(editor.state.editingVertices).toEqual(['c'])
+    expect(editor.state.tool).toBe('vector')
+    await act(async () => editor.undo())
+    expect(editor.state.doc.nodes[path.id]).toEqual(before.nodes[path.id])
+    expect(editor.state.editingVertices).toEqual(['b'])
+    expect(editor.canUndo).toBe(false)
+    await act(async () => editor.redo())
+    expect(editor.state.doc.nodes[path.id].network).toEqual(healed)
+    expect(editor.state.editingVertices).toEqual(['c'])
+    expect(versions).toEqual(['c', 'b', 'c'])
+  } finally {
+    unsubscribe()
+  }
+})
