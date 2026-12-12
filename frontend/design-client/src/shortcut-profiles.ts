@@ -275,14 +275,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   }
   if (desktop) bindings.push({ command: 'ungroup', combo: 'Mod+Backspace' }, { command: 'ungroup', combo: 'Mod+Delete' })
   if (desktop) {
-    // Figma 126 Paste to Replace is Shift+Option+Command+V.
-    // Sketch keeps Shift+Command+R so it does not take Paste as Rich Text.
-    const figmaReplace = profile === 'figma-like' && uiMode !== 'sketch'
     bindings.unshift(
       { command: 'rename', combo: 'Mod+R' },
-      figmaReplace
-        ? { command: 'paste-to-replace', combo: 'Shift+Alt+Mod+V', physicalCode: 'KeyV' }
-        : { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
+      { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
     )
   }
   if (uiMode === 'sketch') {

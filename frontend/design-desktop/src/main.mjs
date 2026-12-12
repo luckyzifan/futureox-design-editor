@@ -2115,7 +2115,7 @@ async function buildWindow() {
           { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
           { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
           ...(!sketchMenu ? [
-            { label: 'Paste to Replace', accelerator: figmaMenu ? 'CmdOrCtrl+Shift+Alt+V' : 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+            { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
           ] : []),
           { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
           { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },

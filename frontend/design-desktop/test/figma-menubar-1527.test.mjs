@@ -257,7 +257,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     assert.equal(top('View').submenu.find(item => item.label === 'Outlines').accelerator, 'Shift+Command+O')
     assert.equal(top('Object').submenu.find(item => item.label === 'Outline Stroke').accelerator, 'Alt+Command+O')
     assert.equal(top('Vector').submenu.find(item => item.label === 'Flatten').accelerator, 'CmdOrCtrl+E')
-    assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace').accelerator, 'CmdOrCtrl+Shift+Alt+V')
+    assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace').accelerator, 'CmdOrCtrl+Shift+R')
     const viewLabels = top('View').submenu.filter(item => item.label && !item.role).map(item => item.label)
     for (const expected of [
       'Pixel Grid', 'Layout Grids', 'Rulers', 'Outlines', 'Additional labels', 'Show/Hide UI',
