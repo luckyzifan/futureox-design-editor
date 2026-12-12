@@ -667,9 +667,7 @@ mod wasm {
         if others.len() % 4 != 0 {
             return false;
         }
-        let rects: Vec<(f64, f64, f64, f64)> =
-            others.chunks(4).map(|c| (c[0], c[1], c[2], c[3])).collect();
-        rotation_preview::rotation_source_preview_allowed(
+        rotation_preview::rotation_source_preview_allowed_iter(
             color,
             opacity,
             image,
@@ -679,7 +677,7 @@ mod wasm {
             (source_x, source_y, source_w, source_h),
             (center_x, center_y),
             degrees,
-            &rects,
+            others.chunks_exact(4).map(|c| (c[0], c[1], c[2], c[3])),
         )
     }
     #[wasm_bindgen]

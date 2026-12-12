@@ -7,6 +7,7 @@ import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas
 import { elementMatrix, followCamera, screenWarp, type FollowCamera, type GestureFollowLayer } from './gesture-follow'
 import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
 import { sourceBitmap } from './source-bitmap'
+import { flatRects } from './canvas-smart-guides'
 
 /** Redraw one node's own paint. There is no crop: a viewport slice cannot
  * supply pixels that rotate in from outside the screen, and a framebuffer
@@ -30,7 +31,7 @@ export type RotationAncestor = { node: DesignNode; matrix: Matrix }
 export type RotationSourceInput = {
   node: DesignNode
   world: Matrix
-  others: readonly Bounds[]
+  others: readonly Bounds[] | Float64Array
   center: Point
   degrees: number
   pageBackground: string
@@ -161,7 +162,11 @@ function proveRotationBackdrop(
     if (!ancestorAllowsBackdrop(ancestor.node, ancestor.matrix, input.nodes)) return null
   }
   let clip: Bounds | undefined
+  const outerClips: (Bounds | null)[] = []
   for (const ancestor of chain) {
+    // Coverage for this ancestor is restricted by clips above it.
+    // Intersect in the original outermost-first order once per prefix.
+    outerClips.push(clip ?? null)
     if (!ancestor.node.clip) continue
     const box = axisAlignedBox(ancestor.node, ancestor.matrix)
     if (!box) return null
@@ -174,16 +179,7 @@ function proveRotationBackdrop(
   let uncovered = [visible]
   const holes: RotationBackdropPatch[] = []
   for (let index = chain.length - 1; index >= 0; index -= 1) {
-    let outer: Bounds | null = null
-    for (let outerIndex = 0; outerIndex < index; outerIndex += 1) {
-      if (!chain[outerIndex].node.clip) continue
-      const box = axisAlignedBox(chain[outerIndex].node, chain[outerIndex].matrix)
-      if (!box) return null
-      const next: Bounds | null = outer ? intersectArea(outer, box) : box
-      if (!next) return null
-      outer = next
-    }
-    const coverage = ancestorCoverage(chain[index].node, chain[index].matrix, outer)
+    const coverage = ancestorCoverage(chain[index].node, chain[index].matrix, outerClips[index])
     if (!coverage) return null
     if (coverage.kind === 'clear') continue
     if (coverage.kind === 'unknown') {
@@ -270,14 +266,7 @@ export function rotationSourcePlan(input: RotationSourceInput): RotationSourcePl
   } else {
     return null
   }
-  const others = new Float64Array(input.others.length * 4)
-  for (let index = 0; index < input.others.length; index++) {
-    const other = input.others[index]
-    others[index * 4] = other.x
-    others[index * 4 + 1] = other.y
-    others[index * 4 + 2] = other.width
-    others[index * 4 + 3] = other.height
-  }
+  const others = ArrayBuffer.isView(input.others) ? input.others : flatRects(input.others)
   if (!rotation_source_preview_allowed(
     fill.color, fill.opacity, image, backdrop, effects, strokes,
     box.x, box.y, box.width, box.height, input.center.x, input.center.y, input.degrees, others,

@@ -11,7 +11,10 @@ use futureox_design_kernel::{
     sketch_layer_gaussian::SketchLayerGaussian,
     texture_replay::{SourcePlan, TileOutcome, TilePlan as TextureTilePlan},
 };
-use std::collections::HashMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 const BLENDS: [&str; 20] = [
     "normal",
@@ -391,6 +394,7 @@ pub(crate) fn render(
     // zero-padded atlas pages (byte scenes keep standalone textures because
     // their inline-coordinate branches address textures directly).
     let mut wanted: Vec<(String, u32)> = Vec::new();
+    let mut seen = HashSet::new();
     for n in scene.nodes.values() {
         for p in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)) {
             if p.kind != "image" {
@@ -399,14 +403,14 @@ pub(crate) fn render(
             let uri = p.image.as_deref().ok_or("Missing image")?;
             let base = decoder.image(uri)?;
             let dims = [base.rect.w, base.rect.h];
-            c.image_dims.insert(uri.to_owned(), dims);
+            c.image_dims.insert(uri, dims);
             let level = c.paint_level(n, p, dims);
-            let key = image_key(uri, level);
-            if !wanted.iter().any(|(u, _l)| *u == key) {
-                wanted.push((key, level));
+            if seen.insert((uri, level)) {
+                wanted.push((image_key(uri, level).into_owned(), level));
             }
         }
     }
+    drop(seen);
     for (key, level) in &wanted {
         let uri = key.split('#').next().unwrap_or(key);
         // Device-resident images skip both the decode and the CPU→GPU upload
@@ -421,13 +425,11 @@ pub(crate) fn render(
             continue;
         }
         if scene.float_compositing {
-            let values: Vec<f32> = source.pixels.iter().flat_map(|p| p.0).collect();
-            let out = c.frame.upload_persistent(
-                key,
-                source.rect,
-                &crate::device::floats(&values),
-                true,
-            )?;
+            let mut bytes = Vec::with_capacity(source.pixels.len() * 16);
+            for pixel in &source.pixels {
+                crate::device::extend_floats(&mut bytes, &pixel.0);
+            }
+            let out = c.frame.upload_persistent(key, source.rect, &bytes, true)?;
             c.images.insert(key.clone(), out);
         } else {
             let bytes: Vec<u8> = source
@@ -600,7 +602,7 @@ struct Compositor<'a, 'b, 'c> {
     scene: &'c GpuScene,
     masks: HashMap<String, Surface>,
     images: HashMap<String, Surface>,
-    image_dims: HashMap<String, [u32; 2]>,
+    image_dims: HashMap<&'c str, [u32; 2]>,
     image_slots: HashMap<String, [i32; 2]>,
     mips: bool,
     blur_kernels: HashMap<BlurKernelKey, Surface>,
@@ -701,11 +703,11 @@ fn pack_atlas_pages(
 }
 /// Level-qualified texture key; level 0 keeps the plain URI so existing
 /// lookups stay stable when mips are disabled.
-fn image_key(uri: &str, level: u32) -> String {
+fn image_key(uri: &str, level: u32) -> Cow<'_, str> {
     if level == 0 {
-        uri.to_owned()
+        Cow::Borrowed(uri)
     } else {
-        format!("{uri}#{level}")
+        Cow::Owned(format!("{uri}#{level}"))
     }
 }
 impl Compositor<'_, '_, '_> {
@@ -1057,27 +1059,10 @@ impl Compositor<'_, '_, '_> {
             } else if shadow_effect {
                 let inner = fx.kind == "inner-shadow";
                 let basis = shadow_basis.unwrap_or(layer);
-                let silhouette = self.shadow_silhouette(basis, n, fx)?;
                 let spread_key =
                     futureox_design_kernel::sketch_shadow_optics::spread_path_key(&n.id, fx);
-                let alpha = if let Some(spread_path) =
-                    self.scene.shadow_spread_paths.get(&spread_key)
-                {
-                    self.spread_alpha_surface(spread_path, silhouette.rect, 4)?
-                } else if (fx.spread * sc).abs() >= 0.5 {
-                    self.morphology(
-                        silhouette,
-                        (fx.spread * sc).abs().round(),
-                        if inner {
-                            fx.spread < 0.
-                        } else {
-                            fx.spread > 0.
-                        },
-                    )?
-                } else {
-                    silhouette
-                };
-                let blurred = self.blur_mode(alpha, fx.radius * sc, false, fx.shadow_knockout && n.shadow_paint_alpha.is_some())?;
+                let spread_path = self.scene.shadow_spread_paths.get(&spread_key);
+                let blurred = self.filtered_shadow_alpha(basis, n, fx, spread_path, sc)?;
                 let color = rgb(self.scene, &fx.color)?;
                 let m = n.matrix.0;
                 let shape = if inner || fx.shadow_knockout { basis } else { layer };
@@ -1093,7 +1078,7 @@ impl Compositor<'_, '_, '_> {
                         f32::from(inner),
                     ]);
                 })?;
-                self.release_except([silhouette, alpha, blurred], &[layer, basis]);
+                self.release_except([blurred], &[layer, basis]);
                 if inner {
                     let next = self.compose(shadow, layer, fx.effective_blend(), 1., None)?;
                     self.release_except([layer, shadow], shadow_basis.as_slice());
@@ -2016,8 +2001,8 @@ impl Compositor<'_, '_, '_> {
             let dims = self.image_dims.get(uri).copied().ok_or("Missing image")?;
             let level = self.paint_level(n, p, dims);
             let key = image_key(uri, level);
-            let image = *self.images.get(&key).ok_or("Missing image texture")?;
-            let origin = self.image_slots.get(&key).copied().unwrap_or([0, 0]);
+            let image = *self.images.get(key.as_ref()).ok_or("Missing image texture")?;
+            let origin = self.image_slots.get(key.as_ref()).copied().unwrap_or([0, 0]);
             atlased_image = origin != [0, 0];
             inputs.push(image);
             if self.scene.float_compositing || sample < 4 {
@@ -2956,24 +2941,30 @@ impl Compositor<'_, '_, '_> {
                 if r == 0 {
                     continue;
                 }
-                let key = BlurKernelKey::Box(r);
-                if !self.blur_kernels.contains_key(&key) {
-                    let bytes =
-                        futureox_design_kernel::rational_filter::RationalKernel::uniform_box(r)?
-                            .encoded();
-                    let surface = self
-                        .frame
-                        .upload(Rect::new(0, 0, (bytes.len() / 4) as u32, 1), &bytes)?;
-                    self.blur_kernels.insert(key, surface);
-                }
-                let kernel = self.blur_kernels[&key];
+                // The byte compute shader derives its integer denominator from r.
+                // Only the fragment path binds a coefficient texture.
+                let kernel = if gaussian && self.frame.byte_targets() {
+                    None
+                } else {
+                    let key = BlurKernelKey::Box(r);
+                    if !self.blur_kernels.contains_key(&key) {
+                        let bytes =
+                            futureox_design_kernel::rational_filter::RationalKernel::uniform_box(r)?
+                                .encoded();
+                        let surface = self
+                            .frame
+                            .upload(Rect::new(0, 0, (bytes.len() / 4) as u32, 1), &bytes)?;
+                        self.blur_kernels.insert(key, surface);
+                    }
+                    Some(self.blur_kernels[&key])
+                };
                 for axis in [0., 1.] {
-                    let next = if gaussian && self.frame.byte_targets() {
-                        self.frame.slide_uniform_box(current, input.rect, r as f32, axis, clamp_edges)?
-                    } else {
+                    let next = if let Some(kernel) = kernel {
                         self.frame.run(22., input.rect, &[current, kernel], |u| {
                             u[36..40].copy_from_slice(&[r as f32, axis, f32::from(gaussian && clamp_edges), if gaussian { 2. } else { 1. }]);
                         })?
+                    } else {
+                        self.frame.slide_uniform_box(current, input.rect, r as f32, axis, clamp_edges)?
                     };
                     if current.id != input.id {
                         self.frame.release(&[current]);
@@ -3393,12 +3384,38 @@ impl Compositor<'_, '_, '_> {
         self.frame.release(&[h]);
         Ok(v)
     }
-    fn shadow_silhouette(&mut self, input: Surface, n: &GpuNode, fx: &Effect) -> Result<Surface, String> {
-        if let Some(alpha) = n.shadow_paint_alpha.filter(|_| fx.shadow_knockout) {
-            self.frame.run(63., input.rect, &[input], |u| { u[41] = 1. / alpha; })
+    fn filtered_shadow_alpha(
+        &mut self,
+        input: Surface,
+        n: &GpuNode,
+        fx: &Effect,
+        spread_path: Option<&GpuPath>,
+        scale: f64,
+    ) -> Result<Surface, String> {
+        let cast = n.shadow_paint_alpha.filter(|_| fx.shadow_knockout);
+        let silhouette = if let Some(alpha) = cast {
+            self.frame.run(63., input.rect, &[input], |u| {
+                u[41] = 1. / alpha;
+            })?
         } else {
-            Ok(input)
-        }
+            input
+        };
+        let spread = (fx.spread * scale).abs();
+        let alpha = if let Some(path) = spread_path {
+            self.spread_alpha_surface(path, silhouette.rect, 4)?
+        } else if spread >= 0.5 {
+            let dilate = if fx.kind == "inner-shadow" {
+                fx.spread < 0.
+            } else {
+                fx.spread > 0.
+            };
+            self.morphology(silhouette, spread.round(), dilate)?
+        } else {
+            silhouette
+        };
+        let blurred = self.blur_mode(alpha, fx.radius * scale, false, cast.is_some())?;
+        self.release_except([silhouette, alpha], &[input, blurred]);
+        Ok(blurred)
     }
     fn release_except(&mut self, surfaces: impl IntoIterator<Item = Surface>, retained: &[Surface]) {
         for surface in surfaces {
@@ -3544,36 +3561,29 @@ impl Compositor<'_, '_, '_> {
                 }
             } else if shadow_effect {
                 let basis = shadow_basis.as_deref().unwrap_or(&planes);
-                let resolved = self.frame.run(23., n.rect, basis, |_| {})?;
                 let inner = fx.kind == "inner-shadow";
                 let m = n.matrix.0;
                 let dx = m[0] * fx.x + m[2] * fx.y;
                 let dy = m[1] * fx.x + m[3] * fx.y;
                 let pointwise = !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
                     && fx.radius == 0. && fx.spread == 0. && dx.fract() == 0. && dy.fract() == 0.;
-                let silhouette = self.shadow_silhouette(resolved, n, fx)?;
                 let spread_key =
                     futureox_design_kernel::sketch_shadow_optics::spread_path_key(&n.id, fx);
-                let alpha = if let Some(spread_path) =
-                    self.scene.shadow_spread_paths.get(&spread_key)
-                {
-                    self.spread_alpha_surface(spread_path, silhouette.rect, 4)?
-                } else if (fx.spread * sc).abs() >= 0.5 {
-                    self.morphology(
-                        silhouette,
-                        (fx.spread * sc).abs().round(),
-                        if inner {
-                            fx.spread < 0.
-                        } else {
-                            fx.spread > 0.
-                        },
-                    )?
-                } else {
-                    silhouette
-                };
-                let blurred = self.blur_mode(alpha, fx.radius * sc, false, fx.shadow_knockout && n.shadow_paint_alpha.is_some())?;
+                let spread_path = self.scene.shadow_spread_paths.get(&spread_key);
+                // Hard shadows already sample their individual phase below. Only
+                // materialize a mean when a filter or explicit spread plan needs it.
+                let mut filtered = None;
+                if !pointwise || spread_path.is_some() || !sc.is_finite() {
+                    let resolved = self.frame.run(23., n.rect, basis, |_| {})?;
+                    let blurred = self.filtered_shadow_alpha(resolved, n, fx, spread_path, sc)?;
+                    self.release_except([resolved], &[blurred]);
+                    if pointwise {
+                        self.frame.release(&[blurred]);
+                    } else {
+                        filtered = Some(blurred);
+                    }
+                }
                 let color = rgb(self.scene, &fx.color)?;
-                self.release_except([resolved, silhouette, alpha], &[blurred]);
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
                 for (plane, shape) in planes.iter().zip(basis) {
@@ -3586,7 +3596,7 @@ impl Compositor<'_, '_, '_> {
                             n.rect,
                             &[
                                 if inner || fx.shadow_knockout { *shape } else { *plane },
-                                if pointwise { *shape } else { blurred },
+                                filtered.unwrap_or(*shape),
                             ],
                             |u| {
                                 u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
@@ -3617,7 +3627,9 @@ impl Compositor<'_, '_, '_> {
                     };
                     outputs.push(next);
                 }
-                self.frame.release(&[blurred]);
+                if let Some(filtered) = filtered {
+                    self.frame.release(&[filtered]);
+                }
                 if !inner && separate_outer_shadows {
                     under_shadows.push((outputs, fx.effective_blend().to_owned()));
                 } else {

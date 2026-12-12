@@ -917,13 +917,14 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
         values[key] = mapped(value)
   }
   if (n.instance) {
-    const componentId = n.instance.componentId,
-      overrideComponents = new Map(
-        Object.entries(n.instance.overrides).map(([path, fields]) => [
-          path,
-          overrideComponent(source, n, path, fields),
-        ]),
-      )
+    const componentId = n.instance.componentId
+    const overrideComponents = new Map<string, string | undefined>()
+    // Resolve typed property values against the original swap graph before
+    // remapping any ancestors. Paint, text and transform overrides need no lookup.
+    for (const [path, fields] of Object.entries(n.instance.overrides)) {
+      if (fields.propertyValues && typeof fields.propertyValues === 'object')
+        overrideComponents.set(path, overrideComponent(source, n, path, fields))
+    }
     remapValues(n.instance.propertyValues, componentId)
     const remappedOverrides: typeof n.instance.overrides = {}
     for (const [path, fields] of Object.entries(n.instance.overrides)) {
