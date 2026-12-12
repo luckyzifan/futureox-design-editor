@@ -11,7 +11,6 @@ import { SketchDetachDialog } from './SketchDetachDialog'
 import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialog'
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
-import { FigmaVectorOperationDialog } from './FigmaVectorOperationDialog'
 import { SketchSmartLayoutDialog } from './SketchSmartLayoutDialog'
 import { SketchSendControls } from './SketchSendControls'
 import { SketchDistributionDialog } from './SketchDistributionDialog'
@@ -3360,7 +3359,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <SketchCanvasGridDialog editor={editor} />
       <SketchMakeGridDialog editor={editor} />
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
-      {uiMode === 'figma' && <FigmaVectorOperationDialog editor={editor} />}
       {showDesignCheck && <ErrorBoundary variant="panel" label="检查设计" onClose={closeDesignCheck}>
         <DeferredPanel load={loadCheckDesigns} component="check-designs" locale={locale} fallback={null}
           panelProps={{ editor, scope: designCheck, close: closeDesignCheck, onVisual: setDesignCheckVisual }} />
