@@ -55,6 +55,7 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'toggle-outlines', combo: 'Mod+Y' },
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
+  { command: 'join-paths', combo: 'Mod+J', physicalCode: 'KeyJ' },
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
   { command: 'select-parent', combo: '\\' },

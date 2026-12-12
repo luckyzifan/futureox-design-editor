@@ -31,7 +31,7 @@ import { cloneValue } from './draft'
 import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { setMaskMode } from './mask-mode'
-import { deleteAndHealSelection, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
+import { deleteAndHealSelection, joinFigmaSelection, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
 import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
@@ -810,7 +810,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'sketch') openSelectionPath(editor)
         break
       case 'join-paths':
-        joinSelectionPaths(editor)
+        if (interfacePreference.getSnapshot().uiMode === 'figma') joinFigmaSelection(editor)
+        else joinSelectionPaths(editor)
         break
       case 'smooth-join':
         if (interfacePreference.getSnapshot().uiMode === 'figma') smoothJoinSelection(editor)

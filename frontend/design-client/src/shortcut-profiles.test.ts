@@ -738,3 +738,12 @@ test('Figma and Sketch rulers and text alignment chords execute cleanly without 
   await dispatchEditorShortcut(editor, key('{', { code: 'BracketLeft', metaKey: true, shiftKey: true }), sketchMac)
   expect(editor.state.doc.nodes[t.id].textStyle?.align).toBe('start')
 })
+
+test('Figma ⌘J maps to Join Selection without changing Sketch agent shortcuts', () => {
+  const figma: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true }
+  const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true }
+  const chord = key('j', { code: 'KeyJ', metaKey: true })
+  expect(resolveShortcut(chord, figma)?.command).toBe('join-paths')
+  expect(shortcutLabel('join-paths', figma)).toBe('⌘J')
+  expect(resolveShortcut(chord, sketch)?.command).toBe('sketch-start-agent-session')
+})
