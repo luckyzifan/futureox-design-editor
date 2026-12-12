@@ -116,21 +116,24 @@ describe('production rich clipboard adapter', () => {
     expect(editor.state.doc).toBe(before); expect(editor.state.version).toBe(version); expect(editor.state.message).toContain('变化')
     if (change === 'interaction') editor.cancel()
   })
-  it('preserves native custom PNG bytes through the Web adapter', async () => {
+  it('preserves native custom PNG bytes and density through the Web adapter', async () => {
     browser({ read: async () => [item({ 'web application/x-forma-png-v1': new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'application/x-forma-png-v1' }), 'image/png': new Blob(['alternate'], { type: 'image/png' }) })] })
-    expect(await readEditorClipboard()).toEqual({ image: 'data:image/png;base64,iVBORw==' })
+    expect(await readEditorClipboard()).toEqual({ image: 'data:image/png;base64,iVBORw==', pngScale: 2 })
   })
-  it('retains a valid image as one undoable paste after the browser decoder seam', async () => {
+  it.each([
+    ['image/png', 356, 272],
+    ['web application/x-forma-png-v1', 178, 136],
+  ])('pastes %s at its logical size without resampling', async (mime, width, height) => {
     const editor = new Editor(blank()); editors.push(editor)
     // Image decoding is a browser API double, not real pixel validation.
-    class DecodedImage { src = ''; naturalWidth = 2; naturalHeight = 3; async decode() {} }
+    class DecodedImage { src = ''; naturalWidth = 356; naturalHeight = 272; async decode() {} }
     vi.stubGlobal('Image', DecodedImage)
-    browser({ read: async () => [item({ 'image/png': new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }) })] })
+    browser({ read: async () => [item({ [mime]: new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }) })] })
     const before = editor.state.doc
     await dispatchEditorCommand(editor, 'paste')
     expect(editor.state.selection).toHaveLength(1)
     const image = editor.state.doc.nodes[editor.state.selection[0]]
-    expect(image.width).toBe(2); expect(image.height).toBe(3); expect(image.fills[0].image).toBe('data:image/png;base64,iVBORw==')
+    expect(image.width).toBe(width); expect(image.height).toBe(height); expect(image.fills[0].image).toBe('data:image/png;base64,iVBORw==')
     editor.undo(); expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
   })
   it('image decode failure and oversized decoded dimensions cannot mutate history', async () => {
