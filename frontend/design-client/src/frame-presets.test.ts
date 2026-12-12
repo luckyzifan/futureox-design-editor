@@ -1,15 +1,34 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank,node } from './model'
-import { createPresetFrame,framePlacementRight,filterFramePresets,framePresets,validFrameSize } from './frame-presets'
+import { createPresetFrame,framePlacementRight,filterFramePresets,frameCategories,framePresets,sketchFramePresets,validFrameSize } from './frame-presets'
 
 test('reference catalogue preserves logical sizes, category and searchable names',()=>{
   expect(new Set(framePresets.map(p=>p.id)).size).toBe(framePresets.length)
-  expect(filterFramePresets('iPhone 13','phone')).toHaveLength(3)
-  expect(filterFramePresets('375 812','phone')).toHaveLength(2)
+  const counts = Object.fromEntries(Object.keys(frameCategories).map(category =>
+    [category, framePresets.filter(preset => preset.category === category).length]))
+  expect(counts).toEqual({ phone: 16, tablet: 5, desktop: 6, presentation: 2, watch: 6, paper: 5, social: 9, plugin: 3, archive: 21 })
+  expect(filterFramePresets('iPhone 13','phone')).toHaveLength(1)
+  expect(filterFramePresets('375 812','archive')).toHaveLength(2)
   expect(filterFramePresets('iPhone','desktop')).toEqual([])
-  expect(framePresets.find(p=>p.name==='iPhone 13 / 13 Pro')).toMatchObject({width:390,height:844})
+  expect(framePresets.find(p=>p.name==='iPhone 13 / 13 Pro')).toMatchObject({category:'archive',width:390,height:844})
+  expect(filterFramePresets('iPhone Duo','phone').map(p => [p.name, p.width, p.height])).toEqual([
+    ['iPhone Duo, Closed', 466, 678], ['iPhone Duo, Open', 951, 669],
+  ])
+  expect(filterFramePresets('iPhone 18','phone').map(p => [p.name, p.width, p.height])).toEqual([
+    ['iPhone 18 Pro', 402, 874], ['iPhone 18 Pro Max', 440, 956],
+  ])
+  expect(filterFramePresets('A4','paper')).toMatchObject([{width:595,height:842}])
   expect(framePresets.every(p=>validFrameSize(p.width,p.height))).toBe(true)
+})
+test('legacy preset IDs and searches survive the Figma catalogue update',()=>{
+  for (const previous of sketchFramePresets) {
+    expect(framePresets.find(p => p.id === previous.id)).toMatchObject({width:previous.width,height:previous.height})
+  }
+  expect(filterFramePresets('iPhone 17 Air','phone')).toMatchObject([{id:'phone-13',name:'iPhone Air'}])
+  expect(filterFramePresets('iPhone 17 Air','phone','sketch')).toMatchObject([{id:'phone-13',name:'iPhone 17 Air'}])
+  expect(filterFramePresets('iPhone Duo','all','sketch')).toEqual([])
+  expect(filterFramePresets('iPhone 13','phone','sketch')).toHaveLength(3)
 })
 test('preset creates selected editable frame at page root with one undo/redo, even with locked hidden selection',()=>{
   const doc=blank(), parent=node('frame',500,50,1000,700);parent.locked=true;parent.visible=false;doc.nodes[parent.id]=parent;doc.pages[0].children.push(parent.id)
