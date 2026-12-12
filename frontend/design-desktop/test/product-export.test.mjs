@@ -8,9 +8,11 @@ import { desktopText } from '../src/native-locale.mjs'
 import {
   exportDialogName,
   normalizeExportChoice,
+  publishPdfSet,
   publishProductExport,
   syncExportDirectory,
   validateProductExport,
+  validatePdfSet,
 } from '../src/product-export.mjs'
 import { PNG, makeFd, makeZip, productEntries, productZip } from './product-export-fixtures.mjs'
 
@@ -102,6 +104,36 @@ test('directory durability never turns a completed export into a failure', async
     }))
     // A real directory still resolves without a handle leak.
     await syncExportDirectory(root)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('frame PDF sets validate every name, container, and entry before publishing one new folder', async () => {
+  const body = '%PDF-1.7\n%test\n1 0 obj\n<< /Type /Catalog >>\nendobj\n'
+  const pdf = Buffer.from(`${body}xref\n0 2\n0000000000 65535 f \n0000000015 00000 n \ntrailer\n<< /Root 1 0 R /Size 2 >>\nstartxref\n${body.length}\n%%EOF\n`)
+  const entry = (filename, bytes = pdf) => ({ filename, bytes })
+  assert.equal(reason(() => validateProductExport('pdf', PNG)), 'container')
+  assert.equal(reason(() => validateProductExport('pdf', pdf, 20)), 'size')
+  assert.equal(reason(() => validateProductExport('pdf', pdf.subarray(0, pdf.length - 6))), 'container')
+  assert.equal(reason(() => validatePdfSet([entry('one.pdf'), entry('ONE.pdf')])), 'name')
+  assert.equal(reason(() => validatePdfSet([entry('../one.pdf')])), 'name')
+  assert.equal(reason(() => validatePdfSet([entry('NUL.pdf')])), 'name')
+  assert.equal(reason(() => validatePdfSet([entry('one.pdf'), entry('two.pdf', PNG)])), 'container')
+  assert.equal(reason(() => validatePdfSet(Array(513).fill(entry('one.pdf')))), 'entries')
+  assert.equal(reason(() => validatePdfSet(Array(1))), 'name')
+  const root = await mkdtemp(path.join(tmpdir(), 'product-pdf-set-'))
+  try {
+    const files = validatePdfSet([entry('设计.pdf'), entry('Design.pdf')])
+    const first = await publishPdfSet(root, 'Review.pdf', files)
+    const second = await publishPdfSet(root, 'Review.pdf', files)
+    assert.notEqual(first, second)
+    assert.deepEqual((await readdir(root)).sort(), [first, second].sort())
+    for (const folder of [first, second]) {
+      assert.deepEqual((await readdir(path.join(root, folder))).map(name => name.normalize('NFC')).sort(),
+        ['Design.pdf', '设计.pdf'])
+      for (const file of files) assert.deepEqual(await readFile(path.join(root, folder, file.filename)), pdf)
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -7,6 +7,7 @@ import { immutableDocument } from './immutable-document'
 import {
   kernelLayout,
   kernelPdfVectorPages,
+  kernelPdfVectorPageSets,
   kernelSpatialDocument,
   type KernelPdfBookPageSpec,
 } from './kernel/picking'
@@ -31,10 +32,32 @@ export interface ExportablePdfFrame {
   pageBackground: string
   vectorIssues: string[]
   layerIndex: number
+  blocked?: FramePdfBlock
 }
 
-const MAX_PDF_BOOK_FRAMES = 512
+export type FramePdfBlock = 'bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection'
+export type FramePdfQuality = 'high' | 'medium' | 'low'
+export const FRAME_PDF_SCALES: Readonly<Record<FramePdfQuality, number>> = { high: 2, medium: 1.5, low: 1 }
+export const MAX_PDF_BOOK_FRAMES = 512
+export const MAX_PDF_BOOK_BYTES = 64 * 1024 * 1024
 const MAX_PDF_SIDE_POINTS = 14400
+
+function frameBlock(width: number, height: number, issues: readonly string[]): FramePdfBlock | undefined {
+  if (![width, height].every(size => Number.isFinite(size) && size >= 1 && size <= MAX_PDF_SIDE_POINTS)) return 'bounds'
+  if (issues.includes('扩展 sRGB 预览')) return 'extended-srgb'
+  if (issues.includes('线性光广色域/HDR 合成')) return 'linear-hdr'
+  return undefined
+}
+
+function frameExportError(frame: ExportablePdfFrame) {
+  switch (frame.blocked) {
+    case 'bounds': return `Frame “${frame.name}” (${frame.width}×${frame.height} pt) exceeds PDF 1–14400 pt page bounds`
+    case 'extended-srgb': return `Frame “${frame.name}” uses extended sRGB values that PDF cannot preserve losslessly`
+    case 'linear-hdr': return `Frame “${frame.name}” uses linear wide-gamut/HDR mask compositing; export PNG instead`
+    case 'inspection': return `Frame “${frame.name}” could not be checked for PDF export`
+    default: return 'Frame cannot be exported to PDF'
+  }
+}
 
 function bytesToBase64DataUri(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${bytesToBase64(bytes)}`
@@ -96,12 +119,13 @@ export function collectExportablePdfFrames(
         }
         const width = Math.round(bounds.width)
         const height = Math.round(bounds.height)
-        if (width < 1 || height < 1) continue
         let issues: string[] = []
+        let blocked: FramePdfBlock | undefined
         try {
           issues = pdfVectorIssues(doc, page.id, { kind: 'selection', nodeIds: [id] })
+          blocked = frameBlock(width, height, issues)
         } catch {
-          issues = []
+          blocked = 'inspection'
         }
         collected.push({
           id,
@@ -114,6 +138,7 @@ export function collectExportablePdfFrames(
           height,
           pageBackground: page.background,
           vectorIssues: issues,
+          ...(blocked ? { blocked } : {}),
           layerIndex: layerIndex++,
         })
       }
@@ -123,29 +148,23 @@ export function collectExportablePdfFrames(
   return sortExportablePdfFrames(collected, options.order ?? 'reading-row')
 }
 
-export async function exportFramesToPdfBook(
-  inputDoc: DesignDocument,
-  options: {
-    frameIds: readonly string[]
-    pageId?: string
-    order?: FramePdfOrder
-    includePageBackground?: boolean
-    rasterScale?: number
-    signal?: AbortSignal
-  },
-): Promise<{
-  name: string
-  blob: Blob
-  pageCount: number
-  vectorCount: number
-  rasterFallbackCount: number
-}> {
+export type FramePdfOptions = {
+  frameIds: readonly string[]
+  pageId?: string
+  order?: FramePdfOrder
+  includePageBackground?: boolean
+  rasterScale?: number
+  signal?: AbortSignal
+}
+
+async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOptions) {
   if (!options.frameIds.length) {
     throw new Error('Select at least one frame to export to PDF')
   }
   if (options.frameIds.length > MAX_PDF_BOOK_FRAMES) {
     throw new Error(`Export at most ${MAX_PDF_BOOK_FRAMES} frames per PDF document`)
   }
+  if (new Set(options.frameIds).size !== options.frameIds.length) throw new Error('PDF frame selection contains duplicate layers')
   const laidOut = kernelLayout(inputDoc, immutableDocument(inputDoc) ? inputDoc : undefined)
   const spatial = kernelSpatialDocument(expandRepeats(laidOut))
   const available = collectExportablePdfFrames(spatial, {
@@ -156,10 +175,9 @@ export async function exportFramesToPdfBook(
   const selectedFrames: ExportablePdfFrame[] = []
   for (const id of options.frameIds) {
     const found = byId.get(id)
-    if (found) selectedFrames.push(found)
-  }
-  if (!selectedFrames.length) {
-    throw new Error('No visible exportable frames matched the selection')
+    if (!found) throw new Error('The PDF frame selection changed. Refresh the export list.')
+    if (found.blocked) throw new Error(frameExportError(found))
+    selectedFrames.push(found)
   }
   const ordered = options.order
     ? sortExportablePdfFrames(selectedFrames, options.order)
@@ -173,19 +191,10 @@ export async function exportFramesToPdfBook(
   const specs: KernelPdfBookPageSpec[] = []
   let vectorCount = 0
   let rasterFallbackCount = 0
+  let rasterBytes = 0
 
   for (const frame of ordered) {
     options.signal?.throwIfAborted?.()
-    if (frame.width < 1 || frame.height < 1 || frame.width > MAX_PDF_SIDE_POINTS || frame.height > MAX_PDF_SIDE_POINTS) {
-      throw new Error(`Frame “${frame.name}” (${frame.width}×${frame.height} pt) exceeds PDF 1–14400 pt page bounds`)
-    }
-    if (frame.vectorIssues.includes('扩展 sRGB 预览')) {
-      throw new Error(`Frame “${frame.name}” uses extended sRGB values that PDF cannot preserve losslessly`)
-    }
-    if (frame.vectorIssues.includes('线性光广色域/HDR 合成')) {
-      throw new Error(`Frame “${frame.name}” uses linear wide-gamut/HDR mask compositing; export PNG instead`)
-    }
-
     let rasterPngDataUri: string | undefined
     if (frame.vectorIssues.length > 0) {
       const rendered = await exportRasterBatch(
@@ -198,6 +207,8 @@ export async function exportFramesToPdfBook(
         'png',
       )
       const pngBytes = new Uint8Array(await rendered[0].blob.arrayBuffer())
+      rasterBytes += pngBytes.length
+      if (rasterBytes > MAX_PDF_BOOK_BYTES) throw new Error('Selected raster pages exceed the PDF export size limit')
       rasterPngDataUri = bytesToBase64DataUri(pngBytes, 'image/png')
       rasterFallbackCount += 1
     } else {
@@ -217,15 +228,45 @@ export async function exportFramesToPdfBook(
   }
 
   options.signal?.throwIfAborted?.()
-  const pdfBytes = kernelPdfVectorPages(spatial, specs)
   const baseTitle = options.pageId
     ? (spatial.pages.find(page => page.id === options.pageId)?.name || spatial.name)
     : spatial.name
+  return { spatial, ordered, specs, baseTitle, pageCount: specs.length, vectorCount, rasterFallbackCount }
+}
+
+export async function exportFramesToPdfBook(inputDoc: DesignDocument, options: FramePdfOptions) {
+  const { spatial, specs, baseTitle, vectorCount, rasterFallbackCount } = await preparePdfPages(inputDoc, options)
+  const pdfBytes = kernelPdfVectorPages(spatial, specs)
+  if (pdfBytes.length > MAX_PDF_BOOK_BYTES) throw new Error('PDF exceeds the export size limit')
   return {
-    name: `${filename(baseTitle || 'frames')}.pdf`,
+    name: `${safePdfBase(baseTitle)}.pdf`,
     blob: new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' }),
     pageCount: specs.length,
     vectorCount,
     rasterFallbackCount,
   }
+}
+
+function safePdfBase(value: string) {
+  const name = filename(value.normalize('NFC')).replace(/[\u007f-\u009f]/g, '_')
+    .slice(0, 65).replace(/[\ud800-\udbff]$/, '').replace(/[. ]+$/g, '')
+  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name)) return `Frame-${name}`
+  return name || 'Frame'
+}
+
+export async function exportFramesToPdfFiles(inputDoc: DesignDocument, options: FramePdfOptions) {
+  const { spatial, ordered, specs, baseTitle, vectorCount, rasterFallbackCount } = await preparePdfPages(inputDoc, options)
+  const names = new Set<string>()
+  let total = 0
+  const files = kernelPdfVectorPageSets(spatial, specs.map(page => [page]), bytes => {
+    total += bytes.length
+    if (total > MAX_PDF_BOOK_BYTES) throw new Error('PDF set exceeds the export size limit')
+  }).map((bytes, index) => {
+    const base = safePdfBase(ordered[index].name)
+    let name = `${base}.pdf`, suffix = 2
+    while (names.has(name.toLowerCase())) name = `${base}-${suffix++}.pdf`
+    names.add(name.toLowerCase())
+    return { filename: name, bytes }
+  })
+  return { filename: `${safePdfBase(baseTitle)}.pdf`, files, pageCount: specs.length, vectorCount, rasterFallbackCount }
 }
