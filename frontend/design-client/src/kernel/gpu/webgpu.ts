@@ -3,7 +3,8 @@ import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
 import {sourceLayerWgsl,sourceImageLayerWgsl} from './source-layer-shader'
 import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,noteHostedSourceImageLayer} from './source-layer'
 import {sourceSolidLayerDisplay} from './source-solid-layers'
-import {gaussianPrefixWorthwhile,gaussianPrefixDemand} from './gaussian-selection'
+import {gaussianPrefixWorthwhile} from './gaussian-selection'
+import {sceneEffectScan} from './scene-effect-scan'
 import {straight_srgb8_table} from '../../generated/design-kernel/design_kernel'
 import {exactArithmeticIdentities} from './exact-arithmetic-identities'
 import {BoxPrefix,BOX_PREFIX_BYTES,uniformBoxRadius} from './box-prefix'
@@ -1505,47 +1506,29 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       !this.boundedDisplayFilterFailed && boundedDisplayRadius(radiusLimit, radiusLimit))
     this.softwareRaster = !!scene.softwareRaster && !this.managed
 
-    this.gaussianPrefixRequested=false
-    this.fullDensityRegionalGaussian=false
-    this.requiresExactBoxFilters = false
-    this.canvasTextureRequested = false
-    this.canvasGaussianRequested = false
     const canWarmSmallBox = displayOnly && this.captureDisplay && this.managed && !this.hdr && !this.displayMath &&
       !this.smallExactBoxBuild && !scene.interactionRetained && !scene.softwareRaster &&
       !scene.resolve && !scene.presentation && !scene.displayFilters
-    let maskedBitmap = false
-    let hasReducedGaussian = false, hasSoftEffects = false, hasSourceFilters = false
-    let hasVariableFilter = false
-    const paths = Object.values(scene.nodes).flatMap(n => {
-      if (canWarmSmallBox && !maskedBitmap && n.maskId)
-        maskedBitmap = n.children.some(id => scene.nodes[id]?.fills.some(fill => fill.visible && fill.kind === 'image'))
-      hasReducedGaussian ||= n.gaussianRegion?.factor !== undefined
-      hasSoftEffects ||= n.effects.some(effect => effect.visible && effect.radius > 0)
-      hasSourceFilters ||= !!n.sourceFilterField
-      hasVariableFilter ||= n.effects.some(effect => effect.visible && effect.gradientBlur &&
-        (effect.gradientBlur.sketch || !this.managed && effect.kind === 'background-blur'))
-      // Analytic sketches have no color-management block, but their display
-      // driver is still the float compositor. The regional prefix is the
-      // existing >512 box; uniform_box stays capped at 512.
-      if ((n.gaussianRegion && !n.gaussianRegion.factor || n.analyticRegion &&
-          n.effects.some(effect => effect.visible && effect.kind === 'gaussian-blur')) &&
-          (scene.colorManagement?.documentSpace === 'srgb' || scene.colorManagement == null) &&
-          this.gaussianAutoEnabled && this.canvasBlurRequested && !this.hdr && !this.displayMath) {
-        this.fullDensityRegionalGaussian = true
-        this.gaussianPrefixRequested = true
-      }
-      if(this.gaussianAutoEnabled&&this.canvasBlurRequested&&gaussianPrefixDemand(n))this.gaussianPrefixRequested=true
-      if (n.effects.some(effect => effect.visible && effect.kind === 'gaussian-blur')) this.requiresExactBoxFilters = true
-      if (import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' && !scene.integratedBlur && this.canvasBlurRequested && n.effects.some(effect =>
-          effect.visible && (effect.kind === 'blur' || effect.kind === 'shadow' || effect.kind === 'inner-shadow' || effect.kind === 'background-blur') && effect.radius > 0)) {
-        this.canvasGaussianRequested = true
-      }
-      if (import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL === '1' && this.canvasBlurRequested && n.effects.some(effect => effect.visible && effect.kind === 'texture' && !!effect.texture && !effect.texture.noise))
-        this.canvasTextureRequested = true
-      const field=n.sourceFilterField
-      const filterMasks=field?[field,...(field.additional??[])].flatMap(f=>f.masks.map(m=>m.path)):[]
-      return [n.fill,...n.strokes.map(s=>s.path),...filterMasks]
-    }).concat(Object.values(scene.shadowSpreadPaths ?? {}))
+    const scan = sceneEffectScan(scene, canWarmSmallBox)
+    // Analytic sketches have no color-management block, but their display
+    // driver is still the float compositor. The regional prefix is the
+    // existing >512 box; uniform_box stays capped at 512.
+    const regionalGaussianGate = (scene.colorManagement?.documentSpace === 'srgb' || scene.colorManagement == null) &&
+      this.gaussianAutoEnabled && this.canvasBlurRequested && !this.hdr && !this.displayMath
+    this.fullDensityRegionalGaussian = scan.hasRegionalGaussianCandidate && regionalGaussianGate
+    this.gaussianPrefixRequested = this.fullDensityRegionalGaussian ||
+      this.gaussianAutoEnabled && this.canvasBlurRequested && scan.hasGaussianPrefixDemand
+    this.requiresExactBoxFilters = scan.hasVisibleGaussianBlur
+    this.canvasGaussianRequested = import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' && !scene.integratedBlur &&
+      this.canvasBlurRequested && scan.hasCanvasGaussianNode
+    this.canvasTextureRequested = import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL === '1' &&
+      this.canvasBlurRequested && scan.hasProceduralTexture
+    const maskedBitmap = canWarmSmallBox && scan.maskedImageGroup
+    const hasReducedGaussian = scan.hasReducedGaussian
+    const hasSoftEffects = scan.hasSoftEffects
+    const hasSourceFilters = scan.hasSourceFilters
+    const hasVariableFilter = scan.hasVariableGradientBlurSketch || !this.managed && scan.hasVariableGradientBlurBackdrop
+    const paths = scene.shadowSpreadPaths ? scan.paths.concat(Object.values(scene.shadowSpreadPaths)) : scan.paths
     this.variableFilterRequested = displayOnly && hasVariableFilter && !this.hdr && !this.displayMath &&
       !scene.softwareRaster && import.meta.env.VITE_DESIGN_VARIABLE_FILTER_CACHE !== '0'
     // A masked bitmap can enter the exact small box pipeline on its first
