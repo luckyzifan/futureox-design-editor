@@ -1161,6 +1161,53 @@ test('desktop independent layers follow fractional input and publish chrome only
  expect(owner.items(view)).toBeNull() // native page has taken over
 })
 
+async function sketchIndependentLayers(count=198){
+ const doc=blank(),target=node('rectangle',100,250,118,70)
+ doc.nodes[target.id]=target;doc.pages[0].children.push(target.id)
+ for(let i=1;i<count;i++){
+  const item=node('rectangle',400+(i-1)%16*52,20+Math.floor((i-1)/16)*50,30,26)
+  doc.nodes[item.id]=item;doc.pages[0].children.push(item.id)
+ }
+ const shared=new KernelClient(),owner=new InteractionRenderer(vi.fn(),shared,true);owners.push(owner)
+ const props:InteractionProps={document:doc,selection:[target.id],active:false,gestureKind:'move',epoch:1,control:{current:null},onReady:vi.fn()}
+ const view={x:.25,y:.375,zoom:1.02},size={width:1280,height:660}
+ owner.prepare(props,doc.pages[0].id,view,2,'analytic','webgpu',doc,size)
+ for(let i=0;i<2;i++){
+  await vi.waitFor(()=>expect(worker.jobs).toHaveLength(i+1))
+  worker.jobs[i].resolve({gpuTile:900+i})
+ }
+ await vi.waitFor(()=>expect(owner.ready).toBe(true))
+ return {doc,target,owner,props,view,size}
+}
+
+test('Sketch dense independent layers follow 50 fractional moves and yield to the exact release',async()=>{
+ const {doc,target,owner,props,view,size}=await sketchIndependentLayers()
+ owner.control.apply(doc,{[target.id]:{transform:target.transform}})
+ const jobs=worker.jobs.length,before=owner.items(view)!,initial=before[0].placement!.left
+ let transform=target.transform
+ for(let i=1;i<=50;i++){
+  transform=[1,0,0,1,100+110*i/50,250+64*i/50]
+  const offset=owner.control.apply(doc,{[target.id]:{transform}})!
+  expect(offset.x).toBeCloseTo(110*i/50,10);expect(offset.y).toBeCloseTo(64*i/50,10)
+ }
+ expect(worker.jobs).toHaveLength(jobs);expect(owner.mode).toBe('retained-layers');expect(owner.samples).toBe(0)
+ expect(owner.items(view)![0].placement!.left-initial).toBeCloseTo(110*view.zoom,6)
+ const moved={...doc,nodes:{...doc.nodes,[target.id]:{...target,transform}}}
+ owner.control.end(moved)
+ expect(worker.jobs).toHaveLength(jobs);expect(owner.items(view)).not.toBeNull()
+ owner.prepare({...props,document:moved,active:false},doc.pages[0].id,view,2,'analytic','webgpu',moved,size)
+ expect(owner.items(view)).toBeNull()
+})
+
+test('Sketch fractional retained translation falls back to native when disabled',async()=>{
+ vi.stubEnv('VITE_DESIGN_RETAINED_TRANSLATION','0')
+ const {doc,target,owner}=await sketchIndependentLayers(6),jobs=worker.jobs.length
+ owner.control.apply(doc,{[target.id]:{transform:[1,0,0,1,100.3,250.7]}})
+ expect(worker.jobs).toHaveLength(jobs+1)
+ expect(worker.jobs.at(-1).options.interactionNative).toBe(true)
+ expect(worker.jobs.at(-1).document.nodes[target.id].transform).toEqual([1,0,0,1,100.3,250.7])
+})
+
 test('fractional retained promotion coalesces newer poses and commits the last native sample', async () => {
   const { doc, root, owner, view } = fixture(false, 32, 10)
   worker.jobs[0].resolve(); await vi.waitFor(() => expect(owner.ready).toBe(true))
