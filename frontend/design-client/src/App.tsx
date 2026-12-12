@@ -97,6 +97,7 @@ import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelec
 import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
+import { bindTypographyInspector } from './sketch-typography'
 import { canvasStatusLabel } from './canvas-status-label'
 import { attachDesktopAutomation } from './automation/bridge'
 import { createWorkspaceAutomationRenderer } from './automation/workspace-bridge'
@@ -956,14 +957,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const minimize = (event: KeyboardEvent) => {
       const primary = shortcutPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       const sketchToggle = uiMode === 'sketch' && !event.shiftKey && event.code === 'Period'
-      const sharedToggle = event.shiftKey && (event.code === 'Backslash' || (germanFigmaKeyboard && event.code === 'Backquote'))
+      const sketchTextCenter = uiMode === 'sketch' && event.code === 'Backslash' &&
+        editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'text')
+      const sharedToggle = event.shiftKey && !sketchTextCenter &&
+        (event.code === 'Backslash' || (germanFigmaKeyboard && event.code === 'Backquote'))
       if (!primary || (!sketchToggle && !sharedToggle) || event.altKey || event.defaultPrevented ||
           event.repeat || event.keyCode === 229 || event.isComposing || shortcutTargetOwnsKeyboard(event.target)) return
       if (toggleUi()) event.preventDefault()
     }
     window.addEventListener('keydown', minimize)
     return () => window.removeEventListener('keydown', minimize)
-  }, [uiMode, toggleUi, germanFigmaKeyboard])
+  }, [editor, uiMode, toggleUi, germanFigmaKeyboard])
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
@@ -1550,6 +1554,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     !source?.openingPreview && !desktopStatus.busy && !desktopStatus.transitioning && !editor.state.busy &&
     !editor.interactionActive && !modalOwnsKeyboard(document.activeElement),
   [uiMode, ready, switching, showHome, largeDocument, source, desktopStatus.busy, desktopStatus.transitioning, editor])
+  const openTypographyInspector = useCallback((command: 'text-change-typeface' | 'text-list-options') => {
+    if (!canUseSketchSelectionCommand()) return false
+    const ids = editor.topSelection()
+    if (!ids.length || ids.some(id => editor.state.doc.nodes[id]?.kind !== 'text') ||
+        ['comments', 'annotate'].includes(editor.state.tool) || !commitPendingEdits(editor)) return false
+    flushSync(() => { setShowInspector(true); setUiMinimized(false) })
+    if (command === 'text-change-typeface') {
+      return openTypefaceSelect(document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-typeface]'))
+    }
+    const list = document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-list-type]')
+    if (!list) return false
+    for (let ancestor = list.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      if (ancestor instanceof HTMLDetailsElement) ancestor.open = true
+    }
+    list.scrollIntoView?.({ block: 'nearest' })
+    list.focus({ preventScroll: true })
+    return true
+  }, [editor, canUseSketchSelectionCommand, setShowInspector])
+  useEffect(() => bindTypographyInspector(editor, openTypographyInspector), [editor, openTypographyInspector])
   useEffect(() => bindSketchSelectionReplacement(editor,kind => {
     if (!canUseSketchSelectionCommand() || sketchComponentsVisible || !commitPendingEdits(editor)) return
     if (source) {
@@ -1825,12 +1848,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (matchesTypefaceShortcut(event)) {
-        if (!canUseSketchSelectionCommand()) return
-        const ids = editor.topSelection()
-        if (!ids.length || ids.some(id => editor.state.doc.nodes[id].kind !== 'text') ||
-            ['comments', 'annotate'].includes(editor.state.tool) || !commitPendingEdits(editor)) return
-        flushSync(() => { setShowInspector(true); setUiMinimized(false) })
-        if (openTypefaceSelect(document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-typeface]'))) {
+        if (openTypographyInspector('text-change-typeface')) {
           event.preventDefault()
           event.stopPropagation()
         }
@@ -1856,7 +1874,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener('keydown', shortcut, true)
     return () => window.removeEventListener('keydown', shortcut, true)
-  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, openSketchAgentsToggle, openSketchAgentsSession, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed])
+  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, openSketchAgentsToggle, openSketchAgentsSession, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed, openTypographyInspector])
   const libraryWorkspace = useSketchLibraryWorkspace({
     editor, session:desktopSession, imports:fileImports, ready:canUseSketchSelectionCommand,
     category:sketchComponentsVisible ? sketchCategory : undefined,

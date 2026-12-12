@@ -2,6 +2,8 @@ import type { Editor } from './engine'
 import { defaultTextStyle, type DesignNode, type TextListStyle, type TextParagraph, type TextRun, type TextStyle } from './model'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import type { ShortcutAction } from './shortcut-profiles'
+import { interfacePreference, type UiMode } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 
 /** Text commands shared by canvas selection and the inline editor.
  * Key mappings are defined in shortcut-profiles for each keyboard layout. */
@@ -10,10 +12,10 @@ export const figmaTextCommands = [
   'decrease-font-weight', 'increase-font-weight',
   'decrease-letter-spacing', 'increase-letter-spacing',
   'decrease-line-height', 'increase-line-height',
-  'toggle-text-underline', 'text-bullet-list', 'text-numbered-list',
+  'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'text-list-none',
 ] as const
 export type FigmaTextCommand = typeof figmaTextCommands[number]
-export function isFigmaTextCommand(command: ShortcutAction): command is FigmaTextCommand {
+export function isFigmaTextCommand(command: ShortcutAction | string): command is FigmaTextCommand {
   return (figmaTextCommands as readonly string[]).includes(command)
 }
 export function figmaTextCommandRepeats(command: FigmaTextCommand) {
@@ -28,6 +30,7 @@ const labels: Record<FigmaTextCommand, string> = {
   'decrease-letter-spacing': '调整字距', 'increase-letter-spacing': '调整字距',
   'decrease-line-height': '调整行高', 'increase-line-height': '调整行高',
   'toggle-text-underline': '下划线', 'text-bullet-list': '项目符号列表', 'text-numbered-list': '编号列表',
+  'text-list-none': '清除列表',
 }
 const roundDesign = (value: number) => Math.round(value * 1e6) / 1e6
 function stepFontSize(size: number, delta: 1 | -1) {
@@ -38,8 +41,10 @@ function stepWeight(weight: number, delta: 1 | -1) {
   const next = Math.min(1000, Math.max(1, weight + delta * 100))
   return next === weight ? undefined : next
 }
-function stepTracking(current: number, fontSize: number, delta: 1 | -1) {
-  const next = Math.min(1000, Math.max(-1000, roundDesign(current + delta * fontSize * 0.01)))
+function stepTracking(current: number, fontSize: number, delta: 1 | -1, mode: UiMode) {
+  // Sketch 2026.4.2 changes tracking by 0.55 px per step at 40 px.
+  const fraction = mode === 'sketch' ? 0.01375 : 0.01
+  const next = Math.min(1000, Math.max(-1000, roundDesign(current + delta * fontSize * fraction)))
   return next === current ? undefined : next
 }
 function stepLine(multiplier: number, fontSize: number, delta: 1 | -1) {
@@ -125,11 +130,12 @@ function writeParagraph(node: DesignNode, paragraph: { start: number; end: numbe
 function paragraphOverride(node: DesignNode) {
   return (node.textRuns ?? []).some(run => run.paragraph?.list !== undefined || run.paragraph?.listLevel !== undefined)
 }
-function setNodeList(node: DesignNode, kind: TextListStyle) {
+function setNodeList(node: DesignNode, kind: TextListStyle | 'none') {
   const style = ensureStyle(node)
   const dirty = paragraphOverride(node)
-  if (style.list === kind && !dirty) return false
-  style.list = kind
+  if ((style.list ?? 'none') === kind && !dirty) return false
+  if (kind === 'none') delete style.list
+  else style.list = kind
   delete style.listLevel
   for (const run of node.textRuns ?? []) if (run.paragraph) {
     delete run.paragraph.list
@@ -137,17 +143,29 @@ function setNodeList(node: DesignNode, kind: TextListStyle) {
   }
   return true
 }
-function setList(node: DesignNode, kind: TextListStyle, range: 'all' | readonly [number, number]) {
+function setList(node: DesignNode, kind: TextListStyle | 'none', range: 'all' | readonly [number, number]) {
   const spans = range === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, range)
   if (!spans.length) return false
   if (spans.length === paragraphSpans(node.text).length) return setNodeList(node, kind)
   let changed = false
   for (const span of spans) {
+    if (kind === 'none' && !listKindAt(node, span.start)) continue
     const existing = runAt(node, span.start)?.paragraph
     if (existing?.list === kind && existing.listLevel === undefined) continue
     changed = writeParagraph(node, span, { ...paragraphBase(node, existing), list: kind }) || changed
   }
   return changed
+}
+
+export function setTextAlignment(node: DesignNode, align: TextStyle['align'], range: 'all' | readonly [number, number]) {
+  if (range === 'all' || coversWholeText(node, range)) {
+    applyWholeTextStyle(node, { align })
+    return
+  }
+  for (const span of paragraphsOverlapping(node, range)) {
+    const previous = runAt(node, span.start)?.paragraph
+    writeParagraph(node, span, { ...paragraphBase(node, previous), align })
+  }
 }
 export function adjustListIndent(node: DesignNode, range: readonly [number, number], direction: 1 | -1) {
   if (node.kind !== 'text' || node.locked) return false
@@ -276,21 +294,21 @@ function adjustWeight(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [
     return next === undefined ? undefined : { weight: next }
   })
 }
-function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number]) {
+function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number], mode: UiMode) {
   if (range === 'all' || coversWholeText(node, range)) {
     let changed = false
-    const next = stepTracking(node.textStyle?.letterSpacing ?? 0, node.fontSize, delta)
+    const next = stepTracking(node.textStyle?.letterSpacing ?? 0, node.fontSize, delta, mode)
     if (next !== undefined) { ensureStyle(node).letterSpacing = next; changed = true }
     for (const run of node.textRuns ?? []) if (run.letterSpacing !== undefined) {
-      const runNext = stepTracking(run.letterSpacing, run.fontSize ?? node.fontSize, delta)
+      const runNext = stepTracking(run.letterSpacing, run.fontSize ?? node.fontSize, delta, mode)
       if (runNext !== undefined) { run.letterSpacing = runNext; changed = true }
     }
     return changed
   }
   const [start, end] = range
-  if (start === end) return adjustTracking(node, delta, caretSpan(node, start))
+  if (start === end) return adjustTracking(node, delta, caretSpan(node, start), mode)
   return mapRange(node, start, end, piece => {
-    const next = stepTracking(piece.letter, piece.fontSize, delta)
+    const next = stepTracking(piece.letter, piece.fontSize, delta, mode)
     return next === undefined ? undefined : { letterSpacing: next }
   })
 }
@@ -327,14 +345,15 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
     return next === undefined ? undefined : { lineHeight: next }
   })
 }
-export function adjustTextNode(node: DesignNode, command: FigmaTextCommand, range: 'all' | readonly [number, number] = 'all') {
+export function adjustTextNode(node: DesignNode, command: FigmaTextCommand, range: 'all' | readonly [number, number] = 'all', mode: UiMode = 'figma') {
   if (node.kind !== 'text' || node.locked) return false
   if (command === 'text-bullet-list' || command === 'text-numbered-list') return setList(node, command === 'text-bullet-list' ? 'bullet' : 'ordered', range)
+  if (command === 'text-list-none') return setList(node, 'none', range)
   if (command === 'toggle-text-underline') return toggleUnderline(node, range)
   const delta = deltaOf(command)
   if (command.endsWith('font-size')) return adjustSize(node, delta, range)
   if (command.endsWith('font-weight')) return adjustWeight(node, delta, range)
-  if (command.includes('letter-spacing')) return adjustTracking(node, delta, range)
+  if (command.includes('letter-spacing')) return adjustTracking(node, delta, range, mode)
   return adjustLine(node, delta, range)
 }
 function committed(editor: Editor, version: number) {
@@ -348,14 +367,21 @@ export function applyFigmaTextShortcut(editor: Editor, command: FigmaTextCommand
   })
   if (!ids.length) return false
   const version = editor.state.version
-  editor.update(ids, node => { adjustTextNode(node, command, 'all') }, labels[command])
+  const mode = interfacePreference.getSnapshot().uiMode
+  if (mode === 'sketch') {
+    const parents = editor.parentMap()
+    if (ids.some(id => isEffectivelyLocked(editor.state.doc, id, parents))) return false
+  }
+  editor.update(ids, node => { adjustTextNode(node, command, 'all', mode) }, labels[command])
   return committed(editor, version)
 }
 export function commitFigmaTextCommand(editor: Editor, id: string, command: FigmaTextCommand, range: readonly [number, number]) {
   const node = editor.state.doc.nodes[id]
   if (!node || node.kind !== 'text' || node.locked || editor.state.busy || editor.interactionActive) return false
+  const mode = interfacePreference.getSnapshot().uiMode
+  if (mode === 'sketch' && isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
   const version = editor.state.version
-  editor.update([id], current => { adjustTextNode(current, command, range) }, labels[command])
+  editor.update([id], current => { adjustTextNode(current, command, range, mode) }, labels[command])
   return committed(editor, version)
 }
 export function commitListIndent(editor: Editor, id: string, range: readonly [number, number], direction: 1 | -1) {

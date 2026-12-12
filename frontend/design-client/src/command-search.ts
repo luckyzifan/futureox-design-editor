@@ -14,6 +14,7 @@ import { autoLinkLabel } from './sketch-auto-link'
 import { sketchToolbarSupportsTool } from './interface-layout'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { canMakeSketchGrid } from './sketch-make-grid'
+import { isTypographyCommand } from './sketch-typography'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { container, effect, paint, stroke, type Effect } from './model'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -80,7 +81,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   naming: ['命名', 'Naming'], selection: ['选区', 'Selection'], view: ['视图', 'View'],
   tools: ['工具', 'Tools'], arrange: ['排列', 'Arrange'], path: ['路径', 'Path'], prototype: ['原型', 'Prototype'],
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
-  edit: ['编辑', 'Edit'],
+  edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
 }
 
 export function commandSearchGroupLabel(group: string, locale: InterfaceLocale): string {
@@ -206,6 +207,23 @@ const catalog: readonly Spec[] = [
   { command: 'previous-page', zh: '上一页', en: 'Previous page', group: 'view' },
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
   { command: 'place-image', zh: '置入图片', en: 'Place image', group: 'edit', aliases: ['image', 'place image', '置入图片', '批量置入图片'] },
+  { command: 'text-change-typeface', layout: 'sketch', zh: '更改字体', en: 'Change typeface', group: 'typography' },
+  { command: 'increase-font-size', layout: 'sketch', zh: '增大字号', en: 'Bigger', group: 'typography', aliases: ['Increase font size'] },
+  { command: 'decrease-font-size', layout: 'sketch', zh: '减小字号', en: 'Smaller', group: 'typography', aliases: ['Decrease font size'] },
+  { command: 'decrease-letter-spacing', layout: 'sketch', zh: '收紧字距', en: 'Tighten character spacing', group: 'typography' },
+  { command: 'increase-letter-spacing', layout: 'sketch', zh: '放宽字距', en: 'Loosen character spacing', group: 'typography' },
+  { command: 'text-kern-default', layout: 'sketch', zh: '使用默认字距', en: 'Use default kerning', group: 'typography' },
+  { command: 'text-bold', layout: 'sketch', zh: '加粗', en: 'Bold', group: 'typography' },
+  { command: 'text-italic', layout: 'sketch', zh: '斜体', en: 'Italic', group: 'typography' },
+  { command: 'toggle-text-underline', layout: 'sketch', zh: '下划线', en: 'Underline', group: 'typography' },
+  { command: 'text-case-upper', layout: 'sketch', zh: '转大写', en: 'Uppercase', group: 'typography' },
+  { command: 'text-case-lower', layout: 'sketch', zh: '转小写', en: 'Lowercase', group: 'typography' },
+  { command: 'text-bullet-list', layout: 'sketch', zh: '项目符号列表', en: 'Bullet list', group: 'typography' },
+  { command: 'text-numbered-list', layout: 'sketch', zh: '编号列表', en: 'Numbered list', group: 'typography' },
+  { command: 'text-list-none', layout: 'sketch', zh: '清除列表', en: 'Clear list', group: 'typography' },
+  { command: 'text-align-left', layout: 'sketch', zh: '文字左对齐', en: 'Align text left', group: 'typography' },
+  { command: 'text-align-center', layout: 'sketch', zh: '文字居中对齐', en: 'Align text center', group: 'typography' },
+  { command: 'text-align-right', layout: 'sketch', zh: '文字右对齐', en: 'Align text right', group: 'typography' },
   { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['rulers', '标尺', '参考线'] },
   { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
   { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
@@ -356,6 +374,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return wrap.ok ? undefined : wrap.message
   }
   const command = action.command
+  if (context.uiMode === 'sketch' && isTypographyCommand(command))
+    return nodes.some(node => node.kind === 'text') ? mutable() : phrase(locale, '请选择文本图层', 'Select text layers')
   if (command === 'make-grid') return canMakeSketchGrid(editor) ? undefined :
     phrase(locale, '请选择同一容器内可移动且已排齐的图层', 'Select movable, aligned layers in the same container')
   if (command === 'close-path') return canCloseSelectionPath(editor) ? undefined :

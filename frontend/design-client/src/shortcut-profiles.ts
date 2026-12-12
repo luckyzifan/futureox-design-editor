@@ -188,6 +188,14 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'text-align-left', combo: 'Mod+Shift+{', physicalCode: 'BracketLeft' },
       { command: 'text-align-center', combo: 'Mod+Shift+|', physicalCode: 'Backslash' },
       { command: 'text-align-right', combo: 'Mod+Shift+}', physicalCode: 'BracketRight' },
+      { command: 'text-change-typeface', combo: 'Mod+T', physicalCode: 'KeyT' },
+      { command: 'increase-font-size', combo: 'Mod+Alt+=', physicalCode: 'Equal', repeat: true },
+      { command: 'increase-font-size', combo: 'Mod+Alt++', physicalCode: 'Equal', repeat: true },
+      { command: 'decrease-font-size', combo: 'Mod+Alt+-', physicalCode: 'Minus', repeat: true },
+      { command: 'decrease-letter-spacing', combo: 'Ctrl+Alt+T', physicalCode: 'KeyT', repeat: true },
+      { command: 'increase-letter-spacing', combo: 'Ctrl+Alt+L', physicalCode: 'KeyL', repeat: true },
+      { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
+      { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
     )
     if (sketchMacSelection) bindings.push(
       { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
