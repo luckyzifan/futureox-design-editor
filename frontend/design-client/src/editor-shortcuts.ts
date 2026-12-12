@@ -14,7 +14,7 @@ import { commitPendingEdits } from './pending-edits'
 import { interfacePreference } from './interface-preference'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { sketchPathAction } from './sketch-path-commands'
-import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
+import { startOrResumeAgentSession, openAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
@@ -164,6 +164,14 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
       else if (action === 'open-quick-insert' || action === 'open-sketch-components') requestCommandSearch(event.target, 'components')
       else if (action === 'open-layer-find') requestLayerFind(event.target)
       else requestShortcutReference(event.target)
+    }
+    return true
+  }
+  if (action === 'open-agent-entry') {
+    // Figma's ⌘↵ beside the canvas opens the file assistant with the current
+    // layer context. It is not a document edit, so it never creates history.
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
+      openAgentDock({ pageId: editor.state.page, send: false })
     }
     return true
   }

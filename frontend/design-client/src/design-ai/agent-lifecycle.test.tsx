@@ -134,6 +134,9 @@ test('a page-row target survives navigation and is dropped when that page leaves
   await act(async () => { editor.load(opened) })
   expect(document.querySelector('.design-agent-target')!.getAttribute('data-target-page')).toBe(editor.state.page)
   expect(document.querySelector('.design-agent-target')!.textContent).toContain('副本页')
+  // A new file starts with its own empty draft; the old file's prefill is not carried over.
+  expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('')
+  await typeInto('textarea', '细节调整：把标题改成 QA_NEW_TITLE')
   await clickButton('发送')
   const context = calls.at(-1)!.context as { target_page_id: string }
   expect(context.target_page_id).toBe(editor.state.page)

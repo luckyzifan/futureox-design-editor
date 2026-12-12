@@ -42,6 +42,7 @@ import {
 } from './model'
 import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
 import { kernelNoiseFillPreset } from './kernel/picking'
+import { requestImageAssistant } from './design-ai/image-assistant-session'
 
 export const PAINT_BLENDS: Blend[] = [
   'normal',
@@ -464,6 +465,12 @@ export function PaintEditor({
           />
           <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
             <ImagePlus size={14} />{p.image ? tr("替换图片") : tr("选择图片")}</button>
+          {p.image && editor && (
+            <div className="design-ai-actions">
+              <button type="button" onClick={() => requestImageAssistant(editor, 'expand')}>{tr("按比例扩图…")}</button>
+              <button type="button" onClick={() => requestImageAssistant(editor, 'vectorize')}>{tr("位图转可编辑矢量…")}</button>
+            </div>
+          )}
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
           <select
             aria-label={tr("图片适应方式")}

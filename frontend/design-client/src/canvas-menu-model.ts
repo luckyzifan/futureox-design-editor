@@ -123,6 +123,11 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'rotate-90-right', label: '向右旋转 90°', group: 'transform', disabled: !mutable },
   )
   if (nodes.length && nodes.every((n) => !container(n) && n.kind !== 'text' && n.kind !== 'vector')) items.push({ command: 'convert-vector', label: '转换为矢量', group: 'geometry', disabled: !mutable })
+  const singleImage = nodes.length === 1 && nodes[0].fills.filter(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string').length === 1
+  if (singleImage) items.push(
+    { command: 'image-expand', label: '按比例扩图…', group: 'geometry', disabled: !mutable },
+    { command: 'image-vectorize', label: '位图转可编辑矢量…', group: 'geometry', disabled: !mutable },
+  )
   if (context.uiMode === 'sketch') {
     if (nodes.length) items.push({ command: 'outline-stroke', label: '轮廓化', group: 'geometry', disabled: !canSketchConvertToOutlines(editor) })
   } else if (nodes.length &&

@@ -209,7 +209,11 @@
   pointer-events: none;
   transition: opacity 120ms ease;
 }
-.editor-shell[data-ui-mode="figma"] .layers-pages .page-row:is(:hover, :focus-within) .page-ai:not([aria-hidden="true"]) {
+.editor-shell[data-ui-mode="figma"] .layers-pages .page-row:is(:hover, :focus-within) .page-ai {
+  opacity: 1;
+  pointer-events: auto;
+}
+.editor-shell[data-ui-mode="figma"] .layers-pages .page-ai:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }

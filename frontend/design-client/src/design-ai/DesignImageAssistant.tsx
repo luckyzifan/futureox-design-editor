@@ -11,6 +11,17 @@ import {
 } from './import-layers'
 import type { DesignAiBridge, DesignAiModel, DesignAiResult, DesignAiVariant, DesignAiVariantCount } from './types'
 import {
+  commitExpandedImage,
+  commitTracedImage,
+  expandAspectFor,
+  expandedSize,
+  selectedImageNode,
+  traceSelectedImage,
+  type ExpandAspect,
+} from './image-operations'
+import type { VectorizeMode, VectorizeResult } from './bitmap-vectorize'
+import { consumeImageAssistantRequest, subscribeImageAssistant, type ImageAssistantMode } from './image-assistant-session'
+import {
   createUnsupportedFeatureDiagnostic,
   type UnsupportedFeatureDiagnostic,
 } from './unsupported-features'
@@ -18,7 +29,7 @@ import { useProfessionalDialogText } from '../professional-dialog-messages'
 
 export { designAiAnchor }
 
-type AssistantMode = 'generate' | 'decompose' | 'edit' | 'object-edit'
+type AssistantMode = 'generate' | 'decompose' | 'edit' | 'object-edit' | 'expand' | 'vectorize'
 
 export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridge?: DesignAiBridge }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -32,13 +43,34 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   const [unsupported, setUnsupported] = useState<UnsupportedFeatureDiagnostic | null>(null)
   const [result, setResult] = useState<DesignAiResult | null>(null), [inserted, setInserted] = useState(false)
   const [pickedIndices, setPickedIndices] = useState<number[]>([])
+  const [expandAspect, setExpandAspect] = useState<ExpandAspect>('1:1')
+  const [traceMode, setTraceMode] = useState<VectorizeMode>('color')
+  const [trace, setTrace] = useState<VectorizeResult | null>(null)
+  const [expanded, setExpanded] = useState<{ width: number; height: number } | null>(null)
   const generation = useRef(0), request = useRef<string | null>(null)
-  const selected = selectedDesignAiImage(editor)
+  const selectedImage = selectedImageNode(editor)
+  const selected = selectedImage?.uri ?? selectedDesignAiImage(editor)
+  const expandPreview = selectedImage ? expandedSize(selectedImage.node.width, selectedImage.node.height, expandAspect) : null
 
   const variants = useMemo<DesignAiVariant[]>(() => (result ? normalizeDesignAiVariants(result) : []), [result])
   const activeUnsupported = mode === 'object-edit'
     ? createUnsupportedFeatureDiagnostic('ai_object_select_inpaint')
     : unsupported
+
+  useEffect(() => {
+    const apply = (next: ImageAssistantMode) => {
+      setMode(next)
+      setTrace(null)
+      setExpanded(null)
+      setError('')
+      setStage('')
+      const image = selectedImageNode(editor)
+      if (next === 'expand' && image) setExpandAspect(expandAspectFor(image.node.width, image.node.height))
+    }
+    const pending = consumeImageAssistantRequest()
+    if (pending) apply(pending)
+    return subscribeImageAssistant(apply)
+  }, [editor])
 
   useEffect(() => {
     let current = true
@@ -64,6 +96,63 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     generation.current++
     if (request.current) void bridge?.cancel({ requestId: request.current }).catch(() => {})
     request.current = null; setBusy(false); setStage('已取消。已生成的结果可手动添加；服务端可能仍在处理请求。')
+  }
+
+  const commitExpand = async () => {
+    if (!selectedImage || busy) return
+    const owner = captureDesignAiOwner(editor)
+    generation.current += 1
+    const token = generation.current
+    setBusy(true); setError(''); setStage('')
+    try {
+      owner()
+      const size = commitExpandedImage(editor, selectedImage.node, expandAspect)
+      if (generation.current !== token) return
+      setExpanded(size)
+      setStage(`已按 ${expandAspect} 扩展到 ${Math.round(size.width)}×${Math.round(size.height)}，原图像素保留，可单步撤销。`)
+    } catch (failure) {
+      if (generation.current === token) setError(failure instanceof Error ? failure.message : '扩图失败，原图没有改动。')
+    } finally {
+      if (generation.current === token) setBusy(false)
+    }
+  }
+
+  const previewTrace = async () => {
+    if (!selectedImage || busy) return
+    const token = ++generation.current
+    setBusy(true); setError(''); setTrace(null); setStage('正在读取原图像素并描摹轮廓…')
+    try {
+      const output = await traceSelectedImage(editor, selectedImage, traceMode)
+      if (generation.current !== token) return
+      setTrace(output)
+      setStage(output.pathCount
+        ? `预览：${output.palette.length} 个颜色映射，${output.pathCount} 条可编辑路径。提交前原图不变。`
+        : '没有找到可描摹的实色区域，原图没有改动。')
+    } catch (failure) {
+      if (generation.current === token) setError(failure instanceof Error ? failure.message : '矢量化失败，原图没有改动。')
+    } finally {
+      if (generation.current === token) setBusy(false)
+    }
+  }
+
+  const commitTrace = async () => {
+    if (!selectedImage || !trace || busy) return
+    const owner = captureDesignAiOwner(editor)
+    generation.current += 1
+    const token = generation.current
+    setBusy(true); setError('')
+    try {
+      owner()
+      const committed = commitTracedImage(editor, selectedImage.node, trace)
+      if (generation.current !== token) return
+      setTrace(null)
+      setInserted(true)
+      setStage(`已添加 ${committed.groupCount} 组独立矢量路径（${trace.pathCount} 条轮廓），可单步撤销。`)
+    } catch (failure) {
+      if (generation.current === token) setError(failure instanceof Error ? failure.message : '矢量化没有提交，原图没有改动。')
+    } finally {
+      if (generation.current === token) setBusy(false)
+    }
   }
 
   const start = async (splitTargetUri?: string) => {
@@ -184,12 +273,14 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   }
 
   const isMultiVariantResult = variants.length > 1
+  const localMode = mode === 'expand' || mode === 'vectorize'
   const canGenerate = Boolean(
     bridge &&
       configured &&
       !busy &&
       !savingKey &&
       mode !== 'object-edit' &&
+      !localMode &&
       (mode === 'decompose' || prompt.trim()) &&
       (mode === 'generate' || selected),
   )
@@ -205,16 +296,25 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       <small>{tr('密钥仅保留在本次桌面会话。提示词和选中的原图会发送给火山方舟。')}</small>
     </details>}
     <div className="design-ai-options">
-      <label>{tr('操作')}<select aria-label={tr('操作')} value={mode} onChange={event => { setMode(event.target.value as AssistantMode); setUnsupported(null) }} disabled={busy}>
+      <label>{tr('操作')}<select aria-label={tr('操作')} value={mode} onChange={event => {
+        const next = event.target.value as AssistantMode
+        setMode(next)
+        setUnsupported(null)
+        setTrace(null)
+        setExpanded(null)
+        if (next === 'expand' && selectedImage) setExpandAspect(expandAspectFor(selectedImage.node.width, selectedImage.node.height))
+      }} disabled={busy}>
         <option value="generate">{tr('生成设计')}</option>
         <option value="decompose">{tr('拆分选中原图')}</option>
         <option value="edit">{tr('修改选中原图')}</option>
+        <option value="expand">{tr('按比例扩图（本机）')}</option>
+        <option value="vectorize">{tr('位图转可编辑矢量（本机）')}</option>
         <option value="object-edit">{tr('对象点选局部重绘（暂不支持）')}</option>
       </select></label>
-      <label>{tr('模型')}<select aria-label={tr('模型')} value={model} onChange={event => setModel(event.target.value as DesignAiModel)} disabled={busy}>
+      {!localMode && <label>{tr('模型')}<select aria-label={tr('模型')} value={model} onChange={event => setModel(event.target.value as DesignAiModel)} disabled={busy}>
         <option value="pro">Seedream 5.0 Pro</option><option value="flash">Seedream 5.0 Flash</option>
-      </select></label>
-      {mode !== 'decompose' && mode !== 'object-edit' && <label>{tr('分辨率')}<select aria-label={tr('分辨率')} value={size} onChange={event => setSize(event.target.value as typeof size)} disabled={busy}>
+      </select></label>}
+      {!localMode && mode !== 'decompose' && mode !== 'object-edit' && <label>{tr('分辨率')}<select aria-label={tr('分辨率')} value={size} onChange={event => setSize(event.target.value as typeof size)} disabled={busy}>
         <option>1K</option><option>1.5K</option><option>2K</option>
       </select></label>}
       {(mode === 'generate' || mode === 'edit') && <label>{tr('生成张数')}<select aria-label={tr('生成张数')} value={String(count)} onChange={event => {
@@ -238,14 +338,62 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       </div>
     )}
     {(mode === 'decompose' || mode === 'edit') && <small>{tr(selected ? '将使用选中图层的原始图片；新结果另建画板，保留原图。' : '先关闭面板，选中一个图片图层，再回来操作。')}</small>}
-    {mode !== 'object-edit' && (
+    {(mode === 'expand' || mode === 'vectorize') && <small>{tr(selected
+      ? '本机操作：不调用图片生成服务。预览、取消和提交后的撤销都不改变源图层像素。'
+      : '先关闭面板，选中一个 PNG / JPEG / WebP 图片图层，再回来操作。')}</small>}
+    {mode === 'expand' && selectedImage && expandPreview && (
+      <div className="design-ai-local-op" data-local-op="expand">
+        <label>{tr('目标比例')}<select aria-label={tr('目标比例')} value={expandAspect} disabled={busy}
+          onChange={event => { setExpandAspect(event.target.value as ExpandAspect); setExpanded(null) }}>
+          <option value="1:1">1:1</option><option value="4:3">4:3</option><option value="16:9">16:9</option><option value="9:16">9:16</option>
+        </select></label>
+        <small role="status">
+          {tr(`当前 ${Math.round(selectedImage.node.width)}×${Math.round(selectedImage.node.height)} · 扩展后 ${Math.round(expandPreview.width)}×${Math.round(expandPreview.height)}`)}
+        </small>
+        <div className="design-ai-expand-preview" aria-label={tr('扩图预览')}
+          style={{ aspectRatio: `${expandPreview.width} / ${expandPreview.height}` }}>
+          <img src={selected} alt={tr('扩图预览')} style={{ objectFit: 'contain' }} />
+        </div>
+        <div className="design-ai-actions">
+          <button type="button" className="primary" disabled={busy} onClick={() => void commitExpand()}>{tr('提交扩图')}</button>
+          <button type="button" disabled={busy} onClick={() => { setExpanded(null); setStage('已取消扩图，原图保持不变。') }}>{tr('取消')}</button>
+        </div>
+        {expanded && <p role="status">{tr(`已扩展到 ${Math.round(expanded.width)}×${Math.round(expanded.height)}`)}</p>}
+      </div>
+    )}
+    {mode === 'vectorize' && selectedImage && (
+      <div className="design-ai-local-op" data-local-op="vectorize">
+        <label>{tr('颜色映射')}<select aria-label={tr('颜色映射')} value={traceMode} disabled={busy}
+          onChange={event => { setTraceMode(event.target.value as VectorizeMode); setTrace(null) }}>
+          <option value="color">{tr('彩色')}</option><option value="grayscale">{tr('灰度')}</option><option value="mono">{tr('黑白')}</option>
+        </select></label>
+        <div className="design-ai-actions">
+          <button type="button" className="primary" disabled={busy} onClick={() => void previewTrace()}>{tr('生成矢量预览')}</button>
+          {trace && <button type="button" disabled={busy} onClick={() => void commitTrace()}>{tr('提交为矢量路径')}</button>}
+          {trace && <button type="button" disabled={busy} onClick={() => { setTrace(null); setStage('已取消矢量预览，原图没有改动。') }}>{tr('取消预览')}</button>}
+        </div>
+        {trace && (
+          <div className="design-ai-trace-preview" data-path-count={trace.pathCount}>
+            <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(trace.svg)}`} alt={tr('矢量预览')} />
+            <div className="design-ai-palette" aria-label={tr('颜色映射预览')}>
+              {trace.palette.map(entry => (
+                <span key={entry.color} className="design-ai-palette-chip" title={`${entry.color} · ${entry.count}px · ${entry.pathCount} 路径`}>
+                  <i style={{ background: entry.color }} />{entry.color} · {entry.pathCount}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    )}
+    {mode !== 'object-edit' && !localMode && (
       <label>{tr('设计描述')}<textarea aria-label={tr('设计描述')} rows={4} maxLength={6000} value={prompt} disabled={busy}
         onChange={event => setPrompt(event.target.value)} placeholder={tr(mode === 'decompose' ? '可留空自动分层，也可指定要拆出的主体、文字或装饰…' : '例如：为咖啡品牌设计一张秋日海报，暖棕配色，留出标题空间…')}/></label>
     )}
     {(mode === 'generate' || mode === 'edit') && count === 1 && (
       <label className="design-ai-check"><input type="checkbox" checked={split} disabled={busy} onChange={event => setSplit(event.target.checked)}/>{tr('生成后自动分层（两次模型请求）')}</label>
     )}
-    <div className="design-ai-actions">
+    {!localMode && <div className="design-ai-actions">
       <button type="button" className="primary" onClick={() => void start()} disabled={!canGenerate}>
         {locale === 'en' ? (mode === 'decompose' ? 'Start split' : 'Start generation') : `开始${mode === 'decompose' ? '分层' : '生成'}`}
       </button>
@@ -274,17 +422,17 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
           </button>
         </>
       )}
-    </div>
+    </div>}
     {stage && <p role="status" aria-live="polite">{tr(stage)}</p>}
     {error && <p role="alert">{tr(error)}</p>}
-    {result && !isMultiVariantResult && <div className="design-ai-result">
+    {!localMode && result && !isMultiVariantResult && <div className="design-ai-result">
       <div className="design-ai-image-preview" aria-label={tr('生成结果预览')} style={{ aspectRatio: `${result.width} / ${result.height}` }}>
         {[...result.layers].sort((a,b) => a.zIndex-b.zIndex).map(layer => <img key={layer.zIndex} src={layer.uri} alt={layer.name} style={{
           left: `${layer.x / result.width * 100}%`, top: `${layer.y / result.height * 100}%`, width: `${layer.width / result.width * 100}%`, height: `${layer.height / result.height * 100}%`,
         }}/>)}</div>
       <small>{result.layers.length} {tr('个图片图层 · 分层文字仍是图片，可用文字工具重新排版。')}</small>
     </div>}
-    {isMultiVariantResult && (
+    {!localMode && isMultiVariantResult && (
       <div className="design-ai-variant-grid" aria-label={tr('多图生成变体列表')}>
         {variants.map((variant, index) => {
           const checked = pickedIndices.includes(index)

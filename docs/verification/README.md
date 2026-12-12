@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-12 文件内设计助手验收跟踪（#2566–#2599）](AI_ASSISTANT_ACCEPTANCE_20261212.zh-CN.md)（自动化覆盖、本机扩图/矢量化边界与未运行的实窗范围）
 - [2026-12-12 Figma Desktop 渲染、文件往返与 Agent 对照](FIGMA_DESKTOP_PARITY_20261212.zh-CN.md)
 - [2026-12-12 Figma 与 Sketch 桌面组件、文件往返及 Agent 性能](DESKTOP_COMPONENT_PARITY_20261212.zh-CN.md)
 - [2026-12-11 Rust 编译设置与休眠高性能特性优化](RUST_COMPILE_AND_FEATURE_OPTIMIZATION_20261211.zh-CN.md)（panic=abort、快速链接器、target-cpu、sonic/rkyv/thin-vec 转默认、持久扫描线池、现代 wasm-opt）

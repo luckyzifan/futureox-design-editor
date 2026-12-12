@@ -1,0 +1,223 @@
+/**
+ * Deterministic local bitmap tracing for the image assistant.
+ *
+ * This is intentionally small and bounded: it quantizes the visible pixels to
+ * a few solid colors, follows the pixel-region boundary, and returns editable
+ * contours. It never calls a model, never mutates the document, and never
+ * substitutes a screenshot for vector geometry.
+ */
+export type VectorizeMode = 'color' | 'grayscale' | 'mono'
+
+export type VectorizeImage = { width: number; height: number; data: ArrayLike<number> }
+
+export type VectorizeGroup = {
+  color: string
+  /** Direct pixel area, used only for ordering and preview labels. */
+  count: number
+  contours: Array<Array<{ x: number; y: number }>>
+}
+
+export type VectorizeResult = {
+  width: number
+  height: number
+  mode: VectorizeMode
+  palette: Array<{ color: string; count: number; pathCount: number }>
+  groups: VectorizeGroup[]
+  pathCount: number
+  svg: string
+}
+
+export type VectorizeOptions = { mode?: VectorizeMode; maxColors?: number; tolerance?: number }
+
+type Bucket = { r: number; g: number; b: number; count: number }
+
+const MAX_COLORS = 8
+const MIN_CONTOUR_AREA = 1.5
+
+const hex = (r: number, g: number, b: number) =>
+  `#${[r, g, b].map(value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`
+
+function quantizedBuckets(image: VectorizeImage, mode: VectorizeMode) {
+  const buckets = new Map<string, Bucket>()
+  const { data } = image
+  for (let i = 0; i + 3 < data.length; i += 4) {
+    if (data[i + 3] < 128) continue
+    const r = data[i], g = data[i + 1], b = data[i + 2]
+    let key: string
+    let bucket: Bucket
+    let addR = r, addG = g, addB = b
+    if (mode === 'mono') {
+      const value = 0.2126 * r + 0.7152 * g + 0.0722 * b >= 128 ? 255 : 0
+      key = `${value}`
+      bucket = { r: value, g: value, b: value, count: 0 }
+      addR = addG = addB = value
+    } else if (mode === 'grayscale') {
+      const l = Math.round((0.2126 * r + 0.7152 * g + 0.0722 * b) / 32) * 32
+      key = `${l}`
+      bucket = { r: l, g: l, b: l, count: 0 }
+      addR = addG = addB = l
+    } else {
+      key = `${r >> 4},${g >> 4},${b >> 4}`
+      bucket = { r: 0, g: 0, b: 0, count: 0 }
+    }
+    const existing = buckets.get(key)
+    if (existing) {
+      existing.r += addR
+      existing.g += addG
+      existing.b += addB
+      existing.count += 1
+    } else buckets.set(key, { r: addR, g: addG, b: addB, count: 1 })
+  }
+  return [...buckets.values()]
+    .map(bucket => ({ r: bucket.r / bucket.count, g: bucket.g / bucket.count, b: bucket.b / bucket.count, count: bucket.count }))
+    .sort((a, b) => b.count - a.count)
+}
+
+function nearest(palette: Bucket[], r: number, g: number, b: number, mode: VectorizeMode) {
+  let best = 0
+  let distance = Number.POSITIVE_INFINITY
+  for (let index = 0; index < palette.length; index += 1) {
+    const item = palette[index]
+    const next = mode === 'color'
+      ? (item.r - r) ** 2 + (item.g - g) ** 2 + (item.b - b) ** 2
+      : (0.2126 * (item.r - r) + 0.7152 * (item.g - g) + 0.0722 * (item.b - b)) ** 2
+    if (next < distance) { distance = next; best = index }
+  }
+  return best
+}
+
+type Edge = { x1: number; y1: number; x2: number; y2: number }
+
+function traceMask(mask: Uint8Array, width: number, height: number, tolerance: number) {
+  const byStart = new Map<string, Edge[]>()
+  const add = (edge: Edge) => {
+    const key = `${edge.x1},${edge.y1}`
+    const list = byStart.get(key)
+    if (list) list.push(edge)
+    else byStart.set(key, [edge])
+  }
+  const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height && mask[y * width + x] === 1
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!inside(x, y)) continue
+      if (!inside(x, y - 1)) add({ x1: x, y1: y, x2: x + 1, y2: y })
+      if (!inside(x + 1, y)) add({ x1: x + 1, y1: y, x2: x + 1, y2: y + 1 })
+      if (!inside(x, y + 1)) add({ x1: x + 1, y1: y + 1, x2: x, y2: y + 1 })
+      if (!inside(x - 1, y)) add({ x1: x, y1: y + 1, x2: x, y2: y })
+    }
+  }
+  const loops: Array<Array<{ x: number; y: number }>> = []
+  const used = new Set<Edge>()
+  for (const list of byStart.values()) {
+    for (const first of list) {
+      if (used.has(first)) continue
+      const points: Array<{ x: number; y: number }> = [{ x: first.x1, y: first.y1 }]
+      let edge: Edge | undefined = first
+      for (let guard = 0; edge && guard < width * height * 8; guard += 1) {
+        used.add(edge)
+        points.push({ x: edge.x2, y: edge.y2 })
+        const nextList = byStart.get(`${edge.x2},${edge.y2}`)
+        const next = nextList?.find(item => !used.has(item))
+        if (!next) break
+        edge = next
+      }
+      const cleaned = simplifyClosed(points, tolerance)
+      if (cleaned.length >= 3 && Math.abs(polygonArea(cleaned)) >= MIN_CONTOUR_AREA) loops.push(cleaned)
+    }
+  }
+  return loops
+}
+
+function polygonArea(points: Array<{ x: number; y: number }>) {
+  let area = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const a = points[index], b = points[(index + 1) % points.length]
+    area += a.x * b.y - b.x * a.y
+  }
+  return area / 2
+}
+
+function simplifyClosed(points: Array<{ x: number; y: number }>, tolerance: number): Array<{ x: number; y: number }> {
+  const unique: Array<{ x: number; y: number }> = []
+  for (const point of points) {
+    const last = unique.at(-1)
+    if (!last || last.x !== point.x || last.y !== point.y) unique.push(point)
+  }
+  if (unique.length > 1 && unique[0].x === unique.at(-1)!.x && unique[0].y === unique.at(-1)!.y) unique.pop()
+  const collapsed: Array<{ x: number; y: number }> = []
+  for (let index = 0; index < unique.length; index += 1) {
+    const previous = collapsed.at(-1)
+    const next = unique[(index + 1) % unique.length]
+    const current = unique[index]
+    if (previous && next && (previous.x === current.x && current.x === next.x || previous.y === current.y && current.y === next.y)) continue
+    collapsed.push(current)
+  }
+  if (collapsed.length <= 4) return collapsed
+  return simplifyOpen(collapsed, tolerance)
+}
+
+function simplifyOpen(points: Array<{ x: number; y: number }>, tolerance: number): Array<{ x: number; y: number }> {
+  if (points.length <= 2) return points
+  const first = points[0], last = points.at(-1)!
+  let maxDistance = 0
+  let split = 0
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const distance = pointSegmentDistance(points[index], first, last)
+    if (distance > maxDistance) { maxDistance = distance; split = index }
+  }
+  if (maxDistance <= tolerance) return [first, last]
+  const left = simplifyOpen(points.slice(0, split + 1), tolerance)
+  const right = simplifyOpen(points.slice(split), tolerance)
+  return [...left.slice(0, -1), ...right]
+}
+
+function pointSegmentDistance(point: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) {
+  const dx = b.x - a.x, dy = b.y - a.y
+  if (dx === 0 && dy === 0) return Math.hypot(point.x - a.x, point.y - a.y)
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy)))
+  return Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy))
+}
+
+export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions = {}): VectorizeResult {
+  const mode = options.mode ?? 'color'
+  const maxColors = Math.max(2, Math.min(MAX_COLORS, options.maxColors ?? (mode === 'mono' ? 2 : 3)))
+  const tolerance = Math.max(0, Math.min(8, options.tolerance ?? 0.75))
+  const width = Math.max(1, Math.floor(image.width))
+  const height = Math.max(1, Math.floor(image.height))
+  if (image.data.length < width * height * 4) throw new Error('位图数据不完整，无法矢量化。')
+  const palette = quantizedBuckets(image, mode).slice(0, maxColors)
+  if (!palette.length) return { width, height, mode, palette: [], groups: [], pathCount: 0, svg: '' }
+
+  const masks = palette.map(() => new Uint8Array(width * height))
+  for (let pixel = 0, offset = 0; pixel < width * height; pixel += 1, offset += 4) {
+    if (image.data[offset + 3] < 128) continue
+    const index = nearest(palette, image.data[offset], image.data[offset + 1], image.data[offset + 2], mode)
+    masks[index][pixel] = 1
+  }
+  const groups: VectorizeGroup[] = palette.map((bucket, index) => ({
+    color: hex(bucket.r, bucket.g, bucket.b),
+    count: bucket.count,
+    contours: traceMask(masks[index], width, height, tolerance),
+  })).filter(group => group.contours.length > 0)
+  groups.sort((a, b) => b.count - a.count)
+  const paletteOut = palette.map((bucket, index) => ({
+    color: hex(bucket.r, bucket.g, bucket.b),
+    count: bucket.count,
+    pathCount: groups.find(group => group.color === hex(bucket.r, bucket.g, bucket.b))?.contours.length ?? 0,
+  }))
+  const pathCount = groups.reduce((sum, group) => sum + group.contours.length, 0)
+  const svg = groups.map(group => group.contours.map(points =>
+    `<path fill="${group.color}" fill-rule="evenodd" d="M${points.map(point => `${round(point.x)},${round(point.y)}`).join('L')}Z"/>`,
+  ).join('')).join('')
+  return {
+    width,
+    height,
+    mode,
+    palette: paletteOut,
+    groups,
+    pathCount,
+    svg: svg ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${svg}</svg>` : '',
+  }
+}
+
+const round = (value: number) => Math.round(value * 100) / 100

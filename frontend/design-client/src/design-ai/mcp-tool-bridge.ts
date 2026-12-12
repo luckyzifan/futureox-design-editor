@@ -44,9 +44,11 @@ import {
 import {
   captureCanvasSnapshot,
   diffCanvasSnapshots,
+  findNodePageId,
   type DesignChangeItem,
   type LayerSnapshot,
 } from './design-changes'
+import { captureDesignPreview } from '../automation/export'
 
 export interface TaskPlanStep {
   id: string
@@ -257,10 +259,12 @@ export class DesignMcpBridge {
   private activeKnowledgeHits: DesignKnowledgeHit[] = []
   private readonly editor: Editor
   private readonly desktop?: DesktopBridge | null
+  private readonly capturePreview: typeof captureDesignPreview
 
-  constructor(editor: Editor, desktop?: DesktopBridge | null) {
+  constructor(editor: Editor, desktop?: DesktopBridge | null, capturePreview: typeof captureDesignPreview = captureDesignPreview) {
     this.editor = editor
     this.desktop = desktop
+    this.capturePreview = capturePreview
     const api = createEditorDesignAutomation(editor)
     this.backend = new OperationBackend({
       capabilities: api.capabilities(),
@@ -794,33 +798,33 @@ export class DesignMcpBridge {
           ? args.nodeId.trim()
           : this.editor.state.selection[0]
         const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 2 ? args.scale : 1
-        const params: Record<string, unknown> = { format: 'png', scale }
-        if (nodeId) params.nodeId = nodeId
-        else params.pageId = this.editor.state.page
-        const raw = await this.backend.callTool('design_preview_capture', { params }) as Record<string, unknown>
-        if (!raw || raw.ok !== true) {
-          const msg = (raw?.error as { message?: string } | undefined)?.message || '截图渲染失败'
-          return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg }
+        const pageId = nodeId ? findNodePageId(this.editor, nodeId) ?? this.editor.state.page : this.editor.state.page
+        try {
+          // Capture through the shared product CPU exporter. `design_preview_capture`
+          // is only registered on the desktop automation bridge, not on the
+          // in-editor operation backend, so calling it here returned
+          // "Unknown design tool" for every screenshot entry point.
+          const preview = await this.capturePreview(this.editor.state.doc, {
+            pageId,
+            format: 'png',
+            scale,
+            ...(nodeId ? { nodeIds: [nodeId] } : {}),
+          })
+          const images: ToolExecutionImage[] = [{ mimeType: preview.mimeType, data: preview.dataUrl }]
+          const summary = {
+            ok: true,
+            nodeId: nodeId || pageId,
+            width: preview.width,
+            height: preview.height,
+            hasImage: true,
+          }
+          return { ok: true, data: summary, images, output: JSON.stringify(summary), affectedNodeIds: nodeId ? [nodeId] : [] }
+        } catch (failure) {
+          const message = failure instanceof Error && failure.message
+            ? `截图渲染失败：${failure.message}`
+            : '截图渲染失败'
+          return { ok: false, output: JSON.stringify({ ok: false, error: message }), error: message }
         }
-        const result = (raw.result || {}) as Record<string, unknown>
-        const base64 = typeof result.base64 === 'string'
-          ? result.base64
-          : typeof result.pngBase64 === 'string'
-            ? result.pngBase64
-            : typeof result.dataUrl === 'string'
-              ? result.dataUrl
-              : ''
-        const images: ToolExecutionImage[] = base64
-          ? [{ mimeType: 'image/png', data: base64.startsWith('data:') ? base64 : `data:image/png;base64,${base64}` }]
-          : []
-        const summary = {
-          ok: true,
-          nodeId: nodeId || this.editor.state.page,
-          width: result.width,
-          height: result.height,
-          hasImage: images.length > 0,
-        }
-        return { ok: true, data: summary, images, output: JSON.stringify(summary), affectedNodeIds: nodeId ? [nodeId] : [] }
       }
 
       if (name === 'get_variable_defs') {

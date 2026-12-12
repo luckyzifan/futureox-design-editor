@@ -5,9 +5,12 @@ export type AgentDockState = {
   initial: AgentTargetDetail | null
   focusSerial: number
   resumeSerial: number
+  /** Detached in-editor floating window. The panel stays mounted so chat,
+   * unsent drafts, the target file and layer references survive the move. */
+  floating: boolean
 }
 
-let state: AgentDockState = { open: false, initial: null, focusSerial: 0, resumeSerial: 0 }
+let state: AgentDockState = { open: false, initial: null, focusSerial: 0, resumeSerial: 0, floating: false }
 const listeners = new Set<() => void>()
 
 function emit() {
@@ -49,6 +52,7 @@ export function openAgentDock(detail?: AgentTargetDetail) {
 export function startOrResumeAgentSession(detail?: AgentTargetDetail) {
   const initial = detail ?? state.initial
   state = {
+    ...state,
     open: true,
     initial,
     focusSerial: state.focusSerial + 1,
@@ -57,7 +61,14 @@ export function startOrResumeAgentSession(detail?: AgentTargetDetail) {
   emit()
 }
 
+/** Pop the same mounted chat into a floating window or dock it back. */
+export function setAgentDockFloating(floating: boolean) {
+  if (state.floating === floating) return
+  state = { ...state, floating, focusSerial: state.focusSerial + 1 }
+  emit()
+}
+
 export function resetAgentDockForTests() {
-  state = { open: false, initial: null, focusSerial: 0, resumeSerial: 0 }
+  state = { open: false, initial: null, focusSerial: 0, resumeSerial: 0, floating: false }
   emit()
 }

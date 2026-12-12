@@ -6,11 +6,13 @@ import {
   Camera,
   Check,
   Copy,
+  ExternalLink,
   GitBranch,
   GitCompare,
   ImagePlus,
   Layers,
   Loader2,
+  PanelRight,
   Pencil,
   Plug,
   RotateCcw,
@@ -25,7 +27,7 @@ import { userPages } from '../fig-document'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
 import { agentAvailability, AGENT_CONNECTION_CHANGED, type AgentAvailability } from './agent-availability'
-import { applyAgentOperations, explainApplyFailure, type AgentFence } from './apply-operations'
+import { applyAgentOperations, explainApplyFailure, summarizeAgentOperations, type AgentFence } from './apply-operations'
 import { assistantStatus, cancelTurn, requestTurn, snapshotContext, type AgentTurn } from './agent-client'
 import { compareUserFile, sketchRoundTripGaps, type DesignGap } from './format-gap'
 import type { AgentTargetDetail } from './target-event'
@@ -69,6 +71,7 @@ import { useInterfacePreferences } from '../interface-preference'
 import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
+import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
@@ -138,17 +141,39 @@ type SavedSession = {
   llmMessages: LlmMessage[]
   usage: StreamUsage
   updatedAt: number
+  /** Conversations are scoped to the file they were started in. */
+  documentId: string
+}
+
+type EditDraft = {
+  rowIndex: number
+  rows: Row[]
+  llmMessages: LlmMessage[]
+  inputBefore: string
+}
+
+type LocalWritePrompt = {
+  summary: string[]
+  pageName: string
+  resolve: (allowed: boolean) => void
 }
 
 const SESSION_STORAGE_KEY = 'futureox.design-agent.sessions.v1'
-const MAX_STORED_SESSIONS = 12
+const MAX_STORED_SESSIONS = 24
 
 function loadStoredSessions(): SavedSession[] {
   try {
     const raw = window.localStorage?.getItem(SESSION_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.slice(0, MAX_STORED_SESSIONS) : []
+    if (!Array.isArray(parsed)) return []
+    // A stored conversation without a document owner cannot be assigned to a
+    // file safely. Drop it instead of showing another file's chat in this one.
+    return parsed.filter((entry): entry is SavedSession => Boolean(
+      entry && typeof entry === 'object' &&
+      typeof entry.id === 'string' && typeof entry.documentId === 'string' && entry.documentId.length > 0 &&
+      Array.isArray(entry.rows) && Array.isArray(entry.llmMessages),
+    )).slice(0, MAX_STORED_SESSIONS)
   } catch {
     return []
   }
@@ -189,7 +214,7 @@ const PERMISSION_LABELS: Record<PermissionMode, { zh: string; en: string; desc: 
   auto: { zh: '自动', en: 'Auto', desc: '自动读写画布（支持单步撤销）', descEn: 'Auto read/write canvas with single-step undo' },
 }
 
-export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, initial, onImport, active = true, focusSerial = 0, resumeSerial = 0 }: {
+export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, initial, onImport, active = true, focusSerial = 0, resumeSerial = 0, floating = false, onToggleFloating }: {
   editor: Editor
   desktop?: DesktopBridge | null
   onClose(): void
@@ -199,6 +224,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   active?: boolean
   focusSerial?: number
   resumeSerial?: number
+  floating?: boolean
+  onToggleFloating?: () => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
@@ -235,6 +262,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [mcpToolStats, setMcpToolStats] = useState({ active: 17, total: 152, externalConnected: 0 })
   const [sessionUsage, setSessionUsage] = useState<StreamUsage>({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
   const [savedSessions, setSavedSessions] = useState<SavedSession[]>(() => loadStoredSessions())
+  const savedSessionsRef = useRef<SavedSession[]>(savedSessions)
+  const [editingDraft, setEditingDraft] = useState<EditDraft | null>(null)
+  const [localWritePrompt, setLocalWritePrompt] = useState<LocalWritePrompt | null>(null)
   const [activeSkillNote, setActiveSkillNote] = useState('')
   const [taskPlan, setTaskPlan] = useState<TaskPlanState | null>(null)
   const [designChanges, setDesignChanges] = useState<DesignChangeItem[]>([])
@@ -249,11 +279,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const bridgeRef = useRef<DesignMcpBridge | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const permResolverRef = useRef<((d: 'allow' | 'allow-session' | 'deny') => void) | null>(null)
+  const writeResolverRef = useRef<((allowed: boolean) => void) | null>(null)
+  const shownDocument = useRef(editor.state.doc.id)
+  const pageDrafts = useRef<Map<string, string>>(new Map())
+  const lastTarget = useRef<string>(initial?.pageId ?? editor.state.page)
+  const docDrafts = useRef<Map<string, string>>(new Map())
   useEffect(() => () => {
     abortRef.current?.abort()
     abortRef.current = null
     permResolverRef.current?.('deny')
     permResolverRef.current = null
+    writeResolverRef.current?.(false)
+    writeResolverRef.current = null
   }, [])
   const history = useRef<string[]>([])
   const generation = useRef(0)
@@ -266,6 +303,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const target = pinned && pinnedDocument.current === snapshot.doc.id ? pinned : snapshot.page
   const page = useMemo(() => userPages(snapshot.doc).find(item => item.id === target), [snapshot.doc, target])
   const followingCurrent = target === snapshot.page
+  const visibleSessions = useMemo(
+    () => savedSessions.filter(item => item.documentId === snapshot.doc.id),
+    [savedSessions, snapshot.doc.id],
+  )
   const nodes = snapshot.doc.nodes
   const knownNodeIds = useMemo(() => ({ has: (id: string) => Object.hasOwn(nodes, id) }), [nodes])
   const slashMatches = useMemo(() => filterSlashCommands(input), [input])
@@ -325,6 +366,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }, [desktop])
 
   useEffect(() => {
+    if (!active) return
+    if (peekImageAssistantRequest()) setSettingsOpen('images')
+    return subscribeImageAssistant(() => setSettingsOpen('images'))
+  }, [active])
+
+  useEffect(() => {
     if (!active || !desktop?.designAgent) return undefined
     let live = true
     let request = 0
@@ -348,7 +395,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return () => { live = false; window.removeEventListener(AGENT_CONNECTION_CHANGED, refresh) }
   }, [active, desktop])
 
-  const persistCurrentSession = useCallback((nextRows: Row[], nextUsage: StreamUsage) => {
+  const commitSavedSessions = useCallback((next: SavedSession[]) => {
+    const bounded = next.slice(0, MAX_STORED_SESSIONS)
+    savedSessionsRef.current = bounded
+    saveStoredSessions(bounded)
+    setSavedSessions(bounded)
+  }, [])
+
+  const persistCurrentSession = useCallback((nextRows: Row[], nextUsage: StreamUsage, documentId = editor.state.doc.id) => {
     if (!nextRows.length) return
     const firstUser = nextRows.find(r => r.role === 'user')?.text || '设计对话'
     const entry: SavedSession = {
@@ -358,13 +412,76 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       llmMessages: llmMessages.current,
       usage: nextUsage,
       updatedAt: Date.now(),
+      documentId,
     }
-    setSavedSessions(prev => {
-      const next = [entry, ...prev.filter(s => s.id !== entry.id)].slice(0, MAX_STORED_SESSIONS)
-      saveStoredSessions(next)
-      return next
-    })
-  }, [])
+    commitSavedSessions([entry, ...savedSessionsRef.current.filter(s => s.id !== entry.id)])
+  }, [commitSavedSessions, editor])
+
+  // Switching files must never reuse the previous file's chat. Persist the
+  // conversation under the document that owns it, then restore (or start) the
+  // conversation for the newly active document.
+  useEffect(() => {
+    const documentId = snapshot.doc.id
+    if (shownDocument.current === documentId) return
+    const previousDocument = shownDocument.current
+    const previousSession = session.current
+    if (rows.length > 0) persistCurrentSession(rows, sessionUsage, previousDocument)
+    if (input) pageDrafts.current.set(target, input)
+    generation.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+    if (permResolverRef.current) {
+      permResolverRef.current('deny')
+      permResolverRef.current = null
+    }
+    if (writeResolverRef.current) {
+      writeResolverRef.current(false)
+      writeResolverRef.current = null
+    }
+    shownDocument.current = documentId
+    docDrafts.current.set(previousDocument, input)
+    const restored = savedSessionsRef.current
+      .filter(item => item.documentId === documentId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    session.current = restored?.id ?? `page-${crypto.randomUUID()}`
+    llmMessages.current = restored?.llmMessages ?? []
+    setRows(restored?.rows ?? [])
+    setSessionUsage(restored?.usage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
+    setInput(docDrafts.current.get(documentId) ?? '')
+    setPinned(null)
+    pinnedDocument.current = documentId
+    setEditingDraft(null)
+    setLocalWritePrompt(null)
+    setActor('')
+    setError('')
+    setFailurePrompt(null)
+    setPendingPermission(null)
+    setPendingQueue([])
+    setAttachments([])
+    setUnsupportedDiagnostic(null)
+    setGaps([])
+    setGapLabel('')
+    setActiveSkillNote('')
+    setTaskPlan(null)
+    setDesignChanges([])
+    setShowChanges(false)
+    setBusy(false)
+    pageDrafts.current.clear()
+    lastTarget.current = snapshot.page
+    void cancelTurn(desktop, endpoint, previousSession)
+  }, [snapshot.doc.id])
+
+  // Save an unsent draft when the page target changes; restore that page's
+  // draft if it exists. The explicit page-AI entry below still controls which
+  // prefilled prompt is shown for a page with no user draft.
+  useEffect(() => {
+    const previous = lastTarget.current
+    if (previous === target) return
+    if (input) pageDrafts.current.set(previous, input)
+    lastTarget.current = target
+    const draft = pageDrafts.current.get(target)
+    if (draft !== undefined) setInput(draft)
+  }, [target])
 
   const selectCanvasNode = useCallback((nodeId: string) => {
     if (!editor.state.doc.nodes[nodeId]) {
@@ -483,12 +600,19 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
   const freshConversation = useCallback(() => {
     const previous = session.current
+    // Keep the finished conversation in this file's history instead of
+    // dropping it when a new conversation starts.
+    if (rows.length > 0) persistCurrentSession(rows, sessionUsage)
     generation.current += 1
     abortRef.current?.abort()
     abortRef.current = null
     if (permResolverRef.current) {
       permResolverRef.current('deny')
       permResolverRef.current = null
+    }
+    if (writeResolverRef.current) {
+      writeResolverRef.current(false)
+      writeResolverRef.current = null
     }
     session.current = `page-${crypto.randomUUID()}`
     history.current = []
@@ -511,8 +635,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setShowChanges(false)
     setSessionUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setBusy(false)
+    setEditingDraft(null)
+    setLocalWritePrompt(null)
+    pageDrafts.current.delete(target)
+    lastTarget.current = target
     void cancelTurn(desktop, endpoint, previous)
-  }, [desktop, endpoint])
+  }, [desktop, endpoint, persistCurrentSession, rows, sessionUsage, target])
 
   const executeSlashCommand = useCallback(async (raw: string): Promise<boolean> => {
     const parsed = parseSlashInput(raw)
@@ -824,6 +952,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       permResolverRef.current = null
       setPendingPermission(null)
     }
+    if (writeResolverRef.current) {
+      writeResolverRef.current(false)
+      writeResolverRef.current = null
+      setLocalWritePrompt(null)
+    }
     setPendingQueue([])
     void cancelTurn(desktop, endpoint, session.current)
   }, [desktop, endpoint])
@@ -838,10 +971,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return Boolean(endpoint)
   }, [activeProvider, availability?.tone, desktop, endpoint])
 
+  const requestLocalWriteConfirmation = useCallback((summary: string[], pageName: string) => new Promise<boolean>(resolve => {
+    writeResolverRef.current = resolve
+    setLocalWritePrompt({ summary, pageName, resolve })
+  }), [])
+
+  const decideLocalWrite = useCallback((allowed: boolean) => {
+    const resolver = writeResolverRef.current
+    writeResolverRef.current = null
+    setLocalWritePrompt(null)
+    resolver?.(allowed)
+  }, [])
+
   const send = useCallback(async (
     message: string,
     pageId = target,
-    options?: { useLocalRules?: boolean; images?: ToolExecutionImage[] },
+    options?: { useLocalRules?: boolean; images?: ToolExecutionImage[]; editCut?: { rows: Row[]; llmMessages: LlmMessage[] } },
   ) => {
     const text = message.trim()
     if (!text) return
@@ -877,6 +1022,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const layerContext = buildLayerContextBlock(editor.state.doc, editor.state.selection, referencedIds, uiMode)
     const contextPrefix = layerContext ? `${layerContext}\n` : ''
     const effectiveMessage = `${skillPrefix}${contextPrefix}${text}`
+    const editCut = options?.editCut
+
+    if (editCut) {
+      llmMessages.current = editCut.llmMessages
+      setEditingDraft(null)
+    }
+    pageDrafts.current.delete(pageId)
 
     setBusy(true)
     setError('')
@@ -895,7 +1047,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       abortRef.current = controller
 
       setRows(current => [
-        ...current,
+        ...(editCut ? editCut.rows : current),
         { id: userRowId, role: 'user', text, ...(pendingImages.length ? { images: pendingImages } : {}) },
         { id: agentRowId, role: 'agent', text: '', reasoning: '', tools: [], streaming: true },
       ])
@@ -1040,6 +1192,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     // Legacy / local-rules synchronous turn path (preserves 100% of existing lifecycle & availability behavior)
     const context = snapshotContext(editor, pageId, text)
     const fence: AgentFence = { documentId: context.document_id, session: context.session, revision: context.revision }
+    const baseRows = editCut?.rows
+    const finishLocalRows = (turn: AgentTurn, extra?: Row[]) => {
+      setRows(current => {
+        const updated = rowsFrom(turn, baseRows ?? current)
+        const withExtra = extra?.length ? [...updated, ...extra] : updated
+        persistCurrentSession(withExtra, sessionUsage)
+        return withExtra
+      })
+    }
     try {
       const turn = await requestTurn(desktop, endpoint, {
         session_id: sessionId,
@@ -1054,10 +1215,43 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         setActor(assistantStatus(turn.assistant, turn.failure))
         setError(turn.failure.message)
         setFailurePrompt({ message: text, pageId })
-        setRows(current => rowsFrom(turn, current))
+        setRows(current => {
+          const updated = rowsFrom(turn, baseRows ?? current)
+          persistCurrentSession(updated, sessionUsage)
+          return updated
+        })
         return
       }
       if (turn.operations.length) {
+        const plannedChanges = summarizeAgentOperations(editor, turn.operations)
+        if (permissionMode === 'plan') {
+          // Plan mode is a read-only preview. Never submit the batch, so node
+          // properties, the current page and the undo stack stay untouched.
+          setActor(assistantStatus(turn.assistant, null))
+          finishLocalRows(turn, [{
+            id: `plan-${crypto.randomUUID()}`,
+            role: 'plan',
+            text: `规划模式（只读，画布没有写入）：\n${plannedChanges.map(line => `· ${line}`).join('\n')}`,
+          }])
+          return
+        }
+        if (permissionMode === 'ask') {
+          const allowed = await requestLocalWriteConfirmation(plannedChanges, page?.name || pageId)
+          if (ticket !== generation.current) return
+          if (!allowed) {
+            setActor(assistantStatus(turn.assistant, null))
+            setRows(current => {
+              const updated = rowsFrom(turn, baseRows ?? current)
+              const cancelled: Row[] = [
+                ...updated,
+                { id: `cancelled-${crypto.randomUUID()}`, role: 'agent', text: '已取消写入，画布保持不变。' },
+              ]
+              persistCurrentSession(cancelled, sessionUsage)
+              return cancelled
+            })
+            return
+          }
+        }
         const beforeSnap = captureCanvasSnapshot(editor)
         const applied = await applyAgentOperations(editor, turn.operations, turn.skills.includes('detail-adjust') ? '细节调整' : '一键出图', turn.mutationId, fence)
         if (ticket !== generation.current) return
@@ -1065,7 +1259,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           const reason = explainApplyFailure(applied.error)
           setError(reason)
           setActor('')
-          setRows(current => [...current, { id: `user-${crypto.randomUUID()}`, role: 'user', text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent', text: reason }])
+          setRows(current => {
+            const updated = [...(baseRows ?? current), { id: `user-${crypto.randomUUID()}`, role: 'user' as const, text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent' as const, text: reason }]
+            persistCurrentSession(updated, sessionUsage)
+            return updated
+          })
           return
         }
         const diff = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor, false), 'local-rules')
@@ -1073,10 +1271,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }
       if (ticket !== generation.current) return
       setActor(assistantStatus(turn.assistant, null))
-      setRows(current => rowsFrom(turn, current))
+      setRows(current => {
+        const updated = rowsFrom(turn, baseRows ?? current)
+        persistCurrentSession(updated, sessionUsage)
+        return updated
+      })
       const failed = !turn.operations.length ? turn.items.find(item => String(item.type) === 'McpToolCall' && String(item.status) === 'Failed') : undefined
       if (failed) setError(String(failed.error || turn.summary || '操作没有执行'))
-      if (turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
+      if (permissionMode !== 'plan' && turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
         pinnedDocument.current = editor.state.doc.id
         setPinned(turn.targetPageId)
       }
@@ -1086,7 +1288,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     } finally {
       if (ticket === generation.current) setBusy(false)
     }
-  }, [activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, permissionMode, persistCurrentSession, selectedModel, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, target, uiMode, useKnowledgeBase])
+  }, [activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, selectedModel, sessionUsage, target, uiMode, useKnowledgeBase])
+
+  const submitComposer = (text: string, pageId = target) => {
+    if (editingDraft) {
+      void send(text, pageId, { editCut: { rows: editingDraft.rows, llmMessages: editingDraft.llmMessages } })
+      return
+    }
+    void send(text, pageId)
+  }
 
   // Auto-dispatch next pending queued message once the current turn finishes
   useEffect(() => {
@@ -1100,20 +1310,36 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   useEffect(() => {
     if (!initial?.pageId || appliedTarget.current === initial) return
     appliedTarget.current = initial
-    pinnedDocument.current = editor.state.doc.id
     if (!editor.state.doc.pages.some(item => item.id === initial.pageId)) {
+      pinnedDocument.current = editor.state.doc.id
       setPinned(initial.pageId)
       setError('指定的页面不在当前文档中')
       return
     }
+    const previous = initial.previousPageId ?? lastTarget.current
+    if (previous !== initial.pageId) {
+      if (input) pageDrafts.current.set(previous, input)
+      lastTarget.current = initial.pageId
+    }
+    pinnedDocument.current = editor.state.doc.id
     setPinned(initial.pageId)
-    if (!initial.prompt) return
-    if (initial.send === false) setInput(initial.prompt)
-    else void send(initial.prompt, initial.pageId)
+    if (initial.send === false) {
+      const draft = pageDrafts.current.get(initial.pageId)
+      if (draft !== undefined) {
+        // A page entry never overwrites text the user already wrote for this page.
+        setInput(draft)
+      } else if (previous !== initial.pageId || !input.trim()) {
+        setInput(initial.prompt || '')
+      }
+      queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
+      return
+    }
+    if (initial.prompt) void send(initial.prompt, initial.pageId)
+    else queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
   }, [initial])
 
   const loadSession = (saved: SavedSession) => {
-    if (busy) return
+    if (busy || saved.documentId !== editor.state.doc.id) return
     generation.current += 1
     session.current = saved.id
     llmMessages.current = saved.llmMessages || []
@@ -1122,14 +1348,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setError('')
     setFailurePrompt(null)
     setTaskPlan(null)
+    setEditingDraft(null)
+    setInput('')
+    // Make this the most recent conversation for the file so switching away
+    // and back restores the conversation the user was last reading.
+    commitSavedSessions([
+      { ...saved, updatedAt: Date.now() },
+      ...savedSessionsRef.current.filter(item => item.id !== saved.id),
+    ])
   }
 
   useEffect(() => {
     if (!active) return
     if (resumeSerial > 0 && resumeSerial !== lastResumeSerial.current) {
       lastResumeSerial.current = resumeSerial
-      if (!busy && rows.length === 0 && savedSessions.length > 0) {
-        loadSession(savedSessions[0])
+      if (!busy && rows.length === 0 && visibleSessions.length > 0) {
+        loadSession(visibleSessions[0])
       }
       queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
     }
@@ -1137,7 +1371,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       lastFocusSerial.current = focusSerial
       queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
     }
-  }, [active, busy, focusSerial, resumeSerial, rows.length, savedSessions])
+  }, [active, busy, focusSerial, resumeSerial, rows.length, visibleSessions])
 
   const copyRowText = (row: Row) => {
     void navigator.clipboard?.writeText(row.text).catch(() => {})
@@ -1159,14 +1393,45 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         seenUsers += 1
       }
     }
-    llmMessages.current = llmMessages.current.slice(0, cutIdx)
-    setRows(keptRows)
+    // Do not mutate the visible conversation until the edited prompt is
+    // actually submitted. The snapshot can be restored without loss.
+    setEditingDraft({
+      rowIndex,
+      rows: keptRows,
+      llmMessages: llmMessages.current.slice(0, cutIdx),
+      inputBefore: input,
+    })
     setInput(targetRow.text)
     setError('')
+    setCursorPos(targetRow.text.length)
+    queueMicrotask(() => {
+      const el = composerRef.current
+      if (!el) return
+      el.focus({ preventScroll: true })
+      el.setSelectionRange(targetRow.text.length, targetRow.text.length)
+    })
+  }
+
+  const cancelEditingDraft = () => {
+    const draft = editingDraft
+    if (!draft) return
+    setEditingDraft(null)
+    setInput(draft.inputBefore)
+    setError('')
+    queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
+  }
+
+  const dismissEntry = () => {
+    if (localWritePrompt) { decideLocalWrite(false); return }
+    if (editingDraft) { cancelEditingDraft(); return }
+    if (input) pageDrafts.current.set(target, input)
+    onClose()
+    queueMicrotask(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true }))
   }
 
   const regenerateFromRow = (rowIndex: number) => {
     if (busy) return
+    setEditingDraft(null)
     let userIdx = -1
     for (let i = rowIndex - 1; i >= 0; i -= 1) {
       if (rows[i].role === 'user') { userIdx = i; break }
@@ -1210,15 +1475,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       llmMessages: forkedMessages,
       usage: { ...sessionUsage },
       updatedAt: Date.now(),
+      documentId: editor.state.doc.id,
     }
     session.current = forkedId
     llmMessages.current = forkedMessages
     setRows(slicedRows)
-    setSavedSessions(prev => {
-      const next = [forked, ...prev].slice(0, MAX_STORED_SESSIONS)
-      saveStoredSessions(next)
-      return next
-    })
+    setEditingDraft(null)
+    commitSavedSessions([forked, ...savedSessionsRef.current.filter(item => item.id !== forked.id)])
   }
 
   const handleLogScroll = () => {
@@ -1288,7 +1551,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       : `${followingCurrent ? '默认改' : '将修改'}「${page.name}」。${tr('点名其他页面时，助手会改那一页。')}`
 
   return (
-    <aside className="design-agent-panel" aria-label={tr('设计助手')}>
+    <aside className="design-agent-panel" aria-label={tr('设计助手')} onKeyDown={event => {
+      if (event.key !== 'Escape' || settingsOpen || lightboxSrc || event.defaultPrevented) return
+      // Escape inside an open slash/@ palette closes only that palette.
+      if (slashMatches.length > 0 || mentionMatches.length > 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      dismissEntry()
+    }}>
       <header className="design-agent-header">
         <h2>
           <Sparkles size={14} />
@@ -1303,13 +1573,29 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         >
           <Settings size={13} />
         </button>
+        {onToggleFloating && (
+          <button
+            type="button"
+            className="nomi-header-icon-btn"
+            aria-label={floating
+              ? (locale === 'en' ? 'Dock assistant back to the sidebar' : '将设计助手停靠回侧栏')
+              : (locale === 'en' ? 'Pop out assistant to a floating window' : '将设计助手弹出为浮动窗口')}
+            title={floating
+              ? (locale === 'en' ? 'Dock to sidebar' : '停靠回侧栏')
+              : (locale === 'en' ? 'Pop out' : '弹出为浮动窗口')}
+            aria-pressed={floating}
+            onClick={onToggleFloating}
+          >
+            {floating ? <PanelRight size={13} /> : <ExternalLink size={13} />}
+          </button>
+        )}
         <button type="button" onClick={freshConversation}>{tr('新对话')}</button>
         <button type="button" aria-pressed="true" onClick={onClose}>{tr('切换')}</button>
       </header>
 
-      {savedSessions.length > 1 && (
+      {visibleSessions.length > 1 && (
         <div className="nomi-session-bar" aria-label="历史对话">
-          {savedSessions.slice(0, 6).map(item => (
+          {visibleSessions.slice(0, 6).map(item => (
             <button
               key={item.id}
               type="button"
@@ -1338,6 +1624,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </button>
           </>
         )}
+      </p>
+      <p className="design-agent-context" data-selection-count={snapshot.selection.length}>
+        {snapshot.selection.length > 0
+          ? (locale === 'en'
+            ? `Selection: ${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` +${snapshot.selection.length - 3}` : ''} — included as context when you send.`
+            : `当前选区：${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` 等 ${snapshot.selection.length} 个图层` : ''}；发送时会附带图层上下文。`)
+          : (locale === 'en'
+            ? `No layer selected — questions use the current page${page ? ` “${page.name}”` : ''}.`
+            : `未选择图层，将使用当前页${page ? `「${page.name}」` : ''}作为上下文。`)}
       </p>
       {actor && <p className="design-agent-actor" role="status">{tr(actor)}</p>}
 
@@ -1539,16 +1834,46 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         {!!gaps.length && <ul>{gaps.map(gap => <li key={`${gap.code}-${gap.detail}`}>{tr(gap.detail)}</li>)}</ul>}
       </details>
 
-      <form className="design-agent-composer" onSubmit={event => { event.preventDefault(); void send(input) }}>
+      <form className="design-agent-composer" onSubmit={event => { event.preventDefault(); submitComposer(input) }}>
         <div className="design-ai-actions">
-          <button type="button" disabled={busy} onClick={() => void send(input.trim() || tr('一键出图：做一个可编辑的产品落地页，标题、副标题和三个卖点'))}>{tr('一键出图')}</button>
-          <button type="button" disabled={busy} onClick={() => void send(input.trim() || tr('细节调整：把这一页的标题对比加强，圆角 20'))}>{tr('细节调整')}</button>
+          <button type="button" disabled={busy} onClick={() => submitComposer(input.trim() || tr('一键出图：做一个可编辑的产品落地页，标题、副标题和三个卖点'))}>{tr('一键出图')}</button>
+          <button type="button" disabled={busy} onClick={() => submitComposer(input.trim() || tr('细节调整：把这一页的标题对比加强，圆角 20'))}>{tr('细节调整')}</button>
           {activeSkillNote && (
             <button type="button" className="nomi-pill-btn is-active" onClick={() => setActiveSkillNote('')}>
               技能：{activeSkillNote} ×
             </button>
           )}
         </div>
+
+        {editingDraft && (
+          <div className="nomi-edit-banner" role="status">
+            <Pencil size={12} />
+            <span>{locale === 'en' ? 'Editing the next resend — the current conversation stays until you send.' : '正在编辑将重发的消息；发送前当前对话保持不变。'}</span>
+            <button type="button" className="nomi-pending-cancel" onClick={cancelEditingDraft}>
+              {locale === 'en' ? 'Cancel' : '取消编辑'}
+            </button>
+          </div>
+        )}
+
+        {localWritePrompt && (
+          <div className="nomi-write-confirm" role="alertdialog" aria-label={locale === 'en' ? 'Confirm canvas write' : '确认写入画布'}>
+            <div className="nomi-write-confirm-head">
+              <Shield size={14} />
+              <strong>{locale === 'en' ? `Confirm changes to “${localWritePrompt.pageName}”` : `确认修改「${localWritePrompt.pageName}」`}</strong>
+            </div>
+            <ul>
+              {localWritePrompt.summary.map((line, index) => <li key={index}>{line}</li>)}
+            </ul>
+            <div className="nomi-write-confirm-actions">
+              <button type="button" className="nomi-pending-cancel" autoFocus onClick={() => decideLocalWrite(false)}>
+                {locale === 'en' ? 'Cancel' : '取消，不写入'}
+              </button>
+              <button type="button" className="primary" onClick={() => decideLocalWrite(true)}>
+                {locale === 'en' ? 'Allow and write' : '允许并写入'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div
           className={`nomi-composer-box${dragOver ? ' is-dragover' : ''}`}
@@ -1673,8 +1998,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             value={input}
             maxLength={4000}
             onChange={event => {
-              setInput(event.target.value)
-              setCursorPos(event.target.selectionStart ?? event.target.value.length)
+              const value = event.target.value
+              setInput(value)
+              pageDrafts.current.set(target, value)
+              setCursorPos(event.target.selectionStart ?? value.length)
               setSlashIndex(0)
               setMentionIndex(0)
             }}
@@ -1685,6 +2012,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               if (items && items.length > 0) addImageFiles(items)
             }}
             onKeyDown={event => {
+              if (event.key === 'Escape' && slashMatches.length === 0 && mentionMatches.length === 0) {
+                event.preventDefault()
+                event.stopPropagation()
+                dismissEntry()
+                return
+              }
               if (slashMatches.length > 0 && !busy) {
                 if (event.key === 'ArrowDown') {
                   event.preventDefault()
@@ -1736,7 +2069,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               }
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
-                void send(input)
+                submitComposer(input)
               }
             }}
             placeholder={busy

@@ -15,7 +15,7 @@ test('the page AI control appears on hover and targets that page', async () => {
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  const seen: Array<{ pageId?: string; prompt?: string; send?: boolean }> = []
+  const seen: Array<{ pageId?: string; prompt?: string; send?: boolean; previousPageId?: string }> = []
   const onTarget = (event: Event) => seen.push((event as CustomEvent).detail)
   window.addEventListener(AGENT_TARGET_EVENT, onTarget)
   await act(async () => { root!.render(<PageList editor={editor} onRename={() => {}} />) })
@@ -25,8 +25,9 @@ test('the page AI control appears on hover and targets that page', async () => {
   expect(listToggle.getAttribute('aria-expanded')).toBe('true')
   const row = document.querySelector<HTMLElement>('.page-row')!
   const button = row.querySelector<HTMLButtonElement>('.page-ai')!
-  expect(button.getAttribute('aria-hidden')).toBe('true')
-  expect(button.tabIndex).toBe(-1)
+  // Keyboard users can always reach this entry; hover only changes visibility.
+  expect(button.hasAttribute('aria-hidden')).toBe(false)
+  expect(button.tabIndex).toBe(0)
   expect(button.classList.contains('visible')).toBe(false)
   await act(async () => { row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
   expect(button.hasAttribute('aria-hidden')).toBe(false)
@@ -35,6 +36,7 @@ test('the page AI control appears on hover and targets that page', async () => {
   await act(async () => { button.click() })
   expect(document.querySelector('.page-ai-pop')).toBeNull()
   expect(seen[0]?.pageId).toBe(editor.state.page)
+  expect(seen[0]?.previousPageId).toBe(editor.state.page)
   expect(seen[0]?.prompt).toContain('细节调整')
   expect(seen[0]?.send).toBe(false)
   window.removeEventListener(AGENT_TARGET_EVENT, onTarget)
