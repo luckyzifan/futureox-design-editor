@@ -1,5 +1,7 @@
 import type { Editor } from './engine'
-import { apply, inverse } from './geometry'
+import { parsePickerColor } from './color-field'
+import { apply, inverse, multiply, translate } from './geometry'
+import { kernelBounds } from './kernel/picking'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 import type { PrototypeAction } from './prototype'
 
@@ -205,7 +207,7 @@ function plainPathStroke(layer: DesignNode) {
   if (layer.kind !== 'vector' || !layer.network || !layer.visible || layer.opacity !== 1 || layer.blend !== 'normal' ||
       layer.children.length || layer.fills.some(fill => fill.visible) || layer.effects.length || layer.mask || layer.maskChain || layer.clip ||
       layer.component || layer.instance || layer.instanceOrigin || layer.connector || layer.repeat || layer.spatial ||
-      layer.vectorGeometry || layer.vectorBrush || layer.pathOffset !== undefined || layer.sizing ||
+      layer.vectorGeometry || layer.vectorBrush || layer.dynamicStroke || layer.pathOffset !== undefined || layer.sizing ||
       layer.cornerRadius !== undefined || layer.radii.some(radius => radius !== 0) || layer.smoothing !== 0 ||
       Object.keys(layer.bindings ?? {}).some(key => !key.startsWith('sketch')) || Object.keys(layer.styleRefs ?? {}).length ||
       Object.keys(layer.variableModes ?? {}).length)
@@ -214,9 +216,14 @@ function plainPathStroke(layer: DesignNode) {
   if (layer.strokes.length !== 1 || !stroke.visible || stroke.width <= 0 || stroke.align !== 'center' ||
       stroke.dash.trim() || stroke.widthProfile?.length ||
       (stroke.startMarker && stroke.startMarker !== 'none') || (stroke.endMarker && stroke.endMarker !== 'none') ||
-      stroke.paint.kind !== 'solid' || !stroke.paint.visible || stroke.paint.opacity !== 1 || stroke.paint.blend !== 'normal' ||
-      !/^#[0-9a-f]{6}(?:ff)?$/i.test(stroke.paint.color))
+      stroke.paint.kind !== 'solid' || !stroke.paint.visible || stroke.paint.opacity !== 1 || stroke.paint.blend !== 'normal')
     return
+  // Native Sketch paints can carry full-precision RGB in an explicit color space.
+  // Keep the authored value for rendering and for the matching-stroke check.
+  if (!/^#[0-9a-f]{6}(?:ff)?$/i.test(stroke.paint.color)) {
+    const color = parsePickerColor(stroke.paint.color)
+    if (!color?.editable || (color.alpha ?? 1) !== 1) return
+  }
   return stroke
 }
 
@@ -308,7 +315,7 @@ function planJoin(editor: Editor) {
     }
   }
   if (!match) return
-  const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point !== undefined))
+  const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point != null))
   const points = [...upperNetwork.vertices, ...handles]
   // Compare both control handles and anchors in the common parent space.
   if (points.some(point => !closePoint(apply(bottom.transform, shift(point)), apply(top.transform, point))) ||
@@ -362,14 +369,30 @@ export function joinSelectionPaths(editor: Editor): boolean {
     edges: append ? [...lower.edges, ...bridge, ...mapped] : [...mapped, ...bridge, ...lower.edges],
     ...(Object.keys(curveModes).length ? { curveModes } : {}),
   }
+  // The authored frame must include both sides of the new path. Measure the
+  // actual curve in the retained layer's basis and keep its world pose.
+  const bindings = { ...bottom.bindings }
+  delete bindings.sketchNormalizedCoordinates
+  const box = kernelBounds({ ...bottom, network, bindings })
+  if (!box) return false
+  const local = (point: Point) => ({ x: point.x - box.x, y: point.y - box.y })
+  const fitted: Network = {
+    ...network,
+    vertices: network.vertices.map(vertex => ({ ...vertex, ...local(vertex) })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: local(edge.c1) } : {}),
+      ...(edge.c2 ? { c2: local(edge.c2) } : {}),
+    })),
+  }
   const result = editor.change('连接路径', doc => {
     const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(item => item.id === page)!.children
     const retained = doc.nodes[bottom.id]
-    retained.network = network
-    if (retained.bindings?.sketchNormalizedCoordinates) {
-      delete retained.bindings.sketchNormalizedCoordinates
-      if (!Object.keys(retained.bindings).length) delete retained.bindings
-    }
+    retained.network = fitted
+    retained.width = Math.max(0.01, box.width)
+    retained.height = Math.max(0.01, box.height)
+    retained.transform = multiply(bottom.transform, translate(box.x, box.y))
+    retained.bindings = Object.keys(bindings).length ? bindings : undefined
     const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
     if (metadata && top.id in metadata) delete metadata[top.id]
     siblings.splice(siblings.indexOf(top.id), 1)

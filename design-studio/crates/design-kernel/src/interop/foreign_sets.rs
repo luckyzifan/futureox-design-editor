@@ -55,6 +55,7 @@ pub(super) fn export_pages(doc: &Document) -> (Vec<&Page>, usize) {
 pub(super) fn remember_library_sources(
     doc: &mut Document,
     pages: &BTreeMap<String, Value>,
+    identities: &super::SketchIdentities<'_>,
 ) -> Result<()> {
     let mut pending: Vec<&Value> = pages.values().collect();
     while let Some(layer) = pending.pop() {
@@ -65,10 +66,8 @@ pub(super) fn remember_library_sources(
             }
             continue;
         }
-        let id = layer
-            .pointer("/userInfo/com.futureox.design-kernel/originalId")
-            .and_then(Value::as_str)
-            .or_else(|| layer["do_objectID"].as_str())
+        let id = identities
+            .resolve(layer, super::native_id(layer))
             .ok_or_else(|| Error::MissingPart("Sketch library component ID".into()))?;
         let n = doc.nodes.get_mut(id).ok_or_else(|| {
             Error::Unsupported("Cannot identify the original Sketch library component".into())
