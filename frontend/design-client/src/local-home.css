@@ -27,10 +27,11 @@
 .local-home-sidebar button { min-height: 36px; border: 1px solid transparent; border-radius: 6px; }
 .local-home-sidebar button:not(:disabled):not([aria-current]):hover { background: var(--workspace-hover); }
 .local-home-content header > button, .local-home-actions button, .local-home-filter > button { height: 36px; min-height: 36px; border: 1px solid var(--workspace-border); border-radius: 6px; padding: 0 12px; color: var(--workspace-text); background: var(--workspace-panel); }
-.local-home-content header > div { min-width: 0; }
-.local-home-content header > button {
+.local-home-content header > div { flex: 0 0 auto; max-width: 100%; }
+.local-home-content header > button { min-width: 0; max-width: 100%; }
+.local-home-content header > button > span {
+  display: block;
   min-width: 0;
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

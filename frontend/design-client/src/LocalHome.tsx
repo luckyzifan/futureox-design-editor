@@ -149,7 +149,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     <button type="button" disabled={working || (ready && busy)} onClick={onSettings}><Settings size={16}/>{text.settingsTitle}</button></nav>
    <p>{text.localIdentityNote}</p>
   </aside>
-  <div className="local-home-content"><header><div><h1>{text.recentDesignsTitle}</h1><p>{savedWhere}</p></div><button type="button" disabled={disabled} title={continueLabel} onClick={continueEditing}>{continueLabel}</button></header>
+  <div className="local-home-content"><header><div><h1>{text.recentDesignsTitle}</h1><p>{savedWhere}</p></div><button type="button" disabled={disabled} title={continueLabel} onClick={continueEditing}><span>{continueLabel}</span></button></header>
    {layoutEntry && <div className="local-home-layout-choice">
     <span>{locale === 'en' ? 'Workspace layout' : '工作区布局'}</span>
     <UiModeSwitch disabled={busy || working} />
