@@ -8,6 +8,7 @@ import { NumberField } from './fields'
 import { UnitNumberField } from './UnitNumberField'
 import { translateVertices } from './utility-tools'
 import { commitPendingEdits } from './pending-edits'
+import { SKETCH_POINT_SNAP_STEPS } from './canvas-view'
 import { sketchFrameDistance } from './sketch-frame-distance'
 import { usePropertyText } from './property-interface-messages'
 import { vectorNetworkStats, vertexDegree } from './vector-editing-depth'
@@ -69,7 +70,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
       </div></>}
     <h4>{en ? 'Snapping' : '吸附'}</h4>
     <div className="sketch-point-options" role="group" aria-label={en ? 'Snap points' : '点吸附'}>
-      {([0, 1, 0.5, 0.25] as const).map((value, i) => {
+      {SKETCH_POINT_SNAP_STEPS.map((value, i) => {
         const label = (en ? ['No snapping','Full pixel','Half pixel','Quarter pixel']
           : ['没有像素对齐','对齐全像素','对齐半像素','对齐四分之一像素'])[i]
         return <button type="button" key={value} aria-label={label} title={label} aria-pressed={snap === value}

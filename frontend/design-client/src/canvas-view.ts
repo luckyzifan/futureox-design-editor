@@ -93,6 +93,9 @@ export function rotateNode(n: DesignNode, degrees: number, b = localBounds(n)) {
 export function rotateNodeAround(n: DesignNode, degrees: number, pivot: Point) {
   n.transform = multiply(around(pivot, rotate(degrees - rotationDegrees(n))), n.transform)
 }
+
+/** Ordered as the Sketch inspector buttons and Option+1 through Option+4. */
+export const SKETCH_POINT_SNAP_STEPS = [0, 1, 0.5, 0.25] as const
 /** Pixel-grid snap for a vector point. Control suspends it only once the
  * pixel grid is drawn at this zoom. Layer move and resize keep their own rule
  * and do not use this vector exception. */
