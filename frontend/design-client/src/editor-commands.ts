@@ -631,11 +631,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         fitEditorCamera(editor, { width, height }, command === 'zoom-selection', uiMode)
       } else {
         const hasExplicitAnchor = Boolean(options.zoomAnchor && Number.isFinite(options.zoomAnchor.x) && Number.isFinite(options.zoomAnchor.y))
+        const sketchStep = uiMode === 'sketch' && command !== 'zoom-100'
         const inset = sketchToolbarInset(uiMode)
-        const selectionBox = !hasExplicitAnchor ? selectionCameraBox(editor) : undefined
+        const selectionBox = !hasExplicitAnchor && !sketchStep ? selectionCameraBox(editor) : undefined
         const targetBox = command === 'zoom-100' && !hasExplicitAnchor ? (selectionBox ?? pageCameraBox(editor)) : undefined
         const anchor = hasExplicitAnchor
           ? options.zoomAnchor!
+          : sketchStep ? { x: width / 2, y: height / 2 }
           : (() => {
             if (command !== 'zoom-100' && selectionBox && boundsVisibleInViewport(selectionBox, view, width, height, inset)) {
               const cx = (selectionBox.x + selectionBox.width / 2) * view.zoom + view.x
@@ -644,7 +646,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             }
             return { x: width / 2, y: (inset + height) / 2 }
           })()
-        let next = zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1), anchor)
+        let next = zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1, uiMode), anchor)
         if (command === 'zoom-100' && targetBox && !boundsVisibleInViewport(targetBox, next, width, height, inset)) {
           next = {
             zoom: 1,
