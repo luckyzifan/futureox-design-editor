@@ -328,14 +328,14 @@ test('drawing and deleting inside a large Sketch board save across native root r
  await act(async()=>button('保存修改').click())
  const first=sceneCommit.mock.calls[0][0]
  expect(first).toMatchObject({key:'1:0',expectedRevision:0})
- expect(JSON.parse(first.json).subtree[board.id].children).toEqual([child.id,inserted])
+ expect(JSON.parse(first.json).nodePatches[board.id]).toEqual({set:{children:[child.id,inserted]}})
  expect(JSON.parse(first.json).subtree[inserted]).toMatchObject({kind:'rectangle',width:26})
  await act(async()=>{editor.select([inserted]);editor.remove()})
  await act(async()=>button('保存修改').click())
  const second=sceneCommit.mock.calls[1][0]
  expect(second).toMatchObject({key:'1:7',expectedRevision:1})
  expect(JSON.parse(second.json).subtree[inserted]).toBeNull()
- expect(JSON.parse(second.json).subtree[board.id].children).toEqual([child.id])
+ expect(JSON.parse(second.json).nodePatches[board.id]).toEqual({set:{children:[child.id]}})
  expect(editor.authoredDocument.nodes[inserted]).toBeUndefined()
  expect(document.querySelector('[role=alert]')).toBeNull()
 })

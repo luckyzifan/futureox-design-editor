@@ -153,7 +153,8 @@ test('a complete source root emits insert and delete deltas without page metadat
   const nextRoot = { ...root, children: [added.id] }
   const after = { ...before, nodes: { [root.id]: nextRoot, [added.id]: added } }
   expect(sourceSubtreeEdits(before, after, root.id)).toEqual({
-    subtree: { [root.id]: nextRoot, [old.id]: null, [added.id]: added },
+    subtree: { [old.id]: null, [added.id]: added },
+    nodePatches: { [root.id]: { set: { children: [added.id] } } },
   })
   expect(sourceSubtreeEdits(before, after, old.id)).toBeUndefined()
 })

@@ -172,5 +172,27 @@ export function sourceSubtreeEdits(before: DesignDocument, after: DesignDocument
   }
   if (!equalValue(beforeHeader, afterHeader))
     throw Error('请在当前源对象内编辑图层，保留页面设置。')
-  return { subtree: changes, ...(page ? { pageRoots: nextRoots } : {}) }
+  const subtree: typeof changes = Object.create(null)
+  const nodePatches: Record<string, { set: Record<string, unknown>; remove?: string[] }> = Object.create(null)
+  for (const [id, next] of Object.entries(changes)) {
+    const previous = before.nodes[id]
+    if (!previous || !next) {
+      subtree[id] = next
+      continue
+    }
+    // Keep the native record's untouched fields, including values that
+    // received different serialization defaults in the working editor.
+    const oldFields = previous as Record<string, unknown>
+    const fields = next as Record<string, unknown>
+    const set: Record<string, unknown> = Object.create(null)
+    const remove: string[] = []
+    for (const field of new Set([...Object.keys(oldFields), ...Object.keys(fields)])) {
+      if (equalValue(oldFields[field], fields[field])) continue
+      if (fields[field] === undefined) remove.push(field)
+      else set[field] = fields[field]
+    }
+    if (Object.keys(set).length || remove.length)
+      nodePatches[id] = { set, ...(remove.length ? { remove } : {}) }
+  }
+  return { subtree, ...(Object.keys(nodePatches).length ? { nodePatches } : {}), ...(page ? { pageRoots: nextRoots } : {}) }
 }

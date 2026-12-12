@@ -477,14 +477,44 @@ pub(super) fn read(s: &Session, request: Request) -> Result<Value> {
 struct SourceSubtree {
     subtree: BTreeMap<String, Option<futureox_design_kernel::scene::Node>>,
     #[serde(default)]
+    node_patches: BTreeMap<String, SubtreeNodePatch>,
+    #[serde(default)]
     page_roots: Option<Vec<String>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubtreeNodePatch {
+    set: BTreeMap<String, Value>,
+    #[serde(default)]
+    remove: Vec<String>,
+}
+
 fn stage_subtree(current: &Document, patch: SourceSubtree, cancel: &AtomicBool) -> Result<Document> {
-    if patch.subtree.is_empty() && patch.page_roots.is_none() {
+    if patch.subtree.is_empty() && patch.node_patches.is_empty() && patch.page_roots.is_none() {
         return Err(issue("Empty source subtree transaction"));
     }
     let mut next = current.clone();
+    for (id, fields) in patch.node_patches {
+        check_cancel(cancel).map_err(issue)?;
+        if patch.subtree.contains_key(&id)
+            || fields.set.contains_key("id")
+            || fields.remove.iter().any(|key| key == "id" || fields.set.contains_key(key))
+        {
+            return Err(issue("Conflicting source node edits"));
+        }
+        let previous = current.nodes.get(&id)
+            .ok_or_else(|| issue("Changed node is outside this editing window"))?;
+        let Value::Object(mut value) = serde_json::to_value(previous).map_err(issue)? else {
+            return Err(issue("Invalid source node baseline"));
+        };
+        for field in fields.remove {
+            value.remove(&field);
+        }
+        value.extend(fields.set);
+        let node = serde_json::from_value(Value::Object(value)).map_err(issue)?;
+        next.nodes.insert(id, node);
+    }
     for (id, node) in patch.subtree {
         check_cancel(cancel).map_err(issue)?;
         match node {
