@@ -1,7 +1,7 @@
 import { Move, MoveHorizontal, MoveVertical } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
-import { framePresets } from './frame-presets'
+import { sketchFramePresets } from './frame-presets'
 import type { DesignNode } from './model'
 import type { PrototypeOverflow } from './prototype'
 import { canSetPrototypeStart, sketchWireSources } from './sketch-prototype-actions'
@@ -16,7 +16,7 @@ export function SketchScrollControls({ editor, layer, english }: { editor: Edito
   const setDirection = (mode: PrototypeOverflow) => editor.updateProperties([layer.id],
     target => { target.prototypeOverflow = mode }, '设置原型滚动方向')
   const setSize = (size?: SketchViewport) => editor.change('设置滚动视口', doc => writeSketchViewport(doc, layer.id, size))
-  const preset = viewport && framePresets.find(p => p.width === viewport.width &&
+  const preset = viewport && sketchFramePresets.find(p => p.width === viewport.width &&
     p.height === viewport.height && p.name === viewport.name)
   return <>
     <header className="sketch-interaction-header">
@@ -44,12 +44,12 @@ export function SketchScrollControls({ editor, layer, english }: { editor: Edito
           <label>{english ? 'Template' : '模板'}
             <select aria-label={english ? 'Viewport template' : '视口模板'} value={preset?.id ?? ''} disabled={!editable}
               onChange={e => {
-                const selected = framePresets.find(item => item.id === e.currentTarget.value)
+                const selected = sketchFramePresets.find(item => item.id === e.currentTarget.value)
                 setSize(selected ? { name: selected.name, width: selected.width, height: selected.height }
                   : { ...viewport, name: custom })
               }}>
               <option value="">{preset ? custom : viewport.name}</option>
-              {framePresets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {sketchFramePresets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>
           <div className="sketch-viewport-size">

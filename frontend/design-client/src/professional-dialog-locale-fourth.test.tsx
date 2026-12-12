@@ -63,8 +63,11 @@ test('preset drafts and authored name survive locale while exact custom dimensio
 test('preset search/category/orientation preserve catalogue identities and create original device spec',async()=>{
   const catalogue=JSON.stringify(framePresets);await act(async()=>root.render(<FramePresetPanel editor={editor} onClose={close}/>));
   const search=field('搜索画板预设')!;await type(search,'iPhone 13 / 13 Pro');const select=document.querySelector('select')!;
-  await act(async()=>{select.value='phone';select.dispatchEvent(new Event('change',{bubbles:true}))});await click(document.querySelector('input[type="checkbox"]')!);search.focus();
-  await locale('en');expect(field('Search frame presets')).toBe(search);expect(document.activeElement).toBe(search);expect(search.value).toBe('iPhone 13 / 13 Pro');expect(select.value).toBe('phone');expect(select.selectedOptions[0].textContent).toBe('Phone');expect(JSON.stringify(framePresets)).toBe(catalogue);
+  await act(async()=>{select.value='archive';select.dispatchEvent(new Event('change',{bubbles:true}))});await click(document.querySelector('input[type="checkbox"]')!);search.focus();
+  await locale('en');expect(field('Search frame presets')).toBe(search);expect(document.activeElement).toBe(search);expect(search.value).toBe('iPhone 13 / 13 Pro');expect(select.value).toBe('archive');expect(select.selectedOptions[0].textContent).toBe('Archive');expect(JSON.stringify(framePresets)).toBe(catalogue);
+  expect([...select.options].map(option => option.textContent)).toEqual([
+    'All categories', 'Phone', 'Tablet', 'Desktop', 'Presentation', 'Watch', 'Paper', 'Social media', 'Figma Community', 'Archive',
+  ]);
   const preset=[...document.querySelectorAll('.frame-preset-list button')].find(b=>b.querySelector('span')!.textContent==='iPhone 13 / 13 Pro')!;expect(preset).toBeDefined();await click(preset);expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({name:'iPhone 13 / 13 Pro',width:844,height:390});
 })
 

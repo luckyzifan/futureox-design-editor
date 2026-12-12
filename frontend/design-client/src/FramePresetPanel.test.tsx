@@ -21,10 +21,10 @@ async function fill(label:string,value:string){await act(async()=>{const el=inpu
 const presets=()=>[...document.querySelectorAll<HTMLButtonElement>('.frame-preset-list button')]
 test('search + category + orientation lead to actual named selected frame and undo',async()=>{
   expect(document.activeElement).toBe(input('搜索画板预设'));expect(mount.hasAttribute('inert')).toBe(true)
-  await fill('搜索画板预设','iPhone 13 / 13 Pro');expect(presets()).toHaveLength(1)
-  await act(async()=>document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());expect(presets()[0].textContent).toContain('844 × 390')
+  await fill('搜索画板预设','iPhone Duo, Open');expect(presets()).toHaveLength(1)
+  await act(async()=>document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());expect(presets()[0].textContent).toContain('669 × 951')
   await act(async()=>presets()[0].click());expect(closed).toHaveBeenCalledTimes(1)
-  const frame=editor.state.doc.nodes[editor.state.selection[0]];expect(frame).toMatchObject({kind:'frame',name:'iPhone 13 / 13 Pro',width:844,height:390})
+  const frame=editor.state.doc.nodes[editor.state.selection[0]];expect(frame).toMatchObject({kind:'frame',name:'iPhone Duo, Open',width:669,height:951})
   editor.undo();expect(editor.state.doc.pages[0].children).toEqual([])
 })
 test('custom inputs create exact editable dimensions; invalid size is disabled',async()=>{
@@ -35,7 +35,7 @@ test('custom inputs create exact editable dimensions; invalid size is disabled',
 })
 test('category selection filters and stale page refuses creation',async()=>{
   const select=document.querySelector<HTMLSelectElement>('[aria-label="预设分类"]')!
-  await act(async()=>{select.value='watch';select.dispatchEvent(new Event('change',{bubbles:true}))});expect(presets()).toHaveLength(2)
+  await act(async()=>{select.value='watch';select.dispatchEvent(new Event('change',{bubbles:true}))});expect(presets()).toHaveLength(6)
   editor.set({page:'stale-page'});const before=editor.state.doc
   await act(async()=>presets()[0].click());expect(editor.state.doc).toBe(before);expect(closed).not.toHaveBeenCalled();expect(document.querySelector('[role="alert"]')?.textContent).toContain('页面已变化')
 })
