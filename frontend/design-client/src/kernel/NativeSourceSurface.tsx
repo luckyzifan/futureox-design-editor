@@ -147,7 +147,7 @@ export function NativeSourceSurface(props:Props){
       return projection.update(backing,p.view,p.width,p.height,!!bitmapContext,source.bounds,covers&&!finerNativeBacking)
     }
     badge.className='kernel-status';badge.setAttribute('role','status');badge.setAttribute('aria-label','画布显示状态')
-    Object.assign(badge.style,{position:'absolute',right:'14px',top:'var(--kernel-status-top, 12px)',fontSize:'11px',color:'#7b8190',zIndex:'5'})
+    Object.assign(badge.style,{position:'absolute',right:'14px',top:'var(--kernel-status-top, 12px)',fontSize:'11px',color:'#7b8190',zIndex:'5',...(latest.current.suppressStatusBadge?{opacity:'0'}:{})})
     outer.current!.append(badge)
     const prefix=crypto.randomUUID(),cache=new Map<string,Tile>(),retired=new Map<number,number>()
     // A displayed bitmap can outlive evicted GPU tiles. Its geometry remains

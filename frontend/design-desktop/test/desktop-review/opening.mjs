@@ -15,6 +15,12 @@ export async function openingTransition(window, fixture, entry = 'fig') {
     await expect(page.locator('.local-home-error')).toBeVisible()
     await expect(overlay).toHaveCount(0)
   }
+  if (entry === 'source-menu') {
+    await page.locator('.local-home').getByRole('button', { name: 'Figma', exact: true }).click()
+    await page.getByTestId('home-new-design').click()
+    await expect(page.getByTestId('canvas')).toBeVisible()
+    await expect(overlay).toHaveCount(0)
+  }
   await page.evaluate(() => {
     const result = { phases: [], replacements: 0, duplicateActivity: false }
     window.documentOpeningTrace = result
@@ -53,8 +59,6 @@ export async function openingTransition(window, fixture, entry = 'fig') {
 
 async function openLargeFromMenu({ page, app, staged }, fixture) {
   const file = await staged(fixture, 'menu-opening.sketch')
-  await page.locator('.local-home').getByRole('button', { name: 'Figma', exact: true }).click()
-  await page.getByTestId('home-new-design').click()
   await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"],.editor-header button.brand').first().click()
   // The picker selects a local copy. The app indexes and renders it through the production native process.
   await app.evaluate(({ dialog }, selected) => {

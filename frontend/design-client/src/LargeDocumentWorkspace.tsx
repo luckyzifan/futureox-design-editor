@@ -57,7 +57,7 @@ export type SourceWorkspace = {
 }
 /** Source storage owns the full archive and commits only its admitted workset.
  * UI is the ordinary App workbench; no separate Canvas/Inspector implementation. */
-export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,renderWorkbench,onInitialOpening}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void}) {
+export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,renderWorkbench,onInitialOpening,outerOpeningOverlayActive}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void;outerOpeningOverlayActive?:boolean}) {
   const { locale, tr } = useProfessionalDialogText()
   const [editor]=useState(()=>new Editor(blank()))
   const state=useSyncExternalStore(editor.subscribe,editor.panelSnapshot)
@@ -943,16 +943,19 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const budgetCapped=!!knownKeys&&declinedDemand.current===detailIndices.join(',')&&shared
   const missingScope=!!knownKeys&&neededKeys.length>0&&
     !(nativeSnapshot?.viewportSubset||budgetCapped?shared:includesMaterials(knownKeys,neededKeys))
+  const isSketchSource = status?.format === 'sketch' ||
+    (initialResult?.status === 'ok' && initialResult.format === 'sketch') ||
+    /\.sketch$/i.test(initialFile?.name ?? '')
   return renderWorkbench({editor,ready:!!active||overview||!!opening,busy,locked:editorLocked,dirty:!!active&&editor.authoredDocument!==baseline.current,
     onOpeningStatus:onInitialOpening?onOpeningStatus:undefined,
-    openingOverlayActive:Boolean(onInitialOpening&&openingOverlayPending),
+    openingOverlayActive:Boolean(outerOpeningOverlayActive||(onInitialOpening&&openingOverlayPending)),
     name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,warnings,
     prepareExport,exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
     selectMaterialAt:browsing?point=>setSelectedMaterialId(pickMaterial(point)?.id):undefined,
     selectedMaterialBox:browsing?chosenMaterial?.placed:undefined,
     pickMaterial:browsing?pickMaterial:undefined,
-    navigatingMaterials:overview&&!!opening&&viewportDemand.current&&(!busy||detailRunning.current)&&(!!nativePresentedToken.current||!nativeSnapshot||!!nativeSnapshot.materialKeys),
-    prepareSourceDisplay:!active&&openingGeneration!==undefined&&/\.sketch$/i.test(initialFile?.name??''),
+    navigatingMaterials:overview&&!!opening&&(viewportDemand.current||!!nativeSnapshot?.materialKeys)&&(!busy||detailRunning.current)&&(!!nativePresentedToken.current||!nativeSnapshot||!!nativeSnapshot.materialKeys),
+    prepareSourceDisplay:!active&&openingGeneration!==undefined&&isSketchSource,
     openingPreview:!active?opening:undefined,openingPage:activeSourcePage||undefined,catalogueItems:catalogue,focusedMaterial,onDetail:requestViewportDetail,onViewport:(box,anchor,density)=>{zoomAnchor.current=anchor;quick.setViewport(box,density,anchor)},hideNative:!!opening&&(showOpening||missingScope&&!shared),
     parkNative:!!opening&&!!nativeSnapshot?.materialKeys&&(!detailIndices.length||missingScope||nativeSnapshot.token!==lastMaterialToken.current),pageBoxes:!active?scopedBoxes:undefined,openPreviewPoint,
     onSourcePresented:view=>{
