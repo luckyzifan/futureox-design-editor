@@ -198,6 +198,8 @@ export function buildSketchMenus({
       ] },
       { type: 'separator' },
       { label: 'Transform', submenu: [
+        { label: 'Rotate', accelerator: 'Ctrl+CmdOrCtrl+R', registerAccelerator: false, click: () => sendCommand('toggle-rotation-origin') },
+        { label: 'Scale…', click: () => sendCommand('set-tool-scale') },
         { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },
         { label: 'Flip Vertical', click: () => sendCommand('flip-vertical') },
       ] },

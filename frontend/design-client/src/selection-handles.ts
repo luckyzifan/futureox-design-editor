@@ -59,7 +59,10 @@ export function selectionHandles(corners: Point[], zoom: number) {
       index, point: p, next,
       // Outside the corner and clear of the resize square. The grab is about
       // 32 CSS px, so a second drag still hits the handle after the box turns.
-      rotatePoints: [[-32,-32],[14,-32],[14,-10],[-10,-10],[-10,14],[-32,14]].map(([x,y]) => at(x,y)),
+      // The inner notch abuts the ±half resize square with no dead band: Figma
+      // switches to the rotation cursor as soon as the pointer leaves the
+      // corner handle on the outside.
+      rotatePoints: [[-32,-32],[14,-32],[14,-half],[-half,-half],[-half,14],[-32,14]].map(([x,y]) => at(x,y)),
       rotateAnchor: at(-20,-20),
       resizePoints: square(half),
       resizeInsetPoints: square(half - 1),
@@ -77,10 +80,14 @@ export function normalizeDegrees(degrees: number): number {
   return Object.is(wrapped, -0) ? 0 : wrapped
 }
 
-/** Canvas and the right-hand angle field share this text. Two decimals, no float tail. */
+/** Canvas and the right-hand angle field share this text. Two decimals at
+ * most, trailing zeros omitted, and a half turn reads as positive 180. */
 export function formatAngleDegrees(degrees: number): string {
-  const wrapped = normalizeDegrees(degrees)
-  return (Object.is(wrapped, -0) ? 0 : Math.round(wrapped * 100) / 100).toFixed(2)
+  if (!Number.isFinite(degrees)) return '0'
+  let value = Math.round(normalizeDegrees(degrees) * 100) / 100
+  if (value === -180) value = 180
+  if (value === 0) return '0'
+  return String(value)
 }
 
 export function selectionRotation(center: Point, start: Point, end: Point, initialDegrees: number, snap: boolean): { matrix: Matrix; degrees: number } {

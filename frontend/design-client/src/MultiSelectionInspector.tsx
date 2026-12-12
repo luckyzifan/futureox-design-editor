@@ -17,7 +17,8 @@ import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, typ
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
-import { selectionLocalBounds, rotateNode } from './canvas-view'
+import { selectionLocalBounds, rotateNode, rotateNodeAround } from './canvas-view'
+import { selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle } from './rotation-field'
 import { MixedNumberField } from './MixedNumberField'
@@ -73,6 +74,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     }
   }, [booleanOpen])
   const live = useSyncExternalStore(editor.subscribeLiveRotation, () => editor.liveRotation)
+  const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
+  const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
   const ids = nodes.map((node) => node.id)
   const readUnits = propertyUnitReader(editor.state.doc)
   const styleDescription = styleUnitDescription(editor.state.doc, nodes.filter(n => n.kind === 'text' || n.strokes.length || n.effects.length).map(n => n.id), editor.parentMap())
@@ -86,7 +89,9 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
     const value = typeof input === 'string' ? propertyExpression(input, selectionMetric(node, field, editor.state.doc, resolved), field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input
     if (field === 'x' || field === 'y') setNodePosition(node, field, value, editor.state.doc, resolved)
-    else if (field === 'rotation') rotateNode(node, nodeDegreesForFigmaAngle(value), selectionLocalBounds(editor.state.doc, node.id))
+    else if (field === 'rotation') anglePivot
+      ? rotateNodeAround(node, nodeDegreesForFigmaAngle(value), anglePivot)
+      : rotateNode(node, nodeDegreesForFigmaAngle(value), selectionLocalBounds(editor.state.doc, node.id))
     else if (field === 'opacity') node.opacity = value / 100
     else {
       const doc = editor.state.doc

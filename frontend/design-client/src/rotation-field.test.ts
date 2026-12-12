@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest'
 import { apply, around, inverse, multiply, rotate } from './geometry'
 import { blank, node } from './model'
-import { rotateNode, rotationDegrees } from './canvas-view'
+import { localClockwiseAfter, rotateNode, rotationDegrees } from './canvas-view'
 import { Editor } from './engine'
-import { figmaRotationDegrees, formatFigmaAngle, snapRotationDelta } from './rotation-field'
+import { decomposeLayerMatrix, figmaRotationDegrees, formatFigmaAngle, snapRotationDelta } from './rotation-field'
 import { nextConstraint } from './layout-constraints'
 
-test('the angle field is clockwise-positive, wraps at a half turn, and keeps two decimals', () => {
+test('the angle field is clockwise-positive, wraps at a half turn, and trims trailing zeros', () => {
   const n = node('rectangle', 10, 20, 80, 40)
   rotateNode(n, 17)
   expect(figmaRotationDegrees(n.transform)).toBeCloseTo(rotationDegrees(n), 10)
@@ -23,7 +23,29 @@ test('the angle field is clockwise-positive, wraps at a half turn, and keeps two
   expect(formatFigmaAngle(190)).toBe('-170')
   expect(formatFigmaAngle(-190)).toBe('170')
   expect(formatFigmaAngle(180)).toBe('180')
-  expect(formatFigmaAngle(-180)).toBe('-180')
+  expect(formatFigmaAngle(-180)).toBe('180')
+})
+
+test('flips and rotation are independent: a mirrored layer keeps its angle and typing 0 does not flip it again', () => {
+  const horizontal = node('rectangle', 50, 50, 100, 100)
+  horizontal.transform = [-1, 0, 0, 1, 150, 50]
+  expect(decomposeLayerMatrix(horizontal.transform)).toEqual({ rotation: 0, flipH: true, flipV: false })
+  expect(figmaRotationDegrees(horizontal.transform)).toBe(0)
+  rotateNode(horizontal, 0)
+  expect(horizontal.transform).toEqual([-1, 0, 0, 1, 150, 50])
+  rotateNode(horizontal, 90)
+  const turned = decomposeLayerMatrix(horizontal.transform)
+  expect(turned.flipH).toBe(true)
+  expect(turned.rotation).toBeCloseTo(90, 8)
+  expect(formatFigmaAngle(turned.rotation)).toBe('90')
+  const vertical = node('rectangle', 50, 50, 100, 100)
+  vertical.transform = [1, 0, 0, -1, 50, 150]
+  expect(decomposeLayerMatrix(vertical.transform)).toEqual({ rotation: 0, flipH: false, flipV: true })
+  rotateNode(vertical, 0)
+  expect(vertical.transform).toEqual([1, 0, 0, -1, 50, 150])
+  // A float half turn from atan2 stays a half turn, not a mirrored zero.
+  expect(figmaRotationDegrees([-1, 0, 0, -1, 0, 0])).toBe(-180)
+  expect(formatFigmaAngle(figmaRotationDegrees([-1, 0, 0, -1, 0, 0]))).toBe('180')
 })
 
 test('shift-snap corrects the layer angle, not the parent, onto 15 degree steps', () => {

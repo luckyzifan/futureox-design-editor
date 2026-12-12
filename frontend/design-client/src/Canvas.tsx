@@ -56,7 +56,7 @@ import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
 import {cancelToolActivation} from './tool-activation'
-import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior} from './selection-handles'
+import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor} from './selection-handles'
 import { figmaRotationDegrees, formatFigmaAngle } from './rotation-field'
 import {selectionScaleFrame} from './selection-scale'
 import {CanvasLayoutHandles} from './CanvasLayoutHandles'
@@ -350,6 +350,12 @@ type Drag = {
   renderRotationRaster?: boolean
   rotationCenter?: Point
   originalPivot?: Point
+  /** Live pointer cursor for a transform gesture. The captured host keeps it
+   * while the pointer is over the canvas, and it follows the pointer angle. */
+  gestureCursor?: string
+  /** Shared orientation of a multi-selection rotation. Shift aligns the
+   * resulting world angle to 15° steps instead of the relative delta. */
+  initialRotation?: number
 }
 type Pen = PenDraft & {
   session: number
@@ -357,6 +363,7 @@ type Pen = PenDraft & {
   id?: string
 }
 const emptyBox = { x: 0, y: 0, width: 0, height: 0 }
+const DEFAULT_SELECTION_PIVOT: { point: Point; visible: boolean } = { visible: false, point: { x: .5, y: .5 } }
 /** Presentation signal: progressive tile commits that keep the camera,
  * document, page and epoch stable (idle refinement) must not re-render the
  * whole canvas tree — only meaningful display changes notify subscribers,
@@ -1295,7 +1302,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page)) {
       // The replacement document owns its own transaction. Retire only the
       // obsolete pointer/preview owner, never cancel the new editor state.
-      cancelQueuedMove(); drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); if (previous.gestureCursor && host.current) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
@@ -1373,10 +1380,14 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       }
     })
   }
-  const origin = useRef({visible:false,point:{x:.5,y:.5}})
-  const [,refreshOrigin] = useState(0)
-  const setOrigin=(point:Point,visible=origin.current.visible)=>{origin.current={point,visible};refreshOrigin(v=>v+1)}
-  useLayoutEffect(()=>{setOrigin({x:.5,y:.5},false)},[editor.sessionGeneration,state.page,state.selection.join(',')])
+  /** The rotation origin is selection session state shared with the panels and
+   * the 90° commands. The canvas edits it; a selection change resets it. */
+  const storedPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
+  const origin = storedPivot ?? DEFAULT_SELECTION_PIVOT
+  const setOrigin = (point: Point, visible = origin.visible) => {
+    editor.setSelectionPivot({ point: { x: point.x, y: point.y }, visible })
+  }
+  useLayoutEffect(() => { editor.setSelectionPivot(null) }, [editor.sessionGeneration, state.page, state.selection.join(',')])
   const pencil = useRef<{
     actionToken?: number
     actionRevision?: number
@@ -1638,6 +1649,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     // old snapshot over that new document. A same-session page switch cancels it.
     if (previous.session === editor.sessionGeneration) editor.cancel()
     finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.staleSession)
+    if (previous.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
     dropGestureFollow()
     if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
@@ -2011,12 +2023,24 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap())
   const originWorld = () => {
     const frame = selectionPivotFrame()
-    return apply(frame.basis, { x: frame.box.x + frame.box.width * origin.current.point.x, y: frame.box.y + frame.box.height * origin.current.point.y })
+    return apply(frame.basis, { x: frame.box.x + frame.box.width * origin.point.x, y: frame.box.y + frame.box.height * origin.point.y })
   }
   const originFromWorld = (p: Point) => {
     const frame = selectionPivotFrame()
     const local = apply(inverse(frame.basis), p)
     return { x: (local.x - frame.box.x) / Math.max(frame.box.width, 1e-10), y: (local.y - frame.box.y) / Math.max(frame.box.height, 1e-10) }
+  }
+  /** A dragged rotation origin snaps to the nine selection anchors. */
+  const PIVOT_SNAP_PX = 6
+  const snappedPivotPoint = (p: Point, zoomLevel: number) => {
+    const frame = selectionPivotFrame()
+    let best = p, bestDistance = Infinity
+    for (const u of [0, .5, 1]) for (const v of [0, .5, 1]) {
+      const anchor = apply(frame.basis, { x: frame.box.x + frame.box.width * u, y: frame.box.y + frame.box.height * v })
+      const distance = Math.hypot(anchor.x - p.x, anchor.y - p.y) * zoomLevel
+      if (distance < bestDistance) { bestDistance = distance; best = anchor }
+    }
+    return bestDistance <= PIVOT_SNAP_PX ? best : p
   }
   const blurWarmNode = progressiveBlurCanvas ? state.selection[0] : undefined
   const progressiveBlurWarm = useMemo(() => blurWarmNode && selectionBox.width > 0 && selectionBox.height > 0 ? {
@@ -2694,7 +2718,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         editor.set({ rulers: !editor.state.rulers })
         return
       }
-      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection().length){e.preventDefault();setOrigin(origin.current.point,!origin.current.visible);return}
+      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection().length){e.preventDefault();setOrigin(origin.point,!origin.visible);return}
       const creation = drag.current
       if (creation?.kind === 'create' && creation.creationSeed) {
         if (['Shift', 'Alt'].includes(e.key)) {
@@ -2786,6 +2810,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         editor.cancel()
         if (blurEditActive.current) exitBlurEditor.current?.()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.escape)
+        if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
         drag.current = null
         setPanning(false)
         setRubber(null)
@@ -3073,6 +3098,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       setSpaceHeld(false); setPanning(false)
       editor.cancel()
       finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.sessionEnd)
+      if (drag.current?.gestureCursor && host.current) host.current.style.cursor = ''
       drag.current = null
       setRubber(null)
       hoverPoint.current = null
@@ -3709,7 +3735,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       basis: dragBasis,
       localBox: dragLocal,
       handle,
-      ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.current.point}}:{}),
+      ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.point}}:{}),
+      ...(dragKind === 'rotate' && ids.length > 1 && dragBasis ? { initialRotation: figmaRotationDegrees(dragBasis) } : {}),
       node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle'].includes(dragKind) ? { network: editablePointNetwork(s.doc.nodes[nodeId], uiMode === 'sketch') } : {}) } : undefined,
       vertex,
       vertices:vertex?(s.editingVertices?.includes(vertex)?[...s.editingVertices]:e.shiftKey?[...new Set([...(s.editingVertices||[]),vertex])]:[vertex]):undefined,
@@ -3741,6 +3768,19 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       } : {}),
     }
     beginDragTrace(drag.current, e)
+    // Pointer capture retargets the pointer to the host, so the handle's own
+    // SVG cursor stops applying. Keep the grabbed direction on the host.
+    if (dragKind === 'rotate' || dragKind === 'resize' || dragKind === 'scale') {
+      const grabbed = handle ?? 0
+      const cursor = dragKind === 'rotate' ? transformHandles[grabbed]?.rotateCursor
+        : grabbed >= 4 ? transformHandles[grabbed - 4]?.edgeCursor : transformHandles[grabbed]?.resizeCursor
+      if (cursor && host.current) {
+        drag.current.gestureCursor = cursor
+        host.current.style.cursor = cursor
+        // Option is not a duplicate gesture on a transform handle.
+        host.current.classList.remove('canvas-alt-duplicate')
+      }
+    }
     if (dragKind === 'create') {
       if (uiMode === 'figma' && s.tool === 'frame') {
         const parent = canvasDropFrame(s.doc, s.page, [], p)
@@ -3792,6 +3832,36 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       d.start, p, d.handle || 0,
       d.kind === 'scale' || (e.shiftKey && !e.ctrlKey), e.altKey,
       snapPixels, undefined, d.view.zoom]
+  }
+  /** Screen-space direction of the handle a resize gesture grabbed. Local
+   * corner diagonals and edge normals turn with the live gesture matrix, so a
+   * drag across the opposite edge mirrors the double arrow like Figma. */
+  function transformCursorFor(d: Drag, transform: Matrix, p: Point): string {
+    if (d.kind === 'rotate') {
+      const center = d.rotationCenter
+      const angle = center ? Math.atan2(p.y - center.y, p.x - center.x) * 180 / Math.PI : 0
+      return transformCursor('rotate', angle + 90)
+    }
+    const handle = d.handle ?? 0
+    const basis = d.basis && d.localBox ? d.basis : ([1, 0, 0, 1, d.box.x, d.box.y] as Matrix)
+    const [dx, dy] = handle >= 4
+      ? ([[1, 0], [0, 1], [-1, 0], [0, -1]] as const)[handle - 4] ?? [1, 0]
+      : ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const)[handle] ?? [1, 1]
+    // Baseline world direction of this local axis, then the gesture's turn.
+    const worldX = basis[0] * dx + basis[2] * dy, worldY = basis[1] * dx + basis[3] * dy
+    const liveX = transform[0] * worldX + transform[2] * worldY,
+      liveY = transform[1] * worldX + transform[3] * worldY
+    const angle = Math.atan2(liveY, liveX) * 180 / Math.PI
+    return transformCursor('resize', handle >= 4 ? angle + 90 : angle)
+  }
+  /** The pointer-captured host paints the gesture cursor, not the SVG handle
+   * that the capture retargeted away from. */
+  function publishGestureCursor(d: Drag, transform: Matrix, p: Point) {
+    if (!['rotate', 'resize', 'scale'].includes(d.kind)) return
+    const cursor = transformCursorFor(d, transform, p)
+    if (cursor === d.gestureCursor) return
+    d.gestureCursor = cursor
+    if (host.current) host.current.style.cursor = cursor
   }
   function publishRotation(d: Drag, transform: Matrix) {
     const parents = editor.parentMap()
@@ -3875,7 +3945,9 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       const parent = single ? d.parentMatrices?.[single] : undefined
       const worldStart = single ? d.matrices[single] : undefined
       const snapLocal = e.shiftKey && !!parent && !!worldStart
-      const rotation = selectionRotation(center, d.start, p, 0, e.shiftKey && !snapLocal)
+      // A shared multi-selection orientation snaps like a single layer: to the
+      // absolute 15° grid, not to a relative delta from zero.
+      const rotation = selectionRotation(center, d.start, p, d.initialRotation ?? 0, e.shiftKey && !snapLocal)
       let matrix = rotation.matrix
       if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center)
       const samples = d.ids.flatMap(id => {
@@ -4229,7 +4301,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       clearMoveGuides()
       return
     }
-    if(d.kind==='pivot'){setOrigin(originFromWorld(p),true);return}
+    if(d.kind==='pivot'){setOrigin(originFromWorld(snappedPivotPoint(p, d.view.zoom)),true);return}
     if (d.kind === 'parameter' && d.node) {
       if (!d.sampledMovement) return
       if (d.textPath && d.node.textPath) {
@@ -4578,6 +4650,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
       if (d.kind === 'rotate') d.rotationDegrees = visual.degrees
+      // Keep the direction cursor on the captured host for the whole gesture.
+      publishGestureCursor(d, transform, p)
     }
     if (d.kind === 'rotate') publishRotation(d, transform)
     if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
@@ -4688,6 +4762,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     flushView()
     editor.cancel()
     finishDragTrace(draft, ActionOutcome.cancelled, reason)
+    if (draft.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
     setPanning(false); setShapePreview(null); setHeldCreation(null); setRubber(null); clearMoveGuides()
     restoreCancelledMarqueeSelection(draft)
@@ -4785,7 +4860,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     if (e.pointerId !== d.pointerId) return
     clearMouseCaptureRecovery()
     if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
-      cancelQueuedMove(); drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); if (d.gestureCursor && host.current) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
@@ -4826,6 +4901,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
     // Coalesced camera writes land synchronously before the gesture unwinds.
     flushView()
     if(d.sourceTap && distance(release,d.screen)<=3)onSelectSourcePoint?.(screenToWorld(d.view,release))
+    if (d.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
     setPanning(false)
     if (host.current?.hasPointerCapture(e.pointerId))
@@ -5267,13 +5343,16 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
       aria-label={chromeCopy.canvasEditor}
       className={`canvas canvas-${state.tool}${state.tool==='zoom'&&measureKeys.alt?' canvas-zoom-out':''}${(ownedDrag?.duplicating ||
         (measureKeys.alt && state.tool === 'select' && !spaceHeld && !ownedDrag?.moveFromAnywhere &&
+          (!drag.current || drag.current.kind === 'move') &&
           !(uiMode === 'sketch' && shortcutPlatform() === 'mac' && measureKeys.deep && selected.length))) ? ' canvas-alt-duplicate' : ''}${spaceHeld ? ' canvas-space-held' : ''}${panning ? ' canvas-panning' : ''}${activeObjectDragging || holdObjectDragging ? ' canvas-object-dragging' : ''}`}
       data-testid="canvas" data-pen-affordance={affordance || undefined} aria-busy={state.busy}
       data-dev-mode={devInspect ? 'on' : 'off'}
       data-creation-kind={shapePreview?.kind}
       data-frame-crop={cropFrame || undefined}
       data-transform-gesture={drag.current?.kind}
-      style={marqueeKeyHeld ? { cursor: 'crosshair' } : drag.current?.kind==='rotate'?{cursor:transformHandles[drag.current.handle ?? 0]?.rotateCursor}:undefined}
+      style={marqueeKeyHeld ? { cursor: 'crosshair' }
+        : drag.current?.gestureCursor && ['rotate', 'resize', 'scale'].includes(drag.current.kind) ? { cursor: drag.current.gestureCursor }
+        : undefined}
       onPointerDownCapture={e => {
         // Pen priority and touch gestures claim the pointer before any handle,
         // chrome or ownership check on the canvas surface. Chrome keeps its own
@@ -5333,6 +5412,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
         const cancelledDraft = drag.current
         editor.cancel()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.pointerCancel)
+        if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
         drag.current = null
         setPanning(false)
         setRubber(null)
@@ -6257,7 +6337,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
                   event.stopPropagation()
                   start(event, 'resize', index)
                 }} />}
-              {zoom <= 16 && showTransformHandles&&origin.current.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
+              {zoom <= 16 && showTransformHandles&&origin.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
                 data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
                 <g transform={`translate(${p.x} ${p.y}) scale(${1/zoom})`}>
@@ -6613,7 +6693,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
                   event.stopPropagation()
                   start(event, 'resize', index)
                 }} />}
-              {showTransformHandles&&origin.current.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
+              {showTransformHandles&&origin.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
                 data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
                 <g transform={`translate(${p.x} ${p.y})`}>

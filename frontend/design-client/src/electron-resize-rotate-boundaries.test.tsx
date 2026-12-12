@@ -8,13 +8,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { beginGradientCanvasEdit, endGradientCanvasEdit } from './gradient-canvas-edit'
 import { Inspector } from './Inspector'
-import { formatAngleDegrees } from './selection-handles'
+import { formatAngleDegrees, transformCursor } from './selection-handles'
 import { Editor } from './engine'
 import { blank, node, uid, defaultSizing, defaultLayout, paint, validateDocument, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
-import { scene, apply } from './geometry'
+import { scene, apply, around, multiply, rotate } from './geometry'
 import { selectionMetric } from './selection-properties'
 import { selectionLocalBounds } from './canvas-view'
+import { dispatchEditorCommand } from './editor-commands'
 import { interfacePreference } from './interface-preference'
 import { nudgePreference } from './nudge-preference'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
@@ -474,7 +475,7 @@ for(const zoom of [.5,2]) {
   expect(editor.state.doc.nodes[a.id]).toEqual(before.nodes[a.id]);expect(editor.state.doc.nodes[b.id]).toEqual(before.nodes[b.id]);await history(before)
  })
 }
-test('T02 right-hand angle is clockwise-positive and shows two decimals before pointerup', async () => {
+test('T02 right-hand angle is clockwise-positive and keeps one trimmed text before pointerup', async () => {
   const n = node('rectangle', 80, 60, 105.126, 21.204)
   await render([n], [n.id])
   await act(async () => editor.select([n.id]))
@@ -491,7 +492,7 @@ test('T02 right-hand angle is clockwise-positive and shows two decimals before p
   await at('pointermove', end)
   const field = mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!
   expect(field.value).toBe(formatAngleDegrees(30))
-  expect(field.value).toBe('30.00')
+  expect(field.value).toBe('30')
   expect(mount.querySelector('[data-testid="rotation-source-preview"]')).toBeTruthy()
   const hints = mount.querySelectorAll('[data-testid="rotation-feedback"]')
   expect(hints).toHaveLength(1)
@@ -502,8 +503,158 @@ test('T02 right-hand angle is clockwise-positive and shows two decimals before p
   const chip = [...mount.querySelectorAll('text')].map(node => node.textContent).find(text => text?.includes('×'))
   expect(chip).toBe('105.13 × 21.2')
   await at('pointerup', end)
-  expect(mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!.value).toBe('30.00')
+  expect(mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!.value).toBe('30')
   expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(30, 6)
+})
+
+test('R02 a horizontal flip keeps the angle at zero, marks the button, and typing zero does not flip it again', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  await act(async () => {
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>)
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  const angleField = () => mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!
+  const flipButton = (label: string) => mount.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  expect(angleField().value).toBe('0')
+  await act(async () => flipButton('水平翻转').click())
+  expect(editor.state.doc.nodes[n.id].transform).toEqual([-1, 0, 0, 1, 200, 100])
+  expect(angleField().value).toBe('0')
+  expect(flipButton('水平翻转').getAttribute('aria-pressed')).toBe('true')
+  expect(flipButton('垂直翻转').getAttribute('aria-pressed')).toBe('false')
+  // Typing the displayed zero must keep the same mirrored matrix.
+  const input = angleField()
+  await act(async () => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '0')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => key('Enter', {}, 'keydown', input))
+  expect(editor.state.doc.nodes[n.id].transform).toEqual([-1, 0, 0, 1, 200, 100])
+  expect(flipButton('水平翻转').getAttribute('aria-pressed')).toBe('true')
+})
+
+test('R05 a dragged rotation origin snaps to a corner and the typed angle turns around it', async () => {
+  const n = node('rectangle', 50, 50, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  await act(async () => {
+    root.render(<PendingEditContext.Provider value={editor}><Canvas editor={editor} /><Inspector editor={editor} /></PendingEditContext.Provider>)
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  host().focus()
+  await act(async () => key('r', { altKey: true }))
+  const pivot = mount.querySelector('[data-testid="rotation-origin"]')!
+  expect(pivot).not.toBeNull()
+  await act(async () => pointer('pointerdown', 100, 100, {}, pivot))
+  await act(async () => pointer('pointermove', 53, 54))
+  await act(async () => pointer('pointerup', 53, 54))
+  // The drag snapped from (53,54) onto the top-left corner anchor.
+  expect(editor.selectionPivot).toEqual({ point: { x: 0, y: 0 }, visible: true })
+  const input = mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!
+  await act(async () => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '90')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => key('Enter', {}, 'keydown', input))
+  // The typed angle turns around the custom origin, not the geometry center.
+  expect(editor.state.doc.nodes[n.id].transform)
+    .toEqual(multiply(around({ x: 50, y: 50 }, rotate(90)), [1, 0, 0, 1, 50, 50]))
+  // The marker stays on the snapped corner it was dragged onto.
+  const marker = mount.querySelector('[data-testid="rotation-origin"]')!
+  const translate = /translate\(([-\d.e+]+) ([-\d.e+]+)\)/.exec((marker.firstElementChild as SVGElement).getAttribute('transform')!)
+  expect(translate).not.toBeNull()
+  expect(Number(translate![1])).toBeCloseTo(50, 6)
+  expect(Number(translate![2])).toBeCloseTo(50, 6)
+})
+
+test('R05 the 90° command rotates around the custom origin too', async () => {
+  const n = node('rectangle', 50, 50, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  await act(async () => editor.setSelectionPivot({ point: { x: 0, y: 0 }, visible: true }))
+  await act(async () => dispatchEditorCommand(editor, 'rotate-90-right'))
+  // The typed-command commit normalizes float noise; the geometry is the same.
+  const expected = multiply(around({ x: 50, y: 50 }, rotate(90)), [1, 0, 0, 1, 50, 50])
+  editor.state.doc.nodes[n.id].transform.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 8))
+  await act(async () => dispatchEditorCommand(editor, 'toggle-rotation-origin'))
+  expect(editor.selectionPivot?.visible).toBe(false)
+})
+
+test('R05 a shared multi-selection rotation snaps to the absolute 15° grid with Shift', async () => {
+  const a = node('rectangle', 0, 0, 60, 40), b = node('rectangle', 160, 0, 60, 40)
+  a.transform = multiply(a.transform, rotate(7))
+  b.transform = multiply(b.transform, rotate(7))
+  await render([a, b], [a.id, b.id])
+  await act(async () => editor.select([a.id, b.id]))
+  const handle = mount.querySelector('[data-testid="rotate-corner-1"]')!
+  expect(handle).not.toBeNull()
+  const start = { x: Number(handle.getAttribute('data-anchor-x')), y: Number(handle.getAttribute('data-anchor-y')) }
+  const t = 7 * Math.PI / 180
+  const center = { x: 110 * Math.cos(t) - 20 * Math.sin(t), y: 110 * Math.sin(t) + 20 * Math.cos(t) }
+  // The grabbed corner sits on the shared outline; +14° around the selection
+  // center means a 21° absolute angle, which snaps to 15°.
+  const end = turn(start, center, 14)
+  await act(async () => pointer('pointerdown', start.x, start.y, { shiftKey: true }, handle))
+  await act(async () => pointer('pointermove', end.x, end.y, { shiftKey: true }))
+  await act(async () => pointer('pointerup', end.x, end.y, { shiftKey: true }))
+  expect(selectionMetric(editor.state.doc.nodes[a.id], 'rotation', editor.state.doc)).toBeCloseTo(15, 6)
+  expect(selectionMetric(editor.state.doc.nodes[b.id], 'rotation', editor.state.doc)).toBeCloseTo(15, 6)
+})
+
+test('R01 the rotation cursor follows the pointer angle during the gesture', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  const handle = mount.querySelector('[data-testid="rotate-corner-2"]')!
+  expect(handle).not.toBeNull()
+  const center = { x: 150, y: 150 }
+  const start = { x: Number(handle.getAttribute('data-anchor-x')), y: Number(handle.getAttribute('data-anchor-y')) }
+  expect(start).toEqual({ x: 220, y: 220 })
+  await at('pointerdown', start, handle)
+  // The grabbed corner sits on the 45° diagonal; the arc points along it.
+  expect(host().style.cursor).toBe(transformCursor('rotate', 45 + 90))
+  await at('pointermove', turn(start, center, 45))
+  expect(host().style.cursor).toBe(transformCursor('rotate', 90 + 90))
+  await at('pointermove', turn(start, center, 90))
+  expect(host().style.cursor).toBe(transformCursor('rotate', 135 + 90))
+  await at('pointerup', turn(start, center, 90))
+  expect(host().style.cursor).toBe('')
+  expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(90, 4)
+})
+
+test('R01 an Option center-resize keeps the resize cursor instead of the copy affordance', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  const handle = mount.querySelector('[data-testid="resize-2"]')!
+  expect(handle).not.toBeNull()
+  await act(async () => key('Alt', { altKey: true, code: 'AltLeft' }))
+  expect(host().className).toContain('canvas-alt-duplicate')
+  await act(async () => pointer('pointerdown', 200, 200, { altKey: true }, handle))
+  expect(host().className).not.toContain('canvas-alt-duplicate')
+  expect(host().style.cursor).toBe(transformCursor('resize', 45))
+  await spatialPreview({ x: 220, y: 220 })
+  expect(host().className).not.toContain('canvas-alt-duplicate')
+  expect(host().style.cursor).toBe(transformCursor('resize', 45))
+  await act(async () => pointer('pointerup', 220, 220, { altKey: true }))
+  expect(host().style.cursor).toBe('')
+})
+
+test('R01 a resize drag across the opposite edge mirrors the direction cursor', async () => {
+  const n = node('rectangle', 100, 100, 100, 100)
+  await render([n], [n.id])
+  await act(async () => editor.select([n.id]))
+  const handle = mount.querySelector('[data-testid="resize-2"]')!
+  expect(handle).not.toBeNull()
+  await act(async () => pointer('pointerdown', 200, 200, {}, handle))
+  await spatialPreview({ x: 60, y: 220 })
+  // x mirrors (sx = -0.4), y grows (sy = 1.2): the double arrow turns with it.
+  expect(host().style.cursor).toBe(transformCursor('resize', Math.atan2(1.2, -0.4) * 180 / Math.PI))
+  await act(async () => pointer('pointerup', 60, 220))
+  expect(host().style.cursor).toBe('')
 })
 
 async function renderSpatialLayer(shared = false, kind: 'rectangle' | 'frame' = 'rectangle') {

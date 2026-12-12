@@ -39,9 +39,10 @@ import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize } from './text'
-import { selectionParentBounds, rotateNode, selectionLocalBounds } from './canvas-view'
+import { selectionParentBounds, rotateNode, rotateNodeAround, selectionLocalBounds } from './canvas-view'
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } from './rotation-field'
+import { selectionPivotWorld } from './selection-pivot'
 import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
@@ -142,6 +143,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       && live.session === editor.sessionGeneration && live.page === s.page && live.documentId === s.doc.id
       ? live.textById[activeNodeId] : undefined
   })
+  const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
   const blurReadout = useSyncExternalStore(editor.subscribeLiveBlur, () => {
     const liveBlur = editor.liveBlur
     return activeNodeId && liveBlur && editor.interactionActive
@@ -268,6 +270,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
   const angle = liveText !== undefined ? Number(liveText) : figmaRotationDegrees(n.transform),
     position = selectionParentBounds(s.doc, n.id)
+  // A visible custom rotation origin owns every angle edit of this selection.
+  const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
   const constraintParent = s.doc.nodes[parents.get(n.id) || '']
   const frameDistance = uiMode === 'sketch' ? sketchFrameDistance(s.doc, n.id, parents) : undefined
   const frameNode = frameDistance ? s.doc.nodes[frameDistance.frameId] : undefined
@@ -343,7 +347,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   </fieldset> : null
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
-    onChange={v => update(node => rotateNode(node, nodeDegreesForFigmaAngle(v), selectionLocalBounds(editor.state.doc, node.id)))} />
+    onChange={v => update(node => anglePivot
+      ? rotateNodeAround(node, nodeDegreesForFigmaAngle(v), anglePivot)
+      : rotateNode(node, nodeDegreesForFigmaAngle(v), selectionLocalBounds(editor.state.doc, node.id)))} />
   const dimensionField = (field: 'width' | 'height') => {
     const label = field === 'width' ? 'W' : 'H', value = selectionMetric(n, field, s.doc, units)
     if (uiMode === 'figma' && n.kind === 'text' && n.sizing?.[field] === 'hug') return <CalculatedDimension label={label} value={value} />
@@ -653,8 +659,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <div className="geometry-actions">
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
-                  onClick={() => update(node => rotateNode(node, figmaRotationDegrees(node.transform) + 90,
-                    selectionLocalBounds(editor.state.doc, node.id)), '旋转 90°')}><RotateCw size={15} />
+                  onClick={() => update(node => anglePivot
+                    ? rotateNodeAround(node, figmaRotationDegrees(node.transform) + 90, anglePivot)
+                    : rotateNode(node, figmaRotationDegrees(node.transform) + 90,
+                      selectionLocalBounds(editor.state.doc, node.id)), '旋转 90°')}><RotateCw size={15} />
                     {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}
                   </button>
                 <FlipControls editor={editor} />

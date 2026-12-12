@@ -30,7 +30,7 @@ const menuLabels = {
   'Duplicate': '创建副本', 'Select Matching': '选择相似图层', 'Select Inverse': '反向选择', 'Select All': '全选',
   'Select': '选择', 'Select Children': '选择子级', 'Select Parent': '选择父级',
   'Object': '对象', 'Group': '编组', 'Ungroup': '取消编组', 'Group as Frame': '编组画框', 'Plugins': '插件', 'Open plugin host…': '打开插件宿主…',
-  'Duplicate Behind': '在后面复制', 'Transform': '变换', 'Combine': '结合', 'Convert to Outlines': '轮廓化',
+  'Duplicate Behind': '在后面复制', 'Transform': '变换', 'Rotate': '旋转', 'Scale…': '缩放…', 'Combine': '结合', 'Convert to Outlines': '轮廓化',
   'Prototype': '原型', 'Preview Prototype…': '预览原型…', 'Use Frame as Start Point': '将画框设为起点',
   'Convert to Hotspot Layer': '转换为热区', 'Remove Links': '移除链接',
   'Hide Layer': '隐藏图层', 'Lock Layer': '锁定图层',

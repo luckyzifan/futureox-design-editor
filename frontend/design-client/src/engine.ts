@@ -32,6 +32,7 @@ import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPr
 import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-reorder-island'
 import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
+import { sameSelectionPivot, type SelectionPivot } from './selection-pivot'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
@@ -657,6 +658,22 @@ export class Editor {
     this.liveBlur = next
     for (const fn of this.liveBlurListeners) {
       try { fn() } catch { /* Blur readout must not reject the gesture. */ }
+    }
+  }
+  /** Custom rotation origin of the current selection. The canvas edits it and
+   * resets it on selection changes; the panels and the transform commands read
+   * it so canvas drags and typed angles turn around the same point. */
+  selectionPivot: SelectionPivot | null = null
+  private selectionPivotListeners = new Set<() => void>()
+  subscribeSelectionPivot = (fn: () => void) => {
+    this.selectionPivotListeners.add(fn)
+    return () => { this.selectionPivotListeners.delete(fn) }
+  }
+  setSelectionPivot(next: SelectionPivot | null) {
+    if (this.disposed || sameSelectionPivot(this.selectionPivot, next)) return
+    this.selectionPivot = next
+    for (const fn of this.selectionPivotListeners) {
+      try { fn() } catch { /* Rotation origin is UI state, not document data. */ }
     }
   }
   /** Panel-originated camera request: bring these ids into view. The canvas
@@ -4356,6 +4373,8 @@ export class Editor {
     this.liveRotationListeners.clear()
     this.liveArrangement = null
     this.liveArrangementListeners.clear()
+    this.selectionPivot = null
+    this.selectionPivotListeners.clear()
     this.revealRequest = null
     this.revealListeners.clear()
   }

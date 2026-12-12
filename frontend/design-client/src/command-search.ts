@@ -173,6 +173,7 @@ const catalog: readonly Spec[] = [
   { command: 'show-selection', zh: '显示图层', en: 'Show layers', group: 'visibility' },
   { command: 'flip-horizontal', zh: '水平翻转', en: 'Flip horizontal', group: 'transform' },
   { command: 'flip-vertical', zh: '垂直翻转', en: 'Flip vertical', group: 'transform' },
+  { command: 'toggle-rotation-origin', zh: '显示或隐藏旋转中心', en: 'Show or hide the rotation origin', group: 'transform', aliases: ['rotation origin', 'rotate around', '旋转中心', '旋转原点'] },
   { command: 'rotate-180', zh: '旋转 180°', en: 'Rotate 180°', group: 'transform' },
   { command: 'rotate-90-left', zh: '向左旋转 90°', en: 'Rotate 90° left', group: 'transform' },
   { command: 'rotate-90-right', zh: '向右旋转 90°', en: 'Rotate 90° right', group: 'transform' },
