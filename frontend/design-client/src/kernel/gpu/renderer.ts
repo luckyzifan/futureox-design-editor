@@ -85,7 +85,7 @@ import type {
   TextureReplayPlan,
   TextureSourcePlan,
 } from './types'
-import { parameters, blends, rect, intersect } from './types'
+import { parameters, shaderBlendIndex, rect, intersect } from './types'
 import {opaquePainterStart,sourcePainterOrder} from './opaque-painter-prefix'
 import {ANALYTIC_GRADIENT_FIELD_TEXELS,ANALYTIC_SOLID_FLOATS,ANALYTIC_SOLID_LIMIT,ANALYTIC_SOLID_TARGET_PIXELS,analyticGradientFieldFromSamples,analyticGradientFloats,analyticGradientLeaf,analyticSolidBrushes,analyticSolidLeaf,packAnalyticGradients,packAnalyticSolids,planAnalyticSolidBatches,type AnalyticSolid} from './analytic-solid-batch'
 import type { Paint, Effect, ImageAdjust } from '../../model'
@@ -810,7 +810,7 @@ export class GpuRenderer {
   private replaceBackdrop(source: Surface, target: Surface, n: GpuNode, clip: Surface | undefined,
     coverage: Surface, output = target.rect): Surface {
     return this.run(25, output, [source, target, clip ?? coverage, coverage], u => {
-      u.set([25, blends.indexOf(n.blend), n.opacity, Number(!!clip)], 16)
+      u.set([25, shaderBlendIndex(n.blend), n.opacity, Number(!!clip)], 16)
       if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
       u[40] = Number(!this.scene.coherentSamples)
       u.set([coverage.rect.x, coverage.rect.y, coverage.rect.w, coverage.rect.h], 188)
@@ -2107,7 +2107,7 @@ export class GpuRenderer {
     return coverage
   }
   private compose(src: Surface, dst: Surface, mode = 'normal', opacity = 1, mask?: Surface, output = dst.rect) {
-    const blend = blends.indexOf(mode)
+    const blend = shaderBlendIndex(mode)
     if (blend < 0) throw new Error(`未知混合模式 ${mode}`)
     return this.run(3, output, mask ? [src, dst, mask] : [src, dst], (u) => {
       u[17] = blend
@@ -2503,7 +2503,7 @@ export class GpuRenderer {
       // rounding boundary is introduced, including zero-weight neighbours.
       const result = this.run(this.scene.integratedBlur && mode === 'normal' && opacity < 1 ? 29 : 3,
         output, mask ? [src, dst, mask] : [src, dst], u => {
-          u.set([u[16], blends.indexOf(mode), opacity, mask ? 1 : 0], 16)
+          u.set([u[16], shaderBlendIndex(mode), opacity, mask ? 1 : 0], 16)
         })
       this.release(dst)
       return result
@@ -2523,7 +2523,7 @@ export class GpuRenderer {
       if(plan?.before){
         const {x,y,w,h}=plan.region,before=this.copy(dst,plan.before)
         const u=parameters(dst.rect,src.rect,before.rect,mask?.rect)
-        const blend=blends.indexOf(mode)
+        const blend=shaderBlendIndex(mode)
         if(blend<0)throw Error(`未知混合模式 ${mode}`)
         u.set([this.scene.integratedBlur&&mode==='normal'&&opacity<1?29:3,blend,opacity,mask?1:0],16)
         this.driver.pass(dst.texture,u,mask?[src.texture,before.texture,mask.texture]:[src.texture,before.texture],{x,y,w,h})
@@ -4689,7 +4689,7 @@ export class GpuRenderer {
     const secondaryAlpha = np.secondaryColor ? this.alpha(np.secondaryColor) : 1
     const kind = np.mode === 'monotone' ? 1 : np.mode === 'duotone' ? 2 : 3
     const seed = (np.seed ?? 7) >>> 0
-    const blendIndex = Math.max(0, blends.indexOf((fx.blend ?? 'normal') as any))
+    const blendIndex = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
     u.set([0, primaryRgb[0], primaryRgb[1], primaryRgb[2]], 28)
     u.set([primaryAlpha, secondaryRgb[0], secondaryRgb[1], secondaryRgb[2]], 32)
     u.set([secondaryAlpha, np.noiseSize[0], np.noiseSize[1], np.density], 36)
@@ -6288,7 +6288,7 @@ export class GpuRenderer {
       await this.reclaimForSurface(output)
       this.checkFrameCurrent()
       targets[i] = this.run(25, output, [layer, old, boundary || mask, mask], (u) => {
-        u.set([25, blends.indexOf(n.blend), n.opacity, boundary ? 1 : 0], 16)
+        u.set([25, shaderBlendIndex(n.blend), n.opacity, boundary ? 1 : 0], 16)
         if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
         u[40] = Number(!this.scene.coherentSamples)
         u.set([mask.rect.x, mask.rect.y, mask.rect.w, mask.rect.h], 188)
@@ -7137,7 +7137,7 @@ export class GpuRenderer {
     const c = this.color(paint.color)
     const a = this.alpha(paint.color) * paint.opacity
     if (a <= 0) return input
-    const b = Math.max(0, blends.indexOf(paint.blend))
+    const b = Math.max(0, shaderBlendIndex(paint.blend))
     const out = this.run(67, input.rect, [input], u => {
       u[17] = b
       u.set([c[0] * a, c[1] * a, c[2] * a, a], 28)

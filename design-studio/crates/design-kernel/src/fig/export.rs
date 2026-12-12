@@ -269,6 +269,7 @@ fn blend_enum(mode: &str) -> &'static str {
         "screen" => "SCREEN",
         "color-dodge" => "COLOR_DODGE",
         "linear-dodge" | "plus-lighter" => "LINEAR_DODGE",
+        "plus-darker" => "PLUS_DARKER",
         "overlay" => "OVERLAY",
         "soft-light" => "SOFT_LIGHT",
         "hard-light" => "HARD_LIGHT",

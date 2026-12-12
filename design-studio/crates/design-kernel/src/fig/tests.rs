@@ -3003,7 +3003,7 @@ mod conversion_tests {
         assert!(np.secondary_color.is_some());
         assert_eq!(np.seed, Some(42));
         assert_eq!(n.effects[1].kind, "shadow");
-        assert_eq!(n.effects[1].blend, "linear-burn");
+        assert_eq!(n.effects[1].blend, "plus-darker");
 
         let mut engine = crate::Engine::new();
         engine

@@ -11,7 +11,7 @@ import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
-  reencodeParsed, rgbToHsb, swatchPaint, type ChannelDepth, type ColorNotation,
+  pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation,
 } from './color-field'
 import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
@@ -311,17 +311,19 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   onSample: () => void
 }) {
   const editor = useContext(PendingEditContext)
-  const [draft, setDraft] = useState<ColorDraft>({ color, opacity: '100' })
+  const documentSpace = editor?.state.doc.colorManagement?.documentSpace
+  const [draft, setDraft] = useState<ColorDraft>(() => ({ color, opacity: pickerOpacityPercent(color, documentSpace) }))
   const [error, setError] = useState('')
   const managed = !!editor?.state.doc.colorManagement
-  const valid = validColor(draft.color, managed)
+  const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
+  const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   return <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
     color={draft.color} opacity={draft.opacity} valid={valid} error={error}
     onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
     onComposition={() => {}}
     onCommit={() => {
-      if (!valid) { setError('请输入有效颜色'); return false }
-      onCommit(draft.color); return true
+      if (!valid) { setError('请输入有效颜色和 0–100 的不透明度'); return false }
+      onCommit(withPickerOpacity(draft.color, draft.opacity, documentSpace)); return true
     }}
     onCancel={onCancel}
     onSample={() => { onCancel(); onSample() }}

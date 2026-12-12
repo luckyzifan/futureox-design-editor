@@ -9,7 +9,8 @@ import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
-import { uid, defaultTextStyle, type DesignDocument } from './model'
+import { uid, type DesignDocument } from './model'
+import { sharedStyleValue } from './shared-style-value'
 import {
   emptySystem,
   installLibrary,
@@ -165,13 +166,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 effects: structuredClone(n.effects),
                               }
                             : {}),
-                          value: structuredClone(
-                            kind === 'paint'
-                              ? n.fills
-                              : kind === 'effect'
-                                ? n.effects
-                                : { ...(n.textStyle || defaultTextStyle()), fontSize: n.fontSize },
-                          ),
+                          value: structuredClone(sharedStyleValue(kind, n)),
                         }
                       })
                     }
@@ -216,13 +211,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         disabled={!n}
                         onClick={() =>
                           change('更新共享样式', (sys) => {
-                            sys.styles[id].value = structuredClone(
-                              s.kind === 'paint'
-                                ? n.fills
-                                : s.kind === 'effect'
-                                  ? n.effects
-                                  : n.textStyle || defaultTextStyle(),
-                            )
+                            sys.styles[id].value = structuredClone(sharedStyleValue(s.kind, n))
                             if (s.kind === 'paint') {
                               sys.styles[id].strokes = structuredClone(n.strokes)
                               sys.styles[id].effects = structuredClone(n.effects)

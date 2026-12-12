@@ -40,6 +40,9 @@ const BLENDS: [&str; 20] = [
 ];
 const SKETCH_LAYER_GAUSSIAN_MODE: f32 = 98.;
 fn blend(mode: &str) -> Result<f32, String> {
+    // Figma's Plus Darker shares linear burn's additive-subtract math, so the
+    // authored name maps to the existing shader path instead of a new mode.
+    let mode = if mode == "plus-darker" { "linear-burn" } else { mode };
     BLENDS
         .iter()
         .position(|m| *m == mode)

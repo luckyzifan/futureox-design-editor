@@ -415,6 +415,25 @@ export function formatCssColor(color: string, opacityPercent: string, documentSp
   return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')} / ${formatUnit(alpha)})`
 }
 
+/** Opacity field text for an existing color; colors without alpha start at 100%. */
+export function pickerOpacityPercent(color: string, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed || parsed.alpha === undefined) return '100'
+  return String(parsed.alpha * 100)
+}
+
+/** Fold the picker opacity into the color string so gradient stops and other
+ * plain color fields keep per-stop transparency instead of dropping it. */
+export function withPickerOpacity(color: string, opacityPercent: string, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed?.editable) return color
+  const opacity = Number(opacityPercent)
+  if (!finite(opacity)) return color
+  const alpha = Math.min(1, Math.max(0, opacity / 100))
+  if (parsed.alpha === undefined ? alpha >= 1 : Math.abs(parsed.alpha - alpha) < 1e-6) return color
+  return formatPickerColor(parsed.space, parsed.rgb, inferChannelDepth(parsed.rgb), alpha, documentSpace)
+}
+
 export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {
   const rgba = RGBA_COLOR.exec(text.trim())
   if (rgba) {

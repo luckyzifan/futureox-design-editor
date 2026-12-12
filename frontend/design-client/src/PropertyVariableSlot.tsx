@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import type { VariableKind } from './design-system'
 import { usePropertyText } from './property-interface-messages'
+import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
 
 /** Apply, switch, or clear one property binding from the inspector. */
@@ -29,7 +30,7 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const boundId = node?.bindings?.[path] || ''
   const bound = boundId ? system?.variables[boundId] : undefined
   const variables = Object.entries(system?.variables || {})
-    .filter(([, variable]) => kinds.includes(variable.kind))
+    .filter(([, variable]) => kinds.includes(variable.kind) && variableVisibleForBinding(variable, path))
     .map(([id, variable]) => ({
       id, name: variable.name, collectionId: variable.collection,
       collectionName: system?.collections[variable.collection]?.name || variable.collection,
@@ -61,12 +62,12 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
     searchLabel={tr(searchLabel)} filterLabel={tr(filterLabel)} allLabel={tr('全部集合')}
     listLabel={tr(listLabel)} emptyLabel={tr(emptyLabel)} onSelect={bind} onCancel={close} />
   return <div className="property-variable-slot" data-variable-path={path}>
-    {(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}
+{(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}
       {!bound && <button ref={opener} type="button" aria-label={tr(applyLabel)} aria-expanded={open} onClick={() => setOpen(value => !value)}>{tr('应用变量')}</button>}
     </div>}
     {bound && <button ref={opener} type="button" className="variable-capsule" aria-pressed="true" aria-expanded={open}
       aria-label={boundLabel} onClick={() => setOpen(value => !value)}>
-      <b>{bound.name}</b>{!preserveField && <span>{String(Number(node.width.toFixed(2)))}</span>}
+      <b>{bound.name}</b>{!preserveField && path === 'width' && <span>{String(Number(node.width.toFixed(2)))}</span>}
     </button>}
     {bound && <button type="button" aria-label={tr(unbindLabel)} onClick={unbind}>×</button>}
     {picker}

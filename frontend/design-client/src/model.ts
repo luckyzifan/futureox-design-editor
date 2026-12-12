@@ -56,6 +56,7 @@ export const blendModes = [
   'linear-burn',
   'linear-dodge',
   'plus-lighter',
+  'plus-darker',
 ] as const
 export type Blend = (typeof blendModes)[number]
 export type NodeBlend = Blend | 'pass-through'

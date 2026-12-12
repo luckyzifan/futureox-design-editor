@@ -32,7 +32,7 @@ const SKETCH_BLUR_ADD_KINDS = ['gaussian-blur', 'motion-blur', 'background-blur'
 const SKETCH_BLUR_FAMILY = new Set<Effect['kind']>([
   'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
 ])
-const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter')
+const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter' && mode !== 'plus-darker')
 
 function radToDeg(radians: number): number {
   const degrees = (radians * 180) / Math.PI

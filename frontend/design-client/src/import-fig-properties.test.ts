@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest'
-import { figExportSettings } from './import-fig-properties'
+import { figBlendMode, figExportSettings } from './import-fig-properties'
+
+test('plus darker keeps its authored blend name', () => {
+  expect(figBlendMode('PLUS_DARKER')).toBe('plus-darker')
+  expect(figBlendMode('PLUS_LIGHTER')).toBe('plus-lighter')
+  expect(figBlendMode('LINEAR_BURN')).toBe('linear-burn')
+})
 
 test('svg outline text and bicubic sampling stay an incomplete export preset', () => {
   const svg = figExportSettings([{

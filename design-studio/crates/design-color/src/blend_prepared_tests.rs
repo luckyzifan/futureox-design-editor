@@ -1,4 +1,15 @@
 use super::*;
+
+#[test]
+fn plus_darker_keeps_its_name_and_matches_linear_burn() {
+    assert!(valid_mode("plus-darker"));
+    assert_eq!(BlendMode::from_name("plus-darker"), BlendMode::PlusDarker);
+    let dst = Pixel([0.25, 0.5, 0.75, 1.0]);
+    let src = Pixel([0.5, 0.5, 0.25, 1.0]);
+    let darker = over(dst, src, "plus-darker");
+    let burn = over(dst, src, "linear-burn");
+    assert_eq!(darker.0.map(f32::to_bits), burn.0.map(f32::to_bits));
+}
 fn legacy_channel(b: f32, s: f32, mode: &str) -> f32 {
     match mode {
         "multiply" => b * s,

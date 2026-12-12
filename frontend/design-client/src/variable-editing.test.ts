@@ -13,7 +13,7 @@ import {
   deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables, materializeVariableCell,
   modeReferences, parseVariableLiteral, renameVariable, renameVariableCollection,
   renameVariableMode, setVariableCell, setVariableDefaultMode, validVariableName,
-  variableGroup, variableIndex, variableReferences,
+  variableGroup, variableIndex, variableReferences, variableVisibleForBinding,
 } from './variable-editing'
 
 const editors: Editor[] = []
@@ -338,4 +338,12 @@ test.each(['mode-reorder', 'value-edit'] as const)('ambiguous %s changes reject 
     expect(e.state.doc.designSystem!.variables.size.values.Night).toBe(42.125)
   }
   expect(e.state.doc.nodes[instance].instance!.overrides).toEqual({})
+})
+
+test('binding scopes hide variables that do not apply to the property', () => {
+  expect(variableVisibleForBinding({ kind: 'number', scopes: ['OPACITY'] }, 'width')).toBe(false)
+  expect(variableVisibleForBinding({ kind: 'number', scopes: ['WIDTH_HEIGHT'] }, 'width')).toBe(true)
+  expect(variableVisibleForBinding({ kind: 'number', scopes: ['WIDTH_HEIGHT'] }, 'strokeWeights.0')).toBe(false)
+  expect(variableVisibleForBinding({ kind: 'color', scopes: ['STROKE_COLOR'] }, 'fills.0.color')).toBe(false)
+  expect(variableVisibleForBinding({ kind: 'color', scopes: ['STROKE_COLOR'] }, 'strokes.0.paint.color')).toBe(true)
 })

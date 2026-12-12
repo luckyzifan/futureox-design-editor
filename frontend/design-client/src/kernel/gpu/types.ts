@@ -648,6 +648,11 @@ export const blends = [
   'plus-lighter',
   'sketch-gradient-over',
 ]
+// Preserve the authored Figma name while using the existing linear-burn shader lane.
+export function shaderBlendIndex(mode: string): number {
+  return blends.indexOf(mode === 'plus-darker' ? 'linear-burn' : mode)
+}
+
 export const rect = (x: number, y: number, w: number, h: number): Rect => ({ x, y, w, h })
 export function intersect(a: Rect, b: Rect): Rect {
   const x = Math.max(a.x, b.x),

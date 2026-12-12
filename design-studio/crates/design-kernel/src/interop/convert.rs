@@ -839,7 +839,7 @@ fn blend_code(blend: &str) -> u64 {
         "saturation" => 13,
         "color" => 14,
         "luminosity" => 15,
-        "linear-burn" => 16,
+        "linear-burn" | "plus-darker" => 16,
         "linear-dodge" => 17,
         _ => 0,
     }
