@@ -1,3 +1,5 @@
+import { commitPendingEdits } from './pending-edits'
+import { deleteAndHealVertex } from './pen-geometry'
 import type { Editor } from './engine'
 import { apply, inverse } from './geometry'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
@@ -199,6 +201,32 @@ function directedChain(network: Network) {
   }
   const end = network.vertices.find(vertex => vertex.id === id)
   if (end && edges.length === network.edges.length && !outgoing.has(id)) return { start, end, edges }
+}
+
+/** Backspace reconnects a single interior anchor in an open Sketch path and
+ * leaves the next anchor selected along the authored path direction. */
+export function deleteSketchInteriorAnchor(editor: Editor): boolean {
+  const { doc, selection, editingVertex, editingVertices } = editor.state
+  const vertex = editingVertices?.[0] ?? editingVertex
+  if (!vertex || selection.length !== 1 || (editingVertices?.length ?? 0) > 1) return false
+  const layer = doc.nodes[selection[0]]
+  if (layer?.kind !== 'vector' || !layer.network || layer.vectorGeometry) return false
+  const chain = directedChain(layer.network)
+  if (!chain) return false
+  const outgoing = chain.edges.findIndex(edge => edge.from === vertex)
+  if (outgoing <= 0) return false
+
+  // The eligible point owns Backspace even if a live edit blocks the commit.
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return true
+  if (editor.state.doc.nodes[layer.id] !== layer || editor.state.editingVertex !== editingVertex ||
+      editor.state.editingVertices !== editingVertices) return true
+  const healed = deleteAndHealVertex({ ...layer.network, edges: chain.edges }, vertex)
+  // The shared editor appends the bridge. Keep its position in the ordered
+  // contour so the original path direction and surviving handles are retained.
+  const bridge = healed.edges.pop()!
+  healed.edges.splice(outgoing - 1, 0, bridge)
+  editor.updatePointNetwork(layer.id, healed, [chain.edges[outgoing].to], '删除矢量节点')
+  return true
 }
 
 function plainPathStroke(layer: DesignNode) {

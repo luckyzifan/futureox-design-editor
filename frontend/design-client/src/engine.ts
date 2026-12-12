@@ -1776,7 +1776,7 @@ export class Editor {
     let valid: Set<string>
     try { valid = new Set(editableNetwork(doc.nodes[id],sketch).vertices.map(p => p.id)) }
     catch { return {} } // An unsupported source stays selected outside point edit.
-    const points = saved ?? state
+    const points = edit && edit.layer === id ? (redo ? edit.after : edit.before) : state
     const editingVertices = (points.editingVertices ?? []).filter(id => valid.has(id))
     const editingVertex = points.editingVertex && valid.has(points.editingVertex) ? points.editingVertex : editingVertices[0] ?? null
     return { tool: 'vector', editingVertices, editingVertex }
