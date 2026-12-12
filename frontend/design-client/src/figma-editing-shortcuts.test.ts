@@ -62,6 +62,6 @@ test('the Mac Figma flatten shortcut is advertised as Command+E and still accept
   expect(resolveShortcut(key('r', 'KeyR', { metaKey: true, shiftKey: true }), figma)?.command).toBe('paste-to-replace')
   expect(resolveShortcut(key('◊', 'KeyV', { metaKey: true, altKey: true, shiftKey: true }), figma)).toBeNull()
   expect(resolveShortcut(key('v', 'KeyV', { metaKey: true, shiftKey: true }), figma)?.command).toBe('paste-over-selection')
-  expect(shortcutLabel('outline-stroke', figma)?.replaceAll(' ', '')).toBe('⇧⌘O')
-  expect(shortcutLabel('toggle-outlines', figma)?.replaceAll(' ', '')).toBe('⇧O')
+  expect(shortcutLabel('outline-stroke', figma)?.replaceAll(' ', '')).toBe('⌥⌘O')
+  expect(shortcutLabel('toggle-outlines', figma)?.replaceAll(' ', '')).toBe('⇧⌘O')
 })
