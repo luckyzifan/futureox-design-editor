@@ -1,5 +1,6 @@
 import { commitPendingEdits } from './pending-edits'
 import { deleteAndHealVertex } from './pen-geometry'
+import { splitEdge } from './vector'
 import type { Editor } from './engine'
 import { apply, inverse } from './geometry'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
@@ -227,6 +228,30 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   healed.edges.splice(outgoing - 1, 0, bridge)
   editor.updatePointNetwork(layer.id, healed, [chain.edges[outgoing].to], '删除矢量节点')
   return true
+}
+
+/** Split the hit segment at its midpoint while retaining the authored
+ * traversal order and the selected fill regions. */
+export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, edgeId: string): boolean {
+  if (layer.kind !== 'vector' || !layer.network || layer.vectorGeometry ||
+      editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
+      editor.state.doc.nodes[layer.id] !== layer) return false
+  const edgeIndex = layer.network.edges.findIndex(edge => edge.id === edgeId)
+  if (edgeIndex < 0) return false
+  const from = layer.network.edges[edgeIndex].from
+  const vertexIndex = layer.network.vertices.findIndex(vertex => vertex.id === from)
+  if (vertexIndex < 0) return false
+  const network = structuredClone(layer.network)
+  const midpoint = splitEdge(network, edgeId)
+  const vertex = network.vertices.pop()!
+  const [first, second] = network.edges.splice(-2)
+  network.vertices.splice(vertexIndex + 1, 0, vertex)
+  network.edges.splice(edgeIndex, 0, first, second)
+  if (network.filledFaces) {
+    network.filledFaces = network.filledFaces.map(face =>
+      face.flatMap(id => id === edgeId ? [first.id, second.id] : [id]))
+  }
+  return editor.updatePointNetwork(layer.id, network, [midpoint], '插入路径中点')
 }
 
 function plainPathStroke(layer: DesignNode) {

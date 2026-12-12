@@ -447,3 +447,38 @@ test('Sketch deletes a single interior point with one atomic geometry and select
     unsubscribe()
   }
 })
+
+test('Shift-clicking a Sketch segment inserts its midpoint and retains the filled face', async () => {
+  useLayout('sketch')
+  const path = node('vector', 12, 20, 60, 40)
+  path.network = {
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 60, y: 0 }, { id: 'c', x: 30, y: 40 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+    filledFaces: [['ab', 'bc', 'ca']],
+    fillRule: 'nonzero',
+  }
+  const fixture = place([path])
+  fixture.schemaVersion = 10
+  const before = await show(fixture)
+  await act(async () => { editor.select([path.id]); key('Enter') })
+  const handles = mount.querySelectorAll('[data-testid="vector-anchor"]')
+  await act(async () => { pointer('pointerdown', 72, 20, {}, handles[1]); pointer('pointerup', 72, 20) })
+  expect(editor.state.editingVertex).toBe('b')
+  const segment = handles[0].parentElement!.querySelector('path[stroke="transparent"]')!
+  await act(async () => pointer('pointerdown', 27, 20, { shiftKey: true }, segment))
+  const network = editor.state.doc.nodes[path.id].network!
+  const [a, middle, b, c] = network.vertices
+  expect([a.id, b.id, c.id]).toEqual(['a', 'b', 'c'])
+  expect(middle).toMatchObject({ x: 30, y: 0 })
+  expect(network.edges.map(edge => [edge.from, edge.to])).toEqual([
+    [a.id, middle.id], [middle.id, b.id], [b.id, c.id], [c.id, a.id],
+  ])
+  expect(network.filledFaces).toEqual([network.edges.map(edge => edge.id)])
+  expect(editor.state.editingVertex).toBe(middle.id)
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[path.id]).toEqual(before.nodes[path.id])
+  expect(editor.state.editingVertices).toEqual(['b'])
+  expect(editor.canUndo).toBe(false)
+  await act(async () => editor.redo())
+  expect(editor.state.editingVertices).toEqual([middle.id])
+})
