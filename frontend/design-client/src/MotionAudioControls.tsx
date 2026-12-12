@@ -1,0 +1,165 @@
+import { useRef, useState } from 'react'
+import type { AnimationClip } from './animation'
+import type { Editor } from './engine'
+import { useInterfacePreferences } from './interface-preference'
+import { uid } from './model'
+import { importMotionAudio, motionAudioFormats, type MotionAudioAsset, type MotionAudioTrack } from './motion-audio'
+import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
+
+export function MotionAudioControls({ editor, clip, time }: { editor: Editor; clip: AnimationClip; time: number }) {
+  const { locale } = useInterfacePreferences()
+  const en = locale === 'en'
+  const [selected, setSelected] = useState<string>()
+  const [menu, setMenu] = useState<string>()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const fileInput = useRef<HTMLInputElement>(null)
+  const dragging = useRef<string | undefined>(undefined)
+  const activeImport = useRef(false)
+  const tracks = clip.motion?.audio ?? []
+  const active = tracks.find(track => track.id === selected)
+  const canSplit = (track: MotionAudioTrack) => time >= track.startMs + 1 && time <= track.startMs + track.durationMs - 1
+  const edit = (label: string, change: (target: AnimationClip) => void) => {
+    const result = editor.change(label, draft => {
+      const target = draft.animations?.find(item => item.id === clip.id)
+      if (!target || target.pageId !== editor.state.page) throw Error('Motion clip changed')
+      change(target)
+      if (draft.schemaVersion < MOTION_TRACKS_SCHEMA) draft.schemaVersion = MOTION_TRACKS_SCHEMA
+    })
+    if (result.status === 'rejected') setError(en ? 'Audio edit could not be saved.' : '音频编辑无法保存。')
+    else setError('')
+    return result.status
+  }
+  const update = (track: MotionAudioTrack, values: Partial<MotionAudioTrack>, label: string) => edit(label, clip => {
+    const target = clip.motion?.audio?.find(item => item.id === track.id)
+    if (!target) throw Error('Audio track changed')
+    Object.assign(target, values)
+  })
+  const mute = (track: MotionAudioTrack) => update(track, { muted: !track.muted }, en ? 'Toggle audio mute' : '切换音频静音')
+  const split = (track: MotionAudioTrack) => {
+    if (!canSplit(track)) return
+    const id = uid()
+    const status = edit(en ? 'Split audio' : '切分音频', clip => {
+      const audio = clip.motion?.audio
+      const index = audio?.findIndex(item => item.id === track.id) ?? -1
+      if (!audio || index < 0) throw Error('Audio track changed')
+      const active = audio[index], elapsed = time - active.startMs
+      audio.splice(index, 1, { ...active, durationMs: elapsed }, {
+        ...active, id, startMs: time, offsetMs: active.offsetMs + elapsed, durationMs: active.durationMs - elapsed,
+      })
+    })
+    if (status === 'committed') setSelected(id)
+    setMenu(undefined)
+  }
+  const add = async (files: File[], position: number) => {
+    if (!files.length || activeImport.current) return
+    if (files.length + tracks.length > 32) { setError(en ? 'Choose no more than 32 audio tracks.' : '最多可添加 32 条音频轨道。'); return }
+    const stored = (target: AnimationClip) => Object.values(target.motion?.audioAssets ?? {})
+      .reduce((total, asset) => total + asset.data.length, 0)
+    const incomingChars = files.reduce((total, file) => total + Math.ceil(file.size / 3) * 4, 0)
+    const documentChars = (editor.state.doc.animations ?? []).reduce((total, item) => total + stored(item), 0)
+    if (stored(clip) + incomingChars > 24 * 1024 * 1024 || documentChars + incomingChars > 32 * 1024 * 1024) {
+      setError(en ? 'Audio exceeds the document media budget.' : '音频超出了文档媒体容量。')
+      return
+    }
+    activeImport.current = true
+    setPending(true)
+    const owner = editor.state.doc, session = editor.sessionGeneration
+    try {
+      const incoming: { id: string; assetId: string; asset: MotionAudioAsset; name: string }[] = []
+      for (const file of files) {
+        const asset = await importMotionAudio(file)
+        const baseName = file.name.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+        const name = Array.from(baseName).slice(0, 60).join('') || (en ? 'Audio' : '音频')
+        incoming.push({ id: uid(), assetId: uid(), asset, name })
+      }
+      if (editor.sessionGeneration !== session || editor.state.doc !== owner || editor.state.page !== clip.pageId)
+        throw Error('Document changed while opening audio')
+      const startMs = Math.max(0, Math.min(clip.durationMs - 1, position))
+      const status = edit(en ? 'Add motion audio' : '添加动画音频', clip => {
+        const motion = clip.motion ??= {}
+        const assets = motion.audioAssets ??= {}, audio = motion.audio ??= []
+        for (const { id, assetId, asset, name } of incoming) {
+          assets[assetId] = asset
+          audio.push({ id, assetId, name, startMs, offsetMs: 0,
+            durationMs: Math.min(asset.durationMs, clip.durationMs - startMs), volume: 1, muted: false })
+        }
+      })
+      if (status === 'committed') setSelected(incoming[0].id)
+    } catch {
+      setError(en ? 'Audio could not be opened. Choose a supported file within the size limit.' : '无法打开音频。请选择受支持且未超过大小上限的文件。')
+    } finally { activeImport.current = false; setPending(false) }
+  }
+  return <fieldset className="motion-extension motion-audio" data-testid="motion-audio" onKeyDown={event => {
+    if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.code !== 'KeyK' || !active || !canSplit(active)) return
+    event.preventDefault(); event.stopPropagation(); split(active)
+  }}>
+    <legend>{en ? 'Audio' : '音频'}</legend>
+    <button type="button" disabled={pending} data-testid="motion-audio-add" onClick={() => fileInput.current?.click()}>
+      {pending ? (en ? 'Opening audio…' : '正在打开音频…') : (en ? 'Add audio' : '添加音频')}
+    </button>
+    <input ref={fileInput} hidden type="file" multiple accept={motionAudioFormats.map(format => '.' + format).join(',')}
+      onChange={event => {
+        const files = [...event.target.files ?? []]
+        event.target.value = ''
+        void add(files, 0)
+      }} />
+    <div className="motion-audio-lanes" aria-label={en ? 'Audio timeline' : '音频时间轴'}
+      onDragOver={event => {
+        if (dragging.current || event.dataTransfer.types.includes('Files')) event.preventDefault()
+      }}
+      onDrop={event => {
+        const track = tracks.find(item => item.id === dragging.current)
+        const files = [...event.dataTransfer.files]
+        if (!track && !files.length) return
+        event.preventDefault(); event.stopPropagation()
+        const box = event.currentTarget.getBoundingClientRect()
+        const position = Math.round(clip.durationMs * Math.max(0, Math.min(1, (event.clientX - box.left) / Math.max(1, box.width))))
+        dragging.current = undefined
+        if (track) update(track, { startMs: Math.min(clip.durationMs - track.durationMs, position) }, en ? 'Move audio' : '移动音频')
+        else void add(files, position)
+      }}>
+      {!tracks.length && <span>{en ? 'Drop an audio file here' : '将音频文件拖到这里'}</span>}
+      {tracks.map(track => <div key={track.id} className="motion-audio-lane">
+        <button type="button" draggable data-motion-audio-track={track.id} aria-pressed={selected === track.id}
+          onClick={() => { setSelected(track.id); setMenu(undefined) }}
+          onContextMenu={event => { event.preventDefault(); setSelected(track.id); setMenu(track.id) }}
+          onDragStart={event => { dragging.current = track.id; event.dataTransfer.setData('text/plain', track.name) }}
+          onDragEnd={() => { dragging.current = undefined }}
+          style={{ marginInlineStart: `${track.startMs / clip.durationMs * 100}%`, width: `${track.durationMs / clip.durationMs * 100}%` }}>
+          {track.name}
+        </button>
+      </div>)}
+    </div>
+    {active && <>
+      <label>{en ? 'Volume' : '音量'} <input type="range" name="motion-audio-volume" min={0} max={100}
+        value={Math.round(active.volume * 100)} onChange={event => {
+          update(active, { volume: event.target.valueAsNumber / 100 }, en ? 'Change audio volume' : '修改音量')
+        }} /></label>
+      <button type="button" aria-pressed={active.muted} data-testid="motion-audio-mute" onClick={() => mute(active)}>
+        {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}
+      </button>
+      <button type="button" disabled={!canSplit(active)} data-testid="motion-audio-split" onClick={() => split(active)}>
+        {en ? 'Split at playhead' : '在播放头切分'}
+      </button>
+      <button type="button" onClick={() => {
+        edit(en ? 'Remove audio' : '移除音频', clip => {
+          const motion = clip.motion!
+          motion.audio = motion.audio!.filter(item => item.id !== active.id)
+          if (!motion.audio.some(track => track.assetId === active.assetId)) delete motion.audioAssets?.[active.assetId]
+        })
+        setSelected(undefined); setMenu(undefined)
+      }}>{en ? 'Remove audio' : '移除音频'}</button>
+      {menu === active.id && <div role="menu" aria-label={en ? 'Audio actions' : '音频操作'} className="motion-audio-menu"
+        onKeyDown={event => { if (event.key === 'Escape') setMenu(undefined) }}>
+        <button type="button" role="menuitem" onClick={() => { mute(active); setMenu(undefined) }}>
+          {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}
+        </button>
+        <button type="button" role="menuitem" disabled={!canSplit(active)} onClick={() => split(active)}>
+          {en ? 'Split audio at playhead' : '在播放头切分音频'}
+        </button>
+      </div>}
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </fieldset>
+}

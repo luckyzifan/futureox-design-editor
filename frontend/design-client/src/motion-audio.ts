@@ -1,0 +1,177 @@
+import { useEffect, useRef } from 'react'
+import type { AnimationClip, PlaybackClock } from './animation'
+import { desktopBridge } from './desktop'
+
+export const AUDIO_SAMPLE_RATE = 48_000
+export const MAX_MOTION_AUDIO_BYTES = 6 * 1024 * 1024
+const MAX_DECODED_AUDIO_BYTES = 256 * 1024 * 1024
+export const motionAudioFormats = ['aac', 'mpa', 'mp3', 'wav'] as const
+export type MotionAudioAsset = { format: typeof motionAudioFormats[number]; data: string; durationMs: number }
+export type MotionAudioTrack = {
+  id: string
+  assetId: string
+  name: string
+  startMs: number
+  offsetMs: number
+  durationMs: number
+  volume: number
+  muted: boolean
+}
+
+function hasSupportedHeader(format: MotionAudioAsset['format'], head: Uint8Array) {
+  const signature = String.fromCharCode(...head.subarray(0, 12))
+  if (format === 'wav') return signature.startsWith('RIFF') && signature.slice(8) === 'WAVE'
+  if (format === 'aac') return head[0] === 0xff && (head[1] & 0xf6) === 0xf0
+  return signature.startsWith('ID3') || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)
+}
+
+async function decodeSource(context: BaseAudioContext, bytes: Uint8Array, format: MotionAudioAsset['format']) {
+  try { return await context.decodeAudioData(new Uint8Array(bytes).buffer) }
+  catch (error) {
+    const decoder = desktopBridge()?.videoEncode?.decodeAudio
+    if (!decoder) throw error
+    const result = await decoder({ format, bytes })
+    if (result.status !== 'ok') throw Error('Host motion audio decoder rejected the source')
+    return context.decodeAudioData(new Uint8Array(result.bytes).buffer)
+  }
+}
+
+function decode(context: BaseAudioContext, asset: MotionAudioAsset) {
+  if (asset.data.length > MAX_MOTION_AUDIO_BYTES * 4 / 3) throw Error('Motion audio exceeds the file size limit')
+  const bytes = Uint8Array.from(atob(asset.data), char => char.charCodeAt(0))
+  if (!hasSupportedHeader(asset.format, bytes)) throw Error('Unsupported motion audio header')
+  return decodeSource(context, bytes, asset.format)
+}
+
+export async function importMotionAudio(file: File): Promise<MotionAudioAsset> {
+  const format = motionAudioFormats.find(item => file.name.toLowerCase().endsWith('.' + item))
+  if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES) throw Error('Select an AAC, MPA, MP3, or WAV file up to 6 MiB')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (!hasSupportedHeader(format, bytes)) throw Error('The audio format does not match the file')
+  let source = ''
+  for (let offset = 0; offset < bytes.length; offset += 16_384)
+    source += String.fromCharCode(...bytes.subarray(offset, offset + 16_384))
+  const context = new OfflineAudioContext(2, 1, AUDIO_SAMPLE_RATE)
+  const decoded = await decodeSource(context, bytes, format)
+  const durationMs = decoded.duration * 1000
+  if (durationMs < 1 || durationMs > 600_000 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_AUDIO_BYTES)
+    throw Error('Motion audio exceeds the decoded duration or memory budget')
+  return { format, data: btoa(source), durationMs }
+}
+
+async function decodeTracks(context: BaseAudioContext, clip: AnimationClip, tracks: MotionAudioTrack[]) {
+  const assets = clip.motion?.audioAssets ?? {}
+  const ids = [...new Set(tracks.map(track => track.assetId))]
+  const buffers = new Map<string, AudioBuffer>()
+  let decodedBytes = 0
+  for (const id of ids) {
+    const asset = Object.hasOwn(assets, id) && assets[id]
+    if (!asset) throw Error('Motion audio source is missing')
+    const buffer = await decode(context, asset)
+    if (Math.abs(buffer.duration * 1000 - asset.durationMs) > 3)
+      throw Error('Motion audio duration differs from the saved source')
+    decodedBytes += buffer.length * buffer.numberOfChannels * 4
+    if (decodedBytes > MAX_DECODED_AUDIO_BYTES) throw Error('Motion audio exceeds the decoded memory budget')
+    buffers.set(id, buffer)
+  }
+  return buffers
+}
+
+function reverseAudio(context: BaseAudioContext, buffer: AudioBuffer) {
+  const reversed = context.createBuffer(buffer.numberOfChannels, buffer.length, buffer.sampleRate)
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++)
+    reversed.getChannelData(channel).set(buffer.getChannelData(channel).slice().reverse())
+  return reversed
+}
+
+function schedule(
+  context: BaseAudioContext,
+  buffers: Map<string, AudioBuffer>,
+  tracks: MotionAudioTrack[],
+  clipMs: number,
+  phaseMs: number,
+  speed: number,
+  reverse = false,
+) {
+  const startAt = context.currentTime
+  const reversed = new Map<string, AudioBuffer>()
+  for (const track of tracks) {
+    const start = reverse ? clipMs - track.startMs - track.durationMs : track.startMs
+    const advanced = Math.max(0, phaseMs - start)
+    if (advanced >= track.durationMs) continue
+    let buffer = buffers.get(track.assetId)!
+    let offset = track.offsetMs
+    if (reverse) {
+      offset = Math.max(0, buffer.duration * 1000 - offset - track.durationMs)
+      if (!reversed.has(track.assetId)) reversed.set(track.assetId, reverseAudio(context, buffer))
+      buffer = reversed.get(track.assetId)!
+    }
+    const source = context.createBufferSource(), gain = context.createGain()
+    source.buffer = buffer
+    source.playbackRate.value = speed
+    gain.gain.value = track.volume
+    source.connect(gain).connect(context.destination)
+    source.start(startAt + Math.max(0, start - phaseMs) / 1000 / speed,
+      (offset + advanced) / 1000, (track.durationMs - advanced) / 1000)
+  }
+}
+
+/** Preview and export schedule the same tracks against the same clip clock. */
+export function useMotionAudio(clip: AnimationClip, clock: PlaybackClock, playing: boolean, time: number,
+  epoch: number, speed: number, onError: (message: string) => void) {
+  const decoded = useRef<{ clip: AnimationClip; buffers: Promise<Map<string, AudioBuffer>> } | undefined>(undefined)
+  const iteration = clip.repeat === 'once' ? 0 : Math.floor(Math.max(0, time - clip.delayMs) / clip.durationMs)
+  useEffect(() => {
+    if (!playing) return
+    const tracks = (clip.motion?.audio ?? []).filter(track => !track.muted && track.volume > 0)
+    if (!tracks.length) return
+    const context = new AudioContext({ sampleRate: AUDIO_SAMPLE_RATE })
+    let current = true
+    const start = async () => {
+      if (decoded.current?.clip !== clip) decoded.current = {
+        clip, buffers: decodeTracks(new OfflineAudioContext(2, 1, AUDIO_SAMPLE_RATE), clip, tracks),
+      }
+      const [buffers] = await Promise.all([decoded.current.buffers, context.resume()])
+      if (!current) return
+      const elapsed = clock.value(performance.now()) - clip.delayMs
+      const phaseMs = clip.repeat === 'once' || elapsed < 0 ? elapsed : elapsed % clip.durationMs
+      const reverse = clip.repeat === 'alternate' && Math.floor(elapsed / clip.durationMs) % 2 === 1
+      schedule(context, buffers, tracks, clip.durationMs, phaseMs, speed, reverse)
+    }
+    void start().catch(() => { if (current) onError('Unable to play the saved motion audio') })
+    return () => { current = false; void context.close().catch(() => {}) }
+  }, [clip, clock, playing, epoch, speed, iteration, onError])
+}
+
+function encodeWave(buffer: AudioBuffer) {
+  const samples = buffer.length * 4
+  const result = new Uint8Array(44 + samples)
+  const header = new DataView(result.buffer)
+  const write = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) header.setUint8(offset + i, text.charCodeAt(i))
+  }
+  write(0, 'RIFF'); header.setUint32(4, samples + 36, true)
+  write(8, 'WAVEfmt '); header.setUint32(16, 16, true)
+  header.setUint16(20, 1, true); header.setUint16(22, 2, true)
+  header.setUint32(24, AUDIO_SAMPLE_RATE, true); header.setUint32(28, AUDIO_SAMPLE_RATE * 4, true)
+  header.setUint16(32, 4, true); header.setUint16(34, 16, true)
+  write(36, 'data'); header.setUint32(40, samples, true)
+  for (let channel = 0; channel < 2; channel++) {
+    const pcm = buffer.getChannelData(channel)
+    for (let i = 0; i < pcm.length; i++) {
+      const value = Math.max(-1, Math.min(1, pcm[i]))
+      header.setInt16(44 + i * 4 + channel * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true)
+    }
+  }
+  return result
+}
+
+export async function mixMotionAudio(clip: AnimationClip, durationMs: number) {
+  const tracks = (clip.motion?.audio ?? []).filter(track => !track.muted && track.volume > 0)
+  if (!tracks.length) return
+  if (!(durationMs > 0 && durationMs <= 8000)) throw Error('Motion audio export duration is outside the preview range')
+  const context = new OfflineAudioContext(2, Math.ceil(durationMs * AUDIO_SAMPLE_RATE / 1000), AUDIO_SAMPLE_RATE)
+  const buffers = await decodeTracks(context, clip, tracks)
+  schedule(context, buffers, tracks, clip.durationMs, -clip.delayMs, 1)
+  return encodeWave(await context.startRendering())
+}

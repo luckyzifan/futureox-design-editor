@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
+import { MotionPathControls } from './MotionPathControls'
+import { MotionTextControls } from './MotionTextControls'
+import { MotionAudioControls } from './MotionAudioControls'
+import { mixMotionAudio, useMotionAudio } from './motion-audio'
 import {
   clampKeyframeTime,
   createClip,
@@ -388,6 +392,7 @@ export function AnimationPreview({
     [exporting, setExporting] = useState(false)
   const exportClient = useRef<KernelClient | null>(null)
   const videoReady = useVideoEncodeAvailable()
+  useMotionAudio(clip, clock.current, playing, time, epoch, speed, setError)
   const modal = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const previous = window.document.activeElement
@@ -564,7 +569,9 @@ export function AnimationPreview({
         frames.push(frame.bytes)
       }
       if (exportClient.current !== client) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames })
+      const audio = await mixMotionAudio(clip, frames.length * 1000 / MOTION_PREVIEW_FPS)
+      if (exportClient.current !== client) return
+      const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames, ...(audio ? { audio } : {}) })
       if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime })),
@@ -860,6 +867,12 @@ export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: (
                     update('修改动画时长', (c) => {
                       for (const t of c.tracks)
                         for (const k of t.keyframes) k.timeMs = (k.timeMs / c.durationMs) * n
+                      for (const track of c.motion?.pathTrims ?? [])
+                        for (const key of [...(track.start ?? []), ...(track.end ?? [])]) key.timeMs = key.timeMs / c.durationMs * n
+                      for (const track of c.motion?.audio ?? []) {
+                        track.startMs = Math.min(n - 1, track.startMs / c.durationMs * n)
+                        track.durationMs = Math.min(track.durationMs, n - track.startMs)
+                      }
                       c.durationMs = n
                     })
                     setTime(Math.min(time, n))
@@ -957,6 +970,11 @@ export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: (
             <span>{tr(`${clip.tracks.length} 个图层轨道`)}</span>
           </div>
           <EasingControls value={easing} onChange={setEasing} />
+          {s.selection.length === 1 && <MotionPathControls key={`${clip.id}:${selectedNode}`}
+            editor={editor} clip={clip} nodeId={selectedNode} time={time} easing={easing} />}
+          {s.selection.length === 1 && <MotionTextControls key={`text:${clip.id}:${selectedNode}`}
+            editor={editor} clip={clip} nodeId={selectedNode} easing={easing} />}
+          <MotionAudioControls key={clip.id} editor={editor} clip={clip} time={time} />
           <Timeline
             clip={clip}
             editor={editor}

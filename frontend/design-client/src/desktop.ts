@@ -200,7 +200,9 @@ export type VideoEncodeResult =
   | { status: 'error'; code: string; message: string }
 export interface VideoEncodeBridge {
   status(): Promise<VideoEncodeStatus>
-  encode(request: { format: 'mp4' | 'webm'; fps: number; frames: Uint8Array[] }): Promise<VideoEncodeResult>
+  encode(request: { format: 'mp4' | 'webm'; fps: number; frames: Uint8Array[]; audio?: Uint8Array }): Promise<VideoEncodeResult>
+  decodeAudio?(request: { format: 'aac' | 'mpa' | 'mp3' | 'wav'; bytes: Uint8Array }): Promise<
+    { status: 'ok'; bytes: Uint8Array } | { status: 'error'; code: string; message: string }>
 }
 export type PrivacyAction = 'mask' | 'warn' | 'block'
 export type PrivacyConfigView = {

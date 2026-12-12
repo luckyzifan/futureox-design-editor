@@ -48,9 +48,17 @@ export type PlaybackGateDeps = {
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 const clamp01 = (v: number) => (Number.isFinite(v) ? clamp(v, 0, 1) : 0)
 
-/** A clip has motion when a track contains at least two keyframes. */
 export function clipHasMotion(clip: AnimationClip): boolean {
-  return clip.tracks.some((t) => t.keyframes.length >= 2)
+  return clip.tracks.some((t) => t.keyframes.length >= 2) || !!(
+    clip.motion?.textAnimations?.length || clip.motion?.pathTrims?.length || clip.motion?.audio?.length)
+}
+
+function animationNodeIds(clip: AnimationClip) {
+  return [...new Set([
+    ...clip.tracks.map(track => track.nodeId),
+    ...(clip.motion?.pathTrims ?? []).map(track => track.nodeId),
+    ...(clip.motion?.textAnimations ?? []).map(track => track.nodeId),
+  ])]
 }
 
 /**
@@ -159,7 +167,7 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
       return {
         timelineDefId: clip.id,
         durationUs: Math.max(0, Math.round(clip.durationMs * 1000)),
-        nodeIds: tracks.map((t) => t.nodeId),
+        nodeIds: animationNodeIds(clip),
         tracks,
         jitSourceCloneMode: 'clone_free',
       }
@@ -658,7 +666,7 @@ export function startOrchestratedPlayback(
       return {
         gate: fallbackGate,
         bake: null,
-        playback: buildPlayback(fallbackClip ? fallbackClip.tracks.map((t) => t.nodeId) : []),
+        playback: buildPlayback(fallbackClip ? animationNodeIds(fallbackClip) : []),
         stats,
       }
     }
@@ -676,7 +684,7 @@ export function startOrchestratedPlayback(
   return {
     gate,
     bake,
-    playback: buildPlayback(bake ? bake.nodeIds : (clip?.tracks ?? []).map((t) => t.nodeId)),
+    playback: buildPlayback(bake ? bake.nodeIds : clip ? animationNodeIds(clip) : []),
     stats,
   }
 }

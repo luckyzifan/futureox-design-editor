@@ -376,6 +376,7 @@ contextBridge.exposeInMainWorld(
     videoEncode: Object.freeze({
       status: () => invoke('video-encode-status'),
       encode: value => invoke('video-encode', value),
+      decodeAudio: value => invoke('video-decode-audio', value),
     }),
     nativeRenderStats: async () => {
       try {

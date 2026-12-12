@@ -207,6 +207,7 @@ fn animated_materials_interpolate_and_cannot_bypass_schema_validation() {
         id: "material".into(),
         name: "material".into(),
         page_id: "p".into(),
+        motion: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
