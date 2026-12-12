@@ -256,6 +256,8 @@ const loadExportPanel = () => import('./ExportPanel').then(module => ({ default:
 const loadVariablesWorkspace = () => import('./VariablesWorkspace').then(module => ({ default: module.VariablesWorkspace }))
 const loadAgentDock = () => import('./design-ai/DesignAgentDock').then(module => ({ default: module.DesignAgentDock }))
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
+  const workspaceCanvas = useRef<HTMLDivElement>(null)
+  const previewCanvas = source?.canvas ?? workspaceCanvas
   const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
@@ -3151,7 +3153,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'figma' && showPrototype && <ErrorBoundary variant="panel" label="原型预览" onClose={() => setShowPrototype(false)}>
         <DeferredPanel key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`}
         load={loadPrototypePlayer} locale={locale} component="prototype-player" fallback={null}
-        panelProps={{ inline: showPrototype.kind === 'inline', presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
+        panelProps={{ inline: showPrototype.kind === 'inline', inlineCanvas: previewCanvas,
+          presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
           startNode: resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline'),
           onFollowFrame: showPrototype.kind === 'inline' ? (id: string) => {
             const doc = editor.state.doc, node = doc.nodes[id]
@@ -3261,7 +3264,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
             documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
         </WorkspaceLayers>
-        <div className="canvas-workspace" ref={source?.canvas} inert={variablesExpanded}>
+        <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
             <button type="button" ref={leftPanelToggle} className="canvas-panel-toggle left"
               title={`${showLayers?panelText.collapse:panelText.expand} · ${panelText.left}`} aria-label={panelText.left}
