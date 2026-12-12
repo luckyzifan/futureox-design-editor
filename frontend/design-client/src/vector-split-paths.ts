@@ -1,0 +1,62 @@
+import type { DesignNode, Edge, Network, Vertex } from './model'
+
+export function splitVectorPaths(node: DesignNode | undefined): Network[] | null {
+  if (!node || node.kind !== 'vector' || !node.network || node.children.length ||
+      node.instance || node.instanceOrigin || node.component || node.componentSet) return null
+  const source = node.network
+  const vertices = new Map(source.vertices.map(vertex => [vertex.id, vertex]))
+  const incident = new Map(source.vertices.map(vertex => [vertex.id, [] as Edge[]]))
+  for (const edge of source.edges) {
+    const from = incident.get(edge.from), to = incident.get(edge.to)
+    if (!from || !to) return null
+    from.push(edge)
+    to.push(edge)
+  }
+
+  const paths: Network[] = []
+  const visited = new Map<string, number>()
+  const addPath = (anchor: Vertex, start?: Edge) => {
+    const path: Network = { vertices: [anchor], edges: [], fillRule: source.fillRule }
+    const seenVertices = new Set([anchor.id])
+    let from = anchor.id, edge = start
+    while (edge && !visited.has(edge.id)) {
+      visited.set(edge.id, paths.length)
+      path.edges.push(edge)
+      const to = edge.from === from ? edge.to : edge.from
+      if (!seenVertices.has(to)) {
+        seenVertices.add(to)
+        path.vertices.push(vertices.get(to)!)
+      }
+      const neighbors = incident.get(to)!
+      if (neighbors.length !== 2) break
+      from = to
+      edge = neighbors[0] === edge ? neighbors[1] : neighbors[0]
+    }
+    const curveModes = path.vertices.flatMap(vertex => {
+      const mode = source.curveModes && Object.hasOwn(source.curveModes, vertex.id)
+        ? source.curveModes[vertex.id] : undefined
+      return mode ? [[vertex.id, mode] as const] : []
+    })
+    if (curveModes.length) path.curveModes = Object.fromEntries(curveModes)
+    if (source.filledFaces) path.filledFaces = []
+    paths.push(path)
+  }
+
+  // Traverse branches and open ends first. Remaining edges belong to cycles.
+  for (const vertex of source.vertices) {
+    const neighbors = incident.get(vertex.id)!
+    if (neighbors.length === 2) continue
+    for (const edge of neighbors) if (!visited.has(edge.id)) addPath(vertex, edge)
+  }
+  for (const edge of source.edges) if (!visited.has(edge.id)) addPath(vertices.get(edge.from)!, edge)
+  for (const vertex of source.vertices) if (!incident.get(vertex.id)!.length) addPath(vertex)
+  if (paths.length < 2) return null
+
+  // A face must stay in one path. Splitting its boundary would lose its fill.
+  for (const face of source.filledFaces ?? []) {
+    const owner = visited.get(face[0])
+    if (owner === undefined || face.some(edge => visited.get(edge) !== owner)) return null
+    paths[owner].filledFaces!.push([...face])
+  }
+  return paths
+}

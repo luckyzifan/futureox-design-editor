@@ -4,7 +4,7 @@
 
 export const editorMenuCommands = Object.freeze([
   'undo', 'redo', 'cut', 'copy', 'delete', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
-  'copy-as-png', 'copy-as-svg', 'copy-properties', 'sketch-copy-css',
+  'copy-as-png', 'copy-as-svg', 'copy-properties', 'sketch-copy-css', 'split-vector',
 ])
 const editorMenuIds = new Map(editorMenuCommands.map(command =>
   [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
@@ -462,7 +462,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { label: 'Join Selection', click: () => sendCommand('join-paths') },
       { label: 'Smooth Join Selection', accelerator: platform === 'darwin' ? 'Shift+Command+J' : undefined, registerAccelerator: false, click: () => sendCommand('smooth-join') },
       { label: 'Delete and Heal Selection', accelerator: platform === 'darwin' ? 'Shift+Backspace' : 'Shift+Delete', registerAccelerator: false, click: () => sendCommand('delete-and-heal') },
-      { label: 'Split Vector', click: () => sendCommand('split-vector') },
+      { id: 'editor-split-vector', label: 'Split Vector', click: () => sendCommand('split-vector') },
       { type: 'separator' },
       { label: 'Close Path', click: () => sendCommand('close-path') },
       { label: 'Simplify Vector', click: () => sendCommand('simplify-vector') },
