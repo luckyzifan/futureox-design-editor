@@ -42,7 +42,7 @@ import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { prepareSelectionScale } from './selection-scale'
-import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
@@ -471,7 +471,7 @@ export class Editor {
     }
     return next
   }
-  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; dropTopologyMoved?: boolean; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> } }) | null = null
+  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> } }) | null = null
   private propertyPreview: {
     lease: PropertyPreviewLease; history: History; session: number; revision: number
     targets: readonly PaintColorTarget[]; document: DesignDocument; draft: SolidFillDraft
@@ -3428,9 +3428,6 @@ export class Editor {
     }
     transaction.flow = undefined
     transaction.dropIndex = undefined
-    // Copies restart the gesture baseline; the next sample rebuilds the index
-    // from the copy-inclusive document.
-    transaction.dropTopologyMoved = undefined
     transaction.placementSizing = undefined
     transaction.previewBase = enabled ? transaction.copy!.document : undefined
     const roots = enabled ? transaction.copy!.roots : originals
@@ -3633,9 +3630,6 @@ export class Editor {
     }
     const {parents,target,moving}=plan
     if(!moving.length)return source
-    // The visible preview reparents nodes: the fixed gesture drop index no
-    // longer matches the published topology, so release must rebuild it.
-    tx.dropTopologyMoved = true
     const worlds=new Map(moving.map(id=>[id,worldMatrix(source,id,parents)])),basis=inverse(worldMatrix(source,target,parents))
     const next=produceDraft(source,d=> {
       for(const id of moving) {
@@ -3677,14 +3671,8 @@ export class Editor {
       (receipt.allowOversize ?? false)===allowOversize&&
       receipt.point.x===point.x&&receipt.point.y===point.y&&receipt.ids.length===roots.length&&
       receipt.ids.every((id,i)=>id===roots[i])
-    // The gesture's fixed drop index is a release hit-test shortcut only while
-    // the published previews kept the gesture topology (translation-only
-    // moves). Any reparented preview or duplication restart forces the fresh
-    // rebuild, matching the pre-existing behavior exactly.
-    const gestureIndex = !transaction.dropTopologyMoved && transaction.dropIndex &&
-      transaction.dropIndex.document === doc.id && transaction.dropIndex.page === this.state.page
-      ? transaction.dropIndex : undefined
-    const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force, gestureIndex, { allowOversize })
+    const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
+      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize })
     const target = frame || this.state.page
     const relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)

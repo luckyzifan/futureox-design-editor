@@ -1,7 +1,10 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, node } from './model'
-import { canvasDropFrame, type CanvasDropIndex } from './canvas-drop'
+import { canvasDropFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
+import * as geometry from './geometry'
+import { captureImmutable, freezeOwnedDocument, immutableDocument } from './immutable-document'
+import { poseDocumentSource } from './pose-document'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -13,12 +16,32 @@ function moveFixture() {
   const rect = node('rectangle', 500, 100, 80, 60); rect.name = 'Mover'
   document.nodes = { [frame.id]: frame, [rect.id]: rect }
   document.pages[0].children = [frame.id, rect.id]
-  return { editor: new Editor(document), frame, rect }
+  const editor = new Editor(blank())
+  editor.load(document)
+  return { editor, frame, rect }
 }
 
-type TransactionProbe = { dropTopologyMoved?: boolean; dropIndex?: CanvasDropIndex }
+type TransactionProbe = { dropIndex?: CanvasDropIndex }
 const transactionOf = (editor: Editor) =>
   (editor as unknown as { transaction: TransactionProbe }).transaction
+
+test('release reuses an index built for the exact still-published document', () => {
+  const { editor, rect } = moveFixture()
+  try {
+    const source = editor.state.doc
+    expect(immutableDocument(source)).toBe(true)
+    editor.select([rect.id])
+    editor.begin('Move')
+    expect(editor.canvasMovePreservesParents([rect.id], { x: 575, y: 155 })).toBe(true)
+    const index = transactionOf(editor).dropIndex
+    expect(index).toBeDefined()
+    const hit = vi.spyOn(dropModule, 'canvasDropFrame')
+    editor.finishCanvasMove({ x: 575, y: 155 })
+    expect(hit.mock.calls.at(-1)![0]).toBe(source)
+    expect(hit.mock.calls.at(-1)![5]).toBe(index)
+    editor.cancel()
+  } finally { editor.dispose() }
+})
 
 /** A GPU-style translation gesture: the published previews keep the gesture
  * topology, so the release hit-test can reuse the fixed gesture drop index
@@ -30,21 +53,27 @@ test('release reuses the gesture drop index while previews stayed translation-on
   const dropFrameSpy = vi.spyOn(dropModule, 'canvasDropFrame')
   const dropIndexSpy = vi.spyOn(dropModule, 'createCanvasDropIndex')
   try {
+    const source = editor.state.doc
     editor.select([rect.id])
     editor.begin('移动')
     // Publish a translation-only preview: same parents, moved transform.
     expect(editor.preview({ [rect.id]: { transform: [1, 0, 0, 1, 530, 130] } },
       { ids: [rect.id], point: { x: 570, y: 150 }, force: false, preserveParent: false })).toBe(true)
-    expect(transactionOf(editor).dropTopologyMoved).toBeUndefined()
+    expect(editor.state.doc).not.toBe(source)
+    expect(poseDocumentSource(source, editor.state.doc)).toBeDefined()
     // One gesture baseline build for the whole gesture (placement checks).
     expect(dropIndexSpy.mock.calls.length).toBe(1)
     // Release point off the recorded receipt point: the release hit-test runs.
+    const coldParents = vi.spyOn(geometry, 'allParents')
     editor.finishCanvasMove({ x: 575, y: 155 }, false)
     const releaseCall = dropFrameSpy.mock.calls.at(-1)!
-    expect(releaseCall[5]).toBeDefined()
-    expect(releaseCall[5]!.document).toBe(editor.state.doc.id)
-    // The gesture index was handed over: no second O(n) rebuild.
+    expect(releaseCall[5]).toBe(dropIndexSpy.mock.results[0].value)
     expect(dropIndexSpy.mock.calls.length).toBe(1)
+    expect(coldParents).not.toHaveBeenCalled()
+    // A fresh hit on the same inputs performs the index's parent lookup.
+    const [document, page, roots, point, force, , options] = releaseCall
+    expect(canvasDropFrame(document, page, roots, point, force, undefined, options)).toBeUndefined()
+    expect(coldParents).toHaveBeenCalledTimes(1)
     editor.commit()
     expect(editor.state.doc.nodes[rect.id].transform).toEqual([1, 0, 0, 1, 530, 130])
     expect(editor.interactionActive).toBe(false)
@@ -66,7 +95,6 @@ test('a reparented preview forces the release index rebuild as before', () => {
       { ids: [rect.id], point: { x: 140, y: 80 }, force: false, preserveParent: false })).toBe(true)
     expect(editor.state.doc.pages[0].children.includes(rect.id)).toBe(false)
     expect(editor.state.doc.nodes[frame.id].children.includes(rect.id)).toBe(true)
-    expect(transactionOf(editor).dropTopologyMoved).toBe(true)
     expect(transactionOf(editor).dropIndex).toBeDefined()
     expect(dropIndexSpy.mock.calls.length).toBe(1)
     editor.finishCanvasMove({ x: 140, y: 80 }, true)
@@ -78,8 +106,8 @@ test('a reparented preview forces the release index rebuild as before', () => {
   } finally { editor.dispose() }
 })
 
-/** Duplication restarts the gesture baseline: the pre-copy index is discarded,
- * and the restarted gesture's own index is what a later release may reuse. */
+/** Duplication restarts the gesture baseline. Release must not use the
+ * original index or assume an uncertified copy retained its topology. */
 test('a duplication restart retires the pre-copy gesture index', () => {
   const { editor, rect } = moveFixture()
   const dropFrameSpy = vi.spyOn(dropModule, 'canvasDropFrame')
@@ -90,20 +118,22 @@ test('a duplication restart retires the pre-copy gesture index', () => {
     expect(editor.preview({ [rect.id]: { transform: [1, 0, 0, 1, 530, 130] } },
       { ids: [rect.id], point: { x: 570, y: 150 }, force: false, preserveParent: false })).toBe(true)
     expect(dropIndexSpy.mock.calls.length).toBe(1)
+    const originalIndex = transactionOf(editor).dropIndex
+    expect(originalIndex).toBeDefined()
     const originals = editor.topSelection()
     // The restarted gesture drives the copies; the originals stay in place.
     const roots = editor.moveDuplication(true, originals)
     expect(roots.length).toBe(1)
     expect(roots[0]).not.toBe(rect.id)
     expect(transactionOf(editor).dropIndex).toBeUndefined()
-    expect(transactionOf(editor).dropTopologyMoved).toBeUndefined()
     // The restarted gesture rebuilds its index from the copy-inclusive document.
     expect(editor.preview(Object.fromEntries(roots.map(id => [id, { transform: [1, 0, 0, 1, 640, 190] }])),
       { ids: roots, point: { x: 680, y: 210 }, force: false, preserveParent: false })).toBe(true)
     expect(dropIndexSpy.mock.calls.length).toBe(2)
-    // Receipt mismatch (force differs): the restarted gesture index is reused.
+    expect(transactionOf(editor).dropIndex).not.toBe(originalIndex)
+    // The copy-inclusive base is a new layout publication.
     editor.finishCanvasMove({ x: 680, y: 210 }, true)
-    expect(dropFrameSpy.mock.calls.at(-1)![5]).toBe(transactionOf(editor).dropIndex)
+    expect(dropFrameSpy.mock.calls.at(-1)![5]).toBeUndefined()
     expect(dropIndexSpy.mock.calls.length).toBe(2)
     editor.commit()
     expect(editor.state.doc.pages[0].children.length).toBe(3)
@@ -136,6 +166,55 @@ test('the gesture drop index stays exact for a same-topology translated scene', 
   } finally { editor.dispose() }
 })
 
+test.each(['reorder', 'change-kind', 'replace'] as const)(
+  'release checks the published frames after a %s within the same gesture', change => {
+    const doc = blank('Release overlap'), first = node('frame', 0, 0, 160, 160)
+    const front = node('frame', 0, 0, 160, 160), mover = node('rectangle', 320, 240, 8, 10)
+    doc.nodes = { [first.id]: first, [front.id]: front, [mover.id]: mover }
+    doc.pages[0].children = [first.id, front.id, mover.id]
+    const editor = new Editor(blank())
+    const release = { x: 40, y: 40 }
+    try {
+      editor.load(doc)
+      editor.select([mover.id])
+      editor.begin('Move')
+      expect(editor.preview({ [mover.id]: { transform: [1, 0, 0, 1, 350, 260] } }, {
+        ids: [mover.id], point: { x: 355, y: 265 }, force: false, preserveParent: false,
+      })).toBe(true)
+      const oldIndex = transactionOf(editor).dropIndex
+      expect(oldIndex).toBeDefined()
+      expect(canvasDropFrame(editor.state.doc, editor.state.page, [mover.id], release)).toBe(front.id)
+      if (change === 'reorder') {
+        editor.change('Raise first frame', draft => { draft.pages[0].children = [front.id, first.id, mover.id] })
+      } else if (change === 'change-kind') {
+        editor.change('Convert frame to shape', draft => {
+          draft.nodes[front.id].kind = 'rectangle'
+          draft.nodes[front.id].clip = false
+        })
+      } else {
+        editor.set({ doc: captureImmutable(structuredClone(editor.state.doc))! })
+      }
+      const expected = change === 'replace' ? front.id : first.id
+      expect(canvasDropFrame(editor.state.doc, editor.state.page, [mover.id], release)).toBe(expected)
+      expect(transactionOf(editor).dropIndex).toBe(oldIndex)
+      const hit = vi.spyOn(dropModule, 'canvasDropFrame')
+      editor.finishCanvasMove(release)
+      expect(hit.mock.calls.at(-1)![5]).toBeUndefined()
+      editor.commit()
+      expect(editor.state.doc.nodes[expected].children).toContain(mover.id)
+    } finally { editor.dispose() }
+  },
+)
+
+test('an index built over caller-owned mutable layers is not a release witness', () => {
+  const doc = blank(), page = doc.pages[0], frame = node('frame', 0, 0, 100, 100)
+  doc.nodes[frame.id] = frame; page.children.push(frame.id)
+  const index = createCanvasDropIndex(doc, page.id)
+  expect(releaseDropIndex(index, doc, page.id)).toBeUndefined()
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  expect(releaseDropIndex(index, doc, page.id)).toBeUndefined()
+})
+
 /** Oracle: over a page with nested and clipped frames, every release point
  * resolves to the same target through the reused gesture index and through the
  * fresh rebuild the release path used before. */
@@ -157,7 +236,6 @@ test('reused release hit-tests equal fresh rebuilds across a nested scene', () =
       { ids: [mover.id], point: { x: 730, y: 330 }, force: false, preserveParent: false })
     const index = transactionOf(editor).dropIndex
     expect(index).toBeDefined()
-    expect(transactionOf(editor).dropTopologyMoved).toBeUndefined()
     const doc = editor.state.doc, page = editor.state.page
     const fresh = (x: number, y: number) => canvasDropFrame(doc, page, [mover.id], { x, y }, false, undefined, { allowOversize: true })
     const points = [[120, 60], [425, 190], [300, 30], [599, 399], [700, 330], [45, 45], [350, 350]]
