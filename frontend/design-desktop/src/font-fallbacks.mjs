@@ -12,8 +12,16 @@ const WINDOWS_FAMILIES = [
   'Microsoft JhengHei UI',
   'Yu Gothic UI',
   'Malgun Gothic',
-  'Segoe UI Symbol',
+  'Nirmala UI',
+  'Leelawadee UI',
+  'Myanmar Text',
+  'Khmer UI',
+  'Lao UI',
+  'Javanese Text',
+  'Ebrima',
+  'Gadugi',
   'Segoe UI Emoji',
+  'Segoe UI Symbol',
   'Segoe UI',
 ]
 

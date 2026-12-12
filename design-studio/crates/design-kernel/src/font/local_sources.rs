@@ -190,23 +190,139 @@ pub(super) fn system_roots() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        if let Some(windir) = std::env::var_os("WINDIR") {
-            let windir = PathBuf::from(windir);
-            if windir.is_absolute() {
-                roots.push(windir.join("Fonts"));
-            }
-        }
-        if !roots.iter().any(|path| path.ends_with("Fonts")) {
-            roots.push(PathBuf::from(r"C:\Windows\Fonts"));
-        }
+        let fonts_dir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .filter(|windir| windir.is_absolute())
+            .map(|windir| windir.join("Fonts"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+        roots.push(fonts_dir.clone());
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let local = PathBuf::from(local);
             if local.is_absolute() {
                 roots.push(local.join("Microsoft").join("Windows").join("Fonts"));
             }
         }
+        // Installers may register faces outside the standard directories.
+        // Without this pass a registered family stays invisible to source
+        // resolution and fallback even though the OS lists it.
+        for dir in registry_font_directories(&fonts_dir) {
+            if !roots.iter().any(|existing| existing == &dir) {
+                roots.push(dir);
+            }
+        }
     }
     roots
+}
+
+/// Fonts registry keys whose values name installed font files. Values are
+/// usually bare file names relative to the Windows font directory, but
+/// installers may record absolute paths or UNC shares.
+#[cfg(any(target_os = "windows", test))]
+const REGISTRY_FONTS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+#[cfg(any(target_os = "windows", test))]
+const MAX_REGISTRY_VALUES: usize = 4096;
+#[cfg(any(target_os = "windows", test))]
+const MAX_REGISTRY_VALUE_CHARS: usize = 512;
+/// Custom directories admitted from the registry. The standard per-machine
+/// and per-user directories are always scanned.
+#[cfg(any(target_os = "windows", test))]
+const MAX_REGISTRY_DIRS: usize = 8;
+
+/// A registry font value is either a bare file name relative to the font
+/// directory or an absolute path / UNC share. Drive letters and UNC roots are
+/// detected by text so the rule does not depend on the compiling host.
+#[cfg(any(target_os = "windows", test))]
+fn registry_path_is_rooted(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    drive || value.starts_with("\\\\") || value.starts_with("//") || Path::new(value).is_absolute()
+}
+
+/// Directories the registry values resolve into. Both path separators are
+/// understood regardless of the compiling host. Fail-closed: non-font values,
+/// malformed data, missing directories (per `is_dir`) and everything past the
+/// cap are skipped; duplicates collapse case-insensitively like Windows path
+/// comparison.
+#[cfg(any(target_os = "windows", test))]
+fn registry_directories(
+    values: &[String],
+    base: &Path,
+    limit: usize,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let base_text = base.to_string_lossy();
+    let base_text = base_text.trim_end_matches(['\\', '/']);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for value in values {
+        let value = value.trim();
+        if value.is_empty()
+            || value.len() > MAX_REGISTRY_VALUE_CHARS
+            || value.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let path_text = if registry_path_is_rooted(value) {
+            value.to_owned()
+        } else {
+            format!("{base_text}\\{}", value.trim_start_matches(['\\', '/']))
+        };
+        let path_text = path_text.trim_end_matches(['\\', '/']);
+        // Directories are never font files; a value without a font extension
+        // cannot contribute a scan root.
+        if !is_font_file(Path::new(path_text)) {
+            continue;
+        }
+        let Some(separator) = path_text.rfind(['\\', '/']) else { continue };
+        let parent_text = &path_text[..separator];
+        // A bare drive ("C:") or UNC server root ("\\server") is not a font
+        // folder.
+        let unc_root = parent_text.starts_with("\\\\")
+            && parent_text.chars().filter(|c| matches!(c, '\\' | '/')).count() < 3;
+        if parent_text.is_empty()
+            || parent_text.len() == 2 && parent_text.ends_with(':')
+            || unc_root
+        {
+            continue;
+        }
+        if !seen.insert(parent_text.to_lowercase()) {
+            continue;
+        }
+        let parent = PathBuf::from(parent_text);
+        if !is_dir(&parent) {
+            continue;
+        }
+        dirs.push(parent);
+        if dirs.len() >= limit {
+            break;
+        }
+    }
+    dirs
+}
+
+/// Per-machine and per-user font registry directories. Unreadable keys and
+/// malformed values are skipped, never fatal: the standard directories still
+/// enumerate.
+#[cfg(target_os = "windows")]
+fn registry_font_directories(base: &Path) -> Vec<PathBuf> {
+    use winreg::types::FromRegValue as _;
+    use winreg::{HKCU, HKLM};
+    let mut values = Vec::new();
+    for root in [HKLM, HKCU] {
+        let Ok(key) = root.open_subkey(REGISTRY_FONTS_KEY) else { continue };
+        for value in key.enum_values().take(MAX_REGISTRY_VALUES) {
+            let Ok((_, data)) = value else { continue };
+            if data.bytes.len() > 2 * (MAX_REGISTRY_VALUE_CHARS + 1) {
+                continue;
+            }
+            let Ok(text) = String::from_reg_value(&data) else { continue };
+            values.push(text);
+        }
+    }
+    registry_directories(&values, base, MAX_REGISTRY_DIRS, |path| path.is_dir())
 }
 
 fn is_font_file(path: &Path) -> bool {
@@ -386,4 +502,94 @@ pub(super) fn name_keys_of_file(path: &Path, counter: &AtomicUsize) -> BTreeSet<
 pub(super) fn system() -> &'static Index {
     static INDEX: OnceLock<Index> = OnceLock::new();
     INDEX.get_or_init(|| index(&system_roots()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn existing_dirs<'a>(paths: &'a [&'a str]) -> impl Fn(&Path) -> bool + 'a {
+        let known: HashSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        move |path: &Path| known.contains(path)
+    }
+
+    #[test]
+    fn registry_directories_admit_existing_parents_of_font_values() {
+        let base = Path::new(r"C:\Windows\Fonts");
+        let values: Vec<String> = [
+            // Bare file name relative to the font directory.
+            "segoeui.ttf",
+            // Absolute custom install location.
+            r"C:\Custom\Fonts\MyFont.otf",
+            // UNC share.
+            r"\\server\share\fonts\net.ttf",
+            // Not a font file.
+            r"C:\Custom\Fonts\readme.txt",
+            // Missing directory: fail closed.
+            r"C:\Missing\gone.ttf",
+            // Malformed data.
+            "bad\u{0}name.ttf",
+            "   ",
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+        let exists = existing_dirs(&[r"C:\Windows\Fonts", r"C:\Custom\Fonts", r"\\server\share\fonts"]);
+        assert_eq!(
+            registry_directories(&values, base, MAX_REGISTRY_DIRS, exists),
+            vec![
+                PathBuf::from(r"C:\Windows\Fonts"),
+                PathBuf::from(r"C:\Custom\Fonts"),
+                PathBuf::from(r"\\server\share\fonts"),
+            ],
+        );
+    }
+
+    #[test]
+    fn registry_directories_dedupe_case_insensitively_and_respect_the_cap() {
+        let base = Path::new(r"C:\Windows\Fonts");
+        let values: Vec<String> = [
+            r"segoeui.ttf",
+            r"c:\windows\fonts\segoeuib.ttf",
+            r"C:\First\a.ttf",
+            r"C:\Second\b.ttf",
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+        let exists = existing_dirs(&[
+            r"C:\Windows\Fonts",
+            r"c:\windows\fonts",
+            r"C:\First",
+            r"C:\Second",
+        ]);
+        assert_eq!(
+            registry_directories(&values, base, MAX_REGISTRY_DIRS, &exists),
+            vec![PathBuf::from(r"C:\Windows\Fonts"), PathBuf::from(r"C:\First"), PathBuf::from(r"C:\Second")],
+        );
+        assert_eq!(
+            registry_directories(&values, base, 2, exists),
+            vec![PathBuf::from(r"C:\Windows\Fonts"), PathBuf::from(r"C:\First")],
+        );
+    }
+
+    #[test]
+    fn registry_directories_skip_drive_and_share_roots() {
+        let base = Path::new(r"C:\Windows\Fonts");
+        let values: Vec<String> = [r"C:\segoeui.ttf", r"\\server\share.ttf"]
+            .iter()
+            .map(|value| value.to_string())
+            .collect();
+        let exists = existing_dirs(&[r"C:\", r"\\server"]);
+        assert!(registry_directories(&values, base, MAX_REGISTRY_DIRS, exists).is_empty());
+    }
+
+    #[test]
+    fn registry_path_rooting_is_text_based() {
+        assert!(registry_path_is_rooted(r"C:\Custom\Fonts\a.ttf"));
+        assert!(registry_path_is_rooted(r"d:/fonts/a.ttf"));
+        assert!(registry_path_is_rooted(r"\\server\share\a.ttf"));
+        assert!(!registry_path_is_rooted("segoeui.ttf"));
+        assert!(!registry_path_is_rooted(r"fonts\a.ttf"));
+    }
 }

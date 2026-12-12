@@ -768,6 +768,7 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "wasm-bindgen",
+ "winreg",
  "zip",
  "zmij",
 ]

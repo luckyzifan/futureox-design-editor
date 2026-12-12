@@ -95,6 +95,9 @@ memmap2 = { version = "=0.9.11", optional = true }
 # never links it (target-gated), so wasm32 builds are unaffected.
 mimalloc = "0.1.52"
 
+[target.'cfg(windows)'.dependencies]
+winreg = "=0.56.0"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futureox-design-formats = { path = "../design-formats", default-features = false, features = ["fig"] }
 wasm-bindgen.workspace = true
