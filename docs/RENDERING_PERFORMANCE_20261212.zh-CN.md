@@ -39,4 +39,14 @@
 2. **文档发布到绘制包。** 现有准备通道能直接发送合格的画布编译请求，排队和进行中的作业总数上限为 128。取消后的物理请求要等实际回复才能解除顺序约束。完整 ArrayBuffer 可移交所有权，子视图只复制实际字节范围。内核按需共享已解析节点，但部分场景仍要复制舞台子列表、筛选依赖，并在 GPU 包恢复完整舞台顺序。定位下一轮收益，应分别记录队列等待、编译、曲线缓冲实际上传和 GPU 完成时间。[准备通道](../frontend/design-client/src/kernel/preparation-channel.ts)、[原生回复](../frontend/design-client/src/kernel/native-preparation.ts)、[按需场景](../design-studio/crates/design-kernel/src/scene_demand.rs)、[GPU 发包](../design-studio/crates/design-kernel/src/gpu.rs)
 3. **背景依赖与深层拖拽。** 多个玻璃、遮罩或半透明效果叠放时，上层实际采样下层，重排、缩小 halo 或降低分辨率都可能改变边缘。组拖拽的首次捕获还会逐节点向祖先聚合范围，活动空间索引的多画板姿态更新仍可能浅复制页条目列表。这些路径适合分别测首轮与热态，尤其要保留当前绘制顺序、裁剪和底图证据。[组拖拽捕获](../frontend/design-client/src/group-drag-preview.ts)、[场景快照](../frontend/design-client/src/canvas-scene-snapshots.ts)
 
-本次沿用现有库、采样密度和宿主预算。新增与更新的回归用例是源码。当前提交未运行编译、测试、基准或 Electron，跨后端像素一致性、HDR、PNG 和整机加速幅度仍待实测。现成的硬件对照会逐位比较覆盖程序与 CPU 参考值，可用于检查端点、细条和曲线。[覆盖程序参考用例](../design-studio/crates/design-gpu/tests/area.rs)
+## 合并前定向验证
+
+首次提交仅做静态审阅。随后在 Apple M2 Pro、macOS arm64、Electron 44.7.0 上补做定向验证。两份用来比较软件输出的内核分别由主线 `484343334`、候选 `893d61593` 构建，均为 `desktop-dev` 标准 SIMD128。最终前端组合 `838d7f7d1` 复用该候选 WASM，并保留随后主线合入的 #2144 和 #2485。
+
+- **软件精确输出。** 36 份 RGBA、PNG、线性浮点、Display P3 和 Rec.2100 PQ 样本共 865,613 字节，两份 WASM 输出逐字节一致。另对两种嵌套玻璃组、三档相机和 RGBA／PNG 共 12 份输出做对照，差异为零。[软件对照入口](../tools/architecture-probes/precision.mjs)
+- **Electron 硬件读回。** 同一场景包下比较原始和候选着色器。整数／分数偏移硬阴影、软阴影链、HDR 阴影链、WebGPU 和 WebGL2 解析覆盖、3200% 高倍阴影共 7 组 RGBA32F 哈希全部相同。整数偏移样本含 3 个阴影，resolve 从 4 次减至 1 次，总绘制从 58 次减至 55 次。分数偏移对照保持 4 次 resolve 与 58 次绘制。另用真实指针完成 400% 缩放、拖动、旋转和撤销，四步均到达清晰帧。
+- **原生 Metal。** 候选的 `desktop-dev` 硬件测试共 19 项通过。解析区间的 83,028 个像素和 coverage64 的 3,654 个向量逐位匹配参考值。原生阴影、图像与滤镜的 59 个对照逐字节匹配 CPU，另开零相位开关复测 9 帧也逐字节相同。Sketch 光学套件按原有每通道差值最多 1 的容差独立判断。[面积覆盖测试](../design-studio/crates/design-gpu/tests/area.rs)、[光学测试](../design-studio/crates/design-gpu/tests/sketch_shadow_and_progressive_metal.rs)
+- **旋转片段耗时。** Node 在同一进程交错调用两版 WASM，预热 4 对并保留 20 对。每轮 8 个角度，另比较含命中与未命中的 96 个判定，结果一致。256 个邻居矩形下，每角度墙钟中位数为 0.0313 → 0.0217 ms。3,000 个邻居下为 0.4803 → 0.2997 ms，进程 CPU 中位数为 0.3753 → 0.2619 ms。计时范围为旋转准入和绑定传参。
+- **文档与交互。** 两份 WASM 对两个轴、隐藏状态和临界尺寸共 160 种 Sketch 布局的修改回执逐字节一致，其中 110 种改变了组的尺寸。最终组合的 36 项定向 Vitest、14 项吸附测试和完整 TypeScript 检查通过。哈希匹配的真实 FIG 与 Sketch 共 10,158 个节点，逐层核对原坐标、层序、撤销及重做。仓库契约零违规，25 项入口契约、108 项渲染契约通过。候选另通过 66 项渲染器／阴影断言和 210 项 MCP 测试。[混合文件用例](../frontend/design-client/src/append-document.test.ts)
+
+这些样本覆盖 macOS 上特定软件及硬件路径。Windows、Linux、签名发布包、整次大选区操作的延迟以及多文件组合首帧的配对时延仍缺少本轮验收。
