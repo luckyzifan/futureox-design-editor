@@ -468,19 +468,23 @@ fn dispersion_factors(phase: f32, dispersion: f32) -> [f32; 3] {
     ]
 }
 
+#[inline]
+fn dispersion_tap(tap: usize, dispersion: f32, captured_sdr: bool) -> (f32, [f32; 3]) {
+    let phase = dispersion_phase(tap, captured_sdr);
+    (1. - (phase * 2.).abs(), dispersion_factors(phase, dispersion))
+}
+
 // A spectral ray contributes one color channel and alpha. Keep the
 // original tap order and the two existing accumulation/normalization rules.
 fn disperse(
-    dispersion: f32,
+    tap_parameters: impl Fn(usize) -> (f32, [f32; 3]),
     captured_sdr: bool,
     ray: impl Fn(f32, usize) -> [f32; 2],
 ) -> Pixel {
     let mut sum = [0_f32; 4];
     let mut weight_sum = 0_f32;
     for tap in 0..8 {
-        let phase = dispersion_phase(tap, captured_sdr);
-        let weight = 1. - (phase * 2.).abs();
-        let factors = dispersion_factors(phase, dispersion);
+        let (weight, factors) = tap_parameters(tap);
         let [r, ar] = ray(factors[0], 0);
         let [g, ag] = ray(factors[1], 1);
         let [b, ab] = ray(factors[2], 2);
@@ -519,10 +523,14 @@ fn shade(
     let pixel = if dispersion < 0.001 {
         ray(1.)
     } else {
-        disperse(dispersion, captured_sdr, |factor, channel| {
-            let pixel = ray(factor).0;
-            [pixel[channel], pixel[3]]
-        })
+        disperse(
+            |tap| dispersion_tap(tap, dispersion, captured_sdr),
+            captured_sdr,
+            |factor, channel| {
+                let pixel = ray(factor).0;
+                [pixel[channel], pixel[3]]
+            },
+        )
     };
     illuminate(pixel, params[2])
 }
@@ -530,6 +538,42 @@ fn shade(
 #[inline]
 fn ray_delta(offset: [f32; 2], params: [f32; 4], factor: f32) -> [f32; 2] {
     std::array::from_fn(|i| offset[i] + params[i] * factor)
+}
+
+#[inline]
+fn interpolate_spectral_component(p: [f32; 4], u: f32, v: f32) -> f32 {
+    if !p.iter().all(|value| value.is_finite()) {
+        return f32::NAN;
+    }
+    // A zero or unit fraction selects one row or column. The same
+    // reduction applies when the two rows or columns repeat exactly.
+    if v == 0. || (p[0] == p[2] && p[1] == p[3]) {
+        crate::sampling::lerp_finite(p[0], p[1], u)
+    } else if v == 1. {
+        crate::sampling::lerp_finite(p[2], p[3], u)
+    } else if u == 0. || (p[0] == p[1] && p[2] == p[3]) {
+        crate::sampling::lerp_finite(p[0], p[2], v)
+    } else if u == 1. {
+        crate::sampling::lerp_finite(p[1], p[3], v)
+    } else {
+        crate::sampling::bilinear_finite(p, u, v)
+    }
+}
+
+#[inline]
+fn interpolate_spectral_taps(color: [f32; 4], alpha: [f32; 4], u: f32, v: f32) -> [f32; 2] {
+    if !(0. ..=1.).contains(&u) || !(0. ..=1.).contains(&v) {
+        return [f32::NAN; 2];
+    }
+    let sampled_color = interpolate_spectral_component(color, u, v);
+    // Grayscale coverage plates can give the color channel and alpha the
+    // same taps. They then have the same single-round interpolation.
+    let sampled_alpha = if color == alpha {
+        sampled_color
+    } else {
+        interpolate_spectral_component(alpha, u, v)
+    };
+    [sampled_color, sampled_alpha]
 }
 
 // Read a fully contained 2x2 footprint using one bounds check. At the
@@ -565,7 +609,7 @@ fn sample_linear_spectral_ray(
             backdrop.at(ix + 1, iy + 1),
         ]
     };
-    [channel, 3].map(|c| crate::sampling::bilinear(taps.map(|p| p.0[c]), u, v))
+    interpolate_spectral_taps(taps.map(|p| p.0[channel]), taps.map(|p| p.0[3]), u, v)
 }
 
 fn encode(pixel: Pixel) -> Pixel {
@@ -622,6 +666,9 @@ pub(crate) fn render_region_with_raster(
     let geometry = Geometry::with_raster(basis, shape, matrix, glass, sample, software)?;
     let mut result = backdrop.new_like(output)?;
     let dispersion = glass.chromatic_aberration();
+    // The phases and weights depend on the layer, not the destination pixel.
+    let linear_taps: Option<[(f32, [f32; 3]); 8]> = (linear && dispersion >= 0.001)
+        .then(|| std::array::from_fn(|tap| dispersion_tap(tap, dispersion, false)));
     // The certified interior displacement is constant. When every dispersion
     // factor produces that same sample offset, one backdrop read replaces the
     // 24-tap gather and the original weighted sum still runs on that pixel.
@@ -674,11 +721,15 @@ pub(crate) fn render_region_with_raster(
                 // is still evaluated per pixel.
                 let once = ray(1.);
                 shade(params, dispersion, false, |_| once)
-            } else if linear && dispersion >= 0.001 {
-                let pixel = disperse(dispersion, false, |factor, channel| {
-                    let delta = ray_delta(geometry.offset, params, factor);
-                    sample_linear_spectral_ray(backdrop, x, y, delta, channel)
-                });
+            } else if let Some(taps) = &linear_taps {
+                let pixel = disperse(
+                    |tap| taps[tap],
+                    false,
+                    |factor, channel| {
+                        let delta = ray_delta(geometry.offset, params, factor);
+                        sample_linear_spectral_ray(backdrop, x, y, delta, channel)
+                    },
+                );
                 illuminate(pixel, params[2])
             } else {
                 shade(params, dispersion, false, ray)
@@ -791,6 +842,38 @@ mod spectral_ray_tests {
             }
         }
         assert!(crossed_domain, "an intermediate ray must be able to enter the capture");
+    }
+
+    #[test]
+    fn spectral_interpolation_matches_checked_bilinear_bits() {
+        let subnormal = f32::from_bits(1);
+        let pairs = [
+            [0., -0.],
+            [1., 1.],
+            [0.125, 0.875],
+            [-subnormal, 0.],
+            [-subnormal, subnormal],
+            [f32::MAX, -f32::MAX],
+            [1., f32::from_bits(1_f32.to_bits() + 1)],
+            [f32::NAN, 0.75],
+            [f32::INFINITY, 0.25],
+        ];
+        let fractions = [0., -0., subnormal, 0.0625, 0.5, 0.875, 1., f32::NAN];
+        for [a, b] in pairs {
+            for color in [[a, b, a, b], [a, a, b, b], [a, b, b, a]] {
+                for alpha in [color, [0., 0.5, 0.75, 1.], [1.; 4]] {
+                    for u in fractions {
+                        for v in fractions {
+                            let expected = [color, alpha]
+                                .map(|samples| crate::sampling::bilinear(samples, u, v).to_bits());
+                            let actual =
+                                interpolate_spectral_taps(color, alpha, u, v).map(f32::to_bits);
+                            assert_eq!(actual, expected, "{color:?} {alpha:?} at {u},{v}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
