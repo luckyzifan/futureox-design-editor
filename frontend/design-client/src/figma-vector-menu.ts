@@ -91,6 +91,28 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   return true
 }
 
+function joinableFigmaEndpoints(editor: Editor) {
+  const node = vectorNode(editor)
+  if (!node?.network) return
+  const chosen = selectedVertices(editor)
+  if (chosen.length !== 2) return
+  const [first, second] = chosen
+  const degrees = degree(node.network)
+  if ((degrees.get(first) ?? 0) !== 1 || (degrees.get(second) ?? 0) !== 1) return
+  if (node.network.edges.some(edge => (edge.from === first && edge.to === second) || (edge.from === second && edge.to === first))) return
+  return { node, first, second }
+}
+
+export function joinFigmaSelection(editor: Editor): boolean {
+  const target = joinableFigmaEndpoints(editor)
+  if (!target) return false
+  const before = editor.state.doc
+  editor.update([target.node.id], draft => {
+    draft.network?.edges.push({ id: uid(), from: target.first, to: target.second })
+  }, '连接所选路径')
+  return editor.state.doc !== before
+}
+
 /** Smooth Join Selection: two selected endpoints join with continuous curve
  * handles; a selected interior anchor gets mirrored handles. Without an anchor
  * selection the whole open path's joins become smooth. */
