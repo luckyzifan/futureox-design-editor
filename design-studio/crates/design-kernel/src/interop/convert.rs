@@ -3641,10 +3641,7 @@ impl<'a> Importer<'a> {
                             .insert(0, solid_paint(bg, 1., "normal", self.color_space));
                     }
                 } else if class == "artboard"
-                    && crate::sketch::implicit_white_artboard_background(
-                        layer,
-                        inside_artboard,
-                    )
+                    && crate::sketch::implicit_white_artboard_background(layer, inside_artboard)
                 {
                     node.fills.insert(
                         0,
