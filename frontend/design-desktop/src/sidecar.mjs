@@ -91,7 +91,9 @@ export class Sidecar extends EventEmitter {
       )),
     })
     this.child.stdout.on('error', () => this.fail(failure('BACKEND_UNAVAILABLE', 'Backend output closed')))
-    this.child.stdout.on('data', (chunk) => this.consume(Buffer.from(chunk)))
+    // stdout already delivers a Buffer; reuse it instead of copying every chunk
+    // (a large document response would otherwise be copied once more here).
+    this.child.stdout.on('data', (chunk) => this.consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
     this.child.stderr.on('data', () => {
       /* Do not leak document contents or local paths to renderer/logs. */
     })

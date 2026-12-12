@@ -23,3 +23,9 @@ serde_json.workspace = true
 image.workspace = true
 png.workspace = true
 moxcms.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Persistent, bounded pool for scanline bands. Replaces per-call
+# std::thread::scope OS thread creation/join churn. Target-gated so the WASM
+# module never links it and keeps its serial scanline path.
+rayon = "1.11"

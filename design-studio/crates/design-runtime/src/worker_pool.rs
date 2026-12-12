@@ -4,6 +4,13 @@
 //! hot paths (`AreaProgram::compile_crop`, `parallel_root_map`, etc.) while
 //! preserving `#![forbid(unsafe_code)]`, deterministic output ordering, and
 //! `SharedCancelGuard` cancellation propagation.
+//!
+//! Threading model: this pool serves `'static` indexed batch jobs (caller
+//! participates, helpers park between batches). Borrowed mutable scanline
+//! bands cannot be `'static`, so `futureox-design-color::scanline_parallel`
+//! runs them on a dedicated scoped Rayon pool. The final band stays on the
+//! calling thread to retain its cancellation probe. Each pool caps its helper
+//! threads and parks them between batches.
 
 use std::{
     collections::VecDeque,

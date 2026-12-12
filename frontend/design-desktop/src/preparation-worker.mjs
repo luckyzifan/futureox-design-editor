@@ -1,4 +1,4 @@
-// All framing, JSON and binary conversion run in this Node worker, outside the
+// Preparation framing runs in its own host, outside the
 // renderer and main event loop. The owned Rust child performs CPU preparation.
 import { parentPort, workerData } from 'node:worker_threads'
 import { spawn } from 'node:child_process'
@@ -7,22 +7,40 @@ import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, documentChildEnvironment,
 import { preparationWrites } from './document-transport.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { killProcessTree } from './process-tree.mjs'
+const utilityPort = process.parentPort
+const hostPort = parentPort ?? utilityPort
+if (!hostPort) throw Error('Missing preparation host port')
+function post(message, transfers) {
+ if(parentPort)parentPort.postMessage(message,transfers)
+ else utilityPort.postMessage(message)
+}
+function onMessage(handler) {
+ if(parentPort)parentPort.on('message',handler)
+ else utilityPort.on('message',event=>handler(event.data))
+}
+function closePort() {
+ if(parentPort)parentPort.close()
+ else process.exit(0)
+}
+const binary=workerData?.binary??process.env.FUTUREOX_PREP_BINARY
+const font=workerData?.font??process.env.FUTUREOX_PREP_FONT
+if(!binary||!font)throw Error('Missing preparation resources')
 const fontFallbacks=platformFontFallbackSpec()
 const childEnv=documentChildEnvironment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_|NODE_OPTIONS$|LD_PRELOAD$|DYLD_)/.test(k))))
 if(fontFallbacks)childEnv.FUTUREOX_FONT_FALLBACKS=fontFallbacks
-const child=spawn(workerData.binary,['--font',workerData.font],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,env:childEnv})
+const child=spawn(binary,['--font',font],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,env:childEnv})
 const queue=[];let active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
 function fail(error){
  if(stopped)return;stopped=true
- parentPort.postMessage({fatal:error.message||String(error)})
+ post({fatal:error.message||String(error)})
  if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{})
  child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),2000);timer.unref()
- child.once('close',()=>{clearTimeout(timer);parentPort.close()})
+ child.once('close',()=>{clearTimeout(timer);closePort()})
 }
 function progress(job,boundaryCode){
  if(!job?.diagnostics)return
  const elapsed=performance.now()-job.receivedAt
- parentPort.postMessage({id:job.id,progress:{boundaryCode,...(elapsed<=120000?{boundaryDurationMs:elapsed}:{})}})
+ post({id:job.id,progress:{boundaryCode,...(elapsed<=120000?{boundaryDurationMs:elapsed}:{})}})
 }
 function next(){
  if(stopped||active||!queue.length)return
@@ -39,7 +57,7 @@ function next(){
  send()
 }
 child.on('error',fail)
-child.on('exit',(code,signal)=>{if(!stopped){stopped=true;parentPort.postMessage({fatal:`Native preparation exited (${code??signal})`})}parentPort.close()})
+child.on('exit',(code,signal)=>{if(!stopped){stopped=true;post({fatal:`Native preparation exited (${code??signal})`})}closePort()})
 child.stdin.on('error',fail);child.stdout.on('error',fail)
 child.stdout.on('data',part=>{
  try{
@@ -47,7 +65,7 @@ child.stdout.on('data',part=>{
   if(!frame.append(part))return
   if(!active)throw Error('Unexpected native preparation frame')
   const {reply,transfers}=frame.decode(active.id)
-  parentPort.postMessage({id:active.id,reply},transfers)
+  post({id:active.id,reply},transfers)
   queuedBytes-=active.bytes.length
   active=undefined;frame=new NativePreparationFrame();next()
  }catch(error){fail(error)}
@@ -98,11 +116,11 @@ function encodePreparationRequest(request, wireBytes) {
  return bytes
 }
 
-parentPort.on('message',message=>{
+onMessage(message=>{
  if(message.cancel){
   const cancellable=method=>method==='compile_gpu_packet'||method==='render_cpu_frame'
   const queued=queue.findIndex(job=>job.id===message.cancel&&cancellable(job.method))
-  if(queued>=0){const [job]=queue.splice(queued,1);queuedBytes-=job.bytes.length;parentPort.postMessage({id:job.id,reply:{id:job.id,error:'PREVIEW_CANCELLED'}})}
+  if(queued>=0){const [job]=queue.splice(queued,1);queuedBytes-=job.bytes.length;post({id:job.id,reply:{id:job.id,error:'PREVIEW_CANCELLED'}})}
   else if(active?.id===message.cancel&&cancellable(active.method)){
    active.cancelled=true
    if(active.sent)child.stdin.write(JSON.stringify({cancel:active.id})+'\n')
@@ -116,7 +134,7 @@ parentPort.on('message',message=>{
    const serializedBytes=assertDocumentSerialization(message.args[0])
    const value=JSON.stringify(message.args[0])
    if(typeof value!=='string'||serializedBytes>DOCUMENT_BYTE_LIMIT||Buffer.byteLength(value)>DOCUMENT_BYTE_LIMIT)throw Error('Serialized document exceeds the available working-memory allowance')
-   parentPort.postMessage({id:message.id,reply:{id:message.id,value}});return
+   post({id:message.id,reply:{id:message.id,value}});return
   }
   // Trace control never enters the strict Rust request or document payload.
   const {diagnostics,...request}=message
@@ -129,6 +147,6 @@ parentPort.on('message',message=>{
   if(stopped||queue.length>=32||bytes.length>DOCUMENT_TRANSFER_BYTES||queuedBytes+bytes.length>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
   queue.push({id:message.id,method:message.method,bytes,diagnostics,receivedAt});queuedBytes+=bytes.length;next()
- }catch(error){parentPort.postMessage({id:message.id,reply:{id:message.id,error:error.message}})}
+ }catch(error){post({id:message.id,reply:{id:message.id,error:error.message}})}
 })
-parentPort.on('close',()=>{if(!stopped){if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{});child.kill('SIGTERM')}})
+hostPort.on('close',()=>{if(!stopped){if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{});child.kill('SIGTERM')}})

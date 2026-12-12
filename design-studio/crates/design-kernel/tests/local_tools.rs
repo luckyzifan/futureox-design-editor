@@ -82,7 +82,7 @@ fn attached_connector_follows_rust_layout_and_keeps_elbows_orthogonal() {
     d["pages"][0]["children"] = json!(["shape", "target", "link"]);
     let mut doc: Document = serde_json::from_value(d).unwrap();
     doc.validate().unwrap();
-    futureox_design_kernel::layout::resolve(&mut doc, &Default::default()).unwrap();
+    futureox_design_kernel::layout::resolve(&mut doc, &futureox_design_kernel::font::Fonts::default()).unwrap();
     let link = &doc.nodes["link"];
     let vertices = &link.network.as_ref().unwrap().vertices;
     for pair in vertices.windows(2) {
@@ -93,7 +93,7 @@ fn attached_connector_follows_rust_layout_and_keeps_elbows_orthogonal() {
         Point::new(160., 105.)
     );
     doc.nodes.get_mut("target").unwrap().transform.0[4] = 210.;
-    futureox_design_kernel::layout::resolve(&mut doc, &Default::default()).unwrap();
+    futureox_design_kernel::layout::resolve(&mut doc, &futureox_design_kernel::font::Fonts::default()).unwrap();
     assert_eq!(
         doc.nodes["link"].connector.as_ref().unwrap().to.point,
         Point::new(210., 105.)

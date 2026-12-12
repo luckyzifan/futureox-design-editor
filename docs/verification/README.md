@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-11 Rust 编译设置与休眠高性能特性优化](RUST_COMPILE_AND_FEATURE_OPTIMIZATION_20261211.zh-CN.md)（panic=abort、快速链接器、target-cpu、sonic/rkyv/thin-vec 转默认、持久扫描线池、现代 wasm-opt）
 - [拖拽帧预算门禁（阈值与变体说明）](DRAG_FRAME_BUDGET_GATES.zh-CN.md)（基准脚本指标定义、§8 阈值表、变体运行方式；实测记录见文内引用）
 - [2026-12-08 #131 覆盖对账](ISSUE_131_COVERAGE_20261208.zh-CN.md)（对照当时的 main 与开放 Issue；不替代更早记录）
 - [2026-12-04 CPU 叶子拖拽跟手](CPU_LEAF_DRAG_FOLLOW_20261204.zh-CN.md)

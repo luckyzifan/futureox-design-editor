@@ -3,7 +3,7 @@
 //! This is history/configuration, not an authorization or execution engine.
 use crate::{BackendError, Result, workspace::WorkspaceStore};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,8 +25,8 @@ fn db(_: sqlx::Error) -> BackendError {
         "Automation metadata could not be stored or read; existing data retained",
     )
 }
-fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(|_| invalid())
+fn parse<T: DeserializeOwned>(value: &RawValue) -> Result<T> {
+    serde_json::from_str(value.get()).map_err(|_| invalid())
 }
 fn now() -> Result<i64> {
     SystemTime::now()
@@ -284,7 +284,7 @@ fn terminal(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled" | "interrupted")
 }
 
-pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value) -> Result<Value> {
+pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: &RawValue) -> Result<Value> {
     let pool = store.automation_pool().await;
     match method {
         "automation.config.get" | "automation.status" => {

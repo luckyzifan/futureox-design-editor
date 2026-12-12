@@ -1,6 +1,6 @@
 use crate::{Backend, BackendError, MAX_FRAME_BYTES, MAX_RECOVERIES, Result, document_byte_limit};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::{
     io::{self, BufRead, Write},
     path::PathBuf,
@@ -11,7 +11,10 @@ use std::{
 pub(crate) struct Request {
     pub id: Value,
     pub method: String,
-    pub params: Value,
+    /// Raw JSON text of the params object. Keeping it unparsed here avoids a
+    /// second full `Value` tree: the frame is deserialized once, and each method
+    /// parses its params directly into the typed struct it actually needs.
+    pub params: Box<RawValue>,
     #[serde(default)]
     pub scheduling: bool,
 }
@@ -33,8 +36,8 @@ pub(crate) fn failed(id: Value, error: BackendError) -> Response {
     }
 }
 
-fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T> {
-    serde_json::from_value(params)
+fn parse_params<T: DeserializeOwned>(params: &RawValue) -> Result<T> {
+    serde_json::from_str(params.get())
         .map_err(|e| BackendError::new("INVALID_REQUEST", format!("Invalid parameters: {e}")))
 }
 
@@ -72,19 +75,33 @@ pub(crate) fn parse_admitted_frame(frame: &[u8]) -> std::result::Result<Request,
             ),
         ));
     }
-    let value: Value = serde_json::from_slice(frame).map_err(|e| {
-        failed(
-            Value::Null,
-            BackendError::new("INVALID_JSON", e.to_string()),
-        )
-    })?;
-    let id = value
-        .get("id")
-        .filter(|id| valid_id(id))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let request: Request = serde_json::from_value(value)
-        .map_err(|e| failed(id, BackendError::new("INVALID_REQUEST", e.to_string())))?;
+    // Single pass: `params` is captured as raw JSON text, so no intermediate
+    // `Value` tree is built for the whole frame. A syntax/EOF fault is invalid
+    // JSON; a data fault (wrong type, missing/unknown field) is an invalid
+    // request, matching the previous two-stage classification.
+    let request: Request = match serde_json::from_slice(frame) {
+        Ok(request) => request,
+        Err(e) => {
+            if e.is_syntax() || e.is_eof() {
+                return Err(failed(
+                    Value::Null,
+                    BackendError::new("INVALID_JSON", e.to_string()),
+                ));
+            }
+            // Recover a bounded request id for the error envelope without
+            // materializing the document tree.
+            #[derive(Deserialize)]
+            struct FrameId {
+                id: Value,
+            }
+            let id = serde_json::from_slice::<FrameId>(frame)
+                .ok()
+                .map(|head| head.id)
+                .filter(|id| valid_id(id))
+                .unwrap_or(Value::Null);
+            return Err(failed(id, BackendError::new("INVALID_REQUEST", e.to_string())));
+        }
+    };
     if !valid_id(&request.id) {
         return Err(failed(
             Value::Null,
@@ -107,7 +124,7 @@ pub(crate) fn handle_request(
     request: Request,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Response {
-    match dispatch(backend, &request.method, request.params, cancel) {
+    match dispatch(backend, &request.method, &request.params, cancel) {
         Ok(result) => Response {
             id: request.id,
             result: Some(result),
@@ -149,7 +166,7 @@ pub(crate) async fn handle_sqlite_request(
     request: Request,
     _cancel: &std::sync::atomic::AtomicBool,
 ) -> Response {
-    match dispatch_sqlite(backend, &request.method, request.params).await {
+    match dispatch_sqlite(backend, &request.method, &request.params).await {
         Ok(result) => Response {
             id: request.id,
             result: Some(result),
@@ -159,7 +176,7 @@ pub(crate) async fn handle_sqlite_request(
     }
 }
 
-async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Result<Value> {
+async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> Result<Value> {
     match method {
         "plugin.storage.read" | "plugin.storage.write" => {
             #[derive(Deserialize)]
@@ -300,7 +317,7 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
             output(
                 backend
                     .workspace()?
-                    .commit(&request.document, expected, &request.mutation_id)
+                    .commit_owned(request.document, expected, &request.mutation_id)
                     .await?,
             )
         }
@@ -375,7 +392,7 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
     }
 }
 
-fn encode_video(params: Value, cancel: &std::sync::atomic::AtomicBool) -> Result<Value> {
+fn encode_video(params: &RawValue, cancel: &std::sync::atomic::AtomicBool) -> Result<Value> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Params {
@@ -416,7 +433,7 @@ fn encode_video(params: Value, cancel: &std::sync::atomic::AtomicBool) -> Result
 fn dispatch(
     backend: &Backend,
     method: &str,
-    params: Value,
+    params: &RawValue,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Value> {
     if sqlite_connection_method(method) {

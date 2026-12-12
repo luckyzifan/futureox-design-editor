@@ -11,6 +11,15 @@ autotests = false
 crate-type = ["rlib"]
 
 [features]
+# The three performance features are compiled in by default but stay
+# behavior-neutral until the host opts in at runtime: sonic-rs requires
+# CORE_NATIVE_JSON_DECODER=sonic (serde remains the default decoder), mapped
+# snapshots require CORE_SOURCE_SNAPSHOT_FORMAT=mapped to write and only load
+# stores already written in that authenticated format, and thin-vec only
+# shrinks cold, usually empty node collections (serde output is unchanged).
+# sonic-rs/rkyv/memmap2 are target-gated off wasm32 and every consumer module
+# is cfg(not(target_arch = "wasm32")); thin-vec is portable and shrinks the
+# WASM node representation too, so the WASM fallback is intact.
 default = [
     "document-interop",
     "pdf-interop",
@@ -20,6 +29,9 @@ default = [
     "sketch-legacy-plist",
     "fig-zstd",
     "extra-raster-formats",
+    "native-sonic-json",
+    "mapped-source-snapshot",
+    "compact-node-vectors",
 ]
 # Scene conversion is optional for a standalone native renderer. The default
 # desktop and WebAssembly builds keep all document adapters.

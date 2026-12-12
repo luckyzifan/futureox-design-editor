@@ -92,7 +92,7 @@ export class ColorPresenter {
         device,
         context,
         // This is the only surface that encodes into the presentation space
-        // (`color_encode_display(..., space)` below); every compositor-owned
+        // (`encodeDisplayHalfFloat` below); every compositor-owned
         // canvas stays tagged sRGB because its shaders emit sRGB primaries.
         displaySurfaceColorSpace('presentation-encoded', display),
         hdrCompositing && display.extendedRange,
@@ -239,10 +239,13 @@ export class ColorPresenter {
     this.canvas.dataset.workingSpace = settings.compositingSpace ?? 'srgb-linear'
     const half = await this.encodeHalf(linear, JSON.stringify(settings))
     if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
+    const upload = half instanceof Uint16Array && half.buffer instanceof ArrayBuffer
+      ? new Uint16Array(half.buffer, half.byteOffset, half.length)
+      : new Uint16Array(half)
     this.device.pushErrorScope('validation')
     this.device.queue.writeTexture(
       { texture: this.context.getCurrentTexture() },
-      new Uint16Array(half),
+      upload,
       { bytesPerRow: width * 8 },
       [width, height],
     )

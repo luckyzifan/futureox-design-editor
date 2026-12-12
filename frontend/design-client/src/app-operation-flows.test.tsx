@@ -1236,11 +1236,14 @@ test('Sketch Auto Pin Contents pins only direct children and is a single undoabl
 })
 
 test.each([
-  { name: 'wide tall selection', width: 1190, height: 968, inset: 60, shapeWidth: 208, shapeHeight: 190 },
+  { name: 'wide selection clears the view controls horizontally', width: 1190, height: 968, inset: 60, shapeWidth: 208, shapeHeight: 190,
+    viewTools: { left: 798, right: 909, top: 859, bottom: 895 } },
   { name: 'medium tall selection', width: 902, height: 862, inset: 60, shapeWidth: 208, shapeHeight: 190 },
+  { name: 'bottom resize handle clears the raised view controls', width: 800, height: 622, inset: 60, shapeWidth: 208, shapeHeight: 190,
+    viewTools: { left: 574, right: 685, top: 513, bottom: 549 }, selectionInset: 109 },
   { name: 'narrow horizontal selection', width: 642, height: 702, inset: 60, shapeWidth: 110, shapeHeight: 65 },
   { name: 'narrow square selection', width: 642, height: 702, inset: 60, shapeWidth: 48, shapeHeight: 48 },
-])('Figma fit keeps the size label above the floating toolbar: $name', async ({ width, height, inset, shapeWidth, shapeHeight }) => {
+])('Figma fit keeps the size label above the floating toolbar: $name', async ({ width, height, inset, shapeWidth, shapeHeight, viewTools, selectionInset }) => {
   applyInterfaceLayout('figma')
   await render()
   const current = editor!, doc = blank('Toolbar-safe fit'), shape = node('rectangle', 0, 0, shapeWidth, shapeHeight)
@@ -1251,18 +1254,29 @@ test.each([
   Object.defineProperties(host, {
     clientWidth: { configurable: true, value: width }, clientHeight: { configurable: true, value: height },
   })
-  const rect = (top: number, bottom: number) => ({ left: 0, top, right: width, bottom, width, height: bottom - top, x: 0, y: top, toJSON() {} })
+  const rect = (top: number, bottom: number, left = 0, right = width) =>
+    ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON() {} })
   host.getBoundingClientRect = () => rect(0, height)
   toolbar.getBoundingClientRect = () => rect(height - inset, height)
+  if (viewTools) {
+    const actual = toolbar.querySelector<HTMLElement>('[data-testid="figma-view-tools"]')
+    const controls = actual ?? document.createElement('div')
+    if (!actual) {
+      controls.dataset.testid = 'figma-view-tools'
+      toolbar.append(controls)
+    }
+    controls.getBoundingClientRect = () => rect(viewTools.top, viewTools.bottom, viewTools.left, viewTools.right)
+  }
   const before = current.authoredDocument, version = current.state.version
   const selectionBox = { x: 0, y: 0, width: shapeWidth, height: shapeHeight }
-  const expected = fitSelectedBounds(selectionBox, { width, height: height - inset }, 'figma')
+  const expected = fitSelectedBounds(selectionBox, { width, height: height - (selectionInset ?? inset) }, 'figma')
 
   await key('2', { code: 'Digit2', shiftKey: true })
   expect(current.state.view).toEqual(expected)
   const toolbarTop = height - inset
   const selectionBottom = shapeHeight * current.state.view.zoom + current.state.view.y
   expect(toolbarTop - selectionBottom).toBeGreaterThanOrEqual(40 - 1e-7)
+  if (selectionInset != null) expect(height - selectionInset - selectionBottom).toBeGreaterThanOrEqual(40 - 1e-7)
   const label = document.querySelector<SVGGElement>('[data-testid="canvas-selection-size"]')!
   const labelFrame = label.querySelector<SVGRectElement>('rect')!
   const labelBottom = (Number(labelFrame.getAttribute('y')) + Number(labelFrame.getAttribute('height'))) * current.state.view.zoom + current.state.view.y

@@ -2,6 +2,7 @@
 //!
 //! Each worker owns a contiguous run of rows and writes only those pixels.
 //! Small regions stay on the calling thread. Wasm has no worker threads.
+//! Native helpers are reused across frames without moving the caller to the pool.
 use std::cell::Cell;
 
 const MIN_ROWS: u32 = 32;
@@ -78,8 +79,7 @@ pub fn workers() -> usize {
 }
 
 /// Run `f(local_row, row_pixels)` over `pixels`, split into whole rows of `stride`.
-/// The serial path is the calling thread, in order. The parallel path uses the
-/// same per-row function on disjoint rows.
+/// The final band stays on the calling thread with its cancellation probe.
 pub fn map_rows<E, F>(pixels: &mut [crate::blend::Pixel], stride: usize, f: F) -> Result<(), E>
 where
     E: Send,
@@ -92,69 +92,61 @@ where
     if height == 0 || pixels.len() != height * stride {
         return Ok(());
     }
-    if !worth((height * stride) as u64, height as u32) {
-        for (y, row) in pixels.chunks_mut(stride).enumerate() {
-            f(y, row)?;
-        }
-        return Ok(());
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        for (y, row) in pixels.chunks_mut(stride).enumerate() {
-            f(y, row)?;
+    let apply_rows = |start, band: &mut [crate::blend::Pixel]| {
+        for (offset, row) in band.chunks_mut(stride).enumerate() {
+            f(start + offset, row)?;
         }
         Ok(())
-    }
+    };
+
     #[cfg(not(target_arch = "wasm32"))]
+    if worth(pixels.len() as u64, height as u32)
+        && let Some(pool) = scanline_pool()
     {
-        let worker_count = workers().min(height);
-        let band_rows = height.div_ceil(worker_count);
-        let mut failure: Option<E> = None;
-        let f = &f;
-        std::thread::scope(|scope| {
-            let mut bands: Vec<&mut [crate::blend::Pixel]> =
-                pixels.chunks_mut(band_rows * stride).collect();
-            let mut joins = Vec::with_capacity(bands.len().saturating_sub(1));
-            let caller = bands.pop();
-            for (band_index, band) in bands.into_iter().enumerate() {
-                let start = band_index * band_rows;
-                joins.push(scope.spawn(move || -> Result<(), E> {
-                    for (offset, row) in band.chunks_mut(stride).enumerate() {
-                        f(start + offset, row)?;
-                    }
-                    Ok(())
-                }));
+        let band_rows = height.div_ceil(workers().min(height));
+        let mut bands: Vec<_> = pixels.chunks_mut(band_rows * stride).collect();
+        let caller = bands.pop();
+        let caller_start = bands.len() * band_rows;
+        let mut failures: Vec<_> = bands.iter().map(|_| None).collect();
+        let apply_rows = &apply_rows;
+        // in_place_scope runs the final band here and lets the bounded pool
+        // execute only the helper bands on disjoint rows.
+        let failure = pool.in_place_scope(|scope| {
+            for ((index, band), failure) in bands.into_iter().enumerate().zip(&mut failures) {
+                scope.spawn(move |_| {
+                    *failure = apply_rows(index * band_rows, band).err();
+                });
             }
-            if let Some(band) = caller {
-                let start = joins.len() * band_rows;
-                for (offset, row) in band.chunks_mut(stride).enumerate() {
-                    if let Err(error) = f(start + offset, row) {
-                        failure = Some(error);
-                        break;
-                    }
-                }
-            }
-            for join in joins {
-                if let Err(error) = join
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                {
-                    if failure.is_none() {
-                        failure = Some(error);
-                    }
-                }
-            }
+            caller.and_then(|band| apply_rows(caller_start, band).err())
         });
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        // Preserve precedence: caller first, then helper errors in row order.
+        return failure
+            .or_else(|| failures.into_iter().flatten().next())
+            .map_or(Ok(()), Err);
     }
+
+    apply_rows(0, pixels)
+}
+
+/// Dedicated helpers leave the application's global Rayon configuration alone.
+/// A host without enough resources for helpers can still render exact rows.
+#[cfg(not(target_arch = "wasm32"))]
+fn scanline_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers().saturating_sub(1).max(1))
+            .thread_name(|index| format!("futureox-scanline-{index}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::workers;
+    use super::{map_rows, workers};
+    use crate::blend::Pixel;
 
     #[test]
     fn nested_serial_bands_restore_the_outer_worker_state() {
@@ -184,5 +176,92 @@ mod tests {
         assert!(count <= 16);
         #[cfg(not(any(windows, target_arch = "wasm32")))]
         assert!(count <= 4);
+    }
+
+    fn row_value(y: usize, x: usize) -> Pixel {
+        Pixel([y as f32 / 4096., x as f32 / 4096., 0.5, 1.])
+    }
+
+    #[test]
+    fn parallel_map_rows_matches_serial_and_visits_every_row_once() {
+        let stride = 1024usize;
+        let height = 512usize;
+        let mut parallel = vec![Pixel([0.; 4]); stride * height];
+        map_rows(&mut parallel, stride, |y, row| {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                *pixel = row_value(y, x);
+            }
+            Ok::<(), String>(())
+        })
+        .unwrap();
+        for (y, row) in parallel.chunks(stride).enumerate() {
+            for (x, pixel) in row.iter().enumerate() {
+                assert_eq!(*pixel, row_value(y, x), "row {y} column {x}");
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn caller_band_preserves_cancellation_and_error_precedence() {
+        use futureox_design_foundation::render_cancellation;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let stride = 1024;
+        let height = 512;
+        let mut pixels = vec![Pixel([0.; 4]); stride * height];
+        let caller = std::thread::current().id();
+        let helper_seen = AtomicBool::new(false);
+        let parallel =
+            super::worth(pixels.len() as u64, height as u32) && super::scanline_pool().is_some();
+        let result = render_cancellation::with_probe(
+            || true,
+            || {
+                map_rows(&mut pixels, stride, |y, _| {
+                    if std::thread::current().id() == caller {
+                        render_cancellation::checkpoint()
+                    } else {
+                        helper_seen.store(true, Ordering::Relaxed);
+                        if y == 0 {
+                            Err("first helper failed".into())
+                        } else {
+                            Ok(())
+                        }
+                    }
+                })
+            },
+        );
+        assert_eq!(result.unwrap_err(), "PREVIEW_CANCELLED");
+        assert_eq!(helper_seen.load(Ordering::Relaxed), parallel);
+        assert!(render_cancellation::checkpoint().is_ok());
+    }
+
+    #[test]
+    fn map_rows_propagates_row_errors() {
+        let stride = 1024usize;
+        let height = 512usize;
+        let mut pixels = vec![Pixel([0.; 4]); stride * height];
+        let error = map_rows(&mut pixels, stride, |y, _row| {
+            if y == 300 {
+                Err("row 300 failed".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(error.unwrap_err(), "row 300 failed");
+    }
+
+    #[test]
+    fn empty_and_ragged_buffers_stay_serial() {
+        let mut empty: Vec<Pixel> = Vec::new();
+        map_rows(&mut empty, 16, |_, _| Ok::<(), String>(())).unwrap();
+        // Not a whole number of rows: the historical contract returns Ok
+        // without touching the buffer.
+        let mut ragged = vec![Pixel([1.; 4]); 17];
+        map_rows(&mut ragged, 16, |_, _| -> Result<(), String> {
+            panic!("must not run")
+        })
+        .unwrap();
+        assert!(ragged.iter().all(|pixel| *pixel == Pixel([1.; 4])));
     }
 }
