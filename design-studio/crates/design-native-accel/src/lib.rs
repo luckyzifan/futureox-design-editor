@@ -1,5 +1,6 @@
-//! Hardware SIMD byte scanners (C11 NEON/SSE2) and in-process macOS CoreText
-//! C ABI glyph outline bridge. All `unsafe` FFI boundaries are confined to
+//! Hardware SIMD byte scanners (C11 NEON/SSE2), in-process macOS CoreText
+//! C ABI glyph outline bridge, macOS libcompression LZ4 blocks, and audited
+//! read-only file mapping. All `unsafe` FFI boundaries are confined to
 //! this crate and verified against pure-Rust scalar reference implementations.
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -84,6 +85,93 @@ pub fn canonical_base64_decoded_len(bytes: &[u8]) -> Option<usize> {
         }
     }
     scalar_canonical_base64_decoded_len(bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use readonly_mmap::ReadOnlyMapping;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod readonly_mmap {
+    //! Audited read-only file mapping. The only `unsafe` here is the
+    //! `memmap2::Mmap::map` call itself; callers receive an immutable byte
+    //! slice and never see a raw pointer.
+    use std::{io, path::Path};
+
+    /// A read-only memory mapping of a regular file.
+    ///
+    /// Safety contract (enforced by the resource publisher, not by this type):
+    /// the mapped file is app-owned, installed by atomic rename, and never
+    /// truncated or rewritten in place while a process may hold it. A
+    /// replacement build publishes a new inode; existing mappings keep the old
+    /// one. Violating that contract (in-place truncation) can raise SIGBUS.
+    pub struct ReadOnlyMapping {
+        map: memmap2::Mmap,
+    }
+
+    impl ReadOnlyMapping {
+        /// Map a published immutable asset of the expected size. Only an
+        /// absent path permits the caller to search the next resource location.
+        pub fn open(path: &Path, expected_bytes: u64) -> io::Result<Option<Self>> {
+            let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+            let metadata = match path.symlink_metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if !metadata.is_file() || metadata.len() != expected_bytes {
+                return Err(invalid());
+            }
+            let file = std::fs::File::open(path)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.len() != expected_bytes {
+                return Err(invalid());
+            }
+            // SAFETY: `file` is an open regular file. The resource publisher
+            // installs this file by atomic rename and never truncates it in
+            // place, so the mapping cannot observe a shrinking file. The map
+            // is read-only; no mutable aliasing of the pages exists.
+            let map = unsafe { memmap2::Mmap::map(&file) }?;
+            Ok(Some(Self { map }))
+        }
+
+        pub fn bytes(&self) -> &[u8] {
+            &self.map
+        }
+    }
+}
+
+/// Raw LZ4 block compression through macOS libcompression (the same SDK call
+/// the renderer's raw-block decoder pairs with). Returns the compressed size
+/// only when the result fits strictly inside `destination`; incompressible
+/// input stays inline. Confining the FFI here keeps the kernel binary crates
+/// `#![forbid(unsafe_code)]`.
+#[cfg(target_os = "macos")]
+pub fn macos_lz4raw_compress(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
+    const LZ4_RAW: u32 = 0x101;
+    #[link(name = "compression")]
+    unsafe extern "C" {
+        fn compression_encode_buffer(
+            destination: *mut u8,
+            destination_bytes: usize,
+            source: *const u8,
+            source_bytes: usize,
+            scratch: *mut std::ffi::c_void,
+            algorithm: u32,
+        ) -> usize;
+    }
+    // Both buffers are live and disjoint. The SDK bounds all writes by the
+    // supplied destination length; null scratch requests framework storage.
+    let size = unsafe {
+        compression_encode_buffer(
+            destination.as_mut_ptr(),
+            destination.len(),
+            bytes.as_ptr(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            LZ4_RAW,
+        )
+    };
+    (size > 0 && size < destination.len()).then_some(size)
 }
 
 /// Normalized CoreText glyph outline segment in font design units.

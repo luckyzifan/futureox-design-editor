@@ -8,7 +8,7 @@ description = "Bounded Sketch archives, FIG Kiwi streams and PDF objects indepen
 
 [features]
 default = ["fig-zstd", "sketch-legacy-plist", "pdf-interop"]
-fig = []
+fig = ["dep:libdeflater"]
 fig-zstd = ["fig", "dep:ruzstd"]
 sketch-legacy-plist = ["dep:plist", "dep:sha1", "dep:base64", "dep:unicode-segmentation", "dep:futureox-design-color"]
 pdf-interop = []
@@ -25,3 +25,6 @@ sha1 = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 unicode-segmentation = { workspace = true, optional = true }
 plist = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libdeflater = { workspace = true, optional = true }

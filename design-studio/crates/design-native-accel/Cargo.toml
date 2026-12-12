@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Hardware SIMD byte scanners (C11 NEON/SSE2) and in-process macOS CoreText C ABI glyph outline bridge"
+description = "Hardware SIMD byte scanners (C11 NEON/SSE2), in-process macOS CoreText C ABI glyph outline bridge, and audited read-only file mapping"
 
 [build-dependencies]
 cc = "1.11.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2 = { workspace = true }

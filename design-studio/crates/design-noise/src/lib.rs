@@ -14,9 +14,19 @@ pub mod gabor;
 use std::fmt;
 use std::sync::OnceLock;
 
+/// The desktop install shares a verified read-only LUT mapping. WASM and
+/// standalone native programs without the resource use identical embedded
+/// tables generated from the same sources.
+#[cfg(not(target_arch = "wasm32"))]
+mod lut_resource;
+
 macro_rules! deflated_lut {
-    ($fn_name:ident, $file:literal) => {
+    ($fn_name:ident, $file:literal, $index:literal) => {
         fn $fn_name() -> &'static [u8] {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(mapped) = lut_resource::asset($index) {
+                return mapped;
+            }
             static DECOMPRESSED: OnceLock<Box<[u8]>> = OnceLock::new();
             DECOMPRESSED
                 .get_or_init(|| {
@@ -31,16 +41,16 @@ macro_rules! deflated_lut {
     };
 }
 
-deflated_lut!(sinc_bytes, "sine-q19.bin");
-deflated_lut!(q22_residual_bytes, "q22-complete-residual-3bit.bin");
-deflated_lut!(gradient_low_residual_bytes, "gradient-low-q25-3bit.bin");
-deflated_lut!(coordinate_low_residual_bytes, "coordinate-low-q22-3bit.bin");
-deflated_lut!(coordinate_composed_residual_bytes, "coordinate-composed-q22-3bit.bin");
-deflated_lut!(positive_exp_m2_bytes, "positive-exponent--2-3bit.bin");
-deflated_lut!(positive_exp_m1_bytes, "positive-exponent--1-3bit.bin");
-deflated_lut!(positive_exp_0_bytes, "positive-exponent-0-3bit.bin");
-deflated_lut!(positive_exp_1_bytes, "positive-exponent-1-3bit.bin");
-deflated_lut!(rsqrt_residual_bytes, "rsqrt-residual.bin");
+deflated_lut!(sinc_bytes, "sine-q19.bin", 0);
+deflated_lut!(q22_residual_bytes, "q22-complete-residual-3bit.bin", 1);
+deflated_lut!(gradient_low_residual_bytes, "gradient-low-q25-3bit.bin", 2);
+deflated_lut!(coordinate_low_residual_bytes, "coordinate-low-q22-3bit.bin", 3);
+deflated_lut!(coordinate_composed_residual_bytes, "coordinate-composed-q22-3bit.bin", 4);
+deflated_lut!(positive_exp_m2_bytes, "positive-exponent--2-3bit.bin", 5);
+deflated_lut!(positive_exp_m1_bytes, "positive-exponent--1-3bit.bin", 6);
+deflated_lut!(positive_exp_0_bytes, "positive-exponent-0-3bit.bin", 7);
+deflated_lut!(positive_exp_1_bytes, "positive-exponent-1-3bit.bin", 8);
+deflated_lut!(rsqrt_residual_bytes, "rsqrt-residual.bin", 9);
 
 pub const LUT_BYTES: usize = 2_097_156;
 /// Shared immutable numerical data for backend upload; decompressed lazily once.

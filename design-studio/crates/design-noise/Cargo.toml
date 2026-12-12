@@ -10,5 +10,12 @@ description = "Deterministic deflated numerical LUTs, clip-weight tables, and Ga
 futureox-design-foundation = { path = "../design-foundation" }
 miniz_oxide.workspace = true
 
+# Native desktop installs share a verified read-only resource mapping. The
+# unsafe mapping implementation stays confined to design-native-accel.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futureox-design-native-accel = { path = "../design-native-accel" }
+sha2.workspace = true
+
 [build-dependencies]
 miniz_oxide.workspace = true
+sha2.workspace = true

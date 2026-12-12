@@ -161,6 +161,6 @@ const outputs = await packager({
   overwrite: true,
   asar: true,
   prune: false,
-  extraResource: [mcp, path.join(root, 'dist/sidecar'), path.join(root, 'dist/bin'), path.join(root, 'dist/fonts'), path.join(root, 'third-party-notices'), projectLicense],
+  extraResource: [mcp, path.join(root, 'dist/sidecar'), path.join(root, 'dist/bin'), path.join(root, 'dist/fonts'), path.join(root, 'dist/futureox-noise-luts.v1.bin'), path.join(root, 'third-party-notices'), projectLicense],
 })
 for (const output of outputs) console.log(`Unsigned native development bundle: ${output}`)

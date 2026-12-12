@@ -13,6 +13,7 @@ hardware-tests = []
 static-dxc = ["wgpu/static-dxc"]
 
 [dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
 # The sidecar consumes admitted scenes. Keep all image decoders for exact
 # rendering, but leave authoring file conversion to the desktop backend.
 futureox-design-kernel = { path = "../design-kernel", default-features = false, features = ["extra-raster-formats"] }

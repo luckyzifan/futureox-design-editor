@@ -1,6 +1,6 @@
 //! FRB1 responses carry raw pixels. Explicit legacy JSON uses Base64.
 use base64::Engine as _;
-use futureox_design_gpu::frame_shm::FrameShm;
+use crate::frame_shm::FrameShm;
 use serde_json::{Value, json};
 use std::io::Write;
 pub const MAX_METADATA_BYTES: usize = 64 * 1024;
@@ -353,7 +353,7 @@ mod tests {
             ));
             std::fs::File::create(&path)
                 .unwrap()
-                .set_len(futureox_design_gpu::frame_shm::MIN_SLOT_BYTES)
+                .set_len(crate::frame_shm::MIN_SLOT_BYTES)
                 .unwrap();
             Self(path)
         }
