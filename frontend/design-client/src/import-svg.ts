@@ -321,8 +321,11 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       clipValue = clipAttribute && clipAttribute !== 'none' ? clipAttribute : null
     if (!maskValue && !clipValue) return n.id
     if (maskValue && clipValue) throw new Error('请将同时含 mask 与 clip-path 的 SVG 拆成嵌套组')
-    const definition = ref((maskValue || clipValue)!),
-      wrapper = node('group', 0, 0, n.width, n.height)
+    const definition = ref((maskValue || clipValue)!)
+    const definitionType = clipValue ? 'clipPath' : 'mask'
+    if (definition.localName !== definitionType)
+      throw new Error(`SVG 裁切或蒙版导入失败，引用必须指向 ${definitionType} 定义`)
+    const wrapper = node('group', 0, 0, n.width, n.height)
     wrapper.name = n.name + ' / ' + (maskValue ? '蒙版' : '裁剪')
     wrapper.fills = []
     wrapper.transform = n.transform
