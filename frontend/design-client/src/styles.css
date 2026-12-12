@@ -60,6 +60,52 @@
   font-size: 13px;
   transition: opacity 160ms ease;
 }
+.figma-vector-operation-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.figma-vector-operation-tools {
+  position: absolute;
+  top: 24px;
+  left: 20px;
+  z-index: 8;
+  max-width: calc(100% - 40px);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 10px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .16);
+  font-size: 12px;
+}
+.figma-vector-operation-fields, .figma-vector-operation-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.figma-vector-operation-fields input[type="number"] { width: 72px; }
+.figma-vector-operation-fields input[type="range"] {
+  width: min(118px, 30vw);
+  accent-color: var(--workspace-accent);
+}
+.figma-vector-operation-fields input[type="number"], .figma-vector-operation-fields select {
+  padding: 4px 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  border-radius: 5px;
+  border: 1px solid var(--workspace-border);
+}
+.figma-vector-operation-actions button { padding: 5px 8px; border-radius: 5px; }
+.figma-vector-operation-actions button[type="submit"] { background: var(--workspace-accent); color: #fff; }
+.figma-vector-operation-status { flex-basis: 100%; padding: 1px 3px; }
+
 .workspace-tabs { display: flex; flex-shrink: 0; min-height: 34px; overflow-x: auto; background: var(--workspace-field); border-bottom: 1px solid var(--workspace-border); }
 .workspace-tabs [role=tablist] { display: flex; }
 .workspace-tab { display: flex; align-items: center; border-right: 1px solid transparent; background: transparent; }

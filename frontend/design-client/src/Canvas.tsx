@@ -13,6 +13,7 @@ import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { TextPathHandlesSvg } from './TextPathOverlay'
 import { RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
+import { FigmaVectorOperationToolbar } from './FigmaVectorOperationToolbar'
 import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
@@ -6956,6 +6957,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
           </g>
         </g>}
       </svg>
+      {uiMode === 'figma' && !devMode && <FigmaVectorOperationToolbar editor={editor} view={displayView} locale={locale}
+        focusCanvas={() => host.current?.focus({ preventScroll: true })} />}
       {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devMode &&
         displayedSnapshot?.document === state.doc && <>
           {figmaPrototype && onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}

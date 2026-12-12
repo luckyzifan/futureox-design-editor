@@ -14,6 +14,7 @@ import {
   VectorEngine,
   DocumentHistory,
   vector_geometry_network_json,
+  vector_offset_edit_json,
   vector_geometry_scale_json,
   spatial_projections_json,
   spatial_export_document_json,
@@ -24,7 +25,7 @@ import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
 import { admitDocumentSync, admitDocumentJsonSync } from '../document-admission'
 import { InitializationGate, readKernelAsset } from './initialization'
 import { loadKernelResourcePair } from './kernel-resources'
-import type { DesignNode, Point, DesignDocument, Bounds, Matrix } from '../model'
+import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry } from '../model'
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
 import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
@@ -1449,6 +1450,12 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   const positioned = (value: Bounds | null) => value && reusable
     ? { ...value, x: value.x + matrix[4], y: value.y + matrix[5] } : value
   if (cached?.key === key) return positioned(cached.value)
+  const value = n.textPath&&layoutEngine ? JSON.parse(layoutEngine.text_geometry(JSON.stringify(n),JSON.stringify(basis),0,0,0)).bounds as Bounds|null : JSON.parse(geometry_bounds_json(geometryInput(n), JSON.stringify(basis))) as Bounds | null
+  boundsCache.set(n, { key, value })
+  return positioned(value)
+}
+
+function geometryInput(n: DesignNode): string {
   let json = geometryCache.get(n)
   if (!json) {
     json = JSON.stringify({
@@ -1475,9 +1482,12 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
     })
     geometryCache.set(n, json)
   }
-  const value = n.textPath&&layoutEngine ? JSON.parse(layoutEngine.text_geometry(JSON.stringify(n),JSON.stringify(basis),0,0,0)).bounds as Bounds|null : JSON.parse(geometry_bounds_json(json, JSON.stringify(basis))) as Bounds | null
-  boundsCache.set(n, { key, value })
-  return positioned(value)
+  return json
+}
+
+export function kernelPrepareVectorOffset(node: DesignNode, amount: number, square: boolean) {
+  if (!ready) throw new Error('矢量内核尚未就绪')
+  return JSON.parse(vector_offset_edit_json(geometryInput(node), amount, square)) as { bounds: Bounds; geometry: VectorGeometry }
 }
 export function kernelSnapPoint(p: Point): Point {
   if (!ready) throw new Error('矢量内核尚未就绪')

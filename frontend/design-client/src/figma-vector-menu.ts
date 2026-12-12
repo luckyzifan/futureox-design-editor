@@ -4,11 +4,14 @@ import { multiply, translate } from './geometry'
 import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
 import { splitEdge } from './vector'
 import { lockedSelectionIds } from './canvas-menu-model'
+import { kernelPrepareVectorOffset } from './kernel/picking'
+import { editableNetwork } from './editable-network'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 
 /** Commands in Figma's Vector menu that operate on the selected path. The
  * application menu sends these by name; the canvas keeps one undoable edit. */
 export type FigmaVectorOperationKind = 'simplify' | 'offset'
+export type FigmaOffsetJoin = 'round' | 'square'
 
 export type FigmaVectorOperationTarget = {
   document: DesignDocument
@@ -19,6 +22,7 @@ export type FigmaVectorOperationTarget = {
   id: string
   kind: FigmaVectorOperationKind
   defaultValue: number
+  offsetJoins: boolean
 }
 
 const MAX_SELECTED_VERTICES = 512
@@ -275,8 +279,7 @@ export function splitVectorSelection(editor: Editor): boolean {
 
 const containers = new Set(['frame', 'section', 'group', 'slice', 'text'])
 
-/** Simplify/Offset are parameter commands: open the sheet, preview nothing in
- * the document, and commit one change only when the sheet is applied. */
+/** Lock the geometry owner for the preview and its one authored edit. */
 export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOperationKind): FigmaVectorOperationTarget | null {
   if (interfacePreference.getSnapshot().uiMode !== 'figma') return null
   const { doc, page, busy, selection } = editor.state
@@ -294,7 +297,9 @@ export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOper
   return {
     document: doc, revision: editor.state.version, session: editor.sessionGeneration, page,
     selection: [...selection], id: node.id, kind,
-    defaultValue: kind === 'simplify' ? 10 : 10,
+    defaultValue: kind === 'simplify' ? 3 : 5,
+    offsetJoins: !node.children.length && !node.booleanOperation && !node.vectorBrush &&
+      !node.dynamicStroke && !node.repeat && !node.strokeWeights && !node.strokes.some(stroke => stroke.sideWeights),
   }
 }
 
@@ -309,65 +314,95 @@ export function figmaVectorOperationIsCurrent(editor: Editor, target: FigmaVecto
 }
 
 export function validFigmaVectorValue(target: FigmaVectorOperationTarget, raw: number) {
-  return Number.isFinite(raw) && Math.abs(raw) <= (target.kind === 'simplify' ? 100 : 10000)
+  return Number.isFinite(raw) && (target.kind === 'simplify' ? raw >= 0 && raw <= 100 : Math.abs(raw) <= 10000)
 }
 
 function simplifyNetwork(network: Network, tolerance: number) {
   if (network.filledFaces?.length) return false
   const limit = Math.max(0, Math.min(100, tolerance))
   if (limit <= 0) return false
-  let changed = false, guard = 0
-  while (guard++ < network.vertices.length * 2) {
-    const degrees = degree(network)
-    const point = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
-    let removed = false
-    for (const vertex of [...network.vertices]) {
-      if ((degrees.get(vertex.id) ?? 0) !== 2) continue
-      const incident = network.edges.filter(edge => edge.from === vertex.id || edge.to === vertex.id)
-      if (incident.length !== 2 || incident.some(edge => edge.c1 || edge.c2)) continue
-      const [first, second] = incident
-      const a = first.from === vertex.id ? first.to : first.from
-      const b = second.from === vertex.id ? second.to : second.from
-      if (a === b || a === vertex.id || b === vertex.id) continue
-      const pa = point.get(a), pb = point.get(b)
-      if (!pa || !pb) continue
-      const dx = pb.x - pa.x, dy = pb.y - pa.y
-      const length = Math.hypot(dx, dy)
-      if (length <= 1e-9) continue
-      const distance = Math.abs(dy * (vertex.x - pa.x) - dx * (vertex.y - pa.y)) / length
-      if (distance > limit) continue
-      const outgoing = first.from === vertex.id ? first : second.from === vertex.id ? second : undefined
-      if (!outgoing) continue
-      const incoming = outgoing === first ? second : first
-      const from = incoming.from === vertex.id ? incoming.to : incoming.from
-      const to = outgoing.from === vertex.id ? outgoing.to : outgoing.from
-      network.edges = network.edges.filter(edge => edge !== first && edge !== second)
-      network.edges.push({ id: first.id, from, to })
-      network.vertices = network.vertices.filter(item => item !== vertex)
-      if (network.curveModes) delete network.curveModes[vertex.id]
-      removed = changed = true
-      break
+  const points = new Map(network.vertices.map((vertex, order) => [vertex.id, { vertex, order }]))
+  const edges = new Map<string, Edge>()
+  const adjacency = new Map<string, Edge[]>()
+  const add = (edge: Edge) => {
+    edges.set(edge.id, edge)
+    for (const id of [edge.from, edge.to]) {
+      const incident = adjacency.get(id)
+      if (incident) incident.push(edge)
+      else adjacency.set(id, [edge])
     }
-    if (!removed) break
   }
+  for (const edge of network.edges) add(edge)
+  let at = 0, removed = 0
+  while (at < network.vertices.length && removed < points.size * 2) {
+    const vertex = network.vertices[at++]
+    const incident = adjacency.get(vertex.id)
+    if (incident?.length !== 2 || incident.some(edge => edge.c1 || edge.c2)) continue
+    const [first, second] = incident
+    const a = first.from === vertex.id ? first.to : first.from
+    const b = second.from === vertex.id ? second.to : second.from
+    if (a === b || a === vertex.id || b === vertex.id) continue
+    const pa = points.get(a), pb = points.get(b)
+    if (!pa || !pb) continue
+    const dx = pb.vertex.x - pa.vertex.x, dy = pb.vertex.y - pa.vertex.y
+    const length = Math.hypot(dx, dy)
+    if (length <= 1e-9) continue
+    const distance = Math.abs(dy * (vertex.x - pa.vertex.x) - dx * (vertex.y - pa.vertex.y)) / length
+    if (distance > limit) continue
+    const outgoing = first.from === vertex.id ? first : second.from === vertex.id ? second : undefined
+    if (!outgoing) continue
+    const incoming = outgoing === first ? second : first
+    const from = incoming.from === vertex.id ? incoming.to : incoming.from
+    for (const id of [a, b]) adjacency.set(id, adjacency.get(id)!.filter(edge => edge !== first && edge !== second))
+    adjacency.delete(vertex.id)
+    edges.delete(first.id)
+    edges.delete(second.id)
+    add({ id: first.id, from, to: outgoing.to })
+    points.delete(vertex.id)
+    if (network.curveModes) delete network.curveModes[vertex.id]
+    removed++
+    // Only the surviving neighbors can gain a new reason to be simplified.
+    // Revisit them in the original anchor order without rescanning the rest.
+    at = Math.min(at, pa.order, pb.order)
+  }
+  if (!removed) return false
+  network.vertices = network.vertices.filter(vertex => points.has(vertex.id))
+  network.edges = [...edges.values()]
   if (network.curveModes && !Object.keys(network.curveModes).length) delete network.curveModes
-  return changed
+  return true
 }
 
-export function applyFigmaVectorOperation(editor: Editor, target: FigmaVectorOperationTarget, raw: number) {
-  if (!figmaVectorOperationIsCurrent(editor, target) || !validFigmaVectorValue(target, raw)) return
+export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, amount: number, join: FigmaOffsetJoin): DesignNode | undefined {
+  const source = target.document.nodes[target.id]
   if (target.kind === 'simplify') {
-    if (raw <= 0) return
-    return editor.change('简化矢量', draft => {
-      const node = draft.nodes[target.id]
-      if (node?.network) simplifyNetwork(node.network, raw)
-    }, [target.id])
+    if (!amount || source.vectorBrush || source.dynamicStroke) return
+    const network = structuredClone(editableNetwork(source))
+    if (!simplifyNetwork(network, amount)) return
+    return { ...source, kind: 'vector', network, vectorGeometry: undefined, arc: undefined, cornerRadius: undefined }
   }
-  return editor.change('偏移矢量', draft => {
-    const node = draft.nodes[target.id]
-    if (!node) return
-    if (raw === 0) delete node.pathOffset
-    else node.pathOffset = raw
+  if (!amount) return source.pathOffset === undefined ? undefined : { ...source, pathOffset: undefined }
+  if (!target.offsetJoins) {
+    // Retain the existing live round offset for derived layers and strokes
+    // with side-specific attributes that cannot be baked as an ordinary path.
+    return { ...source, pathOffset: amount }
+  }
+  const { bounds, geometry } = kernelPrepareVectorOffset(source, amount, join === 'square')
+  return {
+    ...source,
+    kind: 'vector', network: undefined, vectorGeometry: geometry, pathOffset: undefined,
+    arc: undefined, cornerRadius: undefined, radii: [0, 0, 0, 0], smoothing: 0,
+    width: bounds.width, height: bounds.height,
+    transform: multiply(source.transform, translate(bounds.x, bounds.y)),
+  }
+}
+
+export function applyFigmaVectorOperation(editor: Editor, target: FigmaVectorOperationTarget, raw: number, join: FigmaOffsetJoin = 'round') {
+  if (!figmaVectorOperationIsCurrent(editor, target) || !validFigmaVectorValue(target, raw) ||
+      (join === 'square' && !target.offsetJoins)) return
+  const prepared = previewFigmaVectorOperation(target, raw, join)
+  if (!prepared) return { status: 'unchanged' as const, revision: editor.state.version }
+  return editor.change(target.kind === 'simplify' ? '简化矢量' : '偏移矢量', draft => {
+    draft.nodes[target.id] = prepared
   }, [target.id])
 }
 
