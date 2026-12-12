@@ -33,11 +33,24 @@ function start(editor: Editor) {
   const worker = GeometryWorker.instances.at(-1)!
   return { promise, worker, lateMessage: worker.onmessage!, lateError: worker.onerror! }
 }
-function cleaned(editor: Editor, worker: GeometryWorker) {
+function inFlight(editor: Editor) {
+  return (editor as unknown as { geometryJob: { inFlight: boolean } }).geometryJob.inFlight
+}
+/** Cancellation, timeout and failure terminate the worker and detach its
+ * handlers; no timer or active job survives the settled operation. */
+function terminated(editor: Editor, worker: GeometryWorker) {
   expect(worker.terminate).toHaveBeenCalledTimes(1)
   expect(worker.onmessage).toBeNull()
   expect(worker.onerror).toBeNull()
-  expect((editor as unknown as { geometryJob: unknown }).geometryJob).toBeNull()
+  expect(inFlight(editor)).toBe(false)
+  expect(vi.getTimerCount()).toBe(0)
+}
+/** Success keeps the compiled kernel realm warm for the next job. */
+function retained(editor: Editor, worker: GeometryWorker) {
+  expect(worker.terminate).not.toHaveBeenCalled()
+  expect(worker.onmessage).not.toBeNull()
+  expect(worker.onerror).not.toBeNull()
+  expect(inFlight(editor)).toBe(false)
   expect(vi.getTimerCount()).toBe(0)
 }
 beforeEach(() => {
@@ -52,7 +65,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-test('success commits once and clears the job, handlers and timer', async () => {
+test('success commits once and retains the resident worker for reuse', async () => {
   const editor = fixture(), before = editor.state.doc
   const { promise, worker, lateMessage, lateError } = start(editor)
   expect(editor.state.busy).toBe(true)
@@ -66,11 +79,29 @@ test('success commits once and clears the job, handlers and timer', async () => 
   await vi.advanceTimersByTimeAsync(15000)
   expect(editor.state).toBe(completed)
   expect(editor.state.busy).toBe(false)
-  cleaned(editor, worker)
+  retained(editor, worker)
+})
+
+test('consecutive successful jobs reuse one resident worker until disposal', async () => {
+  const editor = fixture()
+  const first = start(editor)
+  first.worker.onmessage!({ data: { results } })
+  await first.promise
+  retained(editor, first.worker)
+  // A second geometry job through the same engine must not spawn a new realm.
+  const next = (editor as unknown as { runGeometry(payload: unknown): Promise<unknown> }).runGeometry({ operation: 'divide', nodes: [] })
+  expect(GeometryWorker.instances).toHaveLength(1)
+  first.worker.onmessage!({ data: { results } })
+  await next
+  expect(GeometryWorker.instances).toHaveLength(1)
+  retained(editor, first.worker)
+  editor.dispose()
+  expect(first.worker.terminate).toHaveBeenCalledTimes(1)
+  expect(first.worker.onmessage).toBeNull()
 })
 
 test.each(['reported error', 'worker error', 'timeout', 'post failure'] as const)(
-  '%s preserves the source and reports the failure without retry or fallback', async (kind) => {
+  '%s preserves the source, reports the failure and replaces the worker', async (kind) => {
     const editor = fixture(), before = editor.state.doc
     if (kind === 'post failure') GeometryWorker.postError = new Error('post failure')
     const { promise, worker } = start(editor)
@@ -83,7 +114,15 @@ test.each(['reported error', 'worker error', 'timeout', 'post failure'] as const
     expect(editor.state.message).toContain(kind === 'timeout' ? '几何运算超时' : kind)
     expect(editor.state.busy).toBe(false)
     expect(GeometryWorker.instances).toHaveLength(1)
-    cleaned(editor, worker)
+    terminated(editor, worker)
+    // A failed realm is never reused: the next job starts a fresh worker.
+    GeometryWorker.postError = null
+    const next = start(editor)
+    expect(next.worker).not.toBe(worker)
+    expect(GeometryWorker.instances).toHaveLength(2)
+    next.worker.onmessage!({ data: { results } })
+    await next.promise
+    retained(editor, next.worker)
   },
 )
 
@@ -96,7 +135,7 @@ test('dispose settles immediately, is idempotent, and ignores retained callbacks
   const disposed = editor.state
   editor.dispose()
   expect(editor.sessionGeneration).toBe(epoch + 1)
-  cleaned(editor, worker)
+  terminated(editor, worker)
   // No clock advancement: the awaited public operation must settle on disposal.
   await promise
   lateMessage({ data: { results } }); lateError({ message: 'late failure' })
@@ -110,7 +149,19 @@ test('dispose settles immediately, is idempotent, and ignores retained callbacks
   expect(editor.load(blank())).toBe(false)
   expect(GeometryWorker.instances).toHaveLength(1)
   expect(editor.state).toBe(disposed)
-  cleaned(editor, worker)
+})
+
+test('dispose releases an idle resident worker', async () => {
+  const editor = fixture()
+  const { promise, worker } = start(editor)
+  worker.onmessage!({ data: { results } })
+  await promise
+  retained(editor, worker)
+  editor.dispose()
+  expect(worker.terminate).toHaveBeenCalledTimes(1)
+  expect(worker.onmessage).toBeNull()
+  expect(worker.onerror).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 test.each(['dispose', 'load'] as const)(
@@ -123,7 +174,9 @@ test.each(['dispose', 'load'] as const)(
     await promise
     expect(editor.state).toBe(replacement)
     expect(editor.canUndo).toBe(false)
-    cleaned(editor, worker)
+    // The idle resident worker is released at the document/disposal boundary.
+    expect(worker.terminate).toHaveBeenCalledTimes(1)
+    expect(worker.onmessage).toBeNull()
   },
 )
 
@@ -132,20 +185,21 @@ test('load cancels the old operation without clearing a new operation or complet
   const replacement = fixture().state.doc
   expect(editor.load(replacement)).toBe(true)
   expect(editor.state.busy).toBe(false)
-  cleaned(editor, first.worker)
+  terminated(editor, first.worker)
   editor.select(replacement.pages[0].children)
   const second = start(editor), pending = editor.state
   first.lateMessage({ data: { results } }); first.lateError({ message: 'stale' })
   await first.promise
   expect(editor.state).toBe(pending)
   expect(editor.state.busy).toBe(true)
+  expect(second.worker).not.toBe(first.worker)
   expect(second.worker.terminate).not.toHaveBeenCalled()
   expect(vi.getTimerCount()).toBe(1)
   second.worker.onmessage!({ data: { results } })
   await second.promise
   expect(editor.state.doc.pages[0].children).toHaveLength(1)
   expect(editor.state.busy).toBe(false)
-  cleaned(editor, second.worker)
+  retained(editor, second.worker)
 })
 
 test('ordinary document changes retain the existing stale-document error behavior', async () => {
@@ -157,7 +211,7 @@ test('ordinary document changes retain the existing stale-document error behavio
   expect(editor.state.doc).toBe(changed)
   expect(editor.state.message).toBe('文档已发生变化，请重新执行几何操作')
   expect(editor.state.busy).toBe(false)
-  cleaned(editor, worker)
+  retained(editor, worker)
 })
 
 test('failed document admission leaves the current geometry operation alive', async () => {
@@ -172,5 +226,5 @@ test('failed document admission leaves the current geometry operation alive', as
   await promise
   expect(editor.state.doc).not.toBe(before.doc)
   expect(editor.state.busy).toBe(false)
-  cleaned(editor, worker)
+  retained(editor, worker)
 })

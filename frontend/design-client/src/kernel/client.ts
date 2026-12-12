@@ -34,9 +34,10 @@ import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
 import { CpuTileWorkerPool, selectCpuTileWorkerCount } from './cpu-tile-worker-pool'
 import { isOptInFlagEnabled } from './render-flag-policy'
-import { compiledKernelModule } from './module'
+import { compiledKernelModule, kernelModuleShareDescriptor } from './module'
 import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
+import { certifiedKernelModuleSha256, postKernelModuleShare } from './module-sharing'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -736,9 +737,13 @@ export class KernelClient {
     if (this.worker || this.disposed) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
-    const precompiledWasm = compiledKernelModule()
-    if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
+    const certifiedSha = certifiedKernelModuleSha256()
+    if (certifiedSha) postKernelModuleShare(worker, kernelModuleShareDescriptor(), certifiedSha)
+    else {
+      const precompiledWasm = compiledKernelModule()
+      if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
+    }
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
       const native = connectNativePreparation(desktopHost.preparation, channel.port1, error => {
@@ -752,7 +757,8 @@ export class KernelClient {
       const preparation = new Worker(new URL('./preparation-worker.ts', import.meta.url), { type: 'module' })
       this.preparationWorker = preparation
       const channel = new MessageChannel()
-      const wasmModule = compiledKernelModule()
+      if (certifiedSha) postKernelModuleShare(preparation, kernelModuleShareDescriptor(), certifiedSha)
+      const wasmModule = certifiedSha ? undefined : compiledKernelModule()
       preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes, ...(wasmModule ? { wasmModule } : {}) }, [channel.port1])
       worker.postMessage({ command: 'prepare-port', port: channel.port2, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
       preparation.onerror = event => { if (this.preparationWorker === preparation) this.reset(new Error(event.message || 'CPU 准备线程失败'), 3) }
