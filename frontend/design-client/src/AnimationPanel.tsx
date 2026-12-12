@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
+import { DraftInput } from './DraftInput'
 import {
   clampKeyframeTime,
   createClip,
@@ -848,39 +849,36 @@ export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: (
             </label>
             <label>
               {tr('时长 ms')}
-              <input
-                type="number"
+              <DraftInput
                 aria-label={tr('动画时长')}
-                min="1"
-                max="600000"
-                value={clip.durationMs}
-                onChange={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  if (Number.isFinite(n) && n >= 1 && n <= 600000) {
-                    update('修改动画时长', (c) => {
-                      for (const t of c.tracks)
-                        for (const k of t.keyframes) k.timeMs = (k.timeMs / c.durationMs) * n
-                      c.durationMs = n
-                    })
-                    setTime(Math.min(time, n))
-                  }
+                inputMode="numeric"
+                value={String(clip.durationMs)}
+                editor={editor}
+                validate={value => /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 600000}
+                onCommit={(value) => {
+                  const n = Number(value)
+                  if (!Number.isFinite(n) || n < 1 || n > 600000) return
+                  update('修改动画时长', (c) => {
+                    for (const t of c.tracks)
+                      for (const k of t.keyframes) k.timeMs = (k.timeMs / c.durationMs) * n
+                    c.durationMs = n
+                  })
+                  setTime(current => Math.min(current, n))
                 }}
               />
             </label>
             <label>
               {tr('延迟 ms')}
-              <input
-                type="number"
+              <DraftInput
                 aria-label={tr('动画延迟')}
-                min="0"
-                max="600000"
-                value={clip.delayMs}
-                onChange={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  if (Number.isFinite(n))
-                    update('修改动画延迟', (c) => {
-                      c.delayMs = n
-                    })
+                inputMode="numeric"
+                value={String(clip.delayMs)}
+                editor={editor}
+                validate={value => /^\d+$/.test(value) && Number(value) >= 0 && Number(value) <= 600000}
+                onCommit={(value) => {
+                  const n = Number(value)
+                  if (!Number.isFinite(n) || n < 0 || n > 600000) return
+                  update('修改动画延迟', (c) => { c.delayMs = n })
                 }}
               />
             </label>

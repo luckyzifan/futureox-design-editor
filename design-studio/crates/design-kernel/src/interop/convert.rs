@@ -4164,6 +4164,29 @@ impl<'a> Importer<'a> {
                     );
                 }
             }
+            // Sketch 2026.3 stack min/max bounds live on the layer, not inside
+            // flexItem. Missing axes are unconstrained.
+            for (key, is_min) in [("minSize", true), ("maxSize", false)] {
+                let Some(value) = layer.get(key).filter(|value| value.is_object()) else { continue };
+                let size = |axis: &str, floor: f64, ceiling: f64| {
+                    value.get(axis).and_then(Value::as_f64).filter(|n| {
+                        n.is_finite() && *n >= 0. && *n <= ceiling
+                    }).map(|n| n.max(floor))
+                };
+                let width = size("width", if is_min { 0.01 } else { 0.01 }, 1e7);
+                let height = size("height", if is_min { 0.01 } else { 0.01 }, 1e7);
+                if width.is_none() && height.is_none() {
+                    continue;
+                }
+                let sizing = node.sizing.get_or_insert_with(Default::default);
+                if is_min {
+                    if let Some(value) = width { sizing.min_width = value; }
+                    if let Some(value) = height { sizing.min_height = value; }
+                } else {
+                    if let Some(value) = width { sizing.max_width = value; }
+                    if let Some(value) = height { sizing.max_height = value; }
+                }
+            }
             if parent_frame.is_some_and(|frame| frame.native || frame.symbol)
                 && has_standard_sketch_resize_geometry(&node)
                 && layer
@@ -10248,11 +10271,50 @@ fn export_prepared_layer(
                 );
             }
         }
-        if n.sizing_value().absolute && !has_modern_field("flexItem") {
+        // Per-item flex overrides carry both absolute placement and the
+        // authored cross-axis alignment. A center/end item previously lost its
+        // alignSelf because only absolute placement synthesized the record.
+        let sizing = n.sizing_value();
+        let has_sizing_limits = sizing.min_width > 0.01
+            || sizing.min_height > 0.01
+            || sizing.max_width < 1e7
+            || sizing.max_height < 1e7;
+        if (sizing.absolute || sizing.align_self.is_some() || has_sizing_limits)
+            && !has_modern_field("flexItem")
+        {
+            let align_code = match sizing.align_self {
+                Some(crate::layout::Align::Start) => 0,
+                Some(crate::layout::Align::Center)
+                | Some(crate::layout::Align::UnsafeCenter) => 1,
+                Some(crate::layout::Align::End) | Some(crate::layout::Align::UnsafeEnd) => 2,
+                Some(crate::layout::Align::Stretch) => 3,
+                Some(crate::layout::Align::Baseline) => 4,
+                _ => 5,
+            };
             layer.insert(
                 "flexItem".into(),
-                json!({"_class":"MSImmutableFlexItem","alignSelf":5,
-                "ignoreLayout":true,"preserveSpaceWhenHidden":false}),
+                json!({"_class":"MSImmutableFlexItem","alignSelf":align_code,
+                "ignoreLayout":sizing.absolute,"preserveSpaceWhenHidden":false}),
+            );
+        }
+        // Sketch 2026.3 stack items expose optional per-axis min/max bounds at
+        // the layer level. Its size object carries both axes; an unconstrained
+        // axis uses the model's neutral floor/ceiling, which round-trips to the
+        // same editable value without changing layout.
+        if has_sizing_limits && !has_modern_field("minSize") && !has_modern_field("maxSize") {
+            layer.insert(
+                "minSize".into(),
+                json!({
+                    "width": sizing.min_width.max(0.01),
+                    "height": sizing.min_height.max(0.01),
+                }),
+            );
+            layer.insert(
+                "maxSize".into(),
+                json!({
+                    "width": sizing.max_width.min(1e7),
+                    "height": sizing.max_height.min(1e7),
+                }),
             );
         }
         // Sketch 2025 modern layout fields return verbatim under their

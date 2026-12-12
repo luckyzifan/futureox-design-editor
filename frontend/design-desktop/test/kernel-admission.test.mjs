@@ -10,6 +10,7 @@ test('native file formats select adapters inside the shared design kernel', () =
   assert.equal(formatForNativePath('/tmp/design.fd'), 'fd')
   assert.equal(formatForNativePath('/tmp/design.FD'), 'fd')
   assert.equal(formatForNativePath('/tmp/design.SKETCH'), 'sketch')
+  assert.equal(formatForNativePath('/tmp/design.FIG'), 'fig')
   for (const path of ['/tmp/design.forma', '/tmp/design.FORMA', '/tmp/design.json', '/tmp/a.sketch.fd.exe', '../a.sketch', '/tmp/\0a.sketch'])
     assert.throws(() => formatForNativePath(path))
 })

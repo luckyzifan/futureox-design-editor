@@ -398,6 +398,17 @@ pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>
     projections_with_text(doc, None, false)
 }
 
+/// Projection view for callers without resident fonts (picking/export
+/// admission). Text follows the same deferred-text contract as
+/// `Document::validate`, so an admitted perspective text layer cannot crash a
+/// later scene query before the renderer resolves its outline.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn projections_deferred_text(
+    doc: &Document,
+) -> Result<BTreeMap<String, Projection>, String> {
+    projections_with_text(doc, None, true)
+}
+
 /// Admission without resident fonts. Text is accepted here and outlined when
 /// the renderer resolves with the document's font set.
 pub(crate) fn validate_projections(doc: &Document) -> Result<(), String> {
@@ -619,6 +630,28 @@ mod tests {
                         "origin":[0.5,0.5],"visible":true,"backfaceVisible":true}}}
             }
         })
+    }
+
+    #[test]
+    fn fontless_perspective_text_is_deferred_instead_of_rejected() {
+        let mut input = fixture();
+        input["schemaVersion"] = json!(25);
+        input["nodes"]["shape"] = json!({
+            "id":"shape","kind":"text","text":"Tilted","fontSize":20,"width":100,"height":60,
+            "transform":[1,0,0,1,60,80],
+            "fills":[{"kind":"solid","color":"#222222"}],
+            "spatial":{"pose":{"rotateX":30,"rotateY":0,"rotateZ":0,"depth":0,
+                "origin":[0.5,0.5],"visible":true,"backfaceVisible":true}}
+        });
+        let document: crate::scene::Document = serde_json::from_value(input).unwrap();
+        // Picking/export admission cannot outline text without resident fonts,
+        // but it must keep the same deferred-text contract as document validate.
+        assert!(super::projections(&document).is_err());
+        let patches = super::projections_deferred_text(&document).unwrap();
+        let patch = &patches["shape"];
+        assert!(patch.visible);
+        assert!(patch.vector_geometry.is_none(), "outline waits for resident fonts");
+        assert!(patch.selection_corners.is_some());
     }
 
     #[test]

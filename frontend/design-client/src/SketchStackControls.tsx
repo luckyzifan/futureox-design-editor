@@ -122,7 +122,11 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
           value={layout.padding[i]} min={0} max={1e5} onChange={value=>changePadding(i,value)}/>
       })}
       <button type="button" title={paddingMode} aria-label={paddingMode} aria-pressed={separated} onClick={()=>{
-        setIndividual(!separated)
+        const next = !separated
+        setIndividual(next)
+        // Individual fields own one side each; leaving Link active would
+        // silently write the edited value to all four sides again.
+        if (next) setLink(false)
         if (separated && (top !== bottom || left !== right)) update({padding:[top,left,top,left]})
       }}><SquareDashed size={14}/></button>
       <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} onClick={()=>setLink(!link)}><Square size={14}/></button>

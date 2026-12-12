@@ -95,6 +95,7 @@ import { createLocalCursorChat, validCursorChatText } from './local-cursor-chat.
 
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
+let editHistory = { canUndo: false, canRedo: false, undoLabel: undefined, redoLabel: undefined }
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
@@ -441,7 +442,11 @@ let sketchInspectionEpoch = 0
 function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath) {
   const handle = randomUUID()
   // Bound retained grants; old renderer capabilities are not accepted forever.
-  if (grants.size >= 9) {
+  // The bound must exceed a realistic workspace of open disk documents: open
+  // tabs keep their save capability for the whole session. The entries hold
+  // only a path/hash, so a wide bound is cheap; the active handle is never
+  // evicted.
+  if (grants.size >= 256) {
     const unused = [...grants.keys()].find((key) => key !== activeHandle)
     if (unused) grants.delete(unused)
   }
@@ -490,7 +495,9 @@ function noteRecent(filePath) {
   }
 }
 function enqueueNativeFile(filePath) {
-  try { requireFd(filePath) } catch { return false }
+  let format
+  try { format = formatForNativePath(filePath) } catch { return false }
+  if (format !== 'fd' && !IMPORT_DESIGN_EXTENSIONS.has(`.${format}`)) return false
   if (pendingFiles.includes(filePath)) return true
   if (pendingFiles.length >= 16) {
     pendingOverflow = true
@@ -684,6 +691,19 @@ register('prototype-update', prototypeWindow.update, false)
 register('prototype-close', value => {
   if (typeof value !== 'string') throw new TypeError('Missing prototype owner')
   return prototypeWindow.close(value)
+}, false)
+register('set-edit-history', value => {
+  if (!value || typeof value.canUndo !== 'boolean' || typeof value.canRedo !== 'boolean' ||
+      (value.undoLabel !== undefined && (typeof value.undoLabel !== 'string' || value.undoLabel.length > 200)) ||
+      (value.redoLabel !== undefined && (typeof value.redoLabel !== 'string' || value.redoLabel.length > 200)))
+    throw new TypeError('Unsupported edit history state')
+  const next = { canUndo: value.canUndo, canRedo: value.canRedo,
+    undoLabel: value.undoLabel || undefined, redoLabel: value.redoLabel || undefined }
+  if (next.canUndo === editHistory.canUndo && next.canRedo === editHistory.canRedo &&
+      next.undoLabel === editHistory.undoLabel && next.redoLabel === editHistory.redoLabel) return { status: 'ok' }
+  editHistory = next
+  if (hostReady) rebuildApplicationMenu()
+  return { status: 'ok' }
 }, false)
 register('set-interface-mode', value => {
   if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
@@ -1409,6 +1429,10 @@ register('open-file-dialog', async (value) => {
     const opened = await readPortableDesign(selected)
     return { ...opened, kind: 'fd' }
   }
+  return readNativeImport(selected)
+})
+async function readNativeImport(selected) {
+  const extension = path.extname(selected).toLowerCase()
   const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
   if (!isImage && !IMPORT_DESIGN_EXTENSIONS.has(extension)) {
     throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
@@ -1449,12 +1473,15 @@ register('open-file-dialog', async (value) => {
   } finally {
     await file.close()
   }
-})
+}
 register('open-picked-fd', (value) => readPortableDesign(record(value, ['path']).path))
 register('open-pending', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const selected = pendingFiles[0]
   if (!selected) return cancelled()
+  // Import formats are served by open-pending-import so bytes reach the
+  // renderer importer instead of the .fd backend.
+  if (formatForNativePath(selected) !== 'fd') return cancelled()
   let opened
   try { opened = await backend.request('open', { path: selected }) }
   catch (error) {
@@ -1468,6 +1495,17 @@ register('open-pending', async (value) => {
   }
   return { status: 'ok', handle: grant(opened.path, opened.hash, undefined, selected),
     displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened), pendingCount: pendingFiles.length - 1 }
+})
+register('open-pending-import', async (value) => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  const selected = pendingFiles[0]
+  if (!selected || formatForNativePath(selected) === 'fd') return cancelled()
+  const result = await readNativeImport(selected)
+  if (result?.status === 'ok' && pendingFiles[0] === selected) {
+    pendingFiles.shift()
+    if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+  }
+  return result
 })
 register('document-accept', async (value) => {
   const params = record(value, ['handle'])
@@ -2193,11 +2231,10 @@ async function buildWindow() {
             ] }] : []),
             { type: 'separator' },
             { label: 'Edits are saved automatically', enabled: false },
-            ...(interfaceMode === 'sketch' ? [
-              { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendCommand('save') },
-              { label: 'Duplicate document', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendCommand('duplicate-document') },
-              { label: 'Revert to Saved', click: () => sendCommand('revert') },
-            ] : []),
+            { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendCommand('save') },
+            { label: 'Duplicate document', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
+              click: () => sendCommand('duplicate-document') },
+            { label: 'Revert to Saved', click: () => sendCommand('revert') },
             { label: 'Export design copy (.fd)…', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Alt+Shift+S' : 'CmdOrCtrl+Shift+S', click: () => sendCommand('saveAs') },
             { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
             { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
@@ -2223,8 +2260,12 @@ async function buildWindow() {
             { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
             { type: 'separator' },
           ] : []),
-          { id: 'editor-undo', label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
-          { id: 'editor-redo', label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
+          { id: 'editor-undo', label: editHistory.undoLabel
+              ? `${interfaceLocale === 'en' ? 'Undo' : '撤销'} ${editHistory.undoLabel}` : 'Undo',
+            enabled: editHistory.canUndo, accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
+          { id: 'editor-redo', label: editHistory.redoLabel
+              ? `${interfaceLocale === 'en' ? 'Redo' : '重做'} ${editHistory.redoLabel}` : 'Redo',
+            enabled: editHistory.canRedo, accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
           { type: 'separator' },
           { id: 'editor-cut', label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
           { id: 'editor-copy', label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },

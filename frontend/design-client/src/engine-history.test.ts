@@ -56,8 +56,33 @@ test('undo and redo restore the exact document, page and selection from both sid
     expect(editor.state.selection).toEqual([a.id])
     editor.redo()
     expect(editor.state.doc).toBe(after)
-    expect(editor.state.page).toBe(secondPage)
-    expect(editor.state.selection).toEqual([b.id])
+    // Redo restores the edit's after state, not whatever page/selection the
+    // user happened to navigate to before pressing Undo.
+    expect(editor.state.page).toBe(firstPage)
+    expect(editor.state.selection).toEqual([a.id])
+  } finally { editor.dispose() }
+})
+
+test('workspace tab adoption restores that tab history and preserves the active tool', () => {
+  const { editor, a } = fixture()
+  try {
+    editor.set({ tool: 'pencil' })
+    editor.select([a.id])
+    const before = editor.state.doc
+    editor.change('Rename', (draft) => { draft.nodes[a.id].name = 'Renamed' })
+    const after = editor.state.doc
+    const other = blank('Other')
+    editor.load(other, false, false, true)
+    expect(editor.canUndo).toBe(false)
+    editor.load(before, false, false, true)
+    expect(editor.canUndo).toBe(true)
+    editor.set({ tool: 'pencil' })
+    editor.undo()
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.tool).toBe('pencil')
+    editor.redo()
+    expect(editor.state.doc).toBe(after)
+    expect(editor.state.tool).toBe('pencil')
   } finally { editor.dispose() }
 })
 

@@ -1,6 +1,8 @@
 import { webPath } from './web-path'
 import { isDocumentCapacityError } from './kernel/error-codes'
 import { importInputStatus } from './import-input-policy'
+import { DraftInput } from './DraftInput'
+import { InputFamily } from './input-diagnostics'
 import { importFailureText } from './import-failure-text'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
 import { operationStatusText } from './operation-status-messages'
@@ -28,7 +30,7 @@ import { VectorEditBar } from './VectorEditOverlay'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
-import { setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
+import { resetFigmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
 import { frameSizePresetGate } from './frame-presets'
@@ -92,7 +94,7 @@ import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
 import { getAgentDock, openAgentDock, startOrResumeAgentSession, subscribeAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
 import { listenForAgentTargets } from './design-ai/agent-target-listener'
 import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
-import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
+import { PropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
 import { SketchWindowTools } from './SketchWindowTools'
@@ -117,7 +119,7 @@ import { ReviewsPanel } from './ReviewsPanel'
 import { utilityToolNames } from './utility-tools'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
-import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditsChanged, registerPendingEdit, subscribePendingEdits } from './pending-edits'
+import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
@@ -516,6 +518,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
   }, [desktop, editor, uiMode])
+  useEffect(() => {
+    if (!desktop?.setEditHistory) return
+    let last = ''
+    const publish = () => {
+      const next = { canUndo: editor.canUndo, canRedo: editor.canRedo, undoLabel: editor.undoLabel, redoLabel: editor.redoLabel }
+      const key = JSON.stringify(next)
+      if (key === last) return
+      last = key
+      void desktop.setEditHistory!(next).then(result => {
+        if (result.status === 'error') editor.notify(result.message)
+      }).catch(error => editor.notify(String(error)))
+    }
+    publish()
+    return editor.subscribe(publish)
+  }, [desktop, editor])
   useEffect(() => {
     if (!desktop?.setFigmaKeyboardLayout) return
     let active = true
@@ -923,12 +940,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch') {
       if (s.sketchWire) editor.set({ sketchWire: false })
     } else if (sketchHotspotArmed || s.sketchWire) setSketchPropertiesTab('prototype')
+    // Dev Mode is a Figma canvas view. Leaving Figma must not keep dev-mode
+    // chrome (which hides Sketch prototype wires) active in the Sketch layout.
+    if (uiMode !== 'figma') resetFigmaDevMode()
   }, [editor, uiMode, sketchHotspotArmed, s.sketchWire])
   const switchSketchProperties = (next: 'design' | 'prototype') => {
     if (!commitPendingEdits(editor)) return false
     if (next === 'design' && editor.state.sketchWire) editor.set({ sketchWire: false })
     if (next === 'design' && sketchHotspotArmed) void activateTool(editor, 'select')
     setSketchPropertiesTab(next)
+    return true
   }
   const [blurEdit, setBlurEdit] = useState<{
     session: number; document: string; page: string; node: string; index: number; effect: string; count: number; stop?: number
@@ -1319,11 +1340,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     input?.addEventListener('cancel', onCancel)
     return () => input?.removeEventListener('cancel', onCancel)
   })
-  const titleComposing = useRef(false)
-  useEffect(() => registerPendingEdit(editor, {
-    dirty: () => titleComposing.current,
-    commit: () => !titleComposing.current,
-  }), [editor])
   useEffect(() => {
     let active = true
     if(source){void initializePicking().then(()=>{if(active)setReady(true)}).catch(error=>{if(active)setStartupError(String(error))});return()=>{active=false}}
@@ -2052,7 +2068,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!commitPendingEdits(editor)) return
         if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
-        else if (name === 'openPending' && desktopSession) void desktopSession.openPending().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
+        else if (name === 'openPending') void openPendingDesign().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
         return
       }
       if (!ready || !desktopSession) return
@@ -2098,11 +2114,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'open' || name === 'openPending' || name === 'new' || name === 'recover') fileImports.invalidate()
       setMenu(false)
       if (name === 'open') void openLocalDesign().catch(error => editor.notify(String(error)))
-      else if (name === 'openPending') void desktopSession.openPending()
+      else if (name === 'openPending') void openPendingDesign().catch(error => editor.notify(String(error)))
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'revert') void desktopSession.revert()
-      else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
+      else if (name === 'duplicate-document') void desktopSession.duplicateDocument()
       else if (name === 'new') void desktopSession.replace(blankForLocale(interfacePreference.getSnapshot().locale))
       else if (name === 'recover') void desktopSession.recover()
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
@@ -2290,6 +2306,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'figma' || showHome || source || largeDocument || desktopStatus.transitioning ||
         modalOwnsKeyboard(document.activeElement)) return
     if (enterHome()) setNewDocumentTab('selected')
+  }
+  async function openPendingDesign(): Promise<boolean> {
+    const imported = await desktop?.openPendingImport?.()
+    if (imported?.status === 'error') { editor.notify(imported.message); return false }
+    if (imported?.status === 'ok') {
+      if (imported.kind === 'large') {
+        editor.notify(locale === 'en' ? 'Open this large file from the file dialog' : '请从文件对话框打开此大文档')
+        return false
+      }
+      await importDesignFile(new File([new Uint8Array(imported.bytes)], imported.displayName), 'open')
+      return true
+    }
+    return desktopSession ? desktopSession.openPending() : false
   }
   async function openLocalDesign(): Promise<boolean | 'pending'> {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
@@ -2492,17 +2521,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaVectorEdit
   const figmaZoomDocked = figmaInspectorDocked && !figmaViewsFloat
   const figmaPreviewDocked = figmaInspectorDocked
-  const documentNameField = <input
+  const documentNameField = <DraftInput
             aria-label={menuText.documentName}
             value={source?.name === '正在打开文件' ? translateProfessional(source.name, locale) : (source?.name || s.doc.name)}
             readOnly={!!source || figmaDev}
-            onCompositionStart={() => { titleComposing.current = true; pendingEditsChanged(editor) }}
-            onCompositionEnd={() => { titleComposing.current = false; pendingEditsChanged(editor) }}
-            onChange={(e) =>
-              editor.change('重命名文档', (d) => {
-                d.name = e.target.value
-              })
-            }
+            editor={editor}
+            diagnosticFamily={InputFamily.generic}
+            validate={value => value.trim().length > 0}
+            normalize={value => value.trim()}
+            onCommit={(name) => {
+              if (name === s.doc.name) return
+              editor.change('重命名文档', (d) => { d.name = name })
+            }}
           />
   const figmaHideCombo = germanFigmaKeyboard ? 'Mod+.' : 'Mod+\\'
   const chromeUsesHidden = uiMode === 'figma'
@@ -3236,11 +3266,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         desktopPrompt.resolve(decision)
         setDesktopPrompt(null)
       }} />}
-      {desktopStatus.conflict && !desktopPrompt && <div className="desktop-conflict" role="alert">
-        <span>{translateProfessional(desktopSession?.supportsWorkspace ? '本机库已有新版本，当前画布已保留。可保存副本，或重新从本机库打开。' : '文件已被外部修改，当前画布已保留。请另存为，或打开磁盘上的文件后再编辑。', locale)}</span>
-        <button type="button" disabled={desktopStatus.busy} onClick={() => void (desktopSession?.supportsWorkspace ? desktopSession.saveCopy() : desktopSession?.save(true))}>{translateProfessional(desktopSession?.supportsWorkspace ? '保存本机副本' : '另存为', locale)}</button>
-        <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
-      </div>}
+      {desktopStatus.conflict && !desktopPrompt && (() => {
+        const sourceConflict = desktopStatus.conflictSource === 'source'
+        return <div className="desktop-conflict" role="alert">
+          <span>{sourceConflict
+            ? (locale === 'en' ? 'The disk file changed outside the app. The canvas is preserved; save a copy or reload the disk file.' : '磁盘文件已被外部修改，当前画布已保留。可另存为，或从磁盘重新载入。')
+            : translateProfessional(desktopSession?.supportsWorkspace ? '本机库已有新版本，当前画布已保留。可保存副本，或重新从本机库打开。' : '文件已被外部修改，当前画布已保留。请另存为，或打开磁盘上的文件后再编辑。', locale)}</span>
+          <button type="button" disabled={desktopStatus.busy} onClick={() => void (sourceConflict || !desktopSession?.supportsWorkspace ? desktopSession?.save(true) : desktopSession.saveCopy())}>{translateProfessional(sourceConflict || !desktopSession?.supportsWorkspace ? '另存为' : '保存本机副本', locale)}</button>
+          <button type="button" disabled={desktopStatus.busy} onClick={() => {
+            fileImports.invalidate()
+            if (sourceConflict) void desktopSession?.revert()
+            else if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true)
+            else void desktopSession?.open()
+          }}>{translateProfessional(sourceConflict ? '从磁盘重新载入' : desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
+        </div>
+      })()}
       {showExport && <DeferredPanel load={loadExportPanel} locale={locale} component="export-panel"
         panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onClose: () => { setShowExport(false); setExportEntry('merged') } }}
         fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
@@ -3408,21 +3448,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </button>
           )}
         </div>
-        {uiMode === 'figma'
-          ? <FigmaPropertiesWorkspace {...propertyHost} inactive={variablesExpanded} tab={propertiesTab} onTab={setPropertiesTab}
-              titles={panelText} inspect={figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
-              zoom={figmaZoomDocked && figmaZoom}
-              actions={figmaInspectorDocked && <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</>}>
-              {inspectorContent}
-            </FigmaPropertiesWorkspace>
-          : <SketchPropertiesWorkspace {...propertyHost} documentView={sketchDocumentInspector} titles={panelText}
-              tab={sketchPropertiesTab} onTab={switchSketchProperties}
-              prototype={!sketchDocumentInspector && activeProperties === 'prototype' && !showHome && !source && !uiMinimized
-                ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
-                    preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />
-                : null}>
-              {inspectorContent}
-            </SketchPropertiesWorkspace>}
+        <PropertiesWorkspace {...propertyHost} inactive={variablesExpanded}
+          tab={uiMode === 'figma' ? propertiesTab : sketchPropertiesTab}
+          onTab={uiMode === 'figma' ? setPropertiesTab : switchSketchProperties}
+          titles={panelText} inspect={uiMode === 'figma' && figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
+          zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
+          actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
+          documentView={uiMode === 'sketch' && sketchDocumentInspector}
+          prototype={uiMode === 'sketch' && !sketchDocumentInspector && activeProperties === 'prototype' && !showHome && !source && !uiMinimized
+            ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
+                preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />
+            : null}>
+          {inspectorContent}
+        </PropertiesWorkspace>
         {variablesVisible && <DeferredPanel load={loadVariablesWorkspace} locale={locale} component="variables-workspace"
           panelProps={{ editor, floating: !variablesExpanded,
             onToggleFloating: () => setVariableWorkspace(state => state === 'expanded' ? 'floating' : 'expanded'),

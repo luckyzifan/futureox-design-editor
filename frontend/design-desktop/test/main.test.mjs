@@ -1980,7 +1980,9 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       const figmaFile = state.menu.find(item => item.label === 'File').submenu
       const figmaObjects = state.menu.find(item => item.label === 'Object').submenu
       assert.ok(!figmaObjects.some(item => item.label === 'Align' || item.label === 'Distribute'))
-      assert.equal(figmaFile.some(item => item.label === 'Save' || item.label === 'Duplicate document'), false)
+      assert.equal(figmaFile.some(item => item.label === 'Save' && item.enabled !== false), true)
+      assert.equal(figmaFile.some(item => item.label === 'Duplicate document'), true)
+      assert.equal(figmaFile.some(item => item.label === 'Revert to Saved'), true)
       assert.equal(figmaFile.find(item => item.label === 'Export design copy (.fd)…').accelerator, 'CmdOrCtrl+Shift+S')
       assert.equal(state.requests.length, beforeRequests, 'Locale and menu dispatch do not create sidecar document mutations')
       assert.equal(state.prompts.length, beforePrompts)

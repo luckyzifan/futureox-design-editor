@@ -108,7 +108,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const open = () => {
     rememberPaintChannel(editor, channel)
     if (!editor) { setError('颜色编辑需要有效文档'); return }
-    if (session?.active) return
+    if (session?.active) { setSession(null); return }
     if (styleBound) { setError(boundCopy); return }
     const next = ColorEditSession.open(editor, target)
     if (!next) { setError('请先结束当前操作；引用填充需先转为本地填充'); return }
@@ -183,11 +183,11 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   return <>
     <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
       data-paint-kind={isVideo ? 'video' : (kind ?? 'solid')}
-      style={{ background: summarySwatch }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
+      style={{ background: summarySwatch }} onClick={() => { if (open && !open.focusOpacity) setOpen(null); else show(false) }}><span className="sr-only">{label}</span></button>
     {isSolid && <GamutBadge color={color} />}
     <span className="paint-hex" title={isSolid ? color : summaryText}>{summaryText}</span>
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
-      onClick={() => show(true)}>{Math.round(opacity * 100)}%</button>
+      onClick={() => { if (open?.focusOpacity) setOpen(null); else show(true) }}>{Math.round(opacity * 100)}%</button>
     {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo} imageControls={imageControls}
       blend={blend} onBlend={onBlend}
@@ -600,7 +600,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
       <p>{tr('本文件颜色')}</p>
       {fileColors.colors.length ? <div className="property-color-swatches">{fileColors.colors.map(swatch => <button type="button" key={swatch} aria-label={swatch} onClick={() => update({ color: swatch.toLowerCase() })} style={{ background: swatch }} />)}</div> : <p className="muted">{tr('此页还没有纯色')}</p>}
     </div> : <>
-      <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
+      {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
         {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
         <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
           disabled={uiMode !== 'figma' || !onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
@@ -608,7 +608,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
           onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
         <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
-      </div>
+      </div>}
       {uiMode === 'figma' && onBlend && <label className="property-color-blend" data-color-popover-blend="">
         <span>{tr('混合模式')}</span>
         <select aria-label={tr('填充混合模式')} value={blend ?? 'normal'} onChange={event => onBlend(event.target.value as Blend)}>
@@ -705,11 +705,12 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
           : <div className="property-color-channels">{channels!.map((value, index) => {
             const name = (notation === 'RGB' ? ['R', 'G', 'B'] : notation === 'HSB' ? ['H', 'S', 'B'] : ['H', 'S', 'L'])[index]
-            return <label key={name}>{name}<input aria-label={notation === 'RGB' ? tr(`填充 ${name}`) : `${notation} ${name}`} inputMode={depth === 16 && notation === 'RGB' ? 'decimal' : 'numeric'} value={value}
-              onChange={event => {
-                if (event.target.value.trim() === '' || !channelNotation) return
-                const next = Number(event.target.value)
-                if (!Number.isFinite(next)) return
+            return <label key={name}>{name}<ChannelInput
+              label={notation === 'RGB' ? tr(`填充 ${name}`) : `${notation} ${name}`}
+              inputMode={depth === 16 && notation === 'RGB' ? 'decimal' : 'numeric'}
+              value={value}
+              onCommit={next => {
+                if (!channelNotation) return
                 update({ color: channelNotation === 'RGB'
                   ? colorWithRgbChannel(draft.color, index, next, depth, documentSpace)
                   : colorWithNotation(draft.color, channelNotation, index, next, depth, documentSpace) })
@@ -739,6 +740,30 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
       <button type="button" onClick={() => onCommit()}>{tr('应用')}</button>
     </div>}
   </div>, document.body)
+}
+
+/** Channel fields keep an editable string draft so Backspace can clear a
+ * value and 16-bit decimals survive the first `.` keystroke. Derived values
+ * still win whenever the field is not focused (undo/external changes). */
+function ChannelInput({ label, value, onCommit, inputMode }: {
+  label: string; value: number | string; onCommit: (value: number) => void; inputMode: 'decimal' | 'numeric'
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const text = draft ?? String(value)
+  useEffect(() => {
+    if (document.activeElement !== input.current) setDraft(null)
+  }, [value])
+  return <input ref={input} aria-label={label} inputMode={inputMode} value={text}
+    onChange={event => {
+      const next = event.target.value
+      setDraft(next)
+      if (next.trim() === '') return
+      const parsed = Number(next)
+      if (Number.isFinite(parsed)) onCommit(parsed)
+    }}
+    onBlur={() => setDraft(null)}
+    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
 }
 
 const notationLabel: Record<ColorNotation, string> = { HEX: 'Hex', RGB: 'RGB', CSS: 'CSS', HSL: 'HSL', HSB: 'HSB' }

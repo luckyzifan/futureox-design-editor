@@ -148,7 +148,7 @@ export function PreserveDepthControl({ editor, layer }: { editor: Editor; layer:
     if (preserve === enabled) return
     editor.updateProperties([layer.id], (node, doc) => {
       if (preserve) {
-        doc.schemaVersion = 25
+        doc.schemaVersion = Math.max(doc.schemaVersion, 25) as typeof doc.schemaVersion
         ;(node.spatial ??= {}).preserve3d = true
       } else if (node.spatial) {
         delete node.spatial.preserve3d

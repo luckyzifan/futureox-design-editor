@@ -63,6 +63,8 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
     let retaining = false
     const retain = (event: FocusEvent) => {
       if (retaining || !(event.target instanceof Node) || root.contains(event.target)) return
+      // Inline color dialogs are owned popovers rendered at body level.
+      if (event.target instanceof Element && event.target.closest('.property-color-popover')) return
       home()
     }
     // Disabling the focused control moves focus to BODY without a focusin
@@ -72,7 +74,8 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
       if (retaining || !(event.target instanceof Node) || !root.contains(event.target)) return
       queueMicrotask(() => {
         const active = document.activeElement
-        if (!root.isConnected || (active && active !== document.body && root.contains(active))) return
+        if (!root.isConnected || (active && active !== document.body && (root.contains(active) ||
+            active instanceof Element && active.closest('.property-color-popover')))) return
         home()
       })
     }

@@ -321,7 +321,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     const active = pointerDrag.current, payload = dragged.current
     pointerDrag.current = null; dragged.current = null; setDrop(null)
     setLayerDropPage(undefined)
-    if (active?.target.hasPointerCapture(active.pointer)) active.target.releasePointerCapture(active.pointer)
+    if (active?.target.hasPointerCapture?.(active.pointer)) active.target.releasePointerCapture?.(active.pointer)
     if (!keepRange && active?.moved && active.range && payload &&
         payload.session === editor.sessionGeneration && payload.page === editor.state.page &&
         payload.document === editor.state.doc.id && payload.revision === editor.state.version)
@@ -427,8 +427,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
     setDrop(active.plan ? { id: target, position } : null)
   }
-  const moveLayerPointer = (event: React.PointerEvent) => updateLayerPointer(event, true)
-  const endLayerPointer = (event: React.PointerEvent) => {
+  const moveLayerPointer = (event: React.PointerEvent<HTMLElement>) => updateLayerPointer(event, true)
+  const endLayerPointer = (event: React.PointerEvent<HTMLElement>) => {
     const active = pointerDrag.current, payload = dragged.current
     if (!active || !payload || event.pointerId !== active.pointer) return
     updateLayerPointer(event, false)
@@ -669,6 +669,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   }, [rows, s.selection, height, rowHeight, revealSerial, findOpen])
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 6),
     end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 12)
+  // Keyboard ownership follows the rendered virtual slice. If the focused
+  // row scrolled away, the first visible row must still expose tabindex=0.
+  const focusedInView = !!focused && rows.slice(start, end).some(row => row.id === focused)
   function choose(id: string, range = false, toggle = false, focus = false) {
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, page = editor.state.page
     if (session !== renderSession || documentId !== s.doc.id || page !== s.page) return
@@ -782,9 +785,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     const next = { pointer: event.pointerId, kind, value, ids: [id], session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, revision: editor.state.version }
     sweep.current = next
     setSweepView(next)
-    event.currentTarget.setPointerCapture?.(event.pointerId)
+    ;(list.current ?? event.currentTarget).setPointerCapture?.(event.pointerId)
   }
-  function moveSweep(event: React.PointerEvent<HTMLButtonElement>) {
+  function moveSweep(event: React.PointerEvent<HTMLElement>) {
     const active = sweep.current
     if (!active || event.pointerId !== active.pointer) return
     const row = document.elementFromPoint?.(event.clientX, event.clientY)?.closest<HTMLElement>('[data-layer-id]')
@@ -794,11 +797,15 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     sweep.current = next
     setSweepView(next)
   }
-  function endSweep(event: React.PointerEvent<HTMLButtonElement>) {
+  function endSweep(event: React.PointerEvent<HTMLElement>) {
     const active = sweep.current
     if (!active || event.pointerId !== active.pointer) return
     sweep.current = null
     setSweepView(null)
+    // A release outside the list is not an authoritative batch toggle.
+    const bounds = list.current?.getBoundingClientRect()
+    if (bounds && (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom)) return
     if (active.session !== editor.sessionGeneration || active.page !== editor.state.page || active.document !== editor.state.doc.id || active.revision !== editor.state.version || !commitPendingEdits(editor)) return
     const label = active.ids.length > 1
       ? (active.kind === 'locked' ? '批量切换锁定' : '批量切换可见性')
@@ -927,7 +934,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         className="layer-list"
         role="tree" aria-label={text.layerTree} aria-multiselectable="true"
         ref={list}
-        onScroll={(e) => setScroll(e.currentTarget.scrollTop)}
+        onScroll={(e) => { setScroll(e.currentTarget.scrollTop); if (s.hover && s.hoverSource === 'layers') editor.hoverLayer(null, 'layers') }}
         onClick={(event) => {
           if (suppressClick.current || event.defaultPrevented || uiMode !== 'figma') return
           const target = event.target as Element | null
@@ -935,6 +942,13 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
           if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
           selectionAnchor.current = null
           editor.clearSelection()
+        }}
+        onPointerMove={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) moveSweep(event); else moveLayerPointer(event) }}
+        onPointerUp={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) endSweep(event); else endLayerPointer(event) }}
+        onPointerCancel={() => { sweep.current = null; setSweepView(null); cancelPointerDrag() }}
+        onLostPointerCapture={() => {
+          if (sweep.current) { sweep.current = null; setSweepView(null) }
+          if (pointerDrag.current) cancelPointerDrag()
         }}
         onDragOver={(event) => {
           if ((event.target as Element).closest('[role="treeitem"]') || !dropPlan(null, 'below')) return
@@ -972,7 +986,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
               <div
                 key={id}
                 role="treeitem"
-                tabIndex={focused === id || (!focused && offset === 0) ? 0 : -1}
+                tabIndex={focused === id || (!focusedInView && offset === 0) ? 0 : -1}
                 aria-label={n.name}
                 aria-selected={selected}
                 aria-level={depth + 1}
@@ -1067,14 +1081,21 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     pageSelection: uiMode === 'sketch' ? selected ? [...editor.state.selection] : [id] : undefined }
                   const fromName = uiMode === 'sketch' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey &&
                     (event.target as Element).closest('.layer-name:not(.layer-rename)')
-                  pointerDrag.current = { pointer: event.pointerId, target: event.currentTarget, x: event.clientX, y: event.clientY, id, moved: false,
+                  const capture = list.current ?? event.currentTarget
+                  pointerDrag.current = { pointer: event.pointerId, target: capture, x: event.clientX, y: event.clientY, id, moved: false,
                     ...(fromName ? {range:{initial:[...editor.state.selection],rows:rows.map(row=>row.id)}} : {}) }
-                  event.currentTarget.setPointerCapture(event.pointerId)
+                  // Capture on the persistent scroll host. The source row can be
+                  // virtualized away during auto-scroll; row-level capture would
+                  // die with it and truncate the drag.
+                  capture.setPointerCapture?.(event.pointerId)
                 }}
                 onPointerMove={moveLayerPointer}
                 onPointerUp={endLayerPointer}
                 onPointerCancel={() => cancelPointerDrag()}
-                onLostPointerCapture={() => { if (pointerDrag.current) cancelPointerDrag() }}
+                onLostPointerCapture={() => {
+                  if (sweep.current) { sweep.current = null; setSweepView(null) }
+                  if (pointerDrag.current) cancelPointerDrag()
+                }}
                 onDragStart={(e) => {
                   if (renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
@@ -1128,7 +1149,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   type="button"
                   className="disclosure"
                   aria-label={`${expanded ? text.collapseLayer : text.expandLayer} ${n.name}`}
-                  disabled={!n.children.length || !!layerQuery.trim()}
+                  disabled={!n.children.length || !!layerQuery.trim() || activeTypeFilters}
                   tabIndex={-1}
                   onClick={(e) => {
                     e.stopPropagation()

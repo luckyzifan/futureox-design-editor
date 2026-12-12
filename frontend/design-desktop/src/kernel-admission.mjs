@@ -9,6 +9,7 @@ export function formatForNativePath(filePath) {
   const extension = path.extname(filePath).toLowerCase()
   if (extension === '.fd') return 'fd'
   if (extension === '.sketch') return 'sketch'
+  if (extension === '.fig') return 'fig'
   throw new Error('Unsupported native document format')
 }
 

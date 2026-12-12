@@ -647,7 +647,8 @@ test('Sketch Fade is an undoable layer effect that never adds authored mask laye
   await act(async () => editor.undo())
   expect(layer().sketchFade?.radial).toBe(false)
   await render('figma')
-  expect(document.querySelector('[data-property-section="fade"]')).toBeNull()
+  // Figma mode shows the shared fade section instead of an unreachable effect.
+  expect(document.querySelector('[data-property-section="fade"]')).not.toBeNull()
   await render()
   await click('移除淡化')
   expect(layer().sketchFade).toBeUndefined()
