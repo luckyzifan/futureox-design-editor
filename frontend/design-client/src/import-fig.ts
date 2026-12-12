@@ -1713,9 +1713,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         n.textStyle.lineHeight = Math.max(.1, Math.min(10, pixels / n.fontSize))
         n.textStyle.lineBoxBaseline = 'figma-pixel-leading'
       }
-      if (r.lineHeight?.units === 'PERCENT' && Number.isFinite(r.lineHeight.value)) {
-        const ratio = r.lineHeight.value / 100
-        if (ratio < .1 || ratio > 10) figNote(receipts, n.id, `lineHeight=${r.lineHeight.value}%`)
+      const lineUnits = r.lineHeight?.units
+      if ((lineUnits === 'PERCENT' || lineUnits === 'RAW') && Number.isFinite(r.lineHeight.value)) {
+        const percent = lineUnits === 'PERCENT'
+        const ratio = percent ? r.lineHeight.value / 100 : r.lineHeight.value
+        if (ratio < .1 || ratio > 10) figNote(receipts, n.id, `lineHeight=${r.lineHeight.value}${percent ? '%' : 'em'}`)
         n.textStyle.lineHeight = Math.max(.1, Math.min(10, ratio))
         if (hasFigAutomaticLineHeight(r, n.fontSize)) {
           n.textStyle.lineHeightAuto = true

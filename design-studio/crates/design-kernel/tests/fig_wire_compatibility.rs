@@ -37,6 +37,7 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
         include_bytes!("../../../../testing/fixtures/regression/fig-v106-schema-1cf04ce62.bin")
             .to_vec();
     legacy.extend_from_slice(&0u32.to_le_bytes());
+    // Preserve the corrected RAW line heights and right alignment through the legacy schema.
     let rebuilt = fig::rewrite_canvas(&legacy, &message).unwrap();
     assert!(
         fig::decode_canvas(&rebuilt).unwrap() == message,
@@ -44,6 +45,6 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     );
     assert_eq!(
         format!("{:x}", Sha256::digest(&rebuilt)),
-        "cc057f1a72067d69831b3bddbec9deb18f87cd05311aa3b45d7d8b2ea2355533"
+        "21843ec65c78484c3bccb556d2ccc2839b133be7b0b3de85fb5b6bac1eddd1c2"
     );
 }

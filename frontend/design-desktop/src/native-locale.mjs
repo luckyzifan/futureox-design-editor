@@ -15,6 +15,7 @@ const menuLabels = {
   'Replace Library…': '替换组件库…',
   'Replace Library for Selected Items…': '替换所选项目的组件库…',
   'Copy CSS Attributes': '拷贝 CSS 代码',
+  'Copy as CSS': '复制为 CSS',
   'Close Window': '关闭窗口',
   'Clear Recent': '清除最近记录', 'Save As…': '另存为…', 'Recover unsaved design…': '恢复未保存的设计…', 'Command Bar': '命令栏',
   'Show or Hide Agents': '显示或隐藏代理', 'Start or Resume Session': '开始或恢复会话',

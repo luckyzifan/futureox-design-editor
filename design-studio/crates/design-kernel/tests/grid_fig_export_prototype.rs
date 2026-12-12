@@ -918,18 +918,21 @@ fn per_run_opentype_features_and_width_height_export_constraints_round_trip_fig(
             format: "png".into(),
             scale: 0.0,
             suffix: "_512w".into(),
+            include_bounding_box: Some(true),
         },
         futureox_design_kernel::scene::ExportSetting {
             id: "exp-h".into(),
             format: "jpeg".into(),
             scale: 0.0,
             suffix: "_256h".into(),
+            include_bounding_box: None,
         },
         futureox_design_kernel::scene::ExportSetting {
             id: "exp-s".into(),
             format: "svg".into(),
             scale: 2.0,
             suffix: "@2x".into(),
+            include_bounding_box: None,
         },
     ]
     .into();
@@ -979,6 +982,7 @@ fn per_run_opentype_features_and_width_height_export_constraints_round_trip_fig(
     assert_eq!(re_card.export_settings[0].format, "png");
     assert_eq!(re_card.export_settings[0].scale, 0.0);
     assert_eq!(re_card.export_settings[0].suffix, "_512w");
+    assert_eq!(re_card.export_settings[0].include_bounding_box, Some(true));
     assert_eq!(re_card.export_settings[1].format, "jpeg");
     assert_eq!(re_card.export_settings[1].scale, 0.0);
     assert_eq!(re_card.export_settings[1].suffix, "_256h");

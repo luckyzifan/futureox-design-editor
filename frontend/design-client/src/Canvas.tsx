@@ -15,6 +15,7 @@ import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { TextPathHandlesSvg } from './TextPathOverlay'
 import { RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
+import { FigmaVectorOperationToolbar } from './FigmaVectorOperationToolbar'
 import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
@@ -67,6 +68,7 @@ import {CanvasSmartSelection} from './CanvasSmartSelection'
 import {pixelGridPathData} from './pixel-grid'
 import {CanvasGuides, type GuideMeasureState} from './CanvasGuides'
 import { cancelComponentPlacement, takeComponentPlacement } from './component-placement'
+import { isSpecification } from './specifications'
 import {worldGuides} from './ruler-guides'
 import {createSmartGuidesIndex, flatRects, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult} from './canvas-smart-guides'
 import {useCanvasColorPicker} from './canvas-color-picker'
@@ -600,7 +602,7 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, interfaceVisible, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
@@ -610,6 +612,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   postCursorChat?: (text: string) => void
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: React.Ref<(id: string) => void>
+  onEditSpecification?: (id: string) => void
   onToggleUi?: () => void
   interfaceVisible?: boolean
   onPreviewFlow?: (startNode: string) => void
@@ -1138,11 +1141,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
   const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
   const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
+  const editSpecification = useRef(onEditSpecification)
+  editSpecification.current = onEditSpecification
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
     return !!entry && textEntryOwner.current === entry &&
       entry.session === editor.sessionGeneration && entry.page === editor.state.page
   }, [editor])
   const setTextEdit = useCallback((id: string | null) => {
+    if (id && isSpecification(editor.state.doc.nodes[id])) {
+      editSpecification.current?.(id)
+      return
+    }
     // A bubbled double-click on the active rich-text surface re-enters the same
     // node. Keep its draft/DOM; a closed or different entry still gets a token.
     if (id && textEntryOwner.current?.id === id && ownsTextEntry(textEntryOwner.current)) return
@@ -7301,6 +7310,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           </g>
         </g>}
       </svg>
+      {uiMode === 'figma' && !devMode && <FigmaVectorOperationToolbar editor={editor} view={displayView} locale={locale}
+        focusCanvas={() => host.current?.focus({ preventScroll: true })} />}
       {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devMode &&
         displayedSnapshot?.document === state.doc && <>
           {figmaPrototype && onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}

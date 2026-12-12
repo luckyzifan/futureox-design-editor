@@ -4252,6 +4252,7 @@ impl<'a> Importer<'a> {
                     id: format!("sketch-export-{index}"),
                     format,
                     scale,
+                    include_bounding_box: None,
                     suffix: f
                         .get("name")
                         .and_then(Value::as_str)

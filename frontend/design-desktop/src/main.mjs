@@ -2203,6 +2203,9 @@ async function buildWindow() {
             { id: 'sketch-copy-css', label: 'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
           ] : []),
           { id: 'editor-copy-as-svg', label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
+          ...(figmaMenu ? [
+            { id: 'copy-as-css', label: 'Copy as CSS', click: () => sendCommand('copy-as-css') },
+          ] : []),
           { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
           ...(!sketchMenu ? [
             { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },

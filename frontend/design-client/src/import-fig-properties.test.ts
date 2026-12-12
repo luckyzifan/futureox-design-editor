@@ -33,6 +33,9 @@ test('svg outline text and bicubic sampling stay an incomplete export preset', (
     contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', useBicubicSampler: false,
   }])
   expect(documentPng.incomplete).toBe(false)
+  const boxed = figExportSettings([{ imageType: 'PNG', useAbsoluteBounds: true }])
+  expect(boxed.incomplete).toBe(false)
+  expect(boxed.settings[0]?.includeBoundingBox).toBe(true)
 
   const absSizes = figExportSettings([
     { imageType: 'PNG', suffix: '_512w', constraint: { type: 'CONTENT_WIDTH', value: 512 } },

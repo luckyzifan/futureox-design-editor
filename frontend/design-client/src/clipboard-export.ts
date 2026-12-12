@@ -1,23 +1,45 @@
-import {sliceExportTarget} from './export-metadata'
+import {boundedVectorColors, hasExtendedSketchPreview, sliceExportTarget} from './export-metadata'
 import type { Editor } from './engine'
+import type { DesignDocument } from './model'
 import {interfacePreference} from './interface-preference'
 import {assertClipboardSize} from './clipboard-adapter'
 import { desktopBridge } from './desktop'
 import { commitExportEdits, ExportOwner } from './export-ownership'
 import { sketchCssAttributes } from './automation/export'
 const active = new WeakMap<Editor, ExportOwner>()
+
+function allowsSdrClipboard(doc: DesignDocument, selected: readonly string[]) {
+  if (!doc.colorManagement) return true
+  if (doc.colorManagement.documentSpace !== 'srgb' && doc.colorManagement.documentSpace !== 'display-p3') return false
+  const seen = new Set<string>()
+  const pending = [...selected]
+  while (pending.length) {
+    const id = pending.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const node = doc.nodes[id]
+    if (!node?.visible) continue
+    if (!boundedVectorColors(node) || hasExtendedSketchPreview(doc, node)) return false
+    for (const child of node.children) pending.push(child)
+  }
+  return true
+}
+
 export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css') {
   if (!commitExportEdits(editor)) return
   if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
-  if (format === 'png' && editor.state.doc.colorManagement) throw new Error('系统图像剪贴板不能保证 HDR/广色域原始颜色；请使用保留色彩配置的 PNG 导出')
+  const { locale, uiMode } = interfacePreference.getSnapshot()
+  const en = locale === 'en'
+  if (format === 'png' && !allowsSdrClipboard(editor.state.doc, editor.state.selection))
+    throw new Error(en ? 'Use color-managed PNG export to keep the original HDR or extended values.'
+      : '请使用保留色彩配置的 PNG 导出，以保留原始 HDR 或扩展色值。')
   active.get(editor)?.dispose()
   const owner=new ExportOwner();active.set(editor,owner);owner.activate(editor)
   const request=owner.begin(editor,`clipboard:${format}`)
   if (!request) { owner.dispose(); active.delete(editor); return }
   try {
     if (format === 'css') {
-      const current = () => request.isCurrent() && interfacePreference.getSnapshot().uiMode === 'sketch'
-      const en = interfacePreference.getSnapshot().locale === 'en'
+      const current = () => request.isCurrent() && interfacePreference.getSnapshot().uiMode === uiMode
       if (!current()) return
       const {text,warnings} = sketchCssAttributes(request.document,request.page,[...request.selection])
       assertClipboardSize(text)
@@ -33,9 +55,18 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       if (current()) editor.notify(cssCopyNotice(warnings.map(w=>w.code),en))
       return
     }
-    const {exportImage}=await import('./export')
-    const asset=await exportImage(request.document,request.page,format,format==='png'?2:1,undefined,request.signal,request.selection.length===1&&request.document.nodes[request.selection[0]].kind==='slice'?sliceExportTarget(request.document,request.selection[0]):{kind:'selection',nodeIds:[...request.selection]})
-    const payload=format==='svg'?{svg:await asset.blob.text(),text:await asset.blob.text()}:{image:await dataUrl(asset.blob)}
+    const { exportImage, exportRasterBatch } = await import('./export')
+    const managedPng = format === 'png' && !!request.document.colorManagement
+    const first = request.selection[0]
+    const target = request.selection.length === 1 && request.document.nodes[first].kind === 'slice'
+      ? sliceExportTarget(request.document, first) : {kind:'selection' as const, nodeIds:[...request.selection]}
+    const { blob } = managedPng
+      ? (await exportRasterBatch(request.document, request.page, [2], target,
+        { space: 'srgb', toneMap: 'clip' }, request.signal, 'clipboard-png'))[0]
+      : await exportImage(request.document, request.page, format, format === 'png' ? 2 : 1, undefined, request.signal, target)
+    if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
+    const svg = format === 'svg' ? await blob.text() : undefined
+    const payload = svg !== undefined ? {svg, text:svg} : {image:await dataUrl(blob)}
     if(!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
     const native=desktopBridge()?.clipboard
     if(native) {
@@ -44,9 +75,11 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
     } else if(format==='svg') await navigator.clipboard.writeText(payload.text!)
     else {
       if(!navigator.clipboard?.write || typeof ClipboardItem==='undefined') throw new Error('当前浏览器不支持图像剪贴板，请使用 PNG 导出')
-      await navigator.clipboard.write([new ClipboardItem({'image/png':asset.blob})])
+      await navigator.clipboard.write([new ClipboardItem({'image/png':blob})])
     }
-    if(request.isCurrent()) editor.notify(`已复制 ${format.toUpperCase()}${format==='png'?'（2×）':''}`)
+    if(request.isCurrent()) editor.notify(managedPng
+      ? (en ? 'Copied 2× PNG as 8-bit sRGB.' : '已复制 2× PNG（8 位 sRGB）。')
+      : `已复制 ${format.toUpperCase()}${format==='png'?'（2×）':''}`)
   } finally {owner.dispose();if(active.get(editor)===owner)active.delete(editor)}
 }
 async function dataUrl(blob: Blob) {

@@ -1,7 +1,7 @@
 import { rasterExportBounds } from './export'
 import { assetPathSegments, filename, safeAssetRelativePath } from './export-names'
 import { kernelExportPlan } from './kernel/picking'
-import { SKETCH_EPS_REASON, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
+import { SKETCH_EPS_REASON, formatLayerExportStem, layerPresetTarget, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 
 /** Sketch lists every exportable preset from File → Export → All Assets.
@@ -29,6 +29,7 @@ export type AllAssetTask = {
   format: ExportSetting['format']
   scale: number
   absoluteSize?: SketchExportSize
+  includeBoundingBox?: boolean
   suffix: string
   path: string
   hidden: boolean
@@ -66,7 +67,7 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
-    const target = node.kind === 'slice' ? sliceExportTarget(doc, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }
+    const target = layerPresetTarget(doc, node, setting)
     const bounds = rasterExportBounds(doc, pageId, target, setting.format)
     const scale = sketchExportScale(size, bounds)
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
@@ -106,6 +107,7 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
         scale: setting.scale,
         suffix: setting.suffix,
         ...(absoluteSize ? { absoluteSize } : {}),
+        ...(setting.includeBoundingBox ? { includeBoundingBox: true } : {}),
         path,
         hidden: nextHidden,
         ...classified,

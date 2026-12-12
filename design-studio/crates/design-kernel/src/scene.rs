@@ -121,6 +121,8 @@ pub struct ExportSetting {
     pub format: String,
     pub scale: f64,
     pub suffix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_bounding_box: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1907,6 +1909,7 @@ impl Document {
                         "sticky"
                             | "table"
                             | "code-block"
+                            | "spec"
                             | "shape-whiteboard-square"
                             | "shape-whiteboard-ellipse"
                             | "shape-whiteboard-rounded-rectangle"
@@ -1917,6 +1920,14 @@ impl Document {
                     )
                 {
                     return Err("Invalid whiteboard content".into());
+                }
+                if board.kind == "spec"
+                    && (n.kind != "text"
+                        || board.rows.is_some()
+                        || board.columns.is_some()
+                        || board.language.is_some())
+                {
+                    return Err("A specification must be a Markdown text layer".into());
                 }
                 if board.language.as_deref().is_some_and(|l| {
                     !matches!(

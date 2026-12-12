@@ -7,6 +7,8 @@ import { Fragment, useState } from 'react'
 import { Check, Copy, Layers } from 'lucide-react'
 import { unescapeLayerLabel } from './layer-references'
 
+type KnownNodeIds = Pick<ReadonlySet<string>, 'has'>
+
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -31,7 +33,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 
 function renderInline(
   text: string,
-  knownNodeIds?: ReadonlySet<string>,
+  knownNodeIds?: KnownNodeIds,
   onSelectNode?: (nodeId: string) => void,
 ) {
   const parts: Array<
@@ -56,6 +58,7 @@ function renderInline(
   return parts.map((part, i) => {
     if (typeof part === 'string') return <Fragment key={i}>{part}</Fragment>
     if (part.kind === 'layer') {
+      if (!onSelectNode) return <Fragment key={i}>{part.label}</Fragment>
       const missing = knownNodeIds ? !knownNodeIds.has(part.id) : false
       return (
         <button
@@ -65,7 +68,7 @@ function renderInline(
           data-layer-ref={part.id}
           data-missing={missing ? 'true' : undefined}
           title={missing ? `图层不存在或已移除 (${part.id})` : `在画布中定位图层：${part.label}`}
-          onClick={() => onSelectNode?.(part.id)}
+          onClick={() => onSelectNode(part.id)}
         >
           <Layers size={11} aria-hidden="true" />
           <span>{part.label}</span>
@@ -97,7 +100,7 @@ export function LayerRichText({
   onSelectNode,
 }: {
   text: string
-  knownNodeIds?: ReadonlySet<string>
+  knownNodeIds?: KnownNodeIds
   onSelectNode?: (nodeId: string) => void
 }) {
   if (!text) return null
@@ -120,7 +123,7 @@ export function MarkdownView({
   onSelectNode,
 }: {
   text: string
-  knownNodeIds?: ReadonlySet<string>
+  knownNodeIds?: KnownNodeIds
   onSelectNode?: (nodeId: string) => void
 }) {
   if (!text) return null
@@ -200,6 +203,9 @@ export function MarkdownView({
       para.push(lines[i])
       i += 1
     }
+    // A malformed fence can be an ordinary paragraph. Always consume it so
+    // unfinished Markdown remains editable.
+    if (!para.length) para.push(lines[i++])
     blocks.push({ kind: 'p', lines: para })
   }
 
