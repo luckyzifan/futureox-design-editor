@@ -1482,6 +1482,7 @@ struct Importer<'a> {
     color_space: ColorSpace,
     files: &'a BTreeMap<String, Vec<u8>>,
     shared_paint_sources: BTreeMap<&'a str, &'a Value>,
+    shared_text_fonts: BTreeMap<&'a str, &'a Value>,
     futureox_archive: bool,
     native_archive: bool,
     ghent_symbols: bool,
@@ -2911,6 +2912,19 @@ impl<'a> Importer<'a> {
                         node.bindings
                             .insert("sketchSourceTextFrameRaw".into(), frame.to_string());
                     }
+                    if sketch_layout_value(layer, "horizontalSizing").is_none()
+                        || sketch_layout_value(layer, "verticalSizing").is_none()
+                    {
+                        node.bindings.insert(
+                            "sketchSourceTextSizingRaw".into(),
+                            json!(SketchTextSizingReceipt {
+                                horizontal: sketch_layout_value(layer, "horizontalSizing").is_some(),
+                                vertical: sketch_layout_value(layer, "verticalSizing").is_some(),
+                                model: node.sizing.clone().expect("Sketch text sizing"),
+                            })
+                            .to_string(),
+                        );
+                    }
                 }
                 if layer.get("textBehaviour").is_some() && !matches!(behaviour, 0 | 1) {
                     node.bindings
@@ -2924,6 +2938,28 @@ impl<'a> Importer<'a> {
                 // geometry would re-derive (resolved after the runs loop).
                 let raw_spacing_behaviour =
                     layer.get("lineSpacingBehaviour").and_then(Value::as_i64);
+                let encoded_font_size = layer
+                    .pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/size")
+                    .and_then(Value::as_f64)
+                    .filter(|size| (1. ..=4096.).contains(size));
+                let shared_font = node
+                    .style_refs
+                    .get("sketchSharedStyleID")
+                    .and_then(|id| self.shared_text_fonts.get(id.as_str()))
+                    .copied();
+                let shared_font_size = shared_font
+                    .and_then(|attributes| attributes.get("size"))
+                    .and_then(Value::as_f64)
+                    .filter(|size| (1. ..=4096.).contains(size));
+                let shared_font_name = shared_font
+                    .and_then(|attributes| attributes.get("name"))
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty());
+                let encoded_font_name = layer
+                    .pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty());
+                node.font_size = encoded_font_size.or(shared_font_size).unwrap_or(12.);
                 if let Some(runs) = attr.get("attributes").and_then(Value::as_array) {
                     text_features::import(
                         layer,
@@ -3058,7 +3094,7 @@ impl<'a> Importer<'a> {
                             if let Some(weight) = node.text_runs[0].weight {
                                 style.weight = weight.clamp(1., 1000.);
                             }
-                            node.font_size = font_size.unwrap_or(14.);
+                            node.font_size = font_size.unwrap_or(node.font_size);
                             // Attributed color supplies a fallback when no
                             // native style fill exists. Appending it to an
                             // existing fill leaves a duplicate paint that becomes
@@ -3219,9 +3255,8 @@ impl<'a> Importer<'a> {
                     }
                 }
                 // When attributedString.attributes is absent or empty (e.g. empty
-                // text layers or style-only Sketch files), fall back to
-                // style.textStyle.encodedAttributes so the authored font & weight
-                // survive import.
+                // text layers or style-only Sketch files), the layer descriptor
+                // supplies the authored font and weight.
                 if node.text_runs.is_empty()
                     && let Some(encoded) = layer.pointer("/style/textStyle/encodedAttributes")
                 {
@@ -3232,13 +3267,6 @@ impl<'a> Importer<'a> {
                     {
                         style.font_id = name.to_owned();
                     }
-                    if let Some(size) = encoded
-                        .pointer("/MSAttributedStringFontAttribute/attributes/size")
-                        .and_then(Value::as_f64)
-                        .filter(|s| (1. ..=4096.).contains(s))
-                    {
-                        node.font_size = size;
-                    }
                     if let Some(w) = encoded
                         .pointer("/MSAttributedStringFontAttribute/attributes/variation/2003265652")
                         .and_then(Value::as_f64)
@@ -3246,6 +3274,17 @@ impl<'a> Importer<'a> {
                     {
                         style.weight = (w as f32).clamp(1., 1000.);
                     }
+                }
+                if !node.text.is_empty()
+                    && encoded_font_name.is_none()
+                    && shared_font_name.is_none()
+                    && style.font_id == "default"
+                    && node.text_runs.iter().all(|run| run.font_id.is_none())
+                {
+                    node.bindings.insert(
+                        "sketchSourceFonts".into(),
+                        json!({"style":"Helvetica"}).to_string(),
+                    );
                 }
                 if let Some(spacing) = raw_spacing_behaviour {
                     // Matches the exporter's derivation: a custom line height
@@ -5334,6 +5373,22 @@ fn import_sketch_parts(
             Some((id, style))
         })
         .collect();
+    let mut shared_text_fonts = BTreeMap::new();
+    for &(_, object, _, remote_id) in style_inputs.iter().filter(|(kind, ..)| *kind == "text") {
+        let (Some(id), Some(attributes)) = (
+            object.get("do_objectID").and_then(Value::as_str),
+            object
+                .get("value")
+                .or_else(|| object.get("style"))
+                .and_then(|style| style.pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes")),
+        ) else {
+            continue;
+        };
+        shared_text_fonts.insert(id, attributes);
+        if let Some(remote) = remote_id.filter(|id| !id.is_empty()) {
+            shared_text_fonts.insert(remote, attributes);
+        }
+    }
     let mut importer = Importer {
         source_bitmaps,
         image_sources: Default::default(),
@@ -5356,6 +5411,7 @@ fn import_sketch_parts(
         },
         files: &files,
         shared_paint_sources,
+        shared_text_fonts,
         futureox_archive: meta.get("app").and_then(Value::as_str)
             == Some("com.futureox.design-kernel"),
         native_archive: matches!(
@@ -6475,6 +6531,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         color_space,
         files: &files,
         shared_paint_sources: BTreeMap::new(),
+        shared_text_fonts: BTreeMap::new(),
         futureox_archive: false,
         native_archive: false,
         ghent_symbols: false,
@@ -9316,6 +9373,13 @@ fn sketch_text_behaviour(node: &Node) -> i64 {
 const SKETCH_STYLE_FONT_RECEIPT: &str = "sketchSourceStyleFontDescriptor";
 
 #[derive(serde::Serialize, serde::Deserialize)]
+struct SketchTextSizingReceipt {
+    horizontal: bool,
+    vertical: bool,
+    model: crate::layout::Sizing,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct SketchStyleFontReceipt {
     native: Value,
     face: String,
@@ -10241,6 +10305,19 @@ fn export_prepared_layer(
                     }
                 }
                 layer.insert(spelling.clone(), value);
+            }
+        }
+        if let Some(source) = n
+            .bindings
+            .get("sketchSourceTextSizingRaw")
+            .and_then(|raw| serde_json::from_str::<SketchTextSizingReceipt>(raw).ok())
+            .filter(|source| n.sizing.as_ref() == Some(&source.model))
+        {
+            if !source.horizontal {
+                layer.remove("horizontalSizing");
+            }
+            if !source.vertical {
+                layer.remove("verticalSizing");
             }
         }
         // P1-9: boolean groups carry their operation on shapeGroup.
