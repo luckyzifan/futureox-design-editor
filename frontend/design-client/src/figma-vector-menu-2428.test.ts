@@ -61,8 +61,8 @@ test('#2428 Smooth Join Selection gives the selected join mirrored handles in on
   } finally { editor.dispose() }
 })
 
-test('#2428 Smooth Join Selection connects two selected open endpoints with one smooth segment', () => {
-  const { editor, vector } = openPathEditor()
+test('Smooth Join Selection continues authored curves when joining two open endpoints', () => {
+  const { editor, vector } = openPathEditor(chainNetwork(true))
   try {
     editor.set({ editingVertex: null, editingVertices: ['a', 'd'] })
     const before = editor.authoredDocument
@@ -75,6 +75,41 @@ test('#2428 Smooth Join Selection connects two selected open endpoints with one 
     expect(network.curveModes?.a).toBe('mirrored')
     expect(network.curveModes?.d).toBe('mirrored')
     editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+test('Figma Shift+Command+J closes a straight path and restores the endpoints on undo', async () => {
+  const triangle = chainNetwork()
+  triangle.vertices.length = 3
+  triangle.edges.length = 2
+  const { editor, vector } = openPathEditor(triangle)
+  const context = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true } as const
+  const shortcut = {
+    key: 'J', code: 'KeyJ', shiftKey: true, ctrlKey: false, metaKey: true, altKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false, target: null, preventDefault() {},
+  }
+  try {
+    editor.set({ editingVertex: 'a', editingVertices: ['a', 'c'] })
+    const before = editor.authoredDocument
+    expect(await dispatchEditorShortcut(editor, shortcut, context)).toBe(true)
+    const network = editor.authoredDocument.nodes[vector.id].network!
+    expect(network.edges.slice(0, 2)).toEqual(triangle.edges)
+    expect(network.edges[2]).toEqual({ id: expect.any(String), from: 'a', to: 'c' })
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual([])
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual(['a', 'c'])
+    expect(editor.state.editingVertex).toBe('a')
+    editor.redo()
+    expect(editor.authoredDocument.nodes[vector.id].network).toEqual(network)
+    expect(editor.state.tool).toBe('vector')
+    expect(editor.state.editingVertices).toEqual([])
+    editor.undo()
+    editor.set({ tool: 'select' })
+    expect(await dispatchEditorShortcut(editor, shortcut, context)).toBe(false)
     expect(editor.authoredDocument).toEqual(before)
   } finally { editor.dispose() }
 })

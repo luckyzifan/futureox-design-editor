@@ -391,7 +391,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { label: 'Flatten', accelerator: 'CmdOrCtrl+E', registerAccelerator: false, click: () => sendCommand('flatten') },
       { type: 'separator' },
       { label: 'Join Selection', click: () => sendCommand('join-paths') },
-      { label: 'Smooth Join Selection', click: () => sendCommand('smooth-join') },
+      { label: 'Smooth Join Selection', accelerator: platform === 'darwin' ? 'Shift+Command+J' : undefined, registerAccelerator: false, click: () => sendCommand('smooth-join') },
       { label: 'Delete and Heal Selection', accelerator: platform === 'darwin' ? 'Shift+Backspace' : 'Shift+Delete', registerAccelerator: false, click: () => sendCommand('delete-and-heal') },
       { label: 'Split Vector', click: () => sendCommand('split-vector') },
       { type: 'separator' },
