@@ -7542,7 +7542,7 @@ mod list_tests {
         n.text_runs = vec![
             TextRun { start: 4, end: 5, ..paragraph(TextParagraph { list: "none".into(), ..TextParagraph::default() }) },
             TextRun { start: 6, end: 7, ..paragraph(TextParagraph { list: "bullet".into(), ..TextParagraph::default() }) },
-        ];
+        ].into();
         let layout = fonts.node_layout(&n, None).unwrap();
         let texts: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(texts, ["1.", "2.", "\u{2022}", "1."]);
@@ -7553,7 +7553,7 @@ mod list_tests {
         let fonts = fonts();
         let mut n = node("a\nb\nc\nd", serde_json::json!({"list":"ordered"}), 400.);
         let nested = || TextParagraph { list: "ordered".into(), list_level: Some(1), ..TextParagraph::default() };
-        n.text_runs = vec![TextRun { start: 2, end: 3, ..paragraph(nested()) }, TextRun { start: 4, end: 5, ..paragraph(nested()) }];
+        n.text_runs = vec![TextRun { start: 2, end: 3, ..paragraph(nested()) }, TextRun { start: 4, end: 5, ..paragraph(nested()) }].into();
         let layout = fonts.node_layout(&n, None).unwrap();
         let markers: Vec<(&str, f64)> = layout.list_markers.iter().map(|m| (m.text.as_str(), m.x)).collect();
         assert_eq!(markers.iter().map(|m| m.0).collect::<Vec<_>>(), ["1.", "1.", "2.", "2."]);
@@ -7637,7 +7637,7 @@ mod list_tests {
     fn a_marker_takes_the_style_of_its_own_paragraph() {
         let fonts = fonts();
         let mut n = node("ab\ncd", serde_json::json!({"list":"bullet"}), 400.);
-        n.text_runs = vec![TextRun { start: 3, end: 5, color: Some("#ff0000".into()), ..TextRun::default() }];
+        n.text_runs = vec![TextRun { start: 3, end: 5, color: Some("#ff0000".into()), ..TextRun::default() }].into();
         let layout = fonts.node_layout(&n, None).unwrap();
         let last = layout.spans.last().unwrap();
         assert_eq!(last.color.as_deref(), Some("#ff0000"));

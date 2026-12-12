@@ -2,18 +2,26 @@
 """Build the production kernel with standard wasm simd128.
 
 Relaxed SIMD stays disabled. `--no-simd` builds the portable scalar module.
-wasm-opt stays isolated: Binaryen 108 rewrites the wasm-bindgen externref
-table and the optimized module fails to instantiate.
+wasm-opt stays isolated (experiments require --output-dir). Modern Binaryen
+(>= MIN_BINARYEN_VERSION) is supported with explicit reference-types,
+multivalue, bulk-memory and simd feature flags at -O3; older releases rewrite
+the wasm-bindgen externref table and are rejected before they can run.
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import tempfile
+
+# Binaryen 108 rewrote the wasm-bindgen externref table so the optimized
+# module failed to instantiate. Release 120+ handles externref tables
+# correctly when reference types stay explicitly enabled.
+MIN_BINARYEN_VERSION = 120
 
 ROOT = Path(__file__).resolve().parents[2]
 # Windows executables carry .exe; the fallback path below is used when the tool
@@ -146,6 +154,37 @@ def reject_unisolated_experiment(args):
     """wasm-opt may not replace the production kernel. simd128 may."""
     if args.wasm_opt and args.output_dir is None:
         raise ValueError('wasm-opt experiments require --output-dir; they do not replace the production kernel')
+
+
+def optimizer_version(optimizer):
+    """Read the Binaryen release number from `wasm-opt --version`."""
+    result = subprocess.run([optimizer, '--version'], check=True, capture_output=True, text=True)
+    match = re.search(r'version\s+(\d+)', result.stdout)
+    if not match:
+        raise RuntimeError('Cannot parse wasm-opt version; Binaryen >= '
+                           f'{MIN_BINARYEN_VERSION} is required for wasm-opt experiments')
+    return int(match.group(1))
+
+
+def optimizer_command(optimizer, wasm, optimized, simd, keep_names):
+    """Modern Binaryen invocation that keeps the wasm-bindgen externref table
+    intact: reference types, multivalue and bulk memory stay explicitly
+    enabled, simd128 only when the module was built with it, and the name
+    section survives optimization for --keep-names profiling."""
+    version = optimizer_version(optimizer)
+    if version < MIN_BINARYEN_VERSION:
+        raise RuntimeError(
+            f'wasm-opt version {version} is too old: Binaryen >= {MIN_BINARYEN_VERSION} is required '
+            'because older releases rewrite the wasm-bindgen externref table and the optimized '
+            'module fails to instantiate')
+    command = [optimizer, str(wasm), '-O3',
+               '--enable-reference-types', '--enable-multivalue', '--enable-bulk-memory',
+               '-o', str(optimized)]
+    if simd:
+        command.append('--enable-simd')
+    if keep_names:
+        command.append('--debuginfo')
+    return command
 
 
 def _sha256_bytes(data):
@@ -310,9 +349,7 @@ def build(args):
         wasm = staged / 'design_kernel_bg.wasm'
         if optimizer:
             optimized = staged / 'optimized.wasm'
-            command = [optimizer, str(wasm), '-O2', '-o', str(optimized)]
-            if args.simd:
-                command.append('--enable-simd')
+            command = optimizer_command(optimizer, wasm, optimized, args.simd, args.keep_names)
             subprocess.run(command, check=True)
             wasm.write_bytes(optimized.read_bytes())
         original_bytes = wasm.stat().st_size
@@ -347,8 +384,11 @@ def argument_parser():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--simd', action=argparse.BooleanOptionalAction, default=True,
                         help='Standard simd128 (default). --no-simd keeps the portable scalar module. Never enables relaxed-simd.')
-    parser.add_argument('--wasm-opt', action='store_true', help='Run installed wasm-opt -O2; isolated output required')
-    parser.add_argument('--keep-names', action='store_true', help='Retain function names for profiling')
+    parser.add_argument('--wasm-opt', action='store_true',
+                        help=f'Run installed wasm-opt (Binaryen >= {MIN_BINARYEN_VERSION}) at -O3 with explicit '
+                             'reference-types/multivalue/bulk-memory feature flags; isolated output required')
+    parser.add_argument('--keep-names', action='store_true',
+                        help='Retain function names for profiling (skips name stripping and keeps names through wasm-opt)')
     parser.add_argument('--if-stale', action='store_true',
                         help='Skip cargo/wasm-bindgen when existing generated bindings match current Rust kernel inputs')
     return parser

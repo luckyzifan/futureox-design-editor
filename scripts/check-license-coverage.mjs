@@ -46,7 +46,7 @@ export function inspectLicenseCoverage(root) {
   if (!/^MIT License\r?\n/.test(license)) problems.push('root LICENSE is not the MIT text')
   if (!license.includes('Copyright (c) 2026 Cookieboty and contributors')) problems.push('root copyright line changed')
   if (!/^license\s*=\s*"MIT"$/m.test(workspace)) problems.push('workspace license is not MIT')
-  if (crates.length !== 13) problems.push(`expected 13 workspace crates, found ${crates.length}`)
+  if (crates.length !== 14) problems.push(`expected 14 workspace crates, found ${crates.length}`)
   for (const crate of crates) {
     if (!crate.workspace || crate.license) problems.push(`${crate.crate} must inherit workspace MIT and not set another license`)
   }

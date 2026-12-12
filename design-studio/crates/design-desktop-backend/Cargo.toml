@@ -6,7 +6,14 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = []
+# Forward the kernel's native performance defaults so the desktop sidecar is
+# built with the same feature set as the kernel's native bins. Runtime
+# behavior stays host-opt-in (see futureox-design-kernel's feature notes).
+default = [
+    "native-sonic-json",
+    "compact-node-vectors",
+    "mapped-source-snapshot",
+]
 native-sonic-json = ["futureox-design-kernel/native-sonic-json"]
 compact-node-vectors = ["futureox-design-kernel/compact-node-vectors"]
 mapped-source-snapshot = ["futureox-design-kernel/mapped-source-snapshot"]

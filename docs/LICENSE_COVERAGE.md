@@ -18,6 +18,7 @@ files themselves show.
   - `crates/design-runtime`
   - `crates/design-formats`
   - `crates/design-kernel`
+  - `crates/design-gpu-packet`
   - `crates/design-gpu`
   - `crates/design-desktop-backend`
   - `crates/design-agent`

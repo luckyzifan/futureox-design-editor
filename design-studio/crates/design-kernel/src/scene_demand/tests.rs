@@ -393,7 +393,11 @@ fn complete_topology_viewport_and_dependency_acquisition_matches_source() {
         }
         assert_eq!(loaded.reads().metadata_reads, 0);
         assert_eq!(loaded.reads().node_reads, loaded.nodes().len() as u64);
-        let LoadedAuthority::Planned(planned) = &loaded.demand;
+        let planned = match &loaded.demand {
+            LoadedAuthority::Planned(planned) => planned,
+            #[cfg(feature = "mapped-source-snapshot")]
+            LoadedAuthority::Mapped { .. } => panic!("legacy fixture must use a planned authority"),
+        };
         for unit in &planned.units {
             for dep in &f.catalog.units[*unit].dependencies {
                 assert!(planned.units.contains(dep));

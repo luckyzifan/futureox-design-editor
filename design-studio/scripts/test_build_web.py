@@ -113,6 +113,90 @@ class BuildWebTests(unittest.TestCase):
                     build_web.build(args)
             self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), b'previous')
 
+    def _stage_bindings(self, staged, wasm):
+        for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
+            (staged / name).write_text('binding')
+        (staged / 'design_kernel_bg.wasm').write_bytes(wasm)
+
+    def test_old_binaryen_is_rejected_before_optimization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            (output / 'design_kernel_bg.wasm').write_bytes(b'previous')
+            def run(command, **_):
+                if command[0] == 'binder':
+                    staged = Path(command[command.index('--out-dir') + 1])
+                    self._stage_bindings(staged, b'\0asm\1\0\0\0')
+                elif command[0] == 'optimizer':
+                    self.assertIn('--version', command)
+                    return subprocess.CompletedProcess(command, 0, stdout='wasm-opt version 108\n', stderr='')
+            args = SimpleNamespace(simd=True, wasm_opt=True, output_dir=output, profile='release', keep_names=False)
+            with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+                with self.assertRaisesRegex(RuntimeError, 'externref'):
+                    build_web.build(args)
+            self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), b'previous')
+
+    def test_unparseable_binaryen_version_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            def run(command, **_):
+                if command[0] == 'binder':
+                    staged = Path(command[command.index('--out-dir') + 1])
+                    self._stage_bindings(staged, b'\0asm\1\0\0\0')
+                elif command[0] == 'optimizer':
+                    return subprocess.CompletedProcess(command, 0, stdout='not a version banner\n', stderr='')
+            args = SimpleNamespace(simd=False, wasm_opt=True, output_dir=output, profile='release', keep_names=False)
+            with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+                with self.assertRaisesRegex(RuntimeError, 'Cannot parse wasm-opt version'):
+                    build_web.build(args)
+            self.assertFalse((output / 'design_kernel_bg.wasm').exists())
+
+    def test_modern_binaryen_gets_explicit_feature_flags_and_o3(self):
+        for simd in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                optimized_wasm = b'\0asm\1\0\0\0' + custom(b'name', b'labels') + custom(b'producers', b'compiler')
+                commands = []
+                def run(command, **_):
+                    if command[0] == 'binder':
+                        staged = Path(command[command.index('--out-dir') + 1])
+                        self._stage_bindings(staged, b'\0asm\1\0\0\0')
+                    elif command[0] == 'optimizer':
+                        if '--version' in command:
+                            return subprocess.CompletedProcess(command, 0, stdout='wasm-opt version 133\n', stderr='')
+                        commands.append(command)
+                        Path(command[command.index('-o') + 1]).write_bytes(optimized_wasm)
+                args = SimpleNamespace(simd=simd, wasm_opt=True, output_dir=output, profile='release', keep_names=False)
+                with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+                    result = build_web.build(args)
+                self.assertEqual(len(commands), 1)
+                self.assertIn('-O3', commands[0])
+                for flag in ['--enable-reference-types', '--enable-multivalue', '--enable-bulk-memory']:
+                    self.assertIn(flag, commands[0])
+                self.assertEqual('--enable-simd' in commands[0], simd)
+                self.assertNotIn('--debuginfo', commands[0])
+                self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), build_web.strip_names(optimized_wasm))
+                self.assertTrue(result['wasmOpt'])
+
+    def test_keep_names_retains_names_through_wasm_opt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            named_wasm = b'\0asm\1\0\0\0' + custom(b'name', b'labels') + custom(b'target_features', b'+simd128')
+            commands = []
+            def run(command, **_):
+                if command[0] == 'binder':
+                    staged = Path(command[command.index('--out-dir') + 1])
+                    self._stage_bindings(staged, named_wasm)
+                elif command[0] == 'optimizer':
+                    if '--version' in command:
+                        return subprocess.CompletedProcess(command, 0, stdout='wasm-opt version 120\n', stderr='')
+                    commands.append(command)
+                    Path(command[command.index('-o') + 1]).write_bytes(named_wasm)
+            args = SimpleNamespace(simd=True, wasm_opt=True, output_dir=output, profile='release', keep_names=True)
+            with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+                build_web.build(args)
+            self.assertIn('--debuginfo', commands[0])
+            self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), named_wasm)
+
     def test_successful_isolated_build_strips_names_after_binding_generation(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
