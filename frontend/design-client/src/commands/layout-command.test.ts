@@ -259,6 +259,44 @@ test('Sketch English names a new stack container Stack', () => {
     expect(e.state.doc.nodes[e.state.selection[0]].name).toBe('Stack')
   } finally { e.dispose(); interfacePreference.set({ uiMode: previous.uiMode, locale: previous.locale }) }
 })
+test.each([[undefined, 'horizontal', 'zh-CN', '层叠'], ['vertical', 'vertical', 'en', 'Stack']] as const)(
+  'Sketch %s wraps one editable layer with zero spacing and preserves its canvas pose',
+  (requested, mode, locale, name) => {
+    const previous = interfacePreference.getSnapshot()
+    interfacePreference.set({ uiMode: 'sketch', locale })
+    const doc = blank(), art = node('frame', 120, 90, 420, 330)
+    const panel = node('rectangle', 16, 22, 208, 190), chip = node('rectangle', 256, 24, 80, 48)
+    art.children = [panel.id, chip.id]
+    panel.name = 'Panel'
+    doc.pages[0].children = [art.id]
+    doc.nodes = Object.fromEntries([art, panel, chip].map(node => [node.id, node]))
+    const editor = new Editor(doc)
+    try {
+      editor.select([panel.id])
+      const before = editor.state.doc
+      const pose = worldMatrix(before, panel.id)
+      editor.autoLayout(requested)
+      const [id] = editor.state.selection
+      const after = editor.state.doc
+      expect(after.nodes[art.id].children).toEqual([id, chip.id])
+      expect(after.nodes[id]).toMatchObject({
+        kind: 'frame', name, width: 208, height: 190,
+        transform: [1, 0, 0, 1, 16, 22], children: [panel.id],
+        layout: { mode, gap: 0, padding: [0, 0, 0, 0] },
+      })
+      expect(after.nodes[panel.id]).toMatchObject({
+        kind: 'rectangle', name: 'Panel', width: 208, height: 190, fills: before.nodes[panel.id].fills,
+      })
+      expect(worldMatrix(after, panel.id)).toEqual(pose)
+      editor.undo()
+      expect(editor.state.doc).toEqual(before)
+      expect(editor.state.selection).toEqual([panel.id])
+    } finally {
+      editor.dispose()
+      interfacePreference.set(previous)
+    }
+  },
+)
 test.each([
   ['horizontal', 0], ['vertical', 0], ['horizontal', 1e-10], ['vertical', 1e-10],
 ] as const)('remove %s preserves Hug when fit_axis skips a rotated child with coefficient %s', (mode, coefficient) => {
