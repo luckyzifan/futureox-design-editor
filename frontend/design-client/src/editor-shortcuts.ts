@@ -16,6 +16,9 @@ import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-a
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
+  if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
+    return { ...binding, command: 'set-tool-cut' }
+  }
   // In Sketch the vertical Arrange shortcuts also crop an eligible frame.
   // Keep the usual layer ordering action for every other selection.
   if (context.uiMode === 'sketch' && context.platform === 'mac' && context.profile === 'sketch-like' &&
@@ -152,6 +155,8 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     return true
   }
   if (action === 'set-tool-cut' && editor.state.tool !== 'vector') return false
+  // The canvas distinguishes tapping X from holding it across pointer input.
+  if (action === 'set-tool-marquee') return false
   if (action === 'keyboard-box-select' || binding.preserveFrameContents && !editableFrameCrop(editor)) return false
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)

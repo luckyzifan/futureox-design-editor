@@ -14,6 +14,7 @@ export type ToolCommand = {
 export const TOOL_COMMANDS: ToolCommand[] = [
   { id: 'set-tool-default', label: '移动', category: 'core', tool: 'select', shortcut: 'V' },
   { id: 'set-tool-default', label: '移动 (FigJam)', category: 'figjam', tool: 'select' },
+  { id: 'set-tool-marquee', label: '框选', category: 'core', tool: 'marquee', shortcut: 'X' },
   { id: 'set-tool-hand', label: '抓手', category: 'core', tool: 'hand', shortcut: 'H' },
   { id: 'set-tool-zoom', label: '区域缩放', category: 'core', tool: 'zoom', shortcut: 'Z' },
   { id: 'set-tool-frame', label: '画板', category: 'core', tool: 'frame', shortcut: 'F' },
@@ -101,7 +102,7 @@ const englishToolLabels: Readonly<Record<string, string>> = {
   'set-tool-text': 'Text', 'set-tool-pen': 'Pen', 'set-tool-pencil': 'Pencil', 'set-tool-brush': 'Brush',
   'set-tool-marker': 'Marker', 'set-tool-eraser': 'Eraser', 'set-tool-scale': 'Scale', 'set-tool-slice': 'Slice', 'set-tool-hotspot': 'Interaction',
   'set-tool-comments': 'Comments', 'set-tool-measure': 'Measure', 'set-tool-annotate': 'Annotate',
-  'set-tool-multiselect': 'Multi-select', 'set-tool-paint-bucket': 'Paint bucket', 'set-tool-eyedropper': 'Eyedropper',
+  'set-tool-marquee': 'Marquee', 'set-tool-multiselect': 'Multi-select', 'set-tool-paint-bucket': 'Paint bucket', 'set-tool-eyedropper': 'Eyedropper',
   'set-tool-cut': 'Scissors', 'set-tool-type': 'Type', 'set-tool-sticky': 'Sticky note', 'set-tool-table': 'Table',
   'set-tool-code-block': 'Code block', 'set-tool-connector-straight': 'Straight connector',
   'set-tool-connector-elbowed': 'Elbow connector', 'set-tool-washi-tape': 'Washi tape',

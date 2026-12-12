@@ -193,6 +193,33 @@ test('held X overrides an occupied frame, reaches nested children, and preserves
   await act(async () => key('x', {}, 'keyup')); expect(host().style.cursor).not.toBe('crosshair')
 })
 
+test('tapping X selects page roots, includes directly overlapping frames and leaves history alone', async () => {
+  const a = node('frame', 40, 40, 90, 80), b = node('frame', 100, 40, 90, 80)
+  const touching = node('frame', 130, 120, 30, 30), distant = node('frame', 170, 60, 100, 80)
+  const locked = node('frame', 50, 45, 20, 20), child = node('rectangle', 8, 8, 20, 20)
+  const separate = node('rectangle', 350, 50, 40, 40)
+  locked.locked = true
+  a.children = [child.id]
+  const doc = await render([a, b, touching, distant, locked, child, separate], [a.id, b.id, touching.id, distant.id, locked.id, separate.id])
+  await act(async () => { key('x'); key('x', {}, 'keyup') })
+  expect(editor.state.tool).toBe('marquee')
+  await act(async () => pointer('pointerdown', 54, 54))
+  expect(ordered(editor.state.selection)).toEqual(ordered([a.id,b.id]))
+  await act(async () => pointer('pointerup', 54, 54))
+  await marquee([330, 35], [398, 100])
+  expect(editor.state.selection).toEqual([separate.id])
+  const title = mount.querySelector(`[data-frame-title="${a.id}"]`)!
+  await act(async () => pointer('pointerdown', 44, 32, {}, title))
+  expect(ordered(editor.state.selection)).toEqual(ordered([a.id,b.id]))
+  await act(async () => pointer('pointercancel', 44, 32))
+  expect(editor.state.selection).toEqual([separate.id])
+  await marquee([10, 10], [125, 110], {shiftKey:true})
+  expect(ordered(editor.state.selection)).toEqual(ordered([separate.id,a.id,b.id]))
+  await act(async () => key('Escape'))
+  expect(editor.state.tool).toBe('select')
+  unchanged(doc)
+})
+
 test('held X intercepts actual resize handles and excludes the starting leaf without modifying geometry', async () => {
   const a = node('rectangle', 100, 100, 40, 40), b = node('rectangle', 170, 100, 30, 30)
   const doc = await render([a, b]); await act(async () => editor.select([a.id])); await act(async () => key('x'))
