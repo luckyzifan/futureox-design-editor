@@ -27,6 +27,7 @@ import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCov
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
 import { pageHasFilteredContent } from './canvas-effect-sampling'
+import { scenePoseSource } from '../pose-document'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
 import { LodSnapshotCache } from './lod-snapshot-cache'
 import { viewportPreviewRole } from './frame-handoff'
@@ -731,7 +732,13 @@ export function ProgressiveSurfaceImpl(
   const pageScope = pageResidencyScope({ documentId: doc.id, sessionEpoch: props.presentationEpoch || 0, backend,
     grid: !!props.grid, checkerboard: !!props.checkerboard, pixelPreview: props.pixelPreview || 0,
     rasterProfile, displayCapability, hdrCompositing })
-  const filteredContent = useMemo(() => pageHasFilteredContent(doc, pageId), [doc.nodes, doc.pages, pageId])
+  const selectionCount = props.interaction?.selection.length ?? 0
+  // A producer-owned transform snapshot preserves reachability and effects.
+  const filterDocument = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
+    props.interaction?.active && selectionCount > 16 && selectionCount <= 128
+    ? scenePoseSource(doc)?.document ?? doc : doc
+  const filteredContent = useMemo(() => pageHasFilteredContent(filterDocument, pageId),
+    [filterDocument.nodes, filterDocument.pages, pageId])
   const dpr = useDevicePixelRatio()
   const clippedBoardSetting = import.meta.env.VITE_DESIGN_CLIPPED_BOARD_DRAG
   const poseTransportSetting = import.meta.env.VITE_DESIGN_CLIPPED_POSE_CURVE_RESOURCES
@@ -2004,8 +2011,7 @@ export function ProgressiveSurfaceImpl(
     // Large selections can invalidate the full visible tile cohort. After
     // synchronization, allow the existing 75% miss test to choose one exact
     // capture, even when the previous edit frame still covers the viewport.
-    const selectionSize = props.interaction?.selection.length ?? 0
-    const batchEdit = unfilteredDesktop && selectionSize > 16 && selectionSize <= 128
+    const batchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 128
     const canWholeViewportRefineBase = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
       !reuseOverviewTiles &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
@@ -3448,6 +3454,10 @@ export function ProgressiveSurfaceImpl(
             !hdrCompositing && !props.animation && renderScale <= 64 && !bands && plan.length > 0 && plan.length <= 64
             ? plan : undefined
           const syncWholeViewport = canWholeViewportRefine && !canLocalizedReuse && !preflightCommit
+          // A retained exact viewport can repair the final accepted sibling
+          // damage during sync. With no repair proof, keep the ordinary miss test.
+          const syncRigidRepair = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
+            canWholeViewportRefine && batchEdit && !syncWholeViewport && !preflightCommit
           if (syncWholeViewport) wholeViewportAttempted = true
           let synchronized: import('./client').KernelResult
           try {
@@ -3484,6 +3494,8 @@ export function ProgressiveSurfaceImpl(
                     pixelPreview: props.pixelPreview || undefined, rasterProfile, tileViewport: [],
                     ...(inlineRepairTiles && !syncWholeViewport ? { canonicalRepairTiles: inlineRepairTiles } : {}),
                     ...(syncWholeViewport ? { wholeViewportCommit: true, wholeViewportOrigin: { x: physicalCamera.x, y: physicalCamera.y } } : {}),
+                    ...(syncRigidRepair ? { selectionViewportCommit: true,
+                      wholeViewportOrigin: { x: physicalCamera.x, y: physicalCamera.y } } : {}),
                     renderIntent: 'canvas',
                     ...(captureFocus && { zoomFocusCapture: captureFocus }),
                     ...(props.progressiveBlurRepair && { progressiveBlurRepair: true }),

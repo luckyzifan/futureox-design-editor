@@ -26,7 +26,7 @@ export const RAF_ASSERTED_COUNTS = Object.freeze([3000])
 export const RAF_ASSERTED_VARIANTS = Object.freeze(['single'])
 export const SPIKE_ASSERTED_TIER_HZ = Object.freeze([60])
 export const THRESHOLD_SOURCE = 'docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md'
-export const SAMPLING_METHOD = 'Each of 3 rounds records requestAnimationFrame timestamps around 24 pointer steps. Rounds 2–3 supply interpolated P50/P95, strict spike counts and worst warm releaseMs. Each release runs from pointer-up to the native precise frame. firstReleaseMs reports round 1 separately and is gated for the 20000-leaf hand pan.'
+export const SAMPLING_METHOD = 'Each of 3 rounds records requestAnimationFrame timestamps around 24 pointer steps. Rounds 2–3 supply interpolated P50/P95, strict spike counts and worst warm releaseMs. Each release runs from pointer-up to the native precise frame. firstReleaseMs reports round 1 separately and is gated for the 3000-leaf 100-layer drag and 20000-leaf hand pan.'
 
 export const DRAG_BENCHMARK_USAGE = [
   'Usage: bun frontend/design-client/scripts/benchmark-nested-drag.mjs <checkout> {300|3000|20000}',
@@ -165,6 +165,10 @@ export function evaluateDragGates({ variant, count, tierHz, raf, releases, first
   ]
   if ((variant === 'hand-pan' || variant === 'hand-pan-25') && count === 20000) {
     checks.push(gateCheck('firstReleaseMs', `${variant} @ 20000 nodes, first pan after the exact initial frame`,
+      DRAG_RELEASE_MS[count], '<=', firstReleaseMs ?? null))
+  }
+  if (variant === 'multi-100' && count === 3000) {
+    checks.push(gateCheck('firstReleaseMs', 'multi-100 @ 3000 nodes, first move after the exact initial frame',
       DRAG_RELEASE_MS[count], '<=', firstReleaseMs ?? null))
   }
   return {

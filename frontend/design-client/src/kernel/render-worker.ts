@@ -81,6 +81,8 @@ import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport
 import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities } from './filter-tile-order'
 import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
 import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, viewportDamage, type AnalyticBackdropRead, type PaintDamage, type PaintRect } from './paint-damage'
+import { rigidSiblingRepair } from './rigid-sibling-repair'
+import { pageHasFilteredContent } from './canvas-effect-sampling'
 import {residentFrameSignature} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
@@ -423,6 +425,10 @@ type ProgressiveRepairBasis = {
   owner: object; options: string; contract: string; node: string; lease: object; driver: Driver; scene: GpuScene
 }
 let progressiveRepairBasis: ProgressiveRepairBasis | undefined
+let rigidViewportDamage: {
+  before: object; owner: object; pageId: string; damage: PaintDamage
+  previous: Record<string, { transform: Matrix }>
+} | undefined
 function discardUnusedCanvasPacket() {
   clearTimeout(unusedCanvasPacket?.expiry)
   unusedCanvasPacket = undefined
@@ -462,6 +468,7 @@ function invalidateTileCache() {
   tileCaches.clear()
   discardUnusedCanvasPacket()
   progressiveRepairBasis = undefined
+  rigidViewportDamage = undefined
   disposeRecentClippedPhases()
   regionAdmissions.clear()
   wholeViewportBudgetRejected.clear()
@@ -475,6 +482,7 @@ function invalidateOwnerTileCache() {
   if (activeLane === 'canvas') {
     discardUnusedCanvasPacket()
     progressiveRepairBasis = undefined
+    rigidViewportDamage = undefined
   }
   fullDensityGaussianWindow = ''
   // Admission heuristics are bounded separately and carry explicit owner keys.
@@ -2452,7 +2460,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       const retainInteraction = request.options?.retainInteractionGraph === true && request.options?.renderIntent === 'preview' && request.options?.livePreview === true &&
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
-const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionLocalIdleCapture, interactionColdBootstrap, interactionFirstMovedCapture, interactionBoundedLeaf, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport, canonicalRepairTiles,
+const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionLocalIdleCapture, interactionColdBootstrap, interactionFirstMovedCapture, interactionBoundedLeaf, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport, canonicalRepairTiles, selectionViewportCommit,
 tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit, wholeViewportOrigin,
         progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, sdrTilePresentation, ...renderOptions } = request.options
       if (synchronizeCanvasOnly !== undefined &&
@@ -2910,6 +2918,23 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             priorRepairOwner = priorPixelOwner
             gpu?.driver.forwardPaintDamage?.(priorPixelOwner, kernel.contentIdentity, paintDamage)
           }
+          // Keep just the bounded native proof across a final no-op sync.
+          // Defer the page and sibling walk until the exact release request.
+          if (import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1') {
+            rigidViewportDamage = undefined
+            if (synchronizedPixels && requestAnalyticDamage && !damage.full && damage.translationOnly === true &&
+                edited.length > 16 && edited.length <= 128 && damage.rects && damage.rects.length > 32 &&
+                damage.rects.length <= 256 && !Object.keys(patch.fields).length) {
+              const previous: Record<string, { transform: Matrix }> = Object.create(null)
+              for (const id of Object.keys(patch.nodes)) {
+                const transform = actualBefore.nodes[id]?.transform
+                if (transform) previous[id] = { transform }
+              }
+              if (Object.keys(previous).length === edited.length)
+                rigidViewportDamage = { before: priorPixelOwner, owner: kernel.contentIdentity,
+                  pageId: renderOptions.pageId, damage: paintDamage, previous }
+            }
+          }
           bitmapViewportCommit = synchronizedPixels && !!laneState.interactionDocument &&
             renderOptions.rasterProfile === 'analytic' &&
             isBitmapTranslationPatch(actualBefore, laneState.interactionDocument, patch)
@@ -3274,7 +3299,21 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 }
               }
             }
-            if (priorRepairOwner && paintDamage && !tileViewport.length && !canonicalOpticalDamage &&
+            const rigidRepair = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
+              import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
+              (wholeViewportCommit === true || selectionViewportCommit === true) &&
+              rigidViewportDamage?.owner === kernel.contentIdentity && rigidViewportDamage.pageId === renderOptions.pageId &&
+              !request.referenceGpu && !request.debug && zoomFocusCapture === undefined &&
+              renderOptions.rasterProfile === 'analytic' && !color && displayFrame &&
+              (wholeViewportOrigin?.x ?? renderOptions.view.x) === displayFrame.view.x * displayFrame.dpr &&
+              (wholeViewportOrigin?.y ?? renderOptions.view.y) === displayFrame.view.y * displayFrame.dpr &&
+              laneState.synchronizedInteractionDocument &&
+              rigidSiblingRepair(laneState.synchronizedInteractionDocument, renderOptions.pageId, rigidViewportDamage.previous) &&
+              !pageHasFilteredContent(laneState.synchronizedInteractionDocument, renderOptions.pageId)
+              ? rigidViewportDamage : undefined
+            const repairOwner = rigidRepair?.before ?? priorRepairOwner
+            const repairDamage = rigidRepair?.damage ?? paintDamage
+            if (repairOwner && repairDamage && !tileViewport.length && !canonicalOpticalDamage &&
                 displayFrame && renderIntent==='canvas' &&
                 (renderOptions.rasterProfile==='figmaSubpixel' || renderOptions.rasterProfile==='analytic' || overviewBitmapCommit || progressiveBlurCommit) &&
                 backend==='webgpu' && allowsResidentSdr(executionPolicy) &&
@@ -3289,16 +3328,20 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 displayFrame?.height===frame.height && displayFrame?.dpr===frame.dpr
               const origin = { x: view.x - frame.view.x * frame.dpr, y: view.y - frame.view.y * frame.dpr }
               const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
-              const region = viewportDamage(paintDamage, windowCamera, width, height)
+              // The indexed native certificate can describe old and new paint
+              // for 128 leaves. Keep the ordinary area and raster-owner checks.
+              const damageRegion = viewportDamage(repairDamage, windowCamera, width, height, rigidRepair ? 256 : undefined)
               const aligned = Number.isSafeInteger(origin.x) && Number.isSafeInteger(origin.y)
-              if (region && view.zoom===frame.view.zoom*frame.dpr && aligned &&
+              if (damageRegion && view.zoom===frame.view.zoom*frame.dpr && aligned &&
                   width===Math.ceil(frame.width*frame.dpr) && height===Math.ceil(frame.height*frame.dpr)) {
                 let repair:ReturnType<NonNullable<Driver['beginViewportRepair']>>, captured:TileRender|undefined, output:number|undefined
                 let compileMs=0
                 const repairWait = packetWait ?? { requestId: request.id, channel, tiled: true, controller: new AbortController() }
                 if (repairWait !== packetWait) packetWaits.add(repairWait)
                 try {
-                  repair=driver.beginViewportRepair!(priorRepairOwner,owner,contract,view,width,height,region,origin)
+                  repair=driver.beginViewportRepair!(repairOwner,owner,contract,view,width,height,
+                    damageRegion,origin,undefined,false,!!rigidRepair)
+                  const region = repair?.region ?? damageRegion
                   if(repair){
                     const captureViewport = { ...region, x: region.x + origin.x, y: region.y + origin.y }
                     const rejected = terminalDiagnostics.detail ? (pageCommitReason:number) =>
@@ -3310,7 +3353,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       // The native compiler checks that stroke-only Gaussian
                       // inputs cannot reach this exact translated damage.
                       const cullEmptyGaussian = import.meta.env.VITE_DESIGN_CULL_RELEASE_GAUSSIAN !== '0' &&
-                        paintDamage.translationOnly === true && renderOptions.rasterProfile === 'analytic' &&
+                        repairDamage.translationOnly === true && renderOptions.rasterProfile === 'analytic' &&
                         renderOptions.gpuAnalyticRegions && executionPolicy.desktopFullMath &&
                         view.zoom >= 2 && region.w*region.h <= 262144
                       const options = JSON.stringify({...renderOptions,captureViewport,
@@ -3335,7 +3378,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       captured=await renderTiledPreview(kernel,renderOptions,backend,color,settingsJson,Math.max(region.w,region.h),
                         {x:captureViewport.x,y:captureViewport.y,width:region.w,height:region.h},
                         {...scene, repairOutput:true, ...(basis && {progressiveBlurRepair:{node:basis.node,lease:basis.lease,prepared}})},false,undefined,true,
-                        false,false,reportRasterProgress,previewCurrent,hydrateImages,undefined,false,undefined,false,false,undefined,displayBackpressure)
+                        false,false,reportRasterProgress,previewCurrent,hydrateImages,undefined,false,undefined,false,false,undefined,displayBackpressure,
+                        false, false, rigidRepair ? repairWait.controller.signal : undefined, { singlePassResidentOnly: !!rigidRepair })
                       if(!previewCurrent())throw Error('PREVIEW_CANCELLED')
                       if(captured.gpuTile && gpu?.driver===driver && owner===kernel.contentIdentity && sameView()){
                         driver.tagExactTile?.(captured.gpuTile,owner,contract,0)
@@ -3345,7 +3389,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     if(output){
                       self.postMessage({id:request.id,tile:{key:`repair:${laneState.loadedRevision}:${output}`,x:-frame.view.x*frame.dpr,y:-frame.view.y*frame.dpr,width,height,
                         zoom:view.zoom,gutter:0,committedViewport:true,viewportPreview:true,gpuTile:output,backend,
-                        variableFilterPasses:captured?.variableFilterPasses,description:'exact local repair',cached:false}})
+                        variableFilterPasses:captured?.variableFilterPasses,description:rigidRepair ? 'exact rigid selection repair' : 'exact local repair',cached:false}})
                       output=undefined // ownership transferred to the surface
                       self.postMessage({id:request.id,backend,milliseconds:performance.now()-start,compileMs:compileMs+(captured?.compileMs??0),
                         graphMs:captured?.graphMs??0,finishMs:captured?.finishMs??0,drawCalls:captured?.drawCalls??0,

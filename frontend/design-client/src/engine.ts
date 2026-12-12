@@ -148,6 +148,7 @@ import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
+import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
 function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
   if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
   const n=doc.nodes[id]
@@ -1522,11 +1523,27 @@ export class Editor {
     if(this.posePreview!.allowed && this.posePreview!.plan.acceptsAffine(patches) &&
         booleanPoseUnchanged(base,this.posePreview!.plan.booleanRoots,patches)) return this.posePublication(base,patches,reuseOwnedPose)
   }
+  private rigidGroupMove(base: DesignDocument, patches: Record<string, Partial<DesignNode>>, move: CanvasMoveIntent) {
+    const transaction = this.transaction
+    if (import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION !== '1' || !transaction || transaction.copy ||
+        transaction.flow || move.force || move.ids.length <= 16 || move.ids.length > 128 ||
+        Object.keys(patches).length !== move.ids.length) return false
+    const parents = this.parentMap(base)
+    const groupId = parents.get(move.ids[0])
+    const group = groupId ? base.nodes[groupId] : undefined
+    if (!group || group.kind !== 'group' || this.state.doc.nodes[group.id] !== group ||
+        (group.layout && group.layout.mode !== 'none') || group.instance || group.instanceOrigin ||
+        !rigidSiblingInterval(group.children, move.ids)) return false
+    const currentParents = this.parentMap()
+    return move.ids.every(id => currentParents.get(id) === group.id && parents.get(id) === group.id &&
+      patches[id] && Object.keys(patches[id]).length === 1) && rigidSelectionTranslation(base, move.ids, patches)
+  }
   private publishTranslationPreview(base: DesignDocument, patches: Record<string, Partial<DesignNode>>, move: CanvasMoveIntent, previewOwner: Editor['transaction'], previewStarted: number, reuseOwnedPose = false) {
     const multiple = move.ids.length > 1
     if (!multiple && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, undefined, move.allowOversize)) return false
     if (Object.entries(patches).some(([id, patch]) => !base.nodes[id] || Object.keys(patch).some(key => key !== 'transform'))) return false
-    const pose = this.certifiedGesturePose(base,patches,reuseOwnedPose)
+    const rigid = multiple && this.rigidGroupMove(base, patches, move)
+    const pose = this.certifiedGesturePose(base, patches, reuseOwnedPose || rigid)
     let candidate = pose
     if (!candidate) {
       candidate = produceBoundedPose(base, patches)
@@ -1538,7 +1555,7 @@ export class Editor {
       if (!translationOnlyChanges(base,candidate)) return false
     }
     // The cross-frame exception requires containment of the current pose.
-    if (multiple && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, candidate, move.allowOversize)) return false
+    if (multiple && !rigid && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, candidate, move.allowOversize)) return false
     const resolved=pose ?? kernelLayout(candidate,base,true)
     const published = performance.now()
     this.set({ doc: resolved })
@@ -3522,6 +3539,9 @@ export class Editor {
     if(cached)return {patches:cached.patches,retainsParents:true}
     const tx=this.transaction;if(!tx)return {patches,retainsParents:true}
     const base=tx.previewBase||tx.doc
+    // Ordinary moves of stationary group members keep their container.
+    // The certified pose path still owns snapshot and layout admission.
+    if (this.rigidGroupMove(base, patches, move)) return { patches, retainsParents: true }
     const topology=pruneClippedRoots&&base===this.state.doc?this.pickContext(base).parents:undefined
     const index=tx.dropIndex??=createCanvasDropIndex(base,this.state.page,topology)
     const plan=this.movePlacement(this.moveQuery(base,patches), move, index, pruneClippedRoots, base)

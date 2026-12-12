@@ -753,16 +753,41 @@ export class ResidentPresenter {
    * The unpublished destination is charged to the existing display ledger.
    * Cancellation releases it; only an exact new-owner patch can publish it. */
   beginViewportRepair(before:object, after:object, contract:string, view:CanvasCamera, width:number, height:number,
-    damage:Rect, origin={x:0,y:0}, copyRegions?:readonly Rect[], exactTile=false) {
+    damage:Rect, origin={x:0,y:0}, copyRegions?:readonly Rect[], exactTile=false, includePendingViewportDamage=false) {
     if (this.disposed || !contract || before === after || ![width,height,damage.x,damage.y,damage.w,damage.h,origin.x,origin.y].every(Number.isSafeInteger) ||
         width<=0 || height<=0 || width*height>16_777_216 || damage.w<=0 || damage.h<=0 || damage.x<0 || damage.y<0 ||
         damage.x+damage.w>width || damage.y+damage.h>height) return
+    const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
+    if (includePendingViewportDamage && !copyRegions && !exactTile) {
+      let widened: Rect | undefined
+      for (const entry of this.textures.values()) {
+        const raster = entry.raster, content = entry.content
+        if (!raster || entry.linear || content?.contract !== contract || raster.gutter !== 0 ||
+            raster.view.x !== view.x || raster.view.y !== view.y || raster.view.zoom !== view.zoom ||
+            raster.rect.x !== origin.x || raster.rect.y !== origin.y ||
+            raster.rect.w !== width || raster.rect.h !== height) continue
+        if (content.owner === before || content.owner === after) {
+          widened = damage
+          break
+        }
+        if (entry.repair?.owner !== after) continue
+        const outstanding = viewportDamage({ full: false, bounds: entry.repair.bounds }, windowCamera, width, height)
+        if (!outstanding) continue
+        const x = Math.min(damage.x, outstanding.x), y = Math.min(damage.y, outstanding.y)
+        const w = Math.max(damage.x + damage.w, outstanding.x + outstanding.w) - x
+        const h = Math.max(damage.y + damage.h, outstanding.y + outstanding.h) - y
+        if (w * h <= width * height * .75 && (!widened || w * h < widened.w * widened.h))
+          widened = { x, y, w, h }
+      }
+      // Pending damage belongs to the exact resident's accepted owner chain.
+      // Keep the same area cap and let the copy planner validate every hole.
+      if (widened) damage = widened
+    }
     const regions = copyRegions ?? [damage]
     const contains = (outer:Rect, inner:Rect) => inner.x >= outer.x && inner.y >= outer.y &&
       inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h
     if (!regions.length || regions.length > 2 || regions.some(r =>
       ![r.x,r.y,r.w,r.h].every(Number.isSafeInteger) || r.w <= 0 || r.h <= 0 || !contains(damage,r))) return
-    const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
     let holes = [{left:0,top:0,right:width,bottom:height}]
     for (const {x,y,w,h} of regions) holes = subtract(holes, {left:x,top:y,right:x+w,bottom:y+h})
     const copies: { texture:GPUTexture; x:number; y:number; dstX:number; dstY:number; w:number; h:number }[] = []
@@ -818,7 +843,7 @@ export class ResidentPresenter {
         {texture:target.texture,origin:[c.dstX,c.dstY]},[c.w,c.h])
       this.device.queue.submit([encoder.finish()])
     }catch(error){cancel();throw error}
-    return { cancel, finish:(id:number, pose?:{texture:object;rect:Rect})=>{
+    return { region: damage, cancel, finish:(id:number, pose?:{texture:object;rect:Rect})=>{
       const patch=this.textures.get(id),dst=this.textures.get(target.id),r=patch?.raster
       if(!live||this.disposed||dst?.texture!==target.texture||!patch||patch.linear)return
       const source=pose?.rect??r?.rect

@@ -170,7 +170,7 @@ function isExcludedBuildInput(name) {
 }
 
 export function renderExperiments(env = process.env) {
-  return env.VITE_DESIGN_ADAPTIVE_PAN_TILES === '1' ? ['VITE_DESIGN_ADAPTIVE_PAN_TILES'] : []
+  return ['VITE_DESIGN_ADAPTIVE_PAN_TILES', 'VITE_DESIGN_RIGID_SIBLING_SELECTION'].filter(name => env[name] === '1')
 }
 
 export async function buildInputs(core) {

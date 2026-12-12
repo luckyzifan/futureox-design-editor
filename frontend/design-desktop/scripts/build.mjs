@@ -132,7 +132,9 @@ await Promise.all([
           '--emptyOutDir',
         ],
         path.join(core, 'frontend/design-client'),
-        { env: { ...process.env, VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.length ? '1' : '0',
+        { env: { ...process.env,
+          VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
+          VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
           ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
       )
     })

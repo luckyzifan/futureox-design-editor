@@ -337,6 +337,10 @@ test('a native repair can span skipped revisions on the same lattice when it cov
   const latestOnly = { x: 6, y: 6, w: 6, h: 6 }
   expect(f.presenter.beginViewportRepair(previous, current, contract, view, 16, 16, latestOnly, origin)).toBeUndefined()
   const damage = { x: 4, y: 4, w: 8, h: 8 }
+  const widened = f.presenter.beginViewportRepair(previous, current, contract, view, 16, 16, latestOnly, origin, undefined, false, true)
+  expect(widened?.region).toEqual(damage)
+  widened?.cancel()
+  expect(f.presenter.beginViewportRepair(previous, {}, contract, view, 16, 16, latestOnly, origin, undefined, false, true)).toBeUndefined()
   expect(f.presenter.beginViewportRepair(previous, {}, contract, view, 16, 16, damage, origin)).toBeUndefined()
   const repair = f.presenter.beginViewportRepair(previous, current, contract, view, 16, 16, damage, origin)!
   const rect = { ...damage, x: origin.x + damage.x, y: origin.y + damage.y }

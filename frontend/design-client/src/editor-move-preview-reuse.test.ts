@@ -125,3 +125,44 @@ test('two-layer drag queries reuse fixed topology without enumerating the docume
     editor.cancel()
   } finally { editor.dispose() }
 })
+
+test('one hundred rigid group siblings preserve authored poses, placement and undo', () => {
+  const document = blank(), frame = node('frame', 28, 12, 760, 440), group = node('group', 37, 20, 700, 420)
+  const leaves = Array.from({ length: 104 }, (_, i) =>
+    node(i % 2 ? 'rectangle' : 'ellipse', 12 * (i % 20), 24 * Math.floor(i / 20), 14, 11))
+  frame.children = [group.id]
+  group.children = leaves.map(leaf => leaf.id)
+  document.pages[0].children = [frame.id]
+  document.nodes = Object.fromEntries([frame, group, ...leaves].map(item => [item.id, item]))
+  const ids = group.children.slice(2, 102).reverse()
+  const baseline = new Editor(document), candidate = new Editor(document)
+  try {
+    for (const editor of [baseline, candidate]) { editor.select(ids); editor.begin('Move') }
+    const original = candidate.state.doc
+    for (const [dx, dy] of [[.37, .31], [55.3, 30.8], [-12.08, 4.25]]) {
+      const patches = Object.fromEntries(ids.map(id => {
+        const pose = [...original.nodes[id].transform] as typeof leaves[number]['transform']
+        pose[4] += dx
+        pose[5] += dy
+        return [id, { transform: pose }]
+      }))
+      const move = { ids, point: { x: 40 + dx, y: 50 + dy }, force: false, preserveParent: false }
+      for (const [editor, on] of [[baseline, false], [candidate, true]] as const) {
+        vi.stubEnv('VITE_DESIGN_RIGID_SIBLING_SELECTION', on ? '1' : '')
+        expect(editor.canvasMovePreview(patches, move, true).retainsParents).toBe(true)
+        expect(editor.preview(patches, move)).toBe(true)
+      }
+      expect(candidate.state.doc).toEqual(baseline.state.doc)
+      expect(candidate.state.doc.nodes[group.id]).toBe(original.nodes[group.id])
+    }
+    for (const editor of [baseline, candidate]) expect(editor.commit()?.status).toBe('committed')
+    const settled = candidate.state.doc
+    expect(settled).toEqual(baseline.state.doc)
+    candidate.undo(); expect(candidate.state.doc).toEqual(original)
+    candidate.redo(); expect(candidate.state.doc).toEqual(settled)
+  } finally {
+    vi.unstubAllEnvs()
+    baseline.dispose()
+    candidate.dispose()
+  }
+})

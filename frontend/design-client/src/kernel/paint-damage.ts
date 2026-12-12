@@ -59,11 +59,11 @@ export function paintDamageIntersects(damage: PaintDamage, bounds: PaintRect): b
 
 /** Physical demand for an ordinary, same-camera SDR presentation. Round both
  * edges out and include the neighbours used by integer-centre sampling. */
-export function viewportDamage(damage: PaintDamage, view: { x:number; y:number; zoom:number }, width:number, height:number) {
+export function viewportDamage(damage: PaintDamage, view: { x:number; y:number; zoom:number }, width:number, height:number, rectangleLimit = 32) {
   if (damage.full || !(view.zoom > 0) || ![view.x, view.y, view.zoom].every(Number.isFinite) ||
       ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || width * height > 16_777_216) return
   const rects = paintDamageRects(damage)
-  if (!rects.length || rects.length > 32) return
+  if (!rects.length || rects.length > rectangleLimit) return
   let left = width, top = height, right = 0, bottom = 0
   for (const [x,y,w,h] of rects) {
     if (![x,y,w,h].every(Number.isFinite) || w < 0 || h < 0) return
