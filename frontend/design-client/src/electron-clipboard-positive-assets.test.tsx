@@ -3,6 +3,7 @@
 // Electron native-image conversion, OS clipboard acceptance, or GUI rendering.
 import { afterEach, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
+import { defaultColorSettings } from './color'
 import { blank, node, paint } from './model'
 import { dispatchEditorCommand } from './editor-commands'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
@@ -11,7 +12,7 @@ import { svgSource, targetBounds } from './export'
 const transport = vi.hoisted(() => ({ requests: [] as any[], disposed: 0 }))
 vi.mock('./kernel/client', async importOriginal => {
   const original = await importOriginal<typeof import('./kernel/client')>()
-  const { VectorEngine } = await import('./generated/design-kernel/design_kernel')
+  const { VectorEngine, transcode_export_png } = await import('./generated/design-kernel/design_kernel')
   return { ...original, KernelClient: class {
     async render(doc: unknown, options: any, png: boolean, backend: string) {
       if (!png || backend !== 'cpu' || !options.exportRegion) throw Error('Unexpected export transport request')
@@ -19,7 +20,8 @@ vi.mock('./kernel/client', async importOriginal => {
       const engine = new VectorEngine()
       try {
         engine.load_document(JSON.stringify(doc))
-        const bytes = engine.render_region_png(JSON.stringify({ pageId: options.pageId, ...options.exportRegion, rasterProfile: options.rasterProfile, colorOutput: options.colorOutput })).slice()
+        let bytes = engine.render_region_png(JSON.stringify({ pageId: options.pageId, ...options.exportRegion, rasterProfile: options.rasterProfile, colorOutput: options.colorOutput })).slice()
+        if (options.exportFormat) bytes = transcode_export_png(bytes, options.exportFormat, options.exportRegion.scale).slice()
         return { backend: 'cpu', bytes }
       } finally { engine.free() }
     }
@@ -27,9 +29,15 @@ vi.mock('./kernel/client', async importOriginal => {
   } }
 })
 afterEach(() => { vi.unstubAllGlobals(); transport.requests.length = 0; transport.disposed = 0 })
-function fixture() {
+function fixture(managed = false) {
   const d = blank('Private document'), selected = node('rectangle', 10, 20, 8, 6), unrelated = node('rectangle', 100, 100, 50, 50)
   selected.name = 'Authored red'; selected.fills = [paint('#ff0000')]; selected.strokes = []; selected.effects = []
+  if (managed) {
+    d.schemaVersion = 3
+    d.rasterProfile = 'figma'
+    d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
+    selected.fills = [paint('color(display-p3 0.3 0.5 0.7 / 0.5)')]
+  }
   unrelated.name = 'Private blue'; unrelated.fills = [paint('#0000ff')]
   d.nodes = { [selected.id]: selected, [unrelated.id]: unrelated }; d.pages[0].children = [selected.id, unrelated.id]
   const editor = new Editor(d); editor.select([selected.id]); return { editor, selected, unrelated }
@@ -71,5 +79,22 @@ it('copy-as-png writes real CPU PNG bytes for only the selected region at 2x', a
     } finally { engine.free() }
     expect(payload.svg).toBeUndefined(); expect(editor.state.doc).toBe(before)
     expect(editor.state.version).toBe(version); expect(editor.canUndo).toBe(false)
+  } finally { editor.dispose() }
+})
+
+it('Display P3 clipboard uses tagged 8-bit sRGB without changing the managed document', async () => {
+  const { editor } = fixture(true)
+  const before = editor.authoredDocument
+  const write = vi.fn(async (_payload: { image: string }) => ({ status: 'ok' }))
+  vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { write } } })
+  try {
+    await dispatchEditorCommand(editor, 'copy-as-png')
+    expect(write).toHaveBeenCalledTimes(1)
+    const bytes = Buffer.from(write.mock.calls[0][0].image.split(',')[1], 'base64')
+    expect(bytes[24]).toBe(8)
+    expect(bytes.includes('sRGB')).toBe(true)
+    expect(transport.requests[0].options.colorOutput).toEqual({ space: 'srgb', toneMap: 'clip' })
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
   } finally { editor.dispose() }
 })

@@ -1,7 +1,8 @@
 import { emptySystem } from './design-system'
 import { snapshotParent, snapshotParents } from './page-edit-scope'
-import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
-import { kernelSpatialDocument } from './kernel/picking'
+import { scene, worldMatrix, apply, bounds, boxPoints, type SceneEntry } from './geometry'
+import { stablePixelEdge } from './commands/affine'
+import { kernelSpatialDocument, kernelTextLayout } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
@@ -12,7 +13,7 @@ export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 
 export type ExportTarget = (
   | { kind: 'page'; padding?: number }
-  | { kind: 'selection'; nodeIds: string[] }
+  | { kind: 'selection'; nodeIds: string[]; boundsMode?: 'layer-box' | 'text-ink' }
   | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean }
 ) & { fitTrimmed?: FitTrimmed }
 
@@ -314,6 +315,40 @@ export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget
   if(m[1]===0&&m[2]===0&&m[0]>0&&m[3]>0)
     return {kind:'slice', ...trim, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
   return {kind:'slice', ...trim, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
+}
+
+/** A rotated frame still owns a rectangular clipping viewport. Keep its scale
+ * and dimensions while expressing the output raster or vector in its axes. */
+export function rotatedFrameViewport(frame: DesignNode, matrix: Matrix): { bounds: Bounds; transform: Matrix } | undefined {
+  if (frame.kind !== 'frame' || (matrix[1] === 0 && matrix[2] === 0 && (matrix[0] > 0 || matrix[3] > 0))) return
+  const sx = Math.hypot(matrix[0], matrix[1])
+  const sy = Math.hypot(matrix[2], matrix[3])
+  if (!sx || !sy || !Number.isFinite(sx) || !Number.isFinite(sy)) throw new Error('画框变换不可逆')
+  return {
+    bounds: { x: 0, y: 0, width: stablePixelEdge(frame.width * sx), height: stablePixelEdge(frame.height * sy) },
+    transform: [matrix[0] / sx, matrix[1] / sx, matrix[2] / sy, matrix[3] / sy, matrix[4], matrix[5]],
+  }
+}
+
+export function layerPresetTarget(
+  doc: DesignDocument, node: DesignNode, setting: Pick<ExportSetting, 'includeBoundingBox'>, figmaMode = false,
+): ExportTarget {
+  if (node.kind === 'slice') return sliceExportTarget(doc, node.id)
+  const boundsMode = setting.includeBoundingBox ? 'layer-box' : figmaMode && node.kind === 'text' ? 'text-ink' : undefined
+  return { kind: 'selection', nodeIds: [node.id], ...(boundsMode ? { boundsMode } : {}) }
+}
+
+export function selectionViewport(
+  node: DesignNode, entry: SceneEntry, mode?: Extract<ExportTarget, { kind: 'selection' }>['boundsMode'],
+): Bounds | undefined {
+  if (mode === 'layer-box')
+    return bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(entry.matrix, point)))
+  if (mode === 'text-ink' && node.kind === 'text') {
+    const ink = kernelTextLayout(node).bounds
+    if (ink && ink.width > 0 && ink.height > 0)
+      return bounds(boxPoints(ink).map(point => apply(entry.matrix, point)))
+  }
+  return rotatedFrameViewport(node, entry.matrix)?.bounds
 }
 export function orderedSketchMask(n: DesignNode) {
   return n.mask && (n.maskType === 'shape' || n.maskType === 'alpha' && !!n.maskChain)

@@ -53,13 +53,19 @@ fn export_settings_impl(value: &Value, allow_absolute: bool) -> (Vec<ExportSetti
                 return None;
             }
             Some((
-                ExportSetting { id: format!("fig-export-{raw_index}"), format: format.into(), scale, suffix: suffix.into() },
+                ExportSetting {
+                    id: format!("fig-export-{raw_index}"),
+                    format: format.into(),
+                    scale,
+                    suffix: suffix.into(),
+                    include_bounding_box: item["useAbsoluteBounds"].as_bool().filter(|value| *value),
+                },
                 abs_entry,
             ))
         })();
-        // Format, scale and suffix are the executable preset. Options that
+        // These fields are the executable preset. Other options that
         // change the exported file must stay incomplete instead of looking done.
-        incomplete |= parsed.is_none() || item["useAbsoluteBounds"] == true || item["contentsOnly"] == false ||
+        incomplete |= parsed.is_none() || item.get("useAbsoluteBounds").is_some_and(|value| !value.is_boolean()) || item["contentsOnly"] == false ||
             item.get("colorProfile").is_some_and(|p| p != "DOCUMENT") ||
             item["svgOutlineText"] == true || item["svgAnimated"] == true ||
             item["svgForceStrokeMasks"] == true || item["svgDataName"] == true ||

@@ -10,7 +10,7 @@ import {
   type AllAssetTask,
 } from './all-assets-plan'
 import { createExportSession, exportImage, type ExportSession } from './export'
-import { fitSketchExport, layerExportColorOutput, sliceExportTarget } from './export-metadata'
+import { fitSketchExport, layerExportColorOutput, layerPresetTarget } from './export-metadata'
 import type { DesignDocument } from './model'
 
 export type AllAssetEncoded = { bytes: Uint8Array; width?: number; height?: number }
@@ -98,8 +98,7 @@ export async function encodeAllAssetTask(
   if (!node) throw new Error('图层不存在')
   if (task.format === 'eps' || task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
-  const target = fitSketchExport(node.kind === 'slice' ? sliceExportTarget(document, node.id)
-    : { kind: 'selection', nodeIds: [node.id] }, task.absoluteSize, remainingPixels)
+  const target = fitSketchExport(layerPresetTarget(document, node, task), task.absoluteSize, remainingPixels)
   const colorOutput = layerExportColorOutput(document, node.id, encoding)
   const asset = session
     ? await session.exportImage(task.pageId, format, task.scale, colorOutput, target)

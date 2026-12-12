@@ -70,11 +70,11 @@ export function figExportSettings(value: unknown, allowAbsolute = false): {
       return
     }
     const outIndex = settings.length
-    settings.push({ id: `fig-export-${rawIndex}`, format, scale, suffix })
+    const includeBoundingBox = item.useAbsoluteBounds === true
+    settings.push({ id: `fig-export-${rawIndex}`, format, scale, suffix, ...(includeBoundingBox ? { includeBoundingBox } : {}) })
     if (absEntry) retainedFields.push({ index: outIndex, fields: absEntry })
-    // Format, scale and suffix are the executable preset. Options that change
-    // the exported file must stay incomplete instead of looking done.
-    incomplete ||= item.useAbsoluteBounds === true || item.contentsOnly === false ||
+    // Preserve the incomplete marker for options this exporter cannot execute.
+    incomplete ||= (item.useAbsoluteBounds !== undefined && typeof item.useAbsoluteBounds !== 'boolean') || item.contentsOnly === false ||
       (item.colorProfile !== undefined && item.colorProfile !== 'DOCUMENT') ||
       item.svgOutlineText === true || item.svgAnimated === true ||
       item.svgForceStrokeMasks === true || item.svgDataName === true ||

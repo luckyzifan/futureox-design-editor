@@ -514,6 +514,7 @@ export interface KernelPdfBookPageSpec {
   height: number
   background?: string | null
   rasterPngDataUri?: string | null
+  worldToPage?: Matrix
 }
 export function kernelPdfVectorPages(
   document: DesignDocument,
@@ -545,6 +546,7 @@ export function kernelTranscodeExportPngWithQuality(
   }
   return new Uint8Array(transcode_export_png_with_quality(png, format, scale, normalized))
 }
+
 export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Array }) {
   return initialization.run(async (lease) => {
     // The packaged NotoSansSC.ttf is 17,772,300 bytes; retain bounded headroom.

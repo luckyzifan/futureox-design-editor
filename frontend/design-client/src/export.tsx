@@ -10,11 +10,11 @@ import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
 import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
-import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
+import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
-import { maskChild, container, type DesignDocument, type Bounds, type Paint } from './model'
+import { maskChild, container, type DesignDocument, type Bounds, type Matrix, type Paint } from './model'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -176,13 +176,21 @@ function closeVectorExportSnapshot(shifted: DesignDocument, repeatedVisual: bool
   }
   if (rewritten) shifted.nodes = next
 }
-function projectSlice(doc: DesignDocument, pageId: string, target: ExportTarget): DesignDocument {
-  if(target.kind!=='slice'||!target.transform)return doc
-  const matrix=inverse(target.transform),page=doc.pages.find(p=>p.id===pageId)
-  if(!page)throw new Error('切片页面不存在')
+function projectExportAxes(doc: DesignDocument, pageId: string, transform: Matrix): DesignDocument {
+  const matrix=inverse(transform),page=doc.pages.find(p=>p.id===pageId)
+  if(!page)throw new Error('导出页面不存在')
   const nodes={...doc.nodes}
   for(const id of page.children)nodes[id]={...nodes[id],transform:multiply(matrix,nodes[id].transform)}
   return {...doc,nodes}
+}
+
+function exportAxes(doc: DesignDocument, pageId: string, target: ExportTarget) {
+  if (target.kind === 'slice') return target
+  if (target.kind !== 'selection' || target.nodeIds.length !== 1 || target.boundsMode === 'layer-box') return
+  const frame = doc.nodes[target.nodeIds[0]]
+  if (frame?.kind !== 'frame') return
+  const axes = rotatedFrameViewport(frame, worldMatrix(doc, frame.id))
+  return axes && scene(doc, pageId).some(entry => entry.id === frame.id) ? axes : undefined
 }
 
 /** Page presentation retains its explicit historical 40-unit margin. */
@@ -402,6 +410,10 @@ function targetBoundsWithCache(
     const matched = ids.size === 1
       ? bySourceId.get(target.nodeIds[0])!
       : [...ids].flatMap((id) => bySourceId.get(id)!)
+    if (matched.length === 1) {
+      const viewport = selectionViewport(spatialDoc.nodes[matched[0].id], matched[0], target.boundsMode)
+      if (viewport) return viewport
+    }
     return unionBounds(
       matched
         .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(spatialDoc, id))))
@@ -412,6 +424,10 @@ function targetBoundsWithCache(
   const entries = scene(spatialDoc, pageId).filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
   if (new Set(entries.map((e) => repeatSourceId(spatialDoc, e.id))).size !== ids.size)
     throw new Error('请选择当前页面的 1–1000 个可见图层')
+  if (entries.length === 1) {
+    const viewport = selectionViewport(spatialDoc.nodes[entries[0].id], entries[0], target.boundsMode)
+    if (viewport) return viewport
+  }
   return unionBounds(
     entries
       .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(spatialDoc, id))))
@@ -548,8 +564,9 @@ function svgSourceFromAuthored(
     !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])
   let doc: DesignDocument
   ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
-  doc = projectSlice(doc, pageId, target)
-  let b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  const axes = exportAxes(doc, pageId, target)
+  if (axes?.transform) doc = projectExportAxes(doc, pageId, axes.transform)
+  let b = axes?.transform && target.kind !== 'slice' ? axes.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)
   const clip = sketchSiblingClip(doc, target)
   if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
@@ -583,22 +600,24 @@ function svgSourceFromAuthored(
   }
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
-  const localOrigin = trim || !!clip
+  const localOrigin = target.kind === 'selection' || trim || !!clip
+  const translateOrigin = trim || !!clip || target.kind === 'selection' && (b.x !== 0 || b.y !== 0)
+  const dimension = (value: number) => target.kind === 'selection' ? Number(value.toPrecision(10)) : value
   const ramps=allowCompatibleRamps ? compatibleRamps(doc,doc.pages.find(page=>page.id===pageId)!.children) : undefined
   const issues=svgIssues(doc,pageId,ramps)
   if (ramps && issues.length)throw new Error(`SVG 暂不能保留${issues.join('、')}`)
   const source = renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      width={b.width * scale}
-      height={b.height * scale}
-      viewBox={`${localOrigin ? 0 : b.x} ${localOrigin ? 0 : b.y} ${b.width} ${b.height}`}
+      width={dimension(b.width * scale)}
+      height={dimension(b.height * scale)}
+      viewBox={`${localOrigin ? 0 : b.x} ${localOrigin ? 0 : b.y} ${dimension(b.width)} ${dimension(b.height)}`}
       colorInterpolation="sRGB"
     >
       <title>{doc.name}</title>
       {ramps && <desc>Perceptual gradients use an sRGB vector approximation. The stop interpolation error is bounded by 0.5/255 per RGB component before rendering.</desc>}
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
-      {localOrigin ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/></g>
+      {translateOrigin ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/></g>
         : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/>}
     </svg>,
   )
@@ -628,6 +647,7 @@ export type RasterExportAsset = {
   height: number
   scale: number
 }
+type RasterExportFormat = 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' | 'clipboard-png'
 
 export type VectorPdfExportAsset = {
   name: string
@@ -669,7 +689,7 @@ export type ExportSession = {
     scales: number[],
     target?: ExportTarget,
     colorOutput?: import('./color').ColorOutput,
-    format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic',
+    format?: RasterExportFormat,
     pageRegion?: Bounds,
     figmaTarget?: FigmaPngTarget,
   ) => Promise<RasterExportAsset[]>
@@ -683,7 +703,7 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
     const t = target.transform ? target.transform.join(',') : ''
     return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}`
   }
-  return `sel:${pageId}:${target.nodeIds.join('\0')}`
+  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}`
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
@@ -696,7 +716,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   let prepared: { source: DesignDocument; authored: DesignDocument; repeatedVisual: boolean } | undefined
   let kernel: KernelClient | undefined
   const materialCache = new Map<string, ReturnType<typeof kernelSpatialRasterDocument>>()
-  const sliceProjections = new WeakMap<DesignDocument, Map<string, DesignDocument>>()
+  const axisProjections = new WeakMap<DesignDocument, Map<string, DesignDocument>>()
   const sessionScenes = new WeakMap<DesignDocument, Map<string, PageSceneIndex>>()
   const rasterTargetCache = new Map<
     string,
@@ -742,17 +762,17 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     return kernel
   }
 
-  const cachedProjectSlice = (baseDoc: DesignDocument, pageId: string, target: ExportTarget): DesignDocument => {
-    if (target.kind !== 'slice' || !target.transform) return baseDoc
-    const key = `${pageId}:${target.transform.join(',')}`
-    let byKey = sliceProjections.get(baseDoc)
+  const cachedProjectAxes = (baseDoc: DesignDocument, pageId: string, transform?: Matrix): DesignDocument => {
+    if (!transform) return baseDoc
+    const key = `${pageId}:${transform.join(',')}`
+    let byKey = axisProjections.get(baseDoc)
     if (!byKey) {
       byKey = new Map()
-      sliceProjections.set(baseDoc, byKey)
+      axisProjections.set(baseDoc, byKey)
     }
     let projected = byKey.get(key)
     if (!projected) {
-      projected = projectSlice(baseDoc, pageId, target)
+      projected = projectExportAxes(baseDoc, pageId, transform)
       byKey.set(key, projected)
     }
     return projected
@@ -774,7 +794,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       throw new Error('请选择 1–16 个不重复的导出倍率')
     if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
     const { authored } = await ensurePrepared()
-    const isPng = format === 'png'
+    const clipboardPng = format === 'clipboard-png'
+    if (clipboardPng && (colorOutput?.space !== 'srgb' || colorOutput.toneMap !== 'clip'))
+      throw new Error('Clipboard PNG requires explicit sRGB encoding')
+    const isPng = format === 'png' || clipboardPng
     if (figmaTarget && (!isPng || authored.colorManagement))
       throw new Error('Figma reference targets require an unmanaged PNG export')
     const targetProfile = figmaTarget === 'browser' ? 'figmaBrowser' : figmaTarget === 'mcp' ? 'figmaMcp' : undefined
@@ -795,11 +818,13 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const projected = materialView?.geometry ?? kernelSpatialDocument(authored)
       const spatialProfile = isPng ? spatialPngProfile(authored, projected, pageId, target) : undefined
       let { doc: exportDoc, target: resolvedTarget } = repeatExport(projected, target)
-      exportDoc = cachedProjectSlice(exportDoc, pageId, resolvedTarget)
+      const axes = exportAxes(exportDoc, pageId, resolvedTarget)
+      exportDoc = cachedProjectAxes(exportDoc, pageId, axes?.transform)
       const renderInput = materialView
-        ? cachedProjectSlice(materialView.document, pageId, resolvedTarget)
+        ? cachedProjectAxes(materialView.document, pageId, axes?.transform)
         : exportDoc
-      const rawBounds = pageRegion ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
+      const frameBounds = resolvedTarget.kind === 'selection' ? axes?.bounds : undefined
+      const rawBounds = pageRegion ?? frameBounds ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
       const box = pageRegion ? rawBounds : (isPng ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
       resolved = { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box }
       if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
@@ -841,16 +866,17 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           grid: false,
           rasterProfile: targetProfile ?? spatialProfile,
           colorOutput,
-          ...(isPng ? {} : { exportFormat: format }),
+          ...(format === 'png' ? {} : { exportFormat: format }),
         },
         true,
         'cpu',
       )
       assertActive()
       if (result.backend !== 'cpu') throw new Error('PNG 导出必须使用 CPU 内核')
+      const extension = format === 'jpeg' ? 'jpg' : clipboardPng ? 'png' : format
       assets.push({
-        name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${format === 'jpeg' ? 'jpg' : format}`,
-        blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${format}` }),
+        name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${extension}`,
+        blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` }),
         backend: 'cpu',
         width: result.exportSize?.width ?? plan.width,
         height: result.exportSize?.height ?? plan.height,
@@ -874,7 +900,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     }
     let doc: DesignDocument
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
-    doc = cachedProjectSlice(doc, pageId, target)
+    const axes = exportAxes(doc, pageId, target)
+    doc = cachedProjectAxes(doc, pageId, axes?.transform)
     const issues = pdfVectorIssues(doc, pageId, target)
     if (issues.includes('扩展 sRGB 预览'))
       throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
@@ -884,7 +911,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
-    const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+    const frameBounds = target.kind === 'selection' ? axes?.bounds : undefined
+    const viewport = frameBounds ?? targetBoundsWithCache(doc, pageId, target, sessionScenes)
     const clip = sketchSiblingClip(doc, target)
     const box = clip && clip !== 'complex' ? clippedSiblingBounds(viewport, clip) : viewport
     const width = Math.round(box.width),
@@ -1021,7 +1049,7 @@ export async function exportPngBatch(
 export async function exportRasterBatch(
   doc: DesignDocument, pageId: string, scales: number[], target: ExportTarget = { kind: 'page' },
   colorOutput?: import('./color').ColorOutput, signal?: AbortSignal,
-  format: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' = 'png',
+  format: RasterExportFormat = 'png',
   pageRegion?: Bounds,
   figmaTarget?: FigmaPngTarget,
 ) {

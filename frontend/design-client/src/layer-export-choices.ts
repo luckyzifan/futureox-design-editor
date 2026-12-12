@@ -11,6 +11,13 @@ export const FIGMA_LAYER_EXPORT_FORMATS = [
   'png', 'jpeg', 'svg', 'pdf',
 ] as const satisfies readonly ExportSetting['format'][]
 
+/** The FIG preset keeps its existing PDF wire value. Figma's inspector uses
+ * the vector exporter with its existing fidelity and raster fallback checks. */
+export function layerExportEncoder(format: ExportSetting['format'], figmaMode: boolean) {
+  if (format === 'pdf' && figmaMode) return 'pdf-vector'
+  return format === 'jpg' ? 'jpeg' : format
+}
+
 export function layerExportFormatOptions(
   figmaMode: boolean,
   current: ExportSetting['format'],

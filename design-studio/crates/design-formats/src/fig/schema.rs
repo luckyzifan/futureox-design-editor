@@ -34,6 +34,7 @@ pub const OPEN_TYPE_FEATURES: [&str; 229] = [
 struct ExportSchemaFeatures {
     extended_text: bool,
     open_type: bool,
+    export_bounds: bool,
     internal_pages: bool,
     spatial_3d: bool,
     progressive_blur: bool,
@@ -46,6 +47,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
     let ExportSchemaFeatures {
         extended_text,
         open_type,
+        export_bounds,
         internal_pages,
         spatial_3d,
         progressive_blur,
@@ -1271,6 +1273,13 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
 
     // Keep all existing type and field numbers. The optional definitions
     // below match the schema in figma-materials-native-2026-10-08.fig.
+    if export_bounds {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "ExportSettings")
+            .expect("ExportSettings schema");
+        fields.push(("useAbsoluteBounds", "bool", false));
+    }
     if extended_text {
         raw.push((
             "TextWrapStyle",
@@ -1587,6 +1596,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                     type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
                     array,
                     ordinal: match (name, fname) {
+                        ("ExportSettings", "useAbsoluteBounds") => 9,
                         ("NodeChange", "backgroundEnabled") => 116,
                         ("NodeChange", "backgroundOpacity") => 117,
                         ("NodeChange", "internalOnly") => 142,
@@ -1724,6 +1734,11 @@ pub fn encode_snapshot(
             || n.get("transform3d").is_some()
             || n.get("transformOrigin").is_some()
     });
+    let export_bounds = node_changes.iter().any(|n| {
+        n["exportSettings"].as_array().is_some_and(|settings| {
+            settings.iter().any(|setting| setting.get("useAbsoluteBounds").is_some())
+        })
+    });
     let progressive_blur = node_changes.iter().any(|n| {
         n.get("effects")
             .and_then(Value::as_array)
@@ -1754,6 +1769,7 @@ pub fn encode_snapshot(
     let types = build_export_schema(ExportSchemaFeatures {
         extended_text,
         open_type,
+        export_bounds,
         internal_pages: has_internal_page,
         spatial_3d,
         progressive_blur,
@@ -1785,6 +1801,7 @@ mod schema_ordinals {
         let types = build_export_schema(ExportSchemaFeatures {
             extended_text: true,
             open_type: true,
+            export_bounds: true,
             internal_pages: true,
             spatial_3d: false,
             progressive_blur: true,
@@ -1859,10 +1876,12 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "strokeSeed"), 482);
         assert_eq!(ordinal("ComponentPropType", "SLOT"), 7);
         assert_eq!(ordinal("ComponentPropNodeField", "SLOT_CONTENT_ID"), 4);
+        assert_eq!(ordinal("ExportSettings", "useAbsoluteBounds"), 9);
 
         for ty in build_export_schema(ExportSchemaFeatures {
             extended_text: true,
             open_type: true,
+            export_bounds: true,
             internal_pages: true,
             spatial_3d: true,
             progressive_blur: true,

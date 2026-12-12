@@ -322,7 +322,7 @@ export type KernelOptions = {
   /** Worker-derived quality bit; overwritten from renderIntent on receipt. */
   interactiveEffects?: boolean
   checkerboard?: boolean
-  exportFormat?: 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic'
+  exportFormat?: 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' | 'clipboard-png'
   /** Exact interactive presentation may tile an oversized target without reducing density. */
   livePreview?: boolean
   /** Optional bounded four-sample viewport; unsupported scenes retain tiles. */

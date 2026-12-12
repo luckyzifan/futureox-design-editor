@@ -2240,11 +2240,15 @@ impl<'a> FigExporter<'a> {
                     } else {
                         json!({ "type": "CONTENT_SCALE", "value": es.scale })
                     };
-                    Some(json!({
+                    let mut setting = json!({
                         "suffix": es.suffix,
                         "imageType": img_type,
                         "constraint": constraint,
-                    }))
+                    });
+                    if es.include_bounding_box == Some(true) {
+                        setting["useAbsoluteBounds"] = Value::Bool(true);
+                    }
+                    Some(setting)
                 })
                 .collect();
             if !exps.is_empty() {

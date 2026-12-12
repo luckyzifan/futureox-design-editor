@@ -217,7 +217,7 @@ export function sketchSelectionCommands(editor: Editor) {
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
   'copy', 'paste', 'paste-to-replace',
-  'copy-as-svg', 'copy-as-png', 'copy-link', 'copy-properties', 'paste-properties',
+  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-link', 'copy-properties', 'paste-properties',
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
   'group', 'frame-selection', 'ungroup', 'rename', 'convert-section',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
@@ -447,11 +447,12 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     available.set(command, {
       command, group, label: locale === 'en' ? en : zh,
       shortcut: shortcutLabel(command, { ...context, uiMode }),
-      disabled: (command === 'paste' || command === 'copy-link' ? disabled : !editable) || !allowed,
+      disabled: (command === 'paste' || command === 'copy-link' || command === 'copy-as-css' ? disabled : !editable) || !allowed,
     })
   }
   addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
   addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
+  addFigma('copy-as-css', '复制为 CSS', 'Copy as CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
   if (single && container(single)) addFigma('suggest-auto-layout', '建议自动布局…', 'Suggest auto layout', true, 'layout')
   if (single && componentSourceId(editor.state.doc, single.id, editor.parentMap()))
     addFigma('go-to-main-component', '定位主组件', 'Go to main component', true, 'component')
