@@ -1,8 +1,9 @@
 import { keyboardNudgeActive } from './keyboard-nudge-gesture'
 import { nudgePreference } from './nudge-preference'
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
-import { allParents } from './geometry'
+import { container, type DesignDocument } from './model'
+import { allParents, worldMatrix } from './geometry'
+import { interfacePreference } from './interface-preference'
 import { propertyUnits } from './property-units'
 import { excludeSelectionAncestors, interactivePath, marqueeScope } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
@@ -24,19 +25,33 @@ export function isDimensionNudgeCommand(command: string): command is DimensionNu
   return Object.hasOwn(dimensionNudges, command)
 }
 
+export function canResizeKeepingContents(editor: Editor, command: DimensionNudgeCommand): boolean {
+  if (editableFrameCrop(editor)) return true
+  if (dimensionNudges[command].large) return false
+  const ids = editor.topSelection()
+  return ids.length > 0 && ids.every(id => {
+    const node = editor.state.doc.nodes[id]
+    return node && !container(node) && !node.children.length && !node.instance &&
+      !node.instanceOrigin && !node.component && !node.componentSet
+  })
+}
+
 /** Keyboard dimensions share the Inspector/canvas resize contract. Compute all
  * values against one immutable snapshot before publishing a single history step.
  * This is per-layer sizing, not Scale-tool stretching or a multi-box transform. */
 export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudgeCommand, ownedGesture = false, preserveFrameContents = false): void {
   if (editor.state.busy || (editor.interactionActive && !(ownedGesture && keyboardNudgeActive(editor))) || !['select', 'scale'].includes(editor.state.tool)) return
   const crop = preserveFrameContents || editor.state.frameCrop ? editableFrameCrop(editor) : undefined
-  if (preserveFrameContents && !crop) return
+  if (preserveFrameContents && !crop && !canResizeKeepingContents(editor, command)) return
   const { axis, direction, large } = dimensionNudges[command]
   const preference = nudgePreference.getSnapshot()
   const delta = direction * (large ? preference.big : preference.small)
-  const document = editor.state.doc, parents = editor.parentMap()
+  const { doc: document, page, selection } = editor.state
+  const parents = editor.parentMap(document)
+  const inactive = new Set(selection.filter(id =>
+    document.nodes[id] && !interactivePath(document, page, id, false, parents).length))
   const edits = new Map(editor.topSelection().flatMap(id => {
-    if (!interactivePath(document, editor.state.page, id, false, parents).length) return []
+    if (inactive.has(id)) return []
     const node = document.nodes[id], units = propertyUnits(document, id, parents)
     const current = selectionMetric(node, axis, document, units)
     // Match the existing dimension fields' representable range. Degenerate
@@ -46,15 +61,28 @@ export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudge
     return value === current ? [] : [[id, { value, units }] as const]
   }))
   if (!edits.size) return
+  // Resolved layout may affect a selected descendant or sibling even when the
+  // edit plan targets only interactive layers. Preserve both data and pose.
+  const protectedLayers = Array.from(inactive, id => ({ id, pose: worldMatrix(document, id, parents) }))
+  const admitResolved = protectedLayers.length ? (resolved: DesignDocument) => {
+    const afterParents = editor.parentMap(resolved)
+    if (protectedLayers.some(({ id, pose }) => resolved.nodes[id] !== document.nodes[id] ||
+        worldMatrix(resolved, id, afterParents).some((value, index) => value !== pose[index]))) {
+      throw new Error(interfacePreference.getSnapshot().locale === 'en'
+        ? 'Resizing would affect a locked or hidden layer in the selection'
+        : '尺寸变更会影响选中的锁定或隐藏图层')
+    }
+  } : undefined
   editor.update([...edits.keys()], (node, draft) => {
     const { value, units } = edits.get(node.id)!
-    resizeNodeDimension(node, axis, value, document, units)
+    const anchor = preserveFrameContents && !crop ? node.constraints ?? 0 : 0
+    resizeNodeDimension(node, axis, value, document, units, anchor)
     if (node.id === crop) {
       const { transform, width, height } = node
       const patches = frameCropPatches(document, node.id, { transform, width, height })
       for (const id of node.children) if (patches[id]) Object.assign(draft.nodes[id], patches[id])
     }
-  }, '键盘调整图层尺寸')
+  }, '键盘调整图层尺寸', undefined, false, admitResolved)
 }
 
 /** Figma toggles rulers with ⇧R; the Sketch Mac app uses ⌃R. ⇧R stays valid in
