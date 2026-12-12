@@ -1,4 +1,6 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
+import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
+import { sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, Orbit } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { useId, useState } from 'react'
@@ -125,6 +127,7 @@ export function ComponentPanel({
     </datalist>}
   </div>
   const masters = Object.values(d.nodes).filter(n => n.component)
+  const allowedProperty = sketch && source ? sketchSourcePropertyFilter(d, source) : () => true
   return (
     <section className="component-panel">
       {!(sketch && target?.instance && source) && <h3>
@@ -138,6 +141,7 @@ export function ComponentPanel({
       {sketch && editableSet && <VariantPropertyButton editor={editor} owner={editableSet}/>}
       {n.component && (
         <>
+          {sketch && <SketchSourceOverrideSettings editor={editor} sources={[n]} />}
           <div className="component-actions">
             <button onClick={() => editor.insertComponent(n.id)}>{tr('创建实例')}</button>
             <button onClick={() => editor.addVariant(n.id)}>{tr('添加变体')}</button>
@@ -295,7 +299,7 @@ export function ComponentPanel({
               </select>
             </label>
           })}
-          {Object.entries(sourceProps).map(([id, p]) => (
+          {Object.entries(sourceProps).filter(([, property]) => allowedProperty(property)).map(([id, p]) => (
             <div className="component-property" key={id}>
               <ValueInput
                 label={locale === 'en' ? `Instance ${p.name}` : `实例 ${p.name}`}
