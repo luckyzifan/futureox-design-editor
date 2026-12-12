@@ -2,7 +2,10 @@
 //! Old FGPK JSON/image-table variants are replaced by one FGSC protocol.
 //! Pose requests may wrap that packet in an FGSZ LZ4 envelope. The decoded
 //! scene stays the FGSC payload; compression never changes geometry.
-use super::{GpuPath, GpuScene, Paint, frame_wire};
+use super::{
+    GpuPath, GpuScene, Paint, frame_wire,
+    scene_plan::{FlatScene, ScenePlan},
+};
 use serde::Serialize;
 use std::{
     borrow::Borrow,
@@ -160,7 +163,81 @@ fn read_le_u32(buf: &[u8], offset: usize) -> Option<u32> {
         buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
     ))
 }
+/// Only the native launch environment may opt in. Receiver fields never
+/// select the experiment, and an unscoped packet has no plan cache.
+fn flat_scene_plan_enabled() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var("CORE_NATIVE_FLAT_SCENE_PLAN").as_deref() == Ok("1"))
+    }
+    #[cfg(target_arch = "wasm32")]
+    false
+}
+
+struct FlatPlan {
+    roots: Vec<String>,
+    order: Vec<String>,
+    bytes: Arc<[u8]>,
+    charge: usize,
+}
+
+impl FlatPlan {
+    fn new(roots: Vec<String>, order: Vec<String>, bytes: Arc<[u8]>) -> Self {
+        // The plan payload shares the Arc already charged with the frame.
+        let charge = [&roots, &order]
+            .into_iter()
+            .fold(size_of::<Self>(), |sum, ids| {
+                let slots = ids.capacity().saturating_mul(size_of::<String>());
+                ids.iter().fold(sum.saturating_add(slots), |bytes, id| {
+                    bytes.saturating_add(id.capacity())
+                })
+            });
+        Self {
+            roots,
+            order,
+            bytes,
+            charge,
+        }
+    }
+}
+
+enum PacketPlan {
+    Built { plan: ScenePlan, flat: bool },
+    Reused(Box<FlatPlan>),
+}
+
+impl PacketPlan {
+    fn prepare(scene: &GpuScene, flat: bool, previous: Option<Box<FlatPlan>>) -> Self {
+        if flat {
+            let previous = previous.filter(|plan| plan.roots == scene.roots);
+            let order = previous.as_ref().map(|plan| plan.order.as_slice());
+            if let Some((scene, same_order)) = FlatScene::classify(scene, order) {
+                if same_order && let Some(plan) = previous {
+                    return Self::Reused(plan);
+                }
+                return Self::Built {
+                    plan: scene.plan(),
+                    flat: true,
+                };
+            }
+        }
+        Self::Built {
+            plan: scene.scene_plan(),
+            flat: false,
+        }
+    }
+
+    fn source_order(&self) -> Result<&[String], String> {
+        match self {
+            Self::Built { plan, .. } => plan.source_order.as_deref().map_err(Clone::clone),
+            Self::Reused(plan) => Ok(&plan.order),
+        }
+    }
+}
+
 struct EncodedFrame {
+    flat_plan: Option<Box<FlatPlan>>,
     key: StaticRequest,
     prefix: Vec<u8>,
     resources: Vec<(u32, u8, Arc<[u8]>)>,
@@ -834,6 +911,12 @@ fn append_resource(bytes: &mut Vec<u8>, id: u32, kind: u8, data: &[u8]) -> Resul
     Ok(())
 }
 impl EncodedFrame {
+    fn discard_flat_plan(&mut self) {
+        if let Some(plan) = self.flat_plan.take() {
+            self.charge -= plan.charge;
+        }
+    }
+
     fn emit(&self, ranges: &[(u32, u32)]) -> Result<Vec<u8>, String> {
         crate::render_cancellation::checkpoint()?;
         // A cached prefix always has a zero payload header. One covering ACK
@@ -908,6 +991,8 @@ pub(crate) struct FrameSceneContext {
     image_allocation_hits: u64,
     image_transfer_hits: u64,
     cached: Option<EncodedFrame>,
+    flat_plan_enabled: bool,
+    flat_plan_hits: u64,
     pending_request: Option<StaticRequest>,
     compilations: u64,
     reuses: u64,
@@ -953,6 +1038,11 @@ impl FrameSceneContext {
     pub(crate) fn limit_retention(&mut self, limit: Option<usize>) {
         self.retention_limit = limit;
         let limit = self.limit();
+        if self.bytes() > limit
+            && let Some(frame) = &mut self.cached
+        {
+            frame.discard_flat_plan();
+        }
         while self.bytes() > limit && !self.source_history.is_empty() {
             self.evict_source_frame();
         }
@@ -1043,6 +1133,8 @@ impl FrameSceneContext {
         let Some(mut frame) = self.cached.take() else {
             return;
         };
+        // A source replay entry only emits its already encoded packet.
+        frame.discard_flat_plan();
         frame.authored_nodes = authored_nodes;
         frame.resolved_nodes = resolved_nodes;
         // replace the projection-local epoch with the complete source lineage;
@@ -1063,7 +1155,7 @@ impl FrameSceneContext {
         self.source_history.push_back(frame);
     }
     pub(crate) fn stats(&self) -> serde_json::Value {
-        serde_json::json!({"compilations":self.compilations,"sameRequestHits":self.reuses,"semanticHits":self.semantic_hits,"semanticBytes":self.semantic_bytes,"bytes":self.bytes(),"limit":self.limit(),"limitSource":"trusted-host-memory",
+        let mut stats = serde_json::json!({"compilations":self.compilations,"sameRequestHits":self.reuses,"semanticHits":self.semantic_hits,"semanticBytes":self.semantic_bytes,"bytes":self.bytes(),"limit":self.limit(),"limitSource":"trusted-host-memory",
             "imageAllocationHits":self.image_allocation_hits,"imageTransferHits":self.image_transfer_hits,
             "sourceReplayHits":self.source_history_hits,"sourceReplayEntries":self.source_history.len(),"sourceReplayBytes":self.source_history_bytes,
             "packet":{"compileMs":self.packet_compile_ms,"encodeMs":self.packet_encode_ms,"sceneBytes":self.packet_scene_bytes,"wireBytes":self.packet_wire_bytes,
@@ -1071,7 +1163,11 @@ impl FrameSceneContext {
                 "curveSentBytes":self.packet_curve_sent_bytes,"curveOmittedBytes":self.packet_curve_omitted_bytes,
                 "vertexBytes":self.packet_vertex_bytes,"curveResourceBytes":self.packet_curve_sent_bytes,
                 "nodeResourceBytes":self.packet_node_resource_bytes,"imageResourceBytes":self.packet_image_resource_bytes,
-                "planResourceBytes":self.packet_plan_resource_bytes,"resourceBytes":self.packet_resource_bytes}})
+                "planResourceBytes":self.packet_plan_resource_bytes,"resourceBytes":self.packet_resource_bytes}});
+        if self.flat_plan_enabled {
+            stats["flatPlanHits"] = self.flat_plan_hits.into();
+        }
+        stats
     }
     fn reuse(
         &mut self,
@@ -1107,6 +1203,7 @@ impl FrameSceneContext {
             *self = Self {
                 scope: scope.into(),
                 binding,
+                flat_plan_enabled: !scope.is_empty() && flat_scene_plan_enabled(),
                 ..Self::default()
             }
         }
@@ -1386,7 +1483,7 @@ impl FrameSceneContext {
         request: Option<&serde_json::Value>,
         revision: u64,
     ) -> Result<Vec<u8>, String> {
-        self.encode_with_curves(scene, request, revision, &[])
+        self.encode_with_curves(scene, request, revision, &[], None)
     }
     fn encode_with_curves(
         &mut self,
@@ -1394,6 +1491,7 @@ impl FrameSceneContext {
         request: Option<&serde_json::Value>,
         revision: u64,
         previous_curves: &[u32],
+        previous_plan: Option<Box<FlatPlan>>,
     ) -> Result<Vec<u8>, String> {
         let shared = request.and_then(|r| r.get("prepareViewport")).is_some();
         // Borrow semantic fields; a large ACK must never be cloned only to be
@@ -1418,6 +1516,7 @@ impl FrameSceneContext {
         let ranges = acknowledged_ranges(&self.scope, request)?;
         let mut cache_key = self.pending_request.take();
         let cache_limit = self.limit();
+        let flat_plan = self.flat_plan_enabled && cache_key.is_some();
         let mut resources = Vec::new();
         let mut resource_charge = 0usize;
         let mut pending_resources = Vec::new();
@@ -1456,7 +1555,7 @@ impl FrameSceneContext {
                 false
             }
         });
-        let plan = scene.scene_plan();
+        let plan = PacketPlan::prepare(&scene, flat_plan, previous_plan);
         let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request) {
             curve_partition(&scene)
         } else {
@@ -1522,7 +1621,7 @@ impl FrameSceneContext {
         // A container's identity includes every compiled child, including
         // empty/cull transitions. Its own paint/program equality alone cannot
         // certify a retained subtree after a descendant edit.
-        let order = plan.source_order.as_ref().map_err(Clone::clone)?;
+        let order = plan.source_order()?;
         let mut node_resources = Vec::with_capacity(order.len());
         let mut source_ids = HashMap::<&str, u32>::with_capacity(order.len());
         let mut wire = frame_wire::Batch::new();
@@ -1722,8 +1821,14 @@ impl FrameSceneContext {
         });
         node_resources.sort_by(|a, b| a.0.cmp(&b.0));
         let compiled_nodes = node_resources.len();
-        let (plan_id, data) = self.intern_slice(3, wire.encode_slice(&plan)?)?;
-        record(plan_id, 3, &data)?;
+        // Keep the transfer ID and acknowledgement semantics of the general
+        // path even when the topology proof lets us reuse the encoded bytes.
+        let encoded_plan = match &plan {
+            PacketPlan::Built { plan, .. } => wire.encode_slice(plan)?,
+            PacketPlan::Reused(plan) => plan.bytes.as_ref(),
+        };
+        let (plan_id, plan_bytes) = self.intern_slice(3, encoded_plan)?;
+        record(plan_id, 3, &plan_bytes)?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Metadata<'a> {
@@ -1789,6 +1894,9 @@ impl FrameSceneContext {
             append_resource(&mut bytes, id, kind, &data)?;
         }
         crate::render_cancellation::checkpoint()?;
+        if matches!(plan, PacketPlan::Reused(_)) {
+            self.flat_plan_hits = self.flat_plan_hits.saturating_add(1);
+        }
         if let Some(key) = cache_key {
             let charge = resource_charge
                 .saturating_add(prefix_len)
@@ -1812,6 +1920,28 @@ impl FrameSceneContext {
                     };
                     self.evict_transfer(&old);
                 }
+                // Admit the ordinary cached packet first. The proof can
+                // use spare space, so it never causes transfer/history evictions.
+                let room = cache_limit.saturating_sub(
+                    self.bytes
+                        .saturating_add(self.semantic_bytes)
+                        .saturating_add(self.source_history_bytes)
+                        .saturating_add(charge),
+                );
+                let flat_plan = match plan {
+                    PacketPlan::Reused(mut plan) => {
+                        plan.bytes = plan_bytes;
+                        Some(plan)
+                    }
+                    PacketPlan::Built { plan, flat: true } => Some(Box::new(FlatPlan::new(
+                        plan.roots,
+                        plan.source_order?,
+                        plan_bytes,
+                    ))),
+                    PacketPlan::Built { flat: false, .. } => None,
+                }
+                .filter(|plan| plan.charge <= room);
+                let charge = charge + flat_plan.as_ref().map_or(0, |plan| plan.charge);
                 let mut prefix = bytes[..prefix_len].to_vec();
                 prefix[20..24].fill(0);
                 let (mut min_id, mut max_id) = (u32::MAX, 0);
@@ -1823,6 +1953,7 @@ impl FrameSceneContext {
                 }
                 let resource_bounds = (!resources.is_empty()).then_some((min_id, max_id));
                 self.cached = Some(EncodedFrame {
+                    flat_plan,
                     key,
                     prefix,
                     resources,
@@ -2033,7 +2164,7 @@ impl crate::Engine {
         } else {
             Vec::new()
         };
-        drop(previous);
+        let previous_plan = previous.and_then(|frame| frame.flat_plan);
         self.frame_scene.compilations += 1;
         let dense = match fields.get("gpuDensePaint") {
             None => false,
@@ -2078,6 +2209,7 @@ impl crate::Engine {
             Some(&fields),
             self.geo_revision,
             &previous_curves,
+            previous_plan,
         );
         if encoded.is_ok() {
             self.frame_scene.clipped_pose_transport = clipped_pose_transport;
@@ -2111,6 +2243,188 @@ mod tests {
         let options=json!({"pageId":"p","width":64,"height":64,"view":{"x":0.125,"y":0.375,"zoom":1.3},"rasterProfile":"figmaSubpixel"}).to_string();
         (engine, options)
     }
+    #[test]
+    fn flat_plan_matches_the_general_planner_with_numeric_ids_and_culled_roots() {
+        let (mut engine, request) = fixture();
+        let mut scene = engine.compile_gpu_request(&request).unwrap();
+        let leaf = scene.nodes.remove("r").unwrap();
+        let ids = ["2", "10", "01", "4294967294", "4294967295", "z"];
+        scene.nodes = ids
+            .into_iter()
+            .map(|id| (id.into(), leaf.clone()))
+            .collect();
+        scene.roots = [
+            "z",
+            "10",
+            "01",
+            "4294967294",
+            "2",
+            "culled",
+            "4294967295",
+            "2",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let compare = |scene: &GpuScene| {
+            let (flat, same) = FlatScene::classify(scene, None).unwrap();
+            assert!(!same);
+            let fast = flat.plan();
+            assert_eq!(fast, scene.scene_plan());
+            assert_eq!(
+                frame_wire::encode(&fast),
+                frame_wire::encode(&scene.scene_plan())
+            );
+            fast.source_order.unwrap()
+        };
+        let order = compare(&scene);
+        assert!(FlatScene::classify(&scene, Some(&order)).unwrap().1);
+        scene.nodes.remove("01");
+        assert!(!FlatScene::classify(&scene, Some(&order)).unwrap().1);
+        compare(&scene);
+        scene.roots.reverse();
+        let bytes = Arc::from(frame_wire::encode(&scene.scene_plan()).unwrap());
+        let witness = FlatPlan::new(
+            scene.roots.iter().cloned().rev().collect(),
+            compare(&scene),
+            bytes,
+        );
+        assert!(matches!(
+            PacketPlan::prepare(&scene, true, Some(Box::new(witness))),
+            PacketPlan::Built { flat: true, .. },
+        ));
+
+        let node = scene.nodes.get_mut("z").unwrap();
+        node.children.push("culled".into());
+        assert!(FlatScene::classify(&scene, None).is_none());
+        let node = scene.nodes.get_mut("z").unwrap();
+        node.children.clear();
+        node.mask = true;
+        assert!(FlatScene::classify(&scene, None).is_none());
+        let node = scene.nodes.get_mut("z").unwrap();
+        node.mask = false;
+        node.clip = true;
+        assert!(FlatScene::classify(&scene, None).is_none());
+        let node = scene.nodes.get_mut("z").unwrap();
+        node.clip = false;
+        node.fills[0].paint.image = Some("image".into());
+        assert!(FlatScene::classify(&scene, None).is_none());
+    }
+
+    #[test]
+    fn flat_plan_preserves_cold_warm_and_fresh_receiver_packets() {
+        use crate::math::Transform;
+        let (mut baseline, request) = fixture();
+        let (mut candidate, _) = fixture();
+        let mut options: serde_json::Value = serde_json::from_str(&request).unwrap();
+        for frame in 0..6 {
+            if frame == 0 || frame == 4 {
+                let scope = if frame == 0 { "owner-a" } else { "owner-b" };
+                baseline.bind_frame_scene_scope(scope).unwrap();
+                candidate.bind_frame_scene_scope(scope).unwrap();
+                baseline.frame_scene.flat_plan_enabled = false;
+                candidate.frame_scene.flat_plan_enabled = true;
+                assert!(candidate.frame_scene.cached.is_none());
+            }
+            if frame > 0 {
+                for engine in [&mut baseline, &mut candidate] {
+                    let transform = Transform([1., 0., 0., 1., frame as f64 * 0.37, 0.]);
+                    assert!(
+                        engine
+                            .apply_interaction_transforms(&[("r".to_owned(), transform)].into(),)
+                            .unwrap()
+                    );
+                }
+            }
+            let request = options.to_string();
+            let expected = baseline.compile_gpu_packet_request(&request).unwrap();
+            let actual = candidate.compile_gpu_packet_request(&request).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(
+                candidate.frame_scene.flat_plan_hits,
+                if frame < 4 {
+                    frame as u64
+                } else {
+                    (frame - 4) as u64
+                },
+            );
+            assert!(
+                baseline
+                    .frame_scene
+                    .cached
+                    .as_ref()
+                    .unwrap()
+                    .flat_plan
+                    .is_none()
+            );
+            assert!(
+                candidate
+                    .frame_scene
+                    .cached
+                    .as_ref()
+                    .unwrap()
+                    .flat_plan
+                    .is_some()
+            );
+            if frame == 0 {
+                // Acknowledging the old owner must have no effect after rebinding.
+                options["frameResources"] =
+                    json!({"scope":"owner-a","ranges":[[1,candidate.frame_scene.next]]});
+            }
+        }
+    }
+
+    #[test]
+    fn flat_plan_uses_only_spare_retention_and_leaves_source_replay_uncharged() {
+        let (mut baseline, request) = fixture();
+        let (mut candidate, _) = fixture();
+        for engine in [&mut baseline, &mut candidate] {
+            engine.bind_frame_scene_scope("memory-control").unwrap();
+            engine.frame_scene.limit_override = Some(1024 * 1024);
+        }
+        baseline.frame_scene.flat_plan_enabled = false;
+        candidate.frame_scene.flat_plan_enabled = true;
+        let expected = baseline.compile_gpu_packet_request(&request).unwrap();
+        assert_eq!(
+            candidate.compile_gpu_packet_request(&request).unwrap(),
+            expected
+        );
+        let normal_bytes = baseline.frame_scene.bytes();
+        assert!(candidate.frame_scene.bytes() > normal_bytes);
+
+        candidate.frame_scene.limit_retention(Some(normal_bytes));
+        let cached = candidate.frame_scene.cached.as_ref().unwrap();
+        assert!(cached.flat_plan.is_none());
+        assert_eq!(candidate.frame_scene.bytes(), normal_bytes);
+        assert_eq!(
+            candidate.compile_gpu_packet_request(&request).unwrap(),
+            expected
+        );
+
+        candidate.bind_frame_scene_scope("history-control").unwrap();
+        baseline.bind_frame_scene_scope("history-control").unwrap();
+        candidate.frame_scene.flat_plan_enabled = true;
+        baseline.frame_scene.flat_plan_enabled = false;
+        assert_eq!(
+            candidate.compile_gpu_packet_request(&request).unwrap(),
+            baseline.compile_gpu_packet_request(&request).unwrap(),
+        );
+        for engine in [&mut baseline, &mut candidate] {
+            let revision = engine.frame_scene.cached.as_ref().unwrap().key.0;
+            engine.frame_scene.retain_source(revision, 1, 1);
+            assert!(
+                engine
+                    .frame_scene
+                    .source_history
+                    .front()
+                    .unwrap()
+                    .flat_plan
+                    .is_none()
+            );
+        }
+        assert_eq!(candidate.frame_scene.bytes(), baseline.frame_scene.bytes());
+    }
+
     #[test]
     fn sparse_child_lists_require_negotiation_and_survive_a_viewport_change() {
         fn tables(packet: &[u8]) -> Vec<(u32, &[u8])> {

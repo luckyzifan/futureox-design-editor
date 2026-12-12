@@ -386,6 +386,80 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
         source_order,
     }
 }
+/// A packet planner may use the flat representation only after checking the
+/// compiled scene. Receiver acknowledgement and document metadata are irrelevant.
+pub(super) struct FlatScene<'a>(&'a GpuScene);
+
+impl<'a> FlatScene<'a> {
+    pub(super) fn classify(
+        scene: &'a GpuScene,
+        previous_order: Option<&[String]>,
+    ) -> Option<(Self, bool)> {
+        // Ordinary nested scenes fail this constant-time check. Culled root
+        // IDs are legal and remain part of the ordered root list.
+        if scene.nodes.is_empty() || scene.roots.len() < scene.nodes.len() {
+            return None;
+        }
+        let previous_order = previous_order.filter(|order| order.len() == scene.nodes.len());
+        let mut same_order = previous_order.is_some();
+        for (index, (name, node)) in scene.nodes.iter().enumerate() {
+            if !node.children.is_empty()
+                || node.passthrough
+                || node.mask
+                || node.clip
+                || node.mask_id.is_some()
+                || node.texture_replay.is_some()
+                || !node.effects.is_empty()
+                || node.fills.iter().any(|paint| paint.image.is_some())
+                || node
+                    .strokes
+                    .iter()
+                    .any(|stroke| stroke.paint.image.is_some())
+            {
+                return None;
+            }
+            if let Some(order) = previous_order {
+                same_order &= order[index] == *name;
+            }
+        }
+        Some((Self(scene), same_order))
+    }
+
+    pub(super) fn plan(self) -> ScenePlan {
+        let scene = self.0;
+        // Independent leaves have no recursive edges. Their postorder and
+        // sample-independence list are the compiled map's lexical order.
+        let order: Vec<_> = scene.nodes.keys().cloned().collect();
+        let mut ids: Vec<_> = scene
+            .nodes
+            .keys()
+            .map(|name| (canonical_u32(name).unwrap_or(u32::MAX), name))
+            .collect();
+        ids.sort_unstable();
+        let mut roots: Vec<_> = scene.roots.iter().collect();
+        roots.sort_unstable();
+        roots.dedup();
+        ScenePlan {
+            version: 1,
+            nodes: ids.into_iter().map(|(_, name)| name.clone()).collect(),
+            roots: scene.roots.clone(),
+            parents: Vec::new(),
+            root_for: roots
+                .into_iter()
+                .map(|id| (id.clone(), id.clone()))
+                .collect(),
+            unknown_effect_subtrees: Vec::new(),
+            image_uses: Vec::new(),
+            features: 0,
+            opaque_solid_groups: Vec::new(),
+            opaque_solid_runs: Vec::new(),
+            bounded_paint_groups: Vec::new(),
+            sample_independent_nodes: order.clone(),
+            source_order: Ok(order),
+        }
+    }
+}
+
 impl GpuScene {
     pub fn scene_plan(&self) -> ScenePlan {
         build(
