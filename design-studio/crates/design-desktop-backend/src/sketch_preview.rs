@@ -83,8 +83,8 @@ pub(crate) fn preview(session: &Session, selected_page: &str) -> Preview {
                 owner: session.owner().clone(),
                 expected_revision: session.revision(),
                 page_id: page_id.clone(),
-                width: 512,
-                height: 384,
+                width: 768,
+                height: 576,
             },
         )
         .map_err(|e| e.to_string())?;

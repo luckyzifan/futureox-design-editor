@@ -15,7 +15,10 @@ import { sketchToolbarSupportsTool } from './interface-layout'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { canMakeSketchGrid } from './sketch-make-grid'
 import { selectedPaintSwap } from './sketch-paint-commands'
-import { container } from './model'
+import { container, effect, paint, stroke, type Effect } from './model'
+import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
+import { canAddSketchEffect } from './blur-settings'
+import { requestOpenPlugins } from './plugins/open-plugins'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { sendSelection } from './sketch-send'
 import { pageMoveRoots } from './layer-drop'
@@ -32,6 +35,9 @@ import { formatShortcutCombo, shortcutBindings, shortcutContextForLayout, type S
 import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
+import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
+import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
+import { canSetSelectionFillRule } from './vector-fill-rule'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
 
 /** Presentation only. Running a row always goes through the existing command routes. */
@@ -61,6 +67,11 @@ export type CommandSearchAction =
   | { kind: 'insert-component'; id: string; session: number; page: string }
   | { kind: 'align'; axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' }
   | { kind: 'geometry'; operation: 'union' | 'subtract' | 'intersect' | 'exclude' | 'divide' }
+  | { kind: 'effect'; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' }
+  | { kind: 'paint'; target: 'fill' | 'stroke'; op: 'add' | 'clear' }
+  | { kind: 'open-plugins'; grant?: string }
+  | { kind: 'sketch-action'; action: SketchWorkspaceAction }
+  | { kind: 'toggle-sketch-prototyping' }
 
 const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   history: ['历史', 'History'], clipboard: ['剪贴板', 'Clipboard'], order: ['顺序', 'Order'],
@@ -68,6 +79,8 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   visibility: ['可见性', 'Visibility'], transform: ['变换', 'Transform'], geometry: ['形状', 'Geometry'],
   naming: ['命名', 'Naming'], selection: ['选区', 'Selection'], view: ['视图', 'View'],
   tools: ['工具', 'Tools'], arrange: ['排列', 'Arrange'], path: ['路径', 'Path'], prototype: ['原型', 'Prototype'],
+  effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
+  edit: ['编辑', 'Edit'],
 }
 
 export function commandSearchGroupLabel(group: string, locale: InterfaceLocale): string {
@@ -108,6 +121,8 @@ const catalog: readonly Spec[] = [
   { command: 'join-paths', layout: 'sketch', zh: '连接路径', en: 'Join', group: 'path', aliases: ['join paths'] },
   { command: 'reverse-order', layout: 'sketch', zh: '倒序', en: 'Reverse Order', group: 'path', aliases: ['reverse path', '反转路径'] },
   { command: 'rotate-copies', layout: 'sketch', zh: '旋转副本', en: 'Rotate Copies', group: 'path', aliases: ['rotate copies', '旋转复制'] },
+  { command: 'fill-rule-evenodd', zh: '填充规则：奇偶', en: 'Fill Rule: Even-Odd', group: 'path', aliases: ['evenodd', 'even-odd', '奇偶', '填充规则', 'fill rule', 'winding rule'] },
+  { command: 'fill-rule-nonzero', zh: '填充规则：非零', en: 'Fill Rule: Non-Zero', group: 'path', aliases: ['nonzero', 'non-zero', '非零', '非零环绕', '填充规则', 'fill rule', 'winding rule'] },
   { command: 'sketch-create-interaction', layout: 'sketch', zh: '创建交互', en: 'Create Interaction', group: 'prototype' },
   ...sketchPrototypeMenuRows,
   { command: 'sketch-auto-link-right', layout: 'sketch', zh: '自动链接到右侧的画框', en: 'Auto Link to Right Frame', group: 'prototype' },
@@ -191,7 +206,14 @@ const catalog: readonly Spec[] = [
   { command: 'previous-page', zh: '上一页', en: 'Previous page', group: 'view' },
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
   { command: 'place-image', zh: '置入图片', en: 'Place image', group: 'edit', aliases: ['image', 'place image', '置入图片', '批量置入图片'] },
+  { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['rulers', '标尺', '参考线'] },
+  { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
+  { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
   { command: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', aliases: ['pixel grid', '像素网格'] },
+  { command: 'toggle-pixel-snapping', zh: '对齐像素网格', en: 'Snap to Pixel Grid', group: 'view', aliases: ['snap to pixel', '像素对齐'] },
+  { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['left sidebar', 'layers panel', '图层面板'] },
+  { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['right sidebar', 'inspector', '检查器'] },
+  { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
   { command: 'eraser-or-prototype', layout: 'figma', zh: '切换橡皮或原型', en: 'Toggle eraser or prototype', group: 'view', aliases: ['原型', 'prototype', '橡皮', 'eraser'] },
 ]
 
@@ -264,13 +286,57 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const block = editor.state.busy ? phrase(locale, '正在处理其他操作', 'Another operation is still running')
     : editor.interactionActive ? phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc') : undefined
   if (block) return block
-  if (action.kind === 'insert-component' || action.kind === 'find-color') return undefined
+  if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'toggle-sketch-prototyping') return undefined
+  if (action.kind === 'sketch-action') {
+    if (action.action === 'show-in-assets') {
+      const sel = editor.topSelection()
+      const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
+      const sourceId = single?.component ? single.id : single?.instance?.componentId
+      return sourceId && editor.state.doc.nodes[sourceId]?.component
+        ? undefined
+        : phrase(locale, '请选择组件源或组件实例', 'Select a component source or instance')
+    }
+    return undefined
+  }
   const doc = editor.state.doc
   const nodes = editor.state.selection.map(id => doc.nodes[id]).filter(Boolean)
   const page = doc.pages.find(item => item.id === editor.state.page)
   const none = phrase(locale, '没有选中图层', 'Select at least one node')
   const locked = phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor/child is locked')
   const mutable = () => !nodes.length ? none : lockedSelectionIds(editor).length ? locked : undefined
+  if (action.kind === 'effect') {
+    const owned = mutable()
+    if (owned) return owned
+    if (action.effectKind === 'clear') {
+      return nodes.some(node => node.effects.length > 0) ? undefined : phrase(locale, '所选图层没有效果', 'Selected layers have no effects')
+    }
+    if (action.effectKind === 'fade') {
+      if (!nodes.some(node => canUseSketchFade(node))) {
+        return phrase(locale, '所选图层不支持渐隐效果', 'Selected layers do not support Fade')
+      }
+      if (nodes.every(node => !canUseSketchFade(node) || !!node.sketchFade)) {
+        return phrase(locale, '当前图层已存在渐隐效果', 'Fade is already applied to the selection')
+      }
+      return undefined
+    }
+    if (nodes.every(node => node.effects.length >= 16)) {
+      return phrase(locale, '效果数量已达上限（16）', 'Effect limit reached (16)')
+    }
+    if (interfacePreference.getSnapshot().uiMode === 'sketch' &&
+      nodes.every(node => !canAddSketchEffect(action.effectKind as Effect['kind'], node.effects))) {
+      return phrase(locale, '当前图层已存在同类效果', 'This effect kind is already applied')
+    }
+    return undefined
+  }
+  if (action.kind === 'paint') {
+    const owned = mutable()
+    if (owned) return owned
+    if (action.op === 'clear') {
+      const hasAny = action.target === 'fill' ? nodes.some(node => node.fills.length > 0) : nodes.some(node => node.strokes.length > 0)
+      return hasAny ? undefined : phrase(locale, action.target === 'fill' ? '所选图层没有填充' : '所选图层没有描边', action.target === 'fill' ? 'Selected layers have no fills' : 'Selected layers have no strokes')
+    }
+    return undefined
+  }
   if (action.kind === 'align') {
     const kind = action.mode === 'distribute' ? 'distribute' : 'align'
     const result = selectionCommandAdmission(doc, editor.state.selection, kind, editor.parentMap())
@@ -301,6 +367,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     phrase(locale, '请选择一条矢量路径，或同一父级下至少两个未锁定图层', 'Select a vector path or at least two unlocked sibling layers')
   if (command === 'rotate-copies') return canRotateCopies(editor) ? undefined :
     phrase(locale, '请选择可旋转的未锁定图层', 'Select mutable layers to rotate')
+  if (command === 'fill-rule-evenodd' || command === 'fill-rule-nonzero') return canSetSelectionFillRule(editor) ? undefined :
+    phrase(locale, '请选择含闭合路径的未锁定矢量图层', 'Select an unlocked vector layer with a closed path')
   if (command === 'flatten-to-bitmap') return canFlattenSelectionToBitmap(editor) ? undefined :
     phrase(locale, '请选择当前页面同一容器内的可见未锁定图层', 'Select unlocked visible layers in the same container')
   if (command === 'set-prototype-start') return canSetPrototypeStart(editor) ? undefined :
@@ -323,7 +391,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command.startsWith('set-tool-')) return unavailableReason(command, locale) ?? undefined
   if (command === 'undo') return editor.canUndo ? undefined : phrase(locale, '没有可撤销的操作', 'Nothing to undo')
   if (command === 'redo') return editor.canRedo ? undefined : phrase(locale, '没有可重做的操作', 'Nothing to redo')
-  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid') return undefined
+  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
   if (command === 'select-all' || command === 'zoom-fit') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-force') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-top-level') return selectTopLevelCanvasIds(doc, editor.state.page).length ? undefined
@@ -544,9 +612,99 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
       action: { kind: 'geometry', operation },
     })
   }
-  if (mode==='sketch') push({id:'sketch-find-color',group:'tools',
-    label:phrase(locale,'查找并替换颜色…','Find and Replace Color…'),
-    aliases:['replace color','替换颜色'],action:{kind:'find-color'}})
+  if (mode==='sketch') {
+    push({id:'sketch-find-color',group:'tools',
+      label:phrase(locale,'查找并替换颜色…','Find and Replace Color…'),
+      aliases:['replace color','替换颜色'],action:{kind:'find-color'}})
+    push({
+      id: 'sketch-toggle-agents',
+      group: 'tools',
+      label: phrase(locale, '显示或隐藏代理', 'Show or Hide Agents'),
+      aliases: ['agents', 'ai', 'agent', '代理', '设计助手', '显示或隐藏代理', 'show or hide agents'],
+      ...presentedShortcut('sketch-toggle-agents', layoutContext),
+      action: { kind: 'sketch-action', action: 'toggle-agents' },
+    })
+    push({
+      id: 'sketch-start-agent-session',
+      group: 'tools',
+      label: phrase(locale, '开始或恢复会话', 'Start or Resume Session'),
+      aliases: ['agent session', 'resume session', 'start session', '会话', '开始会话', '恢复会话', '代理会话'],
+      ...presentedShortcut('sketch-start-agent-session', layoutContext),
+      action: { kind: 'sketch-action', action: 'start-agent-session' },
+    })
+    push({
+      id: 'sketch-start-mcp-server',
+      group: 'tools',
+      label: phrase(locale, '启动 MCP 服务器', 'Start MCP Server'),
+      aliases: ['mcp', 'mcp server', 'start mcp server', '启动 mcp', '启动 mcp 服务器', 'automation'],
+      action: { kind: 'sketch-action', action: 'start-mcp-server' },
+    })
+    push({
+      id: 'sketch-stop-mcp-server',
+      group: 'tools',
+      label: phrase(locale, '停止 MCP 服务器', 'Stop MCP Server'),
+      aliases: ['mcp', 'mcp server', 'stop mcp server', '停止 mcp', '停止 mcp 服务器', 'disable automation'],
+      action: { kind: 'sketch-action', action: 'stop-mcp-server' },
+    })
+    push({
+      id: 'sketch-show-prototyping',
+      group: 'view',
+      label: phrase(locale, '显示原型', 'Show Prototyping'),
+      aliases: ['show prototyping', 'prototyping', '显示原型', '原型连线', '显示原型连线'],
+      ...presentedShortcut('sketch-show-prototyping', layoutContext),
+      action: { kind: 'toggle-sketch-prototyping' },
+    })
+    push({
+      id: 'sketch-insert-frame-template',
+      group: 'component',
+      label: phrase(locale, '插入画框模板…', 'Insert Frame Template…'),
+      aliases: ['frame template', 'insert frame template', '画框模板', '插入画框模板'],
+      action: { kind: 'sketch-action', action: 'insert-frame-template' },
+    })
+    push({
+      id: 'sketch-insert-graphic-template',
+      group: 'component',
+      label: phrase(locale, '插入图形模板…', 'Insert Graphic Template…'),
+      aliases: ['graphic template', 'insert graphic template', '图形模板', '插入图形模板'],
+      action: { kind: 'sketch-action', action: 'insert-graphic-template' },
+    })
+    push({
+      id: 'sketch-show-in-assets',
+      group: 'component',
+      label: phrase(locale, '在资源视图中显示', 'Show in Assets View'),
+      aliases: ['show in assets view', 'assets view', '在资源视图中显示', '查看组件源'],
+      action: { kind: 'sketch-action', action: 'show-in-assets' },
+    })
+  }
+  const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear'; zh: string; en: string; aliases: readonly string[] }[] = [
+    { id: 'effect-add-drop-shadow', effectKind: 'shadow', zh: '添加投影', en: 'Add drop shadow', aliases: ['投影', '阴影', 'drop shadow', 'shadow', '效果', 'effect'] },
+    { id: 'effect-add-inner-shadow', effectKind: 'inner-shadow', zh: '添加内阴影', en: 'Add inner shadow', aliases: ['内阴影', 'inner shadow', 'shadow', '效果', 'effect'] },
+    { id: 'effect-add-layer-blur', effectKind: 'blur', zh: '添加图层模糊', en: 'Add layer blur', aliases: ['模糊', '图层模糊', '高斯模糊', 'blur', 'layer blur', 'gaussian blur', '效果', 'effect'] },
+    { id: 'effect-add-background-blur', effectKind: 'background-blur', zh: '添加背景模糊', en: 'Add background blur', aliases: ['模糊', '背景模糊', 'background blur', 'backdrop blur', 'blur', '效果', 'effect'] },
+    { id: 'effect-add-motion-blur', effectKind: 'motion-blur', zh: '添加运动与变焦模糊', en: 'Add Motion & Zoom Blur', aliases: ['模糊', '运动模糊', '动感模糊', '变焦模糊', '缩放模糊', '添加运动和缩放模糊', 'motion blur', 'zoom blur', 'add motion blur', 'add motion & zoom blur', 'blur', '效果', 'effect'] },
+    { id: 'effect-add-fade', effectKind: 'fade', zh: '添加渐隐', en: 'Add Fade', aliases: ['淡化', '渐隐', '添加淡化', '添加淡出效果', 'fade', 'add fade', 'progressive alpha', '效果', 'effect'] },
+    { id: 'effect-add-glass', effectKind: 'glass', zh: '添加玻璃效果', en: 'Add glass effect', aliases: ['玻璃', '液态玻璃', '毛玻璃', 'glass', 'liquid glass', '效果', 'effect'] },
+    { id: 'effect-clear-all', effectKind: 'clear', zh: '清除全部效果', en: 'Remove all effects', aliases: ['删除效果', '移除效果', 'remove effects', 'clear effects'] },
+  ]
+  for (const item of quickEffects) {
+    push({ id: item.id, label: phrase(locale, item.zh, item.en), aliases: [item.zh, item.en, ...item.aliases], group: 'effects', action: { kind: 'effect', effectKind: item.effectKind } })
+  }
+  const quickPaints: readonly { id: string; target: 'fill' | 'stroke'; op: 'add' | 'clear'; zh: string; en: string; aliases: readonly string[] }[] = [
+    { id: 'style-add-fill', target: 'fill', op: 'add', zh: '添加填充', en: 'Add fill', aliases: ['填充', 'fill', 'color', '颜色'] },
+    { id: 'style-add-stroke', target: 'stroke', op: 'add', zh: '添加描边', en: 'Add stroke', aliases: ['描边', '边框', 'stroke', 'border'] },
+    { id: 'style-clear-fills', target: 'fill', op: 'clear', zh: '清除填充', en: 'Remove fills', aliases: ['删除填充', 'remove fills', 'clear fills'] },
+    { id: 'style-clear-strokes', target: 'stroke', op: 'clear', zh: '清除描边', en: 'Remove strokes', aliases: ['删除描边', 'remove strokes', 'clear strokes'] },
+  ]
+  for (const item of quickPaints) {
+    push({ id: item.id, label: phrase(locale, item.zh, item.en), aliases: [item.zh, item.en, ...item.aliases], group: 'style', action: { kind: 'paint', target: item.target, op: item.op } })
+  }
+  push({
+    id: 'open-plugins',
+    label: phrase(locale, '插件管理…', 'Manage plugins…'),
+    aliases: ['插件', '运行插件', 'plugin', 'plugins', 'manage plugins'],
+    group: 'plugins',
+    action: { kind: 'open-plugins' },
+  })
   return entries
 }
 
@@ -601,6 +759,70 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (entry.disabled) return
   recordCommandSearchUse(entry.id)
   if (entry.action.kind==='find-color') {requestFindColor(editor);return}
+  if (entry.action.kind === 'open-plugins') { requestOpenPlugins(entry.action.grant); return }
+  if (entry.action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, entry.action.action); return }
+  if (entry.action.kind === 'toggle-sketch-prototyping') {
+    interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
+    return
+  }
+  if (entry.action.kind === 'effect') {
+    if (!commitPendingEdits(editor)) return
+    const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
+    if (!ids.length || lockedSelectionIds(editor).length) return
+    const uiMode = interfacePreference.getSnapshot().uiMode
+    const kind = entry.action.effectKind
+    if (kind === 'clear') {
+      editor.update(ids, node => { node.effects = [] }, '清除效果')
+    } else if (kind === 'fade') {
+      editor.updateProperties(ids, (node, draft) => {
+        if (!canUseSketchFade(node) || node.sketchFade) return
+        node.sketchFade = defaultSketchFade()
+        if (draft.schemaVersion < 38) draft.schemaVersion = 38
+      }, '添加淡化')
+      if (ids.length === 1 && editor.state.doc.nodes[ids[0]]?.sketchFade) {
+        editor.set({ sketchFadeEdit: { id: ids[0], stop: 0 } })
+      }
+    } else {
+      editor.updateProperties(ids, (node, draft) => {
+        if (node.effects.length >= 16) return
+        const resolvedKind = uiMode === 'sketch' && kind === 'blur' ? 'gaussian-blur' : kind
+        if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects)) return
+        const added = resolvedKind === 'glass' ? createGlassEffect(uiMode) : effect(resolvedKind)
+        if (uiMode === 'sketch' && resolvedKind === 'background-blur') added.sketchBackdrop = true
+        if (resolvedKind === 'blur' || resolvedKind === 'gaussian-blur' || resolvedKind === 'background-blur' || resolvedKind === 'motion-blur') {
+          added.radius = uiMode === 'figma' ? 4 : 10
+        }
+        if (resolvedKind === 'motion-blur') added.motionAngle = 0
+        if (added.glass) {
+          prepareGlassFill(node, uiMode)
+          if (draft.schemaVersion < 5) draft.schemaVersion = 5
+        }
+        if ((resolvedKind === 'gaussian-blur' || resolvedKind === 'motion-blur') && draft.schemaVersion < 18) {
+          draft.schemaVersion = 18
+        }
+        node.effects.push(added)
+      }, '添加效果')
+    }
+    return
+  }
+  if (entry.action.kind === 'paint') {
+    if (!commitPendingEdits(editor)) return
+    const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
+    if (!ids.length || lockedSelectionIds(editor).length) return
+    const { target, op } = entry.action
+    if (target === 'fill') {
+      editor.update(ids, node => {
+        if (op === 'clear') node.fills = []
+        else node.fills.push(paint('#d9d9d9'))
+      }, op === 'clear' ? '清除填充' : '添加填充')
+    } else {
+      editor.update(ids, node => {
+        if (op === 'clear') node.strokes = []
+        else node.strokes.push(stroke('#000000', 1))
+      }, op === 'clear' ? '清除描边' : '添加描边')
+    }
+    return
+  }
   if (entry.action.kind === 'insert-component') {
     const { id, page, session } = entry.action
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component ||

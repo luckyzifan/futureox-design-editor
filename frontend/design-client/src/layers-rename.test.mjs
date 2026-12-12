@@ -10,7 +10,7 @@ const pageListSource = readFileSync(new URL('./PageList.tsx', import.meta.url), 
 // Stop before the first hook after the callback. The row cache added a hook
 // ahead of `rows`; including it would execute React code in this callback VM.
 // Keep the actual rename body and every assertion unchanged; no hook/cache mock.
-const start = '  function renameIntendedPage(', end = '  const rowCache = useMemo('
+const start = '  async function renameIntendedPage(', end = '  const rowCache = useMemo('
 assert.equal(source.split(start).length, 2); assert.equal(source.split(end).length, 2)
 const callbackSource = source.slice(source.indexOf(start), source.indexOf(end))
 assert.doesNotMatch(callbackSource, /\buseMemo\s*\(/)
@@ -25,7 +25,7 @@ function boundary() {
     change(label, fn) { const next = structuredClone(this.state.doc); fn(next); changes.push(label); this.state.doc = next; for (const listener of [...listeners]) listener() },
   }
   const context = vm.createContext({ editor, renderSession: 1, s: { doc: editor.state.doc }, commitPendingEdits,
-    prompt(title, value) { prompts.push({ title, value }); return context.answer() }, answer: () => 'Renamed B',
+    requestPageName(value) { prompts.push({ value }); return context.answer() }, answer: () => 'Renamed B',
   })
   const rename = vm.runInContext(script, context)
   return { editor, context, rename, prompts, changes, messages, listeners,
@@ -33,8 +33,8 @@ function boundary() {
   }
 }
 
-test('actual callback renames intended B while current A remains unchanged', () => {
-  const api = boundary(); api.rename('b')
+test('actual callback renames intended B while current A remains unchanged', async () => {
+  const api = boundary(); await api.rename('b')
   assert.equal(api.editor.state.doc.pages[0].name, 'Page A')
   assert.equal(api.editor.state.doc.pages[1].name, 'Renamed B')
   assert.equal(api.editor.state.page, 'a')
@@ -45,10 +45,10 @@ test('actual callback renames intended B while current A remains unchanged', () 
 })
 
 for (const label of ['invalid draft', 'IME composition']) {
-  test(`${label} veto preserves draft and performs no rename or prompt`, () => {
+  test(`${label} veto preserves draft and performs no rename or prompt`, async () => {
     const api = boundary(), unregister = registerPendingEdit(api.editor, { dirty: () => true, commit: () => false })
     try {
-      api.rename('b')
+      await api.rename('b')
       assert.equal(api.prompts.length, 0); assert.deepEqual(api.changes, [])
       assert.equal(api.editor.state.doc.pages[0].name, 'Page A'); assert.equal(api.editor.state.doc.pages[1].name, 'Page B')
       assert.equal(hasPendingEdits(api.editor), true)
@@ -57,11 +57,11 @@ for (const label of ['invalid draft', 'IME composition']) {
   })
 }
 
-test('successful draft commit keeps the intended page target', () => {
+test('successful draft commit keeps the intended page target', async () => {
   const api = boundary(); let dirty = true
   const unregister = registerPendingEdit(api.editor, { dirty: () => dirty, commit() { api.editor.change('draft', doc => { doc.draft = 'committed' }); dirty = false; return true } })
   try {
-    api.rename('b')
+    await api.rename('b')
     assert.equal(api.editor.state.doc.draft, 'committed')
     assert.equal(api.editor.state.doc.pages[1].name, 'Renamed B')
     assert.equal(api.editor.state.doc.pages[0].name, 'Page A')
@@ -69,7 +69,7 @@ test('successful draft commit keeps the intended page target', () => {
 })
 
 for (const transition of ['session ABA', 'page ABA', 'removed/reinserted page']) {
-  test(`${transition} during the prompt retires the original rename`, () => {
+  test(`${transition} during the prompt retires the original rename`, async () => {
     const api = boundary()
     api.context.answer = () => {
       if (transition === 'session ABA') api.change(editor => { editor.sessionGeneration++; editor.state.doc = structuredClone(editor.state.doc) })
@@ -81,28 +81,28 @@ for (const transition of ['session ABA', 'page ABA', 'removed/reinserted page'])
       }
       return 'Wrong replacement'
     }
-    api.rename('b')
+    await api.rename('b')
     assert.deepEqual(api.changes, []); assert.equal(api.editor.state.doc.pages[0].name, 'Page A')
     assert.equal(api.editor.state.doc.pages[1].name, 'Page B'); assert.equal(api.listeners.size, 0)
   })
 }
 
-test('a draft appearing during the prompt can veto without renaming either page', () => {
+test('a draft appearing during the prompt can veto without renaming either page', async () => {
   const api = boundary(); let unregister = () => {}
   api.context.answer = () => { unregister = registerPendingEdit(api.editor, { dirty: () => true, commit: () => false }); return 'Wrong name' }
-  try { api.rename('b'); assert.deepEqual(api.changes, []); assert.equal(hasPendingEdits(api.editor), true) } finally { unregister() }
+  try { await api.rename('b'); assert.deepEqual(api.changes, []); assert.equal(hasPendingEdits(api.editor), true) } finally { unregister() }
 })
 
-test('cancelled prompt, removed target and stale rendered session cannot rename', () => {
-  const cancel = boundary(); cancel.context.answer = () => null; cancel.rename('b'); assert.deepEqual(cancel.changes, [])
-  const removed = boundary(); removed.change(editor => { editor.state.doc.pages.pop() }); removed.rename('b'); assert.deepEqual(removed.prompts, [])
-  const stale = boundary(); stale.editor.sessionGeneration++; stale.rename('b'); assert.deepEqual(stale.prompts, [])
+test('cancelled prompt, removed target and stale rendered session cannot rename', async () => {
+  const cancel = boundary(); cancel.context.answer = () => null; await cancel.rename('b'); assert.deepEqual(cancel.changes, [])
+  const removed = boundary(); removed.change(editor => { editor.state.doc.pages.pop() }); await removed.rename('b'); assert.deepEqual(removed.prompts, [])
+  const stale = boundary(); stale.editor.sessionGeneration++; await stale.rename('b'); assert.deepEqual(stale.prompts, [])
 })
 
-test('navigation during draft commit is fenced before opening the prompt', () => {
+test('navigation during draft commit is fenced before opening the prompt', async () => {
   const api = boundary(); let dirty = true
   const unregister = registerPendingEdit(api.editor, { dirty: () => dirty, commit() {
     dirty = false; api.change(editor => { editor.state.page = 'b' }); api.change(editor => { editor.state.page = 'a' }); return true
   } })
-  try { api.rename('b'); assert.deepEqual(api.prompts, []); assert.deepEqual(api.changes, []) } finally { unregister() }
+  try { await api.rename('b'); assert.deepEqual(api.prompts, []); assert.deepEqual(api.changes, []) } finally { unregister() }
 })

@@ -57,12 +57,21 @@ test('the worker announces GPU program construction before every preview device 
 
 // The worker stub never answers on its own. Each case drives the messages the
 // real worker posts around GPU program construction and reads only the reset.
-async function launch(gpuColdStartFallbackMs?: unknown) {
+async function launch(gpuColdStartFallbackMs?: unknown, extraHost: Record<string, unknown> = {}) {
   vi.resetModules()
   WorkerStub.instances = []
   vi.stubGlobal('Worker', WorkerStub)
-  vi.stubGlobal('window', { coreDesktop: { renderPolicy: { cpuOnly: false }, ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }) } })
+  vi.stubGlobal('window', {
+    coreDesktop: {
+      renderPolicy: { cpuOnly: false },
+      ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
+      ...extraHost,
+    },
+  })
   return (await import('./client')).KernelClient
+}
+async function waitForPosted(worker: WorkerStub) {
+  for (let i = 0; i < 8 && worker.messages.length === 0; i++) await Promise.resolve()
 }
 const preview = () =>
   ({ pageId: blank().pages[0].id, width: 20, height: 20, view: { x: 0, y: 0, zoom: 1 }, transparent: false, grid: false, tileViewport: [] })
@@ -107,6 +116,7 @@ test('a host without a launch budget ignores a build announcement entirely', asy
     // The request's own 30-second bound answers, never re-armed by the announcement.
     const rejected = expect(pending).rejects.toThrow('画布预览超时')
     const stop = vi.spyOn(worker, 'terminate')
+    await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(PREVIEW_SILENCE_MS - 1)
     expect(stop).not.toHaveBeenCalled()
@@ -122,6 +132,7 @@ test('a malformed launch budget ignores a build announcement entirely', async ()
     const pending = client.render(blank(), preview(), false, 'cpu')
     const rejected = expect(pending).rejects.toThrow('画布预览超时')
     const stop = vi.spyOn(worker, 'terminate')
+    await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(8000)
     expect(stop).not.toHaveBeenCalled()
@@ -136,6 +147,7 @@ test('the first proof of constructed programs restores the ordinary silence boun
   try {
     const pending = client.render(blank(), preview(), false, 'cpu')
     const stop = vi.spyOn(worker, 'terminate')
+    await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(6000)
     worker.onmessage?.({ data: { id: worker.messages[0].id, workProgress: 1, workStage: 1 } })
@@ -154,6 +166,7 @@ test('duplicate or stale build announcements never renew the cold-start budget',
   try {
     const pending = client.render(blank(), preview(), false, 'cpu')
     const rejected = expect(pending).rejects.toThrow('GPU 画布程序准备超时')
+    await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 2 } })
     await vi.advanceTimersByTimeAsync(6000)
     for (const gpuBuild of [2, 1, 0, NaN, '3'])
@@ -170,10 +183,62 @@ test('a build announcement for an unknown request changes nothing', async () => 
     const pending = client.render(blank(), preview(), false, 'cpu')
     const rejected = expect(pending).rejects.toThrow('画布预览超时')
     const stop = vi.spyOn(worker, 'terminate')
+    await waitForPosted(worker)
     worker.onmessage?.({ data: { id: worker.messages[0].id + 1, gpuBuild: 1 } })
     await vi.advanceTimersByTimeAsync(8000)
     expect(stop).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(PREVIEW_SILENCE_MS - 8000)
     await rejected
   } finally { client.dispose() }
+})
+
+test('opted-in gpuColdStartReference quiesces a compiling worker instead of hard-terminating immediately', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartReference: true }), client = new KernelClient(), worker = WorkerStub.instances[0]
+  try {
+    const pending = client.render(blank(), preview(), false, 'cpu')
+    const rejected = expect(pending).rejects.toThrow('GPU 画布程序准备超时')
+    const stop = vi.spyOn(worker, 'terminate')
+    await waitForPosted(worker)
+    worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
+    await vi.advanceTimersByTimeAsync(8000)
+    await rejected
+    // Worker was told to quiesce rather than hard-terminated mid-Dawn-compile.
+    expect(worker.messages.at(-1)).toEqual({ command: 'quiesce' })
+    expect(stop).not.toHaveBeenCalled()
+    // Once the worker acks quiescence, it terminates cleanly.
+    worker.onmessage?.({ data: { quiesced: true } } as MessageEvent)
+    expect(stop).toHaveBeenCalledTimes(1)
+  } finally { client.dispose() }
+})
+
+test('a quiescing worker owns its GPU permit until termination', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartReference: true })
+  const clients = [new KernelClient(), new KernelClient(), new KernelClient()]
+  const [retiring, active, waiting] = WorkerStub.instances
+  const render = (client: InstanceType<typeof KernelClient>) => client.render(blank(), preview(), false, 'webgpu').catch(error => error)
+  const timeout = render(clients[0])
+  void render(clients[1])
+  try {
+    await waitForPosted(retiring)
+    await waitForPosted(active)
+    expect(retiring.messages).toHaveLength(1)
+    expect(active.messages).toHaveLength(1)
+    void render(clients[2])
+    const terminated = vi.spyOn(retiring, 'terminate')
+    retiring.onmessage?.({ data: { id: retiring.messages[0].id, gpuBuild: 1 } })
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(retiring.messages.at(-1)).toEqual({ command: 'quiesce' })
+    expect(await timeout).toEqual(new Error('GPU 画布程序准备超时，请重试'))
+    expect(terminated).not.toHaveBeenCalled()
+    expect(waiting.messages).toHaveLength(0)
+
+    retiring.onmessage?.({ data: { quiesced: true } } as MessageEvent)
+    await waitForPosted(waiting)
+    expect(terminated).toHaveBeenCalledOnce()
+    expect(waiting.messages).not.toHaveLength(0)
+  } finally {
+    for (const client of clients) client.dispose()
+  }
 })

@@ -9,7 +9,7 @@ use crate::{
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::{
@@ -17,6 +17,13 @@ use std::{
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
+pub use crate::text_model::{
+    valid_run_variations, validate_node, FontResource, SketchSourceNames, TextCase, TextParagraph,
+    TextRun, TextStyle, TextVariation, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID,
+};
+use crate::text_model::{
+    sketch_source_names_by_node, valid_font_id, TextMetrics, TextSize,
+};
 
 /// Inspect only the selected file. Browser/local file imports use these face
 /// indices instead of assuming a collection's first face matches its name.
@@ -73,262 +80,6 @@ pub fn faces_json(bytes: &[u8]) -> Result<String, String> {
     serde_json::to_string(&faces).map_err(|e| e.to_string())
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TextStyle {
-    #[serde(skip_serializing_if = "is_top")]
-    pub vertical_align: String,
-    #[serde(skip_serializing_if = "TextCase::is_original")]
-    pub text_case: TextCase,
-    pub paragraph_spacing: f64,
-    pub paragraph_indent: f64,
-    pub font_id: String,
-    pub fallbacks: Vec<String>,
-    pub weight: f32,
-    pub line_height: f64,
-    /// An explicitly fixed line height remains in pixels when the font size changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line_height_pixels: Option<f64>,
-    /// Empty keeps the historical unrounded half-leading baseline. `nearest-point`
-    /// is the Sketch fixed line box used by native text-preview matrices.
-    /// `sketch-font-leading` uses the font ascender and includes font leading
-    /// in the advance for the original Sketch spacing modes 0 and 1.
-    /// `sketch-fixed-advance` uses the ascender with an exact line advance.
-    /// `figma-pixel-leading` centers the font metrics in an explicit FIG
-    /// pixel line box, using the existing fractional baseline.
-    /// `figma-font-metrics` keeps the intrinsic line advance of FIG Auto.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub line_box_baseline: String,
-    /// Automatic line boxes use the selected font's line metrics.
-    /// Sketch uses its original 1.35 sentinel for a default line box.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub line_height_auto: bool,
-    pub letter_spacing: f64,
-    pub wrap: bool,
-    /// Empty and `auto` keep greedy wrapping. `balance` evens line lengths
-    /// the way Figma Wrap → Balance does, without changing the line count.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub wrap_style: String,
-    /// Empty and `none` paint every wrapped line. `ending` keeps the authored
-    /// string and draws a trailing ellipsis once a fixed box cannot show it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub truncation: String,
-    /// Optional line-count cap when `truncation == "ending"` (`1..=10000`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_lines: Option<u32>,
-    pub align: String,
-    pub direction: String,
-    /// OpenType feature toggles in harfbuzz syntax ("liga", "-liga", "kern",
-    /// "ss01"), applied while shaping. The default empty list keeps the
-    /// font's own defaults, matching historical output bit-for-bit.
-    pub features: Vec<String>,
-    /// Variation-axis values beyond the reserved `wght` (which follows
-    /// `weight`). Example: [{"tag":"wdth","value":75}].
-    pub variations: Vec<TextVariation>,
-    /// "horizontal" (default) or "vertical". Vertical stacks CJK upright and
-    /// rotates non-CJK runs a quarter turn clockwise, the conventional CJK
-    /// mixed layout; wrapping stays horizontal-only.
-    pub writing_mode: String,
-    /// Empty means this layer is not a list. `bullet` and `ordered` are the
-    /// Figma list styles. Paragraphs can override this.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub list: String,
-    /// Explicit indent level, 0 through 4. Absent inherits the first level.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub list_level: Option<u8>,
-    /// FIG-authored list spacing. Plain paragraph layout uses paragraph_spacing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub list_spacing: Option<f64>,
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TextCase {
-    #[default]
-    Original,
-    Upper,
-    Lower,
-    /// kiwi `TextCase` ordinal 3 — uppercase the first cased letter of each
-    /// word, lowercase the rest (display layer in `text_case.rs`).
-    Title,
-    /// kiwi ordinal 4 — OpenType `smcp` small caps. The display layer keeps
-    /// the authored string until the font shaper applies the feature; the
-    /// value round-trips through import/export unchanged.
-    SmallCaps,
-    /// kiwi ordinal 5 — OpenType `smcp`+`c2sc` forced small caps (uppercase
-    /// letters are also replaced).
-    SmallCapsForced,
-}
-impl TextCase {
-    fn is_original(&self) -> bool {
-        *self == Self::Original
-    }
-}
-/// One named variation-axis coordinate on a variable font.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextVariation {
-    pub tag: String,
-    pub value: f64,
-}
-fn is_top(s: &str) -> bool {
-    s == "top"
-}
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-fn valid_list(list: &str, level: Option<u8>, allow_none: bool) -> bool {
-    let known = matches!(list, "" | "bullet" | "ordered") || (allow_none && list == "none");
-    known
-        && match (list, level) {
-            ("", None) | ("none", None) => true,
-            ("bullet" | "ordered", None | Some(0..=4)) => true,
-            _ => false,
-        }
-}
-impl Default for TextStyle {
-    fn default() -> Self {
-        Self {
-            vertical_align: "top".into(),
-            text_case: TextCase::Original,
-            paragraph_spacing: 0.,
-            paragraph_indent: 0.,
-            font_id: "default".into(),
-            fallbacks: vec![],
-            weight: 400.,
-            line_height: 1.35,
-            line_height_pixels: None,
-            line_box_baseline: String::new(),
-            line_height_auto: false,
-            letter_spacing: 0.,
-            wrap: false,
-            wrap_style: String::new(),
-            truncation: String::new(),
-            max_lines: None,
-            align: "start".into(),
-            direction: "auto".into(),
-            features: vec![],
-            variations: vec![],
-            writing_mode: "horizontal".into(),
-            list: String::new(),
-            list_level: None,
-            list_spacing: None,
-        }
-    }
-}
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct TextParagraph {
-    pub align: String,
-    /// Absolute document units; zero means unconstrained font-based height.
-    pub minimum_line_height: f64,
-    pub maximum_line_height: f64,
-    pub spacing: f64,
-    pub indent: f64,
-    /// `none` clears an inherited layer list. Empty inherits it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub list: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub list_level: Option<u8>,
-}
-impl Default for TextParagraph {
-    fn default() -> Self {
-        Self {
-            align: "start".into(),
-            minimum_line_height: 0.,
-            maximum_line_height: 0.,
-            spacing: 0.,
-            indent: 0.,
-            list: String::new(),
-            list_level: None,
-        }
-    }
-}
-impl TextParagraph {
-    pub(crate) fn fixed_line_height(&self) -> Option<f64> {
-        (self.minimum_line_height > 0. && (self.minimum_line_height - self.maximum_line_height).abs() <= 1e-9)
-            .then_some(self.minimum_line_height)
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        if !["start", "center", "end", "justify"].contains(&self.align.as_str())
-            || [
-                self.minimum_line_height,
-                self.maximum_line_height,
-                self.spacing,
-            ]
-            .iter()
-            .any(|v| !v.is_finite() || !(0. ..=10000.).contains(v))
-            || !self.indent.is_finite()
-            || self.indent.abs() > 10000.
-            || (self.maximum_line_height > 0.
-                && self.minimum_line_height > self.maximum_line_height)
-            || !valid_list(&self.list, self.list_level, true)
-        {
-            return Err("Invalid paragraph style".into());
-        }
-        Ok(())
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextRun {
-    /// Paragraph attributes at the first character of each paragraph. UTF-16
-    /// ranges stay with their text through editing, case mapping and overrides.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paragraph: Option<TextParagraph>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_case: Option<TextCase>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default, skip_serializing_if = "crate::components::is_false")]
-    pub underline: bool,
-    #[serde(default, skip_serializing_if = "crate::components::is_false")]
-    pub italic: bool,
-    #[serde(default, skip_serializing_if = "crate::components::is_false")]
-    pub strikethrough: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link: Option<String>,
-    /// UTF-16 offsets, matching browser selectionStart/selectionEnd.
-    pub start: usize,
-    pub end: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_size: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub weight: Option<f32>,
-    /// Schema 38. None inherits the layer axes. An explicit empty list
-    /// disables inherited axes in this UTF-16 range. Weight stays separate.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_run_variations")]
-    pub variations: Option<Vec<TextVariation>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub features: Option<Vec<String>>,
-    /// Extra advance after this run's clusters, in design pixels. `None`
-    /// keeps the node style's letter spacing. Figma PERCENT is resolved to
-    /// pixels at import using the run's font size.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub letter_spacing: Option<f64>,
-    /// Line-box multiplier for this run's font size. `None` keeps the node
-    /// style's multiplier. A line that contains any override uses the maximum
-    /// resolved pixel height instead of the node font-size floor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line_height: Option<f64>,
-}
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub struct FontResource {
-    pub family: String,
-    pub data: Arc<str>,
-    /// Face index inside a collection (TTC/OTC). `0` for plain files; the
-    /// scanner supplies the selected style's index so collections do not
-    /// silently rasterise their first face.
-    #[serde(default)]
-    pub index: u32,
-    /// PostScript name of the selected face, when the scanner knows it. Used
-    /// verbatim when exporting so consumers receive a resolvable font name
-    /// instead of the resource id digest.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub postscript: Option<String>,
-}
 #[derive(Clone)]
 struct FontData {
     bytes: Arc<Vec<u8>>,
@@ -384,6 +135,9 @@ struct LocalFonts {
     /// same host-resolved faces through `install_local_fonts_json`.
     platform_fallbacks: Vec<String>,
     total_bytes: usize,
+    /// Separate byte accounting for host-installed platform fallback faces so
+    /// large OS fallback sets (~60 MiB on Windows) never starve document fonts.
+    platform_bytes: usize,
 }
 
 fn host_font_id(digest: [u8; 32], index: u32) -> String {
@@ -618,6 +372,23 @@ pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
     )
 }
 
+/// True for faces whose named style is intrinsically bold or slanted. Variable
+/// fonts may report a named instance such as Thin/Medium while still serving
+/// regular text through their axes, so only bold/slanted styles are excluded
+/// from representing a bare family.
+fn bold_or_italic_style(face: &ttf_parser::Face<'_>) -> bool {
+    face_name_value(
+        face,
+        &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+    )
+    .map(|name| compact_font_name(&name))
+    .is_some_and(|style| {
+        ["bold", "black", "heavy", "italic", "oblique"]
+            .iter()
+            .any(|marker| style.contains(marker))
+    })
+}
+
 /// Rank a face against a requested source name. PostScript is the most exact
 /// identity; a bare family name prefers Regular/Book/Normal over the first
 /// collection face or a bold sibling file.
@@ -651,71 +422,6 @@ fn source_face_rank(face: &ttf_parser::Face<'_>, wanted: &str) -> Option<u8> {
     face_name_keys(face).contains(wanted).then_some(4)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-struct SketchSourceNames {
-    #[serde(default)]
-    style: Option<String>,
-    #[serde(default)]
-    runs: BTreeMap<String, String>,
-    #[serde(default)]
-    fallbacks: Vec<String>,
-}
-
-impl SketchSourceNames {
-    fn from_node(node: &Node) -> Option<Self> {
-        let raw = node.bindings.get("sketchSourceFonts")?;
-        serde_json::from_str(raw).ok()
-    }
-}
-
-fn sketch_source_names_by_node(document: &crate::scene::Document) -> BTreeMap<String, SketchSourceNames> {
-    let mut names = BTreeMap::new();
-    if let Some(system) = &document.design_system {
-        if let Some(metadata) = system.sketch_containers.get("nodeMetadata").and_then(serde_json::Value::as_object) {
-            for (id, entry) in metadata {
-                let raw = entry
-                    .get("bindings")
-                    .and_then(|bindings| bindings.get("sketchSourceFonts"))
-                    .and_then(serde_json::Value::as_str);
-                if let Some(source) = raw.and_then(|raw| serde_json::from_str(raw).ok()) {
-                    names.insert(id.clone(), source);
-                }
-            }
-        }
-        for (id, source) in &system.font_sources {
-            if names.contains_key(id) {
-                continue;
-            }
-            let style = source
-                .style
-                .as_ref()
-                .filter(|name| !source.resolved.contains(name.as_str()))
-                .cloned();
-            let runs: BTreeMap<String, String> = source
-                .runs
-                .iter()
-                .filter(|(_, name)| !source.resolved.contains(name.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            if style.is_none() && runs.is_empty() {
-                continue;
-            }
-            names.insert(
-                id.clone(),
-                SketchSourceNames { style, runs, fallbacks: Vec::new() },
-            );
-        }
-    }
-    for node in document.nodes.values() {
-        if node.kind != "text" || names.contains_key(&node.id) {
-            continue;
-        }
-        if let Some(source) = SketchSourceNames::from_node(node) {
-            names.insert(node.id.clone(), source);
-        }
-    }
-    names
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -733,7 +439,7 @@ struct LocalFontInput {
     #[serde(default)]
     platform_fallback: bool,
 }
-#[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(serde::Deserialize)]
 struct PlatformFallbackSpec {
     #[serde(default)]
@@ -749,12 +455,11 @@ mod macos_outlines;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_sources;
 
-const SKETCH_UI_TEXT_ID: &str = "\0sketch-ui-han-text";
-const SKETCH_UI_DISPLAY_ID: &str = "\0sketch-ui-han-display";
 const HOST_FONT_ID_PREFIX: &str = "\0host:";
 const MAX_HOST_FONT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_HOST_FONTS: usize = 16;
 const MAX_HOST_FONT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PLATFORM_FAMILIES: usize = 8;
 /// One-shot transfer budget for host platform fallback faces. It matches the
 /// resident host-font budget, so a WASM lane receives exactly the face set the
 /// native lane installed and its install cannot exceed the wasm budget.
@@ -1354,143 +1059,6 @@ pub struct Caret {
     pub y: f64,
     pub height: f64,
     pub tilt: bool,
-}
-fn valid_font_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && !matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID)
-}
-impl TextStyle {
-    pub(crate) fn line_height_at(&self, size: f64) -> f64 {
-        self.line_height_pixels.unwrap_or(self.line_height * size)
-    }
-
-    pub(crate) fn has_fixed_line_height(&self) -> bool {
-        !self.line_height_auto && (self.line_height_pixels.is_some()
-            || (self.line_height > 0. && (self.line_height - 1.35).abs() > 1e-9))
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        if !["top", "center", "bottom"].contains(&self.vertical_align.as_str())
-            || !valid_font_id(&self.font_id)
-            || self.fallbacks.len() > 16
-            || self.fallbacks.iter().any(|id| !valid_font_id(id))
-            || !self.weight.is_finite()
-            || !(1. ..=1000.).contains(&self.weight)
-            || !self.line_height.is_finite()
-            || !(0.1..=10.).contains(&self.line_height)
-            || self.line_height_pixels.is_some_and(|height| !(0.1..=40960.).contains(&height))
-            || !["", "nearest-point", "sketch-font-leading", "sketch-fixed-advance", "figma-pixel-leading", "figma-font-metrics"]
-                .contains(&self.line_box_baseline.as_str())
-            || !self.letter_spacing.is_finite()
-            || self.letter_spacing.abs() > 1000.
-            || !self.paragraph_spacing.is_finite()
-            || !(0. ..=10000.).contains(&self.paragraph_spacing)
-            || self.list_spacing.is_some_and(|spacing| !(0. ..=10000.).contains(&spacing))
-            || !self.paragraph_indent.is_finite()
-            || self.paragraph_indent.abs() > 10000.
-            || !["start", "center", "end", "justify"].contains(&self.align.as_str())
-            || !["", "auto", "balance"].contains(&self.wrap_style.as_str())
-            || !["", "none", "ending"].contains(&self.truncation.as_str())
-            || self.max_lines.is_some_and(|lines| !(1..=10_000).contains(&lines))
-            || !["auto", "ltr", "rtl"].contains(&self.direction.as_str())
-            || !["horizontal", "vertical"].contains(&self.writing_mode.as_str())
-            || self.features.len() > 16
-            || self.variations.len() > 16
-            || self
-                .features
-                .iter()
-                .any(|f| f.len() > 32 || f.chars().any(|c| !c.is_ascii_graphic()))
-            || self.variations.iter().any(|v| {
-                v.tag.len() != 4
-                    || v.tag.chars().any(|c| !c.is_ascii_alphanumeric())
-                    || v.tag == "wght"
-                    || !v.value.is_finite()
-                    || v.value.abs() > 10_000.
-            })
-            || self
-                .features
-                .iter()
-                .any(|f| rustybuzz::Feature::from_str(f).is_err())
-            || !valid_list(&self.list, self.list_level, false)
-        {
-            return Err("Invalid text style".into());
-        }
-        Ok(())
-    }
-}
-fn read_run_variations<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Vec<TextVariation>>, D::Error> {
-    let axes = Vec::<TextVariation>::deserialize(input)?;
-    if !valid_run_variations(&axes) {
-        return Err(serde::de::Error::custom("Invalid font variations in text range"));
-    }
-    Ok(Some(axes))
-}
-
-pub(crate) fn valid_run_variations(axes: &[TextVariation]) -> bool {
-    axes.len() <= 16 && axes.iter().enumerate().all(|(i, v)| {
-        v.tag.len() == 4 && v.tag.bytes().all(|b| b.is_ascii_alphanumeric()) && v.tag != "wght"
-            && v.value.is_finite() && v.value.abs() <= 10_000.
-            && !axes[..i].iter().any(|other| other.tag == v.tag)
-    })
-}
-
-pub fn validate_node(node: &Node) -> Result<(), String> {
-    if let Some(style) = &node.text_style {
-        style.validate()?;
-    }
-    if node.text.encode_utf16().count() > 100000 || node.text_runs.len() > 4096 {
-        return Err("Text budget exceeded".into());
-    }
-    if node.text_runs.is_empty() {
-        return Ok(());
-    }
-    let mut boundaries = BTreeSet::from([0]);
-    let mut at = 0;
-    for cluster in node.text.graphemes(true) {
-        at += cluster.encode_utf16().count();
-        boundaries.insert(at);
-    }
-    let mut end = 0;
-    for run in &node.text_runs {
-        if let Some(p) = &run.paragraph {
-            p.validate()?;
-        }
-        if run.start < end
-            || run.variations.as_deref().is_some_and(|axes| !valid_run_variations(axes))
-            || run.features.as_deref().is_some_and(|fs| {
-                fs.len() > 16 || fs.iter().any(|f| rustybuzz::Feature::from_str(f).is_err())
-            })
-            || run
-                .color
-                .as_ref()
-                .is_some_and(|c| crate::color::parse(c, Default::default()).is_err())
-            || run.link.as_ref().is_some_and(|s| {
-                s.len() > 4096
-                    || !(s.starts_with("https://")
-                        || s.starts_with("http://")
-                        || s.starts_with("mailto:"))
-            })
-            || run.start >= run.end
-            || !boundaries.contains(&run.start)
-            || !boundaries.contains(&run.end)
-            || run.font_id.as_ref().is_some_and(|id| !valid_font_id(id))
-            || run
-                .font_size
-                .is_some_and(|v| !v.is_finite() || !(1. ..=4096.).contains(&v))
-            || run
-                .weight
-                .is_some_and(|v| !v.is_finite() || !(1. ..=1000.).contains(&v))
-            || run
-                .letter_spacing
-                .is_some_and(|v| !v.is_finite() || v.abs() > 1000.)
-            || run
-                .line_height
-                .is_some_and(|v| !v.is_finite() || !(0.1..=10.).contains(&v))
-        {
-            return Err("Invalid text style range or grapheme boundary".into());
-        }
-        end = run.end;
-    }
-    Ok(())
 }
 /// Materialize styled outlines only in the renderer's derived document. The
 /// authored text, ranges and UTF-16 identities remain in source_doc/history.
@@ -2331,6 +1899,19 @@ impl Fonts {
         self.refresh_resources_stamp();
         Ok(id)
     }
+    fn document_face_count(&self) -> usize {
+        let platform: BTreeSet<&str> = self
+            .local
+            .platform_fallbacks
+            .iter()
+            .map(String::as_str)
+            .collect();
+        self.local
+            .faces
+            .keys()
+            .filter(|id| !platform.contains(id.as_str()))
+            .count()
+    }
     fn install_local_face(
         &mut self,
         bytes: Arc<Vec<u8>>,
@@ -2351,7 +1932,7 @@ impl Fonts {
             self.refresh_resources_stamp();
             return Ok(id);
         }
-        if self.local.faces.len() >= MAX_HOST_FONTS {
+        if self.document_face_count() >= MAX_HOST_FONTS {
             return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
         }
         let total = self.local.total_bytes.checked_add(bytes.len())
@@ -2376,12 +1957,41 @@ impl Fonts {
         index: u32,
         keys: BTreeSet<String>,
     ) -> Result<String, String> {
-        let id = self.install_local_face(bytes, index, keys)?;
+        if keys.is_empty() {
+            return Err("Host font has no usable name".into());
+        }
+        self.local_source_fonts = true;
+        let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+        let id = host_font_id(digest, index);
+        if !self.local.faces.contains_key(&id) {
+            // Platform fallbacks have their own payload budget and at most eight
+            // declared families; they must not consume the document-font slots.
+            if self.local.platform_fallbacks.len() >= MAX_PLATFORM_FAMILIES {
+                return Err(format!(
+                    "At most {MAX_PLATFORM_FAMILIES} platform fallback families are supported"
+                ));
+            }
+            let platform_total = self
+                .local
+                .platform_bytes
+                .checked_add(bytes.len())
+                .ok_or_else(|| "Platform font budget overflow".to_string())?;
+            if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
+                return Err("Platform fallback fonts exceed their total byte budget".into());
+            }
+            self.local.platform_bytes = platform_total;
+            self.local
+                .faces
+                .insert(id.clone(), FontData::new(bytes, digest, index, None));
+        }
+        for key in keys {
+            self.local.names.entry(key).or_insert_with(|| id.clone());
+        }
         if !self.local.platform_fallbacks.iter().any(|existing| existing == &id) {
             self.local.platform_fallbacks.push(id.clone());
-            self.clear_derived_path_caches();
-            self.refresh_resources_stamp();
         }
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
         Ok(id)
     }
     /// Drop document-scoped host faces and keep the host-installed platform
@@ -2391,7 +2001,7 @@ impl Fonts {
         let mut kept = LocalFonts::default();
         for id in &previous.platform_fallbacks {
             if let Some(face) = previous.faces.get(id) {
-                kept.total_bytes += face.bytes.len();
+                kept.platform_bytes += face.bytes.len();
                 kept.faces.insert(id.clone(), face.clone());
                 kept.platform_fallbacks.push(id.clone());
             }
@@ -2411,24 +2021,17 @@ impl Fonts {
         self.clear_derived_path_caches();
         #[cfg(not(target_arch = "wasm32"))]
         if self.local_source_fonts {
-            #[cfg(windows)]
-            {
-                // Keep the host's face order across document reloads.
-                let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
-                let mut local = LocalFonts::default();
-                for id in &platform_fallbacks {
-                    if let Some(face) = self.local.faces.remove(id) {
-                        local.total_bytes += face.bytes.len();
-                        local.faces.insert(id.clone(), face);
-                    }
+            // Keep the host's platform fallback faces and order across document reloads.
+            let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
+            let mut local = LocalFonts::default();
+            for id in &platform_fallbacks {
+                if let Some(face) = self.local.faces.remove(id) {
+                    local.platform_bytes += face.bytes.len();
+                    local.faces.insert(id.clone(), face);
                 }
-                local.platform_fallbacks = platform_fallbacks;
-                self.local = local;
             }
-            #[cfg(not(windows))]
-            {
-                self.local = LocalFonts::default();
-            }
+            local.platform_fallbacks = platform_fallbacks;
+            self.local = local;
             let _ = self.resolve_sketch_source_fonts();
         }
         self.refresh_resources_stamp();
@@ -2649,7 +2252,7 @@ impl Fonts {
     /// Install host-owned platform fallback faces from trusted directories.
     /// The host supplies both the directories and the ordered family list;
     /// nothing here is derived from document content.
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
         let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
             return 0;
@@ -2675,8 +2278,20 @@ impl Fonts {
             return 0;
         }
         self.local_source_fonts = true;
-        let wanted: BTreeSet<String> = families.iter().cloned().collect();
-        let installed = self.install_indexed_names_mode(&local_sources::index(&dirs), &wanted, true);
+        let index = local_sources::index(&dirs);
+        let installed = self.install_indexed_names_ordered(&index, &families, true);
+        if std::env::var_os("FUTUREOX_FONT_FALLBACK_DIAGNOSTICS").is_some() {
+            let dropped = families
+                .iter()
+                .filter(|family| self.local_face_id(family).is_none())
+                .count();
+            eprintln!(
+                "font-fallbacks requested={} installed={} dropped={}",
+                families.len(),
+                installed,
+                dropped
+            );
+        }
         if installed > 0 {
             // The host list is the fallback priority; restore it after the
             // name-index install (which works in sorted name order).
@@ -2705,6 +2320,37 @@ impl Fonts {
         names: &BTreeSet<String>,
     ) -> usize {
         self.install_indexed_names_mode(index, names, false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn install_indexed_names_ordered(
+        &mut self,
+        index: &local_sources::Index,
+        families: &[String],
+        platform_fallback: bool,
+    ) -> usize {
+        // Budget is spent in read order, so the host's declared family order
+        // must drive candidate order; the name index itself is name-sorted.
+        let priority = |name: &str| {
+            families
+                .iter()
+                .position(|family| family == name)
+                .unwrap_or(usize::MAX)
+        };
+        let wanted: BTreeSet<String> = families.iter().cloned().collect();
+        let mut first = index.candidates(&wanted);
+        first.sort_by_key(|(name, _)| priority(name));
+        let mut installed = self.install_source_candidates_mode(first, platform_fallback);
+        let missing: BTreeSet<String> = wanted
+            .iter()
+            .filter(|name| self.local_face_id(name).is_none())
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let mut second = index.name_table_candidates(&missing);
+            second.sort_by_key(|(name, _)| priority(name));
+            installed += self.install_source_candidates_mode(second, platform_fallback);
+        }
+        installed
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn install_indexed_names_mode(
@@ -2751,7 +2397,12 @@ impl Fonts {
             if self.local_face_id(&name).is_some() {
                 continue;
             }
-            if self.local.faces.len() + best.len() >= MAX_HOST_FONTS && !best.contains_key(&name) {
+            let (installed, limit) = if platform_fallback {
+                (self.local.platform_fallbacks.len(), MAX_PLATFORM_FAMILIES)
+            } else {
+                (self.document_face_count(), MAX_HOST_FONTS)
+            };
+            if installed + best.len() >= limit && !best.contains_key(&name) {
                 continue;
             }
             let data = if let Some(data) = files.get(&path) {
@@ -2778,6 +2429,12 @@ impl Fonts {
             for index in 0..faces {
                 let Ok(face) = ttf_parser::Face::parse(&data, index) else { continue };
                 let Some(rank) = source_face_rank(&face, &wanted) else { continue };
+                // A bare family request must not be satisfied by a bold/italic
+                // sibling: platform fallbacks are regular text, and letting a
+                // bold face register the family key paints body text bold.
+                if platform_fallback && rank == 3 && bold_or_italic_style(&face) {
+                    continue;
+                }
                 let replace = match best.get(&name) {
                     None => true,
                     Some(choice) => {
@@ -2793,6 +2450,14 @@ impl Fonts {
                         keys: face_name_keys(&face),
                     });
                 }
+            }
+            // Reading a file that no chosen face will use must not spend the
+            // transfer budget; otherwise bold/oversized siblings starve later
+            // families even though they were never installed.
+            if !best.values().any(|choice| choice.path == path)
+                && let Some(data) = files.remove(&path)
+            {
+                read_bytes = read_bytes.saturating_sub(data.len());
             }
         }
         let mut installed = 0usize;
@@ -3749,7 +3414,7 @@ impl Fonts {
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
         let layout = if node.text_path.is_none() {
-            self.node_measure(node, Some(node.width))?
+            self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?
         } else {
             self.node_layout(node, Some(node.width))?
         };
@@ -3814,7 +3479,7 @@ impl Fonts {
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
         let layout = if node.text_path.is_none() {
-            self.node_measure(node, Some(node.width))?
+            self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?
         } else {
             self.node_layout(node, Some(node.width))?
         };
@@ -7671,7 +7336,7 @@ mod figma_typography_fidelity {
     fn youliao_underline_matches_fig_decoration_rect() {
         let fonts_for_perf = noto();
         let text = "Handgloves ".repeat(16);
-        let mut plain: Node = serde_json::from_value(serde_json::json!({
+        let plain: Node = serde_json::from_value(serde_json::json!({
             "id":"t","kind":"text","text":text,"fontSize":28,"width":4000,"height":80,
             "textStyle":{"lineHeight":1.4,"lineBoxBaseline":"figma-pixel-leading"},
             "fills":[{"kind":"solid","color":"#112233"}]
@@ -8164,7 +7829,7 @@ mod fig_text_flow_tests {
         }).to_string()
     }
 
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn host_platform_fallbacks_cover_missing_glyphs_without_overriding_primary() {
         let abeezee = std::fs::read(concat!(
@@ -8203,6 +7868,78 @@ mod fig_text_flow_tests {
         let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
         let latin = engine.fonts.node_measure(node, None).unwrap();
         assert!(latin.glyphs.iter().all(|glyph| glyph.font_id == "default"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the real Windows font directory"]
+    fn windows_system_fallback_chain_resolves_regular_faces() {
+        let dirs = vec![std::path::PathBuf::from(r"C:\Windows\Fonts")];
+        let families = [
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Yu Gothic UI",
+            "Malgun Gothic",
+            "Segoe UI Symbol",
+            "Segoe UI Emoji",
+            "Segoe UI",
+        ];
+        let spec = serde_json::json!({ "dirs": dirs, "families": families }).to_string();
+        let mut fonts = Fonts::new();
+        let installed = fonts.install_platform_fallbacks_json(&spec);
+        for family in families {
+            eprintln!(
+                "{family}: {}",
+                if fonts.local_face_id(family).is_some() { "installed" } else { "missing" }
+            );
+        }
+        assert!(installed >= 5, "installed only {installed} platform fallbacks");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn platform_fallback_declared_order_keeps_later_families_and_skips_bold_only_faces() {
+        let abeezee = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+        )).unwrap();
+        let bold = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/barlow/Barlow-Bold.ttf"
+        )).unwrap();
+        let noto = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        )).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-platform-order-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("zbold.ttf"), &bold).unwrap();
+        std::fs::write(dir.join("noto.ttf"), &noto).unwrap();
+        std::fs::write(dir.join("abeezee.ttf"), &abeezee).unwrap();
+        let spec = serde_json::json!({
+            "dirs": [dir],
+            "families": ["Barlow", "Noto Sans SC", "ABeeZee"]
+        }).to_string();
+        let mut fonts = Fonts::new();
+        let installed = fonts.install_platform_fallbacks_json(&spec);
+        assert_eq!(
+            installed, 2,
+            "a bold-only family must not consume a slot or register a fallback key"
+        );
+        assert!(
+            fonts.local_face_id("Barlow").is_none(),
+            "a bold sibling must not represent the family for regular text"
+        );
+        assert!(fonts.local_face_id("Noto Sans SC").is_some());
+        assert!(fonts.local_face_id("ABeeZee").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -8332,26 +8069,40 @@ mod fig_text_flow_tests {
         };
         let mut fonts = Fonts::new();
         fonts.load(&abeezee).unwrap();
-        let mut original: Vec<_> = (0..MAX_HOST_FONTS - 1)
+        // Platform fallbacks have their own eight-family ceiling and do not
+        // consume the document font slots.
+        let platform: Vec<_> = (0..MAX_PLATFORM_FAMILIES)
             .map(|variant| entry(variant, true))
             .collect();
-        original.push(entry(MAX_HOST_FONTS - 1, false));
         assert_eq!(
-            fonts.install_local_fonts_json(&serde_json::Value::Array(original).to_string()).unwrap(),
-            MAX_HOST_FONTS,
+            fonts.install_local_fonts_json(&serde_json::Value::Array(platform).to_string()).unwrap(),
+            MAX_PLATFORM_FAMILIES,
+        );
+        let document: Vec<_> = (0..MAX_HOST_FONTS)
+            .map(|variant| entry(MAX_PLATFORM_FAMILIES + variant, false))
+            .collect();
+        assert_eq!(
+            fonts.install_local_fonts_json(&serde_json::Value::Array(document).to_string()).unwrap(),
+            MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS,
         );
         let before = fonts.resources_stamp;
-        let oversized = serde_json::json!([entry(MAX_HOST_FONTS, false), entry(MAX_HOST_FONTS + 1, false)]);
+        let oversized: Vec<_> = (0..=MAX_HOST_FONTS)
+            .map(|variant| entry(MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS + variant, false))
+            .collect();
+        let oversized = serde_json::Value::Array(oversized);
 
         assert!(fonts.install_local_fonts_json(&oversized.to_string()).is_err());
         assert_eq!(fonts.resources_stamp, before);
-        assert_eq!(fonts.local.faces.len(), MAX_HOST_FONTS);
-        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_HOST_FONTS - 1);
+        assert_eq!(
+            fonts.local.faces.len(),
+            MAX_PLATFORM_FAMILIES + MAX_HOST_FONTS
+        );
+        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_PLATFORM_FAMILIES);
     }
 
     /// Native and WASM fallback frames must agree once the host has resolved
     /// its platform faces from trusted directories.
-    #[cfg(windows)]
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn wasm_platform_payload_reproduces_native_platform_fallback_frames() {
         let (abeezee, noto) = fallback_test_fonts();
@@ -8383,5 +8134,24 @@ mod fig_text_flow_tests {
         assert_eq!(wasm_rgba, native_rgba, "WASM platform payload RGBA differed from native");
         assert_eq!(wasm_png, native_png, "WASM platform payload PNG differed from native");
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+impl TextMetrics for Fonts {
+    fn measure_text(&self, node: &Node, width: Option<f64>) -> Result<TextSize, String> {
+        let layout = self.node_measure(node, width)?;
+        Ok(TextSize { width: layout.width, height: layout.height })
+    }
+    fn first_text_baseline(&self, node: &Node) -> Result<Option<f64>, String> {
+        Fonts::first_text_baseline(self, node)
+    }
+    fn text_outline(&self, node: &Node) -> Result<Arc<Path>, String> {
+        self.node_path_shared(node)
+    }
+    fn with_resources(&self, resources: &BTreeMap<String, FontResource>) -> Result<Self, String> {
+        Fonts::with_resources(self, resources)
+    }
+    fn from_resources(resources: &BTreeMap<String, FontResource>) -> Result<Self, String> {
+        Fonts::new().with_resources(resources)
     }
 }

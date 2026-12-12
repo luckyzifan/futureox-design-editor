@@ -26,6 +26,10 @@ class CpuWorker {
     workers.push(this)
   }
   postMessage(request: Request) {
+    if ('command' in request && request.command === 'wasm-module') {
+      expect(request).toEqual({ command: 'wasm-module', wasmModule: expect.any(WebAssembly.Module) })
+      return
+    }
     requests.push(request)
     if (held) return
     queueMicrotask(() => {

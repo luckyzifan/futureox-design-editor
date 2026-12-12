@@ -78,7 +78,7 @@ pub fn asset_hash(kind: Kind, value: &[u8]) -> String {
     digest.update(kind.label().as_bytes());
     digest.update([0]);
     digest.update(value);
-    digest_hex((digest.finalize()).as_slice())
+    digest_hex(&digest.finalize()[..])
 }
 fn base64(value: &str) -> bool {
     if value.is_empty() || !value.len().is_multiple_of(4) {
@@ -276,7 +276,7 @@ pub fn encode(document: &Value) -> Result<Encoded> {
             document,
             resources: &[],
         };
-        let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+        let bytes = bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
         return Ok(Encoded { bytes, assets });
     }
     let mut cloned_doc = document.clone();
@@ -291,10 +291,10 @@ pub fn encode(document: &Value) -> Result<Encoded> {
         document: cloned_doc,
         resources: extracted,
     };
-    let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    let bytes = bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
     Ok(Encoded { bytes, assets })
 }
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub fn encode_owned(document: Value) -> Result<Encoded> {
     encode_owned_with_known(document, &BTreeMap::new(), |_| false)
 }
@@ -360,7 +360,7 @@ pub fn encode_owned_with_known(
             kind,
         });
     }
-    let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    let bytes = bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
     Ok(Encoded { bytes, assets })
 }
 
@@ -464,7 +464,7 @@ pub fn encode_in_place_with_known(
             document: &*document,
             resources: &resources,
         };
-        bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")
+        bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)
     };
 
     for (pointer, original) in restorations.into_iter().rev() {
@@ -502,7 +502,7 @@ pub async fn checked_asset(
     }
     Ok(value)
 }
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub async fn decode(
     connection: &mut SqliteConnection,
     bytes: &[u8],

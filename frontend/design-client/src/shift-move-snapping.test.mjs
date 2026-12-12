@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
 import { dragThresholdPassed } from './canvas-pointer-intent.ts'
-import { placedSmartGuides } from './canvas-smart-guides.ts'
+import { placedSmartGuides, smartGuideTargets } from './canvas-smart-guides.ts'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const canvas = read('./Canvas.tsx'), view = read('./canvas-view.ts')
@@ -48,7 +48,7 @@ ${moveGate}
 movePointer`)
 
 const target = (x, y, id = 'other', ancestors = []) => ({
-  id, ancestors, bounds: { x, y, width: 30, height: 30 },
+  id, parent: ancestors.at(-1) ?? 'page', depth: ancestors.length, ancestors, bounds: { x, y, width: 30, height: 30 },
 })
 const roundRect = r => ({
   x: Math.round(r.x), y: Math.round(r.y),
@@ -109,7 +109,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
     setGuides: value => { guides = { ...value } },
     translate: (x, y) => ({ x, y }),
     kernelSnapPoint: p => { pixelCalls++; return { x: Math.round(p.x), y: Math.round(p.y) } },
-    smartGuidesSnapWorld, placedSmartGuides,
+    smartGuidesSnapWorld, placedSmartGuides, smartGuideTargets,
     releaseGuideIndex: () => { guideIndex.current = null },
     dropGestureFollow() {}, clearMoveGuides() {},
     // The native index is the only kernel call in this branch. Same contract

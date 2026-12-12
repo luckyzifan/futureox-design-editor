@@ -41,10 +41,12 @@ export async function copyProductionPublic(source, destination, wasmIdentity = {
   const verified = expectedWasmSha256 !== undefined
   if (verified) await assertPublicWasmHash(from, expectedWasmSha256, generatedDirectory)
   await mkdir(to, { recursive: true })
-  for (const entry of await readdir(from)) {
-    if (entry === 'fidelity' || entry === 'figma-blur-verify.html' || entry === 'canvas-chrome-verify.html' || entry === 'sdf-shadow-verify.html') continue
-    await cp(path.join(from, entry), path.join(to, entry), { recursive: true, dereference: true })
-  }
+  const entries = (await readdir(from)).filter(
+    entry => entry !== 'fidelity' && entry !== 'figma-blur-verify.html' && entry !== 'canvas-chrome-verify.html' && entry !== 'sdf-shadow-verify.html',
+  )
+  await Promise.all(
+    entries.map(entry => cp(path.join(from, entry), path.join(to, entry), { recursive: true, dereference: true })),
+  )
   if (verified) {
     await assertPublicWasmHash(from, expectedWasmSha256, generatedDirectory)
     await assertPublicWasmHash(to, expectedWasmSha256)

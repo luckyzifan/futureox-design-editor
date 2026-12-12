@@ -123,7 +123,7 @@ function anchors() {
   })
 }
 function expectHandles(id: string, source: DesignNode) {
-  const draft = editableNetwork(source)
+  const draft = editableNetwork(source, interfacePreference.getSnapshot().uiMode === 'sketch')
   const seen = anchors()
   expect(seen.map(item => item.id)).toEqual(draft.vertices.map(() => id))
   expect(seen.every(item => !item.hidden)).toBe(true)
@@ -183,7 +183,8 @@ test.each(['figma', 'sketch'] as const)('%s: Enter and double-click expose outli
   await act(async () => editor.select([rectangle.id]))
   await act(async () => key('Enter'))
   const rectangleDraft = expectHandles(rectangle.id, before.nodes[rectangle.id])
-  expect(rectangleDraft.vertices.map(vertex => [vertex.x, vertex.y])).toEqual([[40, 0], [40, 30], [0, 30], [0, 0]])
+  expect(rectangleDraft.vertices.map(vertex => [vertex.x, vertex.y])).toEqual(
+    mode === 'sketch' ? [[0, 0], [40, 0], [40, 30], [0, 30]] : [[40, 0], [40, 30], [0, 30], [0, 0]])
   quiet(before, rectangle.id, 'rectangle')
   await act(async () => key('Enter'))
   expect(anchors()).toEqual([])

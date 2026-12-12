@@ -95,6 +95,8 @@ test('creation hints, pen chrome, and automation copy exist in both languages', 
   expect(canvasText.en.creationHintLine).toContain('length 100')
   expect(canvasText['zh-CN'].penDone).toBe('完成 ↵')
   expect(canvasText.en.penDone).toBe('Done ↵')
+  expect(canvasText['zh-CN'].penClosedHint).toContain('返回选择工具')
+  expect(canvasText.en.penClosedHint).toContain('returns to the move tool')
   expect(canvasText.en.penToolHint).toContain('Shift 45°')
   expect(canvasText['zh-CN'].eraserToolHint).toContain('锁定')
   expect(canvasText.en.eraserToolHint).toContain('Locked')

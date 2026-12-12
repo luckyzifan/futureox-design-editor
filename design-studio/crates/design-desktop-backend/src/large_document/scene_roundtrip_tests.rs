@@ -23,7 +23,7 @@ fn indexed_spool_preserves_exact_bytes_and_hash_across_short_reads() {
     let mut tee=IndexedSpool{inner:Short(std::io::Cursor::new(bytes.to_vec())),output:&mut output,hash:&mut hash,bytes:&mut count};
     let index=large_json::scan(&mut tee,1024*1024,|_,_|Ok(())).unwrap();
     assert_eq!(count,bytes.len() as u64);assert_eq!(index.bytes,count);assert_eq!(output,bytes);
-    assert_eq!(digest_hex((hash.finalize()).as_slice()),digest(bytes));
+    assert_eq!(digest_hex(&hash.finalize()[..]),digest(bytes));
 }
 
 struct Fixture {
@@ -232,7 +232,9 @@ fn native_sketch_snapshots_keep_the_archive_background_semantics() {
         }]
     }).to_string();
     let cancel = AtomicBool::new(false);
-    for (version, transparent) in [("101.9", true), ("2025.1", false), ("101..9", false)] {
+    // A nested artboard paints its archived background in every document
+    // version: Sketch 2025.1.3 exports the legacy 117 artboard that way.
+    for version in ["101.9", "2025.1", "101..9"] {
         let metadata = serde_json::to_vec(&json!({
             "app": "com.bohemiancoding.sketch3", "version": 144, "appVersion": version,
         })).unwrap();
@@ -243,7 +245,7 @@ fn native_sketch_snapshots_keep_the_archive_background_semantics() {
         let slot = fixture.sessions.current.lock().unwrap();
         let early = opening::selected_snapshot_for_test(slot.as_ref().unwrap(), RECT, &cancel)
             .unwrap().unwrap();
-        assert_eq!(full.nodes[OTHER].fills.is_empty(), transparent);
+        assert_eq!(full.nodes[OTHER].fills.len(), 1, "saved by {version}");
         for snapshot in [rendered, early] {
             let path = PathBuf::from(snapshot["path"].as_str().unwrap());
             let store = serde_json::from_value(snapshot["store"].clone()).unwrap();
@@ -396,7 +398,7 @@ fn complete_topology_batched_canvas_matches_individual_conversion() {
         fn write(&mut self,b:&[u8])->io::Result<usize>{self.0.update(b);Ok(b.len())}
         fn flush(&mut self)->io::Result<()>{Ok(())}
     }
-    let hash=|doc:&Document|{let mut h=JsonHash(Sha256::new());serde_json::to_writer(&mut h,doc).unwrap();digest_hex((h.0.finalize()).as_slice())};
+    let hash=|doc:&Document|{let mut h=JsonHash(Sha256::new());serde_json::to_writer(&mut h,doc).unwrap();digest_hex(&h.0.finalize()[..])};
     let before=hash(&old.0);let after=hash(&new.0);
     eprintln!("full authored model sha256 before={before} after={after}");
     if before!=after {
@@ -1289,7 +1291,7 @@ fn sha256_file(path: &Path) -> String {
         if n == 0 { break; }
         hasher.update(&buffer[..n]);
     }
-    digest_hex(hasher.finalize().as_slice())
+    digest_hex(&hasher.finalize()[..])
 }
 
 /// Cold production entries for issue #70: `large.canvasSnapshot` then

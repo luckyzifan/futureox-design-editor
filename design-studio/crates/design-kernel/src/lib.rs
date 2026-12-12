@@ -3,75 +3,75 @@
 // Windows target has never been built or measured, so it fails at compile time
 // instead of producing a binary this project cannot support.
 #[cfg(all(windows, target_pointer_width = "32"))]
-compile_error!("Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc");
+compile_error!(
+    "Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc"
+);
 pub mod repeat;
+pub use futureox_design_foundation::error_codes;
 pub mod individual_stroke;
-pub mod analytic;
+pub use futureox_design_geometry::analytic;
 pub mod animation;
 pub mod animation_bake;
 pub mod animation_plan;
-pub mod area_program;
+pub use futureox_design_raster::area_program;
 pub mod authoring_shapes;
-pub mod vector_brush;
 pub mod binfmt;
-pub mod blend;
-pub mod boolean;
-#[cfg(test)]
-mod boolean_properties;
-pub mod bounds;
-pub mod capture_plan;
+pub mod vector_brush;
+pub use futureox_design_color::blend;
+pub use futureox_design_geometry::{boolean, bounds, capture_plan};
 mod certified_filter;
 pub mod code_blocks;
-pub mod color;
-pub mod color_controls;
-pub mod components;
+pub use futureox_design_color::{color, color_controls};
 pub mod component_updates;
-pub mod constraint_projection;
+pub mod components;
 pub mod connectors;
-pub mod coverage;
+pub mod constraint_projection;
+pub use futureox_design_raster::coverage;
 pub mod curve_boolean;
-pub mod shape_builder;
 mod curve_boolean_cache;
 pub mod design_system;
 pub mod dirty_region;
-pub mod drag_profile;
+pub use futureox_design_raster::drag_profile;
 pub mod editing;
 pub mod effects;
+pub mod shape_builder;
 pub mod spatial_blur;
-pub mod zoom_blur;
 mod wide_image_gaussian;
-pub mod zoom_refine_schedule;
-mod zoom_support;
-pub mod noise_fill;
+pub mod zoom_blur;
+pub use futureox_design_geometry::zoom_refine_schedule;
 pub mod export;
 pub mod export_formats;
 mod gradient_color;
-pub mod svg_gradient;
-pub mod sketch_fade;
+#[cfg(feature = "heic-export")]
 pub mod heic_export;
+pub mod noise_fill;
+pub mod sketch_fade;
+pub mod svg_gradient;
+mod zoom_support;
+#[cfg(all(not(target_arch = "wasm32"), feature = "video-export"))]
+pub use futureox_design_runtime::ffmpeg_encode;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod ffmpeg_encode;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod worker_pool;
+pub use futureox_design_runtime::worker_pool;
 pub mod facet;
 pub mod fidelity;
-#[cfg(any(test, feature = "frame-split-profile"))]
-pub mod frame_split_profile;
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 pub mod fig;
 #[cfg(test)]
 mod fig_open_capacity;
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 pub mod fig_prototype;
 pub mod figma_gradient;
-pub mod figma_sampling;
-pub mod figma_rotation;
-pub mod rotation_preview;
-pub mod figma_snap;
-pub mod ruler_units;
-pub mod svg_export;
+#[cfg(any(test, feature = "frame-split-profile"))]
+pub mod frame_split_profile;
+pub use futureox_design_foundation::figma_sampling;
+pub use futureox_design_geometry::{figma_rotation, figma_snap, rotation_preview, ruler_units};
 pub mod fixed_gradient;
 pub mod font;
+pub mod text_model;
 #[cfg(not(target_arch = "wasm32"))]
 mod font_splash;
+#[cfg(feature = "svg-export")]
+pub mod svg_export;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod text_drag_profile;
 #[cfg(target_arch = "wasm32")]
@@ -85,115 +85,117 @@ mod font_splash {
     }
 }
 pub mod abeezee_font;
+mod cpu_frame_plan;
 mod font_glyph_cache;
-mod text_path_cache;
-mod read_cache;
 pub mod freehand;
 mod geometry_snapshot;
 mod pose_geometry;
-mod cpu_frame_plan;
-mod scanline_parallel;
-mod geometry_support;
-mod display_cull;
-mod world_support;
-mod margin_index;
-mod render_index;
-mod sketch_masks;
-mod sketch_round;
-mod resident_strokes;
+mod read_cache;
+mod text_path_cache;
+pub(crate) use futureox_design_color::scanline_parallel;
 mod derived_invalidation;
-mod text_case;
+mod display_cull;
+mod geometry_support;
 pub mod glass_capture;
 pub mod gpu;
 pub mod gradient_blur;
-pub mod sketch_progressive_blur;
-pub mod sketch_layer_gaussian;
-pub mod sketch_shadow_optics;
-pub mod sketch_gradient;
 pub mod graph_api;
-pub mod handles;
-mod image_color;
-pub mod raster_import;
+mod margin_index;
+mod render_index;
+mod resident_strokes;
+#[cfg(test)]
+mod scanline_parallel_kernel_tests;
+pub mod sketch_gradient;
+pub mod sketch_layer_gaussian;
+mod sketch_masks;
+pub mod sketch_progressive_blur;
+mod sketch_round;
+pub mod sketch_shadow_optics;
+mod text_case;
+mod world_support;
+pub(crate) use futureox_design_color::image_color;
+pub use futureox_design_geometry::handles;
 pub mod image_rows;
-#[cfg(not(target_arch="wasm32"))]
+pub mod raster_import;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod source_bitmap_pixels;
-pub mod image_adjust;
-pub mod image_mipmap;
+pub use futureox_design_color::image_mipmap;
+pub use futureox_design_geometry::image_adjust;
 pub mod inferred_layout;
 pub mod interop;
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 mod interop_resources;
 pub mod sketch;
-pub mod sketch_data;
-mod sketch_smart_layout;
+pub use futureox_design_geometry::sketch_data;
 pub mod layout;
-pub mod layout_grid;
-pub mod measurement;
+mod sketch_smart_layout;
+pub use futureox_design_geometry::layout_grid;
 pub mod material;
+pub mod measurement;
 pub mod mesh_gradient;
-pub mod math;
+pub use futureox_design_foundation::math;
 /// CPU/GPU memory accounting. Public for the native wgpu compositor
 /// (`futureox-design-gpu`), which feeds the four-bucket GPU memory ledger at
 /// its resource construction/destruction points.
-pub mod memory;
-pub mod capacity;
-pub mod large_json;
-pub mod vector_geometry;
+pub use futureox_design_foundation::memory;
+pub use futureox_design_runtime::{capacity, large_json};
 pub mod fig_geometry;
 mod mutation;
 pub mod ops;
 pub mod optics;
 pub mod paint;
-mod image_plane;
-pub mod path;
-pub mod pattern_fill;
-pub mod pdf_export;
-pub mod pdf_import;
-pub mod preview;
-pub mod preparation;
-#[cfg(not(target_arch="wasm32"))]
+pub mod vector_geometry;
+pub(crate) use futureox_design_color::image_plane;
+pub use futureox_design_geometry::{path, pattern_fill};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod navigation_image;
-#[cfg(target_arch="wasm32")]
+#[cfg(target_arch = "wasm32")]
 mod navigation_image;
-pub mod render_cancellation;
+#[cfg(feature = "pdf-interop")]
+pub mod pdf_export;
+#[cfg(feature = "pdf-interop")]
+pub mod pdf_import;
+pub mod preparation;
+pub mod preview;
+pub use futureox_design_foundation::render_cancellation;
+pub mod protocol;
 pub mod prototype;
 pub mod prototype_logic;
-pub mod protocol;
-pub mod raster;
-pub mod raster_surface;
+pub use futureox_design_geometry::raster_surface;
+pub use futureox_design_raster::raster;
 pub mod rational_filter;
 pub mod render_instruction;
-pub mod render_telemetry;
+pub use futureox_design_runtime::render_telemetry;
 pub mod renderer;
 pub mod reviews;
-mod rounded;
-pub mod sampling;
+pub(crate) use futureox_design_geometry::rounded;
+pub use futureox_design_geometry::sampling;
+pub mod fd_extensions;
 pub mod scene;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scene_demand;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scene_store;
+#[cfg(not(target_arch = "wasm32"))]
+mod source_compile;
 pub mod spatial;
 mod spatial_curve;
 mod spatial_depth;
 mod spatial_material;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod scene_store;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod scene_demand;
-#[cfg(not(target_arch = "wasm32"))]
-mod source_compile;
-pub mod fd_extensions;
-pub mod shortcuts;
-pub mod smart_guides;
+pub use futureox_design_geometry::{shortcuts, smart_guides};
 pub mod snapshot;
-pub mod software_raster;
+pub use futureox_design_geometry::software_raster;
 pub mod stroke;
 pub mod text_path;
 pub mod texture_capture;
-pub mod texture_capture_plan;
-pub mod texture_noise;
+pub use futureox_design_geometry::texture_capture_plan;
+pub use futureox_design_noise as texture_noise;
 pub mod texture_replay;
 pub mod tile_level;
-pub mod tile_stack;
+pub use futureox_design_geometry::tile_stack;
 pub mod tiled_renderer;
 pub mod vector_tools;
-pub mod zoom_in_preview;
+pub use futureox_design_geometry::zoom_in_preview;
 pub use renderer::{Engine, RenderOptions, View};
 
 /// Stateless authored-document admission. No renderer, font or history state is created.
@@ -272,8 +274,7 @@ pub fn hit_test_fill_device(
     }
     let contours = fill.flatten_for_point(matrix, HIT_DEVICE_ERROR, point)?;
     let winding = path::winding(point, &contours);
-    let inside = if node.fill_even_odd()
-    {
+    let inside = if node.fill_even_odd() {
         winding.abs() % 2 != 0
     } else {
         winding != 0
@@ -297,8 +298,7 @@ pub fn hit_test(node: &scene::Node, point: math::Point, tolerance: f64) -> Resul
     let (fill, stroke) = node.paths()?;
     let fill = fill.flatten(math::Transform::default(), 0.02)?;
     let winding = path::winding(point, &fill);
-    let inside = if node.fill_even_odd()
-    {
+    let inside = if node.fill_even_odd() {
         winding.abs() % 2 != 0
     } else {
         winding != 0
@@ -351,8 +351,7 @@ pub fn hit_test_device(
     let (fill_path, stroke_path) = node.paths()?;
     let fill = fill_path.flatten_for_point(matrix, ERROR, point)?;
     let winding = path::winding(point, &fill);
-    let inside = if node.fill_even_odd()
-    {
+    let inside = if node.fill_even_odd() {
         winding.abs() % 2 != 0
     } else {
         winding != 0
@@ -363,7 +362,7 @@ pub fn hit_test_device(
     if !individual_stroke::node_has_visible_stroke(node) {
         return Ok(false);
     }
-    let local_error = (ERROR / scale).clamp(1e-3, 1.);
+    let local_error = (ERROR / scale).min(1.);
     let lines = stroke_path.flatten(math::Transform::default(), local_error)?;
     for stroke in node
         .strokes
@@ -410,7 +409,14 @@ pub fn hit_test_device(
 }
 
 pub fn geometry(json: &str) -> Result<String, String> {
-    if serde_json::from_str::<serde_json::Value>(json).ok().and_then(|v| v.get("operation").and_then(|x| x.as_str()).map(str::to_owned)).as_deref() == Some("shape-builder") {
+    #[derive(serde::Deserialize)]
+    struct OperationPeek<'a> {
+        #[serde(default)]
+        operation: std::borrow::Cow<'a, str>,
+    }
+    if serde_json::from_str::<OperationPeek<'_>>(json)
+        .is_ok_and(|peek| peek.operation == "shape-builder")
+    {
         return shape_builder::json(json);
     }
     use math::{Point, Transform};
@@ -429,13 +435,11 @@ pub fn geometry(json: &str) -> Result<String, String> {
         n.validate_strokes()?;
         let (fill, _) = n.paths()?;
         let contours = fill.flatten(n.transform, 0.01)?;
-        inputs.push(
-            if !n.fill_even_odd() {
-                boolean::boolean_with_rules(&[contours], boolean::Operation::Union, &[false])?
-            } else {
-                contours
-            },
-        );
+        inputs.push(if !n.fill_even_odd() {
+            boolean::boolean_with_rules(&[contours], boolean::Operation::Union, &[false])?
+        } else {
+            contours
+        });
     }
     let results: Vec<Vec<Contour>> = if request.operation == "outline" {
         let mut results = Vec::new();
@@ -546,14 +550,16 @@ pub fn stroke_geometry(json: &str) -> Result<String, String> {
 mod wasm {
     use super::*;
     use js_sys::{Array, Uint8Array};
-    use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
+    use wasm_bindgen::prelude::*;
 
     /// Undo the optional native IPC encoding before interpreting any FGSC
     /// fields. The expanded pose retains the existing 32 MiB capture limit.
     #[wasm_bindgen]
     pub fn unpack_native_pose_packet(
-        bytes: &[u8], size: usize, split: Option<usize>,
+        bytes: &[u8],
+        size: usize,
+        split: Option<usize>,
     ) -> Result<Vec<u8>, JsValue> {
         if !(262_144..=33_554_432).contains(&size) || bytes.len() >= size {
             return Err(JsValue::from_str("Invalid native pose packet size"));
@@ -587,10 +593,21 @@ mod wasm {
     }
     #[wasm_bindgen]
     pub fn screenshot_rotation_supplies(
-        source_x: f64, source_y: f64, source_w: f64, source_h: f64,
-        crop_x: f64, crop_y: f64, crop_w: f64, crop_h: f64,
-        center_x: f64, center_y: f64, degrees: f64,
-        view_x: f64, view_y: f64, view_w: f64, view_h: f64,
+        source_x: f64,
+        source_y: f64,
+        source_w: f64,
+        source_h: f64,
+        crop_x: f64,
+        crop_y: f64,
+        crop_w: f64,
+        crop_h: f64,
+        center_x: f64,
+        center_y: f64,
+        degrees: f64,
+        view_x: f64,
+        view_y: f64,
+        view_w: f64,
+        view_h: f64,
     ) -> bool {
         rotation_preview::screenshot_rotation_supplies(
             (source_x, source_y, source_w, source_h),
@@ -602,14 +619,27 @@ mod wasm {
     }
     #[wasm_bindgen]
     pub fn rotation_screenshot_admitted(
-        color: &str, opacity: f64,
-        source_x: f64, source_y: f64, source_w: f64, source_h: f64,
-        crop_x: f64, crop_y: f64, crop_w: f64, crop_h: f64,
-        center_x: f64, center_y: f64, degrees: f64,
-        view_x: f64, view_y: f64, view_w: f64, view_h: f64,
+        color: &str,
+        opacity: f64,
+        source_x: f64,
+        source_y: f64,
+        source_w: f64,
+        source_h: f64,
+        crop_x: f64,
+        crop_y: f64,
+        crop_w: f64,
+        crop_h: f64,
+        center_x: f64,
+        center_y: f64,
+        degrees: f64,
+        view_x: f64,
+        view_y: f64,
+        view_w: f64,
+        view_h: f64,
     ) -> bool {
         rotation_preview::rotation_screenshot_admitted(
-            color, opacity,
+            color,
+            opacity,
             (source_x, source_y, source_w, source_h),
             (crop_x, crop_y, crop_w, crop_h),
             (center_x, center_y),
@@ -619,38 +649,66 @@ mod wasm {
     }
     #[wasm_bindgen]
     pub fn rotation_source_preview_allowed(
-        color: &str, opacity: f64, image: bool, backdrop: bool, effects: bool, strokes: bool,
-        source_x: f64, source_y: f64, source_w: f64, source_h: f64,
-        center_x: f64, center_y: f64, degrees: f64, others: &[f64],
+        color: &str,
+        opacity: f64,
+        image: bool,
+        backdrop: bool,
+        effects: bool,
+        strokes: bool,
+        source_x: f64,
+        source_y: f64,
+        source_w: f64,
+        source_h: f64,
+        center_x: f64,
+        center_y: f64,
+        degrees: f64,
+        others: &[f64],
     ) -> bool {
         if others.len() % 4 != 0 {
             return false;
         }
-        let rects: Vec<(f64, f64, f64, f64)> = others.chunks(4).map(|c| (c[0], c[1], c[2], c[3])).collect();
-        rotation_preview::rotation_source_preview_allowed(
-            color, opacity, image, backdrop, effects, strokes,
+        rotation_preview::rotation_source_preview_allowed_iter(
+            color,
+            opacity,
+            image,
+            backdrop,
+            effects,
+            strokes,
             (source_x, source_y, source_w, source_h),
             (center_x, center_y),
             degrees,
-            &rects,
+            others.chunks_exact(4).map(|c| (c[0], c[1], c[2], c[3])),
         )
     }
     #[wasm_bindgen]
     pub fn configure_document_capacity(memory_bytes: f64) -> Result<(), JsValue> {
-        if !memory_bytes.is_finite() || memory_bytes.fract() != 0. || memory_bytes < 16. || memory_bytes > capacity::WASM_ADDRESS_BYTES as f64 {
+        if !memory_bytes.is_finite()
+            || memory_bytes.fract() != 0.
+            || memory_bytes < 16.
+            || memory_bytes > capacity::WASM_ADDRESS_BYTES as f64
+        {
             return Err(JsValue::from_str("Invalid trusted document memory budget"));
         }
         capacity::configure(memory_bytes as u64).map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn document_capacity_bytes() -> f64 { capacity::document_byte_limit() as f64 }
+    pub fn document_capacity_bytes() -> f64 {
+        capacity::document_byte_limit() as f64
+    }
     /// FIG progressive background blur, shared with the editor importer.
     /// Non-finite width or height means the layer box is absent.
     #[wasm_bindgen]
-    pub fn fig_progressive_background_json(effect_json: &str, width: f64, height: f64, kind: &str) -> Result<String, JsValue> {
-        let effect: serde_json::Value = serde_json::from_str(effect_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    pub fn fig_progressive_background_json(
+        effect_json: &str,
+        width: f64,
+        height: f64,
+        kind: &str,
+    ) -> Result<String, JsValue> {
+        let effect: serde_json::Value =
+            serde_json::from_str(effect_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let size = (width.is_finite() && height.is_finite()).then_some([width, height]);
-        serde_json::to_string(&fig::progressive_background_import(&effect, size, kind)).map_err(|e| JsValue::from_str(&e.to_string()))
+        serde_json::to_string(&fig::progressive_background_import(&effect, size, kind))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
     /// Native FIG scene3d / transform3d fields, shared with the editor importer.
     #[wasm_bindgen]
@@ -658,108 +716,147 @@ mod wasm {
         if query.len() > 262_144 {
             return Err(JsValue::from_str("FIG 3D record is too large"));
         }
-        let value: serde_json::Value = serde_json::from_str(query).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        serde_json::to_string(&fig::fig_spatial_from_json(&value)).map_err(|e| JsValue::from_str(&e.to_string()))
+        let value: serde_json::Value =
+            serde_json::from_str(query).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&fig::fig_spatial_from_json(&value))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
     /// Shared admission for a singular FIG container. `null` keeps the source matrix.
     #[wasm_bindgen]
     pub fn fig_singular_container_json(query: &str) -> Result<String, JsValue> {
         if query.len() > 2_000_000 {
-            return Err(JsValue::from_str("FIG singular container query is too large"));
+            return Err(JsValue::from_str(
+                "FIG singular container query is too large",
+            ));
         }
-        let request: fig::SingularRequest = serde_json::from_str(query).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let request: fig::SingularRequest =
+            serde_json::from_str(query).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let decision = fig::singular_container_decision(&request);
         serde_json::to_string(&decision).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
-    pub fn decode_fig_network_json(bytes:&[u8],sx:f64,sy:f64)->Result<String,JsValue>{
-        let decoded=fig_geometry::decode_network(bytes,sx,sy).map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&decoded).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub fn decode_fig_network_json(bytes: &[u8], sx: f64, sy: f64) -> Result<String, JsValue> {
+        let decoded =
+            fig_geometry::decode_network(bytes, sx, sy).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&decoded).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
-    pub fn decode_fig_network_stroke_json(bytes:&[u8],sx:f64,sy:f64)->Result<String,JsValue>{
-        let decoded=fig_geometry::decode_network_stroke(bytes,sx,sy).map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&decoded).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub fn decode_fig_network_stroke_json(
+        bytes: &[u8],
+        sx: f64,
+        sy: f64,
+    ) -> Result<String, JsValue> {
+        let decoded = fig_geometry::decode_network_stroke(bytes, sx, sy)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&decoded).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
     pub fn fig_stroke_caps_json() -> String {
         serde_json::to_string(fig::STROKE_CAPS).expect("static FIG stroke caps serialize")
     }
     #[wasm_bindgen]
-    pub fn fig_mask_suffixes(flags:&[u8])->Result<Vec<u32>,JsValue>{
-        fig_geometry::mask_suffixes(flags).map_err(|e|JsValue::from_str(&e))
+    pub fn fig_mask_suffixes(flags: &[u8]) -> Result<Vec<u32>, JsValue> {
+        fig_geometry::mask_suffixes(flags).map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn decode_fig_rounded_network_json(bytes:&[u8],sx:f64,sy:f64,radius:f64,smoothing:f64,styles:&str)->Result<String,JsValue>{
-        let error=|e:String|JsValue::from_str(&e);
-        let mut decoded=fig_geometry::decode_network(bytes,sx,sy).map_err(error)?;
-        let styles:serde_json::Value=serde_json::from_str(styles).map_err(|e|error(e.to_string()))?;
-        let applied=fig_geometry::round_network(&mut decoded,radius,smoothing,&styles).map_err(error)?;
-        let mut result=serde_json::to_value(&decoded).map_err(|e|error(e.to_string()))?;
-        result["cornersApplied"]=serde_json::Value::Bool(applied);
-        serde_json::to_string(&result).map_err(|e|error(e.to_string()))
-    }
-    #[wasm_bindgen]
-    pub fn edit_vector_corners_json(geometry: &str, radii: &[f64], smoothing: f64) -> Result<String, JsValue> {
+    pub fn decode_fig_rounded_network_json(
+        bytes: &[u8],
+        sx: f64,
+        sy: f64,
+        radius: f64,
+        smoothing: f64,
+        styles: &str,
+    ) -> Result<String, JsValue> {
         let error = |e: String| JsValue::from_str(&e);
-        let geometry: vector_geometry::VectorGeometry = serde_json::from_str(geometry).map_err(|e| error(e.to_string()))?;
+        let mut decoded = fig_geometry::decode_network(bytes, sx, sy).map_err(error)?;
+        let styles: serde_json::Value =
+            serde_json::from_str(styles).map_err(|e| error(e.to_string()))?;
+        let applied =
+            fig_geometry::round_network(&mut decoded, radius, smoothing, &styles).map_err(error)?;
+        let mut result = serde_json::to_value(&decoded).map_err(|e| error(e.to_string()))?;
+        result["cornersApplied"] = serde_json::Value::Bool(applied);
+        serde_json::to_string(&result).map_err(|e| error(e.to_string()))
+    }
+    #[wasm_bindgen]
+    pub fn edit_vector_corners_json(
+        geometry: &str,
+        radii: &[f64],
+        smoothing: f64,
+    ) -> Result<String, JsValue> {
+        let error = |e: String| JsValue::from_str(&e);
+        let geometry: vector_geometry::VectorGeometry =
+            serde_json::from_str(geometry).map_err(|e| error(e.to_string()))?;
         let edited = geometry.edit_corners(radii, smoothing).map_err(error)?;
         serde_json::to_string(&edited).map_err(|e| error(e.to_string()))
     }
     #[wasm_bindgen]
-    pub fn decode_fig_commands_json(bytes:&[u8])->Result<String,JsValue>{
-        let path=fig_geometry::decode_commands(bytes).map_err(|e|JsValue::from_str(&e))?;
-        let commands=vector_geometry::encode(&path).map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&commands).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub fn decode_fig_commands_json(bytes: &[u8]) -> Result<String, JsValue> {
+        let path = fig_geometry::decode_commands(bytes).map_err(|e| JsValue::from_str(&e))?;
+        let commands = vector_geometry::encode(&path).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&commands).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
-    pub fn decode_fig_fill_commands_json(bytes:&[u8])->Result<String,JsValue>{
-        let path=fig_geometry::decode_fill_commands(bytes).map_err(|e|JsValue::from_str(&e))?;
-        let commands=vector_geometry::encode(&path).map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&commands).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub fn decode_fig_fill_commands_json(bytes: &[u8]) -> Result<String, JsValue> {
+        let path = fig_geometry::decode_fill_commands(bytes).map_err(|e| JsValue::from_str(&e))?;
+        let commands = vector_geometry::encode(&path).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&commands).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
-    pub fn network_geometry_json(json:&str)->Result<String,JsValue>{
-        capacity::check_document_bytes(json.len()).map_err(|e|JsValue::from_str(&e))?;
-        let network:scene::Network=serde_json::from_str(json).map_err(|e|JsValue::from_str(&e.to_string()))?;
-        if network.vertices.len()>10000||network.edges.len()>20000{return Err(JsValue::from_str("Editable network exceeds its working allowance"));}
-        let (fill,stroke)=network.paths().map_err(|e|JsValue::from_str(&e))?;
-        let geometry=vector_geometry::VectorGeometry::from_paths(&fill,&stroke,&network.fill_rule).map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&geometry).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub fn network_geometry_json(json: &str) -> Result<String, JsValue> {
+        capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+        let network: scene::Network =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if network.vertices.len() > 10000 || network.edges.len() > 20000 {
+            return Err(JsValue::from_str(
+                "Editable network exceeds its working allowance",
+            ));
+        }
+        let (fill, stroke) = network.paths().map_err(|e| JsValue::from_str(&e))?;
+        let geometry =
+            vector_geometry::VectorGeometry::from_paths(&fill, &stroke, &network.fill_rule)
+                .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&geometry).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
-    pub fn vector_geometry_network_json(json: &str) -> Result<String,JsValue> {
-        capacity::check_document_bytes(json.len()).map_err(|e|JsValue::from_str(&e))?;
-        let geometry:vector_geometry::VectorGeometry=serde_json::from_str(json).map_err(|e|JsValue::from_str(&e.to_string()))?;
-        let network=geometry.network(10000).map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&network).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub fn vector_geometry_network_json(json: &str) -> Result<String, JsValue> {
+        capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+        let geometry: vector_geometry::VectorGeometry =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let network = geometry.network(10000).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&network).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
-    pub fn vector_geometry_scale_json(json: &str, sx:f64, sy:f64) -> Result<String,JsValue> {
-        capacity::check_document_bytes(json.len()).map_err(|e|JsValue::from_str(&e))?;
-        if !sx.is_finite()||!sy.is_finite()||sx<=0.||sy<=0. {return Err(JsValue::from_str("Invalid geometry scale"));}
-        let mut geometry:vector_geometry::VectorGeometry=serde_json::from_str(json).map_err(|e|JsValue::from_str(&e.to_string()))?;
-        geometry.validate().map_err(|e|JsValue::from_str(&e))?;geometry.scale(sx,sy);geometry.validate().map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&geometry).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub fn vector_geometry_scale_json(json: &str, sx: f64, sy: f64) -> Result<String, JsValue> {
+        capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+        if !sx.is_finite() || !sy.is_finite() || sx <= 0. || sy <= 0. {
+            return Err(JsValue::from_str("Invalid geometry scale"));
+        }
+        let mut geometry: vector_geometry::VectorGeometry =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        geometry.validate().map_err(|e| JsValue::from_str(&e))?;
+        geometry.scale(sx, sy);
+        geometry.validate().map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&geometry).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
     pub fn validate_document_json(json: &str) -> Result<(), JsValue> {
         super::validate_document_json(json).map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn spatial_projections_json(json: &str, allow_flat_pose: Option<bool>) -> Result<String, JsValue> {
+    pub fn spatial_projections_json(
+        json: &str,
+        allow_flat_pose: Option<bool>,
+    ) -> Result<String, JsValue> {
         capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-        let doc: scene::Document = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let doc: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         doc.validate().map_err(|e| JsValue::from_str(&e))?;
         let projections = crate::spatial::projections(&doc).map_err(|e| JsValue::from_str(&e))?;
         // An immutable picking source can ask for the remaining wire bytes
         // instead of an empty map. Exclude transform-dependent validation:
         // projection, repeated/instanced geometry and animated transforms.
         // A local affine edit still has to pass the node transform contract.
-        if allow_flat_pose == Some(true)
-            && projections.is_empty()
-            && doc.animations.is_empty()
-        {
+        if allow_flat_pose == Some(true) && projections.is_empty() && doc.animations.is_empty() {
             let remaining = capacity::document_byte_limit().saturating_sub(json.len());
             if !crate::repeat::has_repeats(&doc) {
                 return Ok(remaining.to_string());
@@ -781,16 +878,27 @@ mod wasm {
         refine_inset_stroke: Option<bool>,
     ) -> Result<String, JsValue> {
         capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-        let mut doc: scene::Document = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let selection: Vec<String> = serde_json::from_str(selection_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        if selection.len()>1000 || selection.iter().any(|id|!doc.nodes.contains_key(id)) {
+        let mut doc: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let selection: Vec<String> =
+            serde_json::from_str(selection_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if selection.len() > 1000 || selection.iter().any(|id| !doc.nodes.contains_key(id)) {
             return Err(JsValue::from_str("Invalid spatial export roots"));
         }
         doc.validate().map_err(|e| JsValue::from_str(&e))?;
-        let outlines=crate::spatial::export_view(&mut doc, &selection, refine_inset_stroke.unwrap_or(false)).map_err(|e| JsValue::from_str(&e))?;
+        let outlines =
+            crate::spatial::export_view(&mut doc, &selection, refine_inset_stroke.unwrap_or(false))
+                .map_err(|e| JsValue::from_str(&e))?;
         #[derive(serde::Serialize)]
-        struct ExportView<'a> { document: &'a scene::Document, outlines: serde_json::Value }
-        let output=serde_json::to_string(&ExportView { document:&doc,outlines }).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        struct ExportView<'a> {
+            document: &'a scene::Document,
+            outlines: serde_json::Value,
+        }
+        let output = serde_json::to_string(&ExportView {
+            document: &doc,
+            outlines,
+        })
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
         capacity::check_document_bytes(output.len()).map_err(|e| JsValue::from_str(&e))?;
         Ok(output)
     }
@@ -799,7 +907,8 @@ mod wasm {
     #[wasm_bindgen]
     pub fn sketch_mask_draw_plan(json: &str) -> Result<String, JsValue> {
         crate::capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-        let mut doc: scene::Document = serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let mut doc: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
         // This entry point is callable with untrusted topology. Bound the tree
         // and reject cycles, repeated IDs and missing children before walking.
         doc.validate().map_err(|e| JsValue::from_str(&e))?;
@@ -877,16 +986,7 @@ mod wasm {
     }
     #[wasm_bindgen]
     pub fn figma_unpremultiply_rgba8(bytes: &mut [u8]) -> Result<(), JsValue> {
-        if !bytes.len().is_multiple_of(4) {
-            return Err(JsValue::from_str("Invalid RGBA8 buffer"));
-        }
-        for pixel in bytes.chunks_exact_mut(4) {
-            let value = crate::figma_sampling::unpremultiply_rgba8([
-                pixel[0], pixel[1], pixel[2], pixel[3],
-            ]);
-            pixel.copy_from_slice(&value);
-        }
-        Ok(())
+        crate::figma_sampling::unpremultiply_rgba8_in_place(bytes).map_err(JsValue::from_str)
     }
     #[wasm_bindgen]
     pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, JsValue> {
@@ -926,8 +1026,13 @@ mod wasm {
     #[wasm_bindgen]
     pub fn rational_large_tent_kernel_rgba(radius: f64) -> Result<Vec<u8>, JsValue> {
         let bytes = crate::rational_filter::RationalKernel::large_tent(radius)
-            .map(|kernel| kernel.encoded()).map_err(|e| JsValue::from_str(&e))?;
-        if bytes.len() > 65536 { return Err(JsValue::from_str("Large exact filter packet exceeds 64 KiB")); }
+            .map(|kernel| kernel.encoded())
+            .map_err(|e| JsValue::from_str(&e))?;
+        if bytes.len() > 65536 {
+            return Err(JsValue::from_str(
+                "Large exact filter packet exceeds 64 KiB",
+            ));
+        }
         Ok(bytes)
     }
     #[wasm_bindgen]
@@ -937,11 +1042,17 @@ mod wasm {
             .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn certified_tent_prefix_plan(radius:f64,bytes:&[u8])->Result<Vec<u32>,JsValue>{
-        if !radius.is_finite()||!(8. ..=512.).contains(&radius){return Ok(Vec::new());}
-        let kernel=crate::rational_filter::RationalKernel::tent(radius).map_err(|e|JsValue::from_str(&e))?;
-        let interior=radius.floor()as usize-1;
-        Ok(kernel.certified_prefix_plan(interior,bytes).map(|bits|vec![bits,interior as u32,kernel.reach()as u32]).unwrap_or_default())
+    pub fn certified_tent_prefix_plan(radius: f64, bytes: &[u8]) -> Result<Vec<u32>, JsValue> {
+        if !radius.is_finite() || !(8. ..=512.).contains(&radius) {
+            return Ok(Vec::new());
+        }
+        let kernel = crate::rational_filter::RationalKernel::tent(radius)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let interior = radius.floor() as usize - 1;
+        Ok(kernel
+            .certified_prefix_plan(interior, bytes)
+            .map(|bits| vec![bits, interior as u32, kernel.reach() as u32])
+            .unwrap_or_default())
     }
     #[wasm_bindgen]
     pub fn certified_box_kernel_rgba(radius: u32) -> Result<Vec<u8>, JsValue> {
@@ -950,41 +1061,76 @@ mod wasm {
             .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn color_controls_uniforms(value: &str, managed: bool, encoded_p3: Option<bool>) -> Result<Vec<f32>, JsValue> {
-        let controls: crate::color_controls::ColorControls = serde_json::from_str(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        if !controls.validate() { return Err(JsValue::from_str("Invalid color controls")); }
-        Ok(controls.uniforms(managed, encoded_p3.unwrap_or(false)).to_vec())
+    pub fn color_controls_uniforms(
+        value: &str,
+        managed: bool,
+        encoded_p3: Option<bool>,
+    ) -> Result<Vec<f32>, JsValue> {
+        let controls: crate::color_controls::ColorControls =
+            serde_json::from_str(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if !controls.validate() {
+            return Err(JsValue::from_str("Invalid color controls"));
+        }
+        Ok(controls
+            .uniforms(managed, encoded_p3.unwrap_or(false))
+            .to_vec())
     }
     #[wasm_bindgen]
     pub fn color_controls_matrix(value: &str) -> Result<Vec<f32>, JsValue> {
-        let controls: crate::color_controls::ColorControls = serde_json::from_str(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        if !controls.validate() { return Err(JsValue::from_str("Invalid color controls")); }
+        let controls: crate::color_controls::ColorControls =
+            serde_json::from_str(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if !controls.validate() {
+            return Err(JsValue::from_str("Invalid color controls"));
+        }
         Ok(controls.matrix().to_vec())
     }
     #[wasm_bindgen]
-    pub fn motion_blur_kernel(radius:f64, angle:f64, matrix:Vec<f64>) -> Result<Vec<f32>, JsValue> {
-        let matrix:[f64;6]=matrix.try_into().map_err(|_|JsValue::from_str("Motion blur requires an affine transform"))?;
-        crate::spatial_blur::MotionKernel::new(radius,angle,crate::math::Transform(matrix))
-            .map(|k|k.encoded()).map_err(|e|JsValue::from_str(&e))
+    pub fn motion_blur_kernel(
+        radius: f64,
+        angle: f64,
+        matrix: Vec<f64>,
+    ) -> Result<Vec<f32>, JsValue> {
+        let matrix: [f64; 6] = matrix
+            .try_into()
+            .map_err(|_| JsValue::from_str("Motion blur requires an affine transform"))?;
+        crate::spatial_blur::MotionKernel::new(radius, angle, crate::math::Transform(matrix))
+            .map(|k| k.encoded())
+            .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn sketch_motion_blur_passes(radius: f64, angle: f64, matrix: Vec<f64>) -> Result<Vec<f32>, JsValue> {
-        let matrix: [f64; 6] = matrix.try_into().map_err(|_| JsValue::from_str("Motion blur requires an affine transform"))?;
-        let plan = crate::spatial_blur::SketchMotion::new(radius, angle, crate::math::Transform(matrix))
-            .map_err(|error| JsValue::from_str(&error))?;
+    pub fn sketch_motion_blur_passes(
+        radius: f64,
+        angle: f64,
+        matrix: Vec<f64>,
+    ) -> Result<Vec<f32>, JsValue> {
+        let matrix: [f64; 6] = matrix
+            .try_into()
+            .map_err(|_| JsValue::from_str("Motion blur requires an affine transform"))?;
+        let plan =
+            crate::spatial_blur::SketchMotion::new(radius, angle, crate::math::Transform(matrix))
+                .map_err(|error| JsValue::from_str(&error))?;
         Ok(plan.uniforms().flatten().collect())
     }
 
-    fn sketch_gaussian_plan(plan: &str) -> Result<crate::sketch_layer_gaussian::SketchLayerGaussian, JsValue> {
+    fn sketch_gaussian_plan(
+        plan: &str,
+    ) -> Result<crate::sketch_layer_gaussian::SketchLayerGaussian, JsValue> {
         serde_json::from_str::<crate::sketch_layer_gaussian::SketchLayerGaussian>(plan)
-            .ok().and_then(|plan| plan.validated())
+            .ok()
+            .and_then(|plan| plan.validated())
             .ok_or_else(|| JsValue::from_str("Invalid Sketch Gaussian plan"))
     }
 
     #[wasm_bindgen]
-    pub fn sketch_gaussian_parameters(plan: &str, width: u32, height: u32) -> Result<Vec<f32>, JsValue> {
+    pub fn sketch_gaussian_parameters(
+        plan: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<f32>, JsValue> {
         let size = ((width, height) != (0, 0)).then_some([width, height]);
-        sketch_gaussian_plan(plan)?.parameters(size).map_err(|e| JsValue::from_str(&e))
+        sketch_gaussian_plan(plan)?
+            .parameters(size)
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     #[wasm_bindgen]
@@ -996,25 +1142,58 @@ mod wasm {
             return Err(JsValue::from_str("Invalid Sketch Gaussian target"));
         }
         let projection = plan.projection_bounds();
-        Ok(plan.capture_origin().into_iter().chain(plan.capture_step())
+        Ok(plan
+            .capture_origin()
+            .into_iter()
+            .chain(plan.capture_step())
             .chain(plan.translation_taps().into_iter().flatten())
-            .chain([projection.x, projection.bottom(), projection.w as i32, projection.h as i32])
+            .chain([
+                projection.x,
+                projection.bottom(),
+                projection.w as i32,
+                projection.h as i32,
+            ])
             .chain(plan.rotation_source_size().map(|v| v as i32))
-            .chain(plan.gpu_bands(target).into_iter().flatten()
-                .flat_map(|r| [r.x, r.y, r.w as i32, r.h as i32]))
+            .chain(
+                plan.gpu_bands(target)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|r| [r.x, r.y, r.w as i32, r.h as i32]),
+            )
             .collect())
     }
     #[wasm_bindgen]
-    pub fn noise_fill_preset_json()->Result<String,JsValue> {
-        crate::noise_fill::preset().and_then(|p|serde_json::to_string(&p).map_err(|e|e.to_string())).map_err(|e|JsValue::from_str(&e))
+    pub fn noise_fill_preset_json() -> Result<String, JsValue> {
+        crate::noise_fill::preset()
+            .and_then(|p| serde_json::to_string(&p).map_err(|e| e.to_string()))
+            .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn zoom_blur_coordinates(value:&str,matrix:Vec<f64>,size:Vec<f64>,rect:&str,sketch:Option<bool>)->Result<Vec<f32>,JsValue> {
-        let p=serde_json::from_str(value).map_err(|e|JsValue::from_str(&format!("Invalid zoom parameters: {e}")))?;
-        let matrix:[f64;6]=matrix.try_into().map_err(|_|JsValue::from_str("Invalid zoom transform"))?;
-        let size:[f64;2]=size.try_into().map_err(|_|JsValue::from_str("Invalid zoom size"))?;
-        let rect=serde_json::from_str(rect).map_err(|e|JsValue::from_str(&format!("Invalid zoom extent: {e}")))?;
-        crate::zoom_blur::coordinates_sampled(p,crate::math::Transform(matrix),size,rect,sketch.unwrap_or(false)).map_err(|e|JsValue::from_str(&e))
+    pub fn zoom_blur_coordinates(
+        value: &str,
+        matrix: Vec<f64>,
+        size: Vec<f64>,
+        rect: &str,
+        sketch: Option<bool>,
+    ) -> Result<Vec<f32>, JsValue> {
+        let p = serde_json::from_str(value)
+            .map_err(|e| JsValue::from_str(&format!("Invalid zoom parameters: {e}")))?;
+        let matrix: [f64; 6] = matrix
+            .try_into()
+            .map_err(|_| JsValue::from_str("Invalid zoom transform"))?;
+        let size: [f64; 2] = size
+            .try_into()
+            .map_err(|_| JsValue::from_str("Invalid zoom size"))?;
+        let rect = serde_json::from_str(rect)
+            .map_err(|e| JsValue::from_str(&format!("Invalid zoom extent: {e}")))?;
+        crate::zoom_blur::coordinates_sampled(
+            p,
+            crate::math::Transform(matrix),
+            size,
+            rect,
+            sketch.unwrap_or(false),
+        )
+        .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn gaussian_box_radii(sigma: f64) -> Result<Vec<u32>, JsValue> {
@@ -1033,8 +1212,10 @@ mod wasm {
             .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn rational_region_box_kernel_rgba(radius:u32)->Result<Vec<u8>,JsValue>{
-        crate::rational_filter::RationalKernel::regional_box(radius).map(|kernel|kernel.encoded()).map_err(|e|JsValue::from_str(&e))
+    pub fn rational_region_box_kernel_rgba(radius: u32) -> Result<Vec<u8>, JsValue> {
+        crate::rational_filter::RationalKernel::regional_box(radius)
+            .map(|kernel| kernel.encoded())
+            .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn rational_box_kernel_rgba(radius: u32) -> Result<Vec<u8>, JsValue> {
@@ -1057,7 +1238,8 @@ mod wasm {
         let size: [f64; 2] = size
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid gradient node dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid gradient sample index"));
         }
@@ -1071,34 +1253,72 @@ mod wasm {
         .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn gradient_sampling_axes(rect:&str,matrix:&[f64],size:&[f64],paint:&str,sample:u32)->Result<Vec<f32>,JsValue>{
-        let compute=||->Result<Vec<f32>,String>{
-            if sample>4{return Err("Invalid gradient sample index".into());}
+    pub fn gradient_sampling_axes(
+        rect: &str,
+        matrix: &[f64],
+        size: &[f64],
+        paint: &str,
+        sample: u32,
+    ) -> Result<Vec<f32>, JsValue> {
+        let compute = || -> Result<Vec<f32>, String> {
+            if sample > 4 {
+                return Err("Invalid gradient sample index".into());
+            }
             let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
-            crate::paint::gradient_sampling_axes(serde_json::from_str(rect).map_err(|e|format!("{e}"))?,
-                math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
-                size.try_into().map_err(|_|"Invalid gradient dimensions")?,
-                &paint,(sample<4).then_some(sample as usize))
-        };compute().map_err(|e|JsValue::from_str(&e))
+            crate::paint::gradient_sampling_axes(
+                serde_json::from_str(rect).map_err(|e| format!("{e}"))?,
+                math::Transform(
+                    matrix
+                        .try_into()
+                        .map_err(|_| "Invalid gradient transform")?,
+                ),
+                size.try_into().map_err(|_| "Invalid gradient dimensions")?,
+                &paint,
+                (sample < 4).then_some(sample as usize),
+            )
+        };
+        compute().map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn source_linear_parameters(rect:&str,matrix:&[f64],size:&[f64],paint:&str,sample:u32)->Result<Vec<f32>,JsValue>{
-        let compute=||->Result<Vec<f32>,String>{
+    pub fn source_linear_parameters(
+        rect: &str,
+        matrix: &[f64],
+        size: &[f64],
+        paint: &str,
+        sample: u32,
+    ) -> Result<Vec<f32>, JsValue> {
+        let compute = || -> Result<Vec<f32>, String> {
             let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
             crate::paint::source_linear_parameters(
-            serde_json::from_str(rect).map_err(|e|format!("{e}"))?,
-            crate::math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
-            size.try_into().map_err(|_|"Invalid gradient dimensions")?,
-            &paint,sample as usize)};
-        compute().map_err(|e|JsValue::from_str(&e))
+                serde_json::from_str(rect).map_err(|e| format!("{e}"))?,
+                crate::math::Transform(
+                    matrix
+                        .try_into()
+                        .map_err(|_| "Invalid gradient transform")?,
+                ),
+                size.try_into().map_err(|_| "Invalid gradient dimensions")?,
+                &paint,
+                sample as usize,
+            )
+        };
+        compute().map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn source_linear_phase_parameters(rect: &str, matrix: &[f64], size: &[f64], paint: &str) -> Result<Vec<f32>, JsValue> {
+    pub fn source_linear_phase_parameters(
+        rect: &str,
+        matrix: &[f64],
+        size: &[f64],
+        paint: &str,
+    ) -> Result<Vec<f32>, JsValue> {
         let compute = || -> Result<Vec<f32>, String> {
             let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
             crate::paint::source_linear_phase_parameters(
                 serde_json::from_str(rect).map_err(|e| format!("{e}"))?,
-                math::Transform(matrix.try_into().map_err(|_| "Invalid gradient transform")?),
+                math::Transform(
+                    matrix
+                        .try_into()
+                        .map_err(|_| "Invalid gradient transform")?,
+                ),
                 size.try_into().map_err(|_| "Invalid gradient dimensions")?,
                 &paint,
             )
@@ -1106,35 +1326,66 @@ mod wasm {
         compute().map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub struct GradientPhaseFieldBuilder { inner:crate::paint::phase_field::Builder }
+    pub struct GradientPhaseFieldBuilder {
+        inner: crate::paint::phase_field::Builder,
+    }
     #[wasm_bindgen]
     impl GradientPhaseFieldBuilder {
         #[wasm_bindgen(constructor)]
-        pub fn new(rect:&str,matrix:&[f64],size:&[f64],paint:&str)->Result<Self,JsValue>{
-            let build=||->Result<Self,String>{
+        pub fn new(rect: &str, matrix: &[f64], size: &[f64], paint: &str) -> Result<Self, JsValue> {
+            let build = || -> Result<Self, String> {
                 let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
-                Ok(Self{inner:crate::paint::phase_field::Builder::new(
-                serde_json::from_str(rect).map_err(|e|format!("{e}"))?,
-                math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
-                size.try_into().map_err(|_|"Invalid gradient dimensions")?,
-                &paint)?})};
-            build().map_err(|e|JsValue::from_str(&e))
+                Ok(Self {
+                    inner: crate::paint::phase_field::Builder::new(
+                        serde_json::from_str(rect).map_err(|e| format!("{e}"))?,
+                        math::Transform(
+                            matrix
+                                .try_into()
+                                .map_err(|_| "Invalid gradient transform")?,
+                        ),
+                        size.try_into().map_err(|_| "Invalid gradient dimensions")?,
+                        &paint,
+                    )?,
+                })
+            };
+            build().map_err(|e| JsValue::from_str(&e))
         }
-        pub fn advance(&mut self)->Result<bool,JsValue>{self.inner.advance().map_err(|e|JsValue::from_str(&e))}
-        pub fn finish(&mut self)->Result<Vec<u32>,JsValue>{self.inner.finish().map_err(|e|JsValue::from_str(&e))}
+        pub fn advance(&mut self) -> Result<bool, JsValue> {
+            self.inner.advance().map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn finish(&mut self) -> Result<Vec<u32>, JsValue> {
+            self.inner.finish().map_err(|e| JsValue::from_str(&e))
+        }
     }
     #[wasm_bindgen]
-    pub fn gradient_sampling_grid_region(original:&str, region:&str, matrix:&[f64], size:&[f64], paint:&str, sample:u32) -> Result<Vec<f32>,JsValue> {
-        let parse=||->Result<Vec<f32>,String>{
-            if sample>4{return Err("Invalid gradient sample index".into());}
+    pub fn gradient_sampling_grid_region(
+        original: &str,
+        region: &str,
+        matrix: &[f64],
+        size: &[f64],
+        paint: &str,
+        sample: u32,
+    ) -> Result<Vec<f32>, JsValue> {
+        let parse = || -> Result<Vec<f32>, String> {
+            if sample > 4 {
+                return Err("Invalid gradient sample index".into());
+            }
             let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
             crate::paint::gradient_sampling_grid_region(
-                serde_json::from_str(original).map_err(|e|format!("{e}"))?,
-                serde_json::from_str(region).map_err(|e|format!("{e}"))?,
-                math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
-                size.try_into().map_err(|_|"Invalid gradient node dimensions")?,
-                &paint, (sample<4).then_some(sample as usize))
-        };parse().map_err(|e|JsValue::from_str(&e))
+                serde_json::from_str(original).map_err(|e| format!("{e}"))?,
+                serde_json::from_str(region).map_err(|e| format!("{e}"))?,
+                math::Transform(
+                    matrix
+                        .try_into()
+                        .map_err(|_| "Invalid gradient transform")?,
+                ),
+                size.try_into()
+                    .map_err(|_| "Invalid gradient node dimensions")?,
+                &paint,
+                (sample < 4).then_some(sample as usize),
+            )
+        };
+        parse().map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn image_sampling_grid(
@@ -1155,7 +1406,8 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1171,33 +1423,64 @@ mod wasm {
     }
     #[wasm_bindgen]
     pub fn wide_image_gaussian_source_window(
-        plan: &str, matrix: &[f64], size: &[f64], image: &[u32], paint: &str,
+        plan: &str,
+        matrix: &[f64],
+        size: &[f64],
+        image: &[u32],
+        paint: &str,
     ) -> Result<Vec<u32>, JsValue> {
         let window = || -> Result<[u32; 4], String> {
             crate::wide_image_gaussian::source_window(
                 serde_json::from_str(plan).map_err(|e| e.to_string())?,
-                math::Transform(matrix.try_into().map_err(|_| "Invalid Gaussian image transform")?),
-                size.try_into().map_err(|_| "Invalid Gaussian node dimensions")?,
-                image.try_into().map_err(|_| "Invalid Gaussian image dimensions")?,
+                math::Transform(
+                    matrix
+                        .try_into()
+                        .map_err(|_| "Invalid Gaussian image transform")?,
+                ),
+                size.try_into()
+                    .map_err(|_| "Invalid Gaussian node dimensions")?,
+                image
+                    .try_into()
+                    .map_err(|_| "Invalid Gaussian image dimensions")?,
                 &serde_json::from_str(paint).map_err(|e| e.to_string())?,
             )
         };
-        window().map(Vec::from).map_err(|error| JsValue::from_str(&error))
+        window()
+            .map(Vec::from)
+            .map_err(|error| JsValue::from_str(&error))
     }
     #[wasm_bindgen]
     pub fn wide_image_gaussian_pixels(
-        plan: &str, matrix: &[f64], size: &[f64], image: &[u32], paint: &str, pixels: &[f32],
+        plan: &str,
+        matrix: &[f64],
+        size: &[f64],
+        image: &[u32],
+        paint: &str,
+        pixels: &[f32],
         window: Option<Vec<u32>>,
     ) -> Result<Vec<f32>, JsValue> {
         let render = || -> Result<Vec<f32>, String> {
             crate::wide_image_gaussian::pixels(
                 serde_json::from_str(plan).map_err(|e| e.to_string())?,
-                math::Transform(matrix.try_into().map_err(|_| "Invalid Gaussian image transform")?),
-                size.try_into().map_err(|_| "Invalid Gaussian node dimensions")?,
-                image.try_into().map_err(|_| "Invalid Gaussian image dimensions")?,
+                math::Transform(
+                    matrix
+                        .try_into()
+                        .map_err(|_| "Invalid Gaussian image transform")?,
+                ),
+                size.try_into()
+                    .map_err(|_| "Invalid Gaussian node dimensions")?,
+                image
+                    .try_into()
+                    .map_err(|_| "Invalid Gaussian image dimensions")?,
                 &serde_json::from_str(paint).map_err(|e| e.to_string())?,
                 pixels,
-                window.as_deref().map(|rect| rect.try_into().map_err(|_| "Invalid Gaussian source window")).transpose()?,
+                window
+                    .as_deref()
+                    .map(|rect| {
+                        rect.try_into()
+                            .map_err(|_| "Invalid Gaussian source window")
+                    })
+                    .transpose()?,
             )
         };
         render().map_err(|error| JsValue::from_str(&error))
@@ -1221,7 +1504,8 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1254,7 +1538,8 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1287,7 +1572,8 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         let select = if sketch_bitmap == Some(true) {
             crate::paint::sketch_bitmap_mip_level
         } else {
@@ -1316,7 +1602,8 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1357,7 +1644,8 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1401,7 +1689,8 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1439,7 +1728,8 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1474,7 +1764,8 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1513,7 +1804,8 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1734,9 +2026,15 @@ mod wasm {
             if !(-1..=3).contains(&sample) {
                 return Err("Invalid glass sample index".into());
             }
-            let basis = basis.as_deref().map(serde_json::from_str).transpose().map_err(|e| format!("{e}"))?.unwrap_or(rect);
+            let basis = basis
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|e| format!("{e}"))?
+                .unwrap_or(rect);
             crate::optics::field_region_with_raster(
-                basis, rect,
+                basis,
+                rect,
                 shape,
                 math::Transform(matrix),
                 glass,
@@ -1751,40 +2049,79 @@ mod wasm {
 
     #[wasm_bindgen]
     impl GlassFieldProgram {
-        pub fn layout(&self) -> Vec<u32> { self.0.layout() }
-        pub fn field(&self) -> Result<Vec<f32>, JsValue> { self.0.field().map_err(|e| JsValue::from_str(&e)) }
+        pub fn layout(&self) -> Vec<u32> {
+            self.0.layout()
+        }
+        pub fn field(&self) -> Result<Vec<f32>, JsValue> {
+            self.0.field().map_err(|e| JsValue::from_str(&e))
+        }
     }
 
     #[wasm_bindgen]
-    pub fn glass_field_program(basis: &str, region: &str, matrix: &[f64], shape: &str, effect: &str, sample: i32)
-        -> Result<Option<GlassFieldProgram>, JsValue> {
+    pub fn glass_field_program(
+        basis: &str,
+        region: &str,
+        matrix: &[f64],
+        shape: &str,
+        effect: &str,
+        sample: i32,
+    ) -> Result<Option<GlassFieldProgram>, JsValue> {
         let parse = || -> Result<Option<GlassFieldProgram>, String> {
             let effect: scene::Effect = serde_json::from_str(effect).map_err(|e| e.to_string())?;
             effect.validate_material()?;
-            if !(-1..=3).contains(&sample) { return Err("Invalid glass sample index".into()); }
+            if !(-1..=3).contains(&sample) {
+                return Err("Invalid glass sample index".into());
+            }
             Ok(crate::optics::GlassFieldProgram::new(
                 serde_json::from_str(basis).map_err(|e| e.to_string())?,
                 serde_json::from_str(region).map_err(|e| e.to_string())?,
                 serde_json::from_str(shape).map_err(|e| e.to_string())?,
-                math::Transform(matrix.try_into().map_err(|_| "Glass matrix requires six values")?),
-                effect.glass.ok_or("Missing glass parameters")?, (sample >= 0).then_some(sample as usize),
-            )?.map(GlassFieldProgram))
+                math::Transform(
+                    matrix
+                        .try_into()
+                        .map_err(|_| "Glass matrix requires six values")?,
+                ),
+                effect.glass.ok_or("Missing glass parameters")?,
+                (sample >= 0).then_some(sample as usize),
+            )?
+            .map(GlassFieldProgram))
         };
         parse().map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn glass_geometry_interior(basis: &str, region: &str, matrix: &[f64], shape: &str, effect: &str, sample: i32) -> Result<String, JsValue> {
-        let parse=||->Result<String,String>{
-            let basis=serde_json::from_str(basis).map_err(|e|format!("{e}"))?;
-            let region=serde_json::from_str(region).map_err(|e|format!("{e}"))?;
-            let shape=serde_json::from_str(shape).map_err(|e|format!("{e}"))?;
-            let matrix:[f64;6]=matrix.try_into().map_err(|_|"Glass matrix requires six values")?;
-            let effect:scene::Effect=serde_json::from_str(effect).map_err(|e|format!("{e}"))?;effect.validate_material()?;
-            let glass=effect.glass.as_ref().ok_or("Missing glass parameters")?;
-            if !(-1..=3).contains(&sample){return Err("Invalid glass sample index".into());}
-            let plan=crate::optics::field_interior(basis,region,shape,math::Transform(matrix),glass,(sample>=0).then_some(sample as usize),false)?;
-            serde_json::to_string(&plan).map_err(|e|e.to_string())
-        };parse().map_err(|e|JsValue::from_str(&e))
+    pub fn glass_geometry_interior(
+        basis: &str,
+        region: &str,
+        matrix: &[f64],
+        shape: &str,
+        effect: &str,
+        sample: i32,
+    ) -> Result<String, JsValue> {
+        let parse = || -> Result<String, String> {
+            let basis = serde_json::from_str(basis).map_err(|e| format!("{e}"))?;
+            let region = serde_json::from_str(region).map_err(|e| format!("{e}"))?;
+            let shape = serde_json::from_str(shape).map_err(|e| format!("{e}"))?;
+            let matrix: [f64; 6] = matrix
+                .try_into()
+                .map_err(|_| "Glass matrix requires six values")?;
+            let effect: scene::Effect = serde_json::from_str(effect).map_err(|e| format!("{e}"))?;
+            effect.validate_material()?;
+            let glass = effect.glass.as_ref().ok_or("Missing glass parameters")?;
+            if !(-1..=3).contains(&sample) {
+                return Err("Invalid glass sample index".into());
+            }
+            let plan = crate::optics::field_interior(
+                basis,
+                region,
+                shape,
+                math::Transform(matrix),
+                glass,
+                (sample >= 0).then_some(sample as usize),
+                false,
+            )?;
+            serde_json::to_string(&plan).map_err(|e| e.to_string())
+        };
+        parse().map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn texture_material_field(
@@ -1854,7 +2191,8 @@ mod wasm {
         Ok(linear_pixels(values)?
             .into_iter()
             .flat_map(|p| {
-                transform.apply(p)
+                transform
+                    .apply(p)
                     .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
             })
             .collect())
@@ -1909,27 +2247,73 @@ mod wasm {
         component_updates: crate::component_updates::State,
     }
     #[wasm_bindgen]
-    pub struct ImageRowDecoder { inner: crate::image_rows::Decoder }
+    pub struct ImageRowDecoder {
+        inner: crate::image_rows::Decoder,
+    }
     #[wasm_bindgen]
     impl ImageRowDecoder {
         #[wasm_bindgen(constructor)]
         pub fn new(uri: &str, settings: &str) -> Result<ImageRowDecoder, JsValue> {
-            Ok(Self { inner: crate::image_rows::Decoder::from_settings_json(uri, settings).map_err(|e| JsValue::from_str(&e))? })
+            Ok(Self {
+                inner: crate::image_rows::Decoder::from_settings_json(uri, settings)
+                    .map_err(|e| JsValue::from_str(&e))?,
+            })
         }
-        pub fn width(&self) -> u32 { self.inner.width() }
-        pub fn height(&self) -> u32 { self.inner.height() }
-        pub fn next_rows(&mut self) -> Result<Vec<f32>, JsValue> { self.inner.next_rows().map_err(|e| JsValue::from_str(&e)) }
-        pub fn window(&mut self,x:u32,y:u32,w:u32,h:u32)->Result<Vec<f32>,JsValue>{self.inner.window(x,y,w,h).map_err(|e|JsValue::from_str(&e))}
-        pub fn straight_srgb8(&mut self)->Result<Vec<u8>,JsValue>{self.inner.straight_srgb8().map_err(|e|JsValue::from_str(&e))}
-        pub fn straight_srgb8_band(&mut self,y:u32,h:u32)->Result<Vec<u8>,JsValue>{self.inner.straight_srgb8_band(y,h).map_err(|e|JsValue::from_str(&e))}
+        pub fn width(&self) -> u32 {
+            self.inner.width()
+        }
+        pub fn height(&self) -> u32 {
+            self.inner.height()
+        }
+        pub fn next_rows(&mut self) -> Result<Vec<f32>, JsValue> {
+            self.inner.next_rows().map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn window(&mut self, x: u32, y: u32, w: u32, h: u32) -> Result<Vec<f32>, JsValue> {
+            self.inner
+                .window(x, y, w, h)
+                .map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn straight_srgb8(&mut self) -> Result<Vec<u8>, JsValue> {
+            self.inner
+                .straight_srgb8()
+                .map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn straight_srgb8_band(&mut self, y: u32, h: u32) -> Result<Vec<u8>, JsValue> {
+            self.inner
+                .straight_srgb8_band(y, h)
+                .map_err(|e| JsValue::from_str(&e))
+        }
     }
     #[wasm_bindgen]
-    pub fn source_jpeg_srgb8(uri:&str)->Result<Vec<u8>,JsValue>{crate::image_rows::source_jpeg_srgb8(uri).map_err(|e|JsValue::from_str(&e))}
+    pub fn source_jpeg_srgb8(uri: &str) -> Result<Vec<u8>, JsValue> {
+        crate::image_rows::source_jpeg_srgb8(uri).map_err(|e| JsValue::from_str(&e))
+    }
     #[wasm_bindgen]
-    pub fn straight_srgb8_table()->Result<Vec<u8>,JsValue>{crate::image_rows::straight_srgb8_table().map_err(|e|JsValue::from_str(&e))}
+    pub fn straight_srgb8_table() -> Result<Vec<u8>, JsValue> {
+        crate::image_rows::straight_srgb8_table().map_err(|e| JsValue::from_str(&e))
+    }
     #[wasm_bindgen]
-    pub fn srgb8_band_window(band:&[u8],band_width:u32,band_height:u32,x:u32,y_rel:u32,w:u32,h:u32,settings:&str)->Result<Vec<f32>,JsValue>{
-        crate::image_rows::srgb8_band_window(band,band_width,band_height,x,y_rel,w,h,settings).map_err(|e|JsValue::from_str(&e))
+    pub fn srgb8_band_window(
+        band: &[u8],
+        band_width: u32,
+        band_height: u32,
+        x: u32,
+        y_rel: u32,
+        w: u32,
+        h: u32,
+        settings: &str,
+    ) -> Result<Vec<f32>, JsValue> {
+        crate::image_rows::srgb8_band_window(
+            band,
+            band_width,
+            band_height,
+            x,
+            y_rel,
+            w,
+            h,
+            settings,
+        )
+        .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub struct DocumentHistory {
@@ -2030,7 +2414,10 @@ mod wasm {
         pub fn text_vertical_measurement(&self, node: &str) -> Result<String, JsValue> {
             let node: scene::Node =
                 serde_json::from_str(node).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-            let measurement = self.inner.fonts.node_text_measurement(&node)
+            let measurement = self
+                .inner
+                .fonts
+                .node_text_measurement(&node)
                 .map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&measurement).map_err(|e| JsValue::from_str(&format!("{e}")))
         }
@@ -2067,7 +2454,7 @@ mod wasm {
             Self {
                 inner: Engine::new(),
                 staged_tiled_bytes: Vec::new(),
-                component_updates:Default::default(),
+                component_updates: Default::default(),
             }
         }
         /// Sketch-parity tiled frame update (`updateWithInstruction:`): the
@@ -2082,17 +2469,15 @@ mod wasm {
             damage: Option<String>,
         ) -> Result<String, JsValue> {
             let parse = || -> Result<String, String> {
-                let options = self.inner.parse_options(
-                    serde_json::from_str(options).map_err(|e| e.to_string())?,
-                )?;
+                let options = self
+                    .inner
+                    .parse_options(serde_json::from_str(options).map_err(|e| e.to_string())?)?;
                 let damage = damage
                     .map(|json| serde_json::from_str::<Option<Vec<[f64; 4]>>>(&json))
                     .transpose()
                     .map_err(|e| e.to_string())?
                     .flatten();
-                let mut frame = self
-                    .inner
-                    .update_tiled_frame(&options, damage.as_deref())?;
+                let mut frame = self.inner.update_tiled_frame(&options, damage.as_deref())?;
                 let meta = serde_json::to_string(&frame).map_err(|e| e.to_string())?;
                 self.staged_tiled_bytes = std::mem::take(&mut frame.bytes);
                 Ok(meta)
@@ -2107,9 +2492,9 @@ mod wasm {
         /// canvas rebuild after resize or worker revival.
         pub fn tiled_visible_tiles(&mut self, options: &str) -> Result<String, JsValue> {
             let mut parse = || -> Result<String, String> {
-                let options = self.inner.parse_options(
-                    serde_json::from_str(options).map_err(|e| e.to_string())?,
-                )?;
+                let options = self
+                    .inner
+                    .parse_options(serde_json::from_str(options).map_err(|e| e.to_string())?)?;
                 let mut frame = self.inner.tiled_visible_tiles(&options)?;
                 let meta = serde_json::to_string(&frame).map_err(|e| e.to_string())?;
                 self.staged_tiled_bytes = std::mem::take(&mut frame.bytes);
@@ -2127,16 +2512,17 @@ mod wasm {
             bucket_preview: Option<bool>,
         ) -> Result<Vec<u8>, JsValue> {
             let parse = || -> Result<Vec<u8>, String> {
-                let options = self.inner.parse_options(
-                    serde_json::from_str(options).map_err(|e| e.to_string())?,
-                )?;
+                let options = self
+                    .inner
+                    .parse_options(serde_json::from_str(options).map_err(|e| e.to_string())?)?;
                 let damage = damage
                     .map(|json| serde_json::from_str::<Option<Vec<[f64; 4]>>>(&json))
                     .transpose()
                     .map_err(|e| e.to_string())?
                     .flatten();
                 let frame = if bucket_preview == Some(true) {
-                    self.inner.render_tiled_preview_frame(&options, damage.as_deref())?
+                    self.inner
+                        .render_tiled_preview_frame(&options, damage.as_deref())?
                 } else {
                     self.inner.render_tiled_frame(&options, damage.as_deref())?
                 };
@@ -2150,8 +2536,7 @@ mod wasm {
         /// budget rejections. Diagnostic only — admission stays the
         /// reserve/Drop contract.
         pub fn compositing_ledger(&self) -> String {
-            serde_json::to_string(&self.inner.compositing_ledger())
-                .unwrap_or_else(|_| "{}".into())
+            serde_json::to_string(&self.inner.compositing_ledger()).unwrap_or_else(|_| "{}".into())
         }
         pub fn gpu_memory_breakdown(&self) -> String {
             serde_json::to_string(&self.inner.gpu_memory_breakdown())
@@ -2166,8 +2551,11 @@ mod wasm {
             self.inner.set_text_quantization(on);
         }
         pub fn load_font(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
-            self.inner.load_font(bytes).map_err(|e| JsValue::from_str(&e))?;
-            self.component_updates.clear();Ok(())
+            self.inner
+                .load_font(bytes)
+                .map_err(|e| JsValue::from_str(&e))?;
+            self.component_updates.clear();
+            Ok(())
         }
         /// Replace the runtime host faces used for retained `sketchSourceFonts`
         /// names. The payload is this document's complete set. An empty array
@@ -2206,15 +2594,26 @@ mod wasm {
             serde_json::to_string(&damage).map_err(|e| JsValue::from_str(&format!("{e}")))
         }
         pub fn interaction_pose_damage(&self, json: &str) -> Result<String, JsValue> {
-            if json.len() > 65536 { return Err(JsValue::from_str("Interaction transforms exceed budget")); }
-            let transforms = serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("Invalid transforms: {e}")))?;
-            let damage = self.inner.interaction_pose_damage(&transforms).map_err(|e| JsValue::from_str(&e))?;
+            if json.len() > 65536 {
+                return Err(JsValue::from_str("Interaction transforms exceed budget"));
+            }
+            let transforms = serde_json::from_str(json)
+                .map_err(|e| JsValue::from_str(&format!("Invalid transforms: {e}")))?;
+            let damage = self
+                .inner
+                .interaction_pose_damage(&transforms)
+                .map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&damage).map_err(|e| JsValue::from_str(&e.to_string()))
         }
         pub fn apply_interaction_transforms(&mut self, json: &str) -> Result<bool, JsValue> {
-            if json.len() > 65536 { return Err(JsValue::from_str("Interaction transforms exceed budget")); }
-            let transforms = serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("Invalid transforms: {e}")))?;
-            self.inner.apply_interaction_transforms(&transforms).map_err(|e| JsValue::from_str(&e))
+            if json.len() > 65536 {
+                return Err(JsValue::from_str("Interaction transforms exceed budget"));
+            }
+            let transforms = serde_json::from_str(json)
+                .map_err(|e| JsValue::from_str(&format!("Invalid transforms: {e}")))?;
+            self.inner
+                .apply_interaction_transforms(&transforms)
+                .map_err(|e| JsValue::from_str(&e))
         }
         pub fn validate_animations(&self, json: &str) -> Result<(), JsValue> {
             let doc: scene::Document =
@@ -2227,7 +2626,11 @@ mod wasm {
             let request: animation::Sample =
                 serde_json::from_str(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
             doc.validate().map_err(|e| JsValue::from_str(&e))?;
-            let fonts = self.inner.fonts.with_resources(&doc.fonts).map_err(|e| JsValue::from_str(&e))?;
+            let fonts = self
+                .inner
+                .fonts
+                .with_resources(&doc.fonts)
+                .map_err(|e| JsValue::from_str(&e))?;
             let (sampled, _) = animation::sample_validated(&doc, &request, Some(&fonts))
                 .map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&sampled).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -2253,10 +2656,9 @@ mod wasm {
                 self.inner.render_exact(&options)
             };
             let result = match probe {
-                Some(probe) => crate::render_cancellation::with_probe(
-                    throttled_js_probe(probe),
-                    render,
-                ),
+                Some(probe) => {
+                    crate::render_cancellation::with_probe(throttled_js_probe(probe), render)
+                }
                 None => render(),
             };
             result.map_err(|e| JsValue::from_str(&e))
@@ -2401,22 +2803,42 @@ mod wasm {
                 .map_err(|e| JsValue::from_str(&e))
         }
         pub fn export_pdf_vector(&mut self, options: &str) -> Result<Vec<u8>, JsValue> {
-            let value =
-                serde_json::from_str(options).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-            let options = self
-                .inner
-                .parse_options(value)
-                .map_err(|e| JsValue::from_str(&e))?;
-            self.inner
-                .export_pdf_vector(&options)
-                .map_err(|e| JsValue::from_str(&e))
+            #[cfg(feature = "pdf-interop")]
+            {
+                let value = serde_json::from_str(options)
+                    .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+                let options = self
+                    .inner
+                    .parse_options(value)
+                    .map_err(|e| JsValue::from_str(&e))?;
+                self.inner
+                    .export_pdf_vector(&options)
+                    .map_err(|e| JsValue::from_str(&e))
+            }
+            #[cfg(not(feature = "pdf-interop"))]
+            {
+                let _ = options;
+                Err(JsValue::from_str(
+                    "PDF export is disabled in this kernel build",
+                ))
+            }
         }
         pub fn export_pdf_vector_pages(&mut self, pages_json: &str) -> Result<Vec<u8>, JsValue> {
-            let pages: Vec<pdf_export::PdfBookPageSpec> = serde_json::from_str(pages_json)
-                .map_err(|e| JsValue::from_str(&format!("{e}")))?;
-            self.inner
-                .export_pdf_vector_pages(&pages)
-                .map_err(|e| JsValue::from_str(&e))
+            #[cfg(feature = "pdf-interop")]
+            {
+                let pages: Vec<pdf_export::PdfBookPageSpec> = serde_json::from_str(pages_json)
+                    .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+                self.inner
+                    .export_pdf_vector_pages(&pages)
+                    .map_err(|e| JsValue::from_str(&e))
+            }
+            #[cfg(not(feature = "pdf-interop"))]
+            {
+                let _ = pages_json;
+                Err(JsValue::from_str(
+                    "PDF export is disabled in this kernel build",
+                ))
+            }
         }
         pub fn stats(&self) -> String {
             serde_json::to_string(self.inner.stats()).expect("finite stats")
@@ -2424,44 +2846,74 @@ mod wasm {
         pub fn resolve_layout(&self, document: &str) -> Result<String, JsValue> {
             layout::changes(document, &self.inner.fonts).map_err(|e| JsValue::from_str(&e))
         }
-        pub fn resolve_components_full(&mut self, document:&str)->Result<String,JsValue>{
-            self.component_updates.full(document,&self.inner.fonts).map_err(|e|JsValue::from_str(&e))
+        pub fn resolve_components_full(&mut self, document: &str) -> Result<String, JsValue> {
+            self.component_updates
+                .full(document, &self.inner.fonts)
+                .map_err(|e| JsValue::from_str(&e))
         }
-        pub fn resolve_components_patch(&mut self, patch:&str, receipt:u32)->Result<String,JsValue>{
-            self.component_updates.patch(patch,receipt,&self.inner.fonts).map_err(|e|JsValue::from_str(&e))
+        pub fn resolve_components_patch(
+            &mut self,
+            patch: &str,
+            receipt: u32,
+        ) -> Result<String, JsValue> {
+            self.component_updates
+                .patch(patch, receipt, &self.inner.fonts)
+                .map_err(|e| JsValue::from_str(&e))
         }
-        pub fn resolve_components_pose_patch(&mut self, patch:&str, receipt:u32)->Result<Option<String>,JsValue>{
-            self.component_updates.try_pose(patch,receipt,&self.inner.fonts).map_err(|e|JsValue::from_str(&e))
+        pub fn resolve_components_pose_patch(
+            &mut self,
+            patch: &str,
+            receipt: u32,
+        ) -> Result<Option<String>, JsValue> {
+            self.component_updates
+                .try_pose(patch, receipt, &self.inner.fonts)
+                .map_err(|e| JsValue::from_str(&e))
         }
         pub fn resolve_components(&self, document: &str) -> Result<String, JsValue> {
             components::changes(document, &self.inner.fonts).map_err(|e| JsValue::from_str(&e))
         }
         /// One isolated edit solve. The document and rendering engines carry no pause preference.
         pub fn resolve_with_smart_layout_paused(&self, document: &str) -> Result<String, JsValue> {
-            components::changes_with_smart_layout(document, &self.inner.fonts, false).map_err(|e| JsValue::from_str(&e))
-        }
-        pub fn compile_gpu(&mut self, options: &str) -> Result<String, JsValue> {
-            let scene = self.inner.compile_gpu_request(options).map_err(|e| JsValue::from_str(&e))?;
-            serde_json::to_string(&scene).map_err(|e| JsValue::from_str(&e.to_string()))
-        }
-        pub fn gpu_compile_cache_stats(&self) -> String { self.inner.gpu_compile_cache_stats().to_string() }
-        pub fn fork_static_render_engine(&self) -> Option<VectorEngine> {
-            self.inner.snapshot_static_worker().map(|inner| VectorEngine {
-                inner, staged_tiled_bytes: Vec::new(), component_updates:Default::default(),
-            })
-        }
-        pub fn bind_frame_scene_scope(&mut self, scope: &str) -> Result<(), JsValue> {
-            self.inner.bind_frame_scene_scope(scope).map_err(|e|JsValue::from_str(&e))
-        }
-        pub fn compile_gpu_packet(&mut self, options: &str) -> Result<Vec<u8>, JsValue> {
-            self.inner.compile_gpu_packet_request(options)
+            components::changes_with_smart_layout(document, &self.inner.fonts, false)
                 .map_err(|e| JsValue::from_str(&e))
         }
-        pub fn compile_gpu_packet_cancellable(&mut self, options: &str, probe: js_sys::Function) -> Result<Vec<u8>, JsValue> {
-            crate::render_cancellation::with_probe(
-                throttled_js_probe(probe),
-                || self.inner.compile_gpu_packet_request(options),
-            )
+        pub fn compile_gpu(&mut self, options: &str) -> Result<String, JsValue> {
+            let scene = self
+                .inner
+                .compile_gpu_request(options)
+                .map_err(|e| JsValue::from_str(&e))?;
+            serde_json::to_string(&scene).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+        pub fn gpu_compile_cache_stats(&self) -> String {
+            self.inner.gpu_compile_cache_stats().to_string()
+        }
+        pub fn fork_static_render_engine(&self) -> Option<VectorEngine> {
+            self.inner
+                .snapshot_static_worker()
+                .map(|inner| VectorEngine {
+                    inner,
+                    staged_tiled_bytes: Vec::new(),
+                    component_updates: Default::default(),
+                })
+        }
+        pub fn bind_frame_scene_scope(&mut self, scope: &str) -> Result<(), JsValue> {
+            self.inner
+                .bind_frame_scene_scope(scope)
+                .map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn compile_gpu_packet(&mut self, options: &str) -> Result<Vec<u8>, JsValue> {
+            self.inner
+                .compile_gpu_packet_request(options)
+                .map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn compile_gpu_packet_cancellable(
+            &mut self,
+            options: &str,
+            probe: js_sys::Function,
+        ) -> Result<Vec<u8>, JsValue> {
+            crate::render_cancellation::with_probe(throttled_js_probe(probe), || {
+                self.inner.compile_gpu_packet_request(options)
+            })
             .map_err(|e| JsValue::from_str(&e))
         }
     }
@@ -2487,7 +2939,7 @@ mod wasm {
     }
     #[wasm_bindgen]
     pub fn compiled_scene_source_key(json: &str) -> Result<Vec<u8>, JsValue> {
-        gpu::scene_plan::source_key_json(json).map_err(|e|JsValue::from_str(&e))
+        gpu::scene_plan::source_key_json(json).map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn compiled_scene_plan_json(json: &str) -> Result<String, JsValue> {
@@ -2574,15 +3026,26 @@ mod wasm {
                 .map_err(err)
         }
 
-        pub fn replace_document_scoped(&mut self, document_json: &str, scope_json: &str) -> Result<u32, JsValue> {
-            let scope = serde_json::from_str(scope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            self.inner.replace_document_scoped(document_json, scope).map(|r| r as u32).map_err(err)
+        pub fn replace_document_scoped(
+            &mut self,
+            document_json: &str,
+            scope_json: &str,
+        ) -> Result<u32, JsValue> {
+            let scope =
+                serde_json::from_str(scope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            self.inner
+                .replace_document_scoped(document_json, scope)
+                .map(|r| r as u32)
+                .map_err(err)
         }
 
-        pub fn set_edit_scope_strict(&mut self, strict: bool) { self.inner.set_edit_scope_strict(strict); }
+        pub fn set_edit_scope_strict(&mut self, strict: bool) {
+            self.inner.set_edit_scope_strict(strict);
+        }
 
         pub fn last_edit_scope_json(&self) -> Result<String, JsValue> {
-            serde_json::to_string(&self.inner.last_commit_scope()).map_err(|e| JsValue::from_str(&e.to_string()))
+            serde_json::to_string(&self.inner.last_commit_scope())
+                .map_err(|e| JsValue::from_str(&e.to_string()))
         }
 
         pub fn node_handle(&mut self, id: &str) -> u32 {
@@ -2666,8 +3129,14 @@ mod wasm {
                 .map_err(err)
         }
 
-        pub fn apply_scale_transform_scoped(&mut self, handle: u32, factor: f64, scope_json: &str) -> Result<(), JsValue> {
-            let scope = serde_json::from_str(scope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        pub fn apply_scale_transform_scoped(
+            &mut self,
+            handle: u32,
+            factor: f64,
+            scope_json: &str,
+        ) -> Result<(), JsValue> {
+            let scope =
+                serde_json::from_str(scope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
             let token = self.inner.open_edit_scope(scope);
             let result = self.inner.apply_scale_transform(handle, factor);
             self.inner.close_edit_scope(token).map_err(err)?;
@@ -2734,8 +3203,13 @@ mod wasm {
             self.inner.import_binary(bytes).map_err(err)
         }
 
-        pub fn import_binary_scoped(&mut self, bytes: &[u8], scope_json: &str) -> Result<(), JsValue> {
-            let scope = serde_json::from_str(scope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        pub fn import_binary_scoped(
+            &mut self,
+            bytes: &[u8],
+            scope_json: &str,
+        ) -> Result<(), JsValue> {
+            let scope =
+                serde_json::from_str(scope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
             let token = self.inner.open_edit_scope(scope);
             let result = self.inner.import_binary(bytes);
             self.inner.close_edit_scope(token).map_err(err)?;
@@ -2850,16 +3324,19 @@ mod wasm {
     /// Offline sRGB SVG approximation, requested explicitly by the caller.
     #[wasm_bindgen]
     pub fn svg_perceptual_stops_json(paint: &str) -> Result<String, JsValue> {
-        if paint.len()>65536 { return Err(JsValue::from_str("Oversized SVG ramp")); }
-        let paint:scene::Paint=serde_json::from_str(paint).map_err(|e|JsValue::from_str(&e.to_string()))?;
-        let stops=crate::svg_gradient::stops(&paint).map_err(|e|JsValue::from_str(&e))?;
-        serde_json::to_string(&stops).map_err(|e|JsValue::from_str(&e.to_string()))
+        if paint.len() > 65536 {
+            return Err(JsValue::from_str("Oversized SVG ramp"));
+        }
+        let paint: scene::Paint =
+            serde_json::from_str(paint).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let stops = crate::svg_gradient::stops(&paint).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&stops).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     #[wasm_bindgen]
     pub fn import_sketch_json(bytes: &[u8]) -> Result<String, JsValue> {
-        let report = interop::import_sketch_report(bytes)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let report =
+            interop::import_sketch_report(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
@@ -2873,7 +3350,10 @@ mod wasm {
     /// Attach local .sketch libraries by symbol/style ID, then admit. Each
     /// library is a Uint8Array. Missing IDs stay blocked; names are not guessed.
     #[wasm_bindgen]
-    pub fn import_sketch_with_libraries_json(bytes: &[u8], libraries: Array) -> Result<String, JsValue> {
+    pub fn import_sketch_with_libraries_json(
+        bytes: &[u8],
+        libraries: Array,
+    ) -> Result<String, JsValue> {
         if libraries.length() == 0 || libraries.length() > 8 {
             return Err(JsValue::from_str("打开前请附上 1 到 8 个本地 .sketch 库"));
         }
@@ -2894,8 +3374,8 @@ mod wasm {
     #[wasm_bindgen]
     pub fn export_sketch_json(json: &str) -> Result<Vec<u8>, JsValue> {
         crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
-        let document: scene::Document = serde_json::from_str(json)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let document: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         interop::export_sketch(&document).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
@@ -2907,15 +3387,26 @@ mod wasm {
 
     /// Native `.fig` archive export from an authored Futureox document.
     #[wasm_bindgen]
-    pub fn export_fig_json(json: &str, page_id: Option<String>, preview_font: Option<Vec<u8>>) -> Result<Vec<u8>, JsValue> {
+    pub fn export_fig_json(
+        json: &str,
+        page_id: Option<String>,
+        preview_font: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, JsValue> {
         encode_fig_json(json, page_id.as_deref(), preview_font.as_deref()).map(|(bytes, _)| bytes)
     }
 
     /// Pair the archive with the export-preset formats omitted by its encoder.
     #[wasm_bindgen]
-    pub fn export_fig_report_json(json: &str, page_id: Option<String>, preview_font: Option<Vec<u8>>) -> Result<js_sys::Array, JsValue> {
+    pub fn export_fig_report_json(
+        json: &str,
+        page_id: Option<String>,
+        preview_font: Option<Vec<u8>>,
+    ) -> Result<js_sys::Array, JsValue> {
         let (bytes, omitted) = encode_fig_json(json, page_id.as_deref(), preview_font.as_deref())?;
-        let formats: js_sys::Array = omitted.iter().map(|format| JsValue::from_str(format)).collect();
+        let formats: js_sys::Array = omitted
+            .iter()
+            .map(|format| JsValue::from_str(format))
+            .collect();
         let bytes = js_sys::Uint8Array::from(bytes.as_slice());
         Ok(js_sys::Array::of2(bytes.as_ref(), formats.as_ref()))
     }
@@ -2926,8 +3417,8 @@ mod wasm {
         preview_font: Option<&[u8]>,
     ) -> Result<(Vec<u8>, std::collections::BTreeSet<String>), JsValue> {
         capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-        let document: scene::Document = serde_json::from_str(json)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let document: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         // The archive can contain a small navigation preview. Its budget
         // is separate from the existing limits on the actual document.
         let limit = 32 * 1024 * 1024;
@@ -2938,15 +3429,36 @@ mod wasm {
 
     #[wasm_bindgen]
     pub fn import_pdf_json(bytes: &[u8]) -> Result<String, JsValue> {
-        crate::pdf_import::import_pdf(bytes)
-            .map(|doc| serde_json::to_string(&doc).expect("validated document"))
-            .map_err(|e| JsValue::from_str(&e))
+        #[cfg(feature = "pdf-interop")]
+        {
+            crate::pdf_import::import_pdf(bytes)
+                .map(|doc| serde_json::to_string(&doc).expect("validated document"))
+                .map_err(|e| JsValue::from_str(&e))
+        }
+        #[cfg(not(feature = "pdf-interop"))]
+        {
+            let _ = bytes;
+            Err(JsValue::from_str(
+                "PDF import is disabled in this kernel build",
+            ))
+        }
     }
 
     #[wasm_bindgen]
     pub fn import_pdf_report_json(bytes: &[u8]) -> Result<String, JsValue> {
-        let report = crate::pdf_import::import_pdf_report(bytes).map_err(|e| JsValue::from_str(&e))?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+        #[cfg(feature = "pdf-interop")]
+        {
+            let report =
+                crate::pdf_import::import_pdf_report(bytes).map_err(|e| JsValue::from_str(&e))?;
+            serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+        #[cfg(not(feature = "pdf-interop"))]
+        {
+            let _ = bytes;
+            Err(JsValue::from_str(
+                "PDF import is disabled in this kernel build",
+            ))
+        }
     }
 
     #[wasm_bindgen]
@@ -2983,14 +3495,22 @@ mod wasm {
     }
 
     fn guide_rect(flat: &[f64]) -> Option<smart_guides::WorldRect> {
-            let v: [f64; 4] = flat.try_into().ok()?;
-            if !v.iter().all(|n| n.is_finite()) || v[2]<0. || v[3]<0. {
-                return None;
-            }
-            Some(smart_guides::WorldRect{x:v[0],y:v[1],w:v[2],h:v[3]})
+        let v: [f64; 4] = flat.try_into().ok()?;
+        if !v.iter().all(|n| n.is_finite()) || v[2] < 0. || v[3] < 0. {
+            return None;
+        }
+        Some(smart_guides::WorldRect {
+            x: v[0],
+            y: v[1],
+            w: v[2],
+            h: v[3],
+        })
     }
 
-    fn guide_json(snap: smart_guides::Snap, gaps: Option<[Option<smart_guides::GapPair>; 2]>) -> String {
+    fn guide_json(
+        snap: smart_guides::Snap,
+        gaps: Option<[Option<smart_guides::GapPair>; 2]>,
+    ) -> String {
         let guide = |g: Option<smart_guides::Guide>| match g {
             Some(g) => serde_json::json!({
                 "axis": if matches!(g.axis, smart_guides::Axis::X) { "x" } else { "y" },
@@ -3020,7 +3540,11 @@ mod wasm {
     #[wasm_bindgen]
     impl SmartGuidesIndex {
         #[wasm_bindgen(constructor)]
-        pub fn new(parent: Option<Vec<f64>>, siblings: &[f64], spacing_targets: Option<Vec<f64>>) -> SmartGuidesIndex {
+        pub fn new(
+            parent: Option<Vec<f64>>,
+            siblings: &[f64],
+            spacing_targets: Option<Vec<f64>>,
+        ) -> SmartGuidesIndex {
             let parent = parent.as_deref().and_then(guide_rect);
             let targets: Vec<_> = siblings.chunks(4).filter_map(guide_rect).collect();
             Self {
@@ -3074,11 +3598,23 @@ mod wasm {
     }
 
     #[wasm_bindgen]
-    pub fn resize_mesh_gradient_json(mesh: &str, rows: usize, columns: usize, color_settings: Option<String>) -> Result<String, JsValue> {
+    pub fn resize_mesh_gradient_json(
+        mesh: &str,
+        rows: usize,
+        columns: usize,
+        color_settings: Option<String>,
+    ) -> Result<String, JsValue> {
         let parse_error = |error: serde_json::Error| JsValue::from_str(&error.to_string());
-        let mesh: crate::mesh_gradient::MeshGradient = serde_json::from_str(mesh).map_err(parse_error)?;
-        let settings = color_settings.as_deref().map(serde_json::from_str).transpose().map_err(parse_error)?;
-        let resized = mesh.resized(rows, columns, settings).map_err(|error| JsValue::from_str(&error))?;
+        let mesh: crate::mesh_gradient::MeshGradient =
+            serde_json::from_str(mesh).map_err(parse_error)?;
+        let settings = color_settings
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(parse_error)?;
+        let resized = mesh
+            .resized(rows, columns, settings)
+            .map_err(|error| JsValue::from_str(&error))?;
         serde_json::to_string(&resized).map_err(parse_error)
     }
 
@@ -3093,9 +3629,9 @@ mod wasm {
         let ids: Vec<String> =
             serde_json::from_str(ids_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let container: Option<[f64; 2]> = match container_json {
-            Some(raw) if !raw.trim().is_empty() => Some(
-                serde_json::from_str(&raw).map_err(|e| JsValue::from_str(&e.to_string()))?,
-            ),
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(serde_json::from_str(&raw).map_err(|e| JsValue::from_str(&e.to_string()))?)
+            }
             _ => None,
         };
         serde_json::to_string(&inferred_layout::infer_hierarchy(&doc, &ids, container))
@@ -3124,11 +3660,16 @@ mod wasm {
     pub fn layout_grid_projection_json(boxes: &str, frame: &str) -> Result<String, JsValue> {
         capacity::check_document_bytes(boxes.len()).map_err(|e| JsValue::from_str(&e))?;
         let nodes = serde_json::from_str(boxes).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let (cols, rows, layout) = layout::projected_grid_tracks(nodes, frame).map_err(|e| JsValue::from_str(&e))?;
+        let (cols, rows, layout) =
+            layout::projected_grid_tracks(nodes, frame).map_err(|e| JsValue::from_str(&e))?;
         pack_grid_frame(cols, rows, &layout)
     }
 
-    fn pack_grid_frame(cols: Vec<f64>, rows: Vec<f64>, l: &layout::Layout) -> Result<String, JsValue> {
+    fn pack_grid_frame(
+        cols: Vec<f64>,
+        rows: Vec<f64>,
+        l: &layout::Layout,
+    ) -> Result<String, JsValue> {
         let pack = |sizes: Vec<f64>, gap: f64| {
             let mut tracks = Vec::new();
             for (i, size) in sizes.into_iter().enumerate() {
@@ -3152,10 +3693,17 @@ mod wasm {
     }
 
     #[wasm_bindgen]
-    pub fn fig_boolean_outline_key_json(node: &str, children: &str) -> Result<Option<String>, JsValue> {
+    pub fn fig_boolean_outline_key_json(
+        node: &str,
+        children: &str,
+    ) -> Result<Option<String>, JsValue> {
         let node = serde_json::from_str(node).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-        let children: Vec<scene::Node> = serde_json::from_str(children).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-        Ok(curve_boolean::fig_outline_key(&node, &children.iter().collect::<Vec<_>>()))
+        let children: Vec<scene::Node> =
+            serde_json::from_str(children).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        Ok(curve_boolean::fig_outline_key(
+            &node,
+            &children.iter().collect::<Vec<_>>(),
+        ))
     }
 
     #[wasm_bindgen]
@@ -3165,7 +3713,8 @@ mod wasm {
         if !extent.is_finite() || !(0. ..=1e7).contains(&extent) {
             return Err(JsValue::from_str("Invalid layout grid extent"));
         }
-        grid.validate(Some(&color::ColorSettings::default())).map_err(|e| JsValue::from_str(&e))?;
+        grid.validate(Some(&color::ColorSettings::default()))
+            .map_err(|e| JsValue::from_str(&e))?;
         serde_json::to_string(&grid.spans(extent)).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
@@ -3209,16 +3758,28 @@ mod wasm {
 
     #[wasm_bindgen]
     pub fn sketch_blur_ramp_uniforms(
-        rect_json: &str, matrix: &[f64], params_json: &str,
+        rect_json: &str,
+        matrix: &[f64],
+        params_json: &str,
     ) -> Result<Vec<f32>, JsValue> {
-        let rect = serde_json::from_str(rect_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let matrix = matrix.try_into().map_err(|_| JsValue::from_str("Invalid gradient matrix"))?;
-        let params: scene::GradientBlurParameters = serde_json::from_str(params_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let rect =
+            serde_json::from_str(rect_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let matrix = matrix
+            .try_into()
+            .map_err(|_| JsValue::from_str("Invalid gradient matrix"))?;
+        let params: scene::GradientBlurParameters =
+            serde_json::from_str(params_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let effect: scene::Effect = serde_json::from_value(serde_json::json!({
             "kind": "gaussian-blur", "color": "#000000", "gradientBlur": params
-        })).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        effect.validate_material().map_err(|error| JsValue::from_str(&error))?;
-        let gradient = effect.gradient_blur.as_ref().ok_or_else(|| JsValue::from_str("Missing blur ramp"))?;
+        }))
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        effect
+            .validate_material()
+            .map_err(|error| JsValue::from_str(&error))?;
+        let gradient = effect
+            .gradient_blur
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("Missing blur ramp"))?;
         sketch_progressive_blur::uniforms(gradient, math::Transform(matrix), rect)
             .map_err(|error| JsValue::from_str(&error))
     }

@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { blank, node, defaultLayout, defaultSizing } from './model'
 import { Editor } from './engine'
 import { allParents, apply, multiply, translate, worldMatrix } from './geometry'
-import { canvasDropFrame, createCanvasDropIndex } from './canvas-drop'
+import { canvasDropFrame, createCanvasDropIndex, insideParentFrame } from './canvas-drop'
+import * as picking from './kernel/picking'
 const editors:Editor[]=[]
 afterEach(()=>editors.splice(0).forEach(e=>e.dispose()))
 function fixture() {
@@ -10,6 +11,26 @@ function fixture() {
  a.children=[n.id];d.nodes=Object.fromEntries([a,b,n].map(n=>[n.id,n]));d.pages[0].children=[a.id,b.id]
  const e=new Editor(d);editors.push(e);e.select([n.id]);return {e,a,b,n}
 }
+test('multi-selection tests each distinct frame once and rechecks it on the next pointer sample', () => {
+  const doc = blank(), a = node('frame', 0, 0, 200, 200), b = node('frame', 350, 0, 200, 200)
+  const leaves = Array.from({ length: 100 }, () => node('rectangle', 0, 0, 10, 10))
+  const other = node('rectangle', 5, 5, 10, 10)
+  a.children = leaves.map(leaf => leaf.id)
+  b.children = [other.id]
+  doc.pages[0].children = [a.id, b.id]
+  doc.nodes = Object.fromEntries([a, b, ...leaves, other].map(n => [n.id, n]))
+  const fill = vi.spyOn(picking, 'kernelFillWorld')
+  try {
+    expect(insideParentFrame(doc, a.children, { x: 3, y: 3 })).toBe(true)
+    expect(fill).toHaveBeenCalledTimes(1)
+    expect(insideParentFrame(doc, [...a.children, other.id], { x: 3, y: 3 })).toBe(false)
+    expect(fill).toHaveBeenCalledTimes(3)
+    expect(insideParentFrame(doc, a.children, { x: 390, y: 30 })).toBe(false)
+    expect(fill).toHaveBeenCalledTimes(4)
+    expect(insideParentFrame(doc, a.id, { x: 3, y: 3 })).toBe(false)
+  } finally { fill.mockRestore() }
+})
+
 test('dropping into an affine frame preserves world geometry and is one undo with the move',()=>{
  const {e,a,b,n}=fixture();e.update([b.id],{transform:[1,.125,-.25,1,350,0]});const before=e.state.doc
  e.begin('Drag');e.preview({[n.id]:{transform:multiply(translate(360,40),n.transform)}})

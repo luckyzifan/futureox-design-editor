@@ -4,22 +4,27 @@ import type { UiMode } from '../../interface-preference'
 import { apply, multiply } from '../../geometry'
 import { measurementTicks, SPACING_RED, type MeasurementAxis } from '../../canvas-measurements'
 import { SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
+import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from '../../page-frame-chrome'
 import { CanvasLabels, type CanvasLabel } from './canvas-labels'
 
 /** Move alignment guide. The DOM path and the GPU overlay both use this hex. */
 export const ALIGNMENT_GUIDE = '#ed6996'
 
 export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:number }
-export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode }; pixelGrid: boolean
+export type SelectionMemberOverlay = { corners: Point[]; reference?: boolean }
+export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; chrome?: 'component-set' | 'mask'; members?: SelectionMemberOverlay[] }; pixelGrid: boolean
   guides?: readonly CanvasGuide[]; crispMeasurements?: boolean
   labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
 const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
-  alignmentGuide = srgbUnit(ALIGNMENT_GUIDE)
+  alignmentGuide = srgbUnit(ALIGNMENT_GUIDE), componentPurple = srgbUnit(COMPONENT_SET_PURPLE), maskGreen = srgbUnit(MASK_OUTLINE_GREEN)
 
 export function translateOverlay(overlay: CanvasOverlay, offsets: Map<string, Point>): CanvasOverlay {
   const offset = (owners?: string[]) => owners?.map(id=>offsets.get(id)).find(Boolean) || {x:0,y:0}
   const delta=offset(overlay.selection?.owners)
-  return { ...overlay, selection:overlay.selection?{...overlay.selection,corners:overlay.selection.corners.map(p=>({x:p.x+delta.x,y:p.y+delta.y}))}:undefined,
+  return { ...overlay, selection:overlay.selection?{...overlay.selection,
+    corners:overlay.selection.corners.map(p=>({x:p.x+delta.x,y:p.y+delta.y})),
+    ...(overlay.selection.members ? { members: overlay.selection.members.map(m => ({ ...m, corners: m.corners.map(p => ({ x: p.x + delta.x, y: p.y + delta.y })) })) } : {}),
+  }:undefined,
     labels:overlay.labels?.map(label=>{const d=offset(label.owners);return{...label,anchor:{x:label.anchor.x+d.x,y:label.anchor.y+d.y}}}) }
 }
 
@@ -29,7 +34,9 @@ export function transformOverlay(overlay: CanvasOverlay, matrices: ReadonlyMap<s
   const matrix = (owners?: string[]) => owners?.map(id => matrices.get(id)).find(Boolean)
   const selection = matrix(overlay.selection?.owners)
   return { ...overlay, selection: overlay.selection && selection ? { ...overlay.selection,
-    corners: overlay.selection.corners.map(point => apply(selection, point)) } : overlay.selection,
+    corners: overlay.selection.corners.map(point => apply(selection, point)),
+    ...(overlay.selection.members ? { members: overlay.selection.members.map(m => ({ ...m, corners: m.corners.map(point => apply(selection, point)) })) } : {}),
+  } : overlay.selection,
     labels: overlay.labels?.map(label => {
       const pose = matrix(label.owners)
       return !pose ? label : { ...label, anchor: apply(pose, label.anchor),
@@ -37,12 +44,97 @@ export function transformOverlay(overlay: CanvasOverlay, matrices: ReadonlyMap<s
     }) }
 }
 
+/** Float64 Liang–Barsky segment clip against `[-pad, width+pad] × [-pad, height+pad]`.
+ * Prevents huge high-zoom coordinates from overflowing Float32/GPU guard bands or
+ * exhausting the 65,536-vertex overlay buffer in dashed loops. */
+export function clipSegmentToViewport(
+  a: Point,
+  b: Point,
+  width: number,
+  height: number,
+  pad = 16,
+): { a: Point; b: Point; t0: number; t1: number } | null {
+  if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return null
+  if (!(width > 0) || !(height > 0)) return { a, b, t0: 0, t1: 1 }
+  const minX = -pad, maxX = width + pad, minY = -pad, maxY = height + pad
+  const dx = b.x - a.x, dy = b.y - a.y
+  let t0 = 0, t1 = 1
+  const clipEdge = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0
+    const r = q / p
+    if (p < 0) {
+      if (r > t1) return false
+      if (r > t0) t0 = r
+    } else {
+      if (r < t0) return false
+      if (r < t1) t1 = r
+    }
+    return true
+  }
+  if (!clipEdge(-dx, a.x - minX)) return null
+  if (!clipEdge(dx, maxX - a.x)) return null
+  if (!clipEdge(-dy, a.y - minY)) return null
+  if (!clipEdge(dy, maxY - a.y)) return null
+  return {
+    a: t0 === 0 ? a : { x: a.x + dx * t0, y: a.y + dy * t0 },
+    b: t1 === 1 ? b : { x: a.x + dx * t1, y: a.y + dy * t1 },
+    t0,
+    t1,
+  }
+}
+
+/** Sutherland–Hodgman float64 polygon clip for screen-space SVG polygons at high zoom. */
+export function clipPolygonToViewport(
+  points: readonly Point[],
+  width: number,
+  height: number,
+  pad = 32,
+): Point[] {
+  if (!points.length || !(width > 0) || !(height > 0)) return [...points]
+  const minX = -pad, maxX = width + pad, minY = -pad, maxY = height + pad
+  let poly = points.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y))
+  if (poly.length < 2) return poly
+  const clip = (
+    input: Point[],
+    inside: (p: Point) => boolean,
+    intersect: (a: Point, b: Point) => Point,
+  ): Point[] => {
+    const out: Point[] = []
+    for (let i = 0; i < input.length; i++) {
+      const curr = input[i], prev = input[(i + input.length - 1) % input.length]
+      const cIn = inside(curr), pIn = inside(prev)
+      if (cIn) {
+        if (!pIn) out.push(intersect(prev, curr))
+        out.push(curr)
+      } else if (pIn) {
+        out.push(intersect(prev, curr))
+      }
+    }
+    return out
+  }
+  const ixX = (bound: number) => (a: Point, b: Point): Point => {
+    const t = (bound - a.x) / (b.x - a.x)
+    return { x: bound, y: a.y + (b.y - a.y) * t }
+  }
+  const ixY = (bound: number) => (a: Point, b: Point): Point => {
+    const t = (bound - a.y) / (b.y - a.y)
+    return { x: a.x + (b.x - a.x) * t, y: bound }
+  }
+  poly = clip(poly, p => p.x >= minX, ixX(minX))
+  poly = clip(poly, p => p.x <= maxX, ixX(maxX))
+  poly = clip(poly, p => p.y >= minY, ixY(minY))
+  poly = clip(poly, p => p.y <= maxY, ixY(maxY))
+  return poly
+}
+
 export function crispStrokeQuad(a: Point, b: Point, stroke: number): [Point, Point, Point, Point] | null {
   const dx = b.x - a.x, dy = b.y - a.y
   const length = Math.hypot(dx, dy)
   if (!(length > 1e-6)) return null
-  const horizontal = Math.abs(dy) <= 1e-4 * Math.max(1, length)
-  const vertical = Math.abs(dx) <= 1e-4 * Math.max(1, length)
+  // Constant screen-pixel tolerance (1e-4 CSS px), never proportional to length,
+  // so slightly rotated edges at 6400%–25600% zoom are never snapped flat off their corners.
+  const horizontal = Math.abs(dy) <= 1e-4
+  const vertical = Math.abs(dx) <= 1e-4
   if (horizontal) {
     const y0 = Math.floor(a.y)
     const x0 = Math.floor(Math.min(a.x, b.x))
@@ -69,6 +161,49 @@ export function crispClosedStroke(points: readonly Point[], stroke: number): Poi
     if (quad) quads.push(quad)
   }
   return quads
+}
+
+/** Viewport-clipped screen-space SVG path (CSS pixels) for high-zoom chrome.
+ * Projects in JS float64 and clips before emitting SVG so Blink/Skia float32
+ * never collapses 1px strokes at 1600%–25600% zoom or large world coordinates. */
+export function crispScreenOutlinePath(
+  points: readonly Point[],
+  view: { x: number; y: number; zoom: number },
+  width: number,
+  height: number,
+  stroke: number,
+): string {
+  if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
+  const screen = points.map(point => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y }))
+  let path = ''
+  for (let i = 0; i < screen.length; i++) {
+    const clipped = clipSegmentToViewport(screen[i], screen[(i + 1) % screen.length], width, height, Math.max(8, stroke * 4))
+    if (!clipped) continue
+    const quad = crispStrokeQuad(clipped.a, clipped.b, stroke)
+    if (!quad) continue
+    path += `M${quad[0].x} ${quad[0].y} L${quad[1].x} ${quad[1].y} L${quad[2].x} ${quad[2].y} L${quad[3].x} ${quad[3].y} Z`
+  }
+  return path
+}
+
+/** Viewport-clipped open screen-space SVG edges (CSS pixels) for dashed high-zoom chrome.
+ * Clips each polygon edge independently so off-screen boxes never emit fake viewport border edges. */
+export function clippedScreenEdgesPath(
+  points: readonly Point[],
+  view: { x: number; y: number; zoom: number },
+  width: number,
+  height: number,
+  pad = 32,
+): string {
+  if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
+  const screen = points.map(point => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y }))
+  let path = ''
+  for (let i = 0; i < screen.length; i++) {
+    const clipped = clipSegmentToViewport(screen[i], screen[(i + 1) % screen.length], width, height, pad)
+    if (!clipped) continue
+    path += `M${clipped.a.x} ${clipped.a.y} L${clipped.b.x} ${clipped.b.y}`
+  }
+  return path
 }
 
 /** SVG path in the camera group's user space (`translate(view) scale(zoom)`).
@@ -111,8 +246,37 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
     quad([{ x: a.x + x, y: a.y + y }, { x: b.x + x, y: b.y + y }, { x: b.x - x, y: b.y - y }, { x: a.x - x, y: a.y - y }], color, { distance, halfWidth: stroke / 2 })
   }
   const solidLine = (a: Point, b: Point, stroke: number, color: number[]) => {
-    const points = crispStrokeQuad(a, b, stroke)
+    const clipped = clipSegmentToViewport(a, b, width, height, Math.max(16, stroke * 4))
+    if (!clipped) return
+    const points = crispStrokeQuad(clipped.a, clipped.b, stroke)
     if (points) quad(points, color)
+  }
+  const clippedLine = (a: Point, b: Point, stroke: number, color: number[]) => {
+    const clipped = clipSegmentToViewport(a, b, width, height, Math.max(16, stroke * 4))
+    if (!clipped) return
+    line(clipped.a, clipped.b, stroke, color)
+  }
+  const dashedSegment = (a: Point, b: Point, period: number, dash: number, stroke: number, color: number[], solid: boolean) => {
+    const length = Math.hypot(b.x - a.x, b.y - a.y)
+    if (!(length > 1e-6)) return
+    const clipped = clipSegmentToViewport(a, b, width, height, Math.max(16, period * 2))
+    if (!clipped) return
+    const ux = (b.x - a.x) / length, uy = (b.y - a.y) / length
+    const minT = clipped.t0 * length
+    const maxT = clipped.t1 * length
+    const first = Math.floor(minT / period) * period
+    const draw = solid ? solidLine : line
+    for (let t = first; t < maxT; t += period) {
+      const segStart = Math.max(minT, t)
+      const segEnd = Math.min(maxT, t + dash)
+      if (!(segEnd > segStart + 1e-6)) continue
+      draw(
+        { x: a.x + ux * segStart, y: a.y + uy * segStart },
+        { x: a.x + ux * segEnd, y: a.y + uy * segEnd },
+        stroke,
+        color,
+      )
+    }
   }
   const disc = (center: Point, radius: number, color: number[]) => {
     if (!(radius > 0)) return
@@ -134,12 +298,26 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
   if (overlay.selection) {
     const points = overlay.selection.corners.map(p => ({ x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }))
     const sketch = overlay.selection.uiMode === 'sketch'
-    const stroke = sketch ? sketchAccent : blue
-    const handleStroke = sketch ? handleBorder : blue
-    for (let i = 0; i < points.length; i++) solidLine(points[i], points[(i + 1) % points.length], SELECTION_UNION_STROKE_PX, stroke)
+    const chrome = overlay.selection.chrome
+    const memberColor = sketch ? sketchAccent : blue
+    const stroke = chrome === 'component-set' ? componentPurple : chrome === 'mask' ? maskGreen : memberColor
+    const handleStroke = sketch ? handleBorder : stroke
+    if (overlay.selection.members?.length) {
+      for (const member of overlay.selection.members) {
+        const mPoints = member.corners.map(p => ({ x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }))
+        const memberStroke = member.reference ? 2 * SELECTION_UNION_STROKE_PX : SELECTION_UNION_STROKE_PX
+        for (let i = 0; i < mPoints.length; i++) solidLine(mPoints[i], mPoints[(i + 1) % mPoints.length], memberStroke, memberColor)
+      }
+    }
+    const strokeEdge = (a: Point, b: Point) => {
+      if (!chrome) { solidLine(a, b, SELECTION_UNION_STROKE_PX, stroke); return }
+      dashedSegment(a, b, 10, 6, SELECTION_UNION_STROKE_PX, stroke, true)
+    }
+    for (let i = 0; i < points.length; i++) strokeEdge(points[i], points[(i + 1) % points.length])
     if (overlay.selection.handles && sketch) {
       const half = SELECTION_HANDLE_PX / 2
-      const paint = (point: Point) => { disc(point, half, white); disc(point, half - 1, sketchAccent) }
+      const inView = (p: Point) => !(width > 0 && height > 0) || (p.x >= -half - 8 && p.x <= width + half + 8 && p.y >= -half - 8 && p.y <= height + half + 8)
+      const paint = (point: Point) => { if (!inView(point)) return; disc(point, half, white); disc(point, half - 1, sketchAccent) }
       for (let i = 0; i < points.length; i++) paint(points[i])
       if (points.length === 4) for (let i = 0; i < points.length; i++) {
         const next = points[(i + 1) % points.length]
@@ -147,28 +325,22 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
       }
     } else if (overlay.selection.handles) for (let i = 0; i < points.length; i++) {
       const point = points[i], next = points[(i + 1) % points.length], previous = points[(i + points.length - 1) % points.length]
+      const half = SELECTION_HANDLE_PX / 2
+      if (width > 0 && height > 0 && (point.x < -half - 8 || point.x > width + half + 8 || point.y < -half - 8 || point.y > height + half + 8)) continue
       const unit = (p: Point) => { const length = Math.hypot(p.x-point.x,p.y-point.y); return length > 1e-10 ? {x:(p.x-point.x)/length,y:(p.y-point.y)/length} : undefined }
       const u = unit(next) || {x:1,y:0}, v = unit(previous) || {x:-u.y,y:u.x}
       const square = (r: number) => [[-r,-r],[r,-r],[r,r],[-r,r]].map(([x,y]) => ({
         x: point.x + u.x * x + v.x * y,
         y: point.y + u.y * x + v.y * y }))
-      const half = SELECTION_HANDLE_PX / 2
       quad(square(half), handleStroke); quad(square(half - 1), white)
     }
   }
   const project = (point: Point) => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y })
-  const measurementLine = overlay.crispMeasurements ? solidLine : line
+  const measurementLine = overlay.crispMeasurements ? solidLine : clippedLine
   for (const measurement of overlay.measurements || []) {
     const a = project(measurement.from), b = project(measurement.to)
     if (measurement.dash) {
-      const length = Math.hypot(b.x - a.x, b.y - a.y)
-      if (length) {
-        const ux = (b.x - a.x) / length, uy = (b.y - a.y) / length
-        for (let t = 0; t < length; t += 7) {
-          const end = Math.min(length, t + 4)
-          line({ x: a.x + ux * t, y: a.y + uy * t }, { x: a.x + ux * end, y: a.y + uy * end }, 1, spacingRed)
-        }
-      }
+      dashedSegment(a, b, 7, 4, 1, spacingRed, false)
     } else {
       measurementLine(a, b, 1, spacingRed)
       if (measurement.axis && measurement.tick !== false) for (const [start, end] of measurementTicks({ from: measurement.from, to: measurement.to, axis: measurement.axis }, view.zoom))
@@ -217,12 +389,22 @@ struct V { @builtin(position) position: vec4<f32>, @location(0) color: vec4<f32>
   draw(encoder: GPUCommandEncoder, target: GPUTexture, overlay: CanvasOverlay, view: CanvasCamera, width: number, height: number, dpr: number) {
     const vertices = overlayVertices(overlay, view, width, height)
     if (vertices.length) {
-    if (vertices.byteLength > this.vertices.size) throw Error('Canvas overlay geometry budget exceeded')
-    this.device.queue.writeBuffer(this.vertices, 0, vertices as Float32Array<ArrayBuffer>)
-    this.device.queue.writeBuffer(this.uniform, 0, new Float32Array([width, height, 0, 0]))
-    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'load', storeOp: 'store' }] })
-    pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.bind); pass.setVertexBuffer(0, this.vertices)
-    pass.draw(vertices.length / 8); pass.end()
+      if (vertices.byteLength > this.vertices.size) {
+        let next = Math.max(this.vertices.size * 2, 65536 * 32)
+        while (next < vertices.byteLength) next *= 2
+        const limit = this.device.limits?.maxBufferSize
+        if (typeof limit === 'number' && limit > 0 && next > limit) {
+          if (vertices.byteLength > limit) throw Error('Canvas overlay geometry budget exceeded')
+          next = Math.ceil(vertices.byteLength / 32) * 32
+        }
+        this.vertices.destroy()
+        this.vertices = this.device.createBuffer({ size: next, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      }
+      this.device.queue.writeBuffer(this.vertices, 0, vertices as Float32Array<ArrayBuffer>)
+      this.device.queue.writeBuffer(this.uniform, 0, new Float32Array([width, height, 0, 0]))
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'load', storeOp: 'store' }] })
+      pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.bind); pass.setVertexBuffer(0, this.vertices)
+      pass.draw(vertices.length / 8); pass.end()
     }
     if (overlay.labels?.length) { this.labels ??= new CanvasLabels(this.device,this.format); this.labels.draw(encoder,target,overlay.labels,view,width,height,dpr) }
   }

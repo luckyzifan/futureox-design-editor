@@ -163,7 +163,6 @@ fn prepare_database_file(path: &Path) -> Result<()> {
         Ok(file) => {
             file.sync_all()
                 .map_err(|e| BackendError::io("Cannot sync private catalog", e))?;
-            #[cfg(unix)]
             crate::storage::sync_directory(parent)
                 .map_err(|e| BackendError::io("Cannot sync private catalog directory", e))?;
         }
@@ -430,8 +429,9 @@ impl Catalog {
                 .collect::<HashMap<_, _>>();
         for f in &mut files {
             f["lastOpenedAt"] = json!(
-                recent
-                    .get(f["relativePath"].as_str().unwrap())
+                f["relativePath"]
+                    .as_str()
+                    .and_then(|key| recent.get(key))
                     .copied()
                     .unwrap_or(0)
             );

@@ -1,0 +1,12 @@
+//! Consolidated `export` integration suite. Each original test file stays in
+//! tests/ (fixture paths unchanged) and is included as a module so the whole
+//! domain links into one test binary instead of one binary per file.
+
+#[path = "export_regions.rs"]
+mod export_regions;
+
+#[path = "gif_tiff_import.rs"]
+mod gif_tiff_import;
+
+#[path = "pdf_import.rs"]
+mod pdf_import;

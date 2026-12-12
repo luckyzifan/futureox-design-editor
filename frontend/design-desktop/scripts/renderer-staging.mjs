@@ -59,9 +59,26 @@ export async function assertCompleteRendererOutput(rendererDir) {
 // only after verifying index.html, prototype.html, branding, NotoSansSC.ttf, and
 // design_kernel_bg.wasm are all present as non-empty regular files. Prevents live
 // or interrupted builds from exposing index.html while kernel/font assets return 404.
+async function pruneDeadStagingDirs(resolvedOutput) {
+  const entries = await readdir(resolvedOutput, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const match = /^\.renderer-(?:staging|previous)-(\d+)-/.exec(entry.name)
+    if (!match) continue
+    const ownerPid = Number(match[1])
+    if (!Number.isInteger(ownerPid) || ownerPid === process.pid) continue
+    let alive = false
+    try { process.kill(ownerPid, 0); alive = true } catch (err) { alive = err?.code === 'EPERM' }
+    if (!alive) {
+      await rm(path.join(resolvedOutput, entry.name), { recursive: true, force: true }).catch(() => {})
+    }
+  }
+}
+
 export async function stageRendererBuild(outputDir, buildIntoStaging) {
   const resolvedOutput = path.resolve(outputDir)
   await mkdir(resolvedOutput, { recursive: true })
+  await pruneDeadStagingDirs(resolvedOutput)
   const token = `${process.pid}-${randomUUID().slice(0, 8)}`
   const stagingDir = path.join(resolvedOutput, `.renderer-staging-${token}`)
   const targetDir = path.join(resolvedOutput, 'renderer')

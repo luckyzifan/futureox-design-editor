@@ -5,7 +5,7 @@ import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,7 @@ if ((await readdir(output)).length) throw Error('Refusing nonempty evidence outp
 const snapshotRoot = await mkdtemp(path.join(tmpdir(), 'forma-io-import-source-'))
 const snapshot = path.join(snapshotRoot, 'frontend/design-client')
 await mkdir(snapshot, { recursive: true })
-await cp(path.join(core, 'design-studio/crates/design-kernel/shaders'), path.join(snapshotRoot, 'design-studio/crates/design-kernel/shaders'), { recursive: true })
+await cp(path.join(core, 'design-studio/crates/design-gpu-packet/shaders'), path.join(snapshotRoot, 'design-studio/crates/design-gpu-packet/shaders'), { recursive: true })
 await cp(path.join(client, 'src'), path.join(snapshot, 'src'), { recursive: true })
 for (const relative of ['kernel/design_kernel_bg.wasm', 'fonts/NotoSansSC.ttf']) {
   await mkdir(path.dirname(path.join(snapshot, 'public', relative)), { recursive: true })
@@ -287,7 +287,7 @@ try {
     }
   }
   await hashTree(path.join(snapshot, 'src'), 'src')
-  await hashTree(path.join(snapshotRoot, 'design-studio/crates/design-kernel/shaders'), 'shaders')
+  await hashTree(path.join(snapshotRoot, 'design-studio/crates/design-gpu-packet/shaders'), 'shaders')
   metadata.sourceHashes['scripts/check-io-import.ts'] = entryHash
   metadata.baselineSourceSha256 = createHash('sha256').update(baseline).digest('hex')
   await writeFile(path.join(output, 'results.json'), JSON.stringify(metadata, null, 2))
@@ -296,4 +296,8 @@ try {
 } catch (error) {
   await writeFile(path.join(output, 'failure.json'), JSON.stringify({ status: 'harness-failed', error: String(error), snapshot }, null, 2))
   throw error
-} finally { await browser?.close(); await server.close() }
+} finally {
+  await browser?.close()
+  await server.close()
+  await rm(snapshotRoot, { recursive: true, force: true }).catch(() => {})
+}

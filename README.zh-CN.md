@@ -63,7 +63,7 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 | 方向 | 仓库里已经有的基础 | 继续阅读 |
 | --- | --- | --- |
 | **矢量与界面设计** | 形状、钢笔与路径、图层、文字、填充、描边和蒙版 | 能力核对表 |
-| **布局与复用** | 自动布局、组件与实例、变体、本地变量和样式 | [功能文档](docs/README.md#5-编辑功能) |
+| **布局与复用** | 自动布局、组件与实例、变体、本地变量和样式 | [功能文档](docs/README.md) |
 | **本地工作区** | 磁盘上的 Rust / SQLite、保存与恢复 | [桌面开发](frontend/design-desktop/README.md) |
 | **设计文件** | 原生 `.fd`。FIG、Sketch、SVG、PDF 的导入入口，以及相应说明里写明的导出路径 | 文件契约 |
 | **自动化** | 本地 MCP 适配器，经共享事务查询、修改和导出 | [MCP 说明](frontend/design-mcp/README.md) |
@@ -138,10 +138,19 @@ frontend/
 ├── design-desktop/                 Electron 宿主、原生桥接与打包
 └── design-mcp/                     本地 MCP 协议适配
 design-studio/
-├── crates/design-kernel/           文档、几何、布局、历史、格式与 CPU 渲染
-├── crates/design-gpu/              原生 GPU 设备、资源与渲染
+├── crates/design-foundation/       统一错误码、基础数学、采样、取消令牌与内存账本
+├── crates/design-native-accel/     受审计的 C11 SIMD 字节扫描与 macOS CoreText 字形轮廓 FFI
+├── crates/design-noise/            压缩数值查找表（LUT）、裁剪权重与 Gabor 位移场
+├── crates/design-geometry/         2D 矢量路径、布尔运算、解析线段、吸附与瓦片规划
+├── crates/design-color/            线性/P3/HDR 色彩、预乘混合、ICC/cICP 与图像平面
+├── crates/design-raster/           光栅化、覆盖率、面积填充和拖动参数
+├── crates/design-runtime/          宿主容量准入、流式大 JSON、有界遥测与工作线程池
+├── crates/design-formats/          Sketch 归档与历史、FIG Kiwi 编解码、PDF 对象解析
+├── crates/design-kernel/           文档、布局、历史、格式互操作、场景图与 CPU/WASM 渲染
+├── crates/design-gpu/              原生 GPU 设备、资源与渲染（生产二进制无 tokio）
 ├── crates/design-desktop-backend/  本地文件、SQLite 与恢复
 ├── crates/design-agent/            本地 Agent 进程与工具适配
+├── crates/splash-glyph/            内置 FreeType 字形光栅化与 hinting
 └── scripts/                        内核构建与验证工具
 scripts/                            本地测试隔离及工程工具
 docs/                               架构、使用说明、功能契约与验证结论

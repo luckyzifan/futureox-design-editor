@@ -172,17 +172,20 @@ impl State{
  /// Declining this proof leaves normalization/full resolution with the caller.
  /// No caller hint substitutes for the private receipt, node or font checks.
  pub fn try_pose(&mut self,json:&str,receipt:u32,fonts:&Fonts)->Result<Option<String>,String>{
-  if receipt!=self.receipt||self.document.is_none(){return Err("DERIVED_STATE_STALE".into())}
+  let Some(previous) = self.document.as_ref().filter(|_| receipt == self.receipt) else {
+   return Err(crate::error_codes::DERIVED_STATE_STALE.into());
+  };
   crate::capacity::check_document_bytes(json.len())?;
   if self.ledger.is_none()||self.font_stamp.as_ref()!=Some(&fonts.source_stamp()){return Ok(None)}
   let patch:DocumentPatch=serde_json::from_str(json).map_err(|e|e.to_string())?;
-  if !pose::eligible(self.document.as_ref().unwrap(),&patch)?{return Ok(None)}
+  if !pose::eligible(previous,&patch)?{return Ok(None)}
   self.apply_pose(patch).map(Some)
  }
  fn patch_mode(&mut self,json:&str,receipt:u32,fonts:&Fonts,allow_pose:bool)->Result<String,String>{
-  if receipt!=self.receipt||self.document.is_none(){return Err("DERIVED_STATE_STALE".into())}
+  let Some(previous) = self.document.as_ref().filter(|_| receipt == self.receipt) else {
+   return Err(crate::error_codes::DERIVED_STATE_STALE.into());
+  };
   crate::capacity::check_document_bytes(json.len())?;let patch:DocumentPatch=serde_json::from_str(json).map_err(|e|e.to_string())?;
-  let previous=self.document.as_ref().unwrap();
   let same_fonts=self.font_stamp.as_ref()==Some(&fonts.source_stamp());
   if !same_fonts{self.font_stamp=None;}
   if allow_pose&&same_fonts&&self.ledger.is_some()&&pose::eligible(previous,&patch)? {return self.apply_pose(patch)}

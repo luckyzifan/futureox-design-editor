@@ -733,6 +733,49 @@ export function resetInstance(d: DesignDocument, id: string) {
     })
   }
 }
+
+/** Write an instance's authored overrides onto its main component, then clear them. */
+export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
+  const ownerId = instanceOwner(d, id)
+  const owner = ownerId ? d.nodes[ownerId] : undefined
+  const instance = owner?.instance
+  if (!ownerId || !instance) return false
+  const main = d.nodes[instance.componentId]
+  if (!main?.component) return false
+  const targets = templateMap(d, main.id)
+  const allowed = new Set<string>(overrideFields)
+  const patches = new Map<string, Record<string, unknown>>()
+  for (const [key, values] of Object.entries(instance.overrides)) {
+    const targetId = targets.get(key)
+    if (!targetId || !d.nodes[targetId]) continue
+    for (const [field, value] of Object.entries(values)) {
+      if (!allowed.has(field) || field === 'variableModes' || field === 'bindings') continue
+      const patch = patches.get(targetId) ?? {}
+      patch[field] = cloneValue(value)
+      patches.set(targetId, patch)
+    }
+  }
+  const component = cloneValue(main.component)
+  let properties = false
+  for (const [propId, value] of Object.entries(instance.propertyValues)) {
+    const prop = component.properties[propId]
+    if (!prop || prop.kind === 'instance-swap') continue
+    const targetId = targets.get(prop.targetKey)
+    if (!targetId || !d.nodes[targetId]) continue
+    const patch = patches.get(targetId) ?? {}
+    if (prop.kind === 'text' && typeof value === 'string') patch.text = value
+    else if (prop.kind === 'boolean' && typeof value === 'boolean') patch.visible = value
+    else continue
+    patches.set(targetId, patch)
+    prop.defaultValue = value
+    properties = true
+  }
+  if (!patches.size && !properties) return false
+  for (const [targetId, patch] of patches) d.nodes[targetId] = { ...d.nodes[targetId], ...patch }
+  if (properties) d.nodes[main.id] = { ...d.nodes[main.id], component }
+  resetInstance(d, ownerId)
+  return true
+}
 export function setProperty(d: DesignDocument, id: string, key: string, value: string | boolean) {
   const n = d.nodes[id]
   if (!n.instance) throw new Error('请选择实例')
@@ -874,14 +917,16 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
         values[key] = mapped(value)
   }
   if (n.instance) {
-    const componentId = n.instance.componentId,
-      overrideComponents = new Map(
-        Object.entries(n.instance.overrides).map(([path, fields]) => [
-          path,
-          overrideComponent(source, n, path, fields),
-        ]),
-      )
+    const componentId = n.instance.componentId
+    const overrideComponents = new Map<string, string | undefined>()
+    // Resolve typed property values against the original swap graph before
+    // remapping any ancestors. Paint, text and transform overrides need no lookup.
+    for (const [path, fields] of Object.entries(n.instance.overrides)) {
+      if (fields.propertyValues && typeof fields.propertyValues === 'object')
+        overrideComponents.set(path, overrideComponent(source, n, path, fields))
+    }
     remapValues(n.instance.propertyValues, componentId)
+    const remappedOverrides: typeof n.instance.overrides = {}
     for (const [path, fields] of Object.entries(n.instance.overrides)) {
       if (fields.propertyValues && typeof fields.propertyValues === 'object') {
         const targetComponent = overrideComponents.get(path)
@@ -889,8 +934,16 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
       }
       if (typeof fields.swapComponent === 'string')
         fields.swapComponent = mapped(fields.swapComponent)
+      remappedOverrides[path.split('/').map(mapped).join('/')] = fields
     }
-    if (n.instance.slotContents) for (const [slot, roots] of Object.entries(n.instance.slotContents)) n.instance.slotContents[slot] = roots.map(mapped)
+    n.instance.overrides = remappedOverrides
+    if (n.instance.slotContents) {
+      const remappedSlots: Record<string, string[]> = {}
+      for (const [slot, roots] of Object.entries(n.instance.slotContents)) {
+        remappedSlots[slot.split('/').map(mapped).join('/')] = roots.map(mapped)
+      }
+      n.instance.slotContents = remappedSlots
+    }
     n.instance.componentId = mapped(componentId)
   }
   if (n.instanceOrigin) {

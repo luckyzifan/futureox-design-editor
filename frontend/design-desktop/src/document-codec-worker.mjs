@@ -12,6 +12,12 @@ const toTransferableUint8Array = buffer =>
 parentPort.on('message',message=>{
  if(message.stop){parentPort.close();return}
  try{
+  if(message.method==='reset'){
+   if(message.args.length!==0)throw Error('Invalid document codec request')
+   resident.reset()
+   parentPort.postMessage({id:message.id,reply:{id:message.id,value:true}})
+   return
+  }
   if(message.args.length!==1)throw Error('Invalid document codec request')
   let value
   if(message.method==='serialize'){

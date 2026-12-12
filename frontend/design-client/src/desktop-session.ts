@@ -1,4 +1,5 @@
 import { assertDocumentJson, utf8Bytes } from './document-capacity'
+import { KERNEL_ERROR_CODES } from './kernel/error-codes'
 import {
   ResidentDocumentEncoder,
   documentEncodedByteHint,
@@ -31,6 +32,7 @@ export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'close'
 export type DesktopStatus = {
   dirty: boolean
+  pristineBlank: boolean
   busy: boolean
   transitioning: boolean
   /** The displayed document has been adopted; the file operation still owns its initial write. */
@@ -254,13 +256,16 @@ export class DesktopSession {
       return true
     })
   }
-  /** Home-level duplicate of a non-open document: fresh head read, new id and
-   * 副本 name, commit with a null expected revision so SQLite creates the row.
-   * Mirrors saveCopy's encoding and head bookkeeping without editor adoption. */
+  /** Home-level duplicate: fresh head read, new id and 副本 name, commit with a
+   * null expected revision so SQLite creates the row. The open dirty document
+   * is flushed first so the copy is not the pre-edit SQLite row. */
   async duplicateWorkspaceFile(id: string): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
     return this.run('save', async () => {
+      if (id === this.currentDocument.id && (this.dirty || hasPendingEdits(this.editor))) {
+        if (!(await this.saveCurrent()) || this.dirty) return false
+      }
       const head = await store.open({ id })
       if (head.status !== 'ok') { if (head.status === 'cancelled') return false; throw new Error(head.message) }
       if (head.deleted || head.id !== id) throw new Error('本机文档响应无效')
@@ -587,7 +592,7 @@ export class DesktopSession {
       this.recoveryWaitingForInput = false
       await this.updateRecovery()
     },
-    error => this.editor.notify(`自动保存失败，当前修改已保留：${String(error)}`),
+    error => this.editor.notify(`自动保存失败，当前修改已保留：${error instanceof Error ? error.message : String(error)}`),
   )
   private recoveryQueue: Promise<void> = Promise.resolve()
   private recoveryError?: string
@@ -640,6 +645,22 @@ export class DesktopSession {
       (!!this.editor.interactionActive && (this.editor.authoredDocument ?? this.editor.state.doc) !== this.currentDocument)
   }
   private residentEncoder?: ResidentDocumentEncoder
+  private codecReset: Promise<unknown> = Promise.resolve()
+  private resetResidentCodec() {
+    this.residentEncoder = undefined
+    // Cleanup must not invoke custom accessors a second time. Only an
+    // installed data-property codec can own a resident mirror.
+    const codec = Object.getOwnPropertyDescriptor(this.bridge, 'documentCodec')?.value
+    const reset = codec && Object.getOwnPropertyDescriptor(codec, 'reset')?.value
+    this.codecReset = typeof reset === 'function'
+      ? Promise.resolve(reset.call(codec)).catch(() => undefined) : Promise.resolve()
+  }
+  /** Drop the incremental codec mirror after leaving a large document. */
+  releaseRetainedDocumentMemory() {
+    if (this.disposed || this.active || this.workspacePending || this.workspaceDeltaPending) return false
+    this.resetResidentCodec()
+    return true
+  }
   private async encode(document: DesignDocument) {
     return materializeDocumentJson(await this.encodeText(document))
   }
@@ -648,7 +669,14 @@ export class DesktopSession {
     const codec = this.bridge.documentCodec
     if (codec?.encoding === 'json-stringify-v1' && codec.encodeIncremental) {
       this.residentEncoder ??= new ResidentDocumentEncoder(request => codec.encodeIncremental!(request))
-      return documentStageAsync(DocumentStage.encode, () => this.residentEncoder!.encodeText(document))
+      const encoder = this.residentEncoder
+      const reset = this.codecReset
+      return documentStageAsync(DocumentStage.encode, async () => {
+        await reset
+        if (this.disposed) throw new DOMException('Aborted', 'AbortError')
+        if (this.residentEncoder !== encoder) return this.encodeText(document)
+        return encoder.encodeText(document)
+      })
     }
     return documentStageAsync(DocumentStage.encode, async () => ({
       json: await (codec?.encode(document) ?? Promise.resolve(JSON.stringify(document))),
@@ -714,9 +742,15 @@ export class DesktopSession {
       this.publish()
     }
   }
+  private get isPristineBlank() {
+    return this.pristineBlankGeneration === this.generation && !hasPendingEdits(this.editor) &&
+      !(!!this.editor.interactionActive && (this.editor.authoredDocument ?? this.editor.state.doc) !== this.currentDocument)
+  }
+
   get status(): DesktopStatus {
     return {
       dirty: this.dirty,
+      pristineBlank: this.isPristineBlank,
       busy: this.operation !== 'idle',
       transitioning: this.operation !== 'idle' && this.operation !== 'save',
       persistingAdoptedDocument: this.postAdoptPersisting,
@@ -748,11 +782,22 @@ export class DesktopSession {
 
   async start(onPendingOpened?: () => void, { deferLatest = false } = {}) {
     this.publish()
+    let openedInitialDocument = false
     const result = await this.run('recover', async () => {
-      if(this.bridge.live){
-        const initial=await this.bridge.live.initial()
-        if(initial.status!=='ok')return initial.status==='cancelled'?true:this.failed(initial)
-        if(initial.documentId&&this.bridge.workspace){const result=await this.bridge.workspace.open({id:initial.documentId});if(result.status!=='ok')return result.status==='cancelled'?false:this.failed(result);const document=await this.parse(result.documentJson);return this.generation===0&&!this.disposed?this.adoptWorkspace(document,result):true}
+      if (this.bridge.live) {
+        const initial = await this.bridge.live.initial()
+        if (initial.status !== 'ok') return initial.status === 'cancelled' ? true : this.failed(initial)
+        if (initial.documentId && this.bridge.workspace) {
+          const opened = await this.bridge.workspace.open({ id: initial.documentId })
+          if (opened.status !== 'ok') return opened.status === 'cancelled' ? false : this.failed(opened)
+          const document = await this.parse(opened.documentJson)
+          if (this.generation === 0 && !this.disposed) {
+            const adopted = this.adoptWorkspace(document, opened)
+            if (adopted) openedInitialDocument = true
+            return adopted
+          }
+          return true
+        }
       }
       const recovery = await this.bridge.readRecovery()
       if (recovery.status === 'cancelled') {
@@ -779,6 +824,7 @@ export class DesktopSession {
       return true
     })
     this.started = true
+    if (openedInitialDocument) onPendingOpened?.()
     if (this.bridge.openPendingDocument && await this.openPending()) onPendingOpened?.()
     if (this.editor.state.version !== 0 && this.dirty) await this.updateRecovery()
     return result
@@ -1175,6 +1221,7 @@ export class DesktopSession {
 
   dispose() {
     this.disposed = true
+    this.resetResidentCodec()
     this.wakePostAdoptDeferral?.()
     this.workspaceCopyPending = undefined
     this.cancelTabRequest()
@@ -1383,6 +1430,8 @@ export class DesktopSession {
     const previousId = this.currentDocument.id
     if (previousId !== this.editor.state.doc.id && !this.workspaceHeads.has(previousId))
       this.tabsValue = this.tabsValue.filter(t => t.id !== previousId)
+    const adoptedId = this.editor.state.doc.id
+    if (previousId !== adoptedId) this.resetResidentCodec()
     this.currentDocument = this.editor.authoredDocument ?? this.editor.state.doc
     this.currentVersion = this.editor.state.version
     this.advanceGeneration()
@@ -1489,7 +1538,7 @@ export class DesktopSession {
       const result = await documentStageAsync(DocumentStage.save, () => store.commitDelta!(request))
       if (result.status !== 'ok') {
         if (rejectedWorkspaceWrite(result) || result.status !== 'cancelled' &&
-            (result.code === 'INVALID_DOCUMENT' || result.code === 'DOCUMENT_TOO_LARGE')) this.workspaceDeltaPending = undefined
+            (result.code === 'INVALID_DOCUMENT' || result.code === KERNEL_ERROR_CODES.DOCUMENT_TOO_LARGE)) this.workspaceDeltaPending = undefined
         this.retryWorkspaceBusy(result)
         return result.status === 'cancelled' ? false : this.failed(result)
       }
@@ -1505,6 +1554,7 @@ export class DesktopSession {
         this.baselineGeneration = generation
         this.baselineDocument = undefined
         this.setBaselineText(null)
+        this.residentEncoder?.releaseRetainedText()
         this.displayName = result.name
         this.error = undefined
         this.conflict = false
@@ -1797,7 +1847,7 @@ export class DesktopSession {
       }
     })).catch((error: unknown) => {
       this.workspaceBusyRetries = 0
-      this.editor.notify(`自动保存失败，当前修改已保留：${String(error)}`)
+      this.editor.notify(`自动保存失败，当前修改已保留：${error instanceof Error ? error.message : String(error)}`)
     }).finally(() => {
       // A known-busy retry may meet a draft/gesture/busy gate without writing.
       // Keep its bounded retry alive; cancel-only gestures need not emit a new

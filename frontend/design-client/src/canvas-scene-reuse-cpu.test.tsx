@@ -111,7 +111,9 @@ test.each([[3000,'sparse'],[10000,'sparse'],[3000,'dense'],[10000,'dense'],[3000
     const started=performance.now()
     await act(async()=>{expect(editor.preview({[id(1001)]:{transform:[1,0,0,1,i+.125,i-.375]}})).toBe(true)})
     durationMs+=performance.now()-started
-    for(const index of observed.indexes){const storage=index as unknown as {cells:Map<string,unknown[]>;large:unknown[]};cells+=storage.cells.size;for(const values of storage.cells.values())cellReferences+=values.length;largeEntries+=storage.large.length}
+    for(const index of observed.indexes){const storage=index as unknown as {materializeCells(): Map<number|string,unknown[]>;large:unknown[]}
+      const entries=storage.materializeCells()
+      cells+=entries.size;for(const values of entries.values())cellReferences+=values.length;largeEntries+=storage.large.length}
     scenes+=observed.scenes.length;indexes+=observed.indexes.length;nodeVisits+=observed.scenes.reduce((n,v)=>n+v.entries.length,0)
     oldBuilds+=observed.scenes.filter(v=>v.document===before).length;first??=observed.scenes[0]
     firstIndex??=observed.indexes[0]
@@ -209,4 +211,26 @@ test('selected Grid overlays reuse solved tracks through camera/hover updates an
  await act(async()=>editor.update([frame.id],{width:400}))
  expect(observed.gridQueries).toBe(first+1)
  expect(Array.from(mount.querySelectorAll('[data-testid="layout-grid-cell"]')).map(e=>e.getAttribute('points'))).not.toEqual(points)
+})
+
+test('multi-selection reuses world corners across zoom and remeasures an edited member', async () => {
+  await render(fixture(4, 'sparse', true))
+  const ids = [id(1001), id(1002)]
+  await act(async () => editor.select(ids))
+  const corners = () => observed.surface!.overlay!.commands.selection!.members!.map(member => member.corners)
+  const initial = corners()
+  expect(initial).toHaveLength(2)
+  for (const zoom of [2, 32]) {
+    await act(async () => editor.set({ view: { x: -5, y: 12, zoom } }))
+    await present()
+    expect(corners()[0]).toBe(initial[0])
+    expect(corners()[1]).toBe(initial[1])
+  }
+  await act(async () => editor.update([ids[0]], { width: 72.375 }))
+  await present()
+  const edited = corners()
+  expect(edited[0]).toEqual(original.boxPoints({ x: 0, y: 0, width: 72.375, height: 25.5 })
+    .map(point => original.apply(editor.state.doc.nodes[ids[0]].transform, point)))
+  expect(edited[0]).not.toEqual(initial[0])
+  expect(edited[1]).toEqual(initial[1])
 })

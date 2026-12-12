@@ -67,8 +67,11 @@ fn save_with_hooks(
     futureox_design_kernel::sketch::Document::from_sketch(bytes)
         .map_err(|_| "Invalid native Sketch snapshot")?;
     // Windows only resolves paths beyond MAX_PATH through `\\?\`; a long save
-    // destination must reach the same file as its admission checks.
-    let path = crate::storage::normalize_long_path(path);
+    // destination must reach the same file as its admission checks. On macOS,
+    // normalize only Apple's verified `/tmp`, `/var`, `/etc` -> `/private/...`
+    // root aliases before checking every ancestor for user symlinks.
+    let path = crate::workspace_path::normalize_macos_private_alias(path);
+    let path = crate::storage::normalize_long_path(&path);
     let parent = path
         .parent()
         .ok_or("Missing Sketch destination directory")?;
@@ -280,5 +283,32 @@ mod tests {
             assert!(save_new(&link, &bytes, &cancel).is_err());
             assert_eq!(fs::read(&p).unwrap(), bytes);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_private_temp_alias_saves_while_nested_symlink_ancestor_is_refused() {
+        let root = std::env::temp_dir().join(format!(
+            "futureox-sketch-macos-alias-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).unwrap();
+        let real_dir = root.join("real");
+        fs::create_dir(&real_dir).unwrap();
+        let bytes = native();
+        let cancel = AtomicBool::new(false);
+        let destination = real_dir.join("via-var-alias.sketch");
+        let outcome = save_new(&destination, &bytes, &cancel).unwrap();
+        assert!(outcome.directory_synced);
+        assert_eq!(fs::read(&destination).unwrap(), bytes);
+
+        let symlink_dir = root.join("symlink-dir");
+        std::os::unix::fs::symlink(&real_dir, &symlink_dir).unwrap();
+        let via_symlink = symlink_dir.join("blocked.sketch");
+        assert!(save_new(&via_symlink, &bytes, &cancel).is_err());
+        assert!(!real_dir.join("blocked.sketch").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 }

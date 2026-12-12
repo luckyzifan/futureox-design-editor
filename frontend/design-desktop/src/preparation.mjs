@@ -28,6 +28,7 @@ export class NativePreparation {
   return this.request(request)
  }
  constructor(binary,font,codecOnly=false,admission=sharedAdmission){
+  this.codecOnly=codecOnly
   this.pending=new Map();this.sequence=0;this.closed=false;this.admission=admission;this.reservations=new Set();this.sourceLanes=new Set()
   // Host has its own clock/session/sequence. Correlation uses preparationId and
   // requestId only; never subtract host timestamps from renderer performance.now.
@@ -56,7 +57,8 @@ export class NativePreparation {
   if(this.closed)return Promise.reject(Error('Native preparation closed'))
   const sourceSnapshot=!!request&&sourceSnapshotRequests.has(request)
   if(sourceSnapshot)sourceSnapshotRequests.delete(request)
-  if(!request||!['canvas','interaction'].includes(request.lane)||(!methods.has(request.method)&&!sourceSnapshot)||!Array.isArray(request.args)||request.args.length>3)
+  const codecReset=this.codecOnly&&request?.method==='reset'&&Array.isArray(request.args)&&request.args.length===0
+  if(!request||!['canvas','interaction'].includes(request.lane)||(!methods.has(request.method)&&!sourceSnapshot&&!codecReset)||!Array.isArray(request.args)||request.args.length>3)
    return Promise.reject(Error('Invalid native preparation request'))
   if(this.pending.size>=32||this.sequence>=0xffffffff)return Promise.reject(Error('Native preparation queue or sequence limit exceeded'))
   if(request.cancellationId!==undefined&&((request.method!=='compile_gpu_packet'&&request.method!=='render_cpu_frame')||!Number.isSafeInteger(request.cancellationId)||request.cancellationId<=0||
@@ -299,9 +301,16 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
   }
   return owner
  }
- for(const [name,method] of [['encode','serialize'],['encode-incremental','serialize_delta'],['decode','parse']])ipcMain.handle(`native-document:${name}`,async(event,value)=>{
+ for(const [name,method] of [['encode','serialize'],['encode-incremental','serialize_delta'],['decode','parse'],['reset','reset']])ipcMain.handle(`native-document:${name}`,async(event,value)=>{
   assertSender(event)
   const owner=observeOwner(event)
+  if(method==='reset'){
+   const existing=codecs.get(owner)
+   if(!existing||existing.closed)return true
+   const reply=await existing.request({lane:'canvas',method:'reset',args:[]})
+   if(reply.error)throw Error(reply.error)
+   return reply.value
+  }
   let codec=codecs.get(owner)
   if(!codec||codec.closed){codec=new NativePreparation(undefined,undefined,true);codecs.set(owner,codec)}
   const reply=await codec.request({lane:'canvas',method,args:[value]})

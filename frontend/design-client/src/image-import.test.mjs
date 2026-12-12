@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { imageData } from './image-import.ts'
+import { imageData, rasterMimeFromName } from './image-import.ts'
 
 function browser(t, { width = 100, height = 80, data = 'data:image/png;base64,EXACT+SOURCE==', readError, abort = false, decodeError } = {}) {
   const original = { FileReader: globalThis.FileReader, Image: globalThis.Image, document: globalThis.document }
@@ -83,4 +83,35 @@ test('rejects oversized data URIs without decoding or reencoding', async t => {
   const env = browser(t, { data: 'x'.repeat(12 * 1024 * 1024 + 1) })
   await assert.rejects(imageData(file()), /12 MB/)
   assert.equal(env.decodes(), 0)
+})
+
+test('resolves PNG, JPEG and WebP from filename when native dialog omits MIME type (#2314)', async t => {
+  for (const [name, expectedMime] of [
+    ['photo.png', 'image/png'],
+    ['photo.PNG', 'image/png'],
+    ['photo.jpg', 'image/jpeg'],
+    ['photo.jpeg', 'image/jpeg'],
+    ['photo.webp', 'image/webp'],
+  ]) {
+    assert.equal(rasterMimeFromName(name), expectedMime)
+    for (const rawType of ['', 'application/octet-stream']) {
+      browser(t, { data: 'data:application/octet-stream;base64,EXACT+BYTES==' })
+      const result = await imageData({ name, type: rawType, size: 128 })
+      assert.equal(result.data, `data:${expectedMime};base64,EXACT+BYTES==`)
+      assert.equal(result.width, 100)
+      assert.equal(result.height, 80)
+    }
+  }
+})
+
+test('distinguishes unsupported format, oversized file, and corrupt .png decode failure (#2314)', async t => {
+  const decodeErr = new Error('The source image cannot be decoded')
+  browser(t, { data: 'data:application/octet-stream;base64,bm90LWEtcG5n', decodeError: decodeErr })
+  await assert.rejects(imageData({ name: 'notes.txt', type: '', size: 12 }), /仅支持 PNG、JPEG、WebP、GIF 或 TIFF/)
+  await assert.rejects(
+    imageData({ name: 'notes.txt', type: '', size: 12 }),
+    err => !/8 MB/.test(String(err)),
+  )
+  await assert.rejects(imageData({ name: 'huge.png', type: '', size: 8 * 1024 * 1024 + 1 }), /8 MB/)
+  await assert.rejects(imageData({ name: 'fake.png', type: '', size: 12 }), err => err === decodeErr)
 })

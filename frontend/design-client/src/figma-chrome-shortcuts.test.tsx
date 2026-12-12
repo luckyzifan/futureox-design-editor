@@ -64,6 +64,10 @@ const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement
 const canvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')!
 const shell = () => document.querySelector<HTMLElement>('.editor-shell')!
 const shown = (selector: string) => window.getComputedStyle(document.querySelector(selector)!).display !== 'none'
+const visibleButton = (selector: string) => [...document.querySelectorAll<HTMLButtonElement>(selector)].find(button => {
+  const style = getComputedStyle(button)
+  return !button.disabled && !button.closest('[hidden],[inert],[aria-hidden="true"],details:not([open])') && style.display !== 'none' && style.visibility !== 'hidden'
+})!
 async function render() {
   await act(async () => { root.render(<App />); for (let i = 0; i < 40; i++) await Promise.resolve() })
   const resume = button('继续编辑')
@@ -78,6 +82,88 @@ async function press(target: EventTarget, key: string, init: KeyboardEventInit =
 }
 const rail = (title: string) => document.querySelector<HTMLButtonElement>(`.workspace-rail [title="${title}"]`)!
 const sidebarHeading = () => document.querySelector('.layer-heading h2')?.textContent
+
+test('F6 and Shift+F6 traverse visible workspace regions in both directions without editing', async () => {
+  await render()
+  const current = editor!, doc = blank('F6 regions'), shape = node('rectangle', 40, 50, 80, 60)
+  doc.nodes[shape.id] = shape; doc.pages[0].children = [shape.id]
+  await act(async () => { current.load(doc); current.select([]); canvas().focus() })
+  const before = current.authoredDocument, version = current.state.version
+  const tabs = document.createElement('nav')
+  tabs.dataset.workspaceTabs = ''
+  tabs.innerHTML = '<div role="tablist"><button type="button" role="tab" aria-selected="true">Home</button></div>'
+  shell().append(tabs)
+  document.querySelector<HTMLElement>('.workspace-rail')!.style.display = 'flex'
+  const expected = [
+    canvas(),
+    document.querySelector<HTMLButtonElement>('.document-title .brand')!,
+    document.querySelector<HTMLButtonElement>('.workspace-rail [aria-pressed="true"]')!,
+    visibleButton('.header-right button'),
+    document.querySelector<HTMLButtonElement>('.properties-workspace [aria-selected="true"], .properties-workspace [aria-pressed="true"]')!,
+    document.querySelector<HTMLButtonElement>('.floating-toolbar [aria-pressed="true"]')!,
+    document.querySelector<HTMLButtonElement>('[data-testid="figma-help-trigger"]')!,
+    tabs.querySelector<HTMLButtonElement>('[role="tab"]')!,
+    canvas(),
+  ]
+  const forward: (Element | null)[] = [canvas()]
+  for (let index = 0; index < expected.length - 1; index++) {
+    await press(document.activeElement!, 'F6')
+    forward.push(document.activeElement)
+  }
+  expect(forward).toEqual(expected)
+  const reverse: (Element | null)[] = [canvas()]
+  for (let index = 0; index < expected.length - 1; index++) {
+    await press(document.activeElement!, 'F6', { shiftKey: true })
+    reverse.push(document.activeElement)
+  }
+  expect(reverse).toEqual([...expected].reverse())
+  expect(current.state.selection).toEqual([])
+  expect(current.authoredDocument).toBe(before)
+  expect(current.state.version).toBe(version)
+  expect(current.canUndo).toBe(false)
+})
+
+test('F6 skips hidden panels and stays with open menus, dialogs, text input, and an active drag', async () => {
+  await render()
+  const current = editor!
+  await act(async () => { interfacePreference.set({ leftOpen: false, rightOpen: false }); canvas().focus() })
+  const main = document.querySelector<HTMLButtonElement>('.document-title .brand')!
+  const actions = visibleButton('.header-right button')
+  const toolbar = document.querySelector<HTMLButtonElement>('.floating-toolbar [aria-pressed="true"]')!
+  await press(canvas(), 'F6'); expect(document.activeElement).toBe(main)
+  await press(document.activeElement!, 'F6')
+  expect(document.activeElement).toBe(actions)
+  await press(document.activeElement!, 'F6'); expect(document.activeElement).toBe(toolbar)
+  expect(toolbar.closest('[hidden],[inert]')).toBeNull()
+
+  await act(async () => main.click())
+  const menu = document.querySelector<HTMLElement>('.figma-file-menu')!
+  expect(menu).not.toBeNull()
+  const menuFocus = document.activeElement
+  await press(menuFocus!, 'F6')
+  expect(document.activeElement).toBe(menuFocus)
+  await press(document.activeElement!, 'Escape')
+
+  const name = document.querySelector<HTMLInputElement>('input[aria-label="文档名称"]')!
+  await act(async () => name.focus())
+  await press(name, 'F6')
+  expect(document.activeElement).toBe(name)
+
+  await act(async () => document.querySelector<HTMLButtonElement>('.app-settings-button')!.click())
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+  const dialogFocus = document.activeElement
+  await press(dialogFocus!, 'F6')
+  expect(document.activeElement).toBe(dialogFocus)
+  expect(dialog.contains(document.activeElement)).toBe(true)
+  await press(document.activeElement!, 'Escape')
+
+  await act(async () => { current.begin('移动图层'); root.render(<App />); canvas().focus() })
+  expect(current.interactionActive).toBe(true)
+  const dragFocus = document.activeElement
+  await press(dragFocus!, 'F6')
+  expect(document.activeElement).toBe(dragFocus)
+  await act(async () => current.cancel())
+})
 
 test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the design-system dialog', async () => {
   await render()
@@ -171,8 +257,18 @@ test('Figma Command-backslash hides the whole interface and Shift-Command-backsl
   expect(shown('.floating-toolbar')).toBe(true)
   expect(shown('.properties-workspace')).toBe(true)
   expect(hidden()).toBe(false)
+  const collapse = () => document.querySelector<HTMLButtonElement>('.ui-collapse-toggle')!
+  expect(collapse().title).toContain('⌘\\')
+  expect(collapse().title.includes('⇧')).toBe(false)
+  await act(async () => collapse().click())
+  expect(hidden()).toBe(true)
+  expect(minimized()).toBe(false)
+  await act(async () => collapse().click())
+  expect(hidden()).toBe(false)
 
   await act(async () => interfacePreference.set({ figmaKeyboardLayout: 'de-qwertz' }))
+  expect(collapse().title).toContain('⌘.')
+  expect(collapse().title.includes('⇧')).toBe(false)
   await act(async () => canvas().focus())
   await press(canvas(), '#', { code: 'Backslash', metaKey: true })
   expect(editor!.state.pixelGrid).toBe(true)

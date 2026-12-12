@@ -384,7 +384,14 @@ fn sketch_shared_typography_keeps_layer_owned_wrap_and_fixed_baseline() {
     // The archived layer uses Sketch spacing mode 1. Its line box policy
     // comes from the receiving layer, even when a shared style is resolved.
     assert_eq!(style.line_box_baseline, "sketch-font-leading");
-    assert_eq!(fonts.node_layout(&actual, Some(260.)).unwrap().lines.len(), 21);
+    // The archived HelveticaNeue-Bold is a static face. When it is
+    // unavailable the shared style must not re-weight the layer fallback.
+    assert_eq!(style.weight, source.text_style.as_ref().unwrap().weight);
+    let direct = fonts.node_layout(source, Some(260.)).unwrap();
+    let resolved = fonts.node_layout(&actual, Some(260.)).unwrap();
+    assert_eq!(resolved.lines.len(), 21);
+    assert_eq!(resolved.lines.iter().map(|line| line.end).collect::<Vec<_>>(),
+        direct.lines.iter().map(|line| line.end).collect::<Vec<_>>());
     assert_eq!((actual.width, actual.height), (source.width, source.height));
     assert_eq!(actual.text, source.text);
     assert_eq!(actual.style_refs, source.style_refs);
@@ -407,8 +414,11 @@ fn sketch_shared_typography_keeps_layer_owned_wrap_and_fixed_baseline() {
         .get_mut(&style_id)
         .unwrap()
         .value["letterSpacing"] = serde_json::json!(3.0);
+    local.design_system.as_mut().unwrap().styles.get_mut(&style_id).unwrap()
+        .value["weight"] = serde_json::json!(650.);
     let updated = resolve(&local);
     let updated = updated.text_style.unwrap();
+    assert_eq!(updated.weight, 650.);
     assert!(!updated.wrap);
     assert_eq!(updated.line_box_baseline, "sketch-font-leading");
     assert_eq!(updated.letter_spacing, 3.);

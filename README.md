@@ -63,7 +63,7 @@ A **Rust kernel** owns the document, geometry, layout, history, and file meaning
 | Area | What is in the tree today | Read next |
 | --- | --- | --- |
 | **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | Capability review (Chinese) |
-| **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Feature index](docs/README.md#5-编辑功能) |
+| **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Feature index](docs/README.md) |
 | **Local workspace** | Rust and SQLite on disk, save, and recovery | [Desktop development](frontend/design-desktop/README.md) |
 | **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | File contract |
 | **Automation** | A local MCP adapter for query, edit, and export through the shared transaction | [MCP guide](frontend/design-mcp/README.md) |
@@ -148,10 +148,19 @@ frontend/
 ├── design-desktop/                 Electron host, native bridges, packaging
 └── design-mcp/                     Local MCP protocol adapter
 design-studio/
-├── crates/design-kernel/           Documents, geometry, layout, history, formats, CPU rendering
-├── crates/design-gpu/              Native GPU devices, resources, rendering
+├── crates/design-foundation/       Canonical error codes, math, sampling, cancellation, memory ledgers
+├── crates/design-native-accel/     Audited C11 SIMD byte scanners and macOS CoreText glyph-outline FFI
+├── crates/design-noise/            Compressed numerical LUTs, clip weights, Gabor displacement fields
+├── crates/design-geometry/         2D paths, Boolean curves, analytic segments, snapping, tile planning
+├── crates/design-color/            Linear/P3/HDR color, premultiplied blend, ICC/cICP, image planes
+├── crates/design-raster/           Rasterization, coverage, area fills and drag profiles
+├── crates/design-runtime/          Host capacity admission, streaming large-JSON, bounded telemetry, workers
+├── crates/design-formats/          Sketch archives and history, FIG Kiwi streams, PDF objects
+├── crates/design-kernel/           Documents, layout, history, formats, scene graph, CPU/WASM rendering
+├── crates/design-gpu/              Native GPU devices, resources, rendering (tokio-free production binary)
 ├── crates/design-desktop-backend/  Local files, SQLite, recovery
 ├── crates/design-agent/            Local agent process and tool adapters
+├── crates/splash-glyph/            Bundled FreeType glyph rasterization and hinting
 └── scripts/                        Kernel builds and verification tools
 scripts/                            Local test isolation and engineering tools
 docs/                               Architecture, guides, feature contracts, test conclusions

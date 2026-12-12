@@ -310,6 +310,27 @@ export function sceneRootId(entry: SceneEntry): string {
   return entry.rootId ?? entry.ancestors[0] ?? entry.id
 }
 
+/** Ids of every entry strictly inside the moving ids' subtrees, collected once
+ * over parent links. Guide indexing used to walk each snapshot entry's full
+ * ancestor chain, so drag prep cost grew with tree depth; this walk only pays
+ * for the moved subtrees themselves. A scene traversal prunes hidden groups
+ * whole, so every ancestor in an entry's chain is an entry with a parent link. */
+export function movingSubtreeIds(entries: ReadonlyArray<{ id: string; parent: string }>, movingIds: ReadonlySet<string>): Set<string> {
+  const children = new Map<string, string[]>()
+  for (const entry of entries) {
+    const parent = entry.parent
+    const list = children.get(parent)
+    if (list) list.push(entry.id)
+    else children.set(parent, [entry.id])
+  }
+  const inside = new Set<string>()
+  const frontier = [...movingIds]
+  for (let id = frontier.pop(); id !== undefined; id = frontier.pop()) {
+    for (const child of children.get(id) ?? []) if (!inside.has(child)) { inside.add(child); frontier.push(child) }
+  }
+  return inside
+}
+
 // Keep the lazy getter in its own scope. Shared entries must not retain the
 // document or the array being assembled by a previous scene traversal.
 function sceneEntry(id: string, parent: string, wm: Matrix, lineage: SceneLineage | undefined,
@@ -371,7 +392,7 @@ function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: bo
       visit(c, id, wm, childLineage, locked || n.locked, hidden)
       if (result.length > start) childBounds.push(result[start].bounds)
     })
-    if (n.kind === 'group' && !hasSketchSmartLayout(d, n)) {
+    if (n.kind === 'group' && !n.booleanOperation && !hasSketchSmartLayout(d, n)) {
       if (childBounds.length) entry.bounds = unionBounds(childBounds)
     }
   }
@@ -469,6 +490,14 @@ export function allParents(d: DesignDocument): Map<string, string> {
     return map
   }
   return buildParents(d)
+}
+export function lockedInHierarchy(doc: DesignDocument, id: string, parents: ParentMap): boolean {
+  const visited = new Set<string>()
+  for (let current: string | undefined = id; current && doc.nodes[current]; current = parents.get(current)) {
+    if (doc.nodes[current].locked || visited.has(current)) return true
+    visited.add(current)
+  }
+  return false
 }
 export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
   let node = d.nodes[id]
@@ -660,20 +689,24 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
     })
   }
   query(b: Bounds): T[] {
-    const found = new Map<string, T>()
     const range = boundedCellRange(b, 4096)
     if (!range)
       return this.entries.filter((e) => intersects(e.hitBounds || e.bounds, b))
+    const found = new Map<string, T>()
     for (let x = 0; x < range.width; x++) {
       const cx = range.x + x
       for (let y = 0; y < range.height; y++) {
         const cell = this.lookupCell(spatialCellKey(cx, range.y + y))
         if (!cell) continue
-        for (const e of cell)
-          if (intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+        for (const e of cell) {
+          if (!found.has(e.id) && intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+        }
       }
     }
-    for (const e of this.large) if (intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+    for (const e of this.large) {
+      if (!found.has(e.id) && intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+    }
+    if (found.size <= 1) return found.size === 0 ? [] : [found.values().next().value!]
     return [...found.values()].sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
   }
 }

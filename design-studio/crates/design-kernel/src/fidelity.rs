@@ -1,12 +1,7 @@
 use crate::{RenderOptions, View};
 use serde::{Deserialize, Serialize};
 
-pub const SAMPLE_OFFSETS: [(f64, f64); 4] = [
-    (0.375, 0.125),
-    (0.875, 0.375),
-    (0.125, 0.625),
-    (0.625, 0.875),
-];
+pub use futureox_design_foundation::sampling::SAMPLE_OFFSETS;
 
 /// Independent Sketch 2025.1.3 and 2026.3.1 exports agree that a
 /// uniform layer Gaussian below 0.5 authored points is an identity.
@@ -660,14 +655,14 @@ pub(crate) fn export_pair_straight(straight: [[u8; 4]; 4]) -> [u8; 4] {
 /// `expected` is the straight RGBA8 of that 2×2 on an opaque black backdrop.
 /// The export pixel is rewritten only when every sample plane still shows it.
 #[derive(Clone, Debug)]
-pub(crate) struct FalseHalfFix {
+pub struct FalseHalfFix {
     pub x: i32,
     pub y: i32,
     pub expected: [[u8; 4]; 4],
     pub output: [u8; 4],
 }
 
-pub(crate) fn apply_false_half_fixes(
+pub fn apply_false_half_fixes(
     output: &mut [u8],
     planes: [&[u8]; 4],
     width: u32,

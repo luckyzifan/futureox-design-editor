@@ -12,6 +12,7 @@ import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { scene } from './geometry'
 import { registerPendingEdit } from './pending-edits'
+import { KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL } from './selection-blue'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -669,7 +670,8 @@ test('Figma keyboard box selection picks layers, enters children, follows the vi
   const cursor = () => document.querySelector('[data-testid="keyboard-selection-cursor"]')
   const box = () => document.querySelector('[data-testid="keyboard-selection-box"]')
   await open()
-  expect(cursor()?.getAttribute('cx')).toBe('500')
+  const cursorCenter = () => Number(cursor()?.getAttribute('x')) + Number(cursor()?.getAttribute('width')) / 2
+  expect(cursorCenter()).toBe(500)
   expect(host().classList.contains('canvas-space-held')).toBe(false)
   await press('ArrowRight', { shiftKey: true })
   for (let i = 0; i < 3; i++) await press('ArrowDown')
@@ -690,6 +692,16 @@ test('Figma keyboard box selection picks layers, enters children, follows the vi
   await press('ArrowUp', { metaKey: true, shiftKey: true })
   expect(box()?.getAttribute('width')).toBe('100')
   expect(box()?.getAttribute('height')).toBe('50')
+  // Keyboard box selection is pink, dashed and hollow-square, distinct from
+  // the pointer marquee's blue wash and filled cursor (#2412).
+  expect(box()?.getAttribute('fill')).toBe(KEYBOARD_MARQUEE_FILL)
+  expect(box()?.getAttribute('fill')).not.toBe(MARQUEE_FILL)
+  expect(box()?.getAttribute('stroke')).toBe(KEYBOARD_SELECTION_PINK)
+  expect(box()?.getAttribute('stroke-dasharray')).toBeTruthy()
+  const cursorElement = document.querySelector('[data-testid="keyboard-selection-cursor"]')
+  expect(cursorElement?.tagName.toLowerCase()).toBe('rect')
+  expect(cursorElement?.getAttribute('fill')).toBe('none')
+  expect(cursorElement?.getAttribute('stroke')).toBe(KEYBOARD_SELECTION_PINK)
   expect(ordered(editor.state.selection)).toEqual(ordered([a.id, b.id]))
   for (let i = 0; i < 9; i++) await press('ArrowRight', { metaKey: true, shiftKey: true })
   expect(editor.state.view.x).toBeLessThan(initial.x)
@@ -1058,4 +1070,26 @@ test('canvas right-click commits and blurs valid inspector inputs, and blocks me
   expect(document.querySelector('[role="menu"]')).not.toBeNull()
   await act(async () => { unregisterValid() })
   field.remove()
+})
+
+test('escape after the canvas context menu returns focus to the canvas', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  await render([])
+  const button = document.createElement('button')
+  button.textContent = '工具'
+  document.body.append(button)
+  button.focus()
+  expect(document.activeElement).toBe(button)
+  await act(async () => {
+    host().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 240, clientY: 180, button: 2 }))
+  })
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')
+  expect(menu).not.toBeNull()
+  expect(document.activeElement?.tagName).toBe('BUTTON')
+  await act(async () => {
+    menu!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  expect(document.activeElement).toBe(host())
+  button.remove()
 })

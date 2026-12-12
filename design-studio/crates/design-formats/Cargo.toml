@@ -1,0 +1,27 @@
+[package]
+name = "futureox-design-formats"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Bounded Sketch archives, FIG Kiwi streams and PDF objects independent of the scene and renderer"
+
+[features]
+default = ["fig-zstd", "sketch-legacy-plist", "pdf-interop"]
+fig = []
+fig-zstd = ["fig", "dep:ruzstd"]
+sketch-legacy-plist = ["dep:plist", "dep:sha1", "dep:base64", "dep:unicode-segmentation", "dep:futureox-design-color"]
+pdf-interop = []
+
+[dependencies]
+futureox-design-runtime = { path = "../design-runtime", default-features = false }
+futureox-design-color = { path = "../design-color", default-features = false, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+miniz_oxide.workspace = true
+ruzstd = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+unicode-segmentation = { workspace = true, optional = true }
+plist = { workspace = true, optional = true }

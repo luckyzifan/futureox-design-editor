@@ -372,19 +372,25 @@ test('45-step continuous wheel zoom + 0ms reverse burst coalesces <2x steps, pre
       expect(previewJob.settled).toBe(true)
     }
     const unsettledAtSettle = navHarness.pending.slice(baselineJobCount).filter(
-      j => !j.settled && !(j.options.tileViewport?.every((t: any) => t.prefetch === true)),
+      j => !j.settled && !(j.options.tileViewport?.length > 0 && j.options.tileViewport.every((t: any) => t.prefetch === true)),
     )
     expect(unsettledAtSettle).toHaveLength(1)
     const exactSettleJob = unsettledAtSettle[0]
     expect(exactSettleJob.options.renderIntent).toBe('canvas')
-    expect(exactSettleJob.options.tileViewport.every((t: any) => Math.abs(t.zoom - currentView.zoom * 2) < 1e-6)).toBe(true)
-    const expectedPlanCount = planTilesAligned(
-      { x: -currentView.x / currentView.zoom, y: -currentView.y / currentView.zoom, width: width / currentView.zoom, height: height / currentView.zoom },
-      currentView.zoom * 2,
-      64,
-      { x: (currentView.x * 2) - Math.floor(currentView.x * 2), y: (currentView.y * 2) - Math.floor(currentView.y * 2) },
-    ).length
-    expect(exactSettleJob.options.tileViewport).toHaveLength(expectedPlanCount)
+    if (exactSettleJob.options.wholeViewportCommit) {
+      expect(exactSettleJob.options.width).toBe(width * 2)
+      expect(exactSettleJob.options.height).toBe(height * 2)
+      expect(Math.abs(exactSettleJob.options.view.zoom - currentView.zoom * 2)).toBeLessThan(1e-6)
+    } else {
+      expect(exactSettleJob.options.tileViewport.every((t: any) => Math.abs(t.zoom - currentView.zoom * 2) < 1e-6)).toBe(true)
+      const expectedPlanCount = planTilesAligned(
+        { x: -currentView.x / currentView.zoom, y: -currentView.y / currentView.zoom, width: width / currentView.zoom, height: height / currentView.zoom },
+        currentView.zoom * 2,
+        64,
+        { x: (currentView.x * 2) - Math.floor(currentView.x * 2), y: (currentView.y * 2) - Math.floor(currentView.y * 2) },
+      ).length
+      expect(exactSettleJob.options.tileViewport).toHaveLength(expectedPlanCount)
+    }
   } finally {
     await act(async () => root.unmount())
     host.remove()

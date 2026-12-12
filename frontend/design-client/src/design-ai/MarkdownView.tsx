@@ -4,7 +4,8 @@
  * lists, blockquotes, and clickable canvas node-ID chips.
  */
 import { Fragment, useState } from 'react'
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, Layers } from 'lucide-react'
+import { unescapeLayerLabel } from './layer-references'
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false)
@@ -33,21 +34,44 @@ function renderInline(
   knownNodeIds?: ReadonlySet<string>,
   onSelectNode?: (nodeId: string) => void,
 ) {
-  const parts: Array<string | { kind: 'code' | 'bold' | 'italic'; value: string }> = []
-  const re = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g
+  const parts: Array<
+    | string
+    | { kind: 'code' | 'bold' | 'italic'; value: string }
+    | { kind: 'layer'; label: string; id: string }
+  > = []
+  const re = /\[((?:\\.|[^\]])*)\]\(layer:([^)\s]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g
   let last = 0
   let match: RegExpExecArray | null
   while ((match = re.exec(text)) !== null) {
     if (match.index > last) parts.push(text.slice(last, match.index))
-    if (match[1] !== undefined) parts.push({ kind: 'code', value: match[1] })
-    else if (match[2] !== undefined) parts.push({ kind: 'bold', value: match[2] })
-    else if (match[3] !== undefined) parts.push({ kind: 'italic', value: match[3] })
+    if (match[1] !== undefined && match[2] !== undefined) {
+      parts.push({ kind: 'layer', label: unescapeLayerLabel(match[1]) || match[2], id: match[2].trim() })
+    } else if (match[3] !== undefined) parts.push({ kind: 'code', value: match[3] })
+    else if (match[4] !== undefined) parts.push({ kind: 'bold', value: match[4] })
+    else if (match[5] !== undefined) parts.push({ kind: 'italic', value: match[5] })
     last = re.lastIndex
   }
   if (last < text.length) parts.push(text.slice(last))
 
   return parts.map((part, i) => {
     if (typeof part === 'string') return <Fragment key={i}>{part}</Fragment>
+    if (part.kind === 'layer') {
+      const missing = knownNodeIds ? !knownNodeIds.has(part.id) : false
+      return (
+        <button
+          key={i}
+          type="button"
+          className={`nomi-node-chip nomi-layer-pill${missing ? ' is-missing' : ''}`}
+          data-layer-ref={part.id}
+          data-missing={missing ? 'true' : undefined}
+          title={missing ? `图层不存在或已移除 (${part.id})` : `在画布中定位图层：${part.label}`}
+          onClick={() => onSelectNode?.(part.id)}
+        >
+          <Layers size={11} aria-hidden="true" />
+          <span>{part.label}</span>
+        </button>
+      )
+    }
     if (part.kind === 'bold') return <strong key={i}>{part.value}</strong>
     if (part.kind === 'italic') return <em key={i}>{part.value}</em>
     if (knownNodeIds?.has(part.value) && onSelectNode) {
@@ -65,6 +89,29 @@ function renderInline(
     }
     return <code key={i} className="nomi-inline-code">{part.value}</code>
   })
+}
+
+export function LayerRichText({
+  text,
+  knownNodeIds,
+  onSelectNode,
+}: {
+  text: string
+  knownNodeIds?: ReadonlySet<string>
+  onSelectNode?: (nodeId: string) => void
+}) {
+  if (!text) return null
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  return (
+    <>
+      {lines.map((line, idx) => (
+        <Fragment key={idx}>
+          {idx > 0 && <br />}
+          {renderInline(line, knownNodeIds, onSelectNode)}
+        </Fragment>
+      ))}
+    </>
+  )
 }
 
 export function MarkdownView({

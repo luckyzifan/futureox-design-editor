@@ -238,6 +238,7 @@ export function FigmaFontPicker({
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<FontFilterTab>('all')
   const [busy, setBusy] = useState(false)
+  const [catalogPending, setCatalogPending] = useState(false)
   const [status, setStatus] = useState<PropertyStatus>('')
   const [highlightIndex, setHighlightIndex] = useState(0)
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_RENDER_COUNT)
@@ -250,17 +251,25 @@ export function FigmaFontPicker({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const [owner] = useState(() => new ImportOwner())
+  const [catalogOwner] = useState(() => new ImportOwner())
+  const cancelCatalog = useCallback(() => {
+    catalogOwner.invalidate()
+    setCatalogPending(false)
+    setStatus('')
+  }, [catalogOwner])
 
   useEffect(() => {
     owner.activate()
-    return () => owner.dispose()
-  }, [owner])
+    catalogOwner.activate()
+    return () => { owner.dispose(); catalogOwner.dispose() }
+  }, [owner, catalogOwner])
 
   const session = useSyncExternalStore(editor.subscribe, () => editor.sessionGeneration)
   useEffect(() => {
     owner.invalidate()
+    cancelCatalog()
     setBusy(false)
-  }, [owner, editor, session])
+  }, [owner, editor, session, cancelCatalog])
 
   const mergedFonts = useMemo(
     () => ({ ...(docFonts ?? {}), ...(draftFonts ?? {}) }),
@@ -276,20 +285,42 @@ export function FigmaFontPicker({
     [filtered, visibleLimit],
   )
 
-  // Load CSS @font-face previews lazily only when the font picker popover is actually open,
-  // avoiding startup decode/network overhead across all 21+ bundled families on app boot.
+  // Load CSS @font-face previews lazily ONLY for rows intersecting (or just outside)
+  // the visible scroll viewport instead of firing 45+ concurrent TTF fetches (~34 MiB) on open.
   useEffect(() => {
     if (!open) return
     ensureLiveFontPreviews(docFonts, draftFonts)
-    ensureBundledFamilyPreviews(visibleFamilies)
+    const list = listRef.current
+    if (!list || typeof IntersectionObserver !== 'function') {
+      ensureBundledFamilyPreviews(visibleFamilies.slice(0, 14))
+      return
+    }
+    const byKey = new Map<string, UnifiedFontFamily>()
+    for (const family of visibleFamilies) byKey.set(family.key, family)
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entering: UnifiedFontFamily[] = []
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const key = (entry.target as HTMLElement).dataset.familyKey
+          const family = key ? byKey.get(key) : undefined
+          if (family) entering.push(family)
+          observer.unobserve(entry.target)
+        }
+        if (entering.length) ensureBundledFamilyPreviews(entering)
+      },
+      { root: list, rootMargin: '80px 0px', threshold: 0.01 },
+    )
+    list.querySelectorAll<HTMLElement>('[data-family-key]').forEach((row) => observer.observe(row))
+    return () => observer.disconnect()
   }, [open, docFonts, draftFonts, visibleFamilies])
 
   const loadLocalCatalog = useCallback(
     async (forceRefresh = false) => {
       if (!hasLocalSupport) return
       if (!forceRefresh && localFonts.length > 0) return
-      const request = owner.begin(editor)
-      setBusy(true)
+      const request = catalogOwner.begin(editor)
+      setCatalogPending(true)
       setStatus('正在读取本机字体…')
       try {
         if (native) {
@@ -326,11 +357,11 @@ export function FigmaFontPicker({
       } catch (err) {
         if (request.isCurrent()) setStatus(localErrorStatus(err))
       } finally {
-        if (request.isCurrent()) setBusy(false)
+        if (request.isCurrent()) setCatalogPending(false)
         request.finish()
       }
     },
-    [editor, hasLocalSupport, localFonts.length, native, owner],
+    [editor, hasLocalSupport, localFonts.length, native, catalogOwner],
   )
 
   const updatePopoverPosition = useCallback(() => {
@@ -345,9 +376,12 @@ export function FigmaFontPicker({
     let left = rect.left
     let top = rect.bottom + 6
 
-    if (variant === 'inspector' && rect.left > popoverWidth + 20) {
-      // Anchor beside the right inspector like Figma UI3 when space permits, or align under trigger
-      left = Math.max(8, Math.min(vw - popoverWidth - 8, rect.right - popoverWidth))
+    if (variant === 'inspector') {
+      // Sit against the inspector's left edge so the list does not cover the
+      // property column. Fall back under the trigger only when that side is
+      // narrower than the popover.
+      const beside = rect.left - popoverWidth - 16
+      left = beside >= 8 ? beside : Math.max(8, Math.min(vw - popoverWidth - 8, rect.left))
     } else {
       left = Math.max(8, Math.min(vw - popoverWidth - 8, rect.left))
     }
@@ -368,11 +402,12 @@ export function FigmaFontPicker({
     if (isElectronFonts && localFonts.length === 0) {
       void loadLocalCatalog(false)
     }
-  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, variant])
+  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, onBeforeOpen, variant])
 
   const closePopover = useCallback(
     (restore = true) => {
       owner.invalidate()
+      cancelCatalog()
       setBusy(false)
       setDraggingFiles(false)
       setOpen(false)
@@ -381,7 +416,7 @@ export function FigmaFontPicker({
         else triggerRef.current?.focus({ preventScroll: true })
       }
     },
-    [onRestoreFocus, owner],
+    [onRestoreFocus, owner, cancelCatalog],
   )
 
   const lastSignal = useRef(openSignal)
@@ -406,6 +441,11 @@ export function FigmaFontPicker({
   useEffect(() => {
     if (!open) return
     const onResize = () => updatePopoverPosition()
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && popoverRef.current?.contains(target)) return
+      updatePopoverPosition()
+    }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target) return
@@ -420,10 +460,12 @@ export function FigmaFontPicker({
       }
     }
     window.addEventListener('resize', onResize)
+    document.addEventListener('scroll', onScroll, true)
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
     return () => {
       window.removeEventListener('resize', onResize)
+      document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown, true)
     }
@@ -431,14 +473,15 @@ export function FigmaFontPicker({
 
   const selectFamily = async (family: UnifiedFontFamily) => {
     const chosenStyle = pickBestStyleInFamily(family, activeWeight, activeItalic)
-    if (!chosenStyle) return
+    if (!chosenStyle || busy) return
+    cancelCatalog()
     const request = owner.begin(editor)
     setBusy(true)
     try {
       const resolved = await resolveFontStyleResource(chosenStyle, request, mergedFonts)
       request.assertCurrent()
       await onSelectResolved(resolved)
-      closePopover(true)
+      if (request.isCurrent()) closePopover(true)
     } catch (err) {
       if (request.isCurrent()) setStatus(localErrorStatus(err))
     } finally {
@@ -493,6 +536,8 @@ export function FigmaFontPicker({
     event.preventDefault()
     event.stopPropagation()
     setDraggingFiles(false)
+    if (busy) return
+    cancelCatalog()
     const dropped = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
       /\.(ttf|otf|ttc|otc)$/i.test(f.name),
     )
@@ -596,12 +641,15 @@ export function FigmaFontPicker({
             type="button"
             role="tab"
             aria-selected={tab === key}
+            disabled={busy}
             className={`figma-font-tab${tab === key ? ' is-active' : ''}`}
             onClick={() => {
+              if (tab === key) return
+              cancelCatalog()
               setTab(key)
               setHighlightIndex(0)
               setVisibleLimit(INITIAL_RENDER_COUNT)
-              if (key === 'local' && localFonts.length === 0) {
+              if ((key === 'local' || (key === 'all' && isElectronFonts)) && localFonts.length === 0) {
                 void loadLocalCatalog(false)
               }
             }}
@@ -615,7 +663,7 @@ export function FigmaFontPicker({
             className="figma-font-icon-btn figma-font-refresh-btn"
             title={localFonts.length > 0 ? tr('刷新本机字体') : tr('读取本机字体')}
             aria-label={localFonts.length > 0 ? tr('刷新本机字体') : tr('读取本机字体')}
-            disabled={busy}
+            disabled={busy || catalogPending}
             onClick={() => void loadLocalCatalog(true)}
           >
             ↻
@@ -626,7 +674,7 @@ export function FigmaFontPicker({
       {hasLocalSupport && !isElectronFonts && localFonts.length === 0 && (
         <div className="figma-font-local-banner">
           <span>{tr('授权读取电脑已安装字体')}</span>
-          <button type="button" disabled={busy} onClick={() => void loadLocalCatalog(true)}>
+          <button type="button" disabled={busy || catalogPending} onClick={() => void loadLocalCatalog(true)}>
             {tr('读取本机字体')}
           </button>
         </div>
@@ -674,6 +722,7 @@ export function FigmaFontPicker({
               data-family-key={family.key}
               disabled={busy}
               className={`figma-font-item${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
+              style={{ fontFamily: familyPreviewCssStack(family) }}
               onMouseEnter={() => setHighlightIndex(index)}
               onClick={() => void selectFamily(family)}
             >
@@ -724,7 +773,8 @@ export function FigmaFontPicker({
           onChange={async (e) => {
             const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : []
             e.currentTarget.value = ''
-            if (files.length === 0) return
+            if (files.length === 0 || busy) return
+            cancelCatalog()
             setBusy(true)
             try {
               await onImportFiles(files)

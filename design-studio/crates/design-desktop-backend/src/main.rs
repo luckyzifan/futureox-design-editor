@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+
+// mimalloc: cross-platform allocator tuned for the many small, short-lived
+// scene/JSON/SQLite allocations this backend makes. Allocation only — no change
+// to document semantics or rendering math.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use futureox_design_desktop_backend::{
     Backend, catalog::Catalog, plugin_storage::PluginStorage, runtime, workspace::WorkspaceStore,
 };
@@ -50,26 +57,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Startup filesystem work is bounded too; no async worker blocks on fsync.
     let backend = tokio::task::spawn_blocking(move || Backend::new(&directory)).await??;
     // The workspace owns the recovery reserve. Let it recover SQLite before
-    // opening the separate catalog on the same volume.
+    // opening the separate catalog on the same volume. sqlx dispatches SQLite
+    // connection setup onto its dedicated worker thread without nested block_on.
     let backend = if let Some(path) = workspace_path {
-        let handle = tokio::runtime::Handle::current();
-        match tokio::task::spawn_blocking(move || handle.block_on(WorkspaceStore::open(&path)))
-            .await
-        {
-            Ok(Ok(workspace)) => backend.with_workspace(workspace),
-            Ok(Err(error)) => backend.with_workspace_unavailable(error.code),
-            Err(_) => backend.with_workspace_unavailable("WORKSPACE_ERROR"),
+        match WorkspaceStore::open(&path).await {
+            Ok(workspace) => backend.with_workspace(workspace),
+            Err(error) => backend.with_workspace_unavailable(error.code),
         }
     } else {
         backend
     };
-    let handle = tokio::runtime::Handle::current();
-    let catalog =
-        tokio::task::spawn_blocking(move || handle.block_on(Catalog::open(&catalog_path))).await;
-    let backend = match catalog {
-        Ok(Ok(catalog)) => backend.with_catalog(catalog),
-        Ok(Err(error)) => backend.with_catalog_unavailable(error.code),
-        Err(_) => backend.with_catalog_unavailable("CATALOG_ERROR"),
+    let backend = match Catalog::open(&catalog_path).await {
+        Ok(catalog) => backend.with_catalog(catalog),
+        Err(error) => backend.with_catalog_unavailable(error.code),
     };
     let backend = if let Some(path) = plugin_storage_path {
         match PluginStorage::open(&path).await {
@@ -89,12 +89,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     // Two bounded business lanes plus stdio/parser progress; an OS stdin read
     // must not consume the final slot needed to publish a completed save.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(4)
         .enable_all()
         .build()
-        .expect("Tokio runtime");
+    {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("Desktop backend runtime init failed: {error}");
+            std::process::exit(1);
+        }
+    };
     let result = runtime.block_on(run());
     // Tokio's stdin helper cannot cancel an OS read. All mutation workers have
     // already joined in serve; don't hang shutdown on that read after pipe loss.

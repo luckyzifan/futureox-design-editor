@@ -88,17 +88,15 @@ impl NodeStore {
         self.nodes.get(id).map(|arc| arc.as_ref())
     }
 
-    /// Copy-on-write: the Arc is cloned only when this handle is exclusive.
+    /// Copy-on-write: mutates the stored Node in place when this handle is
+    /// exclusive, cloning only when shared with another snapshot.
     pub fn update<F, T>(&mut self, id: &str, f: F) -> Option<T>
     where
         F: FnOnce(&mut Node) -> T,
     {
-        let arc = self.nodes.get(id)?;
-        let mut node = Node::clone(arc);
+        let arc = self.nodes.get_mut(id)?;
         self.exact_float_equality_safe = false;
-        let result = f(&mut node);
-        self.nodes.insert(id.into(), Arc::new(node));
-        Some(result)
+        Some(f(Arc::make_mut(arc)))
     }
 
     pub fn insert(&mut self, node: Node) {
@@ -114,6 +112,7 @@ impl NodeStore {
         Some(removed)
     }
 
+    #[cfg(test)]
     pub(crate) fn shares_node_ids(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.node_ids, &other.node_ids)
     }

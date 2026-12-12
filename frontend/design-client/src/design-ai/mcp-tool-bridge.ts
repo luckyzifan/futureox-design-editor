@@ -14,6 +14,7 @@
  * unlock forward within a session so the LLM prompt KV cache prefix stays intact.
  */
 import type { Editor } from '../engine'
+import { relativeLuminance as wcagRelativeLuminance } from './design-linter'
 import type { DesktopBridge, DesignKnowledgeHit, DesignMemoryCategory, DesignMemoryItem } from '../desktop'
 import type { DesignNode } from '../model'
 import { createEditorDesignAutomation } from '../automation'
@@ -1073,11 +1074,7 @@ function parseHexColor(hex: string): [number, number, number] | null {
 }
 
 function relativeLuminance([r, g, b]: [number, number, number]): number {
-  const toLinear = (c: number) => {
-    const s = c / 255
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
-  }
-  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b)
+  return wcagRelativeLuminance({ r, g, b })
 }
 
 function contrastRatio(fg: [number, number, number], bg: [number, number, number]): number {

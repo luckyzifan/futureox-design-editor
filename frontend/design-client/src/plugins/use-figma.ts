@@ -1,7 +1,7 @@
 import type { Editor } from '../engine'
 import { PluginApiError } from './rich-host/errors'
 import { parsePluginManifest, type PluginBundle } from './rich-host/manifest'
-import { openPlugin } from './rich-host/runtime'
+import type { PluginController } from './rich-host/runtime'
 
 const REJECT_OPS = new Set(['pluginDataSet', 'loadAllPages'])
 const GUARD = `figma.loadAllPagesAsync = function () { throw new Error('unsupported_api: loadAllPagesAsync is not supported by use_figma') }
@@ -40,8 +40,9 @@ export async function runUseFigmaCode(editor: Editor, request: PluginRunRequest 
     main: GUARD + code,
     ui: null,
   }
-  let controller: Awaited<ReturnType<typeof openPlugin>> | undefined
+  let controller: PluginController | undefined
   try {
+    const { openPlugin } = await import('./rich-host/runtime')
     controller = await openPlugin(editor, bundle, { signal: request.signal, fileKey, rejectOps: REJECT_OPS })
     const revision = editor.state.version
     const closeMessage = controller.closeMessage

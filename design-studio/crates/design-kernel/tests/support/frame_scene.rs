@@ -1,4 +1,5 @@
 //! Independent FGSC test reader. Never used to produce packets or GPU pixels.
+#![allow(dead_code)]
 use serde_json::{Map,Value};
 use std::collections::BTreeMap;
 

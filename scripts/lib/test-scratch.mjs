@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -63,8 +64,26 @@ async function waitForTestTree(child, milliseconds) {
   return true
 }
 
+function killWindowsTree(pid) {
+  return new Promise(resolve => {
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 }, () => resolve())
+  })
+}
+
 // The CLI and Playwright each launch a private process group on POSIX.
+// On Windows, `child.kill()` only stops the direct process and orphans Electron/
+// sidecar grandchildren holding locks on scratch directories; use `taskkill /T /F`.
 export async function stopTestTree(child, signal = 'SIGTERM', graceMs = 2000) {
+  if (!child?.pid) return
+  if (process.platform === 'win32') {
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill(signal) } catch {}
+      await waitForTestTree(child, Math.min(graceMs, 1000))
+    }
+    await killWindowsTree(child.pid)
+    await waitForTestTree(child, 2000)
+    return
+  }
   if (!signalTestTree(child, signal) || await waitForTestTree(child, graceMs)) return
   signalTestTree(child, 'SIGKILL')
   if (!(await waitForTestTree(child, 2000))) throw new Error(`Test process tree ${child.pid} did not stop`)

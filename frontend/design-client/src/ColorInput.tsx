@@ -34,72 +34,10 @@ function LegacyColorInput({
   editableHex?: boolean
 }) {
   const { locale, tr } = usePropertyText()
-  const editor = useContext(PendingEditContext),
-    current = useRef({ value, onChange }),
-    swatch = useRef<HTMLInputElement>(null),
-    wideSwatch = useRef<HTMLButtonElement>(null),
-    controller = useRef<AbortController | null>(null),
-    mounted = useRef(true),
-    [pickerOpen, setPickerOpen] = useState(false),
-    [error, setError] = useState('')
-  const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.color), [editor])
-  useEffect(() => () => diagnostic.dispose(), [diagnostic])
-  const applyColor = (next: string) => {
-    diagnostic.start()
-    const before = editor?.state.doc
-    current.current.onChange(next)
-    diagnostic.finish(!!editor && editor.state.doc !== before, !!editor && (editor.state.doc !== before || next === current.current.value))
-  }
-  current.current = { value, onChange }
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      controller.current?.abort()
-    }
-  }, [])
-  async function sample() {
-    if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
-    const EyeDropper = (
-      globalThis as unknown as {
-        EyeDropper?: new () => { open(options: { signal: AbortSignal }): Promise<{ sRGBHex: string }> }
-      }
-    ).EyeDropper
-    if (!editor && !EyeDropper) {
-      setError('此环境不支持屏幕吸管')
-      return
-    }
-    controller.current?.abort()
-    const owner = new AbortController()
-    controller.current = owner
-    const version = editor?.state.version,
-      session = editor?.sessionGeneration,
-      page = editor?.state.page,
-      selection = editor?.state.selection.join(','),
-      original = current.current.value
-    diagnostic.start()
-    try {
-      setError('')
-      const result = editor ? await requestCanvasColor(editor,owner.signal) : await new EyeDropper!().open({ signal: owner.signal })
-      if (!mounted.current || owner.signal.aborted) { diagnostic.cancel(); return }
-      if (
-        editor
-          ? editor.state.version !== version ||
-            editor.state.page !== page ||
-            editor.sessionGeneration !== session ||
-            editor.state.selection.join(',') !== selection
-          : current.current.value !== original
-      )
-        throw new Error('取样期间属性已变化，请重试')
-      if (!/^#[\da-f]{6}$/i.test(result.sRGBHex)) throw new Error('取样颜色无效')
-      applyColor(result.sRGBHex)
-    } catch (e) {
-      if (owner.signal.aborted || (e as Error).name === 'AbortError') diagnostic.cancel(); else { diagnostic.valid(false); diagnostic.finish(false, false) }
-      if (!owner.signal.aborted && (e as Error).name !== 'AbortError' && mounted.current) setError(String(e))
-    } finally {
-      if (controller.current === owner) controller.current = null
-    }
-  }
+  const swatch = useRef<HTMLInputElement>(null)
+  const wideSwatch = useRef<HTMLButtonElement>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const { editor, diagnostic, applyColor, sample, error, setError } = useColorSample(value, onChange)
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const shown = documentSpace === 'display-p3' && /^#[0-9a-f]{6}$/i.test(value) ? null : displayColorHex(value)
   const previewPaint = shown ? null : swatchPaint(value, documentSpace)
@@ -181,4 +119,73 @@ function LegacyColorInput({
       {error && <span role="alert">{error}</span>}
     </span>
   )
+}
+
+/** Selection and single-paint pickers must reject samples from a retired
+ * document, selection, or unmounted swatch using the same checks. */
+export function useColorSample(value: string, onChange: (color: string) => void) {
+  const editor = useContext(PendingEditContext),
+    current = useRef({ value, onChange }),
+    controller = useRef<AbortController | null>(null),
+    mounted = useRef(true),
+    [error, setError] = useState('')
+  const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.color), [editor])
+  useEffect(() => () => diagnostic.dispose(), [diagnostic])
+  const applyColor = (next: string) => {
+    diagnostic.start()
+    const before = editor?.state.doc
+    current.current.onChange(next)
+    diagnostic.finish(!!editor && editor.state.doc !== before, !!editor && (editor.state.doc !== before || next === current.current.value))
+  }
+  current.current = { value, onChange }
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      controller.current?.abort()
+    }
+  }, [])
+  async function sample() {
+    if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+    const EyeDropper = (
+      globalThis as unknown as {
+        EyeDropper?: new () => { open(options: { signal: AbortSignal }): Promise<{ sRGBHex: string }> }
+      }
+    ).EyeDropper
+    if (!editor && !EyeDropper) {
+      setError('此环境不支持屏幕吸管')
+      return
+    }
+    controller.current?.abort()
+    const owner = new AbortController()
+    controller.current = owner
+    const version = editor?.state.version,
+      session = editor?.sessionGeneration,
+      page = editor?.state.page,
+      selection = editor?.state.selection.join(','),
+      original = current.current.value
+    diagnostic.start()
+    try {
+      setError('')
+      const result = editor ? await requestCanvasColor(editor,owner.signal) : await new EyeDropper!().open({ signal: owner.signal })
+      if (!mounted.current || owner.signal.aborted) { diagnostic.cancel(); return }
+      if (
+        editor
+          ? editor.state.version !== version ||
+            editor.state.page !== page ||
+            editor.sessionGeneration !== session ||
+            editor.state.selection.join(',') !== selection
+          : current.current.value !== original
+      )
+        throw new Error('取样期间属性已变化，请重试')
+      if (!/^#[\da-f]{6}$/i.test(result.sRGBHex)) throw new Error('取样颜色无效')
+      applyColor(result.sRGBHex)
+    } catch (e) {
+      if (owner.signal.aborted || (e as Error).name === 'AbortError') diagnostic.cancel(); else { diagnostic.valid(false); diagnostic.finish(false, false) }
+      if (!owner.signal.aborted && (e as Error).name !== 'AbortError' && mounted.current) setError(String(e))
+    } finally {
+      if (controller.current === owner) controller.current = null
+    }
+  }
+  return { editor, diagnostic, applyColor, sample, error, setError }
 }

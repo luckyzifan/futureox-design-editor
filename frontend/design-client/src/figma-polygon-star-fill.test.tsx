@@ -258,7 +258,7 @@ test('Return keyboard placement after a top-level mask also renders visible poly
   ])
 })
 
-test('changing polygon vertex count and negative-Y star innerRadius updates rendered fill pixels; masked frame children stay masked', async () => {
+test('changing polygon vertex count and negative-Y star innerRadius updates rendered fill pixels; a single mask group does not clip later siblings', async () => {
   const frame = node('frame', 20, 20, 120, 120)
   const frameMask = node('rectangle', 0, 0, 50, 50)
   frame.children = [frameMask.id]
@@ -275,8 +275,9 @@ test('changing polygon vertex count and negative-Y star innerRadius updates rend
   const insideFrameId = editor.state.selection[0]
   expect(editor.authoredDocument.nodes[frame.id].children).toContain(insideFrameId)
   expect(editor.authoredDocument.nodes[insideFrameId].maskChain).toBeUndefined()
-  // (105, 105) is inside the frame (white #ffffff) but outside frameMask (20..70, 20..70), so the polygon is clipped to white frame background.
-  expect(rasterizePixels(editor.authoredDocument, [[105, 105]])).toEqual([[255, 255, 255, 255]])
+  // A single Figma mask wraps frameMask in its own Mask group. The new
+  // polygon is a sibling of that group, so the group does not clip it.
+  expect(rasterizePixels(editor.authoredDocument, [[105, 105]])).toEqual([DEFAULT_SHAPE_FILL])
 
   // Dragging a top-level 142x142 polygon at (220, 40) renders a 3-vertex triangle; updating points to 6 expands fill into upper-left shoulder.
   await act(async () => { pointer('pointerdown', 220, 40) })

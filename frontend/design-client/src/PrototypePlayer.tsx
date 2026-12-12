@@ -32,7 +32,8 @@ import { TransparentOverlay } from './TransparentOverlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
@@ -48,7 +49,6 @@ import { allParents, scene } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
 import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, type PrototypePointerEvent } from './prototype-triggers'
 import { animatePrototypeScroll } from './prototype-scroll'
-import { prototypeFlowsOnPage } from './prototype-flows'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
 import { DEVICE_FRAME_PRESETS, PRESENTATION_BACKDROPS, resolveDeviceFrame, type DeviceFramePresetId, type PresentationBackdropId } from './prototype-device'
 import {
@@ -62,6 +62,7 @@ import {
 } from './prototype-preview-layout'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
@@ -99,6 +100,7 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
 export function PrototypePlayer({
   document: liveDocument,
   inline = false,
+  presentation = false,
   sketch = false,
   nativePreview,
   previewNotice,
@@ -107,11 +109,16 @@ export function PrototypePlayer({
   onClose,
   onTogglePresent,
   onOpenExternalLink,
+  onFollowFrame,
 }: {
   document: DesignDocument
   inline?: boolean
+  presentation?: boolean
   sketch?: boolean
   previewNotice?: string
+  /** Inline Figma mini preview: reveal the current prototype frame in the
+   * document canvas while Follow prototype is on. */
+  onFollowFrame?: (id: string) => void
   nativePreview?: {
     follow: boolean; floating: boolean; page: string
     onFlag: (id: string, enabled: boolean) => void
@@ -126,9 +133,12 @@ export function PrototypePlayer({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
+  const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
   const [displayMode, setDisplayMode] = useState(() =>
     nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
   const [figmaScaleMode, setFigmaScaleMode] = useState<FigmaScaleMode>('fit')
+  const [responsive, setResponsive] = useState(false)
+  const [followPrototype, setFollowPrototype] = useState(false)
   const [showSidebar, setShowSidebar] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const native = !!nativePreview
@@ -145,7 +155,10 @@ export function PrototypePlayer({
     return () => window.clearTimeout(timer)
   }, [hint])
   useEffect(() => {
-    if (native) return
+    // The inline mini preview owns its own layered Escape handler. A window
+    // capture here would bypass the open Options popover and close the whole
+    // preview, so keep this legacy path for Present and Sketch only.
+    if (native || inline) return
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented) return
       if (exportingRef.current) return
@@ -155,7 +168,7 @@ export function PrototypePlayer({
     }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
-  }, [native, onClose])
+  }, [inline, native, onClose])
   useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
   useEffect(() => {
     if (!presentMode) return
@@ -228,7 +241,7 @@ export function PrototypePlayer({
       observer?.disconnect()
     }
   }, [sketch, native, inline, hideToolbar, showSidebar, inlineSize.width, inlineSize.height])
-  const [state, setState] = useState(() => initialPrototype(liveDocument, startNode, startPage, sketch)),
+  const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
@@ -244,13 +257,45 @@ export function PrototypePlayer({
     }
   }, [sketch, liveDocument, state.current, startPage, onClose])
   useLayoutEffect(() => { nativePreview?.onCurrent(state.current) }, [state.current])
+  const followFrameRef = useRef(onFollowFrame)
+  followFrameRef.current = onFollowFrame
+  useEffect(() => {
+    if (!inline || !followPrototype) return
+    followFrameRef.current?.(state.current)
+  }, [followPrototype, inline, state.current])
   const videoReady = useVideoEncodeAvailable()
   const scroll = useRef<HTMLDivElement>(null),
     snapshot = useRef(source),
     backdrop = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null),
+    optionsRef = useRef<HTMLDetailsElement>(null),
     exportingRef = useRef(false)
   const [scrollPosition, setScrollPosition] = useState({ left: 0, top: 0 })
+  // Figma's Responsive preview relayouts the prototype frame at the preview
+  // container size instead of scaling a snapshot. Only the inline mini preview
+  // exposes it; Present keeps the authored frame and its scale modes.
+  const responsiveStage = useMemo(() => {
+    if (!inline || sketch || native || !responsive) return null
+    const authored = source.nodes[state.current]
+    if (!authored) return null
+    const preset = resolveDeviceFrame(devicePreset, authored.width, authored.height)
+    const padW = preset.id === 'none' ? 0 : preset.bezelPx * 2 + 8
+    const padH = preset.id === 'none' ? 0
+      : preset.bezelPx * 2 + (preset.notch === 'browser' ? 22 : 0) + (preset.hasChin ? 24 : 0) + 8
+    return {
+      width: Math.max(200, Math.round(inlineSize.width - 20 - padW)),
+      height: Math.max(140, Math.round(inlineSize.height - 56 - padH)),
+    }
+  }, [devicePreset, inline, inlineSize.height, inlineSize.width, native, responsive, sketch, source, state.current])
+  const layoutSource = useMemo(() => {
+    if (!responsiveStage) return source
+    const authored = source.nodes[state.current]
+    if (!authored) return source
+    return {
+      ...source,
+      nodes: { ...source.nodes, [state.current]: { ...authored, width: responsiveStage.width, height: responsiveStage.height } },
+    }
+  }, [responsiveStage, source, state.current])
   exportingRef.current = exporting
   useModalOwnership(backdrop, closeButton)
   useLayoutEffect(() => {
@@ -277,15 +322,15 @@ export function PrototypePlayer({
     return startTransitionClock(state.transitionMs, setProgress)
   }, [lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
   const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
-  const settled = useMemo(() => kernelLayout(prototypeDocument(source, state)), [source, valuesKey])
+  const settled = useMemo(() => kernelLayout(prototypeDocument(layoutSource, state)), [layoutSource, valuesKey])
   const beforeChangeDoc = useMemo(() => {
     if (!state.changeToTransition || !state.transitionMs) return undefined
     try {
-      return kernelLayout(prototypeDocument(source, { ...state, instanceStates: state.changeToTransition.fromStates }))
+      return kernelLayout(prototypeDocument(layoutSource, { ...state, instanceStates: state.changeToTransition.fromStates }))
     } catch {
       return undefined
     }
-  }, [source, valuesKey, state.changeToTransition?.serial, state.transitionMs])
+  }, [layoutSource, valuesKey, state.changeToTransition?.serial, state.transitionMs])
   const bakeTarget = useMemo(() => {
     if (!transition || !state.transitionMs || lightweight) return undefined
     if (state.changeToTransition && beforeChangeDoc) {
@@ -409,7 +454,7 @@ export function PrototypePlayer({
         frameHeight: frame.height,
         stageWidth: figmaStageW,
         stageHeight: figmaStageH,
-        scaleMode: figmaScaleMode,
+        scaleMode: responsive && inline ? 'actual' : figmaScaleMode,
         overflow,
       })
   const zoom = sketch
@@ -687,6 +732,13 @@ export function PrototypePlayer({
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
   }, [videoAsset])
+  // exportTransition resumes after its awaits. The effect above only revokes URLs that
+  // reached state, so a player that unmounted meanwhile must not create one.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   async function exportTransition(format: 'mp4' | 'webm') {
     const bridge = desktopBridge()?.videoEncode
     if (!bridge || !transition || !state.transitionMs) {
@@ -720,9 +772,11 @@ export function PrototypePlayer({
           transparent: false,
           rasterProfile: source.rasterProfile || 'analytic',
         }, true)
+        if (!mounted.current) return
         frames.push(rendered.bytes)
       }
       const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames })
+      if (!mounted.current) return
       setVideoAsset({
         url: URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime })),
         name: `prototype-transition.${format}`,
@@ -736,9 +790,10 @@ export function PrototypePlayer({
     }
   }
   const restartFrom = (id = startNode) => {
+    const next = presentation ? presentationFrame(snapshot.current, startPage, id) ?? id : id
     setNestedOffsets({})
     setVideoAsset(null)
-    setState(initialPrototype(snapshot.current, id, startPage, sketch))
+    setState(initialPrototype(snapshot.current, next, startPage, sketch))
     setError('')
     scroll.current?.scrollTo(0, 0)
     setScrollPosition({ left: 0, top: 0 })
@@ -764,6 +819,14 @@ export function PrototypePlayer({
     }
   }
   const handleEscape = () => {
+    // Escape unwinds one layer at a time. The inline Options popover is the
+    // innermost layer; it must close before overlays or the preview itself.
+    const options = optionsRef.current
+    if (options?.open) {
+      options.open = false
+      options.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+      return
+    }
     if (state.pendingLink) {
       setState(s => ({ ...s, pendingLink: undefined }))
       return
@@ -870,19 +933,38 @@ export function PrototypePlayer({
   const windowKeyRef = useRef({ handlePreviewKey, handleEscape })
   windowKeyRef.current = { handlePreviewKey, handleEscape }
   useEffect(() => {
-    if (!native && !presentMode) return
+    if (!native && !presentMode && !inline) return
     // When Hide Toolbar / Hide UI removes header buttons, focus may fall back to document.body.
     // Handle shortcuts from window when focus is outside the player root (never double-firing).
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
       const inside = backdrop.current?.contains(event.target as Node)
-      if (inside) return
+      if (inside) {
+        // Native select popups can swallow the bubble for Escape. Close the
+        // inline Options layer at capture so the preview stays open.
+        const options = optionsRef.current
+        if (inline && options?.open && event.key === 'Escape' && !event.isComposing &&
+            !event.metaKey && !event.ctrlKey && !event.altKey) {
+          event.preventDefault()
+          event.stopPropagation()
+          options.open = false
+          options.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+        }
+        return
+      }
+      // An inline preview is not modal: clicking the canvas must not make a
+      // later Escape close it. Only the disabled-pager fallback (focus on
+      // document.body) belongs to the preview.
+      if (inline && event.target !== document.body && event.target !== document && event.target !== window) return
       if (event.key === 'Escape' && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) windowKeyRef.current.handleEscape()
         return
       }
+      // Only Escape falls back to the inline preview when it lost focus.
+      // Frame-stepping and scale shortcuts still require focus inside it.
+      if (inline) return
       windowKeyRef.current.handlePreviewKey({
         key: event.key,
         code: event.code,
@@ -899,7 +981,7 @@ export function PrototypePlayer({
     }
     window.addEventListener('keydown', onWindowKeyDown, true)
     return () => window.removeEventListener('keydown', onWindowKeyDown, true)
-  }, [native, presentMode])
+  }, [inline, native, presentMode])
 
   const beginInlineDrag = (kind: 'move' | 'resize', event: PointerEvent<HTMLElement>) => {
     if (!inline || event.button !== 0) return
@@ -949,14 +1031,58 @@ export function PrototypePlayer({
     }
   }
 
-  const figmaScaleSummary = figmaScaleMode === 'actual'
+  const figmaScaleSummary = responsive && inline
+    ? (locale === 'en' ? 'Responsive' : '响应式')
+    : figmaScaleMode === 'actual'
     ? '100%'
     : `${figmaScaleMode === 'fit' ? (locale === 'en' ? 'Fit' : '适应')
       : figmaScaleMode === 'width' ? (locale === 'en' ? 'Width' : '宽')
       : (locale === 'en' ? 'Fill' : '满')} · ${zoomPercent}%`
 
+  // Figma's Resize window to 100% sizes the mini preview around the authored
+  // frame, not the currently scaled stage. Clamp to the usable window so the
+  // header and close button remain reachable on small displays.
+  const resizeInlineToActual = () => {
+    if (!inline) return
+    const authored = source.nodes[state.current]
+    if (!authored) return
+    const maxW = Math.max(300, window.innerWidth - 24)
+    const maxH = Math.max(240, window.innerHeight - 96)
+    setResponsive(false)
+    setFigmaScaleMode('actual')
+    setInlineSize({
+      width: Math.min(maxW, Math.max(300, Math.round(authored.width + 20 + devicePadW))),
+      height: Math.min(maxH, Math.max(240, Math.round(authored.height + 56 + devicePadH))),
+    })
+    setInlinePos(prev => prev ? {
+      left: Math.max(12, Math.min(prev.left, Math.max(12, window.innerWidth - Math.min(maxW, authored.width + 20 + devicePadW) - 12))),
+      top: Math.max(54, Math.min(prev.top, Math.max(54, window.innerHeight - Math.min(maxH, authored.height + 56 + devicePadH) - 12))),
+    } : prev)
+  }
+  // Restore the authored frame aspect ratio after a freeform resize, keeping
+  // the current width when it fits and falling back to the height otherwise.
+  const resetInlineAspect = () => {
+    if (!inline) return
+    const authored = source.nodes[state.current]
+    if (!authored || authored.width <= 0 || authored.height <= 0) return
+    const maxW = Math.max(300, window.innerWidth - 24)
+    const maxH = Math.max(240, window.innerHeight - 96)
+    const chromeW = 20 + devicePadW, chromeH = 56 + devicePadH
+    const aspect = authored.width / authored.height
+    let contentW = Math.max(1, inlineSize.width - chromeW)
+    let contentH = contentW / aspect
+    if (contentH + chromeH > maxH) {
+      contentH = Math.max(1, maxH - chromeH)
+      contentW = contentH * aspect
+    }
+    setInlineSize({
+      width: Math.max(300, Math.min(maxW, Math.round(contentW + chromeW))),
+      height: Math.max(240, Math.min(maxH, Math.round(contentH + chromeH))),
+    })
+  }
+
   const figmaOptionsPopover = !sketch && !native && (
-    <details className="prototype-figma-options">
+    <details ref={optionsRef} className="prototype-figma-options" data-testid="prototype-options">
       <summary
         data-testid="prototype-scale-trigger"
         aria-label={locale === 'en' ? 'Options' : '选项'}
@@ -971,7 +1097,7 @@ export function PrototypePlayer({
             aria-label={locale === 'en' ? 'Scale mode' : '缩放模式'}
             data-testid="prototype-scale-select"
             value={figmaScaleMode}
-            onChange={event => setFigmaScaleMode(event.currentTarget.value as FigmaScaleMode)}
+            onChange={event => { setResponsive(false); setFigmaScaleMode(event.currentTarget.value as FigmaScaleMode) }}
           >
             <option value="actual">{locale === 'en' ? 'Actual size (100%)' : '实际大小 (100%)'}</option>
             <option value="fit">{locale === 'en' ? 'Fit to screen' : '适应屏幕'}</option>
@@ -979,6 +1105,16 @@ export function PrototypePlayer({
             <option value="fill">{locale === 'en' ? 'Fill screen' : '填满屏幕'}</option>
           </select>
         </label>
+        {inline && <label className="prototype-option-check">
+          <input type="checkbox" data-testid="prototype-responsive-toggle" checked={responsive}
+            onChange={event => setResponsive(event.currentTarget.checked)} />
+          <span>{locale === 'en' ? 'Responsive' : '响应式'}</span>
+        </label>}
+        {inline && <label className="prototype-option-check">
+          <input type="checkbox" data-testid="prototype-follow-prototype" checked={followPrototype}
+            onChange={event => setFollowPrototype(event.currentTarget.checked)} />
+          <span>{locale === 'en' ? 'Follow prototype' : '跟随原型'}</span>
+        </label>}
         <label className="prototype-option-field">
           <span>{locale === 'en' ? 'Device' : '设备'}</span>
           <select
@@ -1019,6 +1155,14 @@ export function PrototypePlayer({
             </select>
           </label>
         )}
+        {inline && <div className="prototype-option-actions">
+          <button type="button" data-testid="prototype-resize-window" onClick={resizeInlineToActual}>
+            {locale === 'en' ? 'Resize window to 100%' : '窗口调整为 100%'}
+          </button>
+          <button type="button" data-testid="prototype-reset-aspect" onClick={resetInlineAspect}>
+            {locale === 'en' ? 'Reset aspect ratio' : '重置宽高比'}
+          </button>
+        </div>}
         <div className="prototype-option-actions">
           <button
             type="button"
@@ -1336,7 +1480,12 @@ export function PrototypePlayer({
         style={inline ? { width: inlineSize.width, height: inlineSize.height } : undefined}
         data-sketch-preview={sketch || undefined}
         data-present-mode={presentMode ? 'true' : undefined}
+        data-presentation={presentMode ? 'true' : undefined}
+        data-presented-frame={presentMode ? current : undefined}
+        data-hotspot-hints={presentMode ? 'true' : undefined}
         data-inline-preview={inline ? 'true' : undefined}
+        data-responsive={inline && responsive ? 'true' : undefined}
+        data-follow-prototype={inline && followPrototype ? 'true' : undefined}
         data-scale-mode={sketch ? displayMode : figmaScaleMode}
         data-stage-tone={presentMode ? stageTone : undefined}
         data-device-frame={device.id}
@@ -1457,6 +1606,8 @@ export function PrototypePlayer({
               )}
             </div>
             <div className="prototype-header-group prototype-header-right">
+              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-fit" aria-pressed={figmaScaleMode === 'fit'} onClick={() => setFigmaScaleMode('fit')}>{locale === 'en' ? 'Fit' : '适应'}</button>
+              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-actual" aria-pressed={figmaScaleMode === 'actual'} onClick={() => setFigmaScaleMode('actual')}>100%</button>
               {figmaOptionsPopover}
               <button
                 type="button"

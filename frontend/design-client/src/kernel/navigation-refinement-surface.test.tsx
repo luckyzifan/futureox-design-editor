@@ -9,6 +9,7 @@ import { URL as FileURL } from 'node:url'
 const state = vi.hoisted(() => ({ active: true, sequence: 1, real: false, panAfterZoomOut: false, sampleView: undefined as any, pending: [] as any[], clients: [] as any[], composites: [] as any[] }))
 vi.mock('./client', () => ({
   renderExecutionPolicy: { desktopDisplay: true, desktopFullMath: true, cpuOnly: false, hdrCompositing: false, imageMips: false, imageAtlas: false },
+  currentTileSchedulePolicy: () => ({}),
   KernelClient: class {
     cancelPreview = vi.fn(); cancelTileFill = vi.fn(); dispose = vi.fn(); releasePresented = vi.fn()
     recordViewportDiagnostic() {}; presentationDiagnosticsEnabled() { return false }
@@ -31,7 +32,7 @@ vi.mock('./canvas-effect-sampling', async original => {
 })
 vi.mock('./tile-plan-aligned', async original => {
   const actual = await original<any>()
-  return { tilePrefetchRingsFromHost: () => 0,
+  return { tilePrefetchRings: () => 0,
   planTilesAligned: (bounds: any, zoom: number, _limit: number, phase = { x: 0, y: 0 }) => {
     if (state.real) return actual.planTilesAligned(bounds, zoom, _limit, phase)
     const x = Math.floor((bounds.x + bounds.width / 2) * zoom / 512) * 512 - 1
@@ -158,9 +159,9 @@ test('a long pan after the zoom sample yields the native tile that left the view
     await f.render({ view: { x: -12, y: 4, zoom: 4 } })
     expect(state.clients[0].cancelTileFill).toHaveBeenCalledTimes(cancels)
     await f.render({ view: { x: -4000, y: 80, zoom: 0.5 } })
-    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[8]])
+    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[undefined, 1, true], [8]])
     await f.render({ view: { x: -4020, y: 100, zoom: 0.5 } })
-    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[8]])
+    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[undefined, 1, true], [8]])
   } finally { await act(async () => f.root.unmount()) }
 })
 

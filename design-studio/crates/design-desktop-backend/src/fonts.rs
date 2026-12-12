@@ -24,8 +24,8 @@ struct Limits {
     depth: usize,
 }
 const LIMITS: Limits = Limits {
-    entries: 4096,
-    fonts: 1024,
+    entries: 16384,
+    fonts: 4096,
     bytes: 1024 * 1024 * 1024,
     depth: 4,
 };

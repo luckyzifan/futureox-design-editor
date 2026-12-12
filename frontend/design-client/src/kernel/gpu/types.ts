@@ -372,6 +372,7 @@ export interface Driver {
   rasterPacing?: boolean
   readonly pendingDrawCalls?: number
   readonly rasterUniformSliceReady?: boolean
+  readonly displayBudgetBytes?: number
   captureDisplay?: boolean
   retainedSampleCapture?(): boolean
   attachPresenter?(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic?:boolean): void
@@ -381,6 +382,7 @@ export interface Driver {
   waitForQueuedFrame?(frame: import('./resident-presenter').ResidentFrame, signal?: AbortSignal): Promise<void> | undefined
   presentFrame?(frame: import('./resident-presenter').ResidentFrame): void
   releasePresented?(ids: number[]): void
+  reclaimIdle?(): void
   replacePresented?(slot:number,next:number):void
   saveClippedBackground?(slot: number, hole: Rect, sample: { x: number; y: number }): number | undefined
   snapshotExactClippedViewport?(owner: object, contract: string, view: GpuScene['view'], output: Rect, allowSubset?: boolean): number | undefined

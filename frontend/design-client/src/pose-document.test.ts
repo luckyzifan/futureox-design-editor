@@ -47,9 +47,27 @@ test('releasing a pose still rejects an invalid unrelated record in the public p
 
 import {validatedPreparedPublication} from './prepared-document'
 import {immutableDocument} from './immutable-document'
-import {poseDocumentSource,producePoseDocument as produceCertifiedPoseDocument} from './pose-document'
+import {poseDocumentSource,producePoseDocument as produceCertifiedPoseDocument,retirePoseDocument} from './pose-document'
 import {booleanPoseUnchanged} from './kernel/picking'
 import {PoseTopology, TranslationPreviewPlan} from './kernel/translation-preview'
+
+test('repeated owned preview reuses only exact, active matrices from the same root', () => {
+  const doc = blank(), leaf = node('rectangle')
+  doc.nodes[leaf.id] = leaf
+  doc.pages[0].children = [leaf.id]
+  const base = takePreparedDocument(prepareDocument(doc))!
+  const preview = (x: number, current?: typeof base) => produceCertifiedPoseDocument(base, {
+    [leaf.id]: { transform: [1, 0, 0, 1, x, 5] },
+  }, true, current)!
+  const first = preview(0)
+  expect(preview(0, first)).toBe(first)
+  const negative = preview(-0, first)
+  expect(negative).not.toBe(first)
+  expect(Object.is(negative.nodes[leaf.id].transform[4], -0)).toBe(true)
+  retirePoseDocument(negative)
+  expect(preview(-0, negative)).not.toBe(negative)
+  expect(poseDocumentSource(base, negative)).toBeUndefined()
+})
 
 test.each([false,true])('a pose owns its matrices and immutable branches with bounded copying %s',reuseOwnedPose=>{
   const original=blank('pose'),leaf=node('rectangle',10,10,15,20)

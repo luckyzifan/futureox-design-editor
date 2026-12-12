@@ -8,6 +8,7 @@ import { interfacePreference, interfaceText } from './interface-preference'
 import {
   fitBounds,
   fitSelectedBounds,
+  fitSketchTopLevelFrameBounds,
   revealInView,
   screenToWorld,
   wheelDeltaPixels,
@@ -102,9 +103,9 @@ test('fine wheel samples retain the same total zoom as one coarse sample at the 
   closePoint(screenToWorld(fine, anchor), screenToWorld(original, anchor))
 })
 
-test('camera clamps to 2%–25600% while preserving the anchor', () => {
+test('camera clamps to 1%–25600% while preserving the anchor', () => {
   const view={x:10,y:20,zoom:1},anchor={x:400,y:300}
-  for(const [zoom,expected] of [[0.0001,.02],[.02,.02],[64,64],[256,256],[1000,256]]){const next=zoomAt(view,zoom,anchor);expect(next.zoom).toBe(expected);closePoint(screenToWorld(next,anchor),screenToWorld(view,anchor))}
+  for(const [zoom,expected] of [[0.0001,.01],[.01,.01],[.02,.02],[64,64],[256,256],[1000,256]]){const next=zoomAt(view,zoom,anchor);expect(next.zoom).toBe(expected);closePoint(screenToWorld(next,anchor),screenToWorld(view,anchor))}
 })
 
 test('CSS screen/world coordinates round trip across the range at large signed positions', () => {
@@ -202,7 +203,7 @@ test('fit centers tiny and huge scenes within the explicit zoom range', () => {
   expect(fitBounds({ x: 100, y: 200, width: 1, height: 1 }, size).zoom).toBe(256)
   const huge = { x: -1e7, y: -1e7, width: 2e7, height: 2e7 }
   const view = fitBounds(huge, size)
-  expect(view.zoom).toBe(.02)
+  expect(view.zoom).toBe(.01)
   // The center stays stable even when fitting would exceed the product range.
   closePoint(worldToScreen(view, { x: 0, y: 0 }), { x: 640, y: 480 })
   for (const bounds of [
@@ -228,6 +229,31 @@ test('Sketch fits tiny, rotated and artboard selections with the native document
     expect(Math.floor(view.zoom * 100)).toBe(percentage)
     closePoint(worldToScreen(view, { x: bounds.x + width / 2, y: bounds.y + height / 2 }), { x: 393, y: 304 })
     expect(fitSelectedBounds(bounds, viewport, 'figma')).toEqual(fitBounds(bounds, viewport))
+  }
+})
+
+test('Sketch ⌘4 reserves 75pt around top-level frames without changing the ⌘2 selection fit', () => {
+  const viewport = { width: 788, height: 608 }
+  for (const [width, height, framePercentage, selectionPercentage] of [
+    [280, 260, 148, 196], [315, 240, 155, 209],
+  ]) {
+    const bounds = { x: 120, y: -80, width, height }
+    const view = fitSketchTopLevelFrameBounds(bounds, viewport)
+    expect(Math.floor(view.zoom * 100)).toBe(framePercentage)
+    expect(Math.floor(fitSelectedBounds(bounds, viewport, 'sketch').zoom * 100)).toBe(selectionPercentage)
+    closePoint(worldToScreen(view, { x: bounds.x + width / 2, y: bounds.y + height / 2 }), { x: 394, y: 304 })
+    expect(worldToScreen(view, bounds).y).toBeCloseTo(75 * view.zoom, 8)
+  }
+
+  for (const size of [viewport, { width: 1000, height: 800 }, { width: 500, height: 400 }]) {
+    const bounds = { x: 40, y: 90, width: 340, height: 240 }
+    const view = fitSketchTopLevelFrameBounds(bounds, size)
+    const topLeft = worldToScreen(view, bounds)
+    const bottomRight = worldToScreen(view, { x: bounds.x + bounds.width, y: bounds.y + bounds.height })
+    expect(topLeft.x).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
+    expect(topLeft.y).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
+    expect(size.width - bottomRight.x).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
+    expect(size.height - bottomRight.y).toBeGreaterThanOrEqual(75 * view.zoom - 1e-7)
   }
 })
 
@@ -379,7 +405,8 @@ test('keyboard zoom stops step through the Figma ladder and stay inside the came
   expect(zoomStep(1.5, 1)).toBe(2)
   expect(zoomStep(1.1, -1)).toBe(1)
   expect(zoomStep(1, -1)).toBe(0.75)
-  expect(zoomStep(0.02, -1)).toBe(0.02)
+  expect(zoomStep(0.02, -1)).toBe(0.01)
+  expect(zoomStep(0.01, -1)).toBe(0.01)
   expect(zoomStep(256, 1)).toBe(256)
   expect(zoomStep(Number.NaN, 1)).toBe(1)
 })

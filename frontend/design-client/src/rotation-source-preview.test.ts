@@ -130,6 +130,18 @@ test('a neighbor under the rotated footprint blocks the source redraw', () => {
   })).toBeNull()
 })
 
+test('one packed obstacle keeps fractional bounds and is checked at every angle', () => {
+  const shape = node('rectangle', 0, 0, 100, 10)
+  const input = { ...base, node: shape, world: shape.transform, center: { x: 50, y: 5 } }
+  const obstacle = { x: 49.5, y: 39.125, width: 1.25, height: 1.5 }
+  const packed = new Float64Array([obstacle.x, obstacle.y, obstacle.width, obstacle.height])
+  for (const degrees of [0, 90, 0]) {
+    const plan = rotationSourcePlan({ ...input, degrees, others: packed })
+    expect(plan).toEqual(rotationSourcePlan({ ...input, degrees, others: [obstacle] }))
+    expect(plan === null).toBe(degrees === 90)
+  }
+})
+
 test('clearing the original footprint cannot erase another layer', () => {
   const shape = node('rectangle', 0, 0, 100, 10)
   expect(rotationSourcePlan({ ...base, node: shape, world: shape.transform,
@@ -249,6 +261,30 @@ test('a clipping parent only restores the footprint the child actually painted',
   expect(plan?.clip).toEqual({ x: 0, y: 0, width: 100, height: 100 })
   expect(backdropAt(plan, 90.5, 50.5)).toBe('#00ff00')
   expect(backdropAt(plan, 155.5, 45.5)).toBeNull()
+})
+
+test('nested fractional clips restrict each backdrop to its painted portion', () => {
+  const outer = node('frame', 10.25, 11.5, 100.5, 100)
+  const middle = node('frame', 20.25, -6.375, 60.25, 70.5)
+  const parent = node('frame', 9.5, 14.875, 15, 15)
+  const shape = node('rectangle', -15, -10, 60, 40)
+  middle.fills[0].color = '#336699'
+  parent.fills[0].color = '#996633'
+  parent.clip = false
+  outer.children = [middle.id]; middle.children = [parent.id]; parent.children = [shape.id]
+  const plan = rotationSourcePlan({
+    ...base, node: shape, world: [1, 0, 0, 1, 25, 10], parent,
+    ancestors: [
+      { node: outer, matrix: outer.transform },
+      { node: middle, matrix: [1, 0, 0, 1, 30.5, 5.125] },
+      { node: parent, matrix: [1, 0, 0, 1, 40, 20] },
+    ],
+    nodes: { [outer.id]: outer, [middle.id]: middle, [parent.id]: parent, [shape.id]: shape },
+  })
+  expect(plan?.clip).toEqual({ x: 30.5, y: 11.5, width: 60.25, height: 64.125 })
+  expect(backdropAt(plan, 30.375, 21)).toBeNull()
+  expect(backdropAt(plan, 31, 12)).toBe('#336699')
+  expect(backdropAt(plan, 42, 22)).toBe('#996633')
 })
 
 test('parent color #00ff0080 is not an opaque backdrop', () => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ErrorBoundary } from './ErrorBoundary'
 import { interfacePreference } from './interface-preference'
 import { initializePicking, prepareDocumentJsonForEditing } from './kernel/picking'
 import type { DesignDocument } from './model'
@@ -102,4 +103,8 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
 }
 
 const bridge = window.prototypeWindow
-if (bridge) createRoot(document.getElementById('root')!).render(<Preview host={bridge} />)
+if (bridge) createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary variant="root">
+    <Preview host={bridge} />
+  </ErrorBoundary>,
+)

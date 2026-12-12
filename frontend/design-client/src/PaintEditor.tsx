@@ -1,0 +1,626 @@
+import React, { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ImagePlus, Trash2 } from 'lucide-react'
+import { usePropertyText, blendModeLabel } from './property-interface-messages'
+import { PendingEditContext } from './pending-edit-context'
+import { pendingOperationEpoch } from './pending-edits'
+import { DraftInput } from './DraftInput'
+import { ColorInput } from './ColorInput'
+import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient, paintSummaryLabel } from './ColorPickerPopover'
+import { beginGradientCanvasEdit } from './gradient-canvas-edit'
+import { MeshGradientEditor } from './MeshGradientEditor'
+import { defaultMeshGradient } from './mesh-gradient'
+import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
+import { commitPaintReadout, nearestStopIndex, paintReadout } from './color-field'
+import { validColor } from './color'
+import { InputFamily } from './input-diagnostics'
+import { rememberPaintChannel } from './eyedropper-target'
+import type { PaintColorTarget } from './property-preview'
+import {
+  applyImageFillMode,
+  releaseImageCropSession,
+  IMAGE_ADJUST_FIELDS,
+  IMAGE_FILL_MODES,
+  imageCropSnapshot,
+  imageFillMode,
+  requestImageCrop,
+  subscribeImageCrop,
+  updateImageAdjustField,
+} from './image-editing'
+import { NumberField } from './fields'
+import { formatPercent } from './numeric-expression'
+import { interfacePreference } from './interface-preference'
+import { sketchGradientStopOffset } from './canvas-material-handles'
+import type { PencilCap } from './freehand'
+import type { Editor } from './engine'
+import {
+  type Paint,
+  type Blend,
+  type Matrix,
+  type PatternTile,
+  defaultImageAdjust,
+  defaultPatternTile,
+} from './model'
+import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
+import { kernelNoiseFillPreset } from './kernel/picking'
+
+export const PAINT_BLENDS: Blend[] = [
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+  'linear-burn',
+  'linear-dodge',
+]
+
+function VideoFillPreview({ video, image }: { video: string; image: string | undefined }) {
+  const { tr } = usePropertyText()
+  const [open, setOpen] = useState(false), [source, setSource] = useState<string>(), [failed, setFailed] = useState(false)
+  useEffect(() => {
+    setSource(undefined)
+    setFailed(false)
+    if (!open) return
+    try {
+      const url = localVideoObjectUrl(video)
+      setSource(url)
+      return () => URL.revokeObjectURL(url)
+    } catch { setFailed(true) }
+  }, [open, video])
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{tr('预览视频填充')}</summary>
+    {open && source && <video controls playsInline preload="metadata" src={source} poster={image}
+      aria-label={tr('预览视频填充')} onError={() => setFailed(true)} style={{ width: '100%' }} />}
+    {open && failed && <p role="alert">{tr('无法播放此视频填充')}</p>}
+  </details>
+}
+
+function stillPaint(paint: Paint): Paint {
+  if (!paint.video) return paint
+  const { video: _video, ...rest } = paint
+  return rest
+}
+
+function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
+  const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
+  return stops.some(s => alpha(s.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
+}
+
+export function PaintEditor({
+  value: p,
+  onChange,
+  maxImagePixels,
+  target,
+  channel = 'fill',
+  nodeId,
+}: {
+  target?: PaintColorTarget
+  value: Paint
+  onChange: (p: Paint) => void
+  maxImagePixels: number
+  channel?: 'fill' | 'stroke'
+  nodeId?: string
+}) {
+  const { locale, tr } = usePropertyText()
+  const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
+  const videoRead = useRef<AbortController | null>(null)
+  const editor = useContext(PendingEditContext), mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
+  const [stopAt, setStopAt] = useState(0)
+  const [videoError, setVideoError] = useState('')
+  const [videoLoading, setVideoLoading] = useState(false)
+  const [imageError, setImageError] = useState('')
+  latestPaint.current = p
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
+  useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
+  const hex = paintReadout(p.color)
+  const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
+  const gradientTrigger = useRef<HTMLButtonElement>(null)
+  const { kind, angle, stops } = p
+  const gradientKind = isEditableGradient(kind) ? kind : undefined
+  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, stops }),
+    [gradientKind, angle, stops])
+  const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
+    const base = { ...latestPaint.current }
+    if (typeof patch?.color === 'string') base.color = patch.color
+    if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
+    if (next === 'none') onChange({ ...base, visible: false })
+    else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
+    else {
+      const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
+      onChange({ ...withoutMesh, kind: next, visible: true })
+    }
+    const keepOpen = patch?.keepOpen && isEditableGradient(next)
+    if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
+    setGradientPicker(keepOpen ? { focusOpacity: false } : null)
+  }
+  const figma = interfacePreference.getSnapshot().uiMode === 'figma'
+  const chooseVideo = channel === 'fill' && figma
+    ? () => videoFile.current?.click() : undefined
+  const importVideo = async (file: File) => {
+    videoRead.current?.abort()
+    const request = new AbortController()
+    videoRead.current = request
+    ++imageRequest.current
+    setVideoError('')
+    setVideoLoading(true)
+    const original = latestPaint.current, session = editor?.sessionGeneration, page = editor?.state.page
+    const revision = editor?.state.version, selection = editor?.state.selection.join('\n')
+    const epoch = editor && pendingOperationEpoch(editor)
+    const current = () => mounted.current && videoRead.current === request && !request.signal.aborted &&
+      latestPaint.current === original && (!editor || editor.sessionGeneration === session && editor.state.page === page &&
+        editor.state.version === revision && editor.state.selection.join('\n') === selection &&
+        pendingOperationEpoch(editor) === epoch && !editor.interactionActive && !editor.state.busy)
+    const stop = editor?.subscribe(() => { if (!current()) request.abort() })
+    try {
+      const media = await readLocalVideoFill(file, maxImagePixels, request.signal)
+      if (current()) onChange({ ...original, video: media.video, image: media.image, kind: 'image', visible: true })
+    } catch (error) {
+      if (current()) setVideoError(error instanceof Error ? error.message : String(error))
+    } finally {
+      stop?.()
+      if (videoRead.current === request) {
+        videoRead.current = null
+        if (mounted.current) setVideoLoading(false)
+      }
+    }
+  }
+  const paintOptions = <div className="field-grid">
+        <label className="labeled-select">{tr("填充类型")}<select
+          aria-label={tr("填充类型")}
+          value={p.video ? 'video' : p.kind}
+          onChange={event => {
+            const kind = event.target.value
+            if (kind === 'video') chooseVideo?.()
+            else if (kind === 'noise-image') {
+              onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
+            } else if (kind === 'mesh') {
+              onChange({ ...stillPaint(p), kind: 'mesh', mesh: p.mesh ?? defaultMeshGradient() })
+            } else {
+              const { mesh: _mesh, ...withoutMesh } = stillPaint(p)
+              onChange({ ...withoutMesh, kind: kind as Paint['kind'] })
+            }
+          }}
+        >
+          <option value="solid">{tr("纯色")}</option>
+          <option value="linear">{tr("线性渐变")}</option>
+          <option value="radial">{tr("径向渐变")}</option>
+          <option value="angular">{tr("角度渐变")}</option>
+          <option value="diamond">{tr("菱形渐变")}</option>
+          <option value="mesh">{tr("网格渐变")}</option>
+          <option value="image">{tr("图片")}</option>
+          {(chooseVideo || p.video) && <option value="video" disabled={!chooseVideo}>{tr('视频')}</option>}
+          <option value="noise-image">{tr("噪声图片预设")}</option>
+        </select></label>
+        {target ? null : <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent"
+          label={tr("不透明度 %")}
+          value={p.opacity * 100}
+          min={0}
+          max={100}
+          onChange={(v) => onChange({ ...p, opacity: v / 100 })}
+        />}
+        <label className="labeled-select">{tr("混合模式")}<select
+          aria-label={tr("填充混合模式")}
+          value={p.blend}
+          onChange={(e) => onChange({ ...p, blend: e.target.value as Blend })}
+        >
+          {PAINT_BLENDS.map((b) => (
+            <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
+          ))}
+        </select></label>
+      </div>
+  const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
+  const inline = !!target && !!editor?.canEditSolidFill(target)
+  const displayInlineColor = (value: string) => commitPaintReadout(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
+  const decimalOpacity = /^(?:\d+(?:\.\d*)?|\.\d+)$/
+  const updateInline = (patch: Pick<Partial<Paint>, 'color' | 'opacity'>) => {
+    if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
+  }
+  return (
+    <div className="paint-editor" onPointerDownCapture={() => {
+      if (!nodeId || !editor) return
+      if (p.kind === 'linear' || p.kind === 'radial' || p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh')
+        beginGradientCanvasEdit(editor, nodeId, p.id)
+    }}>
+      {chooseVideo && <input ref={videoFile} type="file" hidden accept={LOCAL_VIDEO_ACCEPT}
+        aria-label={tr('选择视频')} onChange={event => {
+          const selected = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (selected) void importVideo(selected)
+        }} />}
+      {videoError && <p role="alert">{tr(videoError)}</p>}
+      {imageError && <p role="alert">{tr(imageError)}</p>}
+      {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
+      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
+        {gradientKind ? <>
+          <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
+            aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
+            onClick={() => setGradientPicker(current => current && !current.focusOpacity ? null : { focusOpacity: false })} />
+          <span className="paint-hex paint-gradient-name">{tr(gradientKindText[gradientKind])}</span>
+          <button type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
+            aria-expanded={!!gradientPicker?.focusOpacity}
+            onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
+        </> : target ? <>
+          <SolidFillColorInput target={target} label={tr('颜色')} value={p.color} kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
+            blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
+          {inline ? <>
+            <DraftInput className="paint-inline-color"
+              aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke color' : '描边颜色') : tr('填充颜色')}
+              diagnosticFamily={InputFamily.color}
+              value={paintReadout(p.color)} normalize={displayInlineColor}
+              validate={value => validColor(value, !!editor?.authoredDocument.colorManagement)}
+              onFocus={event => event.currentTarget.select()} spellCheck={false}
+              onCommit={value => updateInline({ color: value })} />
+            <span className="paint-inline-alpha">
+              <DraftInput
+                aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke opacity' : '描边不透明度') : tr('填充不透明度')}
+                diagnosticFamily={11}
+                value={formatPercent(p.opacity * 100)} inputMode="decimal"
+                onFocus={event => event.currentTarget.select()}
+                normalize={value => {
+                  const raw = value.trim().replace(/%$/, '').trim()
+                  return decimalOpacity.test(raw) ? String(Number(raw)) : raw
+                }}
+                validate={value => decimalOpacity.test(value) && Number(value) >= 0 && Number(value) <= 100}
+                onCommit={value => updateInline({ opacity: Number(value) / 100 })} />
+              <span aria-hidden="true">%</span>
+            </span>
+          </> : <>
+            <span className="paint-hex" title={p.kind === 'solid' ? p.color : paintSummaryLabel(p.kind, !!p.video, hex, tr)}>{paintSummaryLabel(p.kind, !!p.video, hex, tr)}</span>
+            <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
+              blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
+          </>}
+        </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} paint={p} channel={channel} onKind={changeKind}
+          blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
+          onVideo={chooseVideo} isVideo={!!p.video}
+          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
+          onChange={patch => onChange({ ...p, ...patch })} />}
+      </div>
+      {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
+        onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => setGradientPicker(null)} />}
+      {p.kind !== 'solid' && (
+        <details>
+          <summary>{tr("填充变换 / 图片裁切")}</summary>
+          <div className="field-grid">
+            {['缩放 X', '倾斜 Y', '倾斜 X', '缩放 Y', '平移 X', '平移 Y'].map((label, i) => (
+              <NumberField historyLabel={label} unit="number" diagnosticFamily={2}
+                key={label}
+                label={tr(label)}
+                value={(p.transform || [1, 0, 0, 1, 0, 0])[i]}
+                onChange={(v) => {
+                  const transform = [
+                    ...(p.transform || [1, 0, 0, 1, 0, 0]),
+                  ] as Matrix
+                  transform[i] = v
+                  onChange({ ...p, transform })
+                }}
+              />
+            ))}
+            <button onClick={() => onChange({ ...p, transform: undefined })}>{tr("重置变换")}</button>
+          </div>
+        </details>
+      )}
+      {figma || inline ? <details className="paint-options">
+        <summary>{paintOptionsLabel}</summary>{paintOptions}
+      </details> : paintOptions}
+      {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (
+        <>
+          {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
+            <select aria-label={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
+              value={!p.colorInterpolation || p.colorInterpolation === 'rgb' ? 'classic' : p.colorInterpolation}
+              onChange={({currentTarget}) => {
+                const mode = currentTarget.value
+                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
+              }}>
+              <option value="classic">{locale === 'en' ? 'Classic' : '经典'}</option>
+              <option value="oklab">{locale === 'en' ? 'Perceptual' : '感知'}</option>
+              <option value="oklch">{locale === 'en' ? 'Vibrant' : '鲜艳'}</option>
+            </select>
+          </label>}
+          <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
+            label={tr("渐变角度")}
+            value={p.angle}
+            onChange={(v) => onChange({ ...p, angle: v })}
+          />
+          <div
+            className="gradient-preview gradient-stop-bar"
+            role="listbox"
+            aria-label={tr('色标')}
+            style={{
+              background: `linear-gradient(90deg${p.colorInterpolation && p.colorInterpolation !== 'rgb' ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
+            }}
+            onPointerDown={event => {
+              if ((event.target as Element).closest('button')) return
+              const rect = event.currentTarget.getBoundingClientRect()
+              if (!rect.width) return
+              setStopAt(nearestStopIndex(p.stops, Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))))
+            }}
+          >
+            {p.stops.map((stop, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === stopAt}
+              aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${stop.offset * 100}%`, background: stop.color }}
+              onClick={() => setStopAt(index)}
+              onKeyDown={event => {
+                if (interfacePreference.getSnapshot().uiMode !== 'sketch' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                    event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !/^[0-9=]$/.test(event.key)) return
+                event.preventDefault()
+                event.stopPropagation()
+                if (event.repeat) return
+                const offset = sketchGradientStopOffset(p.stops, index, event.key)
+                if (offset !== undefined && offset !== stop.offset) {
+                  setStopAt(index)
+                  onChange({ ...p, stops: p.stops.map((value, at) => at === index ? { ...value, offset } : value) })
+                }
+              }} />)}
+          </div>
+          {p.stops.map((s, i) => (
+            <div className="stop-row" key={i} data-selected={i === stopAt ? 'true' : undefined}>
+              <ColorInput
+                label={`${tr("色标")} ${i + 1}`}
+                value={s.color}
+                onChange={color => {
+                  const stops = p.stops.map((s, k) => k === i ? { ...s, color } : s)
+                  const colorInterpolation = !figma && (!p.colorInterpolation || p.colorInterpolation === 'rgb')
+                    ? sketchClassicInterpolation(stops) : p.colorInterpolation
+                  onChange({ ...p, stops, colorInterpolation })
+                }}
+              />
+              <NumberField historyLabel="位置 %" diagnosticFamily={2} unit="percent"
+                label={tr("位置 %")} caption="位置"
+                value={s.offset * 100}
+                min={0}
+                max={100}
+                onChange={(v) =>
+                  onChange({
+                    ...p,
+                    stops: p.stops
+                      .map((s, k) => (k === i ? { ...s, offset: v / 100 } : s))
+                      .sort((a, b) => a.offset - b.offset),
+                  })
+                }
+              />
+              <button
+                title={tr("删除色标")}
+                disabled={p.stops.length <= 2}
+                onClick={() => onChange({ ...p, stops: p.stops.filter((_, k) => k !== i) })}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+          <button
+            className="text-button"
+            onClick={() =>
+              onChange({
+                ...p,
+                stops: [...p.stops, { offset: 0.5, color: '#ffffff' }].sort(
+                  (a, b) => a.offset - b.offset,
+                ),
+              })
+            }
+          >{tr("＋ 添加色标")}</button>
+        </>
+      )}
+      {p.kind === 'mesh' && (
+        <MeshGradientEditor
+          mesh={p.mesh}
+          colorSettings={editor?.state.doc.colorManagement}
+          onChange={mesh => onChange({ ...p, kind: 'mesh', mesh })}
+        />
+      )}
+      {p.kind === 'image' && (
+        <>
+          {p.video && <VideoFillPreview video={p.video} image={p.image} />}
+          <input
+            ref={file}
+            type="file"
+            accept={RASTER_MIME_ACCEPT}
+            title={GIF_FIRST_FRAME_RULE}
+            hidden
+            onChange={async (e) => {
+              const f = e.currentTarget.files?.[0]
+              e.currentTarget.value = ''
+              if (f) {
+                setImageError('')
+                const request = ++imageRequest.current, generation = editor?.sessionGeneration, page = editor?.state.page
+                const epoch = editor ? pendingOperationEpoch(editor) : 0
+                let pageChanged = false
+                const unsubscribe = editor?.subscribe(() => { if (editor.state.page !== page) pageChanged = true })
+                const current = () => mounted.current && !pageChanged && request === imageRequest.current &&
+                  latestPaint.current.id === p.id && latestPaint.current.kind === 'image' &&
+                  (!editor || (editor.sessionGeneration === generation && editor.state.page === page && pendingOperationEpoch(editor) === epoch))
+                try {
+                  const image = await imageData(f, maxImagePixels)
+                  if (!current()) return
+                  setImageError('')
+                  onChange({ ...stillPaint(latestPaint.current), image: image.data })
+                } catch (error) {
+                  if (current()) {
+                    const detail = error instanceof Error ? error.message : String(error)
+                    setImageError(detail)
+                    editor?.notify(detail)
+                  }
+                } finally {
+                  unsubscribe?.()
+                }
+              }
+            }}
+          />
+          <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
+            <ImagePlus size={14} />{p.image ? tr("替换图片") : tr("选择图片")}</button>
+          <ImageModeControls p={p} onChange={onChange} editor={editor} />
+          <select
+            aria-label={tr("图片适应方式")}
+            value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}
+            disabled={!!p.transform || (!!p.tile && p.tile.mode !== 'none')}
+            onChange={(e) => {
+              const fit = e.target.value as Paint['fit']
+              if (editor) releaseImageCropSession(editor)
+              if (fit === 'stretch') {
+                const { tile: _tile, transform: _transform, ...rest } = p
+                onChange({ ...rest, fit: 'stretch' })
+              } else onChange(applyImageFillMode(p, fit === 'contain' ? 'fit' : 'fill'))
+            }}
+          >
+            <option value="cover">{tr("填充")}</option>
+            <option value="contain">{tr("适应")}</option>
+            <option value="stretch">{tr("拉伸")}</option>
+          </select>
+          {!!p.tile && p.tile.mode !== 'none' && <section className="pattern-tile" data-testid="pattern-tile-controls">
+            <div className="image-adjust-heading">{tr("图案平铺")}</div>
+            <div className="field-grid">
+              <label aria-label={tr("平铺模式")}>
+                <span>{tr("模式")}</span>
+                <select
+                  value={p.tile?.mode ?? 'none'}
+                  onChange={(e) => {
+                    const mode = e.target.value as PatternTile['mode']
+                    // 'none' removes the field: documents stay on the legacy
+                    // single-placement path (and pre-14 schemas valid).
+                    onChange({
+                      ...p,
+                      tile: mode === 'none' ? undefined : { ...defaultPatternTile(), mode },
+                    })
+                  }}
+                >
+                  <option value="none">{tr("不平铺")}</option>
+                  <option value="grid">{tr("规则平铺")}</option>
+                  <option value="stagger_horizontal">{tr("横错列")}</option>
+                  <option value="stagger_vertical">{tr("竖错列")}</option>
+                </select>
+              </label>
+              {(
+                [
+                  ['size', 0, '宽', '0 = 原始尺寸'],
+                  ['size', 1, '高', '0 = 原始尺寸'],
+                  ['offset', 0, '偏移 X', ''],
+                  ['offset', 1, '偏移 Y', ''],
+                ] as [keyof Pick<PatternTile, 'size' | 'offset'>, 0 | 1, string, string][]
+              ).map(([field, axis, label, hint]) => {
+                const tile = { ...defaultPatternTile(), ...p.tile }
+                return (
+                  <label key={`${field}${axis}`} aria-label={tr(label)}>
+                    <span>{tr(label)}</span>
+                    <input
+                      type="number"
+                      step={1}
+                      min={field === 'size' ? 0 : undefined}
+                      placeholder={tr(hint) || '0'}
+                      value={tile[field][axis]}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value)
+                        const next: PatternTile = {
+                          ...tile,
+                          mode: tile.mode === 'none' ? 'grid' : tile.mode,
+                          [field]: tile[field].map((_, i) =>
+                            i === axis && Number.isFinite(raw) ? raw : tile[field][i],
+                          ) as [number, number],
+                        }
+                        onChange({ ...p, tile: next })
+                      }}
+                    />
+                  </label>
+                )
+              })}
+            </div>
+          </section>}
+          {p.image && <section className="image-adjust">
+            <div className="image-adjust-heading">{tr("图片调整")}</div>
+            <ImageAdjustControls paint={p} onChange={onChange} />
+          </section>}
+        </>
+      )}
+    </div>
+  )
+}
+
+function ImageAdjustControls({ paint, onChange }: { paint: Paint; onChange: (next: Paint) => void }) {
+  const { tr } = usePropertyText()
+  const adjust = { ...defaultImageAdjust(), ...paint.adjust }
+  return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
+    {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
+      const value = Math.round((adjust[key] ?? 0) * 100)
+      const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
+      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => set(0)}>
+        <span>{tr(zh)}</span>
+        <input type="range" min={-100} max={100} step={1} value={value}
+          onChange={event => set(Number(event.target.value))}
+          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); set(0) }} />
+        <span className="adjust-value">{value}</span>
+      </label>
+    })}
+    <button type="button" onClick={() => onChange({ ...paint, adjust: undefined })}>{tr('重置调整')}</button>
+  </div>
+}
+
+function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {
+  const { tr } = usePropertyText()
+  const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
+  const selectedId = editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined
+  const cropping = !!selectedId && cropTarget?.nodeId === selectedId && cropTarget.paintId === p.id
+  const mode = imageFillMode(p, cropping)
+  return (
+    <div className="image-fill-mode-bar" role="group" aria-label={tr('图片填充模式')} data-testid="image-fill-mode">
+      {IMAGE_FILL_MODES.map(({ id, zh }) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={mode === id}
+          onClick={() => {
+            if (id === 'crop') {
+              if (editor && selectedId && p.image) {
+                if (!requestImageCrop(editor, selectedId, p.id)) editor.notify('请选中可裁剪的图片图层')
+              }
+            } else {
+              if (editor) releaseImageCropSession(editor)
+              onChange(applyImageFillMode(p, id))
+            }
+          }}
+        >
+          {tr(zh)}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+const pencilCapChoices = [
+  ['butt', '无端点'],
+  ['square', '端点方形'],
+  ['round', '端点圆形'],
+] as const
+
+export function PencilCapSection({ editor, cap }: { editor: Editor; cap: PencilCap }) {
+  const { tr } = usePropertyText()
+  return (
+    <section className="pencil-cap-section">
+      <h3>{tr('描边')}</h3>
+      <div className="pencil-cap-choices" role="radiogroup" aria-label={tr('描边')}>
+        {pencilCapChoices.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={cap === value}
+            aria-label={tr(label)}
+            onClick={() => {
+              const pencil = editor.state.pencil
+              if ((pencil.cap ?? 'round') === value) return
+              editor.set({ pencil: { ...pencil, cap: value } })
+            }}
+          >
+            {tr(label)}
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}

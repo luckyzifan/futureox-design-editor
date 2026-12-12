@@ -74,7 +74,7 @@ test('unsupported root transforms and compositing are explicit errors, not silen
 test('root and descendants share presentation parsing without changing viewport mapping', () => {
   const source = readFileSync(new URL('./import-svg.ts', import.meta.url), 'utf8')
   assert.match(source, /const rootPresentation = svgRootPresentation\(root\)/)
-  assert.match(source, /const \{ style, inline, opacity, display \} = svgPresentation\(el, inherited\)/)
+  assert.match(source, /const \{ style, inline, opacity, display \} = svgPresentation\(el, inherited, classStyles\)/)
   assert.match(source, /visit\(e, frame\.children, rootPresentation\.style\)/)
   assert.match(source, /svgViewportTransform\(vb, frame\.width, frame\.height, root\.getAttribute\('preserveAspectRatio'\)\)/)
   assert.match(source, /doc\.nodes\[id\]\.transform = multiply\(m, doc\.nodes\[id\]\.transform\)/)

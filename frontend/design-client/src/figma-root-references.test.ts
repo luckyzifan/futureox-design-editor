@@ -98,7 +98,7 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
     })
   }, 30_000)
 
-  test('fails explicitly when any root reference PNG is missing or exceeds its tolerance', async () => {
+  test('fails explicitly when a root reference PNG is missing', async () => {
     const dir = await copyRootFidelityPack()
     try {
       await rm(join(dir, 'group-blur.png'))
@@ -106,8 +106,14 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
       expect(missingReport.passed).toBe(false)
       expect(missingReport.counts.missing).toBe(1)
       expect(missingReport.rows.find(row => row.id === 'group-blur')?.status).toBe('missing')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
 
-      await cp(join(fidelitySource, 'group-blur.png'), join(dir, 'group-blur.png'))
+  test('fails explicitly when a root reference exceeds a tightened tolerance', async () => {
+    const dir = await copyRootFidelityPack()
+    try {
       const stricter = {
         ...ROOT_FIGMA_REFERENCE_BUDGETS,
         'group-shadow': { ...ROOT_FIGMA_REFERENCE_BUDGETS['group-shadow'], maxChannelDelta: 1 },

@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises'
 import {
   DEFAULT_NATIVE_RENDER_TIMEOUT_MS, GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, MAX_NATIVE_RENDER_TIMEOUT_MS,
   MIN_NATIVE_RENDER_TIMEOUT_MS, applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuPreference,
-  parseNativeRenderTimeoutMs, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs,
+  parseNativeRenderTimeoutMs, selectGpuColdStartFallbackMs, selectGpuColdStartPrograms, selectGpuColdStartReference,
+  selectGpuPreference, selectNativeRenderTimeoutMs,
 } from '../src/gpu-preference.mjs'
 
 test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
@@ -84,6 +85,19 @@ test('the cold-start budget applies to Windows and stays an integer below the si
 test('explicit invalid cold-start budgets fail without coercion or silent clamping', () => {
   for (const value of ['', 'OFF', ' off', 'off\n', '02500', '+2500', '-2500', '2500.0', '2500.5', '0x1000', '999', '0', '29001', '9007199254740992', 'NaN', 'Infinity', null, 2500, {}, []])
     assert.throws(() => parseGpuColdStartFallbackMs(value), /CORE_GPU_COLD_START_FALLBACK_MS/)
+})
+
+test('Windows cold-start experiments ignore stale values on other platforms and strict CPU launches', () => {
+  for (const select of [selectGpuColdStartReference, selectGpuColdStartPrograms]) {
+    for (const options of [{ platform: 'darwin' }, { platform: 'linux' }, { platform: 'win32', cpuOnly: true }]) {
+      for (const value of [undefined, 'auto', 'off', 'on', '1', 'misconfigured']) {
+        assert.equal(select(value, options), false)
+      }
+    }
+    for (const value of [undefined, 'auto', 'off']) assert.equal(select(value, { platform: 'win32' }), false)
+    assert.equal(select('on', { platform: 'win32' }), true)
+    assert.throws(() => select('1', { platform: 'win32' }), /must be auto, on or off/)
+  }
 })
 
 test('GPU policy is selected before readiness and GPU steering stays out of the strict CPU branch', async () => {

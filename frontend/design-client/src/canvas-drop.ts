@@ -1,17 +1,17 @@
 import { allParents, apply, bounds, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
-import { kernelFillWorld, pickingGeometryEpoch } from './kernel/picking'
+import { kernelFillWorld } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
 import { canNestSketchRoots } from './sketch-sections'
 import { interactivePath } from './selection-hierarchy'
-import type { DesignDocument, DesignNode, Point } from './model'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
+import { immutableDocument } from './immutable-document'
+import { poseDocumentSource } from './pose-document'
 
-/** Margin-widened world AABB of one entry's local [0,w]x[0,h] box. `refs` pins
- * the exact node objects of the worldMatrix parent walk (self plus every
- * parent-map ancestor): document producers are copy-on-write, so changed
- * geometry always re-identifies its node and a matching chain proves the box.
- * The picking epoch folds in font/kernel environment switches. */
-type DropEntryBox = { epoch: object; refs: (DesignNode | undefined)[]; x0: number; y0: number; x1: number; y1: number }
-export type CanvasDropIndex = { document: string; page: string; parents: ParentMap; frames: { id:string; ancestors:string[]; box?: DropEntryBox }[] }
+export type CanvasDropIndex = { document: string; page: string; parents: ParentMap; frames: { id:string; ancestors:string[] }[] }
+const immutableIndexSources = new WeakMap<CanvasDropIndex, WeakRef<DesignDocument>>()
+type DropFrameGeometry = { world: Matrix; inv: Matrix }
+type DropFrameProof = DropFrameGeometry & { path: readonly DesignNode[] }
+const dropFrameProofs = new WeakMap<CanvasDropIndex['frames'][number], DropFrameProof>()
 /** A gesture fixes hierarchy eligibility. Geometry and visibility remain live:
  * moving layout children can resize their stationary parent frame. */
 export function createCanvasDropIndex(doc: DesignDocument, page: string, parents: ParentMap = allParents(doc)): CanvasDropIndex {
@@ -30,49 +30,56 @@ export function createCanvasDropIndex(doc: DesignDocument, page: string, parents
     ancestors.pop()
   }
   for (const id of doc.pages.find(p => p.id === page)?.children ?? []) visit(id)
-  return {document:doc.id,page,parents,frames:frames.reverse()}
+  const index = {document:doc.id,page,parents,frames:frames.reverse()}
+  if (immutableDocument(doc)) immutableIndexSources.set(index, new WeakRef(doc))
+  return index
 }
-/** Reject-only pre-cull: a point outside the margin-widened world AABB of the
- * frame's local rectangle also fails the exact local-box gate in the drop loop,
- * so skipping the entry keeps the returned frame bit-identical. Boxes are lazy
- * per entry and re-verified against the worldMatrix identity chain. Chains
- * beyond the worldMatrix depth limit never cache and never cull, so its exact
- * error still surfaces; non-finite boxes or points fail every comparison open. */
-function dropEntrySurvives(doc: DesignDocument, index: CanvasDropIndex, entry: CanvasDropIndex['frames'][number], point: Point): boolean {
-  const self = doc.nodes[entry.id]
-  if (!self) return true
-  const cached = entry.box
-  if (cached && cached.epoch === pickingGeometryEpoch() && cached.refs[0] === self) {
-    let at = 1, parent = index.parents.get(entry.id)
-    while (parent && doc.nodes[parent] && doc.nodes[parent] === cached.refs[at]) { at++; parent = index.parents.get(parent) }
-    // The walk ended exactly where worldMatrix's does: equal length proves the box.
-    if ((!parent || !doc.nodes[parent]) && at === cached.refs.length)
-      return !(point.x < cached.x0 || point.x > cached.x1 || point.y < cached.y0 || point.y > cached.y1)
+
+/** Reusing the frame list at release requires the same membership, node
+ * kinds and paint order. A privately produced pose can change only matrices.
+ * A mutable index source never acquires this proof by being frozen later. */
+export function releaseDropIndex(index: CanvasDropIndex | undefined, document: DesignDocument, page: string) {
+  if (!index || index.page !== page) return
+  const source = immutableIndexSources.get(index)?.deref()
+  if (source && (document === source || poseDocumentSource(source, document))) return index
+}
+
+function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, parents: ParentMap,
+  entry?: CanvasDropIndex['frames'][number]): DropFrameGeometry | undefined {
+  const saved = entry && dropFrameProofs.get(entry)
+  if (entry && saved) {
+    let id: string | undefined = node.id
+    let i = saved.path.length - 1
+    while (i >= 0 && id && doc.nodes[id] === saved.path[i]) {
+      id = parents.get(id)
+      i--
+    }
+    if (i < 0 && id === page && !doc.nodes[page]) return saved
+    dropFrameProofs.delete(entry)
   }
-  const refs: (DesignNode | undefined)[] = [self]
-  let at = 1, parent = index.parents.get(entry.id)
-  while (parent && doc.nodes[parent] && at < 65) { refs.push(doc.nodes[parent]); at++; parent = index.parents.get(parent) }
-  // Deeper than the worldMatrix depth limit: never cull, and cache nothing.
-  if (parent && doc.nodes[parent]) { entry.box = undefined; return true }
-  const world = worldMatrix(doc, entry.id, index.parents)
-  const box = bounds(boxPoints({x:0,y:0,width:self.width,height:self.height}).map(p=>apply(world,p)))
-  const margin = 1e-6 + 1e-9 * Math.max(1, Math.abs(box.x), Math.abs(box.y), Math.abs(box.x + box.width), Math.abs(box.y + box.height))
-  const widened: DropEntryBox = { epoch: pickingGeometryEpoch(), refs, x0: box.x - margin, y0: box.y - margin, x1: box.x + box.width + margin, y1: box.y + box.height + margin }
-  entry.box = widened
-  return !(point.x < widened.x0 || point.x > widened.x1 || point.y < widened.y0 || point.y > widened.y1)
+  const path = interactivePath(doc, page, node.id, false, parents)
+  if (!path.length || path.some(id => doc.nodes[id].instance || doc.nodes[id].instanceOrigin)) return
+  const world = worldMatrix(doc, node.id, parents)
+  const inv = inverse(world)
+  // The same frozen records and parent links prove visibility, eligibility and
+  // the exact ordered affine operations. A page ID must terminate both walks.
+  if (entry && immutableDocument(node) && !doc.nodes[page]) {
+    const records = path.map(id => doc.nodes[id])
+    if (records.every(immutableDocument)) dropFrameProofs.set(entry, { path: records, world, inv })
+  }
+  return { world, inv }
 }
+
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
- * full scene walk on every pointermove; it never caches camera-space pixels.
- * A reject-only world-box pre-cull skips entries whose local rectangle cannot
- * contain the point; the exact checks below stay the sole verdict. */
+ * full scene walk on every pointermove; it never caches camera-space pixels. */
 export function canvasDropFrame(doc: DesignDocument, page: string, roots: readonly string[], point: Point, force = false, index?: CanvasDropIndex,
   { pruneClippedRoots = false, allowOversize = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean } = {}): string | undefined {
-  const indexed=index?.document===doc.id&&index.page===page?index:createCanvasDropIndex(doc,page)
+  const gesture = index?.document === doc.id && index.page === page ? index : undefined
+  const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
   const sketchRoots = interfacePreference.getSnapshot().uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
-    if(!dropEntrySurvives(doc,indexed,entry,point))continue
     if (pruneClippedRoots) {
       // The painter-ordered index keeps each page root's entries consecutive.
       // Its own clip rejects every nested drop target outside it.
@@ -87,9 +94,10 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     const n=doc.nodes[entry.id]
     if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
     if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
-    const path=interactivePath(doc,page,n.id,false,parents)
-    if(!path.length || path.some(id=>doc.nodes[id].instance || doc.nodes[id].instanceOrigin))continue
-    const world=worldMatrix(doc,n.id,parents),inv=inverse(world),local=apply(inv,point)
+    const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)
+    if (!geometry) continue
+    const { world, inv } = geometry
+    const local = apply(inv, point)
     if(local.x<0||local.y<0||local.x>n.width||local.y>n.height)continue
     if(!kernelFillWorld(n,point,world,1))continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
@@ -111,7 +119,18 @@ export function canvasMoveKeepsContainer(doc:DesignDocument,id:string,force:bool
   const parent=doc.nodes[parents.get(id)!]
   return !force && !!parent && parent.kind!=='frame' && parent.kind!=='section'
 }
-export function insideParentFrame(doc: DesignDocument,id:string,point:Point,parents:ParentMap=allParents(doc)):boolean {
-  const frame=containingFrame(doc,id,parents)
-  return !!frame&&kernelFillWorld(doc.nodes[frame],point,worldMatrix(doc,frame,parents),1)
+/** The pointer and source geometry are fixed for one sample. Siblings share
+ * the same frame fill test, even when nested in different groups. */
+export function insideParentFrame(doc: DesignDocument, selection: string | readonly string[], point: Point,
+  parents: ParentMap = allParents(doc)): boolean {
+  const ids = typeof selection === 'string' ? [selection] : selection
+  const tested = ids.length > 1 ? new Set<string>() : undefined
+  for (const id of ids) {
+    const frame = containingFrame(doc, id, parents)
+    if (!frame) return false
+    if (tested?.has(frame)) continue
+    if (!kernelFillWorld(doc.nodes[frame], point, worldMatrix(doc, frame, parents), 1)) return false
+    tested?.add(frame)
+  }
+  return true
 }

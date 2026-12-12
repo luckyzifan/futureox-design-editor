@@ -1,9 +1,14 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { exportDesignCode } from './automation/export'
+import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 
+/** Bounded selection-scoped CSS preview shown in Figma Dev Mode. The
+ * workspace clipboard is a host capability: design-app:// windows deny the
+ * browser clipboard API, so the desktop bridge is tried first and the web
+ * fallback is kept for tabs. */
 export function DevInspector({ editor, document, page, selection, locale }: {
   editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string
 }) {
@@ -15,6 +20,12 @@ export function DevInspector({ editor, document, page, selection, locale }: {
   const handoff = layers.filter(devStatusApplies)
   const marked = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed')
   const locked = handoff.some(layer => devStatusLocked(document, layer.id))
+  const generate = useCallback(() => {
+    if (!selection.length) { setCode(''); setMessage(''); return }
+    try { setCode(exportDesignCode(document, { pageId: page, nodeIds: selection }).css); setMessage('') }
+    catch (error) { setCode(''); setMessage(error instanceof Error ? error.message : String(error)) }
+  }, [document, page, selection])
+  useEffect(() => { generate() }, [generate])
   if (!layers.length) return <div className="dev-inspector">
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
   </div>
@@ -57,13 +68,22 @@ export function DevInspector({ editor, document, page, selection, locale }: {
     </section>)}
     <section aria-label="CSS">
       <h3>CSS</h3>
-      <button type="button" onClick={() => {
-        try { setCode(exportDesignCode(document, { pageId: page, nodeIds: selection }).css); setMessage('') }
-        catch (error) { setCode(''); setMessage(error instanceof Error ? error.message : String(error)) }
-      }}>{en ? 'Generate CSS' : '生成 CSS'}</button>
+      <button type="button" onClick={generate}>{en ? 'Generate CSS' : '生成 CSS'}</button>
       {code && <>
         <pre aria-label={en ? 'Generated CSS' : '生成的 CSS'}>{code}</pre>
         <button type="button" onClick={async () => {
+          const clipboard = desktopBridge()?.clipboard
+          if (clipboard) {
+            try {
+              const result = await clipboard.write({ text: code })
+              if (result.status === 'ok') setMessage(en ? 'CSS copied' : '已复制 CSS')
+              else setMessage(result.status === 'cancelled' ? (en ? 'Copy cancelled' : '已取消复制') : result.message)
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+            return
+          }
+          if (!navigator.clipboard?.writeText) { setMessage(en ? 'Clipboard unavailable' : '无法访问剪贴板'); return }
           try {
             await navigator.clipboard.writeText(code)
             setMessage(en ? 'CSS copied' : '已复制 CSS')

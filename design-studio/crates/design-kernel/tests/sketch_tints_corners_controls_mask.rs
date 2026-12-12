@@ -395,7 +395,23 @@ fn sketch_smooth_corners_import_render_and_round_trip_without_corrupting_v1_circ
     let layers = page["layers"].as_array().unwrap();
     let circular_out = layers.iter().find(|l| l["name"] == "CircularV1").unwrap();
     assert!(circular_out.get("pointRadiusBehaviour").is_none());
-    assert!(circular_out["style"].get("corners").is_none());
+    assert_eq!(circular_out["style"]["corners"], json!({
+        "_class": "MSImmutableStyleCorners", "style": 0, "radii": [24.0],
+        "smoothing": 0.0, "prefersConcentric": false
+    }));
+    assert_eq!(circular_out["isClosed"], true);
+    assert_eq!(circular_out["fixedRadius"], 24.0);
+    assert!(circular_out["points"].as_array().unwrap().iter().all(|p| p["cornerRadius"] == 24.0));
+    let mut independent = doc.clone();
+    independent.nodes.get_mut("CIRCULAR-V1").unwrap().radii = [1., 0., 6., 3.];
+    let varied = exported_page(&independent);
+    let rect = varied["layers"].as_array().unwrap().iter().find(|l| l["name"] == "CircularV1").unwrap();
+    assert_eq!(rect["style"]["corners"]["radii"], json!([1., 0., 6., 3.]));
+    assert_eq!(rect["fixedRadius"], 0.0);
+    assert_eq!(rect["isClosed"], true);
+    for i in 0..4 {
+        assert_eq!(rect["points"][i]["cornerRadius"], rect["style"]["corners"]["radii"][i]);
+    }
 
     let smooth_out = layers.iter().find(|l| l["name"] == "SmoothV1").unwrap();
     assert_eq!(smooth_out["pointRadiusBehaviour"], 2);

@@ -150,7 +150,7 @@ impl RecoveryStore {
             Err(error)
                 if matches!(
                     error.code,
-                    "INVALID_PATH" | "NOT_FOUND" | "DOCUMENT_TOO_LARGE"
+                    "INVALID_PATH" | "NOT_FOUND" | futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
                 ) =>
             {
                 return Ok(None);
@@ -312,7 +312,7 @@ impl RecoveryStore {
                 document,
             },
             recovery_byte_limit(),
-            "DOCUMENT_TOO_LARGE",
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
         )?;
         entry.warning =
             storage::atomic_write(&path, &record, old.as_deref(), recovery_byte_limit())?;

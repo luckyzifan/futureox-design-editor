@@ -19,7 +19,7 @@ function fixture(){
   for(const x of [10,60]){const n=node('rectangle',x,10,40,30);doc.nodes[n.id]=n;frame.children.push(n.id)}
   const editor=new Editor(doc);editors.push(editor);editor.select([frame.id])
   const slots:any[]=[];let cursor=0
-  const hooks={useSyncExternalStore(_subscribe:any,snapshot:()=>any){cursor++;return snapshot()},useState(initial:any){const i=cursor++;if(!(i in slots))slots[i]=initial;return [slots[i],(v:any)=>slots[i]=v]}}
+  const hooks={useEffect(){cursor++},useSyncExternalStore(_subscribe:any,snapshot:()=>any){cursor++;return snapshot()},useState(initial:any){const i=cursor++;if(!(i in slots))slots[i]=initial;return [slots[i],(v:any)=>slots[i]=v]}}
   const render=()=>{cursor=0;const internals=(React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,old=internals.H;internals.H=hooks;try{return LayoutPanel({editor,node:editor.state.doc.nodes[frame.id],ids:[frame.id]})}finally{internals.H=old}}
   const button=(label:string)=>find(render(),v=>v.type==='button'&&text(v)===label)
   return{editor,frame,render,button}

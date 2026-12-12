@@ -93,6 +93,31 @@ test('a parked shrink is published before the immediate pan and the retained pic
   editor.dispose()
 })
 
+test('only the pan commit of a parked-zoom + pan pair takes a lighter flush; the zoom flush keeps its own', () => {
+  const active = harness()
+  const shrunk = { x: 25, y: 20, zoom: 0.5 }
+  const panned = { x: 85, y: 20, zoom: 0.5 }
+  const published: CanvasCamera[] = []
+  const zoomFlush = vi.fn((run: () => void) => { run(); published.push({ ...active.editor.state.view }) })
+  const panFlush = vi.fn((run: () => void) => { run(); published.push({ ...active.editor.state.view }) })
+  scheduleCanvasView(active.editor, shrunk, zoomFlush)
+  // The camera-free canvas shell passes a plain call for the pan commit only.
+  scheduleCanvasView(active.editor, panned, zoomFlush, true, panFlush)
+  expect(published).toEqual([shrunk, panned])
+  expect(zoomFlush).toHaveBeenCalledTimes(1)
+  expect(panFlush).toHaveBeenCalledTimes(1)
+  expect(active.editor.state.view).toEqual(panned)
+  active.editor.dispose()
+  // Without the argument the pan commit keeps the caller's flush, as before.
+  const legacy = harness()
+  const flush = vi.fn((run: () => void) => run())
+  scheduleCanvasView(legacy.editor, shrunk, flush)
+  scheduleCanvasView(legacy.editor, panned, flush)
+  expect(flush).toHaveBeenCalledTimes(2)
+  expect(legacy.editor.state.view).toEqual(panned)
+  legacy.editor.dispose()
+})
+
 test('coalesced same-zoom samples slide the accepted bitmap and stage before the next frame', () => {
   const dom = new JSDOM('<div data-testid="canvas"><div id="host"><canvas></canvas></div><svg class="stage"></svg></div>', { url: 'http://localhost/' })
   worlds.push(dom)

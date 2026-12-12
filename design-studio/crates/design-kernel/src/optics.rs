@@ -448,51 +448,126 @@ fn edge_factors_share_center(offset: [f32; 2], params: [f32; 4], dispersion: f32
     })
 }
 
+#[inline]
+fn dispersion_phase(tap: usize, captured_sdr: bool) -> f32 {
+    if captured_sdr {
+        // The last phase is one float above .5, so its measured weight is
+        // slightly negative. Clamping it changes the mean.
+        (tap as f32).mul_add(1_f32 / 7., -0.5)
+    } else {
+        tap as f32 * (1_f32 / 7.) - 0.5
+    }
+}
+
+#[inline]
+fn dispersion_factors(phase: f32, dispersion: f32) -> [f32; 3] {
+    [
+        1. + (phase + 0.5) * dispersion,
+        1. + phase * dispersion,
+        1. + (phase - 0.5) * dispersion,
+    ]
+}
+
+// A spectral ray contributes one color channel and alpha. Keep the
+// original tap order and the two existing accumulation/normalization rules.
+fn disperse(
+    dispersion: f32,
+    captured_sdr: bool,
+    ray: impl Fn(f32, usize) -> [f32; 2],
+) -> Pixel {
+    let mut sum = [0_f32; 4];
+    let mut weight_sum = 0_f32;
+    for tap in 0..8 {
+        let phase = dispersion_phase(tap, captured_sdr);
+        let weight = 1. - (phase * 2.).abs();
+        let factors = dispersion_factors(phase, dispersion);
+        let [r, ar] = ray(factors[0], 0);
+        let [g, ag] = ray(factors[1], 1);
+        let [b, ab] = ray(factors[2], 2);
+        let value = [r, g, b, ar.max(ag).max(ab)];
+        for c in 0..4 {
+            sum[c] = if captured_sdr {
+                value[c].mul_add(weight, sum[c])
+            } else {
+                sum[c] + value[c] * weight
+            };
+        }
+        weight_sum += weight;
+    }
+    Pixel(if captured_sdr {
+        let reciprocal = 1_f32 / weight_sum;
+        sum.map(|v| v * reciprocal)
+    } else {
+        sum.map(|v| v / weight_sum)
+    })
+}
+
+#[inline]
+fn illuminate(mut pixel: Pixel, light: f32) -> Pixel {
+    for channel in &mut pixel.0[..3] {
+        *channel += light;
+    }
+    pixel
+}
+
 fn shade(
     params: [f32; 4],
     dispersion: f32,
     captured_sdr: bool,
     ray: impl Fn(f32) -> Pixel,
 ) -> Pixel {
-    let mut pixel = if dispersion < 0.001 {
+    let pixel = if dispersion < 0.001 {
         ray(1.)
     } else {
-        let mut sum = [0_f32; 4];
-        let mut weight_sum = 0_f32;
-        for tap in 0..8 {
-            let t = if captured_sdr {
-                // The last phase is one float above .5, so its measured
-                // weight is slightly negative. Clamping it changes the mean.
-                (tap as f32).mul_add(1_f32 / 7., -0.5)
-            } else {
-                tap as f32 * (1_f32 / 7.) - 0.5
-            };
-            let weight = 1. - (t * 2.).abs();
-            let r = ray(1. + (t + 0.5) * dispersion);
-            let g = ray(1. + t * dispersion);
-            let b = ray(1. + (t - 0.5) * dispersion);
-            let value = [r.0[0], g.0[1], b.0[2], r.0[3].max(g.0[3]).max(b.0[3])];
-            for c in 0..4 {
-                sum[c] = if captured_sdr {
-                    value[c].mul_add(weight, sum[c])
-                } else {
-                    sum[c] + value[c] * weight
-                };
-            }
-            weight_sum += weight;
-        }
-        Pixel(if captured_sdr {
-            let reciprocal = 1_f32 / weight_sum;
-            sum.map(|v| v * reciprocal)
-        } else {
-            sum.map(|v| v / weight_sum)
+        disperse(dispersion, captured_sdr, |factor, channel| {
+            let pixel = ray(factor).0;
+            [pixel[channel], pixel[3]]
         })
     };
-    for c in 0..3 {
-        pixel.0[c] += params[2];
-    }
-    pixel
+    illuminate(pixel, params[2])
 }
+
+#[inline]
+fn ray_delta(offset: [f32; 2], params: [f32; 4], factor: f32) -> [f32; 2] {
+    std::array::from_fn(|i| offset[i] + params[i] * factor)
+}
+
+// Read a fully contained 2x2 footprint using one bounds check. At the
+// capture boundary each missing neighbor still contributes transparent black.
+#[inline]
+fn sample_linear_spectral_ray(
+    backdrop: &Surface,
+    x: i32,
+    y: i32,
+    delta: [f32; 2],
+    channel: usize,
+) -> [f32; 2] {
+    let [dx, dy] = delta.map(f32::floor);
+    let [u, v] = [delta[0] - dx, delta[1] - dy];
+    let [ix, iy] = [x + dx as i32, y + dy as i32];
+    let rect = backdrop.rect;
+    let taps = if let Some(top) = rect.index(ix, iy)
+        && ix + 1 < rect.right()
+        && iy + 1 < rect.bottom()
+    {
+        let bottom = top + rect.w as usize;
+        [
+            backdrop.pixels[top],
+            backdrop.pixels[top + 1],
+            backdrop.pixels[bottom],
+            backdrop.pixels[bottom + 1],
+        ]
+    } else {
+        [
+            backdrop.at(ix, iy),
+            backdrop.at(ix + 1, iy),
+            backdrop.at(ix, iy + 1),
+            backdrop.at(ix + 1, iy + 1),
+        ]
+    };
+    [channel, 3].map(|c| crate::sampling::bilinear(taps.map(|p| p.0[c]), u, v))
+}
+
 fn encode(pixel: Pixel) -> Pixel {
     Pixel(
         pixel
@@ -565,8 +640,7 @@ pub(crate) fn render_region_with_raster(
             let inside = reuse_interior && certified.as_ref().is_some_and(|field| field.interior.index(x, y).is_some());
             let params = if inside { certified.as_ref().expect("certified interior").value } else { geometry.at(x, y, glass) };
             let ray = |factor: f32| {
-                let delta: [f32; 2] =
-                    std::array::from_fn(|i| geometry.offset[i] + params[i] * factor);
+                let delta = ray_delta(geometry.offset, params, factor);
                 if linear {
                     return crate::material::sample(backdrop, x, y, delta, true);
                 }
@@ -600,6 +674,12 @@ pub(crate) fn render_region_with_raster(
                 // is still evaluated per pixel.
                 let once = ray(1.);
                 shade(params, dispersion, false, |_| once)
+            } else if linear && dispersion >= 0.001 {
+                let pixel = disperse(dispersion, false, |factor, channel| {
+                    let delta = ray_delta(geometry.offset, params, factor);
+                    sample_linear_spectral_ray(backdrop, x, y, delta, channel)
+                });
+                illuminate(pixel, params[2])
             } else {
                 shade(params, dispersion, false, ray)
             };
@@ -613,33 +693,127 @@ pub(crate) fn render_region_with_raster(
     Ok(result)
 }
 
+// Each integer ray origin is monotone in the factor on each axis. If
+// both extreme footprints intersect the capture domain, their clipped
+// union contains every intermediate footprint and attains all four sides.
+// When an endpoint misses the domain, the intermediate intersections are
+// required because clipping a diagonal's full bounds can invent pixels.
+#[inline]
+fn dispersion_input_bounds(
+    factors: &[[f32; 3]; 8],
+    ray_bounds: impl Fn(f32) -> Rect,
+) -> Rect {
+    let first = ray_bounds(factors[0][2]);
+    let last = ray_bounds(factors[7][0]);
+    if !first.empty() && !last.empty() {
+        return first.union(last);
+    }
+    factors
+        .iter()
+        .flatten()
+        .fold(Rect::default(), |bounds, factor| {
+            bounds.union(ray_bounds(*factor))
+        })
+}
+
 /// Exact integer sample coverage, including every dispersion ray and all four
 /// bilinear neighbours. Reuse shading's factor sequence, not a halo estimate.
 pub(crate) fn input_region(
-    basis: Rect, output: Rect, shape: GlassShape, matrix: Transform,
-    glass: &GlassParameters, sample: Option<usize>,
+    basis: Rect,
+    output: Rect,
+    shape: GlassShape,
+    matrix: Transform,
+    glass: &GlassParameters,
+    sample: Option<usize>,
 ) -> Result<Rect, String> {
     let geometry = Geometry::with_raster(basis, shape, matrix, glass, sample, false)?;
-    let bounds = std::cell::Cell::new(Rect::new(0, 0, 0, 0));
+    let mut bounds = Rect::default();
     let dispersion = glass.chromatic_aberration();
+    let factors = std::array::from_fn(|tap| {
+        dispersion_factors(dispersion_phase(tap, false), dispersion)
+    });
     for y in output.y..output.bottom() {
         for x in output.x..output.right() {
             let params = geometry.at(x, y, glass);
-            let include = |factor: f32| {
-                let delta: [f32; 2] = std::array::from_fn(|i| geometry.offset[i] + params[i] * factor);
-                let ix = x + delta[0].floor() as i32;
-                let iy = y + delta[1].floor() as i32;
-                bounds.set(bounds.get().union(Rect::new(ix, iy, 2, 2).intersect(basis)));
-                Pixel::default()
+            let ray_bounds = |factor| {
+                let [dx, dy] = ray_delta(geometry.offset, params, factor);
+                let ix = x + dx.floor() as i32;
+                let iy = y + dy.floor() as i32;
+                Rect::new(ix, iy, 2, 2).intersect(basis)
             };
-            if dispersion < 0.001 || (params[0] == 0. && params[1] == 0.) {
-                include(1.);
+            let pixel_bounds = if dispersion < 0.001 || (params[0] == 0. && params[1] == 0.) {
+                ray_bounds(1.)
             } else {
-                shade(params, dispersion, false, include);
+                dispersion_input_bounds(&factors, ray_bounds)
+            };
+            bounds = bounds.union(pixel_bounds);
+        }
+    }
+    Ok(bounds)
+}
+
+#[cfg(test)]
+mod spectral_ray_tests {
+    use super::*;
+
+    #[test]
+    fn clipped_dispersion_bounds_match_all_rays() {
+        let basis = Rect::new(-11, -7, 23, 18);
+        let mut crossed_domain = false;
+        for dispersion in [0.001, 0.058, 0.2] {
+            let factors = std::array::from_fn(|tap| {
+                dispersion_factors(dispersion_phase(tap, false), dispersion)
+            });
+            for [dx, dy] in [[0., 0.], [8.25, -3.5], [-15.7, 8.9], [29.1, -16.6], [-25.2, -36.]] {
+                for y in -40..35 {
+                    for x in -42..36 {
+                        let ray_bounds = |factor| {
+                            let [dx, dy] = ray_delta([0.125, -0.375], [dx, dy, 0., 0.], factor);
+                            Rect::new(x + dx.floor() as i32, y + dy.floor() as i32, 2, 2)
+                                .intersect(basis)
+                        };
+                        let reference = factors.iter().flatten().fold(Rect::default(), |bounds, factor| {
+                            bounds.union(ray_bounds(*factor))
+                        });
+                        if ray_bounds(factors[0][2]).empty()
+                            && ray_bounds(factors[7][0]).empty()
+                            && !reference.empty()
+                        {
+                            crossed_domain = true;
+                        }
+                        assert_eq!(
+                            dispersion_input_bounds(&factors, ray_bounds),
+                            reference,
+                            "({x},{y}) displacement {dx},{dy} dispersion {dispersion}",
+                        );
+                    }
+                }
+            }
+        }
+        assert!(crossed_domain, "an intermediate ray must be able to enter the capture");
+    }
+
+    #[test]
+    fn linear_spectral_ray_matches_the_full_color_sampler_bits() {
+        let rect = Rect::new(-6, 12, 11, 9);
+        let mut backdrop = Surface::new(rect).unwrap();
+        for (i, p) in backdrop.pixels.iter_mut().enumerate() {
+            p.0 = std::array::from_fn(|c| ((i * 93 + c * 19) % 512) as f32 / 257. - 0.375);
+        }
+        backdrop.pixels[2] = Pixel([-0., 0., 0.625, 1.]);
+        backdrop.pixels[3] = backdrop.pixels[2];
+        for y in rect.y - 1..=rect.bottom() {
+            for x in rect.x - 1..=rect.right() {
+                for delta in [[0., -0.], [0.125, 0.75], [-0.375, 1.], [4.5, -2.25], [f32::NAN, 0.]] {
+                    let reference = crate::material::sample(&backdrop, x, y, delta, true).0;
+                    for channel in 0..3 {
+                        let actual = sample_linear_spectral_ray(&backdrop, x, y, delta, channel);
+                        assert_eq!(actual.map(f32::to_bits), [reference[channel], reference[3]].map(f32::to_bits));
+                    }
+                }
             }
         }
     }
-    Ok(bounds.get())
 }
 
 /// Colour remains local to each backend. This entry replays the verified

@@ -403,3 +403,66 @@ test('scene cancellation uses the reserved control slot without admitting a nint
     if (cleanupFailure) throw cleanupFailure
   }
 })
+
+test('multipart completion uses the total size, preserves order and drains on close', async () => {
+  const fixture = fake({ respond: false })
+  let release
+  const blocking = new Promise(resolve => { release = resolve })
+  const seen = []
+  const sqliteCodec = { async decodeResponse(parts) {
+    assert.ok(Array.isArray(parts))
+    assert.equal(parts.length, 2)
+    const response = JSON.parse(Buffer.concat(parts))
+    seen.push('worker')
+    await blocking
+    return { response }
+  } }
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, sqliteCodec })
+  const first = client.request('health', {}).then(r => { seen.push('first'); return r })
+  const next = client.request('health', {}).then(r => { seen.push('second'); return r })
+  const [id, second] = [...client.pending.keys()]
+  const payload = Buffer.from(JSON.stringify({ id, result: 'x'.repeat(32768) }))
+  for (const offset of [0, payload.length - 1]) {
+    const data = payload.subarray(offset, offset ? payload.length : payload.length - 1).toString('base64')
+    client.enqueueLine(Buffer.from(JSON.stringify({ desktopChunk: { version: 1, id, total: payload.length, offset, data } })))
+  }
+  client.enqueueLine(Buffer.from(JSON.stringify({ id: second, result: 'ok' })))
+  assert.deepEqual(seen, ['worker'])
+  assert.equal(fixture.process.stdout.isPaused(), true)
+  fixture.process.emit('close', 0, null)
+  release()
+  assert.equal((await first).length, 32768)
+  assert.equal(await next, 'ok')
+  assert.deepEqual(seen, ['worker', 'first', 'second'])
+  await client.stop()
+})
+
+test('an invalid multipart response cannot publish a queued success', async () => {
+  const fixture = fake({ respond: false })
+  const sqliteCodec = { decodeResponse: async () => { throw Error('invalid') } }
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, sqliteCodec })
+  const one = client.request('health', {})
+  const two = client.request('health', {})
+  const [id, second] = [...client.pending.keys()]
+  const data = Buffer.alloc(32768, 97).toString('base64')
+  client.enqueueLine(Buffer.from(JSON.stringify({ desktopChunk: { version: 1, id, total: 32768, offset: 0, data } })))
+  client.enqueueLine(Buffer.from(JSON.stringify({ id: second, result: 'ok' })))
+  await Promise.all([one, two].map(p => assert.rejects(p, { code: 'BACKEND_UNAVAILABLE' })))
+  await client.stop()
+})
+
+test('cold-start grace ends on the first reply and cannot be extended by request fields', async t => {
+  const fixture = fake({ respond: false })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 30_000, startupTimeoutMs: 150_000 })
+  const health = client.request('health')
+  const [id] = client.pending.keys()
+  t.mock.timers.tick(98_000)
+  assert.equal(client.pending.size, 1)
+  client.applyResponse({ id, result: { protocolVersion: 1 } })
+  assert.equal((await health).protocolVersion, 1)
+  const later = assert.rejects(client.request('health', { startupTimeoutMs: 150_000 }), { code: 'BACKEND_TIMEOUT' })
+  t.mock.timers.tick(30_000)
+  await later
+  assert.equal(await client.stop(), true)
+})

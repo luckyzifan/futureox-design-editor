@@ -26,7 +26,7 @@ function Confirmation({prompt,close}:{prompt:SketchDetachPrompt;close:()=>void})
       <p className="dialog-status-note">{prompt.body}</p>
       <div className="sketch-dialog-actions">
         <button ref={cancel} className="dialog-btn" onClick={close}>{en?'Cancel':'取消'}</button>
-        <button className="dialog-btn primary" onClick={()=>{ close(); prompt.remove() }}>{en?'Remove':'移除'}</button>
+        <button className="dialog-btn primary" onClick={()=>{ close(); prompt.remove() }}>{prompt.confirm ?? (en?'Remove':'移除')}</button>
       </div>
     </section>
   </div>,document.body)

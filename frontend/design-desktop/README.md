@@ -2,7 +2,7 @@
 
 Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. The desktop starts in local mode and can connect to the separately maintained collaboration service from Settings.
 
-Open `.fd` for the native editable document. The file menu imports Sketch, FIG, SVG and PDF with format-specific reporting. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
+Open `.fd` for the native editable document. The file menu opens native `.fd` and JSON documents. Its import entry accepts Sketch, FIG, SVG, SVGZ, and PDF files and reports format-specific results. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
 
 ## Develop and test
 
@@ -158,6 +158,14 @@ compiler:
   Dawn stack translates WGSL through Tint to HLSL and compiles it with its own
   DX compiler and the display driver.
 
+Two further Rust-side switches are diagnostics/throughput opt-ins and stay off by
+default. `FUTUREOX_GPU_TIMESTAMPS=1` requests timestamp queries when the adapter
+supports them and prints one bounded `gpu_timings encode_us=… copy_us=… readback_us=…`
+line; without support it logs `gpu_timings unavailable=adapter` once.
+`FUTUREOX_PIPELINED_READBACK=1` overlaps the next band's GPU copy with the current
+band's CPU mapping when a frame needs multiple readback bands. Neither switch
+changes returned pixels, and an unset value keeps the previous code path exactly.
+
 The budget below is measured on the browser canvas path. On a cold program cache
 the first program took 74–155 s in the measured runs, and four programs of the
 first frame did not finish within eight minutes. The canvas worker is silent
@@ -196,6 +204,45 @@ Chromium's larger shader cache for compiled programs. `auto`, `off`, and an
 unset value keep Chromium's normal cache policy. The setting applies before
 the first window and respects an explicit Chromium feature disable.
 
+### Refresh-rate-aware tile frame budget
+
+The background tile fill scheduler paces off-screen rasterizations with a
+per-frame time budget. The host owns this budget: the main process reads the
+refresh rate of the display that owns the editor window
+(`screen.getDisplayMatching(window.getBounds()).displayFrequency`) and
+forwards it to the preload as `--desktop-display-frequency=<Hz>` (integer,
+1–1000; unknown or out-of-range values are not forwarded). The renderer
+derives `min(16 ms, 1000/Hz)` from it, so a 60 Hz display keeps the exact
+16 ms product default while 120 Hz paces to ~8.33 ms. When the window moves
+to another display, or a display's metrics change, the host re-sends the
+validated frequency over the `design-desktop:display-frequency` channel; the
+next fill uses it. Renderer storage, documents and render requests can never
+set this budget, and a web (non-Electron) host always keeps the 16 ms
+default.
+
+For A/B measurement the derived value can be pinned at launch:
+
+```sh
+CORE_TILE_FRAME_BUDGET_MS=8 npm start    # pin 8 ms instead of the derivation
+CORE_TILE_FRAME_BUDGET_MS=auto npm start # keep the refresh-rate derivation
+```
+
+The value accepts `auto` (or unset) or a decimal integer from 1 through 34 ms;
+invalid values fail with a clear launch error. This is a measurement pin only:
+it changes scheduling pace, never pixels, and exports, PNG, readback and
+reference output do not pass through it.
+
+Navigation refinement reuses the same host-reported frequency: the burst
+budget for exact-screen-density tile turns is one display frame clamped to
+[4, 16] ms, so a 144 Hz panel no longer runs a 16 ms burst across 2–3 of its
+6.9 ms frames, and hosts that report no frequency keep the exact 16 ms
+default. While `CORE_RENDER_DIAGNOSTICS` is on (the existing switch that owns
+the frame measurements), a small fixed HUD in the lower-right corner shows the
+software rAF cadence, the UI frame-interval P95 and the input-to-present P95;
+those are bounded observation numbers, not the physical display rate, and
+they carry no document or node identity. With the switch off the HUD renders
+nothing and no extra sampling runs.
+
 ## Native render loop (design-render serve mode)
 
 `bun run build` also compiles `futureox-design-gpu`'s `design-render` binary, stages it
@@ -232,18 +279,28 @@ to every `native-render:load/frame/stats` request and only decides when the host
 stops waiting and retires the sidecar. It changes no pixel and never relaxes an
 export, readback or reference path.
 
+### Native frame protocol
+
+The desktop bridge and `design-render --serve` default to `frb1`. Send one JSON
+line per command with a stable session (1–64 ASCII letters, digits or hyphens)
+and an increasing positive safe integer `id`. Each reply starts with `FRB1`
+and two little-endian u32 lengths for UTF-8 JSON metadata and raw RGBA8 pixels.
+Metadata echoes the session and id. Control replies have no pixels. Frames
+carry at most 48 MiB of pixels and 64 KiB of metadata.
+
+For legacy JSON lines with Base64 pixels, set `CORE_NATIVE_RENDER_PROTOCOL=json`
+in the desktop host or pass `--serve-protocol json` to the CLI. Unknown protocol
+names fail at startup. Neither protocol changes the selected rendering backend.
+
 ### Experimental frame slot transport
 
-`CORE_FRAME_TRANSPORT=shm` is an experimental, host-owned opt-in that is off by
-default; unset and every other value keep the current behaviour. It is a
-file-backed slot rather than a cross-process `mmap`: the renderer crate forbids
-unsafe code and memmap2's file mappings are unsafe constructors. The win is
-removing the per-frame stdout pipe and JSON base64 hop, not zero-copy pixels. It applies only
-when the bridge also runs the correlated `frb1` protocol
-(`CORE_NATIVE_RENDER_PROTOCOL=frb1`); under `json` it is ignored with one warning.
+Set `CORE_FRAME_TRANSPORT=shm` to move FRB1 pixel data from stdout to a
+host-owned file. This experiment is off by default. The renderer uses safe
+file I/O through the OS cache. Under legacy JSON the host ignores the setting
+and warns once.
 
 ```sh
-CORE_NATIVE_RENDER_PROTOCOL=frb1 CORE_FRAME_TRANSPORT=shm npm start
+CORE_FRAME_TRANSPORT=shm npm start
 ```
 
 For each spawn the host creates a `futureox-shm-*` directory under the OS temp

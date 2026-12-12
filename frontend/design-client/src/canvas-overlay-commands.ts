@@ -2,10 +2,11 @@ import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { apply, type SceneEntry } from './geometry'
 import { DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_TEXT, spacingDiagram, type Measurement, type SpacingPill } from './canvas-measurements'
 import { selectionSizeLabel } from './selection-size-label'
+import { selectionOutlineMembers } from './selection-outline'
 import { SELECTION_BLUE, SIZE_PILL_TEXT, SKETCH_SELECTION } from './selection-blue'
 import type { CanvasLabel } from './kernel/gpu/canvas-labels'
 import type { CanvasOverlay } from './kernel/gpu/canvas-overlay'
-import { fitFrameTitle, frameChromeLabel, FRAME_TITLE_SIZE } from './page-frame-chrome'
+import { COMPONENT_SET_PURPLE, fitFrameTitle, frameChromeLabel, FRAME_TITLE_SIZE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import type { UiMode } from './interface-preference'
 import { dormantVariantSet } from './sketch-variants'
 
@@ -34,6 +35,7 @@ export type CanvasOverlayInputs = {
   directMeasurement?: { lines: Measurement[]; pills: SpacingPill[] } | null
   zoom?: number
   uiMode?: UiMode
+  alignmentReference?: string | null
 }
 
 /** One command producer for Canvas and capture-ownership tests. Geometry is
@@ -44,7 +46,7 @@ export type CanvasOverlayInputs = {
  * Never infer that two targets are equivalent from their endpoints alone. */
 export { selectionChromeChipWidth } from './canvas-measurements'
 
-export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlayContext {
+export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMembers?: ReturnType<typeof selectionOutlineMembers>): CanvasOverlayContext {
   const { document, selected, owners, frameTitles, localSelection, selectionCorners, selectionBox, measurementTarget } = input
   const showSelection = !!selected.length && !['vector','width','pencil','brush','marker','washi-tape'].includes(input.tool)
   const selectedIds = new Set(showSelection ? selected.map(entry => entry.id) : [])
@@ -66,8 +68,12 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   })
   const titleIdentity = labels.map(label => [label.owners, label.text, label.color, label.kind, label.chip])
   const uiMode = input.uiMode ?? 'figma'
-  const selectionIdentity = showSelection ? [owners, input.canTransform, uiMode] : null
   const single = showSelection && selected.length === 1 ? document.nodes[selected[0].id] : undefined
+  const selectionChrome = uiMode !== 'sketch' && single?.componentSet ? 'component-set'
+    : uiMode !== 'sketch' && single?.mask ? 'mask' : undefined
+  const selectionIdentity = showSelection
+    ? [owners, input.canTransform, uiMode, selectionChrome ?? '', ...(uiMode === 'sketch' && selected.length > 1 && input.alignmentReference ? [input.alignmentReference] : [])]
+    : null
   const selectionName = single?.name ?? ''
   const targetIdentity = measurementTarget ? [measurementTarget.id, measurementTarget.bounds.x, measurementTarget.bounds.y,
     measurementTarget.bounds.width, measurementTarget.bounds.height] : null
@@ -93,24 +99,31 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   // uiIdentity so retained move/rotate/scale captures preserve release ownership.
   const measurementZoom = measurementTarget && !direct ? Math.round(zoom * 100) / 100 : 0
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
-  const uiIdentity = JSON.stringify([6, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
+  const uiIdentity = JSON.stringify([7, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
-  const chromeHoldIdentity = JSON.stringify([6, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
+  const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([7, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
   if(sizeText) labels.push({anchor:{x:selectionBox.x+selectionBox.width/2,y:selectionBox.y+selectionBox.height},offset:{x:0,y:21},
     text:sizeText,size:10,color:SIZE_PILL_TEXT,centered:true,kind:'selection-size',frame:'accent',
-    accent:uiMode==='sketch'?SKETCH_SELECTION:SELECTION_BLUE,owners})
+    accent:selectionChrome==='component-set'?COMPONENT_SET_PURPLE:selectionChrome==='mask'?MASK_OUTLINE_GREEN:uiMode==='sketch'?SKETCH_SELECTION:SELECTION_BLUE,owners})
   for (const pill of diagram.pills) {
     labels.push({ anchor: pill.anchor, offset: pill.offset, text: pill.text,
       size: DISTANCE_PILL_FONT_SIZE, color: DISTANCE_PILL_TEXT, centered: true, kind: 'measurement', frame: 'measure' })
   }
+  const members = showSelection && selected.length > 1
+    ? (measuredMembers ?? selectionOutlineMembers(document, selected)).flatMap(({ id, corners }) => {
+        if (!corners?.length) return []
+        const reference = uiMode === 'sketch' && input.alignmentReference === id
+        return [reference ? { corners, reference: true } : { corners }]
+      })
+    : undefined
   return {document,pageId:input.pageId,epoch:input.epoch,uiIdentity,chromeHoldIdentity,
     selectionIdentity:selectionIdentity ? JSON.stringify(selectionIdentity) : undefined,
     commands:{pixelGrid:input.pixelGrid,labels,measurements,...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),
-    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode}:undefined}}
+    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode,...(selectionChrome?{chrome:selectionChrome}:{}),...(members?.length?{members}:{})}:undefined}}
 }
 
 /** A late ACK for the same document must not hide a newer UI state. */

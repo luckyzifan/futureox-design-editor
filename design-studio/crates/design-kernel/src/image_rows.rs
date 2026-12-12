@@ -4,13 +4,48 @@
 use crate::{blend::Pixel, color::{ColorSettings, ColorSpace}, image_color};
 use base64::Engine as _;
 use std::io::Cursor;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Memory of one completely validated PNG source, identified by its complete
+/// decoded bytes (compared in full — never by address or digest). An entry is
+/// recorded only after a read inflated every row and validated the trailing
+/// chunks, so every stream that is rejected today keeps being rejected on every
+/// later read; a later read of byte-identical source only inflates up to the
+/// band's last row. One bounded entry; oversized or ICC-carrying sources are
+/// never recorded and keep today's per-read validation unchanged.
+struct ValidatedSource {
+    bytes: Arc<Vec<u8>>,
+    space: Option<ColorSpace>,
+}
+/// Ceiling for the single retained source. Larger images keep per-read validation.
+const VALIDATED_SOURCE_BYTES_CAP: usize = 16 * 1024 * 1024;
+fn validated_source() -> &'static Mutex<Option<Arc<ValidatedSource>>> {
+    static SLOT: OnceLock<Mutex<Option<Arc<ValidatedSource>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+/// Reference-counted source bytes. The thin wrapper exists because `Cursor`
+/// reads through `AsRef<[u8]>`, which `Arc<Vec<u8>>` alone does not provide.
+#[derive(Clone)]
+struct SharedBytes(Arc<Vec<u8>>);
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] { self.0.as_slice() }
+}
 
 pub const ROW_PIXELS: usize = 262_144; // at most 4 MiB returned RGBA32F
 pub struct Decoder {
-    reader: png::Reader<Cursor<Vec<u8>>>, settings: Option<ColorSettings>,
+    reader: png::Reader<Cursor<SharedBytes>>, settings: Option<ColorSettings>,
     space: Option<ColorSpace>, profile: Option<Vec<u8>>,
     width: u32, height: u32, row: u32, color: png::ColorType, depth: png::BitDepth, failed: bool,
     transform: Option<image_color::WorkingTransform>,
+    bytes: SharedBytes,
+    /// Byte-identical source completed a full read earlier, so
+    /// `straight_srgb8_band` may stop at the band's last row instead of
+    /// revalidating the trailing stream.
+    certified: bool,
+    /// Profile-free source within the retained-entry ceiling.
+    recordable: bool,
+    /// Measurement-only: rows the last band call inflated.
+    rows_inflated: u32,
 }
 impl Decoder {
     /// `null` is an unmanaged document. Parsing it as `ColorSettings` is the
@@ -24,19 +59,37 @@ impl Decoder {
             settings.validate()?;
         }
         let data = uri.strip_prefix("data:image/png;base64,").ok_or("Row decoding requires PNG")?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "Invalid image data")?;
-        let space = image_color::png_space(&bytes)?;
-        let (profile, orientation) = {
-            // Metadata inspection does not allocate a full decoded surface.
-            // A whole-image allocation allowance must not reject row streaming.
-            let mut decoder = image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes.as_slice()), image::Limits::no_limits()).map_err(|e| e.to_string())?;
-            let profile = if space.is_none() { image_color::icc(&mut decoder)? } else { None };
-            (profile, image_color::orientation(&mut decoder)?)
+        let decoded = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "Invalid image data")?;
+        // Identity is the complete decoded content: a recorded entry exists only
+        // because an earlier complete read of these exact bytes validated the
+        // whole stream, and its color space is a pure function of those bytes.
+        let memo = validated_source()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .filter(|memo| memo.bytes.as_slice() == decoded.as_slice());
+        let (bytes, memo) = match memo {
+            Some(memo) => (SharedBytes(Arc::clone(&memo.bytes)), Some(memo)),
+            None => (SharedBytes(Arc::new(decoded)), None),
         };
-        if orientation != image::metadata::Orientation::NoTransforms {
-            return Err("PNG row decoding requires unrotated source pixels".into());
-        }
-        let mut png = png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: usize::MAX });
+        // Recorded entries never carry an ICC profile and are unrotated (the
+        // only kind that reaches a complete read), so a hit reproduces the same
+        // metadata the identical bytes produced on the recording read.
+        let (space, profile) = match &memo {
+            Some(memo) => (memo.space, None),
+            None => {
+                let space = image_color::png_space(bytes.as_ref())?;
+                // Metadata inspection does not allocate a full decoded surface.
+                // A whole-image allocation allowance must not reject row streaming.
+                let mut decoder = image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes.as_ref()), image::Limits::no_limits()).map_err(|e| e.to_string())?;
+                let profile = if space.is_none() { image_color::icc(&mut decoder)? } else { None };
+                if image_color::orientation(&mut decoder)? != image::metadata::Orientation::NoTransforms {
+                    return Err("PNG row decoding requires unrotated source pixels".into());
+                }
+                (space, profile)
+            }
+        };
+        let mut png = png::Decoder::new_with_limits(Cursor::new(bytes.clone()), png::Limits { bytes: usize::MAX });
         // Match image::PngDecoder: palette/tRNS/low-bit gray expansion, no 16-bit stripping.
         png.set_transformations(png::Transformations::EXPAND);
         let reader = png.read_info().map_err(|e| e.to_string())?;
@@ -57,10 +110,19 @@ impl Decoder {
         if settings.is_none() && depth == png::BitDepth::Sixteen {
             return Err("High-precision bitmap requires a color-managed document; source bytes retained".into());
         }
-        Ok(Self { reader, settings, space, profile, width, height, row: 0, color, depth, failed: false, transform: None })
+        // Oversized sources are never recorded, keeping the memo bounded.
+        let recordable = profile.is_none() && bytes.0.len() <= VALIDATED_SOURCE_BYTES_CAP;
+        Ok(Self {
+            reader, settings, space, profile, width, height, row: 0, color, depth, failed: false,
+            transform: None, bytes, certified: memo.is_some(), recordable, rows_inflated: 0,
+        })
     }
     pub fn width(&self) -> u32 { self.width }
     pub fn height(&self) -> u32 { self.height }
+    /// Measurement-only: rows the most recent `straight_srgb8_band` call
+    /// inflated, so benchmarks can report the exact workload change instead of
+    /// timings alone. Content-free and bounded to one number per decoder.
+    pub fn rows_inflated_last_band(&self) -> u32 { self.rows_inflated }
     /// Original unassociated integer texels for the sRGB display sampler.
     /// Other profiles, orientations and channel depths keep the float decoder.
     pub fn straight_srgb8(&mut self)->Result<Vec<u8>,String>{
@@ -81,12 +143,14 @@ impl Decoder {
             }
             self.row+=1;
         }
-        self.reader.finish().map_err(|e|e.to_string())?;self.failed=false;Ok(pixels)
+        self.certify()?;self.failed=false;Ok(pixels)
     }
     /// Extract a bounded horizontal band `[y, y + h)` of straight sRGB8 RGBA
     /// pixels while still validating the complete PNG stream, row filters, and
     /// trailing CRCs. Returns an empty buffer for color-managed non-sRGB, ICC,
-    /// or 16-bit images so callers retain the full float decoder.
+    /// or 16-bit images so callers retain the full float decoder. The first
+    /// read of a source validates every row; a byte-identical source that
+    /// already completed a full read only inflates through the band.
     pub fn straight_srgb8_band(&mut self, y: u32, h: u32) -> Result<Vec<u8>, String> {
         if self.failed || self.row != 0 {
             return Err("PNG row decoder already consumed".into());
@@ -109,13 +173,19 @@ impl Decoder {
             return Ok(Vec::new());
         }
         self.failed = true;
+        self.rows_inflated = 0;
         let expected_row = self.width as usize * self.color.samples();
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(self.width as usize * h as usize * 4)
             .map_err(|e| e.to_string())?;
         let end = y + h;
-        while self.row < self.height {
+        // A certified source was fully validated on an earlier read of these
+        // exact bytes, so this read only inflates up to the band's last row.
+        // Anything else still validates the complete stream and trailing
+        // chunks below, exactly like the first read ever did.
+        let last = if self.certified { end } else { self.height };
+        while self.row < last {
             let row = self.reader.next_row().map_err(|e| e.to_string())?.ok_or("Truncated PNG rows")?;
             if row.data().len() != expected_row {
                 return Err("Unexpected PNG row width".into());
@@ -143,9 +213,35 @@ impl Decoder {
             }
             self.row += 1;
         }
-        self.reader.finish().map_err(|e| e.to_string())?;
+        self.rows_inflated = self.row;
+        if !self.certified {
+            self.certify()?;
+        }
+        // The instance stays fully consumed after a band, exactly like the
+        // complete-stream read, so every other method keeps its guard behavior.
+        self.row = self.height;
         self.failed = false;
         Ok(pixels)
+    }
+    /// Complete a full read: remaining rows, trailing chunks, IEND and any
+    /// trailing bytes are validated here exactly like before. Success records
+    /// this exact source so later decoders of the same immutable bytes can
+    /// stop at their band's last row; failed streams never record and every
+    /// read of them keeps full validation.
+    fn certify(&mut self) -> Result<(), String> {
+        self.reader.finish().map_err(|e| e.to_string())?;
+        // Only profile-free sources within the byte ceiling are recorded: a
+        // hit then skips metadata inspection and trailing validation that the
+        // identical bytes already passed. Bounded to one entry, dropped when
+        // the next source lands.
+        if self.recordable {
+            let memo = Arc::new(ValidatedSource {
+                bytes: Arc::clone(&self.bytes.0),
+                space: self.space,
+            });
+            *validated_source().lock().unwrap_or_else(|e| e.into_inner()) = Some(memo);
+        }
+        Ok(())
     }
     pub fn next_rows(&mut self) -> Result<Vec<f32>, String> {
         if self.failed { return Err("PNG row decoder failed".into()); }
@@ -168,7 +264,7 @@ impl Decoder {
         self.row += height;
         // A bad trailing chunk rejects the last strip; the uploader must destroy
         // its unpublished partial texture, never certify an incomplete asset.
-        if self.row == self.height { self.reader.finish().map_err(|e| e.to_string())?; }
+        if self.row == self.height { self.certify()?; }
         Ok(pixels)
     }
     /// A crop consumes the same validated PNG stream. Only sampled texels
@@ -189,7 +285,9 @@ impl Decoder {
             if self.row>=y&&self.row<y+h{bytes.extend_from_slice(&row.data()[left..right])}
             self.row+=1;
         }
-        self.reader.finish().map_err(|e|e.to_string())?;
+        // The trailing chunks are validated here, and a completed crop also
+        // certifies this exact source for later band reads.
+        self.certify()?;
         let pixels=self.convert(bytes,w,h)?;self.failed=false;Ok(pixels)
     }
     fn convert(&mut self,bytes:Vec<u8>,width:u32,height:u32)->Result<Vec<f32>,String>{
@@ -200,20 +298,24 @@ impl Decoder {
             // DynamicImage performs exactly the full decoder's float conversion.
             let mut words = Vec::new(); words.try_reserve_exact(bytes.len()/2).map_err(|e| e.to_string())?;
             words.extend(bytes.chunks_exact(2).map(|b|u16::from_be_bytes([b[0],b[1]])));
+            let bad_buf = || "Decoded PNG row buffer length mismatch".to_string();
             match self.color {
-                png::ColorType::Grayscale => image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
-                png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
-                png::ColorType::Rgb => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
-                png::ColorType::Rgba => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(width, height, words).unwrap()),
+                png::ColorType::Grayscale => image::DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
+                png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
+                png::ColorType::Rgb => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
+                png::ColorType::Rgba => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(width, height, words).ok_or_else(bad_buf)?),
                 _ => return Err("Unsupported PNG row channels".into()),
             }
-        } else { match self.color {
-            png::ColorType::Grayscale => image::DynamicImage::ImageLuma8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            png::ColorType::Rgb => image::DynamicImage::ImageRgb8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            png::ColorType::Rgba => image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(width, height, bytes).unwrap()),
-            _ => return Err("Unsupported PNG row channels".into()),
-        }};
+        } else {
+            let bad_buf = || "Decoded PNG row buffer length mismatch".to_string();
+            match self.color {
+                png::ColorType::Grayscale => image::DynamicImage::ImageLuma8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                png::ColorType::GrayscaleAlpha => image::DynamicImage::ImageLumaA8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                png::ColorType::Rgb => image::DynamicImage::ImageRgb8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                png::ColorType::Rgba => image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(width, height, bytes).ok_or_else(bad_buf)?),
+                _ => return Err("Unsupported PNG row channels".into()),
+            }
+        };
         if self.settings.is_none() && self.depth == png::BitDepth::Eight
             && self.profile.is_none() && self.transform.is_none()
             && matches!(self.space, None | Some(ColorSpace::Srgb))
@@ -639,6 +741,254 @@ mod tests {
         let straight = Decoder::from_settings_json(&data, "null").unwrap().straight_srgb8().unwrap();
         assert_eq!(straight.len(), 8 * 4 * 4);
         assert!(Decoder::from_settings_json(&data, "null").unwrap().window(1, 1, 2, 2).is_ok());
+    }
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+    /// Rebuild one PNG chunk around `mutate(d)` with a freshly computed CRC, so
+    /// payload mutations stay structurally valid streams for the decoder.
+    fn patch_chunk(bytes: &[u8], kind: &[u8; 4], mutate: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        out.extend_from_slice(&bytes[..8]);
+        let mut rest = &bytes[8..];
+        while rest.len() >= 12 {
+            let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            let (chunk, next) = rest.split_at(12 + len);
+            if &chunk[4..8] == &kind[..] {
+                let data = mutate(&chunk[8..chunk.len() - 4]);
+                let mut rebuilt = Vec::with_capacity(12 + data.len());
+                rebuilt.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                rebuilt.extend_from_slice(kind);
+                rebuilt.extend_from_slice(&data);
+                rebuilt.extend_from_slice(&crc32(&[kind.as_slice(), data.as_slice()].concat()).to_be_bytes());
+                out.extend_from_slice(&rebuilt);
+            } else {
+                out.extend_from_slice(chunk);
+            }
+            rest = next;
+        }
+        out
+    }
+    fn corrupt_chunk_crc(bytes: &[u8], kind: &[u8; 4], index: usize) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        let mut rest = &mut out[8..];
+        while rest.len() >= 12 {
+            let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            if &rest[4..8] == &kind[..] {
+                let end = 12 + len;
+                rest[end - 4 + index % 4] ^= 0xff;
+                return out;
+            }
+            rest = &mut rest[12 + len..];
+        }
+        out
+    }
+    fn png_bytes_of(data_uri: &str) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(data_uri.split_once(',').unwrap().1)
+            .unwrap()
+    }
+    fn corrupted_band_uri(bytes: Vec<u8>) -> String {
+        format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+    type BandGolden = (&'static str, u32, u32, bool, usize, u64);
+    fn band_golden_cases() -> Vec<(&'static str, String, Option<ColorSettings>, Vec<(u32, u32)>)> {
+        let managed = Some(ColorSettings::default());
+        let mut cases: Vec<(&'static str, String, Option<ColorSettings>, Vec<(u32, u32)>)> = vec![
+            ("rgb-61x43", uri(61, 43, png::ColorType::Rgb), None, vec![(0, 43), (0, 20), (20, 23), (7, 1), (42, 1), (30, 5), (5, 5), (0, 43)]),
+            ("rgb-61x43-managed", uri(61, 43, png::ColorType::Rgb), managed, vec![(0, 43)]),
+            ("rgba-64x1", uri(64, 1, png::ColorType::Rgba), managed, vec![(0, 1)]),
+            ("rgb-33x97", uri(33, 97, png::ColorType::Rgb), None, vec![(0, 32), (32, 32), (64, 33), (10, 1), (96, 1), (80, 9), (20, 13), (0, 10)]),
+            ("rgba-7x130", uri(7, 130, png::ColorType::Rgba), managed, vec![(0, 64), (64, 64), (128, 2), (65, 1), (129, 1), (0, 1), (65, 2)]),
+            ("rgba-517x3", uri(517, 3, png::ColorType::Rgba), None, vec![(1, 1), (0, 3), (2, 1)]),
+            ("gray-9x4", uri(9, 4, png::ColorType::Grayscale), managed, vec![(0, 2)]),
+            ("grayalpha-11x6", uri(11, 6, png::ColorType::GrayscaleAlpha), managed, vec![(2, 3)]),
+            ("gray-9x4-null", uri(9, 4, png::ColorType::Grayscale), None, vec![(0, 4)]),
+        ];
+        // The same fixture rebuilt chunk by chunk must decode like the original.
+        let base = png_bytes_of(&uri(40, 30, png::ColorType::Rgba));
+        cases.push(("rebuilt-valid", corrupted_band_uri(base.clone()), managed, vec![(0, 15), (10, 10), (25, 5)]));
+        cases.push(("crc-ihdr", corrupted_band_uri(corrupt_chunk_crc(&base, b"IHDR", 0)), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        cases.push(("crc-idat", corrupted_band_uri(corrupt_chunk_crc(&base, b"IDAT", 1)), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        cases.push(("crc-iend", corrupted_band_uri(corrupt_chunk_crc(&base, b"IEND", 2)), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        let trailing = {
+            let mut bytes = base.clone();
+            let mut chunk = Vec::new();
+            chunk.extend_from_slice(&5u32.to_be_bytes());
+            chunk.extend_from_slice(b"tEXt");
+            chunk.extend_from_slice(b"k\x00v");
+            chunk.extend_from_slice(&crc32(b"tEXtk\x00v").to_be_bytes());
+            let last_crc_byte = chunk.len() - 1;
+            chunk[last_crc_byte] ^= 0xff;
+            bytes.extend_from_slice(&chunk);
+            bytes
+        };
+        cases.push(("trailing-text-bad-crc", corrupted_band_uri(trailing), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        let mut truncated_iend = base.clone();
+        truncated_iend.truncate(truncated_iend.len() - 12);
+        cases.push(("truncated-iend", corrupted_band_uri(truncated_iend), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        let mut truncated_idat = base.clone();
+        truncated_idat.truncate(truncated_idat.len() * 7 / 10);
+        cases.push(("truncated-idat", corrupted_band_uri(truncated_idat), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        cases.push(("trailing-garbage", corrupted_band_uri({
+            let mut bytes = base.clone();
+            bytes.extend_from_slice(&[0xab; 16]);
+            bytes
+        }), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        // IHDR declares 40 columns while the IDAT carries 20-column rows.
+        let narrow = png_bytes_of(&uri(20, 30, png::ColorType::Rgba));
+        let idat = {
+            let mut data = Vec::new();
+            let mut rest = &narrow[8..];
+            while rest.len() >= 12 {
+                let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+                if &rest[4..8] == &b"IDAT"[..] {
+                    data.extend_from_slice(&rest[8..8 + len]);
+                }
+                rest = &rest[12 + len..];
+            }
+            data
+        };
+        let widened = patch_chunk(&base, b"IHDR", |header| {
+            let mut patched = header.to_vec();
+            patched[..4].copy_from_slice(&40u32.to_be_bytes());
+            patched
+        });
+        cases.push(("row-width-40-vs-20", corrupted_band_uri(patch_chunk(&widened, b"IDAT", |_| idat.clone())), managed, vec![(0, 15), (10, 10), (25, 5), (0, 15)]));
+        cases
+    }
+    fn compute_band_golden_rows() -> Vec<BandGolden> {
+        let mut rows = Vec::new();
+        for (label, data, settings, bands) in band_golden_cases() {
+            for (y, h) in bands {
+                let read = Decoder::new(&data, settings).and_then(|mut decoder| {
+                    decoder.straight_srgb8_band(y, h).map(|band| (band.len(), fnv1a(&band)))
+                });
+                rows.push(match read {
+                    Ok((len, hash)) => (label, y, h, true, len, hash),
+                    Err(_) => (label, y, h, false, 0, 0),
+                });
+            }
+        }
+        rows
+    }
+    /// Golden bytes and accept/reject results recorded on the unmodified
+    /// decoder of origin/main 4f9caaff5. Band reads must stay bit-identical
+    /// and every source keeps its recorded accept/reject result on every
+    /// read, before and after any change.
+    #[test]
+    fn band_reads_keep_baseline_bytes_and_rejections() {
+        let expected: Vec<BandGolden> = vec![
+            ("rgb-61x43", 0, 43, true, 10492, 0x2497abddc623bb5d),
+            ("rgb-61x43", 0, 20, true, 4880, 0x0dec176f2b2e8c6d),
+            ("rgb-61x43", 20, 23, true, 5612, 0x2613e4ee2d8da145),
+            ("rgb-61x43", 7, 1, true, 244, 0x84665097e7189809),
+            ("rgb-61x43", 42, 1, true, 244, 0x88a9137210f22cae),
+            ("rgb-61x43", 30, 5, true, 1220, 0x67c4d9d12a61be2e),
+            ("rgb-61x43", 5, 5, true, 1220, 0xf13502fd8fd5a6af),
+            ("rgb-61x43", 0, 43, true, 10492, 0x2497abddc623bb5d),
+            ("rgb-61x43-managed", 0, 43, true, 10492, 0x2497abddc623bb5d),
+            ("rgba-64x1", 0, 1, true, 256, 0x59e920a873368325),
+            ("rgb-33x97", 0, 32, true, 4224, 0x25c21760a4f1f3e5),
+            ("rgb-33x97", 32, 32, true, 4224, 0x6cef1080928192e5),
+            ("rgb-33x97", 64, 33, true, 4356, 0xa830e4b39aeaf7a0),
+            ("rgb-33x97", 10, 1, true, 132, 0xe73b91751c0a58ca),
+            ("rgb-33x97", 96, 1, true, 132, 0xc1b172e61f6c5a60),
+            ("rgb-33x97", 80, 9, true, 1188, 0xcd14b9f95030aa20),
+            ("rgb-33x97", 20, 13, true, 1716, 0xadd5a089283ef3b8),
+            ("rgb-33x97", 0, 10, true, 1320, 0xf6a245b633182cda),
+            ("rgba-7x130", 0, 64, true, 1792, 0x2c6705d99d30c325),
+            ("rgba-7x130", 64, 64, true, 1792, 0x2c6705d99d30c325),
+            ("rgba-7x130", 128, 2, true, 56, 0xa8e6bbdb51cb9145),
+            ("rgba-7x130", 65, 1, true, 28, 0x9119d5584ae47461),
+            ("rgba-7x130", 129, 1, true, 28, 0x9119d5584ae47461),
+            ("rgba-7x130", 0, 1, true, 28, 0xcc18c08ca9382109),
+            ("rgba-7x130", 65, 2, true, 56, 0x2805e4f614004a25),
+            ("rgba-517x3", 1, 1, true, 2068, 0x1c41f0a9cf242ae1),
+            ("rgba-517x3", 0, 3, true, 6204, 0x2c7ccbdd7256ef09),
+            ("rgba-517x3", 2, 1, true, 2068, 0x92ac08562746c129),
+            ("gray-9x4", 0, 2, true, 0, 0xcbf29ce484222325),
+            ("grayalpha-11x6", 2, 3, true, 0, 0xcbf29ce484222325),
+            ("gray-9x4-null", 0, 4, true, 144, 0x1610f2eb0b0fe0dd),
+            ("rebuilt-valid", 0, 15, true, 2400, 0x337518e0d68d4e65),
+            ("rebuilt-valid", 10, 10, true, 1600, 0xc04f2fdf21270225),
+            ("rebuilt-valid", 25, 5, true, 800, 0xf57d55c10548a665),
+            ("crc-ihdr", 0, 15, false, 0, 0x0000000000000000),
+            ("crc-ihdr", 10, 10, false, 0, 0x0000000000000000),
+            ("crc-ihdr", 25, 5, false, 0, 0x0000000000000000),
+            ("crc-ihdr", 0, 15, false, 0, 0x0000000000000000),
+            ("crc-idat", 0, 15, false, 0, 0x0000000000000000),
+            ("crc-idat", 10, 10, false, 0, 0x0000000000000000),
+            ("crc-idat", 25, 5, false, 0, 0x0000000000000000),
+            ("crc-idat", 0, 15, false, 0, 0x0000000000000000),
+            ("crc-iend", 0, 15, false, 0, 0x0000000000000000),
+            ("crc-iend", 10, 10, false, 0, 0x0000000000000000),
+            ("crc-iend", 25, 5, false, 0, 0x0000000000000000),
+            ("crc-iend", 0, 15, false, 0, 0x0000000000000000),
+            ("trailing-text-bad-crc", 0, 15, true, 2400, 0x337518e0d68d4e65),
+            ("trailing-text-bad-crc", 10, 10, true, 1600, 0xc04f2fdf21270225),
+            ("trailing-text-bad-crc", 25, 5, true, 800, 0xf57d55c10548a665),
+            ("trailing-text-bad-crc", 0, 15, true, 2400, 0x337518e0d68d4e65),
+            ("truncated-iend", 0, 15, false, 0, 0x0000000000000000),
+            ("truncated-iend", 10, 10, false, 0, 0x0000000000000000),
+            ("truncated-iend", 25, 5, false, 0, 0x0000000000000000),
+            ("truncated-iend", 0, 15, false, 0, 0x0000000000000000),
+            ("truncated-idat", 0, 15, false, 0, 0x0000000000000000),
+            ("truncated-idat", 10, 10, false, 0, 0x0000000000000000),
+            ("truncated-idat", 25, 5, false, 0, 0x0000000000000000),
+            ("truncated-idat", 0, 15, false, 0, 0x0000000000000000),
+            ("trailing-garbage", 0, 15, true, 2400, 0x337518e0d68d4e65),
+            ("trailing-garbage", 10, 10, true, 1600, 0xc04f2fdf21270225),
+            ("trailing-garbage", 25, 5, true, 800, 0xf57d55c10548a665),
+            ("trailing-garbage", 0, 15, true, 2400, 0x337518e0d68d4e65),
+            ("row-width-40-vs-20", 0, 15, false, 0, 0x0000000000000000),
+            ("row-width-40-vs-20", 10, 10, false, 0, 0x0000000000000000),
+            ("row-width-40-vs-20", 25, 5, false, 0, 0x0000000000000000),
+            ("row-width-40-vs-20", 0, 15, false, 0, 0x0000000000000000),
+        ];
+        let computed = compute_band_golden_rows();
+        assert_eq!(computed.len(), expected.len(), "golden table size");
+        for (index, (actual, expected)) in computed.iter().zip(&expected).enumerate() {
+            assert_eq!(actual, expected, "golden row {index} ({:?} band {}+{})", expected.0, expected.1, expected.2);
+        }
+    }
+    /// A recorded source lets later reads inflate only through the band's last
+    /// row while every returned byte stays identical to the full validated
+    /// decode. Parallel test runs may evict the single memo entry between
+    /// reads, so byte identity is asserted on every read and the row count is
+    /// confirmed through a single-threaded pass of this module.
+    #[test]
+    fn certified_source_bytes_stay_identical_and_inflate_only_through_the_band() {
+        let data = uri(33, 17, png::ColorType::Rgb);
+        let settings = ColorSettings::default();
+        let mut reference = Decoder::new(&data, Some(settings)).unwrap();
+        let full = reference.straight_srgb8().unwrap();
+        assert_eq!(full.len(), 33 * 17 * 4);
+        let band_slice = |y: usize, h: usize| &full[y * 33 * 4..(y + h) * 33 * 4];
+        let mut hits = 0;
+        for _ in 0..8 {
+            let mut decoder = Decoder::new(&data, Some(settings)).unwrap();
+            assert_eq!(decoder.straight_srgb8_band(6, 5).unwrap()[..], band_slice(6, 5)[..]);
+            if decoder.rows_inflated_last_band() == 11 { hits += 1; }
+            else { assert_eq!(decoder.rows_inflated_last_band(), 17); }
+        }
+        assert!(hits > 0, "no read hit the certified source memo");
     }
     #[test]
     fn straight_srgb8_band_and_window_match_decoder_window_bits() {

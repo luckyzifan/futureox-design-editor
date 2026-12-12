@@ -1,11 +1,13 @@
 import { documentCapacity } from '../document-capacity'
+import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
 import { HandledTileDeliveryError } from './tile-admission'
 import { FrameMeasurements } from './frame-measurements'
+import { publishFrameHudWindow } from './frame-hud'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
-import { bitmapRotationPatch, transformOnlyPatch } from './interaction-patch-transforms'
+import { bitmapRotationPatch, compactTransformWire } from './interaction-patch-transforms'
 import { operationCorrelation } from '../canvas-operation-terminal'
 import { AuthoredPreparationBinding } from './authored-preparation-binding'
 import type { PreparationStateReceiptV1 } from './preparation-state'
@@ -18,8 +20,9 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
+import { createTileSchedulePolicy, validDisplayFrequencyHz, type TileSchedulePolicy } from './tile-scheduler'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
-import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
+import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -29,6 +32,9 @@ import { interactionDocumentSource, poseOrigin } from './interaction-document-so
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { compiledKernelModule } from './module'
+import { subscribeDesktopMemoryPressure } from './memory-pressure'
+import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -152,7 +158,31 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // desktop effect/coverage contract or enable native display arithmetic.
   import.meta.env.VITE_DESIGN_DESKTOP_DISPLAY !== '0',
   desktopHost?.renderPolicy?.gpuWorkingBudgetMiB,
+  // Presentation-only 8-bit dither, pinned from the immutable host bridge. Any
+  // value other than `true` (absent on web/older bridges) stays off.
+  desktopHost?.renderPolicy?.displayDither === true,
 )
+// Tile schedule budgets are execution policy (host-owned, never renderer or
+// document derived). The desktop bridge supplies the window display's refresh
+// rate plus an optional launch pin; a web host without a bridge keeps the
+// exact product defaults. The worker-pinned renderExecutionPolicy deliberately
+// stays free of the frequency bit: the host re-reports it when the window
+// moves to another display, and only this mutable main-thread policy follows.
+let tileSchedulePolicy = createTileSchedulePolicy({
+  displayFrequencyHz: desktopHost?.displayFrequencyHz,
+  tileFrameBudgetMs: desktopHost?.tileFrameBudgetMs,
+})
+desktopHost?.onDisplayFrequency?.((hz) => {
+  // The preload forwards only validated integers (or undefined). Anything
+  // else keeps the last trusted policy instead of applying unverified data.
+  if (hz === undefined || validDisplayFrequencyHz(hz))
+    tileSchedulePolicy = createTileSchedulePolicy({ ...tileSchedulePolicy, displayFrequencyHz: hz })
+})
+/** Current trusted host tile schedule policy, read per fill/plan so a
+ * cross-display move takes effect on the next fill without a reload. */
+export function currentTileSchedulePolicy(): TileSchedulePolicy {
+  return tileSchedulePolicy
+}
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
   // returning document on another backend. Trusted CPU-only hosts and explicit
@@ -167,6 +197,7 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
+const gpuColdStartReference = launchGpuColdStartReferenceEnabled(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its
@@ -185,6 +216,9 @@ const gpuClientQueue: GpuPermitWaiter[] = []
 const activeClients = new Set<KernelClient>()
 export function activeKernelClients(): readonly KernelClient[] {
   return [...activeClients]
+}
+export function reclaimAllKernelMemory(): void {
+  for (const client of activeClients) client.reclaimMemory()
 }
 
 /** Byte-level renderer memory fields observed on the most recent successful
@@ -487,26 +521,29 @@ function recordDamage(damage: TileDamage) {
 // nativeSerializer for small payloads and serialize large documents/patches
 // directly with the exact same JSON.stringify codec.
 const NATIVE_SERIALIZER_MAX_NODES = 2048
-async function serializeDocumentForWorker(
+function serializeDocumentForWorker(
   document: DesignDocument,
   serializer?: (value: unknown) => Promise<string>,
-): Promise<string> {
+): string | Promise<string> {
   const prepared = currentPreparedDocumentJson(document)
   if (prepared !== undefined) return prepared
   if (serializer && Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
-    return await serializer(document)
+    return serializer(document)
   }
   return JSON.stringify(document)
 }
-async function serializePatchForWorker(
+function serializePatchForWorker(
   patch: ReturnType<typeof documentPatch>,
   serializer?: (value: unknown) => Promise<string>,
-): Promise<string> {
+): string | Promise<string> {
   if (serializer && Object.keys(patch.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
-    return await serializer(patch)
+    return serializer(patch)
   }
   return JSON.stringify(patch)
 }
+
+/** Home may keep the canvas mounted. After this idle, drop retained source copies. */
+export const RETAINED_DOCUMENT_RELEASE_MS = 1500
 
 export class KernelClient {
   private sourceCanvas = false
@@ -519,7 +556,12 @@ export class KernelClient {
     session: this.diagnosticSession, source: 'main', sink: record => console.log(PREFIX + JSON.stringify(record)),
   })
   private gridMeasurements = new GridMeasurements((event,fields)=>this.terminalDiagnostics.record(event,fields))
-  private frameMeasurements = new FrameMeasurements((event,fields)=>this.terminalDiagnostics.record(event,fields))
+  private frameMeasurements = new FrameMeasurements((event, fields) => {
+    this.terminalDiagnostics.record(event, fields)
+    // The opt-in HUD re-narrows each window record to three bounded numbers;
+    // measurements only run while the host render-diagnostics switch is on.
+    if (event === 'frame-window') publishFrameHudWindow(fields)
+  })
   private frameObservers = 0
   private stopFrameObservers?: () => void
   private observeFrames() {
@@ -610,12 +652,25 @@ export class KernelClient {
   settleResidentInteraction(slot:number,sequence:number){this.worker?.postMessage({command:'interaction-settle',slot,sequence,owner:this.presentationInputOwner})}
   stopResidentInteraction(slot:number) {this.worker?.postMessage({command:'interaction-pose-stop',slot})}
   async importPresentation(tile: {bitmap?:ImageBitmap;bytes:Uint8Array;width:number;height:number}):Promise<number> {
-    const bitmap=tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes),tile.width,tile.height))
-    const result=await this.request({command:'display-import',bitmap},undefined,[bitmap])
-    if(!result.gpuTile)throw Error('Missing imported display texture')
-    tile.bitmap=undefined;return result.gpuTile
+    const ownedBitmap = !tile.bitmap
+    const bitmap = tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes), tile.width, tile.height))
+    let transferred = false
+    try {
+      const request = this.request({ command: 'display-import', bitmap }, undefined, [bitmap])
+      transferred = true
+      const result = await request
+      if (!result.gpuTile) throw Error('Missing imported display texture')
+      tile.bitmap = undefined
+      return result.gpuTile
+    } catch (error) {
+      if (ownedBitmap && !transferred) {
+        try { bitmap.close() } catch { /* ignore */ }
+      }
+      throw error
+    }
   }
   private worker?: Worker
+  private retiredWorkers = new RetiredWorkerQuiesce()
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
@@ -661,15 +716,21 @@ export class KernelClient {
     }
   >()
   private readonly hostFonts = wasmHostFontSource()
+  private readonly stopMemoryPressure?: () => void
   constructor() {
     activeClients.add(this)
     this.startWorker()
-
+    this.stopMemoryPressure = subscribeDesktopMemoryPressure(desktopHost?.memory, () => {
+      this.releaseRetainedDocument()
+      clearVerifiedBundledFontCache()
+    })
   }
   private startWorker() {
     if (this.worker || this.disposed) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
+    const precompiledWasm = compiledKernelModule()
+    if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
@@ -684,9 +745,11 @@ export class KernelClient {
       const preparation = new Worker(new URL('./preparation-worker.ts', import.meta.url), { type: 'module' })
       this.preparationWorker = preparation
       const channel = new MessageChannel()
-      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes }, [channel.port1])
+      const wasmModule = compiledKernelModule()
+      preparation.postMessage({ port: channel.port1, memoryBytes: documentCapacity().memoryBytes, ...(wasmModule ? { wasmModule } : {}) }, [channel.port1])
       worker.postMessage({ command: 'prepare-port', port: channel.port2, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
       preparation.onerror = event => { if (this.preparationWorker === preparation) this.reset(new Error(event.message || 'CPU 准备线程失败'), 3) }
+      preparation.onmessageerror = () => { if (this.preparationWorker === preparation) this.reset(new Error('CPU 准备线程消息解码失败'), 3) }
     }
     worker.onmessage = (e) => {
       if(e.data.renderDiagnostics) {
@@ -871,6 +934,9 @@ export class KernelClient {
     worker.onerror = (e) => {
       if (this.worker === worker) this.reset(new Error(e.message || '渲染线程失败'), 2)
     }
+    worker.onmessageerror = () => {
+      if (this.worker === worker) this.reset(new Error('渲染线程消息解码失败'), 2)
+    }
   }
   private reset(error: Error, resetCode = 0) {
     this.frameMeasurements.reset();this.gridMeasurements.close()
@@ -880,11 +946,18 @@ export class KernelClient {
       this.presentationAttached=false
       this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
     }
-    // The worker (and any device it held) is gone: release the page GPU slot
-    // and hand it to the next queued client.
-    this.releaseGpuPermit(error)
-    this.worker?.terminate()
+    const retiringWorker = this.worker
     this.worker = undefined
+    const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
+      [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
+    if (retiringWorker && quiesceColdBuild) {
+      // The retired worker can still hold its device until its deadline.
+      const release = this.detachGpuPermit(error)
+      void this.retiredWorkers.retire(retiringWorker).then(release)
+    } else {
+      if (retiringWorker) void this.retiredWorkers.retire(retiringWorker, true)
+      this.releaseGpuPermit(error)
+    }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
     this.closeNativePreparation?.()
@@ -972,6 +1045,9 @@ export class KernelClient {
    * queued client. An acquisition still waiting in the queue is rejected with
    * the reset reason instead. */
   private releaseGpuPermit(closedWith: Error) {
+    this.detachGpuPermit(closedWith)?.()
+  }
+  private detachGpuPermit(closedWith: Error): (() => void) | undefined {
     const waiter = this.gpuPermitWaiter
     if (waiter) {
       const index = gpuClientQueue.indexOf(waiter)
@@ -985,11 +1061,13 @@ export class KernelClient {
       return
     }
     this.gpuPermit = 'none'
-    activeGpuClients--
-    const next = gpuClientQueue.shift()
-    if (next) {
-      console.debug('[kernel-client] GPU slot handed to the next queued client')
-      next.resolve()
+    return () => {
+      activeGpuClients--
+      const next = gpuClientQueue.shift()
+      if (next) {
+        console.debug('[kernel-client] GPU slot handed to the next queued client')
+        next.resolve()
+      }
     }
   }
   private fail(error: Error) {
@@ -1075,6 +1153,9 @@ export class KernelClient {
               if(deriveFrom)derivedTransforms=source.transforms
             }
           }
+          // Preserve synchronous submission for the local JSON codec. In
+          // particular the next camera call must see the published revision.
+          const encode = () => serializeDocumentForWorker(document, nativeSerializer)
           if (deriveFrom) { /* Empty derivation carries no authored JSON or patch. */ }
           else if (snapshot?.id === document.id) {
             const transition = beforeReceipt ? prepareAuthoredPatchTransition(snapshot, document) : { patch: documentPatch(snapshot, document), canAcknowledge: false }
@@ -1087,7 +1168,10 @@ export class KernelClient {
               Object.keys(document.nodes).length > 0 &&
               Object.keys(snapshot.nodes).every(id => Object.hasOwn(transition.patch.nodes, id)) &&
               Object.keys(document.nodes).every(id => !!transition.patch.nodes[id])
-            if (completeNativeWorkset) serialized = await serializeDocumentForWorker(document, nativeSerializer)
+            if (completeNativeWorkset) {
+              const encoded = encode()
+              serialized = typeof encoded === 'string' ? encoded : await encoded
+            }
             else {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
@@ -1095,9 +1179,7 @@ export class KernelClient {
               const compact = !bitmap && !!beforeReceipt && transition.canAcknowledge &&
                 !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
                 (options.renderIntent === 'canvas' || options.synchronizeCanvasOnly === true) &&
-                Object.values(transition.patch.nodes).some(node => node?.fills.some(fill =>
-                  fill.kind === 'image' && typeof fill.image === 'string' && fill.image.length > 4096)) &&
-                transformOnlyPatch(snapshot, transition.patch)
+                compactTransformWire(snapshot, transition.patch)
               transformOnly = !!compact
               // Small certified leaf writes use the same JSON codec without
               // waiting for the native serializer's separate IPC turn.
@@ -1117,13 +1199,16 @@ export class KernelClient {
                     (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))
               const inline = !compact && !interaction && !!nativeSerializer && smallInlineNodes &&
                 (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
-              patch = bitmap ? JSON.stringify(bitmap)
-                : compact ? JSON.stringify(compact)
-                : inline && boundedPatchWire(inline) ? inline
-                : await serializePatchForWorker(transition.patch, nativeSerializer)
+              const encodedPatch = bitmap ? JSON.stringify(bitmap)
+                : compact || (inline && boundedPatchWire(inline) ? inline
+                  : serializePatchForWorker(transition.patch, nativeSerializer))
+              patch = typeof encodedPatch === 'string' ? encodedPatch : await encodedPatch
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
-          } else serialized = await serializeDocumentForWorker(document, nativeSerializer)
+          } else {
+            const encoded = encode()
+            serialized = typeof encoded === 'string' ? encoded : await encoded
+          }
           if (serialized !== undefined && this.hostFonts)
             localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
@@ -1206,7 +1291,7 @@ export class KernelClient {
             // exact authored object on the same worker; an unacknowledged
             // mutation must still force full synchronization on retry.
             const optionalDisplayDeclined = options.sequentialViewport === true && !interaction &&
-              error instanceof Error && error.message === 'SEQUENTIAL_DISPLAY_UNSUPPORTED' &&
+              error instanceof Error && isKernelErrorCode(error, KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) &&
               this.worker === worker && !!this.authoredPreparation.receiptFor(document)
             // The worker already loaded this interaction document before the
             // zoom-source halo rejection. Dropping the snapshot makes the next
@@ -1215,7 +1300,8 @@ export class KernelClient {
             if (
               !optionalDisplayDeclined &&
               !admittedZoomHalo &&
-              !/PREVIEW_CANCELLED|PREVIEW_BUDGET|GPU.*(?:budget|预算)/i.test(String(error)) &&
+              !isPreviewCancelledError(error) &&
+              !/PREVIEW_BUDGET|GPU.*(?:budget|预算)/i.test(String(error)) &&
               (interaction ? this.interactionSnapshot : this.documentSnapshot) === document &&
               (interaction ? this.interactionRevision : this.documentRevision) === revision
             )
@@ -1370,13 +1456,33 @@ export class KernelClient {
     })
     return result.finally(() => cleanup?.())
   }
+  /** Drop retained document strings and the native source mirror. The worker and
+   * its display stay mounted so the next frame can reload the open document. */
+  releaseRetainedDocument() {
+    if (this.disposed) return
+    this.cancelPreview('canvas')
+    this.cancelPreview('interaction')
+    this.cancelTileFill()
+    this.documentSnapshot = undefined
+    this.interactionSnapshot = undefined
+    this.authoredPreparation.invalidate()
+    this.worker?.postMessage({ command: 'release-retained-document' })
+  }
+  /** Actively trim idle tile caches and transient GPU surfaces (e.g. on
+   * Electron window minimize/hide/suspend or explicit memory cleanup). */
+  reclaimMemory() {
+    if (this.disposed) return
+    this.worker?.postMessage({ command: 'reclaim-memory' })
+  }
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.stopMemoryPressure?.()
     this.stopFrameObservers?.()
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)
     this.reset(new Error('渲染器已关闭'))
+    this.retiredWorkers.disposeAll()
     this.terminalDiagnostics.flush(); this.terminalDiagnostics.close()
   }
 }

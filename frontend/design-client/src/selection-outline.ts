@@ -35,13 +35,23 @@ export function selectionMemberCorners(doc: DesignDocument, id: string, matrix: 
   return boxPoints(local).map(point => apply(matrix, point))
 }
 
+/** Geometry in paint order for the member outlines shared by the overlay
+ * command producer, DOM chrome, and oriented multi-selection frame. */
+export function selectionOutlineMembers(doc: DesignDocument, entries: readonly { id: string; matrix: Matrix }[]) {
+  return entries.length < 2 ? [] : entries.map(({ id, matrix }) => ({
+    id, matrix, corners: selectionMemberCorners(doc, id, matrix),
+  }))
+}
+
 /** Tight box along one shared orthogonal rotation. Mixed angles, skew, and
  * page-aligned rotations return null so the caller keeps the scene union. */
-export function sharedRotationFrame(members: readonly { matrix: Matrix; corners: readonly Point[] }[]): SharedRotationFrame | null {
+export function sharedRotationFrame(members: readonly { matrix: Matrix; corners: readonly Point[] | null }[]): SharedRotationFrame | null {
   if (members.length < 2) return null
-  const angles = members.map(member => rotationHundredths(member.matrix))
-  const angle = angles[0]
-  if (angle === null || pageAligned(angle) || angles.some(value => value !== angle)) return null
+  const angle = rotationHundredths(members[0].matrix)
+  if (angle === null || pageAligned(angle)) return null
+  for (let i = 1; i < members.length; i++) {
+    if (rotationHundredths(members[i].matrix) !== angle) return null
+  }
   const xLen = Math.hypot(members[0].matrix[0], members[0].matrix[1])
   const yLen = Math.hypot(members[0].matrix[2], members[0].matrix[3])
   const ux = members[0].matrix[0] / xLen
@@ -50,7 +60,7 @@ export function sharedRotationFrame(members: readonly { matrix: Matrix; corners:
   const vy = members[0].matrix[3] / yLen
   let minS = Infinity, minT = Infinity, maxS = -Infinity, maxT = -Infinity
   for (const member of members) {
-    if (!member.corners.length) return null
+    if (!member.corners?.length) return null
     for (const point of member.corners) {
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
       const s = point.x * ux + point.y * uy

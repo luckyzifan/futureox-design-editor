@@ -24,12 +24,10 @@ const output = process.env.DESIGN_FIXTURE_OUTPUT || '/private/tmp/fixture-import
 await mkdir(output, { recursive: true })
 const fixtures = fixtureArgs.length
   ? fixtureArgs
-  : [
-      '/Users/Apple/Downloads/111.sketch',
-      '/private/tmp/111-sanitized.sketch',
-      '/Users/Apple/Downloads/01有料素材 (Copy) (1).fig',
-      '/Users/Apple/Downloads/Forma 内核对照验收 2026-10-06.fig',
-    ]
+  : (process.env.DESIGN_FIXTURES ?? '').split(path.delimiter).filter(Boolean)
+if (!fixtures.length) {
+  throw new Error('Pass one or more --fixture=/path/to/file.{sketch,fig} arguments or set DESIGN_FIXTURES')
+}
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex').slice(0, 16)
 const server = await createServer({ root: client, configFile: path.join(client, 'vite.config.ts'),

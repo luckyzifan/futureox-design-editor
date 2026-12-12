@@ -17,20 +17,20 @@ versions and notice hashes. Keep these texts with distributed copies.
 - DejaVu Sans 2.37 and DejaVu Serif 2.37 (`DejaVuSans.ttf`, `DejaVuSerif.ttf`): Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved (Bitstream Vera license; DejaVu changes in public domain). Unmodified upstream fonts, `COPYRIGHT.txt`, and SHA-256 hashes ship in `fonts/dejavu/` (`fonts/dejavu/sources.json`).
 - Additional Google Fonts Variable Families (SIL Open Font License 1.1; unmodified upstream files from Google Fonts commit `4662aa00aa3cbe69de11428b65ead922c2ab9683`, each paired with its own `OFL.txt` and `sources.json` containing SHA-1/SHA-256 digests): Roboto (`fonts/roboto/`), Open Sans (`fonts/opensans/`), Montserrat (`fonts/montserrat/`), Source Sans 3 (`fonts/sourcesans3/`), DM Sans (`fonts/dmsans/`), Plus Jakarta Sans (`fonts/plusjakartasans/`), Nunito (`fonts/nunito/`), Playfair Display (`fonts/playfairdisplay/`), Lora (`fonts/lora/`), JetBrains Mono (`fonts/jetbrainsmono/`), Roboto Mono (`fonts/robotomono/`), Oswald (`fonts/oswald/`), Work Sans (`fonts/worksans/`), Manrope (`fonts/manrope/`), and Raleway (`fonts/raleway/`).
 
-- fflate 0.8.3: MIT; `licenses/fflate-LICENSE.txt`.
+- fflate 0.8.4: MIT; `licenses/fflate-LICENSE.txt`.
 - fzstd 0.1.1: MIT; `licenses/fzstd-LICENSE.txt`.
-- immer 11.1.21: MIT; `licenses/immer-LICENSE.txt`.
+- immer 11.2.14: MIT; `licenses/immer-LICENSE.txt`.
 - kiwi-schema 0.5.0: MIT; `licenses/kiwi-schema-LICENSE.txt`.
-- lucide-react 1.47.0: ISC; `licenses/lucide-react-LICENSE.txt`.
+- lucide-react 1.89.0: ISC; `licenses/lucide-react-LICENSE.txt`.
 - react 19.3.1: MIT; `licenses/react-LICENSE.txt`.
 - react-dom 19.3.1: MIT; `licenses/react-dom-LICENSE.txt`.
 - scheduler 0.28.0: MIT; `licenses/scheduler-LICENSE.txt`.
 - svg-pathdata 9.0.0: MIT; `licenses/svg-pathdata-LICENSE.txt`.
 - `@xmldom/xmldom` 0.9.12: MIT; `licenses/xmldom-LICENSE.txt`.
-- quickjs-emscripten 0.32.0, quickjs-emscripten-core 0.32.0, and `@jitl/quickjs-ffi-types` 0.32.0: MIT; `licenses/quickjs-emscripten-LICENSE.txt`.
-- `@jitl/quickjs-wasmfile-debug-asyncify`, `@jitl/quickjs-wasmfile-debug-sync`, `@jitl/quickjs-wasmfile-release-asyncify`, and `@jitl/quickjs-wasmfile-release-sync`, all 0.32.0: MIT, including the QuickJS terms in the npm `LICENSE`; `licenses/quickjs-wasmfile-LICENSE.txt`.
+- `quickjs-emscripten-core` and `@jitl/quickjs-ffi-types` 0.32.0 use the MIT license in `licenses/quickjs-emscripten-LICENSE.txt`.
+- `@jitl/quickjs-wasmfile-release-sync` 0.32.0 includes the QuickJS license terms in `licenses/quickjs-wasmfile-LICENSE.txt`.
 
-The renderer imports `quickjs-emscripten`, whose package entry re-exports all four WASM variants. Packaged production builds retain those four `.wasm` modules, and `release-component-inventory.mjs` verifies each packaged `.wasm` byte digest against the locked npm tarball integrity in `public/licenses/inventory.json`.
+The renderer loads the synchronous release WASM module. The package inventory checks its byte digest against the locked npm artifact recorded in `public/licenses/inventory.json`.
 
 Lucide's complete notice includes ISC and Feather-derived MIT terms and both
 copyright attributions. The generic ISC package field does not replace that text.

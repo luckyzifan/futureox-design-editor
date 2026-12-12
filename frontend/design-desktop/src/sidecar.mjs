@@ -45,7 +45,7 @@ for(const method of ['large.open','large.apply','large.commitCanvas','large.scen
 const largeDocumentJobs = new Set(['large.open','large.export','large.project','large.scene','large.canvasLayout','large.canvasSnapshot','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo'])
 
 export class Sidecar extends EventEmitter {
-  constructor(executable, recoveryDir, { timeoutMs = 30_000, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
+  constructor(executable, recoveryDir, { timeoutMs = 30_000, startupTimeoutMs = 0, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
     super()
     this.platform = platform
     this.killTree = killTree
@@ -53,6 +53,10 @@ export class Sidecar extends EventEmitter {
       throw new TypeError('Invalid aggregate request byte limit')
     this.queueTimeoutMs = Math.max(timeoutMs, queueTimeoutMs)
     this.timeoutMs = timeoutMs
+    // Set only by the host for a newly launched SQLite backend. The first
+    // reply or scheduling receipt ends startup for all subsequent requests.
+    this.startupDeadline = Number.isSafeInteger(startupTimeoutMs) && startupTimeoutMs > 0
+      ? performance.now() + Math.min(startupTimeoutMs, 150_000) : 0
     this.maxPendingBytes = maxPendingBytes
     this.pendingBytes = 0
     this.admittedCount = 0
@@ -106,8 +110,13 @@ export class Sidecar extends EventEmitter {
     this.child.on('close', () => {
       this.closed = true
       this.exited = true
-      this.resolveExit(true)
-      this.fail(failure('BACKEND_UNAVAILABLE', this.exitDescription || 'Backend closed'))
+      // A complete reply can still be on the codec worker when EOF arrives.
+      const finish = () => {
+        this.resolveExit(true)
+        this.fail(failure('BACKEND_UNAVAILABLE', this.exitDescription || 'Backend closed'))
+      }
+      if (this.decoding) void this.decoding.then(finish, finish)
+      else finish()
     })
   }
 
@@ -136,41 +145,46 @@ export class Sidecar extends EventEmitter {
 
   enqueueLine(line) {
     if (this.stopped) return
-    const heavy = !!(this.sqliteCodec && line.length >= SQLITE_OFFTHREAD_BYTES && !line.subarray(0, 17).toString().startsWith('{"desktopChunk":'))
-    if (!heavy && !this.decoding) {
-      this.decodeLineSync(line)
-      return
-    }
-    // A large SQLite document is parsed on the codec worker. Later lines wait
-    // so scheduling receipts and results keep their original order.
-    this.decoding = (this.decoding ?? Promise.resolve()).then(() => this.decodeLineAsync(line)).catch(() => {
-      this.fail(failure('BACKEND_UNAVAILABLE', 'Malformed backend response'))
-    })
-    const current = this.decoding
-    void current.finally(() => { if (this.decoding === current) this.decoding = undefined })
-  }
-
-  decodeLineSync(line) {
+    // Preserve wire order, even when a control receipt follows a large response
+    // in the same stdout read. Pause further reads while the codec owns a frame.
+    let task
     try {
-      const assembled = this.assembler.accept(line)
-      if (!assembled) return
-      this.applyResponse(JSON.parse(assembled.toString('utf8')))
+      task = this.decoding
+        ? this.decoding.then(() => this.decodeLine(line))
+        : this.decodeLine(line)
     } catch {
       this.fail(failure('BACKEND_UNAVAILABLE', 'Malformed backend response'))
+      return
     }
+    if (!task) return
+    if (!this.decoding) this.child.stdout.pause?.()
+    const current = this.decoding = task.catch(() => {
+      this.fail(failure('BACKEND_UNAVAILABLE', 'Malformed backend response'))
+    })
+    void current.then(() => {
+      if (this.decoding !== current) return
+      this.decoding = undefined
+      if (!this.stopped && !this.closed) this.child.stdout.resume?.()
+    })
   }
 
-  async decodeLineAsync(line) {
+  decodeLine(line) {
     if (this.stopped) return
-    const assembled = this.assembler.accept(line)
-    if (!assembled) return
-    const response = this.sqliteCodec && assembled.length >= SQLITE_OFFTHREAD_BYTES
-      ? (await this.sqliteCodec.decodeResponse(assembled)).response
-      : JSON.parse(assembled.toString('utf8'))
-    this.applyResponse(response)
+    const frame = this.assembler.acceptParts(line)
+    if (!frame) return
+    const { parts, total } = frame
+    if (this.sqliteCodec && total >= SQLITE_OFFTHREAD_BYTES) {
+      const payload = parts.length === 1 ? parts[0] : parts
+      return this.sqliteCodec.decodeResponse(payload).then(({ response }) => {
+        if (!this.stopped) this.applyResponse(response)
+      })
+    }
+    const bytes = parts.length === 1 ? parts[0] : Buffer.concat(parts, total)
+    this.applyResponse(JSON.parse(bytes.toString('utf8')))
   }
 
   applyResponse(response) {
+    this.startupDeadline = 0
     if (Object.hasOwn(response, 'desktopScheduling')) {
       const event=response.desktopScheduling, pending=this.pending.get(event?.id)
       if(Object.keys(response).length!==1 || !event || Object.keys(event).length!==2 || !pending ||
@@ -276,7 +290,7 @@ export class Sidecar extends EventEmitter {
       const timer = setTimeout(() => {
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
-      }, this.executionTimeout(method))
+      }, Math.max(this.executionTimeout(method), this.startupDeadline - performance.now()))
       const pending = { resolve, reject, timer, bytes, method, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0 }
       this.pendingBytes += bytes
       this.admittedCount++
