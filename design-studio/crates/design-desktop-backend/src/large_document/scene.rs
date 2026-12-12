@@ -11,6 +11,7 @@ pub(super) struct Scene {
     pub bytes: u64,
     pub hash: String,
     pub path: PathBuf,
+    page_range: Option<PageRange>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -252,7 +253,7 @@ pub(super) fn merge_window(full: &mut Document, mut doc: Document) -> Result<()>
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PageRange {
     pub offset: usize,
@@ -304,7 +305,8 @@ pub(super) fn build_range(
     } else {
         vec![n]
     };
-    if offset >= roots.len() || root_limit == Some(0) ||
+    let empty_page = entry.kind == "page" && roots.is_empty() && offset == 0;
+    if (offset >= roots.len() && !empty_page) || root_limit == Some(0) ||
         (entry.kind != "page" && (offset != 0 || root_limit.is_some())) {
         return Err(issue("Invalid page working-set offset"));
     }
@@ -318,6 +320,11 @@ pub(super) fn build_range(
     let context = projection::SketchContext::new(s)?;
     let mut full: Option<Document> = None;
     let mut warnings = std::collections::BTreeSet::new();
+    if empty_page {
+        let (document, notes) = projection::empty_sketch_page(s, &context)?;
+        full = Some(document);
+        warnings.extend(notes);
+    }
     // Account each conversion before retaining it. The source window can be
     // large while its typed representation still obeys normal scene admission.
     let mut retained = 0usize;
@@ -437,6 +444,7 @@ pub(super) fn load(s: &mut Session, request: Request, cancel: &AtomicBool) -> Re
         bytes: bytes.len() as u64,
         hash,
         path,
+        page_range: range,
     });
     Ok(result)
 }
@@ -463,6 +471,37 @@ pub(super) fn read(s: &Session, request: Request) -> Result<Value> {
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+struct SourceSubtree {
+    subtree: BTreeMap<String, Option<futureox_design_kernel::scene::Node>>,
+    #[serde(default)]
+    page_roots: Option<Vec<String>>,
+}
+
+fn stage_subtree(current: &Document, patch: SourceSubtree, cancel: &AtomicBool) -> Result<Document> {
+    if patch.subtree.is_empty() && patch.page_roots.is_none() {
+        return Err(issue("Empty source subtree transaction"));
+    }
+    let mut next = current.clone();
+    for (id, node) in patch.subtree {
+        check_cancel(cancel).map_err(issue)?;
+        match node {
+            Some(node) if node.id == id => {
+                next.nodes.insert(id, node);
+            }
+            Some(_) => return Err(issue("Source node identity changed")),
+            None if next.nodes.remove(&id).is_some() => {}
+            None => return Err(issue("Removed node is outside this editing window")),
+        }
+    }
+    if let Some(roots) = patch.page_roots {
+        next.pages[0].children = roots;
+    }
+    Ok(next)
+}
+
 pub(super) fn commit_nodes(
     s: &mut Session,
     request: Request,
@@ -485,6 +524,23 @@ pub(super) fn commit_nodes(
             .filter(|text| text.len() <= 2 * 1024 * 1024)
             .ok_or_else(|| issue("Select fewer changes for this source transaction (2 MiB)"))?;
         large_json::index(text.as_bytes(), MAX_FRAGMENT_BYTES).map_err(issue)?;
+        if let Ok(patch) = serde_json::from_str::<SourceSubtree>(text) {
+            let page = patch.page_roots.is_some();
+            let candidate = stage_subtree(&baseline, patch, cancel)?;
+            let (key, receipt) = if page {
+                let range = scene.page_range.as_ref().ok_or_else(|| issue("Open a source page before editing its layer order"))?;
+                let (key, range, receipt) = projection::commit_scene_page_window(
+                    s, &scene.key, range, &baseline, &candidate, cancel,
+                )?;
+                scene.page_range = Some(range);
+                (key, receipt)
+            } else {
+                projection::commit_scene_subtree(s, &scene.key, &baseline, &candidate, cancel)?
+            };
+            scene.key = key;
+            scene.document = candidate;
+            return Ok(receipt);
+        }
         // Keep the established node-only message. Color edits additionally
         // carry the working page ID, never a filename or a source offset.
         let (updates,page_edit)=match serde_json::from_str::<BTreeMap<String,NodeEdit>>(text){

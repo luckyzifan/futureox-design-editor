@@ -157,7 +157,7 @@ export interface LargeDocumentBridge {
   apply(request:LargeDocumentRequest&{key:string;json:string;expectedHash:string}):Promise<DesktopResult<LargeDocumentStatus>>
   project(request:LargeDocumentRequest&{key:string}):Promise<DesktopResult<{key:string;json:string;warnings:string[]}>>
   scene(request:LargeDocumentRequest&{key:string;offset?:number;limit?:number}):Promise<DesktopResult<{key:string;json:string;warnings:string[];nodes:number;bytes:number;pageRange?:LargeDocumentPageRange|null}>>
-  sceneCommit(request:LargeDocumentRequest&{key:string;json:string}):Promise<DesktopResult<LargeDocumentStatus&{key:string}>>
+  sceneCommit(request:LargeDocumentRequest&{key:string;json:string}):Promise<DesktopResult<LargeDocumentStatus&{key:string;pageRange?:LargeDocumentPageRange}>>
   commitCanvas(request:LargeDocumentRequest&{key:string;json:string}):Promise<DesktopResult<LargeDocumentStatus&{key:string}>>
   undo(request:LargeDocumentRequest):Promise<DesktopResult<LargeDocumentStatus>>
   redo(request:LargeDocumentRequest):Promise<DesktopResult<LargeDocumentStatus>>

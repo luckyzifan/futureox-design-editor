@@ -738,6 +738,95 @@ fn json_subtree_commit_rebinds_root_after_a_preceding_indexed_child_is_removed()
 }
 
 #[test]
+fn partial_source_page_edits_can_insert_reorder_and_clear_the_live_window() {
+    const ADDED: &str = "10000000-0000-4000-8000-000000000091";
+    const LATER: &str = "10000000-0000-4000-8000-000000000092";
+    let (f, status) = Fixture::new(SOURCE_PAGE);
+    let key = f.key(PAGE);
+    f.call(&status, "large.scene", json!({"key":key,"offset":1,"limit":1})).unwrap();
+    let rectangle = |id: &str| json!({"id":id,"name":"new root","kind":"rectangle","width":10,"height":20});
+    let commit = |status: &Value, key: &Value, id: &str, delta: Value| {
+        f.call(status, "large.sceneCommit",
+            json!({"key":key,"requestId":id,"json":delta.to_string()})).unwrap()
+    };
+    let inserted = commit(&status, &json!(key), "page-window-insert",
+        json!({"subtree": {ADDED:rectangle(ADDED)},"pageRoots":[ADDED,OTHER]}));
+    assert_eq!(inserted["pageRange"], json!({"offset":1,"end":3,"totalRoots":3,"nextOffset":null}));
+    let swapped = commit(&inserted,&inserted["key"],"page-window-reorder",
+        json!({"subtree":{},"pageRoots":[OTHER,ADDED]}));
+    let saved = f.export_members(&swapped,"page-window-reorder.sketch");
+    let page = std::str::from_utf8(&saved[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(page.contains(r#"{ "bytes":1e+02, "zero":-0.0 }"#));
+    let value: Value = serde_json::from_str(page).unwrap();
+    let ids = value["layers"].as_array().unwrap().iter().map(|layer|layer["do_objectID"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ids, [RECT,OTHER,ADDED]);
+    let empty = commit(&swapped,&swapped["key"],"page-window-clear",
+        json!({"subtree":{OTHER:null,ADDED:null},"pageRoots":[]}));
+    assert_eq!(empty["pageRange"], json!({"offset":1,"end":1,"totalRoots":1,"nextOffset":null}));
+    let rebuilt = commit(&empty,&empty["key"],"page-window-append",
+        json!({"subtree":{LATER:rectangle(LATER)},"pageRoots":[LATER]}));
+    assert_eq!(rebuilt["pageRange"], json!({"offset":1,"end":2,"totalRoots":2,"nextOffset":null}));
+    let latest = f.export_members(&rebuilt,"page-window-append.sketch");
+    let page = std::str::from_utf8(&latest[&format!("pages/{PAGE}.json")]).unwrap();
+    let value: Value = serde_json::from_str(page).unwrap();
+    let ids = value["layers"].as_array().unwrap().iter().map(|layer|layer["do_objectID"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ids, [RECT,LATER]);
+}
+#[test]
+fn source_subtree_edits_preserve_raw_children_across_regrouping() {
+    const GROUP: &str = "10000000-0000-4000-8000-000000000095";
+    const DUPLICATE: &str = "10000000-0000-4000-8000-000000000096";
+    let page = format!(
+        r#"{{"_class":"page","do_objectID":"{PAGE}","layers":[
+          {{"_class":"group","do_objectID":"{OTHER}","name":"root","frame":{{"x":0,"y":0,"width":120,"height":80}},
+            "layers":[{{"_class":"rectangle","do_objectID":"{RECT}","name":"keep","frame":{{"x":2,"y":4,"width":20,"height":20}},
+              "vendorInk": {{ "scaled":1e+02, "zero":-0.0 }} }}]}}
+        ]}}"#,
+    );
+    let (f, status) = Fixture::new(&page);
+    let key = f.key(OTHER);
+    f.call(&status, "large.scene", json!({"key":key})).unwrap();
+    let baseline = f.sessions.current.lock().unwrap().as_ref().unwrap().scene.as_ref().unwrap().document.clone();
+    let mut root = baseline.nodes[OTHER].clone();
+    root.children = vec![GROUP.into(), DUPLICATE.into()];
+    let mut duplicate = baseline.nodes[RECT].clone();
+    duplicate.id = DUPLICATE.into();
+    duplicate.name = "duplicated child".into();
+    let group = json!({"id":GROUP,"kind":"group","name":"regrouped", "width":40.,"height":40.,
+        "children":[RECT],"transform":[1.,0.,0.,1.,4.,6.]});
+    let request = json!({"key":key,"requestId":"native-subtree-edit","json":
+        json!({"subtree": {OTHER:root,GROUP:group,DUPLICATE:duplicate}}).to_string()});
+    let next = f.call(&status, "large.sceneCommit", request).unwrap();
+    assert_eq!(next["revision"], 1);
+    assert_eq!(next["key"], f.key(OTHER));
+    let saved = f.export_members(&next, "native-subtree-edit.sketch");
+    let page = std::str::from_utf8(&saved[&format!("pages/{PAGE}.json")]).unwrap();
+    assert_eq!(page.matches("vendorInk").count(), 1);
+    assert!(page.contains(r#"{ "scaled":1e+02, "zero":-0.0 }"#));
+    let exported = futureox_design_kernel::interop::import_sketch_report(
+        &fs::read(f.root.join("native-subtree-edit.sketch")).unwrap()).unwrap().document;
+    assert_eq!(exported.nodes[OTHER].children, [GROUP, DUPLICATE]);
+    assert_eq!(exported.nodes[GROUP].children, [RECT]);
+
+    let mut group = exported.nodes[GROUP].clone();
+    group.children.clear();
+    let delete = json!({"key":next["key"],"requestId":"native-delete-child","json":
+        json!({"subtree": {GROUP:group,RECT:null}}).to_string()});
+    let deleted = f.call(&next, "large.sceneCommit", delete).unwrap();
+    let property = f.call(&deleted, "large.sceneCommit", json!({"key":deleted["key"],"requestId":"native-property-after-topology",
+        "json":json!({DUPLICATE:{"patch":{"name":"property after delete"}}}).to_string()})).unwrap();
+    let newest = f.export_members(&property, "native-post-topology.sketch");
+    let latest = std::str::from_utf8(&newest[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(!latest.contains("vendorInk"));
+    assert!(latest.contains("property after delete"));
+    let undo_property = f.call(&property,"large.undo",json!({})).unwrap();
+    let undo_delete = f.call(&undo_property,"large.undo",json!({})).unwrap();
+    assert_eq!(f.export_members(&undo_delete,"native-undo-delete.sketch"), saved);
+    let undo_group = f.call(&undo_delete,"large.undo",json!({})).unwrap();
+    assert_eq!(f.export_members(&undo_group, "native-undo-group.sketch"), f.members);
+}
+
+#[test]
 fn legacy_subtree_keeps_actual_ui_rectangle_creation_and_reopen_behavior() {
     let page = json!({"_class":"page","do_objectID":PAGE,"layers":[
         {"_class":"group","do_objectID":OTHER,"name":"selected group",

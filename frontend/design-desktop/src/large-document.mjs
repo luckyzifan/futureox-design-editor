@@ -321,7 +321,7 @@ export class LargeDocumentHost {
     if(!object(result)||!integer(result.bytes)||result.bytes>DOCUMENT_BYTE_LIMIT||!/^[0-9a-f]{64}$/.test(result.hash)||!Array.isArray(result.warnings)||result.warnings.some(v=>typeof v!=='string'))throw Error('Invalid source scene response')
     const range=result.pageRange
     if((value.offset||value.limit!==undefined)&&range==null)throw Error('Missing source page range')
-    if(range!=null&&(!object(range)||!integer(range.offset)||!integer(range.end)||!integer(range.totalRoots)||range.offset!==(value.offset??0)||range.end<=range.offset||range.end>range.totalRoots||value.limit!==undefined&&range.end-range.offset>value.limit||range.nextOffset!==(range.end<range.totalRoots?range.end:null)))throw Error('Invalid source page range')
+    if(range!=null&&(!object(range)||!integer(range.offset)||!integer(range.end)||!integer(range.totalRoots)||range.offset!==(value.offset??0)||range.end<range.offset||range.end===range.offset&&range.totalRoots!==0||range.end>range.totalRoots||value.limit!==undefined&&range.end-range.offset>value.limit||range.nextOffset!==(range.end<range.totalRoots?range.end:null)))throw Error('Invalid source page range')
     const bytes=Buffer.alloc(result.bytes)
     for(let offset=0;offset<bytes.length;){
       const chunk=await this.request('large.sceneRead',{...value,offset})

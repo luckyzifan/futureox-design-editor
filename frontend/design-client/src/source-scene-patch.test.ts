@@ -1,7 +1,8 @@
 import {expect,test} from 'vitest'
-import {node,type CurveCommand} from './model'
+import {blank,node,type CurveCommand} from './model'
 import {resizedNode} from './selection-properties'
 import {sourceNodeEdit} from './source-scene-patch'
+import { sourceSubtreeEdits } from './source-scene-patch'
 test('large unchanged paths stay out of placement updates; proven scale is sent as an operation',()=>{
   const shape=node('vector',0,0,20000,100)
   const fill:CurveCommand[]=[{move:[0,0]},...Array.from({length:12000},(_,i)=>({line:[i+0.123456789012345,20] as [number,number]})),{line:[0,0]},'close']
@@ -138,4 +139,21 @@ test('a local nested symbol replacement carries its own label across two sets an
     expect(editor.authoredDocument).toEqual(before)
     expect(sourceSceneEdits(after,before)).toEqual({[id(8)]:{patch:{instance:before.nodes[id(8)].instance}}})
   }finally{editor.dispose();interfacePreference.reset()}
+})
+
+test('a complete source root emits insert and delete deltas without page metadata', () => {
+  const root = node('group', 0, 0)
+  const old = node('rectangle', 0, 0)
+  const added = node('rectangle', 10, 10)
+  root.children = [old.id]
+  const before = blank('artboard')
+  before.pages[0].children = [root.id]
+  before.nodes[root.id] = root
+  before.nodes[old.id] = old
+  const nextRoot = { ...root, children: [added.id] }
+  const after = { ...before, nodes: { [root.id]: nextRoot, [added.id]: added } }
+  expect(sourceSubtreeEdits(before, after, root.id)).toEqual({
+    subtree: { [root.id]: nextRoot, [old.id]: null, [added.id]: added },
+  })
+  expect(sourceSubtreeEdits(before, after, old.id)).toBeUndefined()
 })
