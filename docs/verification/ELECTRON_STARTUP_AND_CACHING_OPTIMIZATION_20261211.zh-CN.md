@@ -1,6 +1,6 @@
 # Electron 冷启动瀑布消除与 V8/WASM 缓存（2026-12-11）
 
-本记录只覆盖一台 macOS 机器上的代码改动与本地单元/契约验证：冷启动双 sidecar 探针的消除、V8 编译缓存与字节码缓存保护、COOP/COEP 跨源隔离、WASM 流式编译、main/preload 打包。**没有**运行真实 Electron GUI 启动、**没有**做打包安装验收、**没有**测量启动耗时数字；工作树内没有 Electron 二进制与 Rust sidecar 产物，这些验收保持 not_run。
+12 月 11 日的分支记录与 12 月 12 日在 `484343334` 主线上的集成结果分别列出。两次使用不同的构建和依赖。
 
 ## 环境
 
@@ -13,10 +13,8 @@
 
 ### 1. 冷启动双 sidecar 探针消除（`workspace-roots.mjs`、`main.mjs`）
 
-- 原冷启动路径：`workspaceRoots.startup()` 先 spawn 一个一次性候选 sidecar（约 60 MB Rust 进程），跑 `health` + `workspace.list` + `catalog.list` 后杀掉，再 spawn 持久 sidecar。现在 `startup()`（恢复与首次选择两条路径）只做进程内轻量校验：`prepare()`/`verify()` 已覆盖 SQLite 16 字节头、dev/ino/birth 身份、WAL/SHM/journal 旁文件与 recovery 目录检查。
-- 探针合并进唯一持久 sidecar：`backendCheck = health（协议/容量/传输版本校验）→ workspace.list + catalog.list`。该检查与 `createWindow()` 并行，窗口创建从不等待它（基线已并行于 health，本次把两个 store 打开证明也并入同一并行检查）。
-- 用户发起的工作区切换（`stage()`/`commitWorkspaceSwitch()`）保留候选探针：切换必须先证明候选库可打开，才允许放弃当前根并 relaunch；这不是冷启动路径。
-- **行为变化**：恢复的库若通过头校验但后端打不开（如未来 schema），不再回退到工作区选择对话框，而是窗口打开后显示后端不可用对话框；错误码为 `WORKSPACE_*`/`CATALOG_*` 时 detail 使用 `resultError` 的规范用户消息。渲染层 Home 仍会通过自身的 workspace-list 失败看到告警，工作区切换 UI 仍可用。
+- 正常启动先校验所选目录与数据库文件身份，再在候选 sidecar 上验证协议、内存额度和两个 SQLite 库。恢复工作区与首次选择均在核验成功后才发布，首次选择同时持久化。这个 sidecar 随后负责该会话。
+- 打不开的已存工作区会重新显示选择器。用户选择的新根打不开、目录在探测期间被替换或选择记录写入失败时，宿主回收候选 sidecar 并保留原选择。主动切换仍使用独立候选探针。
 
 ### 2. V8 编译缓存（`main.mjs`）
 
@@ -49,19 +47,18 @@
 
 ### 7. WASM 流式编译与精确身份回退（`kernel/module.ts`、`kernel/initialization.ts`）
 
-- 新增 `compileKernelAssetStreaming`：`fetch`（same-origin、redirect: error、lease signal）→ `response.body.tee()`；编译分支经计数 TransformStream 按**实际流式字节**约束后交给 `WebAssembly.compileStreaming`（Response MIME 固定 application/wasm）；身份分支累积同一份字节做 SHA-256——发布的哈希仍然证明被编译的确切字节，而非构建标签。
-- 能力缺失（无 compileStreaming/TransformStream/tee、MIME 非 wasm）或流式尝试失败 → 返回 undefined，调用方回退到原缓冲 `readKernelAsset` + `WebAssembly.compile` + 哈希路径（规范错误来源）。fetch/HTTP/超限错误以与 `readKernelAsset` 相同的有界消息直接传播。
+- `compileKernelAssetStreaming` 以同源、禁止重定向和可取消的方式读取内核。流式路径在分成两路之前按实际字节数限制响应。一份交给 `WebAssembly.compileStreaming`，另一份用于 SHA-256。
+- 缺少流式 API 时由已有缓冲加载器获取资源。已开始读取的响应在 MIME 不匹配或流式编译器拒绝时复用同一份已校验字节进行缓冲编译。超限响应直接返回错误。
 - 调用方显式传入字节/已编译模块的路径不经过流式 fetch；InitializationGate 的超时/迟到发布/身份不确定性语义不变（新增 5 个流式测试覆盖）。
 
 ### 8. main/preload 打包（`scripts/bundle-host.mjs` 新增、`build.mjs`、`package.mjs`、`verify-package.mjs`、`build-inputs.mjs`）
 
 - `bun scripts/bundle-host.mjs`（build.mjs 在 renderer/cargo 并行分支中调用）用 `Bun.build` 把 `src/main.mjs` 的完整导入图打成单文件 `dist/main.mjs`（ESM、target node、whitespace/syntax 压缩、保留标识符），`src/preload.cjs` 打成 `dist/preload.cjs`（CJS）。外部依赖仅 `electron`、`./plugin-source.mjs` 与 node 内建模块。
 - `plugin-source.mjs` 必须保持独立文件：它经 `new Worker(new URL(import.meta.url))` 自 spawn 为 worker，内联会让整个宿主 bundle 在该 worker 中执行。worker 入口（workspace-sqlite/preparation/document-codec/source-bitmap-samples）、运行时读取的 `preparation-methods-v1.ts`、辅助 preload 均保持原始 src 布局，所有 `new URL(..., import.meta.url)` / `createRequire(import.meta.url)` 引用语义不变（已逐一核对 bundle 输出）。
-- `package.mjs` 仍复制 raw src 树（worker/运行时文件与打包验收测试需要），随后用 `dist/main.mjs`、`dist/preload.cjs` 覆盖 `staging/src/` 中的两个入口副本；缺失 bundle 产物时 fail-closed 拒绝打包。`desktopRuntimeFiles()` 增加这两个产物，`assertCurrentDesktopBuild` 强制其存在。
-- `verify-package.mjs` 对这两个文件按 dist 产物字节比对（其余文件仍按 raw src 字节比对）；文件清单不变。
+- 构建清单记录 `dist/main.mjs` 和 `dist/preload.cjs` 的 SHA-256。打包先与清单核验，再核对暂存副本。验包直接用清单核对归档内的两个入口。worker 和运行时读取的其他源文件按原布局核验。
 - 开发模式（`electron .`，main: src/main.mjs）继续运行 raw ESM 源码：main.test.mjs 等源码变换测试与免重建迭代不受影响。
 
-## 验证命令与结果
+## 12 月 11 日分支验证
 
 | 命令 | 结果 |
 | --- | --- |
@@ -93,8 +90,17 @@
 - `bun run --cwd frontend/design-client typecheck`（tsc --noEmit）：354 个错误全部级联自缺失的 `src/generated/design-kernel/design_kernel` 生成绑定（新工作树未运行 build:kernel）；改动文件自身除该既有生成导入外无类型错误。
 - `bunx vitest run src/kernel/kernel-resources.test.ts src/import-fig-capacity.test.ts`：同样因缺失生成绑定在模块解析阶段失败（2 个文件，no tests）。readKernelAsset/InitializationGate 的运行时契约由 module-lifecycle.test.mjs（21 pass）覆盖。
 
-## 诚实范围
+## 12 月 11 日验证范围
 
 - 未运行 Electron GUI、打包验收、真实 GPU 或启动耗时测量；COOP/COEP 在真实 Chromium 中激活 `crossOriginIsolated` 的效果、`enableCompileCache` 在 asar 内的命中率、bundle 后 packaged 启动的实际收益均待后续真机验收。
 - 头契约由 main.test.mjs 协议断言覆盖；SharedArrayBuffer 快速取消路径由既有 native-preparation 测试覆盖（其 waitAsync 阴性对照不变）。
 - macOS 准入记账已恢复为原 `free + inactive` 语义（异步 vm_stat + 顶层 await pin），受压宿主额度与原实现一致；早先 libuv `process.availableMemory()` 造成的额度收缩（约 1 GiB → 157 MiB）已修正，不再是产品行为收缩。vm_stat 异步采样在真实受压宿主上的时序与兜底链命中仍待真机验收。
+
+
+## 12 月 12 日集成验证
+
+- 三个工作区回归在修正前均失败，修正后工作区套件 17 项通过。真实 Node→Rust sidecar 对更高版本的 SQLite 工作区返回 `WORKSPACE_UNAVAILABLE`，被拒绝的进程已退出。在临时目录中重新选择成功，选择记录指向第二个目录，持久 sidecar 继续响应。该项以脚本驱动目录对话框。真实 sidecar 保存、重开与恢复的既有套件另有 5 项通过。
+- 修正前，WASM MIME 不匹配或流式编译被拒绝会丢弃第一次读取的响应，实际字节超限也会进入重试。两项针对性断言先失败，修正后模块生命周期套件 21 项通过。另以等长字节改写宿主 bundle 证明旧预检会放行，修正后构建预检与打包暂存套件 7 项通过。
+- 宿主相关 15 个测试文件共 174 项通过，包括工作区及打包预检。单独指定打包 preload 的契约 37 项通过。渲染契约 108 项、仓库脚本入口 25 项通过。资源加载与 FIG 容量两套测试 10 项通过，2 项需要可选外部 FIG 文件并自动跳过。
+- 在 macOS arm64 使用 Electron 44.7.0，以包中的目录布局启动本轮构建的 main、preload 与 Vite 生产前端，复用本机原生程序和 WASM。独立临时用户目录从 Home 新建设计，真实 CPU 画布完成呈现，协议错误数为 0。窗口报告 `crossOriginIsolated` 为真，`SharedArrayBuffer`、`Atomics.waitAsync` 均可用，sandbox、contextIsolation、webSecurity 开启。客户端 TypeScript 检查通过。
+- 这轮检查覆盖应用入口和 CPU 呈现。签名安装包、冷暖启动耗时、V8 字节码命中率和真实 GPU 像素差异尚无本轮数据。

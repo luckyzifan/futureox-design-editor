@@ -44,10 +44,8 @@ export function initializeKernelModule(wasm?: Uint8Array | WebAssembly.Module, m
     } else {
       const raw = wasm as Uint8Array | undefined
       if (raw && raw.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
-      // Bundled fetch: compile while bytes arrive (compileStreaming over a
-      // tee'd response), hashing the identity branch of the same bytes. Realms
-      // without streaming — or a failed streaming attempt — fall back to the
-      // buffered compile+hash path with exact SHA-256 identity verification.
+      // Compile and hash the same fetched body. The streaming loader also
+      // owns buffered fallback once it has opened a response.
       const streamed = raw ? undefined
         : await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal, kernelResourceSha256)
       lease.assertCurrent()

@@ -162,26 +162,34 @@ export class WorkspaceRoots {
     const selection = await (window ? this.dialog.showOpenDialog(window, options) : this.dialog.showOpenDialog(options))
     return selection.canceled || selection.filePaths.length !== 1 ? undefined : selection.filePaths[0]
   }
-  async startup({ isolated = false } = {}) {
+  async startup({ isolated = false, openStores = this.probe } = {}) {
     await this.initialize()
     if (isolated) { this.current = await this.prepare(); return this.current }
+    // The host may keep the verified sidecar for this session. Release it if
+    // the directory changes during the open or the selection cannot be saved.
+    const accept = async (root, remember) => {
+      const discard = await openStores(this.config(root))
+      try {
+        await this.verify(root)
+        if (remember) await this.persist(root)
+      } catch (error) {
+        if (typeof discard === 'function') await discard()
+        throw error
+      }
+      this.current = root
+      return root
+    }
     let previous, warning = ''
     try { previous = await this.saved() } catch { warning = '上次工作区记录无法读取，请重新选择。原文件不会移动或删除。' }
     // A readable saved selection resumes directly instead of asking on every
     // launch. The picker still covers first run, unreadable records and failed
-    // resumes (missing directory, stale identity); switching later keeps the
+    // resumes (missing directory, stale identity or store-open failure); switching later keeps the
     // existing staged workspace command.
-    // Cold start never spawns a throwaway probe sidecar: prepare()/verify()
-    // already check the SQLite headers, identities and recovery directory
-    // in-process, and the single persistent backend proves both stores open
-    // (health + workspace.list + catalog.list) while the window is created.
     if (!warning && previous) {
       try {
         const selected = previous.kind === 'directory' ? previous.rootPath : undefined
         const resumed = await this.prepare(selected, previous.kind === 'directory' ? previous : undefined, { resumeExisting: true })
-        await this.verify(resumed)
-        this.current = resumed
-        return resumed
+        return await accept(resumed, false)
       } catch (error) { warning = workspaceRootError(error).message }
     }
     while (true) {
@@ -203,11 +211,7 @@ export class WorkspaceRoots {
           if (selected === undefined) continue
           root = await this.prepare(selected)
         }
-        // First-run picker selections get the same lightweight in-process
-        // verification; the persistent backend proves the stores open.
-        await this.verify(root); await this.persist(root)
-        this.current = root
-        return root
+        return await accept(root, true)
       } catch (error) {
         warning = workspaceRootError(error).message
         await this.dialog.showMessageBox({ type: 'error', title: '工作区未打开', message: warning, buttons: ['重新选择'], noLink: true })
@@ -223,8 +227,7 @@ export class WorkspaceRoots {
     const root = await this.prepare(selected)
     // A user-initiated switch still proves the candidate stores open in a
     // short-lived candidate backend before the current root is abandoned and
-    // the app relaunches. This is not the cold-start path: startup() verifies
-    // in-process and the persistent backend owns the open proof.
+    // the app relaunches. Startup instead retains its verified backend.
     if (root.storagePath !== this.current.storagePath) await this.probe(this.config(root))
     await this.verify(root)
     const selectionId = randomUUID()

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
@@ -208,6 +208,7 @@ await writeFile(
       profile,
       nativeFeatures,
       sources: inputs,
+      hostBundles: await hostBundleHashes(output),
     },
     null,
     2,

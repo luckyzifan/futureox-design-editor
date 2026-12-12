@@ -1,5 +1,5 @@
 import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
-import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES } from './build-inputs.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
 import { cp, mkdir, rm, readFile, writeFile, copyFile } from 'node:fs/promises'
@@ -24,7 +24,7 @@ const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` 
 const bundleIdBase = process.platform === 'win32' ? PRODUCT_ID : 'com.futureox.desgin'
 const bundleId = local ? bundleIdBase + '.local' : exact ? bundleIdBase + '.exact' : preview ? bundleIdBase + '.preview' : bundleIdBase
 // Fail before touching the staging directory or prior package.
-await assertCurrentDesktopBuild(root)
+const build = await assertCurrentDesktopBuild(root)
 if (!existsSync(path.join(root, 'third-party-notices/cargo')))
   throw new Error('Missing cargo third-party-notices directory for desktop packaging')
 const staging = path.join(root, 'dist/package-app')
@@ -36,10 +36,10 @@ await cp(path.join(root, 'src'), path.join(staging, 'src'), { recursive: true, f
 // from the verified build. Worker entries, auxiliary preloads and runtime-read
 // data files keep their raw src layout beside the bundle, so every
 // import.meta.url-relative reference resolves exactly as in development.
-for (const [artifact, stagedName] of [['main.mjs', 'main.mjs'], ['preload.cjs', 'preload.cjs']]) {
-  const bundled = path.join(root, 'dist', artifact)
-  if (!existsSync(bundled)) throw new Error(`Missing bundled host artifact dist/${artifact}; rebuild before packaging`)
-  await copyFile(bundled, path.join(staging, 'src', stagedName))
+for (const name of BUNDLED_HOST_ENTRIES) {
+  const staged = path.join(staging, 'src', name)
+  await copyFile(path.join(root, 'dist', name), staged)
+  if (hashReadonlyFile(staged).sha256 !== build.hostBundles[name]) throw new Error(`Staged host bundle hash mismatch: ${name}`)
 }
 if (existsSync(path.join(root, 'dist/renderer/fidelity'))) throw new Error('Reference fixtures found in renderer output; rebuild before packaging')
 for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-shadow-verify.html']) {

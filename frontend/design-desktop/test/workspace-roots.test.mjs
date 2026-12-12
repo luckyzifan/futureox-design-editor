@@ -28,6 +28,55 @@ test('first startup without a saved selection still asks; cancellation opens no 
   assert.deepEqual(f.prompts[0].buttons, ['选择本地目录…', '打开原默认工作区', '退出'])
 })
 
+test('startup retries a rejected SQLite root before publishing or saving the choice', async t => {
+  const f = await fixture(t)
+  const observations = []
+  f.choices.push(0, 0, 0)
+  f.selected.push(f.first, f.second)
+  const openStores = async ({ workspaceDb }) => {
+    observations.push(workspaceDb)
+    assert.equal(f.roots.current, undefined)
+    await assert.rejects(readFile(f.roots.selectionFile), { code: 'ENOENT' })
+    if (workspaceDb.startsWith(f.first + path.sep)) throw Object.assign(new Error(), { code: 'WORKSPACE_FUTURE_SCHEMA' })
+  }
+  const root = await f.roots.startup({ openStores })
+  assert.equal(root.rootPath, f.second)
+  assert.equal(observations.length, 2)
+  assert.deepEqual(f.prompts.map(prompt => prompt.type), ['question', 'error', 'question'])
+  assert.equal(JSON.parse(await readFile(f.roots.selectionFile, 'utf8')).rootPath, f.second)
+})
+
+test('failed store-open on resume offers the picker and keeps the saved selection on cancellation', async t => {
+  const f = await fixture(t)
+  await f.roots.initialize()
+  const selected = await f.roots.prepare(f.first)
+  await f.roots.persist(selected)
+  const before = await readFile(f.roots.selectionFile)
+  f.choices.push(3)
+  const root = await f.roots.startup({ openStores: async () => { throw new Error('SQLite open failed') } })
+  assert.equal(root, undefined)
+  assert.equal(f.roots.current, undefined)
+  assert.equal(f.prompts.length, 1)
+  assert.match(f.prompts[0].detail, /无法打开/)
+  assert.deepEqual(await readFile(f.roots.selectionFile), before)
+})
+
+test('startup releases an opened candidate if its directory changes before adoption', async t => {
+  const f = await fixture(t)
+  f.choices.push(0, 0, 2)
+  f.selected.push(f.first)
+  let closed = 0
+  const root = await f.roots.startup({ openStores: async () => {
+    await rename(f.first, f.first + '-moved')
+    await mkdir(f.first)
+    return async () => { closed++ }
+  } })
+  assert.equal(root, undefined)
+  assert.equal(closed, 1)
+  assert.equal(f.roots.current, undefined)
+  await assert.rejects(readFile(f.roots.selectionFile), { code: 'ENOENT' })
+})
+
 test('cancelled folder picker returns to startup choices, then explicit default preserves legacy data', async t => {
   const f = await fixture(t)
   await writeFile(path.join(f.profile, 'legacy-design.fd'), 'legacy unchanged')
@@ -35,9 +84,7 @@ test('cancelled folder picker returns to startup choices, then explicit default 
   const root = await f.roots.startup()
   assert.equal(root.storagePath, f.profile)
   assert.equal(f.prompts.length, 2)
-  // Startup verifies SQLite headers/identities in-process; no throwaway probe
-  // sidecar is spawned on the cold-start path.
-  assert.equal(f.probes.length, 0)
+  assert.equal(f.probes.length, 1)
   assert.equal(await readFile(path.join(f.profile, 'legacy-design.fd'), 'utf8'), 'legacy unchanged')
   assert.equal(JSON.parse(await readFile(path.join(f.profile, WORKSPACE_SELECTION), 'utf8')).kind, 'default')
 })
@@ -69,9 +116,7 @@ test('restart resumes the last workspace without prompting; a missing directory 
   const resumed = await next.startup()
   assert.equal(resumed.storagePath, selected.storagePath)
   assert.equal(f.prompts.length, 0)
-  // Resume is header/identity verification only; the persistent backend owns
-  // the store-open proof, so no candidate sidecar is spawned here.
-  assert.equal(f.probes.length, 0)
+  assert.equal(f.probes.length, 1)
   // The saved directory disappearing must return to an explicit choice, not
   // silently open the default workspace.
   await rename(f.first, `${f.first}-gone`)
@@ -79,7 +124,7 @@ test('restart resumes the last workspace without prompting; a missing directory 
   assert.equal(await third.startup(), undefined)
   assert.equal(f.prompts.length, 1)
   assert.deepEqual(f.prompts[0].buttons, ['继续上次工作区', '选择本地目录…', '打开原默认工作区', '退出'])
-  assert.equal(f.probes.length, 0)
+  assert.equal(f.probes.length, 1)
 })
 
 test('choosing the legacy profile directly maps to original data rather than nested blank storage', async t => {

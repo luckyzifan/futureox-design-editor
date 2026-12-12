@@ -183,16 +183,24 @@ test('streaming compile hashes the exact tee\'d bytes and keeps the fixed same-o
   } finally { globalThis.fetch = previousFetch }
 })
 
-test('a non-WASM MIME or missing compileStreaming declines streaming so the buffered path stays canonical', async () => {
+test('wrong MIME and failed streaming compile use the bytes from the same bounded fetch', async () => {
   const previousFetch = globalThis.fetch
   const previousCompileStreaming = WebAssembly.compileStreaming
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
-  globalThis.fetch = async () => new Response(wasmBytes, { headers: { 'Content-Type': 'application/octet-stream' } })
   try {
-    assert.equal(await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => 'x'.repeat(64)), undefined)
-    globalThis.fetch = async () => new Response(wasmBytes, { headers: { 'Content-Type': 'application/wasm' } })
+    let calls = 0
+    for (const mime of ['application/octet-stream', 'application/wasm']) {
+      globalThis.fetch = async () => { calls++; return new Response(wasmBytes, { headers: { 'Content-Type': mime } }) }
+      WebAssembly.compileStreaming = async () => { throw new Error('streaming unavailable') }
+      const result = await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal,
+        async bytes => { assert.deepEqual(bytes, wasmBytes); return 'x'.repeat(64) })
+      assert.ok(result.module instanceof WebAssembly.Module)
+      assert.equal(result.wasmSha256, 'x'.repeat(64))
+    }
+    assert.equal(calls, 2)
     WebAssembly.compileStreaming = undefined
     assert.equal(await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => 'x'.repeat(64)), undefined)
+    assert.equal(calls, 2)
   } finally {
     globalThis.fetch = previousFetch
     WebAssembly.compileStreaming = previousCompileStreaming
@@ -206,12 +214,12 @@ test('streaming HTTP and byte-limit failures keep the canonical bounded errors',
     await assert.rejects(compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => undefined), /HTTP 404/)
     globalThis.fetch = async () => new Response(new Uint8Array(8), { headers: { 'Content-Type': 'application/wasm', 'Content-Length': '65' } })
     await assert.rejects(compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => undefined), /大小限制/)
-    // A small Content-Length claim must not admit oversized actual bytes: the
-    // streaming attempt declines and the buffered reader stays the error source.
+    // The first request must reject an oversized actual body even when a
+    // later request for the same URL could return a different asset.
     globalThis.fetch = async () => new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new Uint8Array(40)); controller.enqueue(new Uint8Array(40)); controller.close()
     } }), { headers: { 'Content-Type': 'application/wasm', 'Content-Length': '1' } })
-    assert.equal(await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => undefined), undefined)
+    await assert.rejects(compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal, async () => undefined), /大小限制/)
     await assert.rejects(readKernelAsset('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal), /大小限制/)
   } finally { globalThis.fetch = previousFetch }
 })

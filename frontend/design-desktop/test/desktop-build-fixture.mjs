@@ -2,7 +2,7 @@
 // temporary checkout. No Electron, native sidecar or GPU is run here.
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { BUILD_DIRECTORIES, BUILD_FILES, buildInputs } from '../scripts/build-inputs.mjs'
+import { BUILD_DIRECTORIES, BUILD_FILES, buildInputs, hostBundleHashes } from '../scripts/build-inputs.mjs'
 
 export async function writeDesktopFixture(core) {
   const desktop = path.join(core, 'frontend/design-desktop')
@@ -31,7 +31,8 @@ export async function writeDesktopFixture(core) {
     await writeFile(path.join(output, file), 'generated fixture', { flag: 'wx' })
   }
   const manifest = { format: 1, builtAt: new Date().toISOString(), platform: process.platform,
-    arch: process.arch, profile: 'debug', nativeFeatures: [], sources: await buildInputs(core) }
+    arch: process.arch, profile: 'debug', nativeFeatures: [], sources: await buildInputs(core),
+    hostBundles: await hostBundleHashes(output) }
   await writeFile(path.join(output, 'build-manifest.json'), JSON.stringify(manifest))
   return { desktop, output, files, manifest }
 }

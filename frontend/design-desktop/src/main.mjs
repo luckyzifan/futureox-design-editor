@@ -296,21 +296,32 @@ let window
 let backend
 const sqliteCodec = createWorkspaceSqliteCodec()
 let pendingWorkspaceRoot
+async function checkWorkspaceBackend(candidate) {
+  const health = await candidate.request('health')
+  if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
+    throw new Error('Backend protocol mismatch')
+  await candidate.request('workspace.list', {})
+  await candidate.request('catalog.list', {})
+}
+async function stopCandidate(candidate) {
+  if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
+}
+async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
+  let pluginStorageDb
+  try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
+  catch { console.warn('Local plugin storage profile is unavailable') }
+  return new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec })
+}
 const workspaceRoots = new WorkspaceRoots({
   profileRoot: app.getPath('userData'), dialog, getWindow: () => window,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
-  // Workspace-switch verification only (stage/commit). Cold startup never
-  // spawns this candidate: the persistent backend below proves the stores.
+  // A workspace switch probes the candidate while the current session stays open.
   probe: async ({ recoveryDir, catalogDb, workspaceDb }) => {
     const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec })
     try {
-      const health = await candidate.request('health')
-      if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1) throw new Error('Backend protocol mismatch')
-      // Health alone succeeds when either SQLite store failed to open.
-      await candidate.request('workspace.list', {})
-      await candidate.request('catalog.list', {})
+      await checkWorkspaceBackend(candidate)
     } finally {
-      if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
+      await stopCandidate(candidate)
     }
   },
 })
@@ -2069,9 +2080,21 @@ else {
   app
     .whenReady()
     .then(async () => {
+      let verifiedBackend
       if (peerWindowId === undefined) {
-        const selected = await workspaceRoots.startup({ isolated: !!desktopProfile || !!renderCheck })
+        const selected = await workspaceRoots.startup({
+          isolated: !!desktopProfile || !!renderCheck,
+          openStores: async config => {
+            const candidate = await createSessionBackend(config)
+            try { await checkWorkspaceBackend(candidate) }
+            catch (error) { await stopCandidate(candidate); throw error }
+            verifiedBackend = candidate
+            return async () => { verifiedBackend = undefined; await stopCandidate(candidate) }
+          },
+        })
         if (!selected) { shutdownComplete = true; app.quit(); return }
+        // Own the accepted sidecar before later startup steps can fail.
+        backend = verifiedBackend
         workspaceRoot = selected.storagePath
         sweepOrphanedLocalWindowProfiles(workspaceRoot)
       } else {
@@ -2079,23 +2102,12 @@ else {
         // persist the main profile's selection, and keep their own Electron profile.
         workspaceRoots.current = { kind: 'peer', rootPath: path.basename(workspaceRoot) === '.futureox-workspace' ? path.dirname(workspaceRoot) : workspaceRoot, storagePath: workspaceRoot }
       }
-      const { recoveryDir, catalogDb, workspaceDb } = workspaceRoots.config(workspaceRoots.current)
+      const config = workspaceRoots.config(workspaceRoots.current)
+      const { recoveryDir, workspaceDb } = config
       workspaceCacheScope = createHash('sha256').update(workspaceDb).digest('hex')
       await mkdir(recoveryDir, { recursive: true, mode: 0o700 })
-      let pluginStorageDb
-      try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
-      catch { console.warn('Local plugin storage profile is unavailable') }
-      backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec })
-      // The former throwaway probe sidecar ran these exact opens before the
-      // persistent backend spawned, doubling cold-start process creation. The
-      // single persistent backend now proves both SQLite stores itself; the
-      // check runs in parallel with window creation and never blocks it.
-      const backendCheck = backend.request('health').then(health => {
-        if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
-          throw new Error('Backend protocol mismatch')
-        // Health alone succeeds when either SQLite store failed to open.
-        return Promise.all([backend.request('workspace.list', {}), backend.request('catalog.list', {})])
-      }).then(() => null, error => error)
+      backend ??= await createSessionBackend(config)
+      const backendCheck = verifiedBackend ? null : checkWorkspaceBackend(backend).then(() => null, error => error)
       hostReady = true
       const constrainWindow = () => constrainEditorWindow(window)
       screen.on('display-removed', constrainWindow)
@@ -2192,6 +2204,8 @@ async function runSmoke() {
     }
     const frame = surface();
     return { url: location.href, bridge: window.coreDesktop?.version,
+      crossOriginIsolated: globalThis.crossOriginIsolated,
+      sharedCancellation: typeof SharedArrayBuffer === 'function' && typeof Atomics.waitAsync === 'function',
       node: typeof window.require, process: typeof window.process,
       ready: ready(), home: home(), homeAlerts: homeAlerts(), requestedNewDesign, presentationReady: !!frame,
       text: document.body.innerText.slice(0, 1000), canvas: document.querySelectorAll('canvas').length,
@@ -2209,6 +2223,8 @@ async function runSmoke() {
   report.backendProtocol = health.protocolVersion
   if (
     report.bridge !== 1 ||
+    !report.crossOriginIsolated ||
+    !report.sharedCancellation ||
     report.node !== 'undefined' ||
     report.process !== 'undefined' ||
     smokeProtocolFailures !== 0 ||
