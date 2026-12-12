@@ -25,8 +25,11 @@ import { TextSizingControls } from './TextSizingControls'
 import { useInterfacePreferences } from './interface-preference'
 import { canAutoPinChild } from './layout-constraints'
 import { commitPendingEdits } from './pending-edits'
+import { useSketchStyleOptions } from './StylePropertyRow'
+import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import {
   applySketchExportPreset,
+  clearSketchExportFormats,
   defaultLayerExportSetting,
   readSketchExportSize,
   setSketchExportSize,
@@ -47,6 +50,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
+  const removeStacks = useSketchStyleOptions(sketch)
   const en = locale === 'en'
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
   const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
@@ -343,7 +347,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <option value="" disabled>{tr("混合")}</option><option value="start">{tr("起始")}</option><option value="center">{tr("居中")}</option><option value="end">{tr("末尾")}</option><option value="justify">{locale === 'en' ? 'Justify' : tr("两端对齐")}</option>
         </select></label>
       </section>}
-      {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes} field={field} readUnits={readUnits}/>)}
+      {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
+        field={field} readUnits={readUnits} removeStacks={removeStacks} />)}
       <section><h3>{tr("布局与组件")}</h3><div className="selection-actions">
         {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("添加自动布局")}</button>}
         <button type="button" data-testid="suggest-nested-auto-layout" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("建议自动布局")}</button>
@@ -352,6 +357,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <button type="button" disabled={structureDisabled} onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
         {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
+      {sketch && nodes.every(node => node.component) && <SketchSourceOverrideSettings editor={editor} sources={nodes} />}
       <section aria-label={tr('图层导出设置')} data-property-section="export">
         <h3>{tr('导出')}</h3>
         <div className="selection-actions">
@@ -395,16 +401,19 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           </select>
           <button
             type="button"
-            aria-label={en ? 'Add export setting to selection' : '为所选图层添加导出设置'}
-            disabled={!nodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
+            aria-label={removeStacks ? (en ? 'Remove all export settings from selection' : '移除所选图层的全部导出设置')
+              : (en ? 'Add export setting to selection' : '为所选图层添加导出设置')}
+            disabled={removeStacks ? !nodes.some(node => node.exportSettings?.length)
+              : !nodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
             onClick={() => {
               if (!commitPendingEdits(editor)) return
-              editor.updateProperties(ids, node => {
+              editor.updateProperties(ids, (node, document) => {
+                if (removeStacks) { clearSketchExportFormats(document, node); return }
                 node.exportSettings ??= []
                 if (node.exportSettings.length < 16) node.exportSettings.push(defaultLayerExportSetting())
-              }, '添加图层导出设置')
+              }, removeStacks ? '移除全部导出设置' : '添加图层导出设置')
             }}
-          >＋</button>
+          >{removeStacks ? '−' : '＋'}</button>
         </div>
       </section>
       </fieldset>

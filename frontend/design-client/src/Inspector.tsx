@@ -1,11 +1,11 @@
 import { clearStyleStack, type StyleField } from './style-stack'
-import { StylePropertyRow, useSketchStyleOptions } from './StylePropertyRow'
+import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
-import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
+import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
@@ -124,6 +124,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const sketchStyles = uiMode === 'sketch'
   const removeStacks = useSketchStyleOptions(sketchStyles)
+  const reorderSketchStyle = useSketchStyleReorder(editor)
   const shortcutProfile = useShortcutProfile()
   const { locale, tr } = usePropertyText()
   const [context, setContext] = useState<{ x: number; y: number } | null>(null)
@@ -276,9 +277,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     && (!constraintFlow || !!n.sizing?.absolute)
   const showConstraints = directFrameConstraints || (uiMode === 'sketch' && (sketchNestedFramePins(s.doc, n.id, parents) ||
     (constraintParent?.kind === 'group' && canAutoPinChild(constraintParent, n))))
-  const updateBounds = (edit: (node: DesignNode) => void) => {
+  const updateBounds = (edit: (node: DesignNode) => void, label?: string) => {
     const source = editor.state.doc
-    if (s.frameCrop !== n.id || editableFrameCrop(editor) !== n.id) { update(edit); return }
+    if (s.frameCrop !== n.id || editableFrameCrop(editor) !== n.id) { update(edit, label); return }
     editor.updateProperties(ids, (node, draft) => {
       edit(node)
       const { transform, width, height, sizing } = node
@@ -369,7 +370,28 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         resizeNodeDimension(node, field, v, editor.state.doc, undefined, pins)
       })} />
   }
-  const proportion = <label className="geometry-proportion" title={tr("锁定宽高比")}>
+  const changeOrientation = locale === 'en' ? 'Change Orientation' : '更改方向'
+  const orientationWidth = sketchStyles && removeStacks ? selectionMetric(n, 'width', s.doc, units) : 0
+  const orientationHeight = sketchStyles && removeStacks ? selectionMetric(n, 'height', s.doc, units) : 0
+  const proportion = sketchStyles && removeStacks
+    ? <button type="button" className="geometry-proportion" aria-label={changeOrientation} title={changeOrientation}
+      disabled={layerLocked || !Number.isFinite(orientationWidth + orientationHeight) ||
+        orientationWidth <= 0 || orientationHeight <= 0 || orientationWidth === orientationHeight}
+      onClick={() => {
+        if (!commitPendingEdits(editor)) return
+        const document = editor.state.doc
+        updateBounds(node => {
+          const width = selectionMetric(node, 'width', document)
+          const height = selectionMetric(node, 'height', document)
+          if (!Number.isFinite(width + height) || width <= 0 || height <= 0 || width === height) return
+          const constrained = node.constrainProportions === true
+          if (constrained) node.constrainProportions = false
+          resizeNodeDimension(node, 'width', height, document)
+          resizeNodeDimension(node, 'height', width, document)
+          if (constrained) node.constrainProportions = true
+        }, '更改方向')
+      }}><RectangleHorizontal size={14} aria-hidden /></button>
+    : <label className="geometry-proportion" title={tr("锁定宽高比")}>
     <input type="checkbox" aria-label={tr("锁定宽高比")} checked={!!n.constrainProportions}
       onChange={event => update(node => { node.constrainProportions = event.target.checked }, '锁定宽高比')} />
     {sketchStyles ? (n.constrainProportions ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />) : n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
@@ -954,6 +976,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="fills" />}
           {n.fills.map((p, i) => (
             <StylePropertyRow key={p.id} sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
+              drag={sketchStyles && !sketchPropertyLock && n.fills.length > 1 ? reorderSketchStyle(n, 'fills', p.id) : undefined}
+              dragLabel={locale === 'en' ? 'Drag to reorder fill' : '拖动排列填充'}
+              blendTooltip={p.blend !== 'normal' ? blendModeLabel(p.blend, locale) : undefined}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
               <PaintEditor
                 nodeId={n.id}
@@ -1145,6 +1170,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             }
             return (
               <StylePropertyRow key={st.id} sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
+                drag={sketchStyles && !sketchPropertyLock && n.strokes.length > 1 ? reorderSketchStyle(n, 'strokes', st.id) : undefined}
+                dragLabel={locale === 'en' ? 'Drag to reorder border' : '拖动排列边框'}
+                blendTooltip={st.paint.blend !== 'normal' ? blendModeLabel(st.paint.blend, locale) : undefined}
                 check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
                 <PaintEditor
                   channel="stroke"

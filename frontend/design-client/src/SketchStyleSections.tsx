@@ -24,7 +24,7 @@ import { rememberDocumentEditor } from './sketch-document-editor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { clearStyleStack } from './style-stack'
-import { StylePropertyRow } from './StylePropertyRow'
+import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
 
@@ -163,6 +163,7 @@ export function SketchStyleSections({
   rememberDocumentEditor(editor)
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
+  const reorder = useSketchStyleReorder(editor)
   const [openSections, setOpenSections] = useState({
     tints: true,
     shadows: true,
@@ -259,6 +260,9 @@ export function SketchStyleSections({
         key={fx.id}
         sketch
         label={`${kindLabel} ${ordinal + 1}`}
+        drag={entries.length > 1 ? reorder(n, 'effects', fx.id, fx.kind, () => onEditBlur?.(null)) : undefined}
+        dragLabel={en ? `Drag to reorder ${kindLabel.toLowerCase()}` : `拖动排列${kindLabel}`}
+        blendTooltip={fx.blend && fx.blend !== 'normal' ? blendModeLabel(fx.blend, locale) : undefined}
         effect
         check={effectCheck(fx, kindLabel, ordinal + 1)}
         actions={effectRowActions(index, true, kindLabel, ordinal + 1)}

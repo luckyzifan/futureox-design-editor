@@ -3,20 +3,20 @@ import { parseHex, paintReadout, rgbToHsl } from './color-field'
 import { GamutBadge } from './ColorPickerPopover'
 import { displayColorHex } from './color'
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, ListFilter } from 'lucide-react'
+import { ChevronDown, ChevronRight, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { selectionColors, replaceSelectionColor, selectionColorLayerIds, selectionColorOpacity, updateSelectionColorOpacity, type SelectionColor } from './selection-colors'
 
 export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
-  const { uiMode } = useInterfacePreferences()
+  const { uiMode, sketchSelectionColorsAutoCollapse, sketchSelectionColorsExpanded } = useInterfacePreferences()
   const { doc, selection } = editor.state
   const sketch = uiMode === 'sketch', en = locale === 'en'
-  const [expanded, setExpanded] = useState(true)
+  const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
   const [sort, setSort] = useState('frequency')
   const clearHover = () => {
     if (editor.state.sketchColorHover) editor.set({ sketchColorHover: undefined })
@@ -51,6 +51,10 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       b.uses.length - a.uses.length)
   }, [doc, selection, sketch, sort])
   if (!groups.length) return null
+  const capped = sketch && groups.length > 15
+  const expanded = !sketch || (sketchSelectionColorsExpanded ?? (!sketchSelectionColorsAutoCollapse || !capped))
+  const showAll = showAllFor === selection
+  const shown = capped && !showAll ? groups.slice(0, 15) : groups
   return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
       {sketch && <span className="sketch-color-options">
         <label className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
@@ -61,13 +65,37 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
             <option value="path">{en ? 'Variable path' : '变量路径'}</option>
           </select>
         </label>
+        <details className="sketch-selection-color-settings">
+          <summary aria-label={en ? 'Selection color settings' : '选区颜色设置'}>
+            <Settings size={14} aria-hidden />
+          </summary>
+          <label>
+            <input type="checkbox" checked={sketchSelectionColorsAutoCollapse} onChange={event => {
+              if (!commitPendingEdits(editor)) return
+              clearHover()
+              interfacePreference.set({ sketchSelectionColorsAutoCollapse: event.currentTarget.checked,
+                sketchSelectionColorsExpanded: null })
+              const settings = event.currentTarget.closest('details')
+              if (settings) settings.open = false
+            }} />
+            {en ? 'Automatically collapse large color lists' : '自动折叠较长的颜色列表'}
+          </label>
+        </details>
         <button type="button" aria-label={en ? 'Show selection colors' : '显示选区颜色'} aria-expanded={expanded}
-          onClick={() => { clearHover(); setExpanded(value => !value) }}>
+          onClick={() => {
+            if (!commitPendingEdits(editor)) return
+            clearHover()
+            interfacePreference.set({ sketchSelectionColorsExpanded: !expanded })
+          }}>
           {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
         </button>
       </span>}
     </h3>
-    {(!sketch || expanded) && groups.map((group, index) => {
+    {sketch && !expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
+      {groups.slice(0, 15).map(group => <span key={JSON.stringify([group.color, group.variable])}
+        title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: group.color }} />)}
+    </div>}
+    {expanded && shown.map((group, index) => {
       const linked = group.uses.some(use => use.linked)
       const opacity = sketch && !linked ? selectionColorOpacity(doc, group) : undefined
       const count = group.uses.length
@@ -100,6 +128,8 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
           [...new Set(group.uses.map(use => use.id))], node => replaceSelectionColor(node, group.uses, group.color, true), '将选区颜色转为本地覆盖')}>{tr("转为本地颜色")}</button>}
       </div>
     })}
+    {expanded && capped && !showAll && <button type="button" className="sketch-selection-colors-show-all"
+      onClick={() => { if (commitPendingEdits(editor)) setShowAllFor(selection) }}>{en ? 'Show All' : '显示全部'}</button>}
   </section>
 }
 

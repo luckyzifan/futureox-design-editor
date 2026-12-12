@@ -36,6 +36,7 @@ import { selectedTopLevelFrameId } from './canvas-navigation'
 import { pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
+import { sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
 import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
@@ -2566,7 +2567,18 @@ export class Editor {
     this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
   }
   setComponentProperty(id: string, key: string, value: string | boolean) {
-    this.change('修改组件属性', (d) => Components.setProperty(d, id, key, value))
+    this.change('修改组件属性', (d) => {
+      const instance = d.nodes[id]?.instance
+      const source = instance && d.nodes[instance.componentId]
+      const property = source?.component?.properties[key]
+      if (source && property && interfacePreference.getSnapshot().uiMode === 'sketch' &&
+          !sketchSourcePropertyFilter(d, source)(property)) {
+        throw new Error(interfacePreference.getSnapshot().locale === 'en'
+          ? 'This component property is disabled for overrides'
+          : '此组件属性已禁用覆写')
+      }
+      Components.setProperty(d, id, key, value)
+    })
   }
   exposeComponentProperty(target: string, kind: ComponentProperty['kind'], name: string) {
     this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
