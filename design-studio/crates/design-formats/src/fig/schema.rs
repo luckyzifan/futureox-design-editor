@@ -476,6 +476,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             vec![
                 ("BOOL", "", false),
                 ("TEXT", "", false),
+                ("COLOR", "", false),
                 ("INSTANCE_SWAP", "", false),
                 ("VARIANT", "", false),
             ],
@@ -1630,7 +1631,10 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "transform3d") => 601,
                         ("NodeChange", "transformOrigin") => 602,
                         ("ComponentPropType", "SLOT") => 7,
+                        ("ComponentPropDef", "type") => 6,
+                        ("ComponentPropRef", "defID") => 2,
                         ("ComponentPropNodeField", "SLOT_CONTENT_ID") => 4,
+                        ("ComponentPropRef", "componentPropNodeField") => 4,
                         ("Paint", "imageScaleMode") => 10,
                         ("Paint", "rotation") => 11,
                         ("Paint", "scale") => 12,
@@ -1857,8 +1861,14 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "variableWidthPoints"), 447);
         assert_eq!(ordinal("NodeChange", "dynamicStrokeSettings"), 448);
         assert_eq!(ordinal("NodeChange", "strokeSeed"), 482);
+        assert_eq!(ordinal("ComponentPropType", "COLOR"), 2);
+        assert_eq!(ordinal("ComponentPropType", "INSTANCE_SWAP"), 3);
+        assert_eq!(ordinal("ComponentPropType", "VARIANT"), 4);
         assert_eq!(ordinal("ComponentPropType", "SLOT"), 7);
+        assert_eq!(ordinal("ComponentPropDef", "type"), 6);
+        assert_eq!(ordinal("ComponentPropRef", "defID"), 2);
         assert_eq!(ordinal("ComponentPropNodeField", "SLOT_CONTENT_ID"), 4);
+        assert_eq!(ordinal("ComponentPropRef", "componentPropNodeField"), 4);
 
         for ty in build_export_schema(ExportSchemaFeatures {
             extended_text: true,

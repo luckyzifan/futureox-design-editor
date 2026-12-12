@@ -34,28 +34,53 @@ fn orbit() -> Document {
         }
         node
     };
-    serde_json::from_value(json!({
+    let mut doc: Document = serde_json::from_value(json!({
         "schemaVersion": 1,
         "id": "orbit",
         "name": "Orbit",
         "pages": [{"id":"page","name":"Page","background":"#ffffff","children":[
-            "set","ocean-instance","violet-instance","quiet-instance"
+            "set","leaf-blue","leaf-coral","ocean-instance","violet-instance","quiet-instance","ocean-control"
         ]}],
         "nodes": {
             "set": {"id":"set","name":"Orbit","kind":"frame","width":400,"height":80,"componentSet":true,
                 "children":["ocean","violet","quiet"]},
-            "ocean": component("ocean", "Ocean", &["ocean-caption","ocean-note"], property("caption", Some("note"), "Ocean signal")),
+            "ocean": component("ocean", "Ocean", &["ocean-caption","ocean-note","ocean-icon"], property("caption", Some("note"), "Ocean signal")),
             "ocean-caption": text("ocean-caption", "caption", "Ocean signal"),
             "ocean-note": text("ocean-note", "note", "Side note"),
+            "ocean-icon": {"id":"ocean-icon","name":"ocean-icon","kind":"frame","componentKey":"icon","width":32,"height":32,"instance":{"componentId":"leaf-blue"}},
+            "leaf-blue": {"id":"leaf-blue","name":"Blue","kind":"frame","width":32,"height":32,"component":{"variants":{},"properties":{}}},
+            "leaf-coral": {"id":"leaf-coral","name":"Coral","kind":"frame","width":32,"height":32,"component":{"variants":{},"properties":{}}},
             "violet": component("violet", "Violet", &["violet-caption"], property("caption", None, "Violet signal")),
             "violet-caption": text("violet-caption", "caption", "Violet signal"),
             "quiet": component("quiet", "Quiet", &["quiet-caption"], property("caption", None, "Hold")),
             "quiet-caption": text("quiet-caption", "caption", "Hold"),
             "ocean-instance": instance("ocean-instance", "ocean", "Launch scan", None),
             "violet-instance": instance("violet-instance", "violet", "From property", Some("Review results")),
-            "quiet-instance": instance("quiet-instance", "quiet", "Hold", None)
+            "quiet-instance": instance("quiet-instance", "quiet", "Hold", None),
+            "ocean-control": instance("ocean-control", "ocean", "Ocean signal", None)
         }
-    })).unwrap()
+    })).unwrap();
+    doc.nodes
+        .get_mut("ocean")
+        .unwrap()
+        .component
+        .as_mut()
+        .unwrap()
+        .properties
+        .insert("icon".into(), serde_json::from_value(json!({
+            "name":"Icon","kind":"instance-swap","targetKey":"icon","defaultValue":"leaf-blue"
+        })).unwrap());
+    for (id, value) in [("ocean-instance", "leaf-coral"), ("ocean-control", "leaf-blue")] {
+        doc.nodes
+            .get_mut(id)
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .property_values
+            .insert("icon".into(), json!(value));
+    }
+    doc
 }
 
 fn text_copies(node: &Value) -> Vec<String> {
@@ -193,6 +218,67 @@ fn property_only_caption_is_an_executable_fig_text_override() {
     assert_eq!(rendered(&dropped, &ocean_id), ["Launch scan", "Launch scan"]);
     assert_eq!(rendered(&dropped, &violet_id), ["Review results"]);
     assert_eq!(rendered(&dropped, &quiet_id), ["Hold"]);
+}
+
+#[test]
+fn component_instance_swap_retains_native_definition_assignment_and_control() {
+    let doc = orbit();
+    doc.validate().unwrap();
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (tree, _, _) = fig::read_fig(&bytes).unwrap();
+    let rows = tree["nodeChanges"].as_array().unwrap();
+    let by_name = |name: &str| {
+        rows.iter().find(|row| row["name"] == name).unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let master = by_name("Tone=Ocean");
+    let defs = master["componentPropDefs"].as_array().unwrap();
+    let definition = |name: &str| defs.iter().find(|def| def["name"] == name).unwrap();
+    let caption = definition("Caption");
+    let icon = definition("Icon");
+    assert_eq!(caption["type"], "TEXT");
+    assert_eq!(icon["type"], "INSTANCE_SWAP");
+    assert_eq!(icon["initialValue"]["guidValue"], by_name("Blue")["guid"]);
+    assert_eq!(by_name("ocean-caption")["componentPropRefs"][0]["defID"], caption["id"]);
+    assert_eq!(by_name("ocean-icon")["componentPropRefs"][0]["defID"], icon["id"]);
+    assert_eq!(
+        by_name("ocean-icon")["componentPropRefs"][0]["componentPropNodeField"],
+        "OVERRIDDEN_SYMBOL_ID"
+    );
+    fn assignment<'a>(instance: &'a Value, id: &Value) -> &'a Value {
+        instance["componentPropAssignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|assignment| assignment["defID"] == *id)
+            .unwrap()
+    }
+    let edited = by_name("ocean-instance");
+    assert_eq!(assignment(edited, &caption["id"])["value"]["textValue"]["characters"], "Launch scan");
+    assert_eq!(assignment(edited, &icon["id"])["value"]["guidValue"], by_name("Coral")["guid"]);
+    let control = by_name("ocean-control");
+    assert_eq!(assignment(control, &caption["id"])["value"]["textValue"]["characters"], "Ocean signal");
+    assert_eq!(assignment(control, &icon["id"])["value"]["guidValue"], by_name("Blue")["guid"]);
+    assert_eq!(text_copies(control), ["Ocean signal"]);
+
+    let mut reopened = fig::import_fig_native(&bytes).unwrap();
+    let edited_id = instance_id(&reopened, "ocean-instance");
+    let control_id = instance_id(&reopened, "ocean-control");
+    let coral_id = reopened.nodes.values().find(|node| node.name == "Coral").unwrap().id.clone();
+    let blue_id = reopened.nodes.values().find(|node| node.name == "Blue").unwrap().id.clone();
+    components::resolve(&mut reopened).unwrap();
+    let nested_target = |owner: &str| {
+        reopened
+            .nodes
+            .values()
+            .filter(|node| node.instance_origin.as_ref().is_some_and(|origin| origin.owner == owner))
+            .find_map(|node| node.instance.as_ref())
+            .unwrap()
+            .component_id
+            .clone()
+    };
+    assert_eq!(nested_target(&edited_id), coral_id);
+    assert_eq!(nested_target(&control_id), blue_id);
+    assert_eq!(rendered(&reopened, &control_id), ["Ocean signal", "Ocean signal"]);
 }
 
 fn sketch_layers(bytes: &[u8]) -> Vec<Value> {
