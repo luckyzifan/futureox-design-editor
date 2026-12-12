@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { lstat } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { buildPlatformMatrix, MAX_MATRIX_CONCURRENCY, parseConcurrency, SUPPORTED_PLATFORMS } from './run-platform-matrix.mjs'
-import { createTestScratch } from './lib/test-scratch.mjs'
+import { buildPlatformMatrix, kernelBindingProblems, MAX_MATRIX_CONCURRENCY, parseConcurrency, REQUIRED_SHARED_COVERAGE, SUPPORTED_PLATFORMS } from './run-platform-matrix.mjs'
+import { createTestScratch, windowsTaskkillArgs } from './lib/test-scratch.mjs'
 
 test('parseConcurrency accepts auto and bounded integers and fails closed on invalid inputs', () => {
   assert.equal(parseConcurrency(undefined, 1), 1)
@@ -65,6 +66,50 @@ test('platform matrix partitions WebGPU, CPU, and Native backend suites independ
 test('platform matrix rejects unknown platforms and unknown backends fail-closed', () => {
   assert.throws(() => buildPlatformMatrix({ platform: 'freebsd' }), /Unsupported target platform/)
   assert.throws(() => buildPlatformMatrix({ platform: 'darwin', backends: ['vulkan'] }), /Unsupported backend/)
+})
+
+test('every platform plan carries the common full-format and layer-conversion coverage', () => {
+  for (const platform of SUPPORTED_PLATFORMS) {
+    const plan = buildPlatformMatrix({ platform })
+    assert.deepEqual(plan.requiredCoverage, [...REQUIRED_SHARED_COVERAGE])
+    for (const tag of REQUIRED_SHARED_COVERAGE) assert.ok(plan.coverage.includes(tag), `${platform}: ${tag}`)
+    const comprehensive = plan.suites.find(suite => suite.id === 'client-hierarchy-formats-concurrency-and-boundaries')
+    assert.ok(comprehensive.coverage.includes('full-format'))
+    assert.ok(comprehensive.coverage.includes('layer-conversion'))
+    assert.ok(comprehensive.args.some(arg => arg.endsWith('src/file-formats-comprehensive.test.ts')))
+    assert.ok(comprehensive.args.some(arg => arg.endsWith('src/hierarchy-conversions-comprehensive.test.ts')))
+  }
+})
+
+test('requested backends have an executable suite and their own coverage tags', () => {
+  const plan = buildPlatformMatrix({ platform: 'darwin', backends: ['cpu', 'webgpu', 'native'], includeCargo: true })
+  for (const backend of ['cpu', 'webgpu', 'native']) {
+    assert.ok(plan.suites.some(suite => suite.backend === backend), backend)
+    assert.ok(plan.coverage.includes(backend), backend)
+  }
+  assert.ok(plan.coverage.includes('rust-gpu'))
+})
+
+test('kernel binding preflight names both generated files and accepts a complete build', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-matrix-bindings-'))
+  try {
+    assert.deepEqual(kernelBindingProblems(root), [
+      'frontend/design-client/src/generated/design-kernel/design_kernel.js',
+      'frontend/design-client/public/kernel/design_kernel_bg.wasm',
+    ])
+    for (const relative of ['frontend/design-client/src/generated/design-kernel/design_kernel.js', 'frontend/design-client/public/kernel/design_kernel_bg.wasm']) {
+      await mkdir(path.dirname(path.join(root, relative)), { recursive: true })
+      await writeFile(path.join(root, relative), '')
+    }
+    assert.deepEqual(kernelBindingProblems(root), [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Windows process-tree cleanup always uses taskkill /T /F and rejects an invalid pid', () => {
+  assert.deepEqual(windowsTaskkillArgs(1234), ['/PID', '1234', '/T', '/F'])
+  for (const pid of [undefined, 0, -1, 1.5, '1234']) assert.throws(() => windowsTaskkillArgs(pid), TypeError)
 })
 
 test('createTestScratch creates isolated temp tree and removes it completely on cleanup', async () => {

@@ -12,7 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describePackage, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { packageSourceFilter } from './package-source.mjs'
-import { assessColorFixtures, inventoryFromPackageBytes, locateElectronPackage, verifyPackageByteInventory } from './release-package-bytes.mjs'
+import { assessColorFixtures, inventoryFromPackageBytes, locateElectronPackage, readOpenTypeVersion, verifyPackageByteInventory } from './release-package-bytes.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repo = path.resolve(desktop, '../..')
@@ -574,17 +574,25 @@ function buildFontsAndPublic(root) {
       const recorded = expected.get(relative)
       const notice = terms ? noticeRecord(root, terms.notice) : null
       const hashAgrees = recorded ? recorded.sha256 === digest : true
+      const version = recorded?.version ?? readOpenTypeVersion(readFileSync(file))
+      const source = recorded?.source ?? null
+      const license = recorded?.license ?? terms?.license ?? null
+      const gap = !license ? 'font_license_unmapped'
+        : !notice ? 'font_notice_not_in_package'
+          : !hashAgrees ? 'source_hash_mismatch'
+            : !version ? 'font_version_unmapped'
+              : !source ? 'font_source_unmapped' : null
       fonts.push({
         path: repoPath,
-        version: recorded?.version ?? null,
+        version,
         sha256: digest,
-        source: recorded?.source ?? 'frontend/design-client/public/fonts/README.md',
+        source,
         recordedSha256: recorded?.sha256 ?? null,
-        license: recorded?.license ?? terms?.license ?? null,
+        license,
         notices: notice ? [notice] : [],
         distribution: 'renderer_package_input',
-        traceable: Boolean((recorded?.license ?? terms?.license) && notice && hashAgrees),
-        gap: !(recorded?.license ?? terms?.license) ? 'font_license_unmapped' : (hashAgrees ? null : 'source_hash_mismatch'),
+        traceable: gap === null,
+        gap,
       })
       continue
     }

@@ -13,6 +13,7 @@ import { Editor } from './engine'
 import { blank, node, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
+import { MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM } from './canvas-camera'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -209,7 +210,7 @@ describe('mounted <Canvas> human-operation workflows', () => {
     expect((hoverPath?.getAttribute('d') || '').length).toBeGreaterThan(0)
   })
 
-  test('wheel-zoom crosses zoom <= 16 <-> zoom > 16 seamlessly without duplicate selection outlines and respects 0.02..256 clamps', async () => {
+  test('wheel-zoom crosses zoom <= 16 <-> zoom > 16 seamlessly without duplicate selection outlines and respects the canvas clamps', async () => {
     const box = node('rectangle', 100, 100, 80, 60)
     await mountCanvas([box], [box.id], { x: -1100, y: -1100, zoom: 12 })
     await act(async () => editor.select([box.id]))
@@ -240,7 +241,7 @@ describe('mounted <Canvas> human-operation workflows', () => {
       })
     }
     await flushFrames()
-    expect(editor.state.view.zoom).toBeLessThanOrEqual(256)
+    expect(editor.state.view.zoom).toBeLessThanOrEqual(MAX_CANVAS_ZOOM)
     expect(Number.isFinite(editor.state.view.x)).toBe(true)
     expect(Number.isFinite(editor.state.view.y)).toBe(true)
 
@@ -253,7 +254,7 @@ describe('mounted <Canvas> human-operation workflows', () => {
       })
     }
     await flushFrames()
-    expect(editor.state.view.zoom).toBeGreaterThanOrEqual(0.02)
+    expect(editor.state.view.zoom).toBeGreaterThanOrEqual(MIN_CANVAS_ZOOM)
     expect(editor.state.view.zoom).toBeLessThanOrEqual(16)
     expect(mount.querySelector('.selection-screen-chrome')).toBeNull()
     expect(mount.querySelectorAll('[data-testid="canvas-selection-outline"]')).toHaveLength(1)

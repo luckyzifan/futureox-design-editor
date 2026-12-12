@@ -17,6 +17,8 @@
     "fastscan:build": "go build -C ../../tools/fastscan -o fastscan .",
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
+    "test:release-inventory": "node --test test/release-inventory-records.test.mjs test/release-acceptance.test.mjs test/release-notice-companion.test.mjs",
+    "test:release-harness": "node --test test/release-acceptance-harness.test.mjs test/external-mcp-clients.test.mjs test/journey-scratch.test.mjs",
     "test:windows-ci": "node scripts/windows-ci-test.mjs",
     "test:preparation": "node --test test/runtime/preparation-runtime.test.mjs",
     "test:smoke": "node ../../scripts/run-test.mjs -- node scripts/smoke.mjs",

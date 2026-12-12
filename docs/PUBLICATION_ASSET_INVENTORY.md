@@ -38,6 +38,41 @@ node scripts/inventory-publication-assets.mjs
 node --test scripts/opensource-prep.test.mjs
 ```
 
+## Release component inventory records
+
+`frontend/design-desktop/scripts/release-component-inventory.mjs` is the
+package-component inventory for issue #88. It reads the actual packaged bytes
+when `--release-dir` is supplied, records per-component source, license, notice,
+and SHA-256, and distinguishes development dependencies from distributed ones.
+Without a package it reports `packaging_inputs_not_a_signed_release`; it never
+turns a lockfile into a signed-release claim.
+
+```bash
+node frontend/design-desktop/scripts/release-component-inventory.mjs \
+  --release-dir=<absolute/extracted-package> \
+  --release-verification=<absolute/package-verification.json> \
+  --installer=<absolute/installer> \
+  --require-package \
+  --write-report=<absolute/inventory.json>
+
+node --test frontend/design-desktop/test/release-inventory-records.test.mjs
+node --test frontend/design-desktop/test/release-acceptance.test.mjs
+```
+
+The committed `docs/publication/release-component-inventory-0.0.0.1-*.json`
+files are historical records read from the actual macOS arm64 DMG, Linux x64
+DEB, and Windows x64 ZIP. They are not evidence for the current commit. Their
+component rows are self-consistent and each traceable row has a license and
+notice bytes; the records still carry package-level gaps such as an incomplete
+Electron runtime record, license text absent from the package, signature
+`not_run`, and notarization `not_run`. Those gaps keep #88 open until a new
+package is generated, hashed, and audited per platform.
+
+Font records read the version from the shipped TTF `name` table when no
+`sources.json` is available, and keep the source URL from the matching checkout
+input; a font without a version or source is reported as a gap rather than a
+traceable component.
+
 ## 2026-12-01 brush reference review
 
 PR #1521 added six Figma Draw brush reference PNGs, their case list and their

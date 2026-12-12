@@ -56,3 +56,16 @@
 - 物理 scanout，以及 Windows/Linux 硬件与正式签名安装包（`#84` `#85` `#88`，另有 `#1880` `#1881` `#1883`）
 
 2026-12-06 交互记录里的实测范围保持原样。该记录对 `#131`、`#91`、`#1696` 的票号说明已按上面的身份更正。
+
+## 2026-12-12 复核
+
+复核提交 `7e6c34ec1`。GitHub 上 #131 本身、#84、#85、#88、#1507 仍开放；#131 原映射里的渲染、收敛、架构、格式、字体和保真子票仍保持 2026-12-08 时的开闭状态。本轮没有新的 Mac Metal、六宫格、CPU Electron、安装包或 Windows/Linux 桌面测量，因此不把任何历史数字转移到 `7e6c34ec1`，也不新增通过记录。
+
+本轮新增的是基础设施和记录，不是渲染验收：
+
+- 平台验收矩阵补齐 `full-format` 与 `layer-conversion` 覆盖标签；矩阵只执行当前平台套件，跨平台只允许 `--dry-run` 计划。
+- `full-packaged-gui-journey.mjs` 的 profile/exports/sidecar 临时目录现在在 `finally` 中按所有权清理；显式保留需 `FUTUREOX_RETAIN_GUI_JOURNEY_ARTIFACTS=1`。
+- 新增 `scripts/capture-perf-metrics.mjs`，输出内容无关的 WASM/字体/bundle 体积、启动检查、GPU 准入策略、可选高倍选框/编辑/缩放 Vitest 探针和进程 RSS/heap JSON；不声称物理 scanout 或 Electron 呈现延迟。
+- #88 的组件清单测试现在校验既有真实包记录，并让打包字体在缺少 `sources.json` 时从 TTF `name` 表读取版本；正式签名包仍未提供。
+
+G2/G3/G5/G7 的未执行范围与上面的列表一致；#1507 的实窗帧率和变换收敛仍没有在本提交重测。

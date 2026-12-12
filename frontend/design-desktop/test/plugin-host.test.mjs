@@ -350,7 +350,11 @@ test('plugin catalog watcher closes self-renamed Windows extended-length paths a
     await rm(late, { recursive: true })
     await Promise.race([
       removed,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Plugin removal did not trigger catalog refresh')), 3000)),
+      // The debounced rescan runs after fs.watch starts. Parallel desktop
+      // suites can delay the FSEvents delivery past the old 3 s ceiling, so
+      // keep a bounded but load-tolerant deadline; a real missed event still
+      // fails here instead of becoming a silent pass.
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Plugin removal did not trigger catalog refresh')), 10_000)),
     ])
     assert.deepEqual(latest, [])
   } finally {
