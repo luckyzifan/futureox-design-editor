@@ -2559,10 +2559,15 @@ export class Editor {
     const parents = this.parentMap(doc)
     let created: string[] = []
     const result = this.change(asSet ? '创建组件集' : '分别创建组件', draft => {
-      if (ids.length < 2 || ids.length !== selection.length || ids.some(id =>
-        !interactivePath(doc, page, id, false, parents).length || doc.nodes[id].kind !== 'frame' ||
-        doc.nodes[id].component || doc.nodes[id].componentSet || doc.nodes[id].instance || doc.nodes[id].instanceOrigin))
-        throw new Error('请只选择可编辑的独立普通画框')
+      if (ids.length < 2 || ids.length !== selection.length || ids.some(id => {
+        const node = doc.nodes[id]
+        // Figma wraps each selected ordinary layer (shape, group, text, frame)
+        // in its own main component. Only live component/instance structure is
+        // excluded; the wrapper is created by createMain (#2623).
+        return !interactivePath(doc, page, id, false, parents).length || !node ||
+          node.kind === 'section' || node.component || node.componentSet || node.instance || node.instanceOrigin
+      }))
+        throw new Error('请选择可编辑且未嵌套在组件中的普通图层')
       const roots = ids.map(id => Components.createMain(draft, [id], page))
       if (!asSet) { created = roots; return }
       const set = Components.variantSet(draft, roots, page)
@@ -2647,7 +2652,9 @@ export class Editor {
     if (this.state.doc.nodes[id]?.componentSet) this.select([id])
   }
   switchVariant(id: string, axis: string, value: string) {
-    this.change('切换组件变体', (d) => Components.switchVariant(d, id, axis, value))
+    const { uiMode, locale, sketchPreserveInstanceSize } = interfacePreference.getSnapshot()
+    this.change('切换组件变体', (d) => Components.switchVariant(d, id, axis, value,
+      uiMode === 'sketch' ? locale : undefined, uiMode === 'sketch' ? sketchPreserveInstanceSize : undefined))
   }
   addVariantAxis(setId: string, name: string) {
     this.change('添加变体属性', (d) => {

@@ -93,7 +93,7 @@ test('Figma wraps one selected layer in a Mask group and removes the wrapper as 
   }
 })
 
-test('Figma uses the bottom selected sibling as an in-place alpha mask for a multi-selection', async () => {
+test('Figma wraps a multi-selection in a Mask group without clipping unselected siblings', async () => {
   const previous = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'figma' })
   const { doc, mask, selected, unselected } = maskCommandFixture()
@@ -105,18 +105,27 @@ test('Figma uses the bottom selected sibling as an in-place alpha mask for a mul
     await dispatchEditorCommand(editor, 'mask-selection')
     const after = editor.authoredDocument
     expect(change).toHaveBeenCalledTimes(1)
-    expect(after.pages[0].children).toEqual(before.pages[0].children)
-    expect(Object.keys(after.nodes)).toEqual(Object.keys(before.nodes))
+    const groupId = allParents(after).get(mask.id)!
+    expect(groupId).toBe(allParents(after).get(selected.id))
+    expect(after.nodes[groupId]).toMatchObject({ kind: 'group', children: [mask.id, selected.id] })
+    expect(after.nodes[groupId].name).toMatch(/蒙版组|Mask group/)
+    expect(after.pages[0].children).toEqual([before.pages[0].children[0], groupId, unselected.id])
     expect(after.nodes[mask.id]).toMatchObject({ mask: true, maskType: 'alpha', maskChain: 'start' })
     expect(after.nodes[selected.id].mask).toBe(false)
-    expect(after.nodes[unselected.id].mask).toBe(false)
-    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[255, 0, 0, 255], [0, 255, 0, 255]])
-    expect(editor.state.selection).toEqual([selected.id, mask.id])
+    expect(after.nodes[unselected.id]).toEqual(before.nodes[unselected.id])
+    expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
+    expect(editor.state.selection).toEqual([mask.id, selected.id])
+    // ⇧⌘G releases the mask child without leaving orphan mask metadata.
+    editor.select([groupId])
+    editor.ungroup()
+    expect(editor.authoredDocument.nodes[mask.id]).toMatchObject({ mask: false })
+    expect(editor.authoredDocument.nodes[mask.id].maskType).toBeUndefined()
+    expect(editor.authoredDocument.nodes[mask.id].maskChain).toBeUndefined()
+    expect(editor.authoredDocument.nodes[unselected.id]).toEqual(before.nodes[unselected.id])
+    editor.undo()
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
     expect(editor.canUndo).toBe(false)
-    editor.redo()
-    expect(editor.authoredDocument).toEqual(after)
   } finally {
     editor.dispose()
     interfacePreference.set({ uiMode: previous })
@@ -264,8 +273,11 @@ test('Context auto layout, remove layout, component and mask dispatch to native 
     if (command === 'auto-layout') { expect(root.layout?.mode).toBe('vertical'); await dispatchEditorCommand(editor, 'remove-auto-layout'); expect(editor.state.doc.nodes[root.id].layout).toBeUndefined(); editor.undo() }
     if (command === 'create-component') expect(root.component).toBeDefined()
     if (command === 'mask-selection') {
+      const groupId = allParents(editor.state.doc).get(a.id)!
+      expect(groupId).toBe(allParents(editor.state.doc).get(b.id))
       expect(editor.state.doc.nodes[a.id]).toMatchObject({ mask: true, maskType: 'alpha', maskChain: 'start' })
-      expect(editor.state.doc.nodes[parent.id].children).toEqual([a.id, b.id])
+      expect(editor.state.doc.nodes[parent.id].children).toEqual([groupId])
+      expect(editor.state.doc.nodes[groupId].children).toEqual([a.id, b.id])
       expect(editor.state.selection).toEqual([a.id, b.id])
     }
     editor.undo(); expect(editor.state.doc).toEqual(before); editor.dispose()

@@ -14,6 +14,7 @@ import { sharedStyleValue } from './shared-style-value'
 import {
   emptySystem,
   installLibrary,
+  uninstallLibrary,
   librarySourceId,
   publishLibrary,
   verifyLibrary,
@@ -325,6 +326,19 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         <button type="button" disabled={!librarySource(editor,library)} onClick={()=>{
                           close(); requestAnimationFrame(()=>editLibrary(editor,{category:'symbols',library,id:''}))
                         }}>{locale==='en'?'Edit Library':'编辑组件库'}</button>}
+                      <button type="button" className="dialog-btn" onClick={() => {
+                        try {
+                          if (editor.state.page === l.pageId) {
+                            const fallback = editor.state.doc.pages.find(page => page.id !== l.pageId)
+                            if (fallback) editor.switchPage(fallback.id)
+                          }
+                          const result = editor.change('卸载组件库', draft => { uninstallLibrary(draft, library) })
+                          if (result.status !== 'committed') setError(editor.state.message)
+                          else setError('')
+                        } catch (reason) {
+                          setError(reason instanceof Error ? reason.message : String(reason))
+                        }
+                      }}>{locale === 'en' ? 'Uninstall' : '卸载组件库'}</button>
                     </p>
                   ))}
                 </div>

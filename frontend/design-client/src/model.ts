@@ -778,7 +778,10 @@ export function node(kind: Kind, x = 0, y = 0, width = 160, height = 120): Desig
     visible: true,
     locked: false,
     opacity: 1,
-    blend: 'normal',
+    // Figma containers are pass-through by default: child blend modes and
+    // backdrop effects must composite against what sits behind the container.
+    // Leaf layers still use the ordinary Normal mode (#2621).
+    blend: kind === 'frame' || kind === 'section' || kind === 'group' ? 'pass-through' : 'normal',
     fills:
       kind === 'slice' || kind === 'line' || kind === 'vector' || kind === 'group'
         ? []

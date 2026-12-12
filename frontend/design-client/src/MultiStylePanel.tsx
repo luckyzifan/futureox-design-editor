@@ -14,6 +14,7 @@ import { useColorSample } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
 import { normalizePaintHex } from './color-field'
 import { clearWholeTextRunColor } from './text'
+import { movePaintRow, removePaintRow } from './paint-row-clipboard'
 import { styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
 import {
   clearIndividualStrokeBindings,
@@ -80,11 +81,19 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><DraftInput aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
         normalize={v => v.trim()} validate={v => !v || validColor(v)} onCommit={v => { if (v) update(path, v) }}/></label>
     }
-    const remove = () => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => { n[field].splice(slot.index, 1); if (field === 'fills') clearWholeTextRunColor(n) }), `删除${title}`)
+    const remove = () => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => {
+      if (field === 'effects') {
+        n.effects.splice(slot.index, 1)
+        return
+      }
+      removePaintRow(n, field, slot.index)
+    }), `删除${title}`)
     const reorder = (delta: number) => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => {
-      const list = n[field], target = slot.index + delta
-      if (target >= 0 && target < list.length) [list[slot.index], list[target]] = [list[target], list[slot.index]]
-      if (field === 'fills') clearWholeTextRunColor(n)
+      const target = slot.index + delta
+      if (field === 'effects') {
+        const list = n.effects
+        if (target >= 0 && target < list.length) [list[slot.index], list[target]] = [list[target], list[slot.index]]
+      } else movePaintRow(n, field, slot.index, target)
     }), `排列${title}`)
     const visible = items.every(item => item.visible)
     const fillRow = field === 'fills' && !sketch && (slot.kind === 'solid' || isEditableGradient(slot.kind))

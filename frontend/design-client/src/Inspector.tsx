@@ -1,7 +1,7 @@
 import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
-import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
+import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
@@ -32,7 +32,7 @@ import { SketchStartPoints } from './SketchStartPoints'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName } from './color'
-import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { detachSharedStyleFieldInDraft, FigmaLinkedStyleBadge, FigmaSharedStylePicker, type SharedStyleField } from './FigmaSharedStylePicker'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
@@ -109,6 +109,26 @@ function formatArcDegrees(value: number) {
   return (Math.round(value * 100) / 100).toFixed(2)
 }
 
+type SharedStyleSnapshot = { fills: string; strokes: string; effects: string; textStyle: string; fontSize: number }
+function sharedStyleSnapshot(node: DesignNode): SharedStyleSnapshot {
+  return {
+    fills: JSON.stringify(node.fills), strokes: JSON.stringify(node.strokes),
+    effects: JSON.stringify(node.effects), textStyle: JSON.stringify(node.textStyle),
+    fontSize: node.fontSize,
+  }
+}
+/** A local edit wins over a linked Figma style. Detach the edited field in the
+ * same change so resolve_node cannot overwrite the edit on commit (#2622). */
+function detachEditedSharedStyles(node: DesignNode, before: SharedStyleSnapshot) {
+  if (!node.styleRefs) return
+  const changed: SharedStyleField[] = []
+  if (before.fills !== JSON.stringify(node.fills)) changed.push('fills')
+  if (before.strokes !== JSON.stringify(node.strokes)) changed.push('strokes')
+  if (before.effects !== JSON.stringify(node.effects)) changed.push('effects')
+  if (before.textStyle !== JSON.stringify(node.textStyle) || before.fontSize !== node.fontSize) changed.push('textStyle')
+  for (const field of changed) detachSharedStyleFieldInDraft(node, field)
+}
+
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
 export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport }: {
@@ -160,7 +180,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       && liveGeometry.documentId === s.doc.id
       ? liveGeometry.patches[activeNodeId] : undefined
   })
-  const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
+  const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
+    editor.updateProperties(targets, (node, doc) => {
+      const before = sketchStyles ? undefined : sharedStyleSnapshot(node)
+      if (typeof fn === 'function') fn(node, doc)
+      else Object.assign(node, fn)
+      if (before) detachEditedSharedStyles(node, before)
+    }, label)
+  const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editTargets(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   const [paintRow, setPaintRow] = useState<{ field: StyleField; id: string } | null>(null)
   useEffect(() => { setPaintRow(null) }, [n?.id])
@@ -448,7 +475,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
     </button>
   }
-  const rowEdit = (fn: Parameters<Editor['updateProperties']>[1], label: string) => editor.updateProperties([n.id], fn, label)
+  const rowEdit = (fn: Parameters<Editor['updateProperties']>[1], label: string) => editTargets([n.id], fn, label)
   const paintRowProps = (field: StyleField, index: number, id: string) => ({
     field,
     index,
@@ -502,11 +529,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         disabled={!i}
         onClick={() =>
           update((n) => {
-            const a = n[field]
-            if (a[i] && a[i - 1]) {
-              [a[i - 1], a[i]] = [a[i], a[i - 1]]
-              if (field === 'fills') clearWholeTextRunColor(n)
-            }
+            if (field === 'effects') {
+              const a = n.effects
+              if (a[i] && a[i - 1]) [a[i - 1], a[i]] = [a[i], a[i - 1]]
+            } else movePaintRow(n, field, i, i - 1)
           })
         }
       >
@@ -517,11 +543,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         disabled={i === n[field].length - 1}
         onClick={() =>
           update((n) => {
-            const a = n[field]
-            if (a[i + 1]) {
-              [a[i + 1], a[i]] = [a[i], a[i + 1]]
-              if (field === 'fills') clearWholeTextRunColor(n)
-            }
+            if (field === 'effects') {
+              const a = n.effects
+              if (a[i + 1]) [a[i + 1], a[i]] = [a[i], a[i + 1]]
+            } else movePaintRow(n, field, i, i + 1)
           })
         }
       >
@@ -545,10 +570,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         title={tr("删除")}
         onClick={() =>
           update((n) => {
-            if (n[field][i]) {
-              n[field].splice(i, 1)
-              if (field === 'fills') clearWholeTextRunColor(n)
-            }
+            if (field === 'effects') {
+              if (n.effects[i]) n.effects.splice(i, 1)
+            } else removePaintRow(n, field, i)
           })
         }
       >

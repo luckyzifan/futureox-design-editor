@@ -45,10 +45,10 @@ test('parity: section ungroup has identical complete authored results and undo/r
   const f = childrenFixture('section')
   completeParity(f.doc, [f.wrapper.id], ui => ui.ungroup(), 'node.ungroup', () => ({ ids: [f.wrapper.id] }))
 })
-test('parity: selection-frame is transparent/unclipped while empty-frame factory is unchanged', () => {
+test('parity: selection-frame is transparent/unclipped and the empty-frame factory is pass-through', () => {
   const doc = blank(), child = node('rectangle', 10, 10, 20, 20); doc.nodes = { [child.id]: child }; doc.pages[0].children = [child.id]
   const after = completeParity(doc, [child.id], ui => ui.group(false, undefined, 'frame'), 'node.group', ui => ({ ids: [child.id], id: ui.state.selection[0], kind: 'frame' }))
   const wrapper = after.nodes[after.pages[0].children[0]]
   expect(wrapper).toMatchObject({ fills: [], strokes: [], effects: [], clip: false, blend: 'pass-through' })
-  const empty = node('frame'); expect(empty.fills[0].color).toBe('#ffffff'); expect(empty.clip).toBe(true); expect(empty.blend).toBe('normal')
+  const empty = node('frame'); expect(empty.fills[0].color).toBe('#ffffff'); expect(empty.clip).toBe(true); expect(empty.blend).toBe('pass-through')
 })

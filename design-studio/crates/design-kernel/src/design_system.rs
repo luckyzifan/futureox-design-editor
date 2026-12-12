@@ -448,7 +448,12 @@ fn property_scopes(path: &str) -> Option<&'static [&'static str]> {
     if path == "fontSize" {
         return Some(FONT_SIZE_SCOPES);
     }
-    if path == "layout.gap" || path == "layout.lineGap" {
+    if path == "layout.gap"
+        || path == "layout.lineGap"
+        || path
+            .strip_prefix("layout.padding.")
+            .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
+    {
         return Some(GAP_SCOPES);
     }
     if path == "textStyle.weight" {
@@ -878,8 +883,32 @@ pub(crate) fn resolve_node(
             let shared = &s.styles[id];
             // Stroke styles are paint styles whose payload is `strokes`, not fills.
             if field == "strokes" {
-                json["strokes"] =
-                    serde_json::to_value(&shared.strokes).map_err(|e| e.to_string())?;
+                if !shared.strokes.is_empty() {
+                    json["strokes"] =
+                        serde_json::to_value(&shared.strokes).map_err(|e| e.to_string())?;
+                } else {
+                    // A paint style has a single palette that may be applied to
+                    // either fills or strokes. Replace the paint of existing
+                    // strokes while keeping their width/alignment (and add a
+                    // minimal stroke when the layer has none yet).
+                    let paints: Vec<crate::scene::Paint> =
+                        serde_json::from_value(shared.value.clone()).map_err(|e| e.to_string())?;
+                    let mut strokes: Vec<crate::scene::Stroke> =
+                        serde_json::from_value(json.get("strokes").cloned().unwrap_or(Value::Null))
+                            .unwrap_or_default();
+                    for (at, paint) in paints.into_iter().enumerate() {
+                        if let Some(stroke) = strokes.get_mut(at) {
+                            stroke.paint = paint;
+                        } else {
+                            let stroke: crate::scene::Stroke = serde_json::from_value(
+                                serde_json::json!({"paint": paint, "width": 1.0}),
+                            )
+                            .map_err(|e| e.to_string())?;
+                            strokes.push(stroke);
+                        }
+                    }
+                    json["strokes"] = serde_json::to_value(strokes).map_err(|e| e.to_string())?;
+                }
                 continue;
             }
             let mut value = style_with_defaults(shared)?;
@@ -895,6 +924,19 @@ pub(crate) fn resolve_node(
                 value["verticalAlign"] = Value::String(local.vertical_align.clone());
             }
             json[field] = value;
+            // Shared text styles keep their source font size beside the
+            // typography payload. It is a node-level field, so applying the
+            // style must write `fontSize` as well as `textStyle` (#2622).
+            if field == "textStyle" && !overridden("fontSize") {
+                if let Some(size) = shared
+                    .value
+                    .get("fontSize")
+                    .and_then(Value::as_f64)
+                    .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7)
+                {
+                    json["fontSize"] = Value::from(size);
+                }
+            }
             // A paint style carrying borders/shadows (full Sketch layer
             // style) resolves them together with the fills it replaces.
             if field == "fills" && shared.kind == "paint" {
@@ -1127,6 +1169,10 @@ mod mode_scope_tests {
         assert!(scope_allows(Some(&stroke_only), "strokes.0.paint.color"));
         assert!(scope_allows(None, "fills.0.color"));
         assert!(!scope_allows(Some(&Vec::new()), "fills.0.color"));
+        let gap_only = vec!["GAP".into()];
+        assert!(scope_allows(Some(&gap_only), "layout.gap"));
+        assert!(scope_allows(Some(&gap_only), "layout.padding.0"));
+        assert!(!scope_allows(Some(&gap_only), "layout.padding.4"));
         assert!(valid_property("layout.padding.2") && valid_property("cornerRadius"));
         assert!(valid_property("textStyle.paragraphSpacing") && valid_property("sizing.minWidth"));
         assert_eq!(binding_kind("strokes.0.width"), Some("number"));
@@ -1353,5 +1399,49 @@ mod mode_scope_tests {
             .unwrap()
             .description = "\u{0001}".into();
         assert!(validate(&doc).is_err());
+    }
+
+    #[test]
+    fn shared_text_style_applies_its_source_font_size() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion":4,"id":"d","name":"Shared text size",
+            "pages":[{"id":"p","name":"Page","background":"#ffffff","children":["t"]}],
+            "nodes":{"t":{"id":"t","kind":"text","name":"Heading","text":"Title","fontSize":16.0,
+                "width":200.0,"height":60.0,"transform":[1,0,0,1,0,0],
+                "fills":[{"kind":"solid","color":"#111111"}],
+                "textStyle":{"fontId":"default","fallbacks":[],"weight":400,"lineHeight":1.35,
+                    "letterSpacing":0,"wrap":false,"align":"start","direction":"auto",
+                    "writingMode":"horizontal","verticalAlign":"top"},
+                "styleRefs":{"textStyle":"heading"}}},
+            "designSystem":{"styles":{"heading":{"name":"Heading 48","kind":"text","value":{
+                "fontId":"default","fallbacks":[],"weight":700,"lineHeight":1.35,
+                "letterSpacing":0,"wrap":false,"align":"start","direction":"auto",
+                "writingMode":"horizontal","verticalAlign":"top","fontSize":48.0
+            }}}}
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["t"].font_size, 48.0);
+        assert_eq!(doc.nodes["t"].text_style.as_ref().unwrap().weight, 700.0);
+    }
+
+    #[test]
+    fn one_paint_style_can_drive_a_fill_or_a_stroke_paint() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion":4,"id":"d","name":"Shared paint",
+            "pages":[{"id":"p","name":"Page","background":"#ffffff","children":["r"]}],
+            "nodes":{"r":{"id":"r","kind":"rectangle","name":"Shape","width":80.0,"height":40.0,
+                "transform":[1,0,0,1,0,0],"fills":[],
+                "strokes":[{"id":"s","paint":{"kind":"solid","color":"#000000"},"width":3.0}],
+                "styleRefs":{"strokes":"accent"}}},
+            "designSystem":{"styles":{"accent":{"name":"Accent","kind":"paint",
+                "value":[{"kind":"solid","color":"#ff0000"}]}}}
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["r"].strokes[0].paint.color, "#ff0000");
+        assert_eq!(doc.nodes["r"].strokes[0].width, 3.0);
     }
 }

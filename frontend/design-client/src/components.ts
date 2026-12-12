@@ -693,6 +693,14 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
         swapComponent: target,
         propertyValues: remapped.propertyValues,
       }
+      // Keep the parent instance's instance-swap property value in sync with a
+      // direct nested replacement. Otherwise the controlled property select
+      // still shows the old component and choosing it again is a no-op (#2623).
+      const properties = d.nodes[i.componentId]?.component?.properties || {}
+      for (const [propId, p] of Object.entries(properties))
+        if (p.kind === 'instance-swap' &&
+            (p.targetKey === o.key || p.alsoTargets?.includes(o.key)))
+          i.propertyValues[propId] = target
     })
   } else {
     // The transaction still contains the previous generated host until the
@@ -711,10 +719,57 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
   }
 }
 
+/** Reset assigned content slots without deleting authored content. Roots are
+ * returned to their owning page in page coordinates, matching assignSlot's
+ * replacement policy, while the instance falls back to the component's
+ * declared slot children. */
+function releaseInstanceSlots(d: DesignDocument, ownerId: string) {
+  const owner = d.nodes[ownerId], slots = owner?.instance?.slotContents
+  if (!slots || !Object.keys(slots).length) return
+  const parents = allParents(d)
+  let pageId = ownerId
+  const seen = new Set<string>()
+  while (parents.get(pageId)) {
+    const next = parents.get(pageId)!
+    if (seen.has(next)) throw new Error('Cyclic slot ancestry')
+    seen.add(next)
+    pageId = next
+  }
+  const page = d.pages.find(p => p.id === pageId)
+  if (!page) throw new Error('实例没有可恢复的页面')
+  const worlds = new Map<string, DesignNode['transform']>()
+  for (const rootId of new Set(Object.values(slots).flat()))
+    if (d.nodes[rootId]) worlds.set(rootId, worldMatrix(d, rootId, parents))
+  const componentSlots = d.nodes[owner.instance!.componentId]?.component?.slots || {}
+  for (const [slot, roots] of Object.entries(slots)) {
+    const targetKey = componentSlots[slot]?.targetKey
+    const host = Object.values(d.nodes).find(node =>
+      node.instanceOrigin?.owner === ownerId && node.instanceOrigin.key === targetKey)
+    for (const rootId of roots) {
+      const root = d.nodes[rootId]
+      if (!root) continue
+      const parent = parents.get(rootId)
+      const list = parent ? d.nodes[parent]?.children : d.pages.find(p => p.id === parent)?.children
+      if (list) {
+        const at = list.indexOf(rootId)
+        if (at >= 0) list.splice(at, 1)
+      }
+      if (host) host.children = host.children.filter(id => id !== rootId)
+      if (!page.children.includes(rootId)) page.children.push(rootId)
+      const world = worlds.get(rootId)
+      if (world) root.transform = world
+    }
+  }
+  editInstance(d, ownerId, i => { delete i.slotContents })
+}
+
 export function resetInstance(d: DesignDocument, id: string) {
   const n = d.nodes[id],
     owner = instanceOwner(d, id)
   if (!owner) return
+  // A reset returns every assigned slot to its declared fallback. Assigned
+  // content is preserved on the page rather than silently deleted.
+  if (d.nodes[id]?.instance?.slotContents) releaseInstanceSlots(d, id)
   if (id === owner) {
     editInstance(d, owner, (i) => {
       i.overrides = {}
@@ -728,7 +783,8 @@ export function resetInstance(d: DesignDocument, id: string) {
         if (k === prefix || k.startsWith(prefix + '/')) delete i.overrides[k]
       const props = d.nodes[i.componentId].component!.properties
       for (const [key, p] of Object.entries(props))
-        if (p.targetKey === prefix || p.targetKey.startsWith(prefix + '/'))
+        if (p.targetKey === prefix || p.targetKey.startsWith(prefix + '/') ||
+            p.alsoTargets?.some(target => target === prefix || target.startsWith(prefix + '/')))
           delete i.propertyValues[key]
     })
   }
@@ -1030,7 +1086,8 @@ export function addVariant(d: DesignDocument, id: string, page: string, locale?:
   set.children.push(copy)
   return copy
 }
-export function switchVariant(d: DesignDocument, instanceId: string, axis: string, value: string) {
+export function switchVariant(d: DesignDocument, instanceId: string, axis: string, value: string,
+  sketch?: 'en' | 'zh-CN', keepSize?: boolean) {
   const n = d.nodes[instanceId],
     source = d.nodes[n.instance?.componentId || ''],
     set = source && family(d, source.id)
@@ -1043,7 +1100,9 @@ export function switchVariant(d: DesignDocument, instanceId: string, axis: strin
       ([key, v]) => key !== axis && d.nodes[id].component!.variants[key] === v,
     ).length
   candidates.sort((a, b) => score(b) - score(a))
-  swapInstance(d, instanceId, candidates[0])
+  // A variant is a component replacement. Sketch's preserve-size preference
+  // must apply to it exactly like the component dropdown (#2623).
+  swapInstance(d, instanceId, candidates[0], sketch, keepSize)
 }
 export function instanceReferences(doc: DesignDocument, n: DesignNode): string[] {
   if (!n.instance) return []

@@ -1089,17 +1089,35 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         }
         const roots = editor.topSelection()
         if (selection.length > 1 && roots.length < 2) break
-        const parents = editor.parentMap(), parent = parents.get(roots[0])
-        if (roots.some(id => parents.get(id) !== parent)) {
-          editor.group(true)
+        const parents = editor.parentMap()
+        if (selection.length > 1) {
+          // Figma wraps a multi-selection in its own Mask group. Applying the
+          // flag to the bottom selected sibling in place made the mask own
+          // every unselected sibling above it, silently clipping unrelated
+          // layers (#2621). Only the selected roots may enter the wrapper.
+          if (roots.some(id => {
+            const node = before.nodes[id]
+            return !node || node.instanceOrigin || (!node.visible && !node.mask)
+          })) break
+          const plan = prepareSelectionWrap(before, roots, { fresh: true })
+          const group = node('group', 0, 0, plan.width, plan.height)
+          configureSelectionWrapper(group, plan)
+          group.name = interfacePreference.getSnapshot().locale === 'en' ? 'Mask group' : '蒙版组'
+          editor.change('用作蒙版', draft => {
+            const mask = draft.nodes[plan.ids[0]]
+            if (!mask) throw new Error('蒙版目标已删除')
+            mask.mask = true
+            mask.maskType ??= 'alpha'
+            mask.maskChain = 'start'
+            if (draft.schemaVersion < 4) draft.schemaVersion = 4
+            applySelectionWrap(draft, plan, group)
+          }, plan.ids)
           break
         }
-        const siblings = parent ? before.nodes[parent]?.children ?? before.pages.find(page => page.id === parent)?.children : undefined
-        const chosen = new Set(roots)
-        const targetId = selection.length === 1 ? selection[0] : siblings?.find(id => chosen.has(id))
+        const targetId = selection[0]
         const target = targetId ? before.nodes[targetId] : undefined
         if (!target || target.instanceOrigin || (!target.visible && !target.mask)) break
-        if (selection.length === 1) {
+        {
           // Figma wraps a single layer in a Mask group and keeps that layer
           // selected as the mask child. Toggling it back removes the wrapper
           // in the same undo step. Applying the flag directly on a top-level
@@ -1144,17 +1162,6 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           }, [target.id])
           break
         }
-        editor.updateProperties([target.id], (node, doc) => {
-          node.mask = !node.mask
-          if (node.mask) {
-            node.maskType ??= 'alpha'
-            node.maskChain = 'start'
-            if (doc.schemaVersion < 4) doc.schemaVersion = 4
-          } else if (node.maskChain === 'start') {
-            delete node.maskChain
-          }
-        }, target.mask ? '移除蒙版' : '用作蒙版')
-        break
       }
       case 'sketch-mask-outline':
       case 'sketch-mask-alpha': {

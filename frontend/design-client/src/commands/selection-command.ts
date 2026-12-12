@@ -327,7 +327,17 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
     applyTransformPlan(doc, entry.transforms)
     resetReparentedConstraints(doc, entry.children)
     // Release only the removed container's direct mask scope. Nested scopes stay.
-    for (const id of entry.children) { doc.nodes[id].mask = false; revealed.push(id) }
+    // The mask layer itself stops being a mask entirely, so its mode and chain
+    // marker must not survive as orphan metadata (#2621).
+    for (const id of entry.children) {
+      const child = doc.nodes[id]
+      if (child.mask) {
+        child.mask = false
+        delete child.maskType
+        if (child.maskChain === 'start') delete child.maskChain
+      }
+      revealed.push(id)
+    }
     delete doc.nodes[entry.id]
   }
   return revealed
