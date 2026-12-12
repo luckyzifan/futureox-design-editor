@@ -558,6 +558,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "画布高清显示": "Canvas detail",
   "设计已打开": "Design opened",
   "空格拖动画布 · H 平移 · V 选择": "Space drags the canvas · H pans · V selects",
+  "空格拖动画布 · Esc 选择 · V 钢笔": "Space pans · Esc selects · V activates Pen",
   "置顶": "Bring to front",
   "置底": "Send to back",
   "解除编组": "Ungroup",

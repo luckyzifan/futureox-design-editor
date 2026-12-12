@@ -113,6 +113,7 @@ async function prepare(options) {
 async function runCase(test, build, inputs, repeats) {
   const start = performance.now()
   const checkpoints = []
+  const lifecycle = test.script || test.native ? undefined : {}
   const note = phase => {
     if (checkpoints.length < 40) checkpoints.push({ phase, elapsedMs: Math.round(performance.now() - start) })
   }
@@ -130,11 +131,11 @@ async function runCase(test, build, inputs, repeats) {
     } else if (test.native) {
       result = test.native(build)
     } else {
-      result = await withReviewWindow(build, test, window => test.run({ ...window, note }, inputs.fixtures[test.fixture]?.file, repeats))
+      result = await withReviewWindow(build, test, window => test.run({ ...window, note }, inputs.fixtures[test.fixture]?.file, repeats), lifecycle)
     }
-    return { status: 'PASSED', elapsedMs: Math.round(performance.now() - start), checkpoints, ...result }
+    return { status: 'PASSED', elapsedMs: Math.round(performance.now() - start), checkpoints, lifecycle, ...result }
   } catch (error) {
-    return { status: 'FAILED', elapsedMs: Math.round(performance.now() - start), checkpoints, reason: failureCode(error, 'ACCEPTANCE_ASSERTION_FAILED') }
+    return { status: 'FAILED', elapsedMs: Math.round(performance.now() - start), checkpoints, lifecycle, reason: failureCode(error, 'ACCEPTANCE_ASSERTION_FAILED') }
   }
 }
 

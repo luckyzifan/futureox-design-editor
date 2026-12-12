@@ -65,6 +65,8 @@ export async function imageData(
 
 function declaredMime(file: File): string | null {
   if (file.type === 'image/x-tiff') return 'image/tiff'
+  if (file.type === 'image/x-png') return 'image/png'
+  if (file.type === 'image/jpg') return 'image/jpeg'
   if (STILL_MIME.has(file.type) || TRUSTED_MIME.has(file.type)) return file.type
   if (file.type && file.type !== 'application/octet-stream') return null
   return rasterMimeFromName(file.name)

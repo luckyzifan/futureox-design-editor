@@ -407,3 +407,90 @@ test('plugin catalog watcher rescans once after adding watches so a removal in t
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('plugin catalog watcher reconciles registration gaps, errors and replacements without polling', async () => {
+  const watches = new Map()
+  const waits = []
+  let scans = 0
+  const folder = path.join('profile', 'plugins', 'late')
+  const folders = new Set([folder])
+  const watcher = createPluginCatalogWatcher('profile', () => {
+    scans++
+    watcher.update(folders)
+    waits.shift()?.()
+  }, (dir, options, listener) => {
+    const handle = new EventEmitter()
+    handle.close = () => { handle.closed = true }
+    handle.on('change', listener)
+    watches.set(dir, handle)
+    return handle
+  })
+  const nextScan = () => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Missing catalog reconciliation')), 3000)
+    waits.push(() => { clearTimeout(timer); resolve() })
+  })
+  try {
+    watcher.update(folders)
+    const first = watches.get(folder)
+    folders.clear() // disappearing during registration produces no fs event
+    await nextScan()
+    assert.equal(first.closed, true)
+    folders.add(folder)
+    watches.get('profile').emit('change', 'rename', 'plugins')
+    await nextScan()
+    await nextScan() // one reconciliation for the newly created folder
+    const replacement = watches.get(folder)
+    replacement.emit('error', new Error('watch invalidated'))
+    await nextScan()
+    assert.equal(replacement.closed, true)
+    assert.notEqual(watches.get(folder), replacement)
+    replacement.emit('change', 'rename', 'late')
+    const recovered = watches.get(folder)
+    recovered.emit('change', 'change', 'manifest.json')
+    await nextScan()
+    assert.equal(recovered.closed, undefined)
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(scans, 5)
+  } finally { watcher.close() }
+})
+
+test('plugin catalog watcher does not rescan without end for a folder whose watch cannot start', async t => {
+  // The date decides when a failed watch is tried again. Keep it still so the
+  // rescans below cannot drift past that delay.
+  t.mock.timers.enable({ apis: ['Date'] })
+  const profile = '/catalog/profile', listed = '/catalog/still-listed'
+  // The folder stays in the catalog. Its watch fails the way fs.watch reports
+  // one it cannot start: an error event right after creation.
+  const attempts = new Map()
+  const failingWatch = folder => {
+    attempts.set(folder, (attempts.get(folder) ?? 0) + 1)
+    const watcher = Object.assign(new EventEmitter(), { close() {} })
+    process.nextTick(() => watcher.emit('error', new Error('watch failed')))
+    return watcher
+  }
+  let refreshes = 0
+  let watcher
+  watcher = createPluginCatalogWatcher(profile, async () => {
+    refreshes += 1
+    watcher.update(new Set([listed]))
+  }, failingWatch)
+  try {
+    watcher.update(new Set([listed]))
+    // One rescan tells whether the folder is gone.
+    const deadline = performance.now() + 1000
+    while (refreshes < 1 && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(refreshes, 1)
+    // It is still listed. Its watch failed, so the rescans do not try it again.
+    await new Promise(resolve => setTimeout(resolve, 750))
+    assert.equal(refreshes, 1)
+    assert.equal(attempts.get(listed), 1)
+    assert.equal(attempts.get(profile), 1)
+    // The first scan after the retry delay tries again.
+    t.mock.timers.setTime(Date.now() + 6000)
+    watcher.update(new Set([listed]))
+    assert.equal(attempts.get(listed), 2)
+    assert.equal(attempts.get(profile), 2)
+  } finally {
+    watcher.close()
+  }
+})

@@ -139,9 +139,12 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     else if (s.tool === 'vector') tool('select')
     else { editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] }); focusCanvas() }
   }
-  const action = (id: EditorCommand, name: string, icon: ReactNode, secondary = false) =>
+  // Secondary commands carry a collapse tier. The toolbar hides tier 3 first
+  // and tier 4 last as its own width shrinks; see sketch-workspace.css. Every
+  // tiered command also lives in the Insert, Group, Tools or zoom menu.
+  const action = (id: EditorCommand, name: string, icon: ReactNode, tier?: 1 | 2 | 3) =>
     <button type="button" aria-label={name} data-tooltip={name} disabled={!allowed(id)}
-      className={secondary ? 'sketch-secondary-tool' : undefined} onClick={() => invoke(id)}>{icon}</button>
+      className={tier ? `sketch-secondary-tool sketch-tier-${tier}` : undefined} onClick={() => invoke(id)}>{icon}</button>
   const menuAction = (id: EditorCommand, name: string) =>
     <button type="button" role="menuitem" tabIndex={-1} disabled={!allowed(id)} onClick={() => invoke(id)}>{name}</button>
   const menuTool = (id: Tool) =>
@@ -159,14 +162,14 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]
       : [menuTool(id)])
-  const insertTool = (id: Tool, name: string, icon: ReactNode) =>
-    <button type="button" className="sketch-main-tool" data-sketch-create={id} aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
+  const insertTool = (id: Tool, name: string, icon: ReactNode, tier?: 1 | 4) =>
+    <button type="button" className={tier ? `sketch-main-tool sketch-tier-${tier}` : 'sketch-main-tool'} data-sketch-create={id} aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
   const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string) =>
     <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id}
       onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover>
   return <DesignToolbar className="sketch-window-tools" disabled={disabled}>
     <div className="tool-group">
-      <button type="button" className="sketch-secondary-tool command-search-trigger" aria-label={commandSearchText[locale].label}
+      <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
         data-tooltip={`${commandSearchText[locale].label} (${shortcutLabel('open-command-search', { profile: 'sketch-like', platform: shortcutPlatform() })})`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" /></button>
       {menu('insert', label('置入', 'Insert'), <Plus size={18} />, <>
         {insertMenuItems}
@@ -189,20 +192,20 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       }} />
     </div>
     <div className="tool-group" data-sketch-tools="create">
-      {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>)}
-      {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>)}
-      {insertTool('text', label('字符','Text'), locale === 'zh-CN' ? <SketchIcon name="textZh"/> : <Type size={20}/>)}
-      {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>, shapeMenuItems, true, 'sketch-main-tool')}
-      {insertTool('pen', label('矢量','Vector'), <PenTool size={20}/>)}
-      {insertTool('cut', label('剪刀','Scissors'), <Scissors size={17}/>)}
+      {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>, 4)}
+      {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>, 4)}
+      {insertTool('text', label('字符','Text'), locale === 'zh-CN' ? <SketchIcon name="textZh"/> : <Type size={20}/>, 4)}
+      {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>, shapeMenuItems, true, 'sketch-main-tool sketch-tier-4')}
+      {insertTool('pen', label('矢量','Vector'), <PenTool size={20}/>, 4)}
+      {insertTool('cut', label('剪刀','Scissors'), <Scissors size={17}/>, 1)}
     </div>
     <div className="tool-group sketch-object-edit" data-sketch-tools="edit">
-      <button type="button" className="sketch-secondary-tool sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
+      <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
         aria-label={editLabel} data-tooltip={editLabel} disabled={!canEdit} onClick={edit}>
         {cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />}
       </button>
-      {action('bring-forward', label('向前移动', 'Move Forward'), <SketchIcon name="forward" />, true)}
-      {action('send-backward', label('向后移动', 'Move Backward'), <SketchIcon name="backward" />, true)}
+      {action('bring-forward', label('向前移动', 'Move Forward'), <SketchIcon name="forward" />, 2)}
+      {action('send-backward', label('向后移动', 'Move Backward'), <SketchIcon name="backward" />, 2)}
       {menu('group', text.group, <SketchIcon name="group" />, <>
         {menuAction('frame-selection', label('画框', 'Frame'))}
         {menuAction('graphic-selection', label('图形', 'Graphic'))}
@@ -211,18 +214,18 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('auto-layout', label('层叠', 'Stack'))}
         {menuAction('ungroup', label('取消编组', 'Ungroup'))}
       </>, canGroup || canUngroup || allowed('section-selection'))}
-      {action('auto-layout', label('层叠', 'Stack'), <SketchIcon name="horizontal" />, true)}
-      {action('ungroup', label('取消编组', 'Ungroup'), <SketchIcon name="group" />, true)}
-      {action('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, true)}
-      {action('rotate-copies', label('旋转副本', 'Rotate Copies'), <RotateCw size={17} />, true)}
-      {action('create-component', componentLabel, <SketchIcon name="component" />, true)}
-      {onDataPopulate && <button type="button" className="sketch-secondary-tool" aria-label={label('数据', 'Data')}
+      {action('auto-layout', label('层叠', 'Stack'), <SketchIcon name="horizontal" />, 3)}
+      {action('ungroup', label('取消编组', 'Ungroup'), <SketchIcon name="group" />, 2)}
+      {action('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, 2)}
+      {action('rotate-copies', label('旋转副本', 'Rotate Copies'), <RotateCw size={17} />, 3)}
+      {action('create-component', componentLabel, <SketchIcon name="component" />, 3)}
+      {onDataPopulate && <button type="button" className="sketch-secondary-tool sketch-tier-3" aria-label={label('数据', 'Data')}
         data-tooltip={label('数据填充…', 'Data Populate…')} disabled={disabled} onClick={() => { setOpen(null); onDataPopulate() }}><Database size={17} /></button>}
       {menu('view', label('视图', 'View'), <ZoomIn size={17} />, <>
         {menuAction('zoom-fit', label('缩放至全部内容', 'Zoom to Fit'))}
         {menuAction('zoom-selection', label('缩放至选区', 'Zoom to Selection'))}
         {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
-      </>)}
+      </>, true, 'sketch-tier-3')}
       {onReplaceTemplate && node?.kind === 'frame' && !node.graphic && <button type="button"
         aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (⌥⌘R)`}
         disabled={s.busy || frameSizePresetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
@@ -241,6 +244,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('bring-forward', label('向前移动', 'Move Forward'))}
         {menuAction('send-backward', label('向后移动', 'Move Backward'))}
         {menuAction('create-component', componentLabel)}
+        {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
+        {menuAction('group', text.group)}{menuAction('ungroup', label('取消编组', 'Ungroup'))}
+        {menuAction('auto-layout', label('层叠', 'Stack'))}
         {menuAction('undo', text.undo)}{menuAction('redo', text.redo)}
         {menuAction('mask-selection', text.maskGroup)}
         {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
@@ -258,7 +264,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       {onToggleAgents && (
         <button
           type="button"
-          className="sketch-secondary-tool sketch-agents-tool"
+          className="sketch-secondary-tool sketch-tier-3 sketch-agents-tool"
           data-testid="sketch-agents-toggle"
           aria-label={label('显示或隐藏代理', 'Show or Hide Agents')}
           aria-pressed={agentDockOpen}

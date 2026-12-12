@@ -19,6 +19,7 @@ import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
 import { setMaskMode } from './mask-mode'
+import { DesignStatusToggle } from './DesignStatusToggle'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
@@ -98,6 +99,11 @@ const effects: Record<Effect['kind'], string> = {
   texture: '纹理',
   'color-controls': '颜色调整',
   'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊',
+}
+
+// Sweep is an extent. Normalizing a complete turn to zero hides a full ellipse.
+function formatArcDegrees(value: number) {
+  return (Math.round(value * 100) / 100).toFixed(2)
 }
 
 // Camera presentation updates re-render the parent shell. The controls consume
@@ -239,6 +245,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const parents = editor.parentMap(s.doc)
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
+  const sketchLocked = sketchPropertyLock
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
@@ -340,10 +347,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
       return <CalculatedDimension label={label} value={value} />
     return <NumberField historyLabel={label} diagnosticFamily={field === 'width' ? 3 : 4} unit="length" label={label}
-      value={value} min={0.01}
+      value={value} min={0.01} liveDimensionSteps={uiMode === 'sketch'}
       resolveInput={uiMode === 'sketch' ? (text, original) => {
         const suffix = sketchNumericAnchor(text, field)
-        if (!suffix) return
+        if (!suffix) {
+          // A bare percentage sizes a fixed child against the enclosing frame.
+          // Relative operations (*50%, /2, +=10%) still use the child's value.
+          if (constraintParent?.kind === 'frame' && !constraintFlow && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(text)) {
+            const scale = field === 'width' ? units.parentX : units.parentY
+            return { value: propertyExpression(text, constraintParent[field] * scale, 'length') }
+          }
+          return
+        }
         if (suffix.anchor && constraintFlow && !n.sizing?.absolute)
           throw new Error('层叠布局控制该图层的位置')
         return { value: propertyExpression(suffix.expression, original, 'length'),
@@ -523,7 +538,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
-            disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
+            disabled={s.busy || editor.interactionActive || sketchLocked || !editor.topSelection().length}
             value={n.graphic ? 'graphic' : n.kind}
             onChange={event => {
               const next = event.currentTarget.value
@@ -537,6 +552,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
+            <DesignStatusToggle editor={editor} nodes={[n]} />
             <button
               type="button"
               data-testid="figma-quick-create-component"
@@ -573,6 +589,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
+        <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
           <div className="boolean-parent-banner" data-testid="boolean-parent-banner" data-parent-id={insideBooleanParent.id}>
@@ -697,12 +714,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind === 'ellipse' && !n.network && (
-            <div className="field-grid">
-              <NumberField historyLabel="圆弧起始 °" diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
+            <div className="ellipse-arc-fields">
+              <NumberField historyLabel="圆弧起始 °" caption="⌒" formatValue={formatArcDegrees} diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
                 onChange={v => update(n => { n.arc = { sweepAngle: Math.PI * 2, innerRadius: 0, ...n.arc, startAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆弧扫过 °" diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
+              <NumberField historyLabel="圆弧扫过 °" caption="◡" formatValue={formatArcDegrees} diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
                 onChange={v => update(n => { n.arc = { startAngle: 0, innerRadius: 0, ...n.arc, sweepAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆环内径 %" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
+              <NumberField historyLabel="圆环内径 %" caption="◎" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
                 onChange={v => update(n => { n.arc = { startAngle: 0, sweepAngle: Math.PI * 2, ...n.arc, innerRadius: v / 100 } })} />
             </div>
           )}
@@ -1274,9 +1291,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         radius: locale === 'en' ? 'Blur' : '模糊',
                         x: 'X',
                         y: 'Y',
-                        spread: locale === 'en' ? 'Sprd' : '扩展',
+                        spread: locale === 'en' ? 'Spread' : '扩展',
                         opacity: '◐',
-                        amount: locale === 'en' ? 'Amt' : '强度',
+                        amount: locale === 'en' ? 'Amount' : '强度',
                       }[key]) : undefined}
                       value={key === 'opacity' ? fx[key] * 100 : fx[key]}
                       min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
@@ -1422,12 +1439,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onOpen={open => setSpatialOpen(open ? kind : null)} />)}
           {n.kind === 'frame' && !n.graphic && <PreserveDepthControl editor={editor} layer={n} />}
         </section>}
-        {uiMode === 'figma' && <SelectionColorsPanel editor={editor} />}
+        <SelectionColorsPanel editor={editor} />
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
         {n.kind !== 'slice' && extraLayerControls}
+        </fieldset>
       </div>
       </fieldset>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}

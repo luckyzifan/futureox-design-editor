@@ -52,6 +52,7 @@ test('Figma layout binds Shift+/ and keeps the Control shortcut reference', () =
     expect(resolveShortcut(key('÷', { code: 'Slash', altKey: true }), context)?.command).not.toBe('remove-stroke')
   }
   expect(resolveShortcut(shiftSlash(), sketch)).toBeNull()
+  expect(resolveShortcut(shiftSlash({ ctrlKey: true }), sketch)?.command).toBe('open-shortcut-reference')
   expect(shortcutBindings(sketch).some(binding => binding.command === 'remove-stroke' || binding.combo === 'Shift+B')).toBe(false)
   expect(shortcutLabel('remove-stroke', figma('mac'))).toBe('⇧/')
   expect(shortcutLabel('remove-stroke', figma('windows'))).toBe('Shift+/')

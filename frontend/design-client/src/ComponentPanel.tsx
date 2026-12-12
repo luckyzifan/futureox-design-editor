@@ -225,11 +225,20 @@ export function ComponentPanel({
               {tr('添加属性')}
             </button>
           </div>}
-          {members.map((id) => (
-            <button className="component-asset" key={id} onClick={() => editor.select([id])}>
-              {d.nodes[id].name} · {Object.values(d.nodes[id].component!.variants).join(' / ')}
-            </button>
-          ))}
+          {members.map((id) => {
+            const member = d.nodes[id]
+            const entries = Object.entries(member.component!.variants)
+            const valuesText = entries.map(([, v]) => v).join(' / ')
+            const alreadyInName = entries.length > 0 && entries.every(([k, v]) => member.name.includes(`${k}=${v}`))
+            const chipLabel = !valuesText || alreadyInName || member.name === valuesText
+              ? member.name
+              : `${member.name} · ${valuesText}`
+            return (
+              <button className="component-asset" key={id} onClick={() => editor.select([id])}>
+                {chipLabel}
+              </button>
+            )
+          })}
         </>
       )}
       {target?.instance && (

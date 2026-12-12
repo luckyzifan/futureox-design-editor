@@ -79,6 +79,16 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     else if (bottom > host.scrollTop + height) host.scrollTop = bottom - height
     setScroll(host.scrollTop)
   }, [rows, selectedIndex, height])
+  // Only a new search should reposition the selection. Navigating across
+  // pages, undoing an edit or revealing a hit must not restart the search.
+  const search = useMemo(() => ({ query, scope, types, matchCase, wholeWords, mode }),
+    [query, scope, types, matchCase, wholeWords, mode])
+  const previousSearch = useRef(search)
+  useLayoutEffect(() => {
+    if (previousSearch.current === search) return
+    previousSearch.current = search
+    if (query.trim() && results.length && mode === 'find') locateLayerFindResult(editor, results[0])
+  }, [editor, search, results, query, mode])
   function move(direction: 1 | -1) {
     const result = adjacentLayerFindResult(results, selectedIndex >= 0 ? results[selectedIndex] : null, direction)
     if (result) locateLayerFindResult(editor, result)
@@ -161,8 +171,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
     <div className="layer-find-nav">
-      <button type="button" aria-label={text.findPrevious} disabled={!results.length || selectedIndex === 0} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
-      <button type="button" aria-label={text.findNext} disabled={!results.length || selectedIndex === results.length - 1} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>
+      <button type="button" aria-label={text.findPrevious} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
+      <button type="button" aria-label={text.findNext} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>
       <span role="status">{trimmed ? (results.length ? (selectedIndex >= 0 ? `${selectedIndex + 1} / ${results.length}` : `${results.length}`) : text.findEmpty) : text.findPrompt}</span>
     </div>
     <div className="layer-list" role="listbox" aria-label={text.findResults} ref={list} onScroll={event => setScroll(event.currentTarget.scrollTop)}>

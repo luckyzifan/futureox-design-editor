@@ -76,7 +76,7 @@ export function useUtilityTools(
   displayZoom: number,
 ) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode, sketchComments, sketchResolved } = useInterfacePreferences()
+  const { uiMode, sketchComments, sketchResolved, figmaComments, figmaAnnotations } = useInterfacePreferences()
   const drag = useRef<Gesture | null>(null),
     [drawing, setDrawing] = useState<{ tool: Tool; points: Point[] } | null>(null)
   const [preview, setPreview] = useState<ReturnType<typeof boardObjects> | null>(null)
@@ -492,6 +492,7 @@ export function useUtilityTools(
         .filter(r => r.pageId === editor.state.page && (uiMode === 'sketch' && r.kind === 'comment'
           ? sketchComments && (!r.resolved || sketchResolved) : !r.resolved))
         .map((r, i) => {
+          if (uiMode === 'figma' && !(r.kind === 'comment' ? figmaComments : figmaAnnotations)) return null
           const p = reviewPoint(editor, r),
             zoom = displayZoom
           return (

@@ -43,7 +43,7 @@ impl Batch {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn encode<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<Vec<u8>, String> {
         Ok(self.encode_slice(value)?.to_vec())
     }
@@ -53,7 +53,7 @@ impl Batch {
     }
 
     /// Compiled path addresses are relocatable. Preserve every other field.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn encode_source<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<Vec<u8>, String> {
         Ok(self.record_slice(value, true)?.to_vec())
     }

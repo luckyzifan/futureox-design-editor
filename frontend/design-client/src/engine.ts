@@ -5,7 +5,7 @@ import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
-import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, sketchNestedOrdinary, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { selectionLocalBounds } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -42,7 +42,7 @@ import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { prepareSelectionScale } from './selection-scale'
-import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
@@ -104,6 +104,7 @@ import {
 } from './model'
 import {
   allParents,
+  lockedInHierarchy,
   worldMatrix,
   multiply,
   inverse,
@@ -2194,7 +2195,13 @@ export class Editor {
     try {
     // Sketch treats a locked layer, including one under a locked parent, as
     // read-only in the inspector. Figma still edits that layer from the sidebar.
-    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) return
+    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) {
+      this.notify(interfacePreference.getSnapshot().locale === 'en'
+        ? 'Unlock selected layers and their parents before editing'
+        : '请先解锁选中的图层及其父级')
+      action?.result(ActionOutcome.blocked, ActionReason.locked)
+      return
+    }
     const result = this.change(
       label,
       (d) => {
@@ -2496,6 +2503,32 @@ export class Editor {
     })
     if (this.state.doc.nodes[root]?.component) this.select([root])
     return root
+  }
+  createSelectedComponents(asSet: boolean) {
+    const { doc, page, selection } = this.state
+    const ids = this.topSelection(true)
+    const parents = this.parentMap(doc)
+    let created: string[] = []
+    const result = this.change(asSet ? '创建组件集' : '分别创建组件', draft => {
+      if (ids.length < 2 || ids.length !== selection.length || ids.some(id =>
+        !interactivePath(doc, page, id, false, parents).length || doc.nodes[id].kind !== 'frame' ||
+        doc.nodes[id].component || doc.nodes[id].componentSet || doc.nodes[id].instance || doc.nodes[id].instanceOrigin))
+        throw new Error('请只选择可编辑的独立普通画框')
+      const roots = ids.map(id => Components.createMain(draft, [id], page))
+      if (!asSet) { created = roots; return }
+      const set = Components.variantSet(draft, roots, page)
+      const used = new Set<string>()
+      for (const id of roots) {
+        const name = draft.nodes[id].name.trim() || 'Variant'
+        let value = name
+        for (let i = 2; used.has(value); i++) value = `${name} ${i}`
+        used.add(value)
+        draft.nodes[id].component!.variants = { 'Property 1': value }
+      }
+      created = [set]
+    })
+    if (result.status === 'committed') this.select(created)
+    return result
   }
   insertComponent(componentId: string, position?: Point, parent?: string) {
     let id = ''
@@ -3638,7 +3671,8 @@ export class Editor {
       (receipt.allowOversize ?? false)===allowOversize&&
       receipt.point.x===point.x&&receipt.point.y===point.y&&receipt.ids.length===roots.length&&
       receipt.ids.every((id,i)=>id===roots[i])
-    const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force, undefined, { allowOversize })
+    const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
+      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize })
     const target = frame || this.state.page
     const relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)
@@ -3721,6 +3755,8 @@ export class Editor {
       const plan = prepareDuplication(base, this.state.selection, { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: this.duplicationRepeat(),
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份' })
+      const clearUndoSelection = sketch && (!behindSource ||
+        plan.content.roots.every(id => sketchNestedOrdinary(base, id, this.parentMap(base))))
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
       const result = this.change(behindSource ? '在原图层后面创建副本' : '创建副本', draft => {
@@ -3740,7 +3776,7 @@ export class Editor {
           for (const [id, roots] of bySection) tileSketchSection(draft, id, roots, parents)
         }
         reference = created.reference
-      }, selected, undefined, 'user', 'other', undefined, false, sketch && !behindSource ? [] : undefined)
+      }, selected, undefined, 'user', 'other', undefined, false, clearUndoSelection ? [] : undefined)
       this.rememberDuplication(result, selected, reference)
       return result
     } catch (error) {

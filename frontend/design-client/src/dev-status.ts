@@ -9,8 +9,7 @@ export function devStatusApplies(node: DesignNode | undefined): node is DesignNo
   return !!node && (node.kind === 'frame' || node.kind === 'section') && !node.instanceOrigin
 }
 
-export function devStatusLocked(document: DesignDocument, id: string): boolean {
-  const parents = allParents(document)
+export function devStatusLocked(document: DesignDocument, id: string, parents: ParentMap = allParents(document)): boolean {
   let current: string | undefined = id
   while (current && document.nodes[current]) {
     if (document.nodes[current].locked) return true
@@ -46,10 +45,11 @@ export function setDevStatus(editor: Editor, ids: readonly string[], status: Dev
   const unique = [...new Set(ids)]
   return editor.change(status ? '标记待开发' : '清除交付状态', document => {
     if (!unique.length) throw new Error('交付状态需要画板或分区')
+    const parents = allParents(document)
     for (const id of unique) {
       const node = document.nodes[id]
       if (!devStatusApplies(node)) throw new Error('交付状态只能设置在画板或分区上')
-      if (devStatusLocked(document, id)) throw new Error('图层已锁定')
+      if (devStatusLocked(document, id, parents)) throw new Error('图层已锁定')
       if (status) node.devStatus = status
       else delete node.devStatus
     }

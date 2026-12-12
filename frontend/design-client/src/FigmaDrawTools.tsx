@@ -1,39 +1,40 @@
-import { CodeXml, Frame, PenLine, Pencil } from 'lucide-react'
+import { Clapperboard, CodeXml, Frame, PenLine, Pencil } from 'lucide-react'
 import { PendingEditContext } from './pending-edit-context'
 import { NumberField } from './fields'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
-import { commitPendingEdits } from './pending-edits'
 
-export function FigmaDevModeToggle({ editor, disabled }: { editor: Editor; disabled: boolean }) {
-  const { locale } = useInterfacePreferences()
-  const dev = useFigmaDevMode()
-  const label = locale === 'en' ? 'Dev Mode' : '开发模式'
-  return <button type="button" data-testid="dev-mode-toggle" aria-label={label}
-    aria-pressed={dev} aria-keyshortcuts="Shift+D" data-tooltip={`${label} (Shift+D)`}
-    disabled={disabled} onClick={() => {
-      if (commitPendingEdits(editor)) setFigmaDevMode(!dev)
-    }}><CodeXml size={17} aria-hidden="true" /></button>
-}
-
-export function FigmaToolbeltMode({ draw, onChange }: { draw: boolean; onChange: (draw: boolean) => boolean }) {
+type ToolbeltMode = 'draw' | 'design' | 'motion' | 'dev'
+export function FigmaToolbeltMode({ mode, disabled, onChange }: {
+  mode: ToolbeltMode; disabled: boolean; onChange: (mode: ToolbeltMode) => boolean
+}) {
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
+  const modes = [
+    ['draw', en ? 'Draw' : '绘制', PenLine],
+    ['design', en ? 'Design' : '设计', Frame],
+    ['motion', en ? 'Motion' : '动效', Clapperboard],
+    ['dev', en ? 'Dev Mode' : '开发模式', CodeXml],
+  ] as const
   return <div className="figma-toolbelt-mode" role="radiogroup" aria-label={en ? 'Toolbelt Mode' : '工具带模式'}
     onKeyDown={event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      if (event.nativeEvent.isComposing || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
       event.stopPropagation()
-      const next = event.key === 'Home' ? true : event.key === 'End' ? false : !draw
-      if (onChange(next)) event.currentTarget.querySelectorAll('button')[next ? 0 : 1]?.focus()
+      const step = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1
+      const index = modes.findIndex(([value]) => mode === value)
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? modes.length - 1 : (index + step + modes.length) % modes.length
+      if (onChange(modes[next][0])) event.currentTarget.querySelectorAll('button')[next]?.focus()
     }}>
-    {([true, false] as const).map(value => {
-      const label = value ? (en ? 'Draw' : '绘制') : (en ? 'Design' : '设计')
-      const Icon = value ? PenLine : Frame
-      return <button type="button" key={String(value)} role="radio" aria-checked={draw === value} aria-label={label}
-        data-tooltip={label} tabIndex={draw === value ? 0 : -1} onClick={() => onChange(value)}><Icon size={18} aria-hidden="true" /></button>
-    })}
+    {modes.map(([value, label, Icon]) => (
+      <button type="button" key={value} role="radio" aria-checked={mode === value} aria-label={label}
+        data-testid={value === 'dev' ? 'dev-mode-toggle' : undefined}
+        aria-keyshortcuts={value === 'dev' ? 'Shift+D' : undefined}
+        data-tooltip={value === 'dev' ? label + ' (Shift+D)' : label}
+        disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange(value)}>
+        <Icon size={18} aria-hidden="true" />
+      </button>
+    ))}
   </div>
 }
 

@@ -24,10 +24,12 @@ import { assetLink, librarySource, unlinkAsset } from './sketch-library-links'
 import { componentSourceId } from './component-navigation'
 import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './SketchComponentsView'
-import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
+import { DrawPencilToolbar, FigmaToolbeltMode } from './FigmaDrawTools'
+import { VectorEditBar } from './VectorEditOverlay'
+import { isVectorEditableNode } from './vector-editing-depth'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
-import { useFigmaDevMode } from './figma-dev-mode'
+import { setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
 import { frameSizePresetGate } from './frame-presets'
@@ -99,7 +101,7 @@ import { attachDesktopAutomation } from './automation/bridge'
 import { createWorkspaceAutomationRenderer } from './automation/workspace-bridge'
 import { createAutomationSettingsAdapter } from './automation/settings-adapter'
 import { activateTool, cancelToolActivation } from './tool-activation'
-import { sketchToolbarSupportsTool } from './interface-layout'
+import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
 import {useLocalWindows,LocalWindowControl} from './LocalWindows'
 import {boardToolNames,type BoardTool} from './board-tools'
@@ -251,7 +253,7 @@ const loadExportPanel = () => import('./ExportPanel').then(module => ({ default:
 const loadVariablesWorkspace = () => import('./VariablesWorkspace').then(module => ({ default: module.VariablesWorkspace }))
 const loadAgentDock = () => import('./design-ai/DesignAgentDock').then(module => ({ default: module.DesignAgentDock }))
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
-  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
   const { Layers: WorkspaceLayers, FileMenu: WorkspaceFileMenu } = workspaceLayoutHosts[uiMode]
@@ -437,6 +439,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (figmaDev === inspectedMode.current) return
     inspectedMode.current = figmaDev
     if (!figmaDev) return
+    setShowAnimation(false)
+    setFigmaDrawMode(false)
     editor.set({ tool: 'select' })
     setShowInspector(true)
     setUiMinimized(false)
@@ -447,6 +451,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (previousToolLayout.current === uiMode) return
     previousToolLayout.current = uiMode
     const { tool } = editor.state
+    const fallback = vectorEditFallbackTool(tool, uiMode)
+    if (fallback && editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])) {
+      editor.set({ tool: fallback, frameCrop: null })
+      return
+    }
     const available = tool === 'shape-builder' || (uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) :
       figmaToolbarTools.has(tool) || figmaDraw && figmaDrawExtraTools.has(tool))
     if (available) return
@@ -507,6 +516,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
   }, [desktop, editor, figmaPropertyLabels])
+  useEffect(() => {
+    if (uiMode !== 'figma' || !desktop?.setFigmaReviewVisibility) return
+    let active = true
+    void desktop.setFigmaReviewVisibility({ comments: figmaComments, annotations: figmaAnnotations }).then(result => {
+      if (active && result.status === 'error') editor.notify(result.message)
+    }).catch(error => { if (active) editor.notify(String(error)) })
+    return () => { active = false }
+  }, [desktop, editor, uiMode, figmaComments, figmaAnnotations])
   useEffect(() => desktopPet.bind(editor), [editor])
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
@@ -985,7 +1002,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowDrawing(false); setShowUtility(false)
     closeCommandSearch()
     closeShortcutReference(false)
-  }, [uiMode])
+    editor.settleOwnedPropertyPreview('navigation')
+  }, [editor, uiMode])
   useLayoutEffect(() => { setSketchComponents(false) }, [uiMode, s.doc.id])
   useEffect(() => { if (showHome) closeShortcutReference(false) }, [showHome])
   useEffect(() => () => closeShortcutReference(false), [])
@@ -1876,7 +1894,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'command-search') { setMenu(false); requestCommandSearch(document.activeElement); return }
       if (name === 'shortcut-reference') {
         setMenu(false)
-        if (uiMode === 'figma' && !showHome) {
+        if (!showHome) {
           if (shortcutReferenceOpen()) closeShortcutReference()
           else requestShortcutReference(document.activeElement)
         }
@@ -1997,6 +2015,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'sketch-show-selection' || name === 'sketch-show-highlight' || name === 'sketch-show-guides') {
         if (uiMode !== 'sketch' || !canUseSketchSelectionCommand()) return
         const option = name === 'sketch-show-selection' ? 'sketchOutlines' : name === 'sketch-show-highlight' ? 'sketchHighlights' : 'sketchGuides'
+        interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
+      }
+      else if (name === 'figma-show-comments' || name === 'figma-show-annotations') {
+        if (uiMode !== 'figma') return
+        const option = name === 'figma-show-comments' ? 'figmaComments' : 'figmaAnnotations'
         interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
       }
       else if (name === 'sketch-show-comments' || name === 'sketch-include-resolved') {
@@ -2333,8 +2356,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const selectionShowsInspector = uiMinimized ? uiMode === 'figma' && s.selection.length > 0 : showInspector
   const figmaNameInSidebar = uiMode === 'figma' && !source && showLayers && !uiMinimized && !uiHidden && !showHome
   const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockOpen
-  const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaInspectorDocked
-  const figmaZoomDocked = figmaInspectorDocked
+  const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
+  vectorLatch.current = vectorChrome.latched
+  const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
+  const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaVectorEdit
+  const figmaZoomDocked = figmaInspectorDocked && !figmaViewsFloat
   const figmaPreviewDocked = figmaInspectorDocked
   const documentNameField = <input
             aria-label={menuText.documentName}
@@ -2397,7 +2423,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
-      { label: english ? 'Motion' : '动效', icon: Clapperboard, activate: () => setShowAnimation(true) },
+      { label: english ? 'Motion' : '动效', icon: Clapperboard, activate: () => { setFigmaDrawMode(false); setShowAnimation(true) } },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, disabled: !!source || !!largeDocument, activate: () => setShowPlugins(true) },
     ] },
   ]
@@ -2424,25 +2450,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
               onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
       </PendingEditContext.Provider>
-  const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
-  vectorLatch.current = vectorChrome.latched
-  const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
   const exitVectorEdit = () => {
     void activateTool(editor, 'select').then(() => {
       if (editor.state.tool === 'select') editor.set({ editingVertex: null, editingVertices: [] })
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
     })
   }
+  const vectorCandidate = figmaVectorEdit && s.tool !== 'pen' && s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
+  const dockedVector = isVectorEditableNode(vectorCandidate) ? vectorCandidate : null
   const designToolbar = figmaVectorEdit ? (
     <DesignToolbar disabled={toolbarDisabled} className="figma-workspace-tools figma-vector-edit-toolbar">
-      <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />
+      {dockedVector ? <VectorEditBar embedded mode="figma" editor={editor} node={dockedVector} tool={s.tool}
+        locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} /> :
+        <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />}
     </DesignToolbar>
   ) : (
           <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
-            {figmaDev ? <>
-              <div className="tool-group"><FigmaDevModeToggle editor={editor} disabled={toolbarDisabled} /></div>
-              {figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools">{figmaZoom}</div>}
-            </> : <>
+            {!figmaDev && <>
             {ready && !showHome && !source?.nativeCanvas && !source?.openingPreview && !editor.interactionActive && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'section', 'slice', 'line', 'arrow', 'pen', 'eraser'].includes(s.tool) && (
               <div className="creation-tool-hint" role="status">
                 <b>{localizedToolLabel(s.tool, locale)}</b>
@@ -2550,7 +2574,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setShowTools('variables'); setShowCommands(false) }}>{toolbarText.designSystems}</button>
                 <button type="button" role="menuitem" tabIndex={-1} aria-pressed={showAnimation} onClick={() => {
                   setShowCommands(false)
-                  if (commitPendingEdits(editor)) setShowAnimation(value => !value)
+                  if (commitPendingEdits(editor)) { setFigmaDrawMode(false); setShowAnimation(value => !value) }
                 }}>{locale === 'en' ? 'Motion' : '动效'}</button>
                 <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
                   setShowCommands(false)
@@ -2563,29 +2587,32 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <Search size={18} />
               </button>
             </div>
+            </>}
             <div className="tool-group figma-mode-cluster">
-              <FigmaToolbeltMode draw={figmaDraw} onChange={next => {
-                if (toolbarDisabled || !commitPendingEdits(editor) || editor.interactionActive) return false
-                openToolbarMenu('drawing', false)
-                if (!next && !figmaToolbarTools.has(editor.state.tool) && editor.state.tool !== 'vector') {
-                  cancelToolActivation(editor)
-                  editor.set({ tool: 'select' })
-                }
-                setFigmaDrawMode(next)
-                return true
-              }} />
-              <FigmaDevModeToggle editor={editor} disabled={toolbarDisabled} />
+              <FigmaToolbeltMode disabled={toolbarDisabled}
+                mode={figmaDev ? 'dev' : showAnimation ? 'motion' : figmaDraw ? 'draw' : 'design'}
+                onChange={next => {
+                  if (toolbarDisabled || !commitPendingEdits(editor) || editor.interactionActive) return false
+                  openToolbarMenu('drawing', false)
+                  if (next !== 'draw' && !figmaToolbarTools.has(editor.state.tool) && editor.state.tool !== 'vector') {
+                    cancelToolActivation(editor)
+                    editor.set({ tool: 'select' })
+                  }
+                  setFigmaDevMode(next === 'dev')
+                  setFigmaDrawMode(next === 'draw')
+                  setShowAnimation(next === 'motion')
+                  return true
+                }} />
             </div>
             {figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools" role="group"
               aria-label={locale === 'en' ? 'Canvas navigation' : '画布导航'}>
-              <button type="button" aria-label={handToolLabel} aria-pressed={s.tool === 'hand'}
+              {!figmaDev && <button type="button" aria-label={handToolLabel} aria-pressed={s.tool === 'hand'}
                 title={handToolLabel} disabled={toolbarDisabled} onClick={() => chooseTool('hand')}>
                 <toolGlyph.hand size={16} aria-hidden="true" />
-              </button>
+              </button>}
               {figmaZoom}
             </div>}
-            {figmaDraw && s.tool === 'pencil' && !toolbarDisabled && <DrawPencilToolbar editor={editor} />}
-            </>}
+            {!figmaDev && figmaDraw && s.tool === 'pencil' && !toolbarDisabled && <DrawPencilToolbar editor={editor} />}
     </DesignToolbar>
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
@@ -3211,10 +3238,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
-            editTextRef={editText} onToggleUi={uiMode === 'figma' ? toggleFigmaChrome : toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
+            editTextRef={editText} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed}
+            onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
@@ -3222,13 +3250,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></HomeCanvasGate>
           {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody} />}
           {uiMode === 'sketch' ? null : designToolbar}
-          {uiMode === 'figma' && !showHome && !figmaChromeHidden && (
+          {!showHome && !uiHidden && (uiMode === 'figma' || !uiMinimized) && (
             <button
               type="button"
-              className="figma-help-trigger"
-              data-testid="figma-help-trigger"
+              className={uiMode === 'figma' ? 'figma-help-trigger' : 'sketch-help-trigger'}
+              data-testid={uiMode === 'figma' ? 'figma-help-trigger' : 'sketch-help-trigger'}
               aria-label={locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'}
-              title={`${locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'} (${formatShortcutCombo('Control+Shift+/', shortcutContext.platform)})`}
+              title={`${locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'} (${formatShortcutCombo('Ctrl+Shift+/', shortcutContext.platform)})`}
               aria-pressed={shortcutRefOpen}
               onClick={event => {
                 if (shortcutReferenceOpen()) closeShortcutReference()
@@ -3276,7 +3304,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       <CommandSearch editor={editor} />
-      {uiMode === 'figma' && !showHome && <ShortcutReference />}
+      {!showHome && <ShortcutReference />}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
         fileImports.invalidate()
@@ -3371,7 +3399,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}
         </span>
         {uiMode !== 'figma' && <div>
-          {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · H 平移 · V 选择', locale)}
+          {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}
           <span>·</span>
           <button onClick={() => editor.reorder('front')} disabled={!s.selection.length}>
             {translateProfessional('置顶', locale)}
@@ -3382,7 +3410,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <button onClick={() => editor.ungroup()} disabled={!s.selection.length}>
             {translateProfessional('解除编组', locale)}
           </button>
-          <HelpCircle size={13} />
         </div>}
       </footer>
       {exportAsset && (

@@ -497,3 +497,33 @@ test('native tool command settles its own focused popover but cannot bypass an i
   expect(editor.state.tool).toBe('rectangle'); expect(editor.propertyPreviewActive).toBe(false)
   expect(editor.state.version).toBe(1); expect(editor.state.doc.nodes[id].fills[0].color).toBe('#abcdef')
 })
+
+test('Sketch shows a bound fill on one layer and detaching keeps its color and history', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const doc = structuredClone(editor.authoredDocument)
+  doc.schemaVersion = 6
+  const system = doc.designSystem = emptySystem()
+  system.collections.colors = { name: 'Colors', defaultMode: 'Light', modes: ['Light'] }
+  system.variables.spice = { name: 'Brand/Spice', kind: 'color', collection: 'colors', values: { Light: '#ff3322' } }
+  doc.nodes[id].bindings = { 'fills.0.color': 'spice' }
+  doc.nodes[id].fills[0].color = '#ff3322'
+  const chip = node('rectangle', 110, 0, 80, 60)
+  doc.nodes[chip.id] = chip
+  doc.pages[0].children.push(chip.id)
+  editor.load(doc)
+  editor.select([id])
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  const variable = () => mount.querySelector('.linked-color')?.textContent
+  expect(variable()).toBe('Colors / Brand/Spice')
+  await act(async () => editor.select([id, chip.id]))
+  expect(variable()).toBe('Colors / Brand/Spice')
+  await act(async () => editor.select([id]))
+  const fill = editor.state.doc.nodes[id].fills[0]
+  await click(button('转为本地颜色'))
+  expect(variable()).toBeUndefined()
+  expect(editor.state.doc.nodes[id].fills[0]).toEqual(fill)
+  await act(async () => { editor.undo() })
+  expect(variable()).toBe('Colors / Brand/Spice')
+  await act(async () => { editor.redo() })
+  expect(variable()).toBeUndefined()
+})

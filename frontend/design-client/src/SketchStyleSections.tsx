@@ -281,6 +281,7 @@ export function SketchStyleSections({
                 diagnosticFamily={2}
                 unitScale={key !== 'opacity' ? units.style : 1}
                 label={tr(rawLabel)}
+                caption={key === 'opacity' ? tr('不透明度') : undefined}
                 value={key === 'opacity' ? fx.opacity * 100 : fx[key]}
                 min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
                 max={key === 'opacity' ? 100 : 1000}

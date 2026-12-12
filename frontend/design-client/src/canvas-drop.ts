@@ -4,8 +4,11 @@ import { interfacePreference } from './interface-preference'
 import { canNestSketchRoots } from './sketch-sections'
 import { interactivePath } from './selection-hierarchy'
 import type { DesignDocument, Point } from './model'
+import { immutableDocument } from './immutable-document'
+import { poseDocumentSource } from './pose-document'
 
 export type CanvasDropIndex = { document: string; page: string; parents: ParentMap; frames: { id:string; ancestors:string[] }[] }
+const immutableIndexSources = new WeakMap<CanvasDropIndex, WeakRef<DesignDocument>>()
 /** A gesture fixes hierarchy eligibility. Geometry and visibility remain live:
  * moving layout children can resize their stationary parent frame. */
 export function createCanvasDropIndex(doc: DesignDocument, page: string, parents: ParentMap = allParents(doc)): CanvasDropIndex {
@@ -24,7 +27,18 @@ export function createCanvasDropIndex(doc: DesignDocument, page: string, parents
     ancestors.pop()
   }
   for (const id of doc.pages.find(p => p.id === page)?.children ?? []) visit(id)
-  return {document:doc.id,page,parents,frames:frames.reverse()}
+  const index = {document:doc.id,page,parents,frames:frames.reverse()}
+  if (immutableDocument(doc)) immutableIndexSources.set(index, new WeakRef(doc))
+  return index
+}
+
+/** Reusing the frame list at release requires the same membership, node
+ * kinds and paint order. A privately produced pose can change only matrices.
+ * A mutable index source never acquires this proof by being frozen later. */
+export function releaseDropIndex(index: CanvasDropIndex | undefined, document: DesignDocument, page: string) {
+  if (!index || index.page !== page) return
+  const source = immutableIndexSources.get(index)?.deref()
+  if (source && (document === source || poseDocumentSource(source, document))) return index
 }
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
  * full scene walk on every pointermove; it never caches camera-space pixels. */

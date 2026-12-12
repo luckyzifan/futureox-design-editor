@@ -4,7 +4,7 @@ import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import { container, type DesignDocument } from './model'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 
-export type LayerDropPosition = 'above' | 'inside' | 'below'
+export type LayerDropPosition = 'above' | 'inside' | 'first-child' | 'below'
 
 /** Selection order is click order; hierarchy moves must preserve painter order. */
 export function orderedLayerRoots(doc: DesignDocument, page: string, selected: readonly string[]) {
@@ -17,7 +17,10 @@ export function orderedLayerRoots(doc: DesignDocument, page: string, selected: r
   return result
 }
 
-export function layerDropPosition(isContainer: boolean, fraction: number): LayerDropPosition {
+export function layerDropPosition(isContainer: boolean, fraction: number, expanded = false): LayerDropPosition {
+  // An expanded container draws its children right under the header row, so the
+  // lower edge means "above the first child", not "below the whole container".
+  if (isContainer && expanded && fraction > .7) return 'first-child'
   return isContainer && fraction >= .3 && fraction <= .7 ? 'inside' : fraction < .5 ? 'above' : 'below'
 }
 
@@ -49,7 +52,7 @@ export function layerDropPlan(doc: DesignDocument, page: string, dragged: readon
   if (dragged.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) return
   const selected = new Set(dragged)
   if (target && (!doc.nodes[target] || selected.has(target))) return
-  const parent = target ? position === 'inside' ? target : parents.get(target) : page
+  const parent = target ? position === 'inside' || position === 'first-child' ? target : parents.get(target) : page
   if (!parent || (doc.nodes[parent] ? !container(doc.nodes[parent]) : parent !== page)) return
   for (let id: string | undefined = parent; id; id = parents.get(id))
     if (selected.has(id) || doc.nodes[id]?.locked) return
@@ -59,6 +62,10 @@ export function layerDropPlan(doc: DesignDocument, page: string, dragged: readon
   let before: string | undefined
   if (!target) {
     before = flow ? undefined : siblings[0]
+  } else if (position === 'first-child') {
+    // The gap under an expanded container's header is its visual top: append
+    // storage (painter order shows the last child first) or lead the flow.
+    before = flow ? siblings[0] : undefined
   } else if (position !== 'inside') {
     const at = siblings.indexOf(target)
     if (at < 0) return

@@ -13,6 +13,10 @@ import { sketchViewport, writeSketchViewport } from './sketch-prototype-viewport
 import { sketchVisibility, setSketchVisibility } from './sketch-visibility'
 
 export type SketchPrototypeEdit = keyof typeof entries
+export function sketchPrototypeLabels(command: SketchPrototypeEdit) {
+  const [, zh, en] = entries[command]
+  return { zh, en }
+}
 export const sketchPrototypeEditIds = Object.keys(entries) as SketchPrototypeEdit[]
 export const sketchPrototypeMenuRows = sketchPrototypeEditIds.map(command => {
   const [category, zh, en] = entries[command]

@@ -491,6 +491,14 @@ export function allParents(d: DesignDocument): Map<string, string> {
   }
   return buildParents(d)
 }
+export function lockedInHierarchy(doc: DesignDocument, id: string, parents: ParentMap): boolean {
+  const visited = new Set<string>()
+  for (let current: string | undefined = id; current && doc.nodes[current]; current = parents.get(current)) {
+    if (doc.nodes[current].locked || visited.has(current)) return true
+    visited.add(current)
+  }
+  return false
+}
 export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
   let node = d.nodes[id]
   if (!node) return identity()
