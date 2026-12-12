@@ -4,7 +4,8 @@ import { expect, test, vi } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync, unzipSync, strFromU8 } from 'fflate'
 import { decodeFig, figArchive, importFig } from './import-fig'
-import { uid, validateDocument } from './model'
+import { blank, defaultTextStyle, node, uid, validateDocument, type TextStyle } from './model'
+import { emptySystem } from './design-system'
 import { kernelSvgPaths, prepareDocumentForEditing } from './kernel/picking'
 import { edit_vector_corners_json, export_sketch_json, import_sketch_json, forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
 import { createImportedCopy } from './import-identity'
@@ -118,6 +119,79 @@ test('native FIG list spacing is independent of paragraph spacing for plain text
   const text = Object.values(imported.document.nodes).find(node => node.kind === 'text')!
   expect(text.textStyle).toMatchObject({ listSpacing: 5, paragraphSpacing: 2 })
   expect(text.textStyle?.list).toBeUndefined()
+})
+
+test('FIG layers and shared text styles encode the four horizontal alignments', () => {
+  const doc = blank()
+  doc.schemaVersion = 4
+  doc.designSystem = emptySystem()
+  const alignments = { start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as const
+  for (const align of Object.keys(alignments) as TextStyle['align'][]) {
+    const text = node('text', 0, 0, 200, 30)
+    text.name = `Layer ${align}`
+    text.text = 'Alignment'
+    text.textStyle = { ...defaultTextStyle(), align }
+    doc.nodes[text.id] = text
+    doc.pages[0].children.push(text.id)
+    doc.designSystem.styles[uid()] = { kind: 'text', name: `Style ${align}`, value: text.textStyle }
+  }
+  const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
+  const records = decodeFig(bytes).data.nodeChanges
+  const opened = importFig(bytes).document
+  for (const [align, wire] of Object.entries(alignments)) {
+    for (const prefix of ['Layer', 'Style']) {
+      expect(records.find((row: { name?: string }) => row.name === `${prefix} ${align}`)?.textAlignHorizontal).toBe(wire)
+    }
+    expect(Object.values(opened.nodes).find(n => n.name === `Layer ${align}`)?.textStyle?.align).toBe(align)
+    expect(Object.values(opened.designSystem!.styles).find(s => s.name === `Style ${align}`)?.value).toMatchObject({ align })
+  }
+})
+
+test('FIG preserves explicit percentages, pixels and Auto as distinct native line-height units', () => {
+  const doc = blank()
+  doc.schemaVersion = 21
+  doc.designSystem = emptySystem()
+  const cases = [
+    { name: 'ratio', style: { lineHeight: 1.35 }, units: 'RAW', value: 1.35 },
+    { name: 'explicit 100%', style: { lineHeight: 1 }, units: 'RAW', value: 1 },
+    { name: 'pixels', style: { lineHeightPixels: 24 }, units: 'PIXELS', value: 24 },
+    { name: 'Auto', style: { lineHeightAuto: true }, units: 'PERCENT', value: 100 },
+  ]
+  for (const example of cases) {
+    const text = node('text')
+    text.name = example.name
+    text.text = 'AB'
+    text.textStyle = { ...defaultTextStyle(), ...example.style }
+    if (example.name === 'ratio') text.textRuns = [{ start: 1, end: 2, lineHeight: 0.87 }]
+    doc.nodes[text.id] = text
+    doc.pages[0].children.push(text.id)
+    doc.designSystem.styles[uid()] = { kind: 'text', name: `Style ${example.name}`, value: text.textStyle }
+  }
+  const records = decodeFig(geometryKernel.export_fig_json(JSON.stringify(doc))).data.nodeChanges
+  const named = (name: string) => records.find((n: { name?: string }) => n.name === name)
+  for (const spec of cases) {
+    for (const n of [named(spec.name), named(`Style ${spec.name}`)]) {
+      expect(n.lineHeight.units).toBe(spec.units)
+      expect(n.lineHeight.value).toBeCloseTo(spec.value, 6)
+    }
+  }
+  const run = named('ratio').textData.styleOverrideTable[0]
+  expect(run.lineHeight.units).toBe('RAW')
+  expect(run.lineHeight.value).toBeCloseTo(.87, 6)
+})
+
+test('native RAW line height survives FIG import and export as a multiplier', () => {
+  const original = importFig(publicFig('noise_and_grain')).document
+  const reopened = importFig(geometryKernel.export_fig_json(JSON.stringify(original))).document
+  for (const doc of [original, reopened]) {
+    const text = Object.values(doc.nodes).filter(layer => layer.kind === 'text')
+    expect(text).toHaveLength(2)
+    for (const layer of text) {
+      expect(layer.textStyle?.lineHeight).toBeCloseTo(0.87, 6)
+      expect(layer.textStyle?.lineBoxBaseline).toBe('figma-pixel-leading')
+      expect(layer.textStyle?.lineHeightPixels).toBeUndefined()
+    }
+  }
 })
 
 test('legacy FIG Auto accepts a rounded intrinsic line from a real archive', () => {
@@ -1122,11 +1196,10 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
-  // Re-encoding these same records and blobs with 1cf04ce62's Kiwi schema,
-  // legacy root defaults and page position p000000 reproduces cc057f1a7206.
-  // Pin the current Figma field ordinals and explicit root records as well.
+  // The native archive preserves six right-aligned layers and emits explicit
+  // line-height ratios in RAW units. Pin the full canvas as well as those fields.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('ea56f8a4e25f1a775bc63aaa587bee3756e6f8fa364d253890d5d5d1fe5bc900')
+    .toBe('d2d69a6f7241fd0b12810627226704bf0179202cffa82df982c8fcdd2ede29a6')
   const message = decodeFig(bytes).data
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)
@@ -1135,6 +1208,8 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   expect(message.nodeChanges[1]).toMatchObject({ type: 'CANVAS', visible: true, opacity: 1, parentIndex: { position: '!' } })
   const output = message.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
+  expect(output.filter((n: { textAlignHorizontal: string }) => n.textAlignHorizontal === 'RIGHT')).toHaveLength(6)
+  expect(output.every((n: { lineHeight: { units: string } }) => n.lineHeight.units === 'RAW')).toBe(true)
   expect(output.filter((n: { fontName?: { family?: string; style?: string; postscript?: string } }) =>
     n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toHaveLength(45)
 }, 30000)

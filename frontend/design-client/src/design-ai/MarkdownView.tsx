@@ -7,6 +7,8 @@ import { Fragment, useState } from 'react'
 import { Check, Copy, Layers } from 'lucide-react'
 import { unescapeLayerLabel } from './layer-references'
 
+type KnownNodeIds = Pick<ReadonlySet<string>, 'has'>
+
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -31,7 +33,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 
 function renderInline(
   text: string,
-  knownNodeIds?: ReadonlySet<string>,
+  knownNodeIds?: KnownNodeIds,
   onSelectNode?: (nodeId: string) => void,
 ) {
   const parts: Array<
@@ -97,7 +99,7 @@ export function LayerRichText({
   onSelectNode,
 }: {
   text: string
-  knownNodeIds?: ReadonlySet<string>
+  knownNodeIds?: KnownNodeIds
   onSelectNode?: (nodeId: string) => void
 }) {
   if (!text) return null
@@ -120,7 +122,7 @@ export function MarkdownView({
   onSelectNode,
 }: {
   text: string
-  knownNodeIds?: ReadonlySet<string>
+  knownNodeIds?: KnownNodeIds
   onSelectNode?: (nodeId: string) => void
 }) {
   if (!text) return null

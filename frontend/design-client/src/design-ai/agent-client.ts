@@ -1,3 +1,4 @@
+import { userPages } from '../fig-document'
 import { webPath } from '../web-path'
 import type { DesktopBridge } from '../desktop'
 import type { Editor } from '../engine'
@@ -45,31 +46,42 @@ export function assistantStatus(assistant: string, failure?: AgentFailure | null
 
 export function snapshotContext(editor: Editor, targetPageId: string, message = '') {
   const doc = editor.state.doc
-  const targetKnown = doc.pages.some(page => page.id === targetPageId)
+  const pages = userPages(doc)
+  const targetKnown = pages.some(page => page.id === targetPageId)
   const indexed = targetKnown ? indexPage(doc, targetPageId) : []
   const byId = new Map(indexed.map(item => [item.id, item]))
   const titles = indexed.filter(item => {
     const node = doc.nodes[item.id]
     return node?.kind === 'text' && node.name.includes('标题')
   })
-  const chosen: string[] = []
-  const add = (id: string) => {
-    if (chosen.length >= AGENT_CONTEXT_NODE_LIMIT || chosen.includes(id) || !byId.has(id)) return
-    chosen.push(id)
-  }
+  const chosen = new Set<string>()
   const addWithAncestors = (id: string) => {
-    add(id)
-    for (const ancestor of ancestorIds(indexed, id)) add(ancestor)
+    let item = byId.get(id)
+    while (item && chosen.size < AGENT_CONTEXT_NODE_LIMIT && !chosen.has(item.id)) {
+      chosen.add(item.id)
+      item = item.parentId === null ? undefined : byId.get(item.parentId)
+    }
   }
-  for (const ref of parseLayerRefs(message)) if (byId.has(ref.id)) addWithAncestors(ref.id)
-  if (message.includes('标题')) for (const title of titles) addWithAncestors(title.id)
-  for (const id of editor.state.selection) if (byId.has(id)) addWithAncestors(id)
-  if (!message.includes('标题')) for (const title of titles) addWithAncestors(title.id)
-  for (const item of indexed) add(item.id)
-  const nodes = chosen.map(id => nodeSnapshot(doc.nodes[id], byId.get(id)!))
+  const addTitles = () => {
+    for (const title of titles) {
+      if (chosen.size >= AGENT_CONTEXT_NODE_LIMIT) break
+      addWithAncestors(title.id)
+    }
+  }
+  for (const ref of parseLayerRefs(message)) addWithAncestors(ref.id)
+  const requestsTitle = message.includes('标题')
+  if (requestsTitle) addTitles()
+  for (const id of editor.state.selection) addWithAncestors(id)
+  if (!requestsTitle) addTitles()
+  for (const item of indexed) {
+    if (chosen.size >= AGENT_CONTEXT_NODE_LIMIT) break
+    chosen.add(item.id)
+  }
+  const nodes = Array.from(chosen, id => nodeSnapshot(doc.nodes[id], byId.get(id)!))
   if (targetKnown && nodes.length < AGENT_CONTEXT_NODE_LIMIT) {
-    for (const page of doc.pages) {
-      if (page.id === targetPageId || nodes.length >= AGENT_CONTEXT_NODE_LIMIT) continue
+    for (const page of pages) {
+      if (nodes.length >= AGENT_CONTEXT_NODE_LIMIT) break
+      if (page.id === targetPageId) continue
       for (const item of indexPage(doc, page.id)) {
         if (nodes.length >= AGENT_CONTEXT_NODE_LIMIT) break
         if (nodes.some(node => node.id === item.id)) continue
@@ -79,12 +91,12 @@ export function snapshotContext(editor: Editor, targetPageId: string, message = 
     }
   }
   const omissions: string[] = []
-  if (indexed.length > chosen.length) omissions.push(`目标页还有 ${indexed.length - chosen.length} 个图层没有进入这次上下文（上限 ${AGENT_CONTEXT_NODE_LIMIT}）。`)
-  if (titles.some(item => !chosen.includes(item.id))) omissions.push('目标页的标题没有全部进入这次上下文。被省略不等于页面里没有标题。')
+  if (indexed.length > chosen.size) omissions.push(`目标页还有 ${indexed.length - chosen.size} 个图层没有进入这次上下文（上限 ${AGENT_CONTEXT_NODE_LIMIT}）。`)
+  if (titles.some(item => !chosen.has(item.id))) omissions.push('目标页的标题没有全部进入这次上下文。被省略不等于页面里没有标题。')
   return {
     current_page_id: editor.state.page,
     target_page_id: targetPageId,
-    pages: doc.pages.map(page => ({ id: page.id, name: page.name })),
+    pages: pages.map(page => ({ id: page.id, name: page.name })),
     nodes,
     selection: editor.state.selection,
     omissions,
@@ -111,19 +123,6 @@ function indexPage(doc: DesignDocument, pageId: string): IndexedNode[] {
     for (let index = node.children.length - 1; index >= 0; index -= 1) stack.push({ id: node.children[index], parentId: item.id, depth: item.depth + 1 })
   }
   return out
-}
-
-function ancestorIds(items: IndexedNode[], id: string): string[] {
-  const parent = new Map(items.map(item => [item.id, item.parentId]))
-  const chain: string[] = []
-  const seen = new Set<string>()
-  let at = parent.get(id) ?? null
-  while (at && !seen.has(at)) {
-    seen.add(at)
-    chain.push(at)
-    at = parent.get(at) ?? null
-  }
-  return chain
 }
 
 function nodeSnapshot(node: DesignNode, item: IndexedNode) {

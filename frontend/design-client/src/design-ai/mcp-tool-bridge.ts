@@ -13,6 +13,7 @@
  * MIT License, Copyright (c) 2026 Cookieboty and contributors): tools only ever
  * unlock forward within a session so the LLM prompt KV cache prefix stays intact.
  */
+import { userPages } from '../fig-document'
 import type { Editor } from '../engine'
 import { relativeLuminance as wcagRelativeLuminance } from './design-linter'
 import type { DesktopBridge, DesignKnowledgeHit, DesignMemoryCategory, DesignMemoryItem } from '../desktop'
@@ -179,7 +180,7 @@ function buildMetadataXml(editor: Editor, nodeId?: string, maxNodes = 260): stri
     const inner = pageTarget.children.map(cid => renderNode(cid, '  ')).join('')
     return `<canvas id="${escapeXml(pageTarget.id)}" name="${escapeXml(pageTarget.name)}">\n${inner}</canvas>${truncated ? `\n<!-- truncated at ${maxNodes} nodes -->` : ''}`
   }
-  const lines = doc.pages.map(page => {
+  const lines = userPages(doc).map(page => {
     const isCurrent = page.id === editor.state.page
     if (!isCurrent) {
       return `<canvas id="${escapeXml(page.id)}" name="${escapeXml(page.name)}" children="${page.children.length}" />`
@@ -644,8 +645,9 @@ export class DesignMcpBridge {
   buildSystemPrompt(targetPageId: string, gate: DesignToolGate): string {
     const doc = this.editor.state.doc
     const fence = agentFence(this.editor)
-    const currentPage = doc.pages.find(p => p.id === this.editor.state.page)
-    const targetPage = doc.pages.find(p => p.id === targetPageId) || currentPage
+    const pages = userPages(doc)
+    const currentPage = pages.find(p => p.id === this.editor.state.page)
+    const targetPage = pages.find(p => p.id === targetPageId) || currentPage
     const selNodes = this.editor.state.selection
       .map(id => doc.nodes[id])
       .filter((n): n is DesignNode => Boolean(n))
@@ -678,7 +680,7 @@ export class DesignMcpBridge {
       '',
       `当前文档：${doc.name} (documentId=${fence.documentId}, session=${fence.session}, revision=${fence.revision})`,
       `当前页：${currentPage?.name || '未命名'} (${currentPage?.id || ''}) · 目标页：${targetPage?.name || '未命名'} (${targetPage?.id || ''})`,
-      `文档页面列表：${doc.pages.map(p => `${p.name}(${p.id})`).join('、')}`,
+      `文档页面列表：${pages.map(p => `${p.name}(${p.id})`).join('、')}`,
       `当前选中：${selNodes.length ? selNodes.join('；') : '无'}`,
       `MCP 工具就绪：当前激活 ${activeCount} / ${this.allTools().length}（内置 Design API ${this.designApiTools.length} + Figma Facade + 记忆/知识库/并行审计 + 外部 MCP）。${extBlock}${skillsBlock}${memoryBlock}${kbBlock}`,
     ].join('\n')

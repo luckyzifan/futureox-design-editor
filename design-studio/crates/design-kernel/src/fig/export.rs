@@ -304,6 +304,34 @@ fn stack_justify_enum(align: Align) -> &'static str {
     }
 }
 
+// Figma Desktop writes user-entered percentages as RAW em multiples.
+// PERCENT is relative to the font's intrinsic line height; 100 is Auto.
+fn fig_line_height(style: &crate::font::TextStyle) -> Value {
+    if style.line_height_auto {
+        json!({ "units": "PERCENT", "value": 100. })
+    } else if let Some(px) = style.line_height_pixels {
+        json!({ "units": "PIXELS", "value": px })
+    } else {
+        json!({ "units": "RAW", "value": style.line_height })
+    }
+}
+
+fn write_text_alignment(style: &crate::font::TextStyle, record: &mut Map<String, Value>) {
+    let horizontal = match style.align.as_str() {
+        "center" => "CENTER",
+        "end" | "right" => "RIGHT",
+        "justify" => "JUSTIFIED",
+        _ => "LEFT",
+    };
+    let vertical = match style.vertical_align.as_str() {
+        "middle" | "center" => "CENTER",
+        "bottom" => "BOTTOM",
+        _ => "TOP",
+    };
+    record.insert("textAlignHorizontal".into(), json!(horizontal));
+    record.insert("textAlignVertical".into(), json!(vertical));
+}
+
 fn stack_align_enum(align: Align) -> &'static str {
     match align {
         Align::Baseline => "BASELINE",
@@ -1671,30 +1699,8 @@ impl<'a> FigExporter<'a> {
         node.insert("fontName".into(), json!(face));
         node.insert("fontSize".into(), json!(16.0));
         node.insert("textData".into(), json!({ "characters": "" }));
-        let h_align = match style.align.as_str() {
-            "center" => "CENTER",
-            "right" => "RIGHT",
-            "justify" => "JUSTIFIED",
-            _ => "LEFT",
-        };
-        let v_align = match style.vertical_align.as_str() {
-            "middle" | "center" => "CENTER",
-            "bottom" => "BOTTOM",
-            _ => "TOP",
-        };
-        node.insert("textAlignHorizontal".into(), json!(h_align));
-        node.insert("textAlignVertical".into(), json!(v_align));
-        if let Some(px) = style.line_height_pixels {
-            node.insert(
-                "lineHeight".into(),
-                json!({ "units": "PIXELS", "value": px }),
-            );
-        } else {
-            node.insert(
-                "lineHeight".into(),
-                json!({ "units": "PERCENT", "value": style.line_height * 100. }),
-            );
-        }
+        write_text_alignment(style, node);
+        node.insert("lineHeight".into(), fig_line_height(style));
         node.insert(
             "letterSpacing".into(),
             json!({ "units": "PIXELS", "value": style.letter_spacing }),
@@ -2621,19 +2627,7 @@ impl<'a> FigExporter<'a> {
         );
         m.insert("fontName".into(), json!(base));
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
-        let h_align = match style.align.as_str() {
-            "center" => "CENTER",
-            "right" => "RIGHT",
-            "justify" => "JUSTIFIED",
-            _ => "LEFT",
-        };
-        let v_align = match style.vertical_align.as_str() {
-            "middle" | "center" => "CENTER",
-            "bottom" => "BOTTOM",
-            _ => "TOP",
-        };
-        m.insert("textAlignHorizontal".into(), json!(h_align));
-        m.insert("textAlignVertical".into(), json!(v_align));
+        write_text_alignment(&style, m);
 
         let s = n.sizing_value();
         let auto_resize = match (s.width, s.height) {
@@ -2642,17 +2636,7 @@ impl<'a> FigExporter<'a> {
             _ => "NONE",
         };
         m.insert("textAutoResize".into(), json!(auto_resize));
-        if let Some(px) = style.line_height_pixels {
-            m.insert(
-                "lineHeight".into(),
-                json!({ "units": "PIXELS", "value": px }),
-            );
-        } else {
-            m.insert(
-                "lineHeight".into(),
-                json!({ "units": "PERCENT", "value": style.line_height * 100. }),
-            );
-        }
+        m.insert("lineHeight".into(), fig_line_height(&style));
         m.insert(
             "letterSpacing".into(),
             json!({ "units": "PIXELS", "value": style.letter_spacing }),
@@ -2807,7 +2791,7 @@ impl<'a> FigExporter<'a> {
                 if let Some(lh) = run.line_height {
                     entry.insert(
                         "lineHeight".into(),
-                        json!({ "units": "PERCENT", "value": lh * 100. }),
+                        json!({ "units": "RAW", "value": lh }),
                     );
                 }
                 if let Some(tc) = &run.text_case {

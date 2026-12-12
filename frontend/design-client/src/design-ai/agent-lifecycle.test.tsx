@@ -279,3 +279,50 @@ test('deleting an explicitly targeted page does not silently retarget a request 
   expect(calls).toHaveLength(0)
   expect(document.querySelector('[role=alert]')?.textContent).toContain('指定的页面不在当前文档中')
 })
+
+test('selecting and clearing a FIG immediately updates both import actions', async () => {
+  const { editor } = titledEditor()
+  const calls: Array<[File, string]> = []
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () => root!.render(<DesignAgentPanel editor={editor} desktop={host(quietTurn)}
+    onClose={() => {}} onImport={(file, mode) => calls.push([file, mode])} />))
+  const panel = el.querySelector('.design-agent-compare')!
+  const field = panel.querySelector('input')!
+  const buttons = ['追加导入', '打开为文档'].map(label =>
+    [...panel.querySelectorAll('button')].find(b => b.textContent === label)!)
+  const choose = async (files: File[]) => {
+    Object.defineProperty(field, 'files', { configurable: true, value: files })
+    await act(async () => { field.dispatchEvent(new Event('change', { bubbles: true })) })
+  }
+  expect(buttons.map(b => b.disabled)).toEqual([true, true])
+  const file = new File(['FIG fixture'], 'test.fig')
+  await choose([file])
+  expect(buttons.map(b => b.disabled)).toEqual([false, false])
+  await act(async () => { for (const b of buttons) b.click() })
+  expect(calls).toEqual([[file, 'append'], [file, 'open']])
+  await choose([])
+  expect(buttons.map(b => b.disabled)).toEqual([true, true])
+})
+
+test('composer references track node edits and ignore object prototype names', async () => {
+  const { editor, titleId, frameId } = titledEditor()
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () => root!.render(<DesignAgentPanel editor={editor} desktop={host(quietTurn)} onClose={() => {}} />))
+  await typeInto('textarea', `[Title](layer:${titleId}) [Prototype](layer:toString)`)
+  const missing = (id: string) => el.querySelector(`[data-layer-ref="${id}"]`)?.getAttribute('data-missing')
+  expect(missing(titleId)).toBeNull()
+  expect(missing('toString')).toBe('true')
+  await act(async () => {
+    editor.change('Remove title', doc => {
+      doc.nodes[frameId].children = []
+      delete doc.nodes[titleId]
+    })
+  })
+  expect(missing(titleId)).toBe('true')
+  await act(async () => { editor.undo() })
+  expect(missing(titleId)).toBeNull()
+})
