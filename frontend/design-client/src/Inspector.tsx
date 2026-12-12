@@ -20,6 +20,7 @@ import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
 import { setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
+import { requestCheckDesigns } from './check-designs-request'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
@@ -553,6 +554,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
             <DesignStatusToggle editor={editor} nodes={[n]} />
+            {n.kind === 'section' && !n.instanceOrigin && <button type="button"
+              className="design-status-check" disabled={s.busy || editor.interactionActive}
+              onClick={() => requestCheckDesigns(editor, [n.id])}>
+              {locale === 'en' ? 'Check designs' : '检查设计'}
+            </button>}
             <button
               type="button"
               data-testid="figma-quick-create-component"

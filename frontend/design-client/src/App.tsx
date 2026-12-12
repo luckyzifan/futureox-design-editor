@@ -115,6 +115,7 @@ import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { bindExportSelectedRequest } from './export-request'
+import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual } from './check-designs-request'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
@@ -250,6 +251,7 @@ const figmaDrawExtraTools = new Set<Tool>([...figmaDrawPaintTools, ...figmaDrawU
 // import (see ./deferred-panel). Only load timing changes — panel behavior,
 // props and rendered output are identical to the previous static imports.
 const loadExportPanel = () => import('./ExportPanel').then(module => ({ default: module.ExportPanel }))
+const loadCheckDesigns = () => import('./CheckDesignsPanel').then(module => ({ default: module.CheckDesignsPanel }))
 const loadVariablesWorkspace = () => import('./VariablesWorkspace').then(module => ({ default: module.VariablesWorkspace }))
 const loadAgentDock = () => import('./design-ai/DesignAgentDock').then(module => ({ default: module.DesignAgentDock }))
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
@@ -2330,6 +2332,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const saveStatusTitle = saveStatusHelp && saveStatusHelp !== saveStatusText ? `${saveStatusText} — ${saveStatusHelp}` : saveStatusText
   const toolbarDisabled = !ready || switching || desktopStatus.transitioning || !!source?.nativeCanvas ||
     !!source?.openingPreview || (editor.interactionActive && !editor.propertyPreviewActive)
+  const [designCheck, setDesignCheck] = useState<DesignCheckScope>()
+  const [designCheckVisual, setDesignCheckVisual] = useState<DesignCheckVisual>()
+  const closeDesignCheck = useCallback(() => { setDesignCheck(undefined); setDesignCheckVisual(undefined) }, [])
+  const checkAvailable = uiMode === 'figma' && !showHome && !source && !largeDocument && !toolbarDisabled && !s.busy
+  useEffect(() => bindCheckDesignsRequest(editor, scope => {
+    if (checkAvailable && commitPendingEdits(editor) && !editor.interactionActive &&
+        editor.sessionGeneration === scope.session && editor.state.page === scope.pageId) setDesignCheck(scope)
+  }), [editor, checkAvailable])
+  const showDesignCheck = !!designCheck && checkAvailable && designCheck.session === editor.sessionGeneration &&
+    designCheck.pageId === s.page
+  useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
+  const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const switchWorkspaceSection = (section: WorkspaceSection) => {
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
     setVariableWorkspace(null)
@@ -3214,7 +3228,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
-            }} /> : (!source || source.showLayers) && <Layers editor={editor} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
+            }} /> : (!source || source.showLayers) && <Layers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
@@ -3241,7 +3255,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
-            editTextRef={editText} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed}
+            editTextRef={editText} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} checkVisual={checkVisual}
             onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
@@ -3298,6 +3312,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <SketchMakeGridDialog editor={editor} />
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
       {uiMode === 'figma' && <FigmaVectorOperationDialog editor={editor} />}
+      {showDesignCheck && <ErrorBoundary variant="panel" label="检查设计" onClose={closeDesignCheck}>
+        <DeferredPanel load={loadCheckDesigns} component="check-designs" locale={locale} fallback={null}
+          panelProps={{ editor, scope: designCheck, close: closeDesignCheck, onVisual: setDesignCheckVisual }} />
+      </ErrorBoundary>}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
       {uiMode === 'sketch' && !showHome && !source && !sketchComponentsVisible &&

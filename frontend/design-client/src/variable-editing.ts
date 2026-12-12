@@ -305,13 +305,13 @@ export function variableIndex(system: DesignSystem, inOrder = false) {
   return { byCollection, byKind }
 }
 export function variableGroup(value: string) { const at = value.lastIndexOf('/'); return at < 0 ? '未分组' : value.slice(0, at) || '未分组' }
-const NUMBER_BINDING_PATHS = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight']
+export const NUMBER_BINDING_PATHS = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight'] as const
 /** Kinds a property can bind. Text content accepts string and number variables. */
 export function bindingKindsForProperty(path: string): VariableKind[] {
   if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/.test(path)) return ['color']
   if (path === 'text') return ['string', 'number']
   if (path === 'visible') return ['boolean']
-  if (NUMBER_BINDING_PATHS.includes(path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
+  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
   throw new Error(`Unsupported variable binding path: ${path}`)
 }
 export function validVariableDescription(value: string) {
