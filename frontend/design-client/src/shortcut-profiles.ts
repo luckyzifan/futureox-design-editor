@@ -256,9 +256,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       const command = `resize-${dimension}-${direction}` as const
       bindings.push({ command, combo: `Mod+${key}`, repeat: true },
         { command: `resize-${dimension}-${direction}-large`, combo: `Mod+Shift+${key}`, repeat: true })
-      // Mac Sketch Option resizes only the container. Shift uses the large nudge.
-      // The chord stays bound when the frame cannot crop, so it does not fall
-      // through to a resize that moves the contents.
+      // Mac Sketch Option keeps contents fixed while resizing. Shift uses
+      // the large increment for a container.
       if (profile === 'sketch-like' && platform === 'mac') {
         bindings.push(
           { command, combo: `Mod+Alt+${key}`, repeat: true, preserveFrameContents: true },
@@ -279,14 +278,18 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
         : { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
     )
   }
-  if (uiMode === 'sketch') {
-    const front = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowUp' : 'Alt+Shift+Mod+ArrowUp'
-    const back = platform === 'mac' ? 'Ctrl+Alt+Mod+ArrowDown' : 'Alt+Shift+Mod+ArrowDown'
+  if (uiMode === 'sketch' && platform === 'mac') {
+    // Option can change the character reported by the bracket key on macOS.
+    for (const binding of bindings) {
+      if (binding.command === 'bring-to-front') binding.physicalCode = 'BracketRight'
+      if (binding.command === 'send-to-back') binding.physicalCode = 'BracketLeft'
+    }
+  } else if (uiMode === 'sketch') {
     for (const binding of bindings) {
       if (binding.command === 'bring-forward') binding.combo = 'Alt+Mod+ArrowUp'
       if (binding.command === 'send-backward') binding.combo = 'Alt+Mod+ArrowDown'
-      if (binding.command === 'bring-to-front') binding.combo = front
-      if (binding.command === 'send-to-back') binding.combo = back
+      if (binding.command === 'bring-to-front') binding.combo = 'Alt+Shift+Mod+ArrowUp'
+      if (binding.command === 'send-to-back') binding.combo = 'Alt+Shift+Mod+ArrowDown'
     }
   }
   if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })

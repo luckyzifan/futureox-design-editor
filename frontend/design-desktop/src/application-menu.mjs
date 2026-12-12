@@ -264,10 +264,10 @@ export function buildSketchMenus({
   }, {
     label: 'Arrange',
     submenu: [
-      { label: 'Move Forward', accelerator: 'Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-forward') },
-      { label: 'Move to Front', accelerator: 'Control+Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
-      { label: 'Move Backward', accelerator: 'Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-backward') },
-      { label: 'Move to Back', accelerator: 'Control+Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-to-back') },
+      { label: 'Move Forward', accelerator: 'Command+]', registerAccelerator: false, click: () => sendCommand('bring-forward') },
+      { label: 'Move to Front', accelerator: 'Alt+Command+]', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
+      { label: 'Move Backward', accelerator: 'Command+[', registerAccelerator: false, click: () => sendCommand('send-backward') },
+      { label: 'Move to Back', accelerator: 'Alt+Command+[', registerAccelerator: false, click: () => sendCommand('send-to-back') },
       { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
       { label: 'Send To', submenu: [
         { id: 'sketch-send-to', label: 'Page or Section…', click: () => sendCommand('sketch-send-to') },
