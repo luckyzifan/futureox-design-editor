@@ -866,6 +866,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     beginDesktopOpening,
   ) : undefined)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const pageMoveFeedback = uiMode === 'figma' && !s.busy && s.messagePresentation?.status.key === 'layersMovedToPage'
+  const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
   useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' },
@@ -3432,13 +3434,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
-      <footer key={uiMode === 'sketch' ? `sketch-status-${s.message}` : 'status'}
-        data-dismiss={uiMode === 'sketch' && !s.busy &&
-          (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message))}
+      <footer key={uiMode === 'sketch' ? `sketch-status-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
+        data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
+          (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
         hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
-        <span>
+        <span role={pageMoveFeedback ? 'status' : undefined}>
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
-          {translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}
+          {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
         </span>
         {uiMode !== 'figma' && <div>
           {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}

@@ -1247,14 +1247,23 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         delete n.prototypeOverflow
       }, '转换为分区'); break
       case 'move-to-page': {
-        if (!options.pageId || options.pageId === editor.state.page || !editor.state.doc.pages.some(p => p.id === options.pageId)) return
+        const target = before.pages.find(p => p.id === options.pageId && p.id !== page)
+        if (!target) return
         if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-          editor.moveLayersToPage(options.pageId)
+          editor.moveLayersToPage(target.id)
           break
         }
-        const before = editor.state.doc
-        editor.reparentMany(editor.topSelection(), options.pageId)
-        if (editor.state.doc !== before) editor.clearSelection()
+        const receipt = editor.committedEditReceipt(editor.reparentMany(editor.topSelection(), target.id))
+        if (!receipt) break
+        const ownsMove = () => editor.state.doc === receipt.document && editor.state.version === receipt.revision &&
+          editor.state.page === page && editor.sessionGeneration === epoch
+        if (!ownsMove()) break
+        editor.clearSelection()
+        if (!ownsMove()) break
+        const count = receipt.selection.length
+        const layerName = count === 1 ? before.nodes[receipt.selection[0]]?.name : undefined
+        const subject = layerName || `${count} 个图层`
+        editor.notify(`已将 ${subject} 移动到 ${target.name}`, { key: 'layersMovedToPage', pageName: target.name, layerName, count })
         break
       }
       case 'group':
