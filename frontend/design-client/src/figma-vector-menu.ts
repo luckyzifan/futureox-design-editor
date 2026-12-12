@@ -48,6 +48,30 @@ function degree(network: Network) {
   return map
 }
 
+/** Join the two selected ends in one vector layer with a straight segment. */
+export function joinFigmaVectorEndpoints(editor: Editor): boolean {
+  if (editor.state.tool !== 'vector') return false
+  const node = vectorNode(editor)
+  if (!node?.network || node.vectorGeometry) return false
+  const selection = selectedVertices(editor)
+  if (selection.length !== 2) return false
+  const [first, second] = selection
+  const network = node.network
+  const degrees = degree(network)
+  if (degrees.get(first) !== 1 || degrees.get(second) !== 1) return false
+  const incident = (id: string) => network.edges.find(edge => edge.from === id || edge.to === id)
+  const startEdge = incident(first), endEdge = incident(second)
+  if (!startEdge || !endEdge || startEdge === endEdge) return false
+  const a = network.vertices.find(vertex => vertex.id === first)
+  const b = network.vertices.find(vertex => vertex.id === second)
+  if (!a || !b || (a.x === b.x && a.y === b.y)) return false
+
+  // Close a directed contour from its last point back to its first point.
+  const [from, to] = startEdge.from === first && endEdge.to === second ? [second, first] : [first, second]
+  const joined = { ...network, edges: [...network.edges, { id: uid(), from, to }] }
+  return editor.updatePointNetwork(node.id, joined, selection, '连接所选路径')
+}
+
 function smoothTargets(editor: Editor, node: DesignNode): string[] {
   const network = node.network
   if (!network) return []

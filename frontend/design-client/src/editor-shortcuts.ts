@@ -18,6 +18,7 @@ import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-a
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const binding = resolveShortcut(event, context)
+  if (binding?.command === 'join-paths' && editor.state.tool !== 'vector') return null
   if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
     return { ...binding, command: 'set-tool-cut' }
   }
