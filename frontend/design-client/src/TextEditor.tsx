@@ -846,6 +846,7 @@ export function CanvasTextEditor({
       <textarea
         ref={input}
         aria-label="画布文字编辑"
+        data-canvas-text-editor=""
         value={draft.text}
         spellCheck={false}
         style={{
@@ -931,11 +932,15 @@ export function CanvasTextEditor({
           }
           if (primary && !e.altKey && letter === 'z') {
             e.preventDefault()
-            if (!e.repeat && !draftChanged() && !done.current && (!isCurrent || isCurrent())) {
-              if (e.shiftKey) editor.redo()
-              else editor.undo()
-              adopt([e.currentTarget.selectionStart, e.currentTarget.selectionEnd])
-            }
+            if (e.repeat || done.current || (isCurrent && !isCurrent())) return
+            // Commit the draft first so a toolbar font/style edit or typed text
+            // becomes the transaction Undo reverts. Previously any draft change
+            // made Cmd-Z a silent no-op.
+            const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
+            if (!flushDraft()) return
+            if (e.shiftKey) editor.redo()
+            else editor.undo()
+            adopt(range)
             return
           }
           const shortcut = resolveShortcut(e.nativeEvent, {

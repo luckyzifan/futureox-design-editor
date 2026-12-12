@@ -6,11 +6,17 @@ import { shortcutBindings } from './shortcut-profiles'
 import { displayColorHex } from './color'
 import { canvasStatusLabel } from './canvas-status-label'
 import { clampAnchoredMenu } from './anchored-menu'
+import { workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 
 function memoryStorage() {
   const bag = new Map<string, string>()
   return { getItem: (key: string) => bag.get(key) ?? null, setItem: (key: string, value: string) => { bag.set(key, value) } }
 }
+
+test('layout hosts keep the same component identity so a live switch does not remount panels', () => {
+  expect(workspaceLayoutHosts.figma.Layers).toBe(workspaceLayoutHosts.sketch.Layers)
+  expect(workspaceLayoutHosts.figma.Properties).toBe(workspaceLayoutHosts.sketch.Properties)
+})
 
 test('ui mode is remembered and unknown values stay on Figma', () => {
   const storage = memoryStorage()

@@ -853,7 +853,11 @@ mod wasm {
         let doc: scene::Document =
             serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         doc.validate().map_err(|e| JsValue::from_str(&e))?;
-        let projections = crate::spatial::projections(&doc).map_err(|e| JsValue::from_str(&e))?;
+        // Rust callers without resident fonts keep text on the deferred-text
+        // path admitted by `Document::validate`; the renderer resolves the
+        // same layers with its loaded font set.
+        let projections = crate::spatial::projections_deferred_text(&doc)
+            .map_err(|e| JsValue::from_str(&e))?;
         // An immutable picking source can ask for the remaining wire bytes
         // instead of an empty map. Exclude transform-dependent validation:
         // projection, repeated/instanced geometry and animated transforms.

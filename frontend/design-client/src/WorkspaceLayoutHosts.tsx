@@ -3,18 +3,18 @@ import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
 import { modalTabStops, useModalOwnership } from './modal-keyboard'
 import type { PropertiesTab } from './prototype-chrome'
+import { useInterfacePreferences } from './interface-preference'
 
 type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
-function FigmaLayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
-  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers" inert={inactive}>
-    {rail}{navigation}{children}{resize}
-  </div>
-}
-
-function SketchLayersWorkspace({ panelRef, navigation, resize, children }: LeftPanel) {
-  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="sketch-layers">
-    {navigation}{children}{resize}
+/** One stable host for both layouts. Switching `uiMode` changes attributes
+ * and the rail slot, never the React component type, so the Layers tree keeps
+ * its scroll, disclosure and inline editing state. */
+export function LayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
+  const { uiMode } = useInterfacePreferences()
+  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host={uiMode === 'figma' ? 'figma-layers' : 'sketch-layers'}
+    inert={uiMode === 'figma' ? inactive : undefined}>
+    {uiMode === 'figma' ? rail : null}{navigation}{children}{resize}
   </div>
 }
 
@@ -80,6 +80,41 @@ export function SketchPropertiesWorkspace({ panelRef, label, resize, children, a
     </div>}
     {layered && tab === 'prototype' ? prototype : <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
       aria-label={documentView ? label : titles.design}>{children}</div>}
+    {agent}
+  </div>
+}
+
+/** Unified inspector host. The Figma/Sketch headers differ, but the content
+ * and agent slots keep the same element position so a live layout switch does
+ * not unmount DesignAgentDock, the assistant draft or popover state. */
+export function PropertiesWorkspace({ panelRef, label, resize, children, agent, tab = 'design', onTab, titles, zoom, actions, inactive, inspect, documentView, prototype }: RightPanel & Partial<InspectorTabs> & {
+  zoom?: ReactNode
+  actions?: ReactNode
+  inactive?: boolean
+  inspect?: string
+  documentView?: boolean
+  prototype?: ReactNode
+}) {
+  const { uiMode } = useInterfacePreferences()
+  const sketch = uiMode === 'sketch'
+  const layered = sketch && !documentView && !!onTab
+  const sketchPrototype = layered && tab === 'prototype'
+  return <div ref={panelRef} className="properties-workspace" data-workspace-host={sketch ? 'sketch-inspector' : 'figma-inspector'} inert={sketch ? undefined : inactive}>
+    {resize}
+    {!sketch && actions && <div className="figma-properties-actions">{actions}</div>}
+    {(sketch ? layered : true) && <div className="properties-tabs">
+      {!sketch && inspect
+        ? <h2 className="dev-inspector-title">{inspect}</h2>
+        : (!sketch || layered) && titles && onTab && <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />}
+      {!sketch && zoom}
+    </div>}
+    {sketchPrototype ? prototype : <div className="properties-content"
+      id={sketch ? (documentView ? undefined : 'design-properties') : (inspect ? undefined : `${tab}-properties`)}
+      role={sketch ? (documentView ? undefined : 'region') : (inspect ? undefined : 'tabpanel')}
+      aria-label={sketch ? (documentView ? label : titles?.design) : inspect}
+      aria-labelledby={sketch || inspect ? undefined : `${tab}-properties-tab`}>
+      {children}
+    </div>}
     {agent}
   </div>
 }
@@ -154,6 +189,6 @@ function SketchFileMenu(props: FileMenuProps) {
 }
 
 export const workspaceLayoutHosts = {
-  figma: { Layers: FigmaLayersWorkspace, FileMenu: FigmaFileMenu },
-  sketch: { Layers: SketchLayersWorkspace, FileMenu: SketchFileMenu },
+  figma: { Layers: LayersWorkspace, FileMenu: FigmaFileMenu, Properties: PropertiesWorkspace },
+  sketch: { Layers: LayersWorkspace, FileMenu: SketchFileMenu, Properties: PropertiesWorkspace },
 }

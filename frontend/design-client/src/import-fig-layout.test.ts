@@ -4,7 +4,7 @@ import { beforeAll, expect, test } from 'vitest'
 import { compileSchema, decodeBinarySchema, type Schema } from 'kiwi-schema'
 import { deflateSync, inflateSync, zipSync } from 'fflate'
 import { decodeFig, figArchive, importFig } from './import-fig'
-import { validateDocument } from './model'
+import { blank, defaultLayout, defaultSizing, node, validateDocument } from './model'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 import { kernelLayout, kernelTextLayout } from './kernel/picking'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
@@ -266,6 +266,22 @@ test('an unbounded FIG maximum stays the editable ceiling and keeps its source s
   expect(() => validateDocument(document)).not.toThrow()
   expect(() => importFig(fixture({}, { minSize: { value: { x: Infinity, y: 10 } } }))).toThrow(/minSize/)
   expect(() => importFig(fixture({}, { maxSize: { value: { x: 1e8, y: 10 } } }))).toThrow(/maxSize/)
+})
+
+test('binary32 minimum round-off and +Infinity strings stay importable', () => {
+  const rounded = imported({}, { minSize: { value: { x: 80, y: 0.009999999776482582 } } })
+  expect(rounded.child.sizing).toMatchObject({ minWidth: 80, minHeight: 0.01 })
+  expect(() => validateDocument(JSON.parse(JSON.stringify(rounded.document)))).not.toThrow()
+  const unbounded = imported({}, { maxSize: { value: { x: 240, y: '+Infinity' } } })
+  expect(unbounded.child.sizing).toMatchObject({ maxWidth: 240, maxHeight: 1e7 })
+  expect(() => validateDocument(JSON.parse(JSON.stringify(unbounded.document)))).not.toThrow()
+})
+
+test('bordersTakeSpace maps to the authored layout border rule and schema 30', () => {
+  const { document, frame } = imported({ stackMode: 'HORIZONTAL', bordersTakeSpace: true })
+  expect(frame.layout?.bordersAffectLayout).toBe(true)
+  expect(document.schemaVersion).toBeGreaterThanOrEqual(30)
+  expect(() => validateDocument(JSON.parse(JSON.stringify(document)))).not.toThrow()
 })
 
 test.each(['HORIZONTAL', 'VERTICAL'])(
@@ -555,4 +571,33 @@ test('the actual native material export remains importable after layout preserva
     expect(positions).toEqual([...positions].sort((a, b) => a - b))
   }
   expect(() => validateDocument(JSON.parse(JSON.stringify(document)))).not.toThrow()
+})
+
+test('native FIG round-trip keeps stack size bounds, border layout and preserve3d-only space', () => {
+  const doc = blank('Roundtrip')
+  doc.schemaVersion = 38
+  const frame = node('frame', 0, 0, 320, 80)
+  frame.name = 'StackFrame'
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', padding: [8, 8, 8, 8], bordersAffectLayout: true }
+  const child = node('rectangle', 8, 8, 80, 40)
+  child.name = 'StackChild1'
+  child.sizing = { ...defaultSizing(), minWidth: 80, maxWidth: 240, alignSelf: 'center' }
+  frame.children = [child.id]
+  const p3d = node('frame', 0, 200, 200, 120)
+  p3d.name = 'Preserve3DOnlyFrame'
+  p3d.spatial = { preserve3d: true }
+  doc.nodes = { [frame.id]: frame, [child.id]: child, [p3d.id]: p3d }
+  doc.pages[0].children = [frame.id, p3d.id]
+  validateDocument(doc)
+  const back = importFig(export_fig_json(JSON.stringify(doc))).document
+  const reimportedFrame = Object.values(back.nodes).find(n => n.name === 'StackFrame')!
+  const reimportedChild = Object.values(back.nodes).find(n => n.name === 'StackChild1')!
+  const reimportedP3d = Object.values(back.nodes).find(n => n.name === 'Preserve3DOnlyFrame')!
+  expect(reimportedFrame.layout).toMatchObject({ bordersAffectLayout: true })
+  expect(reimportedChild.sizing).toMatchObject({
+    minWidth: 80, minHeight: 0.01, maxWidth: 240, maxHeight: 1e7, alignSelf: 'center',
+  })
+  expect(reimportedP3d.spatial).toEqual({ preserve3d: true })
+  expect(reimportedP3d.spatial?.perspective).toBeUndefined()
+  expect(() => validateDocument(JSON.parse(JSON.stringify(back)))).not.toThrow()
 })

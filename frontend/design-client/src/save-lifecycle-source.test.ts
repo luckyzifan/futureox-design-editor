@@ -115,6 +115,34 @@ describe('explicit save writes the source disk file', () => {
   })
 })
 
+describe('disk dirtiness survives workspace tab switches', () => {
+  it('keeps the source badge and prompts when an inactive dirty tab closes', async () => {
+    vi.useFakeTimers()
+    const f = fixture('discard')
+    await f.session.start()
+    await f.session.open()
+    f.rename('Unsaved on disk')
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
+    const boundId = f.editor.state.doc.id
+    expect(f.session.sourceDirty).toBe(true)
+    // The SQLite autosave must not clear the macOS edited indicator.
+    expect(f.bridge.setDirty).toHaveBeenLastCalledWith(true)
+    expect(await f.session.replace(blank('Second'))).toBe(true)
+    const secondId = f.editor.state.doc.id
+    expect(f.session.sourceDirty).toBe(false)
+    expect(await f.session.openWorkspace(boundId)).toBe(true)
+    // The SQLite working copy was refreshed, but the disk file was not.
+    expect(f.session.sourceDirty).toBe(true)
+    expect(f.session.status.sourceDirty).toBe(true)
+    expect(await f.session.openWorkspace(secondId)).toBe(true)
+    f.confirm.mockClear()
+    f.confirm.mockResolvedValueOnce('discard')
+    expect(await f.session.closeWorkspaceTab(boundId)).toBe(true)
+    expect(f.confirm).toHaveBeenCalledWith('tab')
+    expect(f.session.tabsSnapshot().some(tab => tab.id === boundId)).toBe(false)
+  })
+})
+
 describe('close and new confirm work that has no other destination', () => {
   it('cancels, then discards a dirty disk-bound tab without writing the source', async () => {
     const f = fixture('cancel')
@@ -144,6 +172,19 @@ describe('close and new confirm work that has no other destination', () => {
     expect(await f.session.closeWorkspaceTab(id)).toBe(true)
     expect(f.source.save).toHaveBeenCalledTimes(1)
     expect(f.submit().name).toBe('Keep this')
+  })
+
+  it('Save As rebinds the draft to its file and later closes without a false prompt', async () => {
+    const f = fixture('discard')
+    await f.session.start()
+    expect(await f.session.replace(blank())).toBe(true)
+    f.rename('Draft save as')
+    expect(await f.session.save(true)).toBe(true)
+    expect(f.bridge.saveDocument).toHaveBeenCalledWith(expect.objectContaining({ saveAs: true }))
+    f.confirm.mockClear()
+    const id = f.editor.state.doc.id
+    expect(await f.session.closeWorkspaceTab(id)).toBe(true)
+    expect(f.confirm).not.toHaveBeenCalled()
   })
 
   it('a fresh draft asks before it disappears and discarding removes its working copy', async () => {
@@ -183,6 +224,17 @@ describe('revert and reveal use the bound source file', () => {
     expect(f.session.sourceDirty).toBe(false)
     expect(f.rows.get(f.editor.state.doc.id)?.name).toBe('On disk')
     expect(f.session.dirty).toBe(false)
+  })
+
+  it('the primary Revert action reloads instead of overwriting the disk file', async () => {
+    const f = fixture('save')
+    await f.session.start()
+    await f.session.open()
+    f.rename('Do not write this')
+    expect(await f.session.revert()).toBe(true)
+    expect(f.source.save).not.toHaveBeenCalled()
+    expect(f.editor.state.doc.name).toBe('On disk')
+    expect(f.session.sourceDirty).toBe(false)
   })
 
   it('cancel keeps the current canvas and a missing binding fails closed', async () => {

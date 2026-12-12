@@ -335,7 +335,9 @@ export type CommittedEditReceipt = Readonly<{
   document: DesignDocument; documentId: string; session: number; revision: number; pageId: string
   selection: readonly string[]; canUndo: boolean; canRedo: boolean
 }>
-type History = { doc: DesignDocument; page: string; selection: string[]; label: string }
+type History = { doc: DesignDocument; page: string; selection: string[]; label: string
+  afterPage?: string; afterSelection?: string[] }
+type HistoryEntry = Omit<History, 'doc'>
 type CanvasMoveIntent = {
   ids: string[]
   point: Point
@@ -390,8 +392,11 @@ export class Editor {
   private revealListeners = new Set<() => void>()
   private revealSerial = 0
   private revealRequest: { ids: string[]; nonce: number; session: number; documentId: string; pageId: string } | null = null
-  private undoStack: Omit<History, 'doc'>[] = []
-  private redoStack: Omit<History, 'doc'>[] = []
+  private undoStack: HistoryEntry[] = []
+  private redoStack: HistoryEntry[] = []
+  // Per-tab undo/redo histories. A shared Editor serves every workspace tab;
+  // switching tabs must not erase the previous tab's undo stack.
+  private tabHistories = new Map<string, { undo: HistoryEntry[]; redo: HistoryEntry[]; core: ReturnType<typeof createEditingHistory> }>()
   private historyCore: ReturnType<typeof createEditingHistory> | null = null
   private readonly validatedPublications=new WeakSet<DesignDocument>()
   private publicationValid(document:DesignDocument){
@@ -1044,6 +1049,15 @@ export class Editor {
   get canRedo() {
     return this.redoStack.length > 0
   }
+  get undoLabel() { return this.undoStack.at(-1)?.label }
+  get redoLabel() { return this.redoStack.at(-1)?.label }
+  /** Closed tabs must not retain a graph-history snapshot. */
+  forgetDocumentHistory(id: string) {
+    const cached = this.tabHistories.get(id)
+    if (!cached) return
+    this.tabHistories.delete(id)
+    if (this.state.doc.id !== id) cached.core.free()
+  }
   private history(label: string): History {
     return {
       doc: this.state.doc,
@@ -1065,7 +1079,8 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: h.page, selection: h.selection, label: h.label })
+    this.undoStack.push({ page: h.page, selection: h.selection, label: h.label,
+      afterPage: this.state.page, afterSelection: [...this.state.selection] })
     this.undoStack = this.undoStack.slice(-result.undoDepth)
     this.redoStack = []
     const repeat = this.repeatedDuplicate
@@ -1074,6 +1089,14 @@ export class Editor {
       ? { ...repeat, document: result.document, revision: this.state.version + 1 } : null
     return result
   }
+  /** Scene queries are synchronous. Reject an invalid spatial publication
+   * here instead of letting the next React render throw from picking. */
+  private admitSpatial(document: DesignDocument) {
+    if (document.schemaVersion < 24) return
+    if (!Object.values(document.nodes).some(node => node.spatial !== undefined)) return
+    kernelSpatialDocument(document)
+  }
+
   change(
     label: string,
     fn: (d: DesignDocument) => void,
@@ -1303,6 +1326,7 @@ export class Editor {
         ? { pageId: scope.pageId, ids: certifiedIds }
         : scope && validationIds ? { pageId: scope.pageId, ids: validationIds } : undefined
       resolved=this.validatePublication(resolved,before.doc, pubScope)
+      if (resolved !== before.doc) this.admitSpatial(resolved)
       if (local) proveLocalEdit(before.doc,resolved)
       admitResolved?.(resolved)
       if (resolved === before.doc) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
@@ -1320,6 +1344,8 @@ export class Editor {
       const committedPage = this.state.page
       const result = { status: 'committed' as const, revision: editIdentity.revision }
       const committedSelection = selection ?? this.state.selection.filter((id) => !!committed.document.nodes[id])
+      const entry = this.undoStack.at(-1)
+      if (entry) { entry.afterPage = committedPage; entry.afterSelection = [...committedSelection] }
       this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
         selection: Object.freeze([...committedSelection]), canUndo: this.canUndo, canRedo: this.canRedo }))
       const notificationFailure = this.publishCommittedState({
@@ -1726,6 +1752,7 @@ export class Editor {
       const layoutStarted = performance.now()
       const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused))
       const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
+      this.admitSpatial(resolved)
       const resolvedEpoch=pickingGeometryEpoch()
       // A failed derived offset must never become the React scene. Scene/hit
       // queries are synchronous: publishing it first can unmount the editor.
@@ -1777,6 +1804,7 @@ export class Editor {
       return
     }
     try {
+      this.admitSpatial(checked)
       const doc = measureCpuStage(CpuStage.commitShare, () => shareDocument(before.doc, checked))
       const committed = doc !== before.doc ? measureCpuStage(CpuStage.commitHistory, () => this.push(before, doc)) : undefined
       if (committed) {
@@ -1811,7 +1839,7 @@ export class Editor {
   private pointHistoryState(doc: DesignDocument, page: string, selection: string[]): Partial<EditorState> {
     const state = this.state
     const id = selection[0]
-    if (interfacePreference.getSnapshot().uiMode !== 'sketch' || state.tool !== 'vector' ||
+    if (state.tool !== 'vector' ||
         state.page !== page || selection.length !== 1 || state.selection.length !== 1 ||
         id !== state.selection[0] || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
         !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
@@ -1843,17 +1871,17 @@ export class Editor {
       return
     }
     this.undoStack.pop()
-    this.redoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    this.redoStack.push({ ...h, afterPage: h.afterPage ?? this.state.page, afterSelection: h.afterSelection ?? [...this.state.selection] })
     activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+    const { afterPage: _undoAfterPage, afterSelection: _undoAfterSelection, ...historyView } = h
     const notificationFailure = this.publishCommittedState({
-      ...h,
+      ...historyView,
       doc,
-      tool: 'select', commentSelection:undefined, commentDraft:undefined,
-      editingVertex: null, editingVertices: [],
+      commentSelection:undefined, commentDraft:undefined,
       ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
       version: editIdentity.revision,
       message: `撤销：${h.label}`,
@@ -1884,18 +1912,21 @@ export class Editor {
       return
     }
     this.redoStack.pop()
-    this.undoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    const redoPage = h.afterPage ?? h.page, redoSelection = h.afterSelection ?? h.selection
+    this.undoStack.push({ ...h, page: h.page, selection: h.selection, afterPage: redoPage, afterSelection: redoSelection })
     activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+    const { afterPage: _redoAfterPage, afterSelection: _redoAfterSelection, ...historyView } = h
     const notificationFailure = this.publishCommittedState({
-      ...h,
+      ...historyView,
       doc,
-      tool: 'select', commentSelection:undefined, commentDraft:undefined,
-      editingVertex: null, editingVertices: [],
-      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
+      page: redoPage,
+      selection: [...redoSelection],
+      commentSelection:undefined, commentDraft:undefined,
+      ...(source === 'user' ? this.pointHistoryState(doc, redoPage, redoSelection) : {}),
       version: editIdentity.revision,
       message: `重做：${h.label}`,
     })
@@ -1923,7 +1954,7 @@ export class Editor {
     return !!this.state.sketchSmartLayoutPaused && interfacePreference.getSnapshot().uiMode === 'sketch'
   }
   private readonly sketchTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
-  load(value: unknown, preserveView=false, restoreSketchTab=false) {
+  load(value: unknown, preserveView=false, restoreSketchTab=false, restoreHistory=false) {
     if (this.disposed) return false
     this.clearDeferredPanelCommit()
     if (!this.settleOwnedPropertyPreview('navigation') || !commitPendingEdits(this)) return false
@@ -1964,10 +1995,43 @@ export class Editor {
     if (this.revealRequest) this.consumeReveal(this.revealRequest.nonce)
     this.preservedViewSession=(preserveView || saved || tabView)?this.sessionEpoch:-1
     this.geometryJob?.cancel()
-    this.undoStack = []
-    this.redoStack = []
-    this.historyCore?.free()
-    this.historyCore = null
+    // Cache the leaving tab's graph history. A shared Editor serves every
+    // workspace tab, so clearing here made a tab switch permanently discard
+    // Undo/Redo. Only workspace tab adoption asks to restore it; file opens,
+    // reverts and recovery deliberately start a fresh history.
+    const previousId = previous.doc.id
+    let cachedCore: ReturnType<typeof createEditingHistory> | undefined
+    if (previousId !== doc.id) {
+      if (this.historyCore && (this.undoStack.length || this.redoStack.length)) {
+        cachedCore = this.historyCore
+        this.tabHistories.delete(previousId)
+        this.tabHistories.set(previousId, { undo: this.undoStack, redo: this.redoStack, core: cachedCore })
+        while (this.tabHistories.size > 8) {
+          const oldest = this.tabHistories.keys().next().value
+          if (oldest === undefined) break
+          this.tabHistories.get(oldest)?.core.free()
+          this.tabHistories.delete(oldest)
+        }
+      } else if (this.historyCore) {
+        this.historyCore.free()
+        this.historyCore = null
+      }
+    } else if (this.historyCore && !restoreHistory) {
+      this.historyCore.free()
+      this.historyCore = null
+    }
+    const cachedHistory = restoreHistory ? this.tabHistories.get(doc.id) : undefined
+    if (cachedHistory) {
+      this.tabHistories.delete(doc.id)
+      this.undoStack = cachedHistory.undo
+      this.redoStack = cachedHistory.redo
+      this.historyCore = cachedHistory.core
+    } else {
+      if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()
+      this.undoStack = []
+      this.redoStack = []
+      this.historyCore = null
+    }
     this.transaction = null
     if (preserveView && previous.doc.id === doc.id) {
       this.pageViewsScope = this.currentPageViewsScope(doc.id)

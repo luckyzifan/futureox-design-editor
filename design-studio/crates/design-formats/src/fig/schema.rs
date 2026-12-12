@@ -1254,6 +1254,10 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("prototypeInteractions", "PrototypeInteraction", true),
                 ("backgroundEnabled", "bool", false),
                 ("backgroundOpacity", "float", false),
+                // Native FIG "Borders take space": include the largest
+                // protruding stroke in stack layout. Appended so every existing
+                // ordinal (and native file compatibility) stays unchanged.
+                ("bordersTakeSpace", "bool", false),
             ],
         ),
         (

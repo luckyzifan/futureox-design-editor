@@ -2255,9 +2255,12 @@ impl<'a> FigExporter<'a> {
         // Spatial 3D effects (scene3d / transform3d / transformOrigin)
         if let Some(sp) = &n.spatial {
             if sp.perspective.is_some() || sp.preserve3d {
+                // Native FIG disables perspective with the -1 sentinel. A
+                // preserve3d-only frame must not fabricate a hidden 1000px
+                // camera that reappears on reimport.
                 let (dist, vis) = match sp.perspective {
                     Some(p) => (p.distance, p.visible),
-                    None => (1000., false),
+                    None => (-1., false),
                 };
                 m.insert(
                     "scene3d".into(),
@@ -2883,6 +2886,9 @@ impl<'a> FigExporter<'a> {
             if l.stacking_order == Some(StackingOrder::FirstOnTop) || l.reverse_flow {
                 m.insert("stackReverseZIndex".into(), json!(true));
             }
+            if l.borders_affect_layout {
+                m.insert("bordersTakeSpace".into(), json!(true));
+            }
             match l.mode {
                 Flow::Horizontal | Flow::Vertical => {
                     m.insert(
@@ -3079,21 +3085,31 @@ impl<'a> FigExporter<'a> {
                 json!(constraint_enum(c.vertical)),
             );
         }
-        if s.min_width > 0.01 || s.min_height > 0.01 {
+        // Native `Vector` carries both float axes. Binary32 cannot round-trip
+        // the editable 0.01 floor exactly, so an unconstrained minimum is
+        // written as the native zero. The maximum uses the model's 1e7 ceiling
+        // for an unbounded axis, which the importer normalizes back.
+        let unconstrained_min = 0.01;
+        let unconstrained_max = 1e7;
+        if s.min_width > unconstrained_min || s.min_height > unconstrained_min {
             m.insert(
                 "minSize".into(),
-                json!({ "value": { "x": s.min_width, "y": s.min_height } }),
+                json!({ "value": {
+                    "x": if s.min_width > unconstrained_min { s.min_width } else { 0.0 },
+                    "y": if s.min_height > unconstrained_min { s.min_height } else { 0.0 },
+                } }),
             );
         }
-        if s.max_width < 1e7 || s.max_height < 1e7 {
+        if s.max_width < unconstrained_max || s.max_height < unconstrained_max {
+            // Native `Vector` carries both float axes. The editable model's
+            // unconstrained ceiling is 1e7, which the importer preserves as an
+            // unbounded maximum rather than inventing a smaller authored one.
             m.insert(
                 "maxSize".into(),
-                json!({
-                    "value": {
-                        "x": if s.max_width >= 1e7 { 1e7 } else { s.max_width },
-                        "y": if s.max_height >= 1e7 { 1e7 } else { s.max_height },
-                    }
-                }),
+                json!({ "value": {
+                    "x": if s.max_width < unconstrained_max { s.max_width } else { unconstrained_max },
+                    "y": if s.max_height < unconstrained_max { s.max_height } else { unconstrained_max },
+                } }),
             );
         }
     }

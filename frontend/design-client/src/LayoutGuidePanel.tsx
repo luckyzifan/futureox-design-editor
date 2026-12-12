@@ -16,7 +16,12 @@ function GridFields({ grid, update, unitScale }: {
   const { tr } = usePropertyText()
   return <>
     <label className="labeled-select">{tr('网格方向')}<select aria-label={tr('网格方向')} value={grid.axis}
-      onChange={event => update({ axis: event.target.value as LayoutGrid['axis'] })}>
+      onChange={event => {
+        const axis = event.target.value as LayoutGrid['axis']
+        // Uniform grids need a block size; initializing it keeps the only
+        // size field visible when switching from a column/row grid.
+        update(axis === 'uniform' ? { axis, sectionSize: grid.sectionSize ?? 32 } : { axis })
+      }}>
       <option value="column">{tr('列')}</option>
       <option value="row">{tr('行')}</option>
       <option value="uniform">{tr('方块')}</option>
@@ -90,6 +95,9 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element) || panel.contains(target) || trigger.contains(target)) return
+      // ColorInput mounts its dialog under document.body. Treat that popover as
+      // part of this settings panel instead of closing both on the first click.
+      if (target.closest('.property-color-popover')) return
       if (hasCanvasColorPicker(editor) && target.closest('[data-testid="canvas"]')) return
       if (commitPendingEdits(editor)) setActive(null)
     }

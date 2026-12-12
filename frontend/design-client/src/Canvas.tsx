@@ -646,7 +646,6 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   const devMode = useFigmaDevMode()
   const devInspect = devMode && uiMode === 'figma'
   useEffect(() => {
-    if (uiMode !== 'sketch' && editor.state.sketchFadeEdit) editor.set({ sketchFadeEdit: undefined })
     if (uiMode !== 'sketch' && editor.state.alignmentReference) editor.set({ alignmentReference: undefined })
   }, [editor, uiMode])
   const outlineAvailable = !nativeSource && !openingSource
@@ -2183,7 +2182,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
   const canTransform = capturedTransform || (!devInspect && (['select','multiselect','scale'].includes(state.tool) || justCreatedPrimitive) && !spaceHeld && !textEdit &&
     !selectionFeedback.readOnly && state.selection.length > 0)
   const editingBlur = blurEffectIndex !== undefined
-  const editingFade = uiMode === 'sketch' && state.sketchFadeEdit && !editingBlur
+  const editingFade = state.sketchFadeEdit && !editingBlur
   const zoomFocusTarget = focusEffect?.zoomBlur && (zoomFocusCanvas || !editor.interactionActive)
     ? state.selection[0]
     : undefined
@@ -2584,7 +2583,8 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
           if (!e.repeat) editor.select([])
           e.preventDefault()
         }
-        return
+        // Space/Escape are owned above. Zoom, hand, command search and other
+        // canvas chords must keep working while inspecting a dev-mode frame.
       }
       if (nudge.active && e.key === 'Escape') { e.preventDefault(); if (!e.repeat) nudge.finish(true); return }
       if (nudge.active && !arrows.includes(e.key) && !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) nudge.finish()
@@ -7120,7 +7120,7 @@ export function Canvas({ editor, vectorToolbarDocked = false, peers = [], zoomCo
           </g>
         </g>}
       </svg>
-      {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devMode &&
+      {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
         displayedSnapshot?.document === state.doc && <>
           {figmaPrototype && onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}
             view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} />}

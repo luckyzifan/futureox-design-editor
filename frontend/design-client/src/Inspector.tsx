@@ -10,6 +10,7 @@ import { canChangeSketchContainer } from './sketch-sections'
 import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchStyleSections } from './SketchStyleSections'
+import { SketchFadeSection } from './SketchFadeSection'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -1229,12 +1230,27 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             )
           })}
         </section>
-        {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} update={update}
+        {uiMode === 'figma' && n.sketchFade && <SketchFadeSection editor={editor} key={n.id} doc={s.doc} node={n} update={update} />}
+        {(sketchStyles as boolean) ? <><SketchStyleSections editor={editor} node={n} doc={s.doc} update={update}
           removeStacks={removeStacks} units={units} styleDescription={styleDescription}
           blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={onSelectBlurStop}
           onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
-          blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
+          blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} />
+          {allowSpatial && <section data-property-section="spatial-effects">
+            <h3>{locale === 'en' ? '3D effects' : '3D 效果'}</h3>
+            <select className="sketch-effects-add-select" aria-label={tr("添加 3D 效果")} value=""
+              onChange={event => {
+                const choice = event.currentTarget.value as SpatialKind | ''
+                if (choice === 'pose' || choice === 'perspective') addSpatialEffect(editor, n.id, choice)
+                event.currentTarget.value = ''
+              }}>
+              <option value="">{tr('＋ 添加')}</option>
+              <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
+              <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
+            </select>
+          </section>}
+          </> : <section data-property-section="effects">
           <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : <select
               className={uiMode === 'figma' ? 'figma-effects-add-select' : undefined}
               aria-label={tr("添加效果")}

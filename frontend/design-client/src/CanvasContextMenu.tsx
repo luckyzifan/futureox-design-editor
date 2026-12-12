@@ -248,6 +248,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     }
   }
 
+  function syncPointerFocus(event: React.PointerEvent) {
+    event.stopPropagation()
+    if (event.pointerType !== 'mouse') return
+    const button = (event.target as Element | null)?.closest<HTMLButtonElement>('button[role^="menuitem"]')
+    if (!button || button.disabled || document.activeElement === button) return
+    button.focus({ preventScroll: true })
+  }
   function branchButton(name: MenuBranch, disabled = false) {
     const expanded = branch?.name === name
     return <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={expanded}
@@ -350,7 +357,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   return createPortal(<>
     <div ref={root} role="menu" aria-label={primaryBranch ? labels[primaryBranch] : menuLabel} className="canvas-context-menu"
       data-ui-mode={uiMode} data-menu-origin={origin} style={{ left: position.x, top: position.y, maxHeight: Math.max(160, window.innerHeight - position.y - 8) }} tabIndex={-1}
-      onPointerDown={event => event.stopPropagation()} onPointerMove={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()}
+      onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}
       onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event)}>
@@ -425,7 +432,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       className="canvas-context-menu canvas-context-submenu" data-ui-mode={uiMode}
       style={{ left: childPosition?.x ?? -1000, top: childPosition?.y ?? -1000, maxHeight: childPosition ? Math.max(160, window.innerHeight - childPosition.y - 8) : undefined }}
       onPointerEnter={() => window.clearTimeout(hoverClose.current)} onPointerLeave={() => onLayerPreview?.(null)}
-      onPointerDown={event => event.stopPropagation()} onPointerMove={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()}
+      onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event, true)}>
       {renderBranch(flyout.name)}

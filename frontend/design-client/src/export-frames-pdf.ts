@@ -8,6 +8,7 @@ import {
   kernelLayout,
   kernelPdfVectorPages,
   kernelSpatialDocument,
+  requiresSpatialRaster,
   type KernelPdfBookPageSpec,
 } from './kernel/picking'
 import type { DesignDocument } from './model'
@@ -187,7 +188,10 @@ export async function exportFramesToPdfBook(
     }
 
     let rasterPngDataUri: string | undefined
-    if (frame.vectorIssues.length > 0) {
+    // Projected 3D composition cannot be represented by the flat vector PDF
+    // writer (strokes and preserve3d depth ordering). Rasterize that frame.
+    const spatialRaster = requiresSpatialRaster(laidOut, [frame.id])
+    if (frame.vectorIssues.length > 0 || spatialRaster) {
       const rendered = await exportRasterBatch(
         inputDoc,
         frame.pageId,
