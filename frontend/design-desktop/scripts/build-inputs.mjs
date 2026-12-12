@@ -145,6 +145,26 @@ export function targetDetails(triple, hostPlatform = process.platform, hostArch 
   return { platform, arch, windows: platform === 'win32' }
 }
 
+const DEFAULT_RUST_TARGETS = {
+  'win32-x64': 'x86_64-pc-windows-msvc',
+  'win32-arm64': 'aarch64-pc-windows-msvc',
+  'darwin-arm64': 'aarch64-apple-darwin',
+  'darwin-x64': 'x86_64-apple-darwin',
+  'linux-x64': 'x86_64-unknown-linux-gnu',
+  'linux-arm64': 'aarch64-unknown-linux-gnu',
+}
+
+/** Resolve the effective Rust target triple and CRT linkage contract for build manifests. */
+export function targetCrtContract(triple, hostPlatform = process.platform, hostArch = process.arch) {
+  const details = targetDetails(triple, hostPlatform, hostArch)
+  const rustTarget = triple ?? DEFAULT_RUST_TARGETS[`${details.platform}-${details.arch}`] ?? null
+  if (!details.windows) return { rustTarget, crt: 'system' }
+  if (rustTarget?.endsWith('-pc-windows-msvc')) return { rustTarget, crt: 'static-msvc' }
+  if (rustTarget?.endsWith('-windows-gnullvm')) return { rustTarget, crt: 'gnullvm' }
+  if (rustTarget?.endsWith('-windows-gnu')) return { rustTarget, crt: 'gnu' }
+  return { rustTarget, crt: 'unknown' }
+}
+
 /** Cargo writes `target/<triple>/<profile>/` for a cross build and `target/<profile>/` otherwise. */
 export function cargoArtifactDirectory(base, triple, profile) {
   return triple ? path.join(base, triple, profile) : path.join(base, profile)

@@ -8,7 +8,13 @@ name: Current-source Windows desktop session
 on:
   pull_request:
     paths:
+      - '.cargo/config.toml'
       - '.github/workflows/release-windows-desktop.yml'
+      - 'frontend/design-desktop/scripts/build.mjs'
+      - 'frontend/design-desktop/scripts/build-inputs.mjs'
+      - 'frontend/design-desktop/scripts/package.mjs'
+      - 'frontend/design-desktop/scripts/pe-imports.mjs'
+      - 'frontend/design-desktop/scripts/verify-package.mjs'
       - 'frontend/design-desktop/scripts/release-desktop-session.mjs'
       - 'frontend/design-desktop/scripts/release-windows-current.mjs'
       - 'frontend/design-desktop/scripts/release-windows-zip.mjs'
@@ -73,6 +79,11 @@ jobs:
           npm exec --yes --package=bun@1.4.0 -- node frontend/design-desktop/scripts/build.mjs --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node frontend/design-desktop/scripts/package.mjs --build-tag=ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify packaged Windows native binaries and static CRT imports
+        shell: pwsh
+        run: |
+          node frontend/design-desktop/scripts/verify-package.mjs --build-tag=ci --pe-imports-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Sign the packaged binaries when this workflow is given a certificate
         # Without a certificate the package stays explicitly unsigned; the script

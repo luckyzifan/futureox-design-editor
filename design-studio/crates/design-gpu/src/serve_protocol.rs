@@ -1,12 +1,237 @@
 //! FRB1 responses carry raw pixels. Explicit legacy JSON uses Base64.
-use base64::Engine as _;
 use crate::frame_shm::FrameShm;
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::io::Write;
 pub const MAX_METADATA_BYTES: usize = 64 * 1024;
 pub const MAX_RGBA_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SAFE_ID: u64 = 9_007_199_254_740_991;
+/// Host-owned hard ceiling for chunked document transport (matches DOCUMENT_BYTE_LIMIT = 512 MiB).
+pub const MAX_CHUNKED_DOCUMENT_BYTES: usize = 512 * 1024 * 1024;
+/// Maximum decoded byte length carried by a single `loadChunk` frame.
+pub const MAX_LOAD_CHUNK_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum number of chunks allowed in one `loadChunk` transfer.
+pub const MAX_LOAD_CHUNKS: usize = 1024;
+const MAX_UPLOAD_ID_BYTES: usize = 64;
+const MAX_EXTRA_FONT_BYTES: usize = 20 * 1024 * 1024;
+
+/// Result of accepting one bounded `loadChunk` command frame.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChunkedLoadOutcome {
+    Accepted {
+        upload_id: String,
+        index: usize,
+        received_bytes: usize,
+    },
+    Completed {
+        document: String,
+        extra_font: Option<Vec<u8>>,
+    },
+}
+
+struct ActiveChunkedLoad {
+    upload_id: String,
+    total_chunks: usize,
+    total_bytes: usize,
+    next_index: usize,
+    buffer: Vec<u8>,
+}
+
+/// Fail-closed, single-upload assembler for chunked native-render document loads.
+/// Every frame stays <= MAX_REQUEST_BYTES (64 MiB), while the assembled document
+/// may reach the session's host-owned byte limit (up to 512 MiB). Any protocol
+/// error drops partial state immediately.
+pub struct ChunkedLoadAssembler {
+    max_document_bytes: usize,
+    active: Option<ActiveChunkedLoad>,
+}
+
+impl ChunkedLoadAssembler {
+    pub fn new(max_document_bytes: usize) -> Self {
+        Self {
+            max_document_bytes: max_document_bytes.clamp(1, MAX_CHUNKED_DOCUMENT_BYTES),
+            active: None,
+        }
+    }
+
+    pub fn max_document_bytes(&self) -> usize {
+        self.max_document_bytes
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.active = None;
+    }
+
+    pub fn accept(&mut self, message: &Value) -> Result<ChunkedLoadOutcome, String> {
+        let result = self.accept_inner(message);
+        if result.is_err() {
+            self.clear();
+        }
+        result
+    }
+
+    fn accept_inner(&mut self, message: &Value) -> Result<ChunkedLoadOutcome, String> {
+        let upload_id = message
+            .get("uploadId")
+            .and_then(Value::as_str)
+            .ok_or("Chunked load requires uploadId")?;
+        if upload_id.is_empty()
+            || upload_id.len() > MAX_UPLOAD_ID_BYTES
+            || !upload_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Invalid chunked load uploadId".into());
+        }
+        let index = message
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or("Chunked load requires integer index")?;
+        let total_chunks = message
+            .get("totalChunks")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or("Chunked load requires integer totalChunks")?;
+        if total_chunks == 0 || total_chunks > MAX_LOAD_CHUNKS {
+            return Err("Invalid chunked load totalChunks".into());
+        }
+        if index >= total_chunks {
+            return Err("Chunked load index out of bounds".into());
+        }
+        let total_bytes = message
+            .get("totalBytes")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or("Chunked load requires integer totalBytes")?;
+        if total_bytes == 0 || total_bytes > self.max_document_bytes {
+            return Err(format!(
+                "NATIVE_RENDER_TOO_LARGE: chunked document totalBytes exceeds {} byte limit",
+                self.max_document_bytes
+            ));
+        }
+        let chunk_b64 = message
+            .get("chunk")
+            .and_then(Value::as_str)
+            .ok_or("Chunked load requires base64 chunk")?;
+        let max_b64 = MAX_LOAD_CHUNK_BYTES.div_ceil(3) * 4;
+        if chunk_b64.is_empty() || chunk_b64.len() > max_b64 {
+            return Err("Chunked load chunk exceeds per-frame chunk limit".into());
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(chunk_b64.as_bytes())
+            .map_err(|_| "Invalid base64 in chunked load")?;
+        if decoded.is_empty() || decoded.len() > MAX_LOAD_CHUNK_BYTES {
+            return Err("Decoded load chunk exceeds per-chunk byte limit".into());
+        }
+
+        let is_last = index + 1 == total_chunks;
+        let extra_font = match message.get("font") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(extra)) => {
+                if !is_last {
+                    return Err(
+                        "Optional font payload is only allowed on the final load chunk".into(),
+                    );
+                }
+                if extra.len() > MAX_EXTRA_FONT_BYTES.div_ceil(3) * 4 {
+                    return Err("Extra font payload exceeds limit".into());
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(extra.as_bytes())
+                    .map_err(|_| "Invalid extra font base64")?;
+                if bytes.len() > MAX_EXTRA_FONT_BYTES {
+                    return Err("Extra font payload exceeds limit".into());
+                }
+                Some(bytes)
+            }
+            Some(_) => return Err("Invalid extra font field".into()),
+        };
+
+        if self.active.is_none() {
+            if index != 0 {
+                return Err("Chunked load sequence mismatch: expected index 0".into());
+            }
+            if decoded.len() > total_bytes {
+                return Err("Chunked load exceeded declared totalBytes".into());
+            }
+            if is_last {
+                if decoded.len() != total_bytes {
+                    return Err("Chunked load totalBytes mismatch".into());
+                }
+                let document = String::from_utf8(decoded)
+                    .map_err(|_| "Chunked load document is not valid UTF-8".to_string())?;
+                return Ok(ChunkedLoadOutcome::Completed {
+                    document,
+                    extra_font,
+                });
+            }
+            let received_bytes = decoded.len();
+            if received_bytes == total_bytes {
+                return Err("Chunked load reached totalBytes before final chunk".into());
+            }
+            self.active = Some(ActiveChunkedLoad {
+                upload_id: upload_id.to_owned(),
+                total_chunks,
+                total_bytes,
+                next_index: 1,
+                buffer: decoded,
+            });
+            return Ok(ChunkedLoadOutcome::Accepted {
+                upload_id: upload_id.to_owned(),
+                index: 0,
+                received_bytes,
+            });
+        }
+
+        let state = self.active.as_mut().unwrap();
+        if state.upload_id != upload_id
+            || state.total_chunks != total_chunks
+            || state.total_bytes != total_bytes
+            || state.next_index != index
+        {
+            return Err("Chunked load sequence mismatch".into());
+        }
+        let next_len = state
+            .buffer
+            .len()
+            .checked_add(decoded.len())
+            .ok_or("Chunked load size overflow")?;
+        if next_len > state.total_bytes {
+            return Err("Chunked load exceeded declared totalBytes".into());
+        }
+        state.buffer.extend_from_slice(&decoded);
+        state.next_index += 1;
+
+        if !is_last {
+            if state.buffer.len() >= state.total_bytes {
+                return Err("Chunked load reached totalBytes before final chunk".into());
+            }
+            return Ok(ChunkedLoadOutcome::Accepted {
+                upload_id: upload_id.to_owned(),
+                index,
+                received_bytes: state.buffer.len(),
+            });
+        }
+
+        let finished = self.active.take().unwrap();
+        if finished.buffer.len() != finished.total_bytes {
+            return Err("Chunked load totalBytes mismatch".into());
+        }
+        let document = String::from_utf8(finished.buffer)
+            .map_err(|_| "Chunked load document is not valid UTF-8".to_string())?;
+        Ok(ChunkedLoadOutcome::Completed {
+            document,
+            extra_font,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
     Json,
@@ -557,5 +782,158 @@ mod tests {
         let mut legacy_option = Vec::new();
         emit_with_shm(&mut legacy_option, Protocol::Json, fixture(), None, None).unwrap();
         assert_eq!(legacy, legacy_option);
+    }
+    #[test]
+    fn chunked_load_assembles_multipart_utf8_across_byte_boundaries() {
+        let doc = r#"{"schemaVersion":1,"name":"中文文档-🚀-payload","nodes":{"a":{"x":1}}}"#;
+        let bytes = doc.as_bytes();
+        // Deliberately split inside the multi-byte UTF-8 sequence for "中文文档-🚀".
+        let split1 = doc.find('中').unwrap() + 1;
+        let split2 = doc.find('🚀').unwrap() + 2;
+        let parts = [&bytes[..split1], &bytes[split1..split2], &bytes[split2..]];
+        let mut assembler = ChunkedLoadAssembler::new(MAX_CHUNKED_DOCUMENT_BYTES);
+        for (index, part) in parts.iter().enumerate() {
+            let msg = json!({
+                "cmd": "loadChunk",
+                "uploadId": "upload-utf8-1",
+                "index": index,
+                "totalChunks": parts.len(),
+                "totalBytes": bytes.len(),
+                "chunk": base64::engine::general_purpose::STANDARD.encode(part),
+            });
+            let outcome = assembler.accept(&msg).unwrap();
+            if index + 1 < parts.len() {
+                assert!(assembler.is_active());
+                assert!(
+                    matches!(outcome, ChunkedLoadOutcome::Accepted { index: i, .. } if i == index)
+                );
+            } else {
+                assert!(!assembler.is_active());
+                assert_eq!(
+                    outcome,
+                    ChunkedLoadOutcome::Completed {
+                        document: doc.to_owned(),
+                        extra_font: None,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chunked_load_rejects_out_of_order_corrupt_and_oversized_transfers_atomically() {
+        let mut assembler = ChunkedLoadAssembler::new(1024);
+        let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+
+        // Must start at index 0.
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u1", "index": 1, "totalChunks": 2,
+                    "totalBytes": 4, "chunk": b64(b"ab"),
+                }))
+                .is_err()
+        );
+        assert!(!assembler.is_active());
+
+        // > 512 MiB hard ceiling and > session limit fail closed.
+        let mut full = ChunkedLoadAssembler::new(usize::MAX);
+        assert_eq!(full.max_document_bytes(), MAX_CHUNKED_DOCUMENT_BYTES);
+        let err = full
+            .accept(&json!({
+                "cmd": "loadChunk", "uploadId": "u-big", "index": 0, "totalChunks": 2,
+                "totalBytes": MAX_CHUNKED_DOCUMENT_BYTES + 1, "chunk": b64(b"{"),
+            }))
+            .unwrap_err();
+        assert!(err.contains("NATIVE_RENDER_TOO_LARGE"));
+        assert!(!full.is_active());
+
+        // Mid-transfer uploadId mismatch drops partial buffer immediately.
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u2", "index": 0, "totalChunks": 2,
+                    "totalBytes": 6, "chunk": b64(b"abc"),
+                }))
+                .is_ok()
+        );
+        assert!(assembler.is_active());
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u-other", "index": 1, "totalChunks": 2,
+                    "totalBytes": 6, "chunk": b64(b"def"),
+                }))
+                .is_err()
+        );
+        assert!(!assembler.is_active());
+
+        // Out-of-order second chunk drops partial buffer immediately.
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u3", "index": 0, "totalChunks": 3,
+                    "totalBytes": 9, "chunk": b64(b"abc"),
+                }))
+                .is_ok()
+        );
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u3", "index": 2, "totalChunks": 3,
+                    "totalBytes": 9, "chunk": b64(b"ghi"),
+                }))
+                .is_err()
+        );
+        assert!(!assembler.is_active());
+
+        // Corrupt base64 drops partial buffer.
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u4", "index": 0, "totalChunks": 2,
+                    "totalBytes": 6, "chunk": b64(b"abc"),
+                }))
+                .is_ok()
+        );
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u4", "index": 1, "totalChunks": 2,
+                    "totalBytes": 6, "chunk": "!!!not-base64!!!",
+                }))
+                .is_err()
+        );
+        assert!(!assembler.is_active());
+
+        // Declared totalBytes mismatch on final chunk fails closed.
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u5", "index": 0, "totalChunks": 2,
+                    "totalBytes": 10, "chunk": b64(b"abc"),
+                }))
+                .is_ok()
+        );
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u5", "index": 1, "totalChunks": 2,
+                    "totalBytes": 10, "chunk": b64(b"def"),
+                }))
+                .is_err()
+        );
+        assert!(!assembler.is_active());
+
+        // Invalid UTF-8 bytes fail closed on assembly.
+        assert!(
+            assembler
+                .accept(&json!({
+                    "cmd": "loadChunk", "uploadId": "u6", "index": 0, "totalChunks": 1,
+                    "totalBytes": 2, "chunk": b64(&[0xff, 0xfe]),
+                }))
+                .is_err()
+        );
+        assert!(!assembler.is_active());
     }
 }

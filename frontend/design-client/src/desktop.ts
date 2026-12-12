@@ -451,7 +451,7 @@ export interface DesktopBridge {
   rendererReady?(): Promise<DesktopResult>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {
-    list(): Promise<DesktopResult<{ fonts: DesktopFont[]; truncated: boolean; skippedCollections: number }>>
+    list(): Promise<DesktopResult<{ fonts: DesktopFont[]; truncated: boolean; skippedCollections: number; skippedTooLarge?: number }>>
     read(request: { id: string }): Promise<DesktopResult<DesktopFontData>>
   }
   readonly workspaceRoot?: WorkspaceRootBridge
@@ -482,6 +482,8 @@ export interface DesktopBridge {
       colorDepth?: number
     }>
     gpuWorkingBudgetMiB?: number
+    /** Optional host-owned ceiling (1..16) for lazy CPU tile pool workers. */
+    cpuTileWorkers?: number
   }>
   /** Host launch pin fixing the tile scheduler's derived frame time budget
    * (A/B measurement only, 1..34 ms). Absent keeps the product derivation;
