@@ -18,14 +18,13 @@ import {
   setSketchExportTrim,
   isSketchFrameFillIncludedInExport,
   layerExportColorOutput,
+  layerPresetTarget,
   pdfVectorIssues,
   readSketchExportAffixMode,
   removeSketchExportFormatIndex,
   clearSketchExportFormats,
   setSketchExportAffixMode,
   setSketchFrameFillIncludedInExport,
-  sketchGroupPngBounds,
-  sliceExportTarget,
   subtreeNeedsExplicitColorEncoding,
   type ExportAffixMode,
   type SketchExportPresetId,
@@ -46,6 +45,7 @@ import { propertyExpression } from './numeric-expression'
 import {
   FIGMA_EXPORT_SCALE_PRESETS,
   exportScalePresetId,
+  layerExportEncoder,
   layerExportFormatLabel,
   layerExportFormatOptions,
   matchingExportScalePreset,
@@ -78,13 +78,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   const selectedSampling = pngSampling ?? (savedProfile && savedProfile !== 'analytic' ? 'document' : 'figma')
   const selected=encoding==='srgb'||encoding==='display-p3'?encoding:(explicit?'':'srgb')
   const owner=useRef(new ExportOwner()),urls=useRef<string[]>([]),mounted=useRef(true)
-  // A vector preset is only offered when the node's own subtree stays inside
-  // the true-vector writer's v1 scope; otherwise the bitmap PDF remains.
   const hasSettings = !!node.exportSettings?.length
   const vectorIssues=useMemo(
     ()=>hasSettings ? pdfVectorIssues(editor.state.doc,editor.state.page,{kind:'selection',nodeIds:[node.id]},figmaMode) : [],
     [editor.state.doc,editor.state.page,node.id,hasSettings,figmaMode])
-  const hasVectorPreset = !!node.exportSettings?.some(s => s.format === 'pdf-vector')
+  const hasVectorPreset = !!node.exportSettings?.some(s => layerExportEncoder(s.format, figmaMode) === 'pdf-vector')
   const hasSvg=node.exportSettings?.some(s=>s.format==='svg')
   const svgMode=useMemo(()=>!figmaMode && hasSvg && node.kind!=='slice'
     ? svgGradientOption(editor.state.doc,node.id) : 'none', [editor.state.doc,node.id,node.kind,hasSvg,figmaMode])
@@ -102,7 +100,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   const p3Svg = !figmaMode && editor.state.doc.colorManagement?.compositingSpace === 'display-p3' &&
     node.exportSettings?.some(s=>s.format==='svg')
   const extendedPreview = vectorIssues.includes('扩展 sRGB 预览')
-  const colorNotice = !figmaMode && hasSettings && (
+  const colorNotice = (!figmaMode || hasVectorPreset) && hasSettings && (
     extendedPreview
       ? (en ? 'Sketch keeps the original extended sRGB values. Raster exports clip to the SDR preview.'
         : 'Sketch 文件保留原始扩展 sRGB 分量。位图导出会裁切为 SDR 预览值。')
@@ -185,8 +183,8 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   async function generate(save = false) {
     if(busy || !commitExportEdits(editor))return
     const request=owner.current.begin(editor,'layer-export');if(!request)return
-    const target=node.kind==='slice' ? sliceExportTarget(request.document,node.id) : {kind:'selection' as const,nodeIds:[node.id]}
-    const settings=request.document.nodes[node.id].exportSettings || []
+    const layer = request.document.nodes[node.id]
+    const settings=layer.exportSettings || []
     if(!settings.length || save && settings.length !== 1){owner.current.cancel(request);return}
     setBusy(true);setMessage(en?'Preparing export…':'正在准备导出…');release();setPreviews([])
     try {
@@ -194,34 +192,32 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
       const colorOutput=layerExportColorOutput(request.document,node.id,selected)
-      const {exportImage,compatibleSketchSvg,targetBounds,filename}=await import('./export')
-      const bounds=targetBounds(request.document,request.page,target)
-      const pngBounds=sketchGroupPngBounds(request.document,target,bounds)
+      const {exportImage,compatibleSketchSvg,rasterExportBounds,filename}=await import('./export')
       const batch = settings.map((setting, i) => {
-        const box = setting.format === 'png' ? pngBounds : bounds
-        const size = readSketchExportSize(request.document, request.document.nodes[node.id], i)
-        if (setting.format === 'eps') throw new Error(SKETCH_EPS_REASON)
+        const format = layerExportEncoder(setting.format, figmaMode)
+        if (format === 'eps') throw new Error(SKETCH_EPS_REASON)
+        const target = layerPresetTarget(request.document, layer, setting, figmaMode)
+        const box = rasterExportBounds(request.document, request.page, target, format)
+        const size = readSketchExportSize(request.document, layer, i)
         if (size.value === 0)
           throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
         const scale = sketchExportScale(size, box)
-        const pixels = setting.format === 'svg' || setting.format === 'pdf-vector'
+        const pixels = format === 'svg' || format === 'pdf-vector'
           ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
-        return { setting, size, scale, pixels }
+        return { setting, format, target, box, size, scale, pixels }
       })
       let remaining = 64_000_000 - batch.reduce((total, item) => total + item.pixels, 0)
       if (remaining < 0) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
       const next:Preview[]=[]
-      for (const [settingIndex, {setting, size, scale, pixels}] of batch.entries()) {
+      for (const [settingIndex, {setting, format, target, box, size, scale, pixels}] of batch.entries()) {
         setMessage(en?`Rendering ${settingIndex + 1} of ${batch.length}…`:`正在渲染第 ${settingIndex + 1}/${batch.length} 项…`)
-        const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'pdf'|'pdf-vector'|'tiff'|'heic'
         const { document: source } = request
-        const layer = source.nodes[node.id]
         let document = source
         if (format === 'png' && selectedSampling === 'figma' && !source.colorManagement) {
           if (layer.vectorGeometry?.cornerSource) document = { ...source, rasterProfile: 'figma' }
           else if (supportsFigmaRoundedPng(source, layer, figmaMode)) {
-            const width = Math.ceil(pngBounds.width * scale)
-            const height = Math.ceil(pngBounds.height * scale)
+            const width = Math.ceil(box.width * scale)
+            const height = Math.ceil(box.height * scale)
             // Larger exports retain the document's sampler and its full size range.
             if (scale <= 64 && width <= 8192 && height <= 8192 && width * height <= 8_388_608)
               document = { ...source, rasterProfile: 'figmaSoftware' }
@@ -244,12 +240,14 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         if(save){
           download(name,asset.blob)
           desktopPet.event('export')
-          setMessage(`已保存 1 个文件`)
+          setMessage(format === 'pdf-vector' && asset.fallback
+            ? (en ? 'Saved as bitmap PDF to preserve this layer’s appearance.' : '已保存为位图 PDF，以保留图层外观。')
+            : '已保存 1 个文件')
           return
         }
         const url=URL.createObjectURL(asset.blob);urls.current.push(url)
         if(next.some(p=>p.name===name))throw new Error('导出设置生成了同名文件，请填写不同后缀')
-        next.push({name,url,pdf:setting.format==='pdf'||setting.format==='pdf-vector',pdfVector:setting.format==='pdf-vector'&&!asset.fallback,tiff:setting.format==='tiff',heic:setting.format==='heic'})
+        next.push({name,url,pdf:format==='pdf'||format==='pdf-vector',pdfVector:format==='pdf-vector'&&!asset.fallback,tiff:format==='tiff',heic:format==='heic'})
       }
       if(request.isCurrent()){desktopPet.event('export');setPreviews(next);setMessage(`已生成 ${next.length} 个文件`)}
     } catch(error){if(request.isCurrent())desktopPet.event('error');release();if(mounted.current)setMessage(request.signal.aborted?'导出已取消':String(error))}
@@ -402,6 +400,25 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           })
         }}>−</button>
         </div>
+        {figmaMode && node.kind !== 'slice' && <label className="check-row">
+          <input
+            type="checkbox"
+            aria-label={indexed('包含图层边界框', 'Include bounding box', i)}
+            checked={setting.includeBoundingBox === true}
+            disabled={busy || exportLocked}
+            onChange={event => {
+              const include = event.currentTarget.checked
+              if (!commitPendingEdits(editor)) return
+              update(settings => {
+                const preset = settings.find(item => item.id === setting.id)
+                if (!preset) return
+                if (include) preset.includeBoundingBox = true
+                else delete preset.includeBoundingBox
+              })
+            }}
+          />
+          {en ? 'Include bounding box' : '包含图层边界框'}
+        </label>}
       </div>
     })}
     {!figmaMode && hasSettings && (

@@ -2,6 +2,7 @@ import {afterEach, expect, test, vi} from 'vitest'
 import {Editor} from './engine'
 import {interfacePreference} from './interface-preference'
 import {blank,node,paint,stroke,type DesignNode} from './model'
+import {multiply,rotate,translate} from './commands/affine'
 import {dispatchEditorCommand} from './editor-commands'
 import {sketchCssAttributes} from './automation/export'
 import {cssCopyNotice} from './clipboard-export'
@@ -12,6 +13,7 @@ function setup() {
   const a=node('rectangle',10,20,64,32)
   a.name='Chip */ <>'
   a.fills=[paint('#ff0000')]
+  a.transform=multiply(translate(10,20),rotate(30))
   a.radii=[4,4,4,4]
   a.cornerStyle='angled'
   a.strokes=[{...stroke(),width:2,paint:paint('#0000ff')}]
@@ -32,6 +34,7 @@ test('CSS copy includes only the selected appearance, corners and stroke with a 
     expect(result.text).toContain('border: 2px solid #0000ff;')
     expect(result.text).toContain('border-radius: 4px;')
     expect(result.text).toContain('corner-shape: bevel;')
+    expect(result.text).toMatch(/transform: matrix\(0\.866\d*,0\.5,-0\.5,0\.866\d*,0,0\);/)
     expect(result.text).not.toContain('*/ <>')
     expect(result.text).not.toContain('.design-scene')
     expect(result.text).not.toContain('Unused')
@@ -69,7 +72,7 @@ test.each(cornerCases)('Sketch copy CSS exports %s corner attributes', (name, st
   expect(text.split('\n').filter(line => /^border-radius:|^corner-shape:/.test(line))).toEqual(expected)
 })
 
-test('the CSS command does not change document or history, and is inert in Figma',async()=>{
+test('mode-specific CSS commands share styles without editing document or history',async()=>{
   const {editor}=setup()
   const writeText=vi.fn()
   vi.stubGlobal('navigator',{clipboard:{writeText}})
@@ -84,5 +87,10 @@ test('the CSS command does not change document or history, and is inert in Figma
     interfacePreference.set({uiMode:'figma'})
     await dispatchEditorCommand(editor,'sketch-copy-css')
     expect(writeText).toHaveBeenCalledTimes(1)
+    await dispatchEditorCommand(editor,'copy-as-css')
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(writeText.mock.calls[1][0]).toBe(writeText.mock.calls[0][0])
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
   }finally{editor.dispose()}
 })

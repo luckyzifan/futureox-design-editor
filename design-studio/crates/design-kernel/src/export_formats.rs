@@ -35,6 +35,20 @@ pub fn transcode_with_quality(
     if !scale.is_finite() || !(0.001..=128.).contains(&scale) {
         return Err("Invalid export scale".into());
     }
+    if format == "clipboard-png" {
+        if tagged_space(png)? != crate::color::ColorSpace::Srgb {
+            return Err("Clipboard PNG requires encoded sRGB".into());
+        }
+        let (width, height, rgba) = png_straight_rgba8(png, "Clipboard PNG")?;
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        encoder.write_header().and_then(|mut writer| writer.write_image_data(&rgba))
+            .map_err(|error| error.to_string())?;
+        return Ok(bytes);
+    }
     if !matches!(format, "jpeg" | "webp" | "pdf" | "tiff" | "heic" | "heif") {
         return Err("Unsupported export encoder".into());
     }

@@ -480,7 +480,7 @@ export type EllipseArc = { startAngle: number; sweepAngle: number; innerRadius: 
 export type CurveCommand = {move:[number,number]}|{line:[number,number]}|{quad:[number,number,number,number]}|{cubic:[number,number,number,number,number,number]}|'close'
 export type VectorCornerSource = { network: Network; radii: number[]; smoothing: number; scale: [number, number] }
 export type VectorGeometry = {fillRule:'evenodd'|'nonzero';fill:CurveCommand[];stroke?:CurveCommand[];cornerSource?:VectorCornerSource}
-export type ExportSetting = { id: string; format: 'png' | 'svg' | 'jpeg' | 'jpg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic' | 'eps'; scale: number; suffix: string }
+export type ExportSetting = { id: string; format: 'png' | 'svg' | 'jpeg' | 'jpg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic' | 'eps'; scale: number; suffix: string; includeBoundingBox?: boolean }
 
 export function defaultLayerExportSetting(): ExportSetting {
   return { id: uid(), format: 'png', scale: 1, suffix: '' }
@@ -1441,7 +1441,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       const settings = n.exportSettings
       if (!Array.isArray(settings) || settings.length > 16 || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
         !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || new TextEncoder().encode(s.id).length > 128 || !['png','svg','jpeg','jpg','webp','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
-        !finite(s.scale,0,128) || typeof s.suffix !== 'string' || !wellFormed(s.suffix) || s.suffix.length>80 || exportSuffixHasForbiddenCharacters(s.suffix))) throw new Error('图层导出设置无效')
+        !finite(s.scale,0,128) || typeof s.suffix !== 'string' || !wellFormed(s.suffix) || s.suffix.length>80 || exportSuffixHasForbiddenCharacters(s.suffix) ||
+        (s.includeBoundingBox !== undefined && typeof s.includeBoundingBox !== 'boolean'))) throw new Error('图层导出设置无效')
       if(settings.length && d.schemaVersion<8) throw new Error('图层导出设置需要设计文件版本 8')
     }
     if (d.schemaVersion < 7 && (n?.arc != null || (n?.cornerRadius ?? 0) !== 0 || n?.constrainProportions))

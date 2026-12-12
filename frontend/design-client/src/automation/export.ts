@@ -630,7 +630,16 @@ export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeId
   const result = generateDesignCode(document,{pageId,nodeIds},(node,declarations,border) => {
     const lines:string[] = []
     for (const declaration of declarations) {
-      if (/^(width|height|transform|position|overflow|outline|border-radius|z-index):/.test(declaration) ||
+      if (declaration.startsWith('transform:')) {
+        const [a, b, c, d] = node.transform
+        const effects = declaration.slice(declaration.indexOf(')') + 1)
+        if (a !== 1 || b !== 0 || c !== 0 || d !== 1 || effects) {
+          lines.push(`transform: matrix(${[a, b, c, d, 0, 0].map(number).join(',')})${effects};`)
+          if (!node.spatial?.pose?.visible) lines.push('transform-origin: 0 0;')
+        }
+        continue
+      }
+      if (/^(width|height|position|overflow|outline|border-radius|z-index):/.test(declaration) ||
           declaration === 'opacity:1') continue
       lines.push(declaration.replace(/^([a-z-]+):/, '$1: ') + ';')
     }

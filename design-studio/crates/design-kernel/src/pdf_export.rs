@@ -65,6 +65,8 @@ pub struct PdfBookPageSpec {
     pub background: Option<String>,
     #[serde(default)]
     pub raster_png_data_uri: Option<String>,
+    #[serde(default)]
+    pub world_to_page: Option<Transform>,
 }
 
 struct FinishedPdfPage {
@@ -190,6 +192,13 @@ fn encode_pages(
         if !spec.origin_x.is_finite() || !spec.origin_y.is_finite() {
             return Err("PDF page origin must be finite".into());
         }
+        if let Some(transform) = spec.world_to_page {
+            if spec.raster_png_data_uri.is_some() || spec.origin_x != 0. || spec.origin_y != 0.
+                || transform.0.iter().any(|coord| !coord.is_finite()) || transform.inverse().is_err()
+            {
+                return Err("Invalid PDF vector page transform".into());
+            }
+        }
     }
     let mut pdf = Pdf::with_page_count(pages.len());
     pdf.encoded_p3 = doc.color_management.is_some_and(|s| s.uses_encoded_p3());
@@ -247,17 +256,17 @@ fn encode_pages(
                 }
                 &spec.node_ids
             };
-            let shifted = spec.origin_x != 0. || spec.origin_y != 0.;
-            if shifted {
-                let _ = writeln!(
-                    pdf.content,
-                    "q\n1 0 0 1 {} {} cm",
-                    num(-spec.origin_x)?,
-                    num(-spec.origin_y)?,
-                );
+            let transform = spec.world_to_page.or_else(|| {
+                (spec.origin_x != 0. || spec.origin_y != 0.).then_some(
+                    Transform([1., 0., 0., 1., -spec.origin_x, -spec.origin_y])
+                )
+            });
+            if let Some(transform) = transform {
+                pdf.content.push_str("q\n");
+                write_transform(&mut pdf.content, transform)?;
             }
             visit_siblings(&mut pdf, doc.color_management, fonts, doc, roots, 1.)?;
-            if shifted {
+            if transform.is_some() {
                 pdf.content.push_str("Q\n");
             }
         }
@@ -2404,6 +2413,7 @@ mod tests {
                 height: 200.0,
                 background: None,
                 raster_png_data_uri: None,
+                world_to_page: None,
             },
             PdfBookPageSpec {
                 page_id: "p".into(),
@@ -2414,6 +2424,7 @@ mod tests {
                 height: 300.0,
                 background: Some("#ffffff".into()),
                 raster_png_data_uri: None,
+                world_to_page: None,
             },
         ];
         let pdf = engine.export_pdf_vector_pages(&specs).unwrap();

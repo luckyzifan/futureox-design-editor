@@ -1,8 +1,8 @@
 import { exportRasterBatch, filename } from './export'
 import { bytesToBase64 } from './shared/encoding'
-import { pdfVectorIssues } from './export-metadata'
+import { pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
 import { userPages } from './fig-document'
-import { scene } from './geometry'
+import { inverse, multiply, scene, translate } from './geometry'
 import { immutableDocument } from './immutable-document'
 import {
   kernelLayout,
@@ -11,7 +11,7 @@ import {
   kernelSpatialDocument,
   type KernelPdfBookPageSpec,
 } from './kernel/picking'
-import type { DesignDocument } from './model'
+import type { DesignDocument, Matrix } from './model'
 import { expandRepeats } from './repeat-transforms'
 
 export type FramePdfOrder =
@@ -33,6 +33,7 @@ export interface ExportablePdfFrame {
   vectorIssues: string[]
   layerIndex: number
   blocked?: FramePdfBlock
+  worldToPage?: Matrix
 }
 
 export type FramePdfBlock = 'bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection'
@@ -117,8 +118,9 @@ export function collectExportablePdfFrames(
           width: current.width,
           height: current.height,
         }
-        const width = Math.round(bounds.width)
-        const height = Math.round(bounds.height)
+        const axes = entry && rotatedFrameViewport(current, entry.matrix)
+        const width = Math.round(axes?.bounds.width ?? bounds.width)
+        const height = Math.round(axes?.bounds.height ?? bounds.height)
         let issues: string[] = []
         let blocked: FramePdfBlock | undefined
         try {
@@ -127,6 +129,10 @@ export function collectExportablePdfFrames(
         } catch {
           blocked = 'inspection'
         }
+        const parentId = entry?.ancestors.at(-1)
+        const parentMatrix = parentId ? entries.get(parentId)?.matrix : undefined
+        const toPage = axes ? inverse(axes.transform) : translate(-bounds.x, -bounds.y)
+        const worldToPage = parentMatrix ? multiply(toPage, parentMatrix) : axes ? toPage : undefined
         collected.push({
           id,
           pageId: page.id,
@@ -140,6 +146,7 @@ export function collectExportablePdfFrames(
           vectorIssues: issues,
           ...(blocked ? { blocked } : {}),
           layerIndex: layerIndex++,
+          ...(worldToPage ? { worldToPage } : {}),
         })
       }
     }
@@ -218,12 +225,13 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     specs.push({
       pageId: frame.pageId,
       nodeIds: [frame.id],
-      originX: frame.x,
-      originY: frame.y,
+      originX: frame.worldToPage ? 0 : frame.x,
+      originY: frame.worldToPage ? 0 : frame.y,
       width: frame.width,
       height: frame.height,
       background: options.includePageBackground ? frame.pageBackground : null,
       ...(rasterPngDataUri ? { rasterPngDataUri } : {}),
+      ...(!rasterPngDataUri && frame.worldToPage ? { worldToPage: frame.worldToPage } : {}),
     })
   }
 

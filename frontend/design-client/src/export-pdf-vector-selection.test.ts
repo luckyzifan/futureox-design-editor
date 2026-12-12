@@ -5,9 +5,11 @@ import { createClip } from './animation'
 import { defaultColorSettings } from './color'
 import { insertInstance, stampKeys } from './components'
 import { Editor } from './engine'
-import { exportImage, exportPdfVector, targetBounds, type ExportTarget } from './export'
+import { exportImage, exportPdfVector, svgSource, targetBounds, type ExportTarget } from './export'
+import { exportFramesToPdfBook } from './export-frames-pdf'
 import { layerExportColorOutput } from './export-metadata'
 import { kernelLayout } from './kernel/picking'
+import { multiply, rotate, translate } from './commands/affine'
 import type { KernelOptions } from './kernel/client'
 import { VectorEngine, transcode_export_png } from './generated/design-kernel/design_kernel'
 import {
@@ -72,6 +74,35 @@ const blue = '#2563eb'
 const green = '#16a34a'
 const purple = '#a855f7'
 const shadow = '#172033'
+
+test('rotated frame exports use their local viewport without losing selected pixels (#2182)', async () => {
+  installExportWorker()
+  const doc = blank('Rotated frame')
+  const page = doc.pages[0]
+  const frame = node('frame', 200, 120, 120, 80)
+  frame.clip = true
+  frame.fills = [paint('#ffffff')]
+  const child = node('rectangle', 12, 15, 40, 30)
+  child.fills = [paint(blue)]
+  frame.children = [child.id]
+  doc.nodes = { [frame.id]: frame, [child.id]: child }
+  page.children = [frame.id]
+  const target = { kind: 'selection' as const, nodeIds: [frame.id] }
+  const before = await exportImage(doc, page.id, 'png', 1, undefined, undefined, target)
+  frame.transform = multiply(translate(200, 120), rotate(30))
+
+  const png = await exportImage(doc, page.id, 'png', 1, undefined, undefined, target)
+  const rotated = decodePng(new Uint8Array(await png.blob.arrayBuffer()))
+  const unrotated = decodePng(new Uint8Array(await before.blob.arrayBuffer()))
+  expect([rotated.width, rotated.height]).toEqual([120, 80])
+  expect(rotated.pixels).toEqual(unrotated.pixels)
+  expect(targetBounds(doc, page.id, { ...target, boundsMode: 'layer-box' }).width).toBeCloseTo(143.923, 3)
+  expect(svgSource(doc, page.id, target).source).toContain('viewBox="0 0 120 80"')
+  const direct = inspectPdf(new Uint8Array(await (await exportPdfVector(doc, page.id, target)).blob.arrayBuffer()))
+  const book = inspectPdf(new Uint8Array(await (await exportFramesToPdfBook(doc, { frameIds: [frame.id] })).blob.arrayBuffer()))
+  expect([direct.media, book.media]).toEqual(['0 0 120 80', '0 0 120 80'])
+  expect([direct.images, book.images]).toEqual([0, 0])
+})
 
 function pdfChannel(byte: number) {
   let token = (byte / 255).toFixed(4)

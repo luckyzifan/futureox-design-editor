@@ -44,12 +44,27 @@ function compareMetadata(doc: DesignDocument, target: ExportTarget = { kind: 'pa
 function taggedSrgb(source: string) {
   return source.replace(/^<svg[^>]+/, root => root + ' color-interpolation="sRGB"')
 }
+function localSelectionReference(source: string): string {
+  const box = /\bviewBox="([^"]+)"/.exec(source)?.[1].split(' ').map(Number)
+  if (!box || box.length !== 4) throw new Error('The frozen SVG is missing its viewBox')
+  const [x, y, width, height] = box
+  const rounded = (value: number) => Number(value.toPrecision(10))
+  const normalized = source.replace(/^<svg[^>]+>/, opening => opening
+    .replace(/\b(width|height)="([^"]+)"/g, (_, key, value) => `${key}="${rounded(Number(value))}"`)
+    .replace(/\bviewBox="[^"]+"/, `viewBox="0 0 ${rounded(width)} ${rounded(height)}"`))
+  return x || y ? normalized.replace('</title>', `</title><g transform="translate(${-x} ${-y})">`)
+    .replace(/<\/svg>$/, '</g></svg>') : normalized
+}
 function compareSvg(doc: DesignDocument, target: ExportTarget = { kind: 'page' }, scale = 1) {
   const before = JSON.stringify(doc)
   const current = capture(() => compatibility.svgSource(doc, doc.pages[0].id, target, scale))
   const expected = capture(() => old.svgSource(doc, doc.pages[0].id, target, scale))
-  // The exporter now declares sRGB on the root. Compare every other byte.
-  if (expected.value) expected.value.source = taggedSrgb(expected.value.source)
+  if (expected.value) {
+    expected.value.source = taggedSrgb(expected.value.source)
+    // Selection files are rebased. Geometry, effects, masks, and page/slice
+    // SVGs still compare against the complete frozen serializer output.
+    if (target.kind === 'selection') expected.value.source = localSelectionReference(expected.value.source)
+  }
   expect(current).toStrictEqual(expected)
   expect(JSON.stringify(doc)).toBe(before)
   return current
