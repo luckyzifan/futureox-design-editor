@@ -1051,7 +1051,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           setRows(current => [...current, { id: `user-${crypto.randomUUID()}`, role: 'user', text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent', text: reason }])
           return
         }
-        const diff = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor), 'local-rules')
+        const diff = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor, false), 'local-rules')
         if (diff.length > 0) setDesignChanges(prev => [...diff, ...prev].slice(0, 120))
       }
       if (ticket !== generation.current) return
