@@ -21,7 +21,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -102,6 +102,12 @@ export interface WorkspaceBridge {
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
   /** Shows the local workspace library in the system file manager. The host chooses the path; callers cannot supply one. */
   reveal?(): Promise<DesktopResult>
+}
+/** Source operations require a file handle issued by the desktop host. */
+export interface SourceFileBridge {
+  save(request: { handle: string; documentJson: string; documentDeflate?: undefined } | { handle: string; documentDeflate: Uint8Array; documentJson?: undefined }): Promise<DesktopResult<{ displayName: string; hash?: string }>>
+  open(request: { handle: string }): Promise<DesktopResult<DesktopFile>>
+  reveal(request: { handle: string }): Promise<DesktopResult>
 }
 export type DesktopClipboard = { forma?: string; text?: string; svg?: string; image?: string }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
@@ -456,6 +462,8 @@ export interface DesktopBridge {
   }
   readonly workspaceRoot?: WorkspaceRootBridge
   readonly workspace?: WorkspaceBridge
+  /** Write, reload and reveal the disk file a document was opened from. The host resolves the path from the accepted native handle. */
+  readonly source?: SourceFileBridge
   readonly cloud?: DesktopCloudBridge
   readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: DesktopClipboard): Promise<DesktopResult> }
   readonly version: 1

@@ -303,6 +303,13 @@ contextBridge.exposeInMainWorld(
       restore: (value) => invoke('workspace-restore', value),
       reveal: () => invoke('workspace-reveal'),
     }),
+    // Documents opened from a disk file. The host owns the path; the renderer
+    // only names the document it adopted.
+    source: Object.freeze({
+      save: value => invoke('source-save', value),
+      open: value => invoke('source-open', value),
+      reveal: value => invoke('source-reveal', value),
+    }),
     cloud: Object.freeze({
       status: () => invoke('cloud-status'),
       configure: value => invoke('cloud-configure', value),
@@ -469,7 +476,7 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'export-all-assets', 'export-frames-pdf', 'export-png', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',
           'align-left-in-frame', 'align-horizontal-center-in-frame', 'align-right-in-frame', 'align-top-in-frame', 'align-vertical-center-in-frame', 'align-bottom-in-frame', 'graphic-selection',
           'fit-frame-content', 'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',

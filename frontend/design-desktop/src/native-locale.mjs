@@ -1,6 +1,6 @@
 /** Presentation only. Never translate authored names, paths, command IDs or diagnostic codes. */
 const menuLabels = {
-  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Save': '保存', 'Duplicate document': '复制文档',
+  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…', 'Open Pending Finder File': '打开等待中的 Finder 文件', 'Open Pending External File': '打开等待中的外部文件',
   'Select All Including Locked and Hidden': '选择包括锁定和隐藏的全部项目',
   'Select All Frames and Graphics': '选择所有画框和图形', 'Select Next': '选择下一项', 'Select Previous': '选择上一项',

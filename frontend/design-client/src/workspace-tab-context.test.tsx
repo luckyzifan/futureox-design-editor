@@ -107,9 +107,34 @@ test('Sketch document rows use the same tab menu and keep Ctrl+Tab', async () =>
   const row = document.querySelector<HTMLElement>('.workspace-tab')!
   await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 12, clientY: 40, button: 2 })) })
   expect(document.querySelector('.document-tab-menu [data-menu-command="duplicate-document"]')).toBeTruthy()
+  // The sketch document list is not a tab strip.
+  expect(document.querySelector('.document-tab-menu [data-menu-command="close-other-tabs"]')!.textContent).toBe('关闭其他文档')
   calls = []
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
   })
   expect(calls).toEqual(['switch:beta-document'])
+})
+
+test('a tab opened from disk offers revert and source reveal without exposing a path', async () => {
+  const fake = session() as DesktopSession & { revealSource: (id: string) => Promise<boolean>; revert: () => Promise<boolean> }
+  const revealSource = vi.fn(async () => true)
+  const revert = vi.fn(async () => true)
+  Object.assign(fake, { revealSource, revert, sourceNameFor: (id: string) => id === tabs[0].id ? 'Disk.fd' : undefined })
+  await act(async () => { root.render(<WorkspaceTabs session={fake} activeId={tabs[0].id} editor={editor} />) })
+  const rows = () => [...document.querySelectorAll<HTMLElement>('.workspace-tab')]
+  await act(async () => { rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 })) })
+  const menu = document.querySelector<HTMLElement>('.document-tab-menu')!
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(
+    ['关闭', '关闭其他标签', '重命名', '复制文档', '恢复到上次保存的版本', '在访达中显示源文件', '在访达中显示工作区目录'])
+  await act(async () => { menu.querySelector<HTMLButtonElement>('[data-menu-command="revert-source"]')!.click() })
+  expect(revert).toHaveBeenCalledTimes(1)
+  // The unbound tab keeps only the workspace library actions.
+  await act(async () => { rows()[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 })) })
+  const other = document.querySelector<HTMLElement>('.document-tab-menu')!
+  expect(other.querySelector('[data-menu-command="revert-source"]')).toBeNull()
+  expect(other.querySelector('[data-menu-command="reveal-source"]')).toBeNull()
+  await act(async () => { rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 })) })
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-menu-command="reveal-source"]')!.click() })
+  expect(revealSource).toHaveBeenCalledWith(tabs[0].id)
 })

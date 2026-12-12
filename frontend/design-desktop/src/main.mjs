@@ -425,6 +425,27 @@ async function lookup(handle, metadataOnly = false) {
 function cancelled() {
   return { status: 'cancelled' }
 }
+async function sourceTarget(handle) {
+  const target = validHandle(handle) && grants.get(handle)
+  if (!target?.accepted) throw Object.assign(new Error('No accepted source file'), { code: 'SOURCE_UNAVAILABLE' })
+  const location = { path: target.path }
+  if (target.directoryHandle) location.directoryId = (await directoryGrants.lookup(target.directoryHandle)).directoryId
+  return { target, location }
+}
+function admitDocumentBytes({ documentJson, documentDeflate }) {
+  if (documentDeflate === undefined) {
+    const bytes = typeof documentJson === 'string' ? Buffer.byteLength(documentJson, 'utf8') : Infinity
+    if (bytes > DOCUMENT_BYTE_LIMIT)
+      throw new Error('Document exceeds the available document working-memory allowance')
+    if (bytes < SQLITE_OFFTHREAD_BYTES) return documentFromString(documentJson)
+    return undefined
+  }
+  if (documentJson !== undefined || !(documentDeflate instanceof Uint8Array) ||
+      !documentDeflate.byteLength || documentDeflate.byteLength > DOCUMENT_BYTE_LIMIT) {
+    throw new Error('Invalid compressed document')
+  }
+  return undefined
+}
 function requireFd(filePath) {
   if (formatForNativePath(filePath) !== 'fd') {
     throw new Error('Choose a .fd file')
@@ -1344,6 +1365,7 @@ register('document-accept', async (value) => {
     }
     delete target.pendingPath
   }
+  target.accepted = true
   noteRecent(target.path)
   return { status: 'ok' }
 })
@@ -1353,18 +1375,7 @@ register('save', async (value) => {
     throw new Error('Invalid save mode')
   if (params.handle !== undefined && !validHandle(params.handle))
     throw new Error('Invalid file handle')
-  const useOffthreadDeflate = params.documentDeflate !== undefined
-  let eagerDocument
-  if (!useOffthreadDeflate) {
-    const bytes = typeof params.documentJson === 'string' ? Buffer.byteLength(params.documentJson, 'utf8') : Infinity
-    if (bytes > DOCUMENT_BYTE_LIMIT)
-      throw new Error('Document exceeds the available document working-memory allowance')
-    if (bytes < SQLITE_OFFTHREAD_BYTES)
-      eagerDocument = documentFromString(params.documentJson)
-  } else if (params.documentJson !== undefined || !(params.documentDeflate instanceof Uint8Array) ||
-      !params.documentDeflate.byteLength || params.documentDeflate.byteLength > DOCUMENT_BYTE_LIMIT) {
-    throw new Error('Invalid compressed document')
-  }
+  const eagerDocument = admitDocumentBytes(params)
   let target = params.handle ? await lookup(params.handle, params.saveAs === true) : null
   const sourcePath = target?.sourcePath
   let handle = params.handle
@@ -1409,6 +1420,7 @@ register('save', async (value) => {
     : await requestDocumentWrite('save', params, saveParams)
   if (handle) grants.set(handle, { ...target, path: saved.path, hash: saved.hash })
   else handle = grant(saved.path, saved.hash, undefined, undefined, sourcePath ?? null)
+  grants.get(handle).accepted = true
   activeHandle = handle
   noteRecent(saved.path)
   return {
@@ -1418,6 +1430,44 @@ register('save', async (value) => {
     ...(saved.warning ? { warning: saved.warning } : {}),
   }
 })
+// Explicit Save writes the current document back to the disk file it was
+// opened from. The sidecar still owns byte admission and atomic replacement;
+// the expected hash makes an external change a conflict instead of an
+// overwrite, and a failed write is reported rather than counted as saved.
+register('source-save', async (value) => {
+  const params = record(value, ['handle', 'documentJson', 'documentDeflate'])
+  const { target, location } = await sourceTarget(params.handle)
+  const eagerDocument = admitDocumentBytes(params)
+  const saved = eagerDocument !== undefined
+    ? await backend.request('save', { ...location, expectedHash: target.hash, document: eagerDocument })
+    : await requestDocumentWrite('save', params, { ...location, expectedHash: target.hash })
+  target.hash = saved.hash
+  noteRecent(saved.path)
+  return {
+    status: 'ok',
+    displayName: path.basename(target.path),
+    hash: saved.hash,
+    ...(saved.warning ? { warning: saved.warning } : {}),
+  }
+})
+// Revert to Saved reloads the bound disk file through the same admission path
+// as opening. The canvas only replaces itself after this read succeeds.
+register('source-open', async (value) => {
+  const { handle } = record(value, ['handle'])
+  const { target, location } = await sourceTarget(handle)
+  const opened = await backend.request('open', location)
+  const documentJson = publishedDocumentJson(opened)
+  // A failed or cancelled adoption must keep the previous save's conflict baseline.
+  const fresh = grant(target.path, opened.hash, target.directoryHandle, undefined, target.sourcePath)
+  return { status: 'ok', handle: fresh, displayName: path.basename(target.path), documentJson }
+})
+register('source-reveal', async (value) => {
+  const { handle } = record(value, ['handle'])
+  const { target } = await sourceTarget(handle)
+  try { shell.showItemInFolder(target.path) }
+  catch { throw Object.assign(new Error('Could not reveal the source file'), { code: 'SOURCE_REVEAL_FAILED' }) }
+  return { status: 'ok' }
+}, false)
 // Panel FD and ZIP exports. This does not adopt the file, grant a path, or
 // widen the blob allowlist. The native dialog is the only destination.
 // Run outside the document exclusive lock so an open export save dialog never
@@ -2002,6 +2052,7 @@ async function buildWindow() {
             ...(interfaceMode === 'sketch' ? [
               { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendCommand('save') },
               { label: 'Duplicate document', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendCommand('duplicate-document') },
+              { label: 'Revert to Saved', click: () => sendCommand('revert') },
             ] : []),
             { label: 'Export design copy (.fd)…', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Alt+Shift+S' : 'CmdOrCtrl+Shift+S', click: () => sendCommand('saveAs') },
             { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },

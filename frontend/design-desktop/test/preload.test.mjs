@@ -62,6 +62,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'rendererReady',
       'workspace',
       'workspaceRoot',
+      'source',
       'live',
       'clipboard',
       'cloud',
@@ -479,6 +480,15 @@ test('workspace, font and clipboard APIs are frozen fixed-method bridges', async
   await api.fonts.read({id:'font'}); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-read', {id:'font'}])
   await api.workspace.reveal('/tmp/secret')
   assert.deepEqual(calls.at(-1), ['design-desktop:workspace-reveal', undefined])
+  assert.equal(Object.isFrozen(api.source), true)
+  assert.deepEqual(Object.keys(api.source).sort(), ['open', 'reveal', 'save'])
+  const sourceSave = { id: 'document', documentJson: '{"name":"draft"}' }
+  await api.source.save(sourceSave)
+  assert.deepEqual(calls.at(-1), ['design-desktop:source-save', sourceSave])
+  await api.source.open({ id: 'document' })
+  assert.deepEqual(calls.at(-1), ['design-desktop:source-open', { id: 'document' }])
+  await api.source.reveal({ id: 'document' })
+  assert.deepEqual(calls.at(-1), ['design-desktop:source-reveal', { id: 'document' }])
   await api.performTextCommand('copy'); assert.deepEqual(calls.at(-1), ['design-desktop:text-command', 'copy'])
 })
 

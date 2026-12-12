@@ -664,6 +664,7 @@ const phrases: Record<string, string> = {
   "请先打开画布，再导入图片": "Open a canvas before importing an image",
   "请先结束拖动，或按 Esc 取消": "Finish dragging, or press Esc to cancel",
   "请先完成拖动，或按 Esc 取消后保存": "Finish dragging, or press Esc to cancel, before saving",
+  "请先完成拖动，或按 Esc 取消后恢复": "Finish dragging, or press Esc to cancel, before reverting",
   "请先完成拖动，或按 Esc 取消后切换文档": "Finish dragging, or press Esc to cancel, before switching documents",
   "请先选择矢量，再点击封闭区域": "Select a vector, then click a closed region",
   "请先选择一条连续路径": "Select one continuous path first",

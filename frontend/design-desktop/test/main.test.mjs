@@ -281,6 +281,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
           hash: state.documents.has(params.path) ? 'existing-hash' : null,
         }
       if (method === 'save') {
+        if (state.saveFailure) throw Object.assign(new Error('changed on disk'), { code: state.saveFailure })
         state.documents.set(params.path, params.document)
         return { path: params.path, hash: 'saved-hash' }
       }
@@ -620,6 +621,53 @@ test('Save As confirms the normalized existing .fd target and Cancel performs no
     await state.dispose()
   }
 })
+test('source Save, Revert and reveal resolve only the accepted disk file and fail closed', async () => {
+  const state = await host()
+  try {
+    state.documents.set('/tmp/project.fd', { old: true })
+    // A file capability must come from an accepted native open.
+    const unknown = '00000000-0000-4000-8000-000000000001'
+    assert.equal((await state.invoke('source-save', { handle: unknown, documentJson: '{"name":"x"}' })).code, 'SOURCE_UNAVAILABLE')
+    assert.equal((await state.invoke('source-open', { handle: unknown })).code, 'SOURCE_UNAVAILABLE')
+    assert.equal((await state.invoke('source-reveal', { handle: unknown })).code, 'SOURCE_UNAVAILABLE')
+
+    state.open.push({ canceled: false, filePaths: ['/tmp/project.fd'] })
+    const opened = await state.invoke('open')
+    assert.equal((await state.invoke('source-reveal', { handle: opened.handle })).code, 'SOURCE_UNAVAILABLE')
+    assert.equal((await state.invoke('document-accept', { handle: opened.handle })).status, 'ok')
+
+    const saved = await state.invoke('source-save', { handle: opened.handle, documentJson: '{"name":"disk"}' })
+    assert.equal(saved.status, 'ok')
+    assert.equal(saved.displayName, 'project.fd')
+    const write = state.requests.findLast(request => request.method === 'save')
+    assert.equal(write.params.path, '/tmp/project.fd')
+    assert.equal(write.params.expectedHash, 'opened-hash')
+    assert.deepEqual(state.documents.get('/tmp/project.fd'), { name: 'disk' })
+    // Explicit Save writes in place; it never opens a destination dialog.
+    assert.equal(state.save.length, 0)
+
+    state.openedDocument = { name: 'on disk' }
+    const reverted = await state.invoke('source-open', { handle: opened.handle })
+    assert.equal(reverted.status, 'ok')
+    assert.equal(JSON.parse(reverted.documentJson).name, 'on disk')
+    assert.notEqual(reverted.handle, opened.handle)
+    assert.equal((await state.invoke('source-reveal', { handle: reverted.handle })).code, 'SOURCE_UNAVAILABLE')
+
+    await state.invoke('source-reveal', { handle: opened.handle })
+    assert.deepEqual(state.revealed, ['/tmp/project.fd'])
+
+    // Renderers cannot add a path to either request.
+    assert.equal((await state.invoke('source-save', { handle: opened.handle, path: '/tmp/evil.fd', documentJson: '{}' })).status, 'error')
+
+    // A file changed outside the app is a reported conflict, not a write.
+    state.saveFailure = 'CONFLICT'
+    const conflicted = await state.invoke('source-save', { handle: opened.handle, documentJson: '{"name":"later"}' })
+    assert.equal(conflicted.status, 'conflict')
+    assert.equal(conflicted.code, 'CONFLICT')
+    assert.deepEqual(state.documents.get('/tmp/project.fd'), { name: 'disk' })
+  } finally { await state.dispose() }
+})
+
 test('native file opening publishes the same document across the off-thread decode boundary', async () => {
   const state = await host()
   try {
