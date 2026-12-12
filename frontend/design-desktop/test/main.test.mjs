@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, displays, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, tileFrameBudget, customRendererRoot = false, displays, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -22,6 +22,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     root,
     gpuWorkingBudget,
     gpuStartupMemory,
+    tileFrameBudget,
     handlers: new Map(),
     open: [],
     save: [],
@@ -103,6 +104,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     }
     setDocumentEdited() {}
     setBackgroundColor(color) { this.backgroundColor = color }
+    getBounds() { return this.bounds }
     getNormalBounds() { return this.bounds }
     getMinimumSize() { return this.minimum || [this.options.minWidth, this.options.minHeight] }
     setMinimumSize(width, height) { this.minimum = [width, height] }
@@ -153,7 +155,20 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   }
   const screen = new EventEmitter()
   state.displays = displays ?? [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
-  Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
+  Object.assign(screen, {
+    getAllDisplays: () => state.displays,
+    getPrimaryDisplay: () => state.displays[0],
+    // Nearest-display semantics reduced to "the rect center's display"; the
+    // refresh-rate push only needs the owning display's identity.
+    getDisplayMatching: bounds => {
+      const centerX = bounds.x + bounds.width / 2, centerY = bounds.y + bounds.height / 2
+      return state.displays.find(display => {
+        const area = display.workArea ?? display.bounds
+        return area !== undefined && centerX >= area.x && centerX < area.x + area.width &&
+          centerY >= area.y && centerY < area.y + area.height
+      }) ?? state.displays[0]
+    },
+  })
   state.screen = screen
   const nativeTheme = Object.assign(new EventEmitter(), {
     shouldUseDarkColors: false,
@@ -294,6 +309,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   source = source.replace("from './document-capacity.mjs'", `from ${JSON.stringify(new URL('../src/document-capacity.mjs', import.meta.url).href)}`)
   source = source.replace("from './gpu-working-budget.mjs'", `from ${JSON.stringify(new URL('../src/gpu-working-budget.mjs', import.meta.url).href)}`)
   source = source.replace('process.env.CORE_GPU_WORKING_BUDGET_MIB', `globalThis[${JSON.stringify(key)}].gpuWorkingBudget`)
+  source = source.replace('process.env.CORE_TILE_FRAME_BUDGET_MS', `globalThis[${JSON.stringify(key)}].tileFrameBudget`)
   source = source.replace('arch: process.arch, ...STARTUP_MEMORY', `arch: 'arm64', ...globalThis[${JSON.stringify(key)}].gpuStartupMemory`)
   source = source.replace("from './keyboard-shortcuts.mjs'", `from ${JSON.stringify(new URL('../src/keyboard-shortcuts.mjs', import.meta.url).href)}`)
   source = source.replace("from './figma-mcp-host.mjs'", `from ${JSON.stringify(new URL('../src/figma-mcp-host.mjs', import.meta.url).href)}`)
@@ -436,6 +452,68 @@ test('host forwards only the primary display capability Electron actually report
     const arguments_ = unreported.window.options.webPreferences.additionalArguments
     assert.equal(arguments_.some(value => value.startsWith('--desktop-display-')), false)
   } finally { await unreported.dispose() }
+})
+
+test('host forwards the launch display frequency and a validated tile frame budget', async () => {
+  const reported = await host({
+    displays: [{ id: 1, displayFrequency: 60, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+    tileFrameBudget: '8',
+  })
+  try {
+    const arguments_ = reported.window.options.webPreferences.additionalArguments
+    assert.ok(arguments_.includes('--desktop-display-frequency=60'))
+    assert.ok(arguments_.includes('--core-tile-frame-budget-ms=8'))
+  } finally { await reported.dispose() }
+  const unreported = await host({ tileFrameBudget: 'auto' })
+  try {
+    const arguments_ = unreported.window.options.webPreferences.additionalArguments
+    assert.equal(arguments_.some(value => value.startsWith('--desktop-display-frequency')), false)
+    assert.equal(arguments_.some(value => value.startsWith('--core-tile-frame-budget-ms')), false)
+  } finally { await unreported.dispose() }
+  const unknownFrequency = await host({
+    displays: [{ id: 1, displayFrequency: 0, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+  })
+  try {
+    assert.equal(unknownFrequency.window.options.webPreferences.additionalArguments
+      .some(value => value.startsWith('--desktop-display-frequency')), false)
+  } finally { await unknownFrequency.dispose() }
+})
+
+test('invalid tile frame budget launch values reject instead of clamping', async () => {
+  for (const value of ['', '0', '35', '08', '+8', '8.0', ' auto', 'auto '])
+    await assert.rejects(host({ tileFrameBudget: value }), /CORE_TILE_FRAME_BUDGET_MS.*1.*34/)
+})
+
+test('the window display frequency is re-reported on cross-display moves and metric changes', async () => {
+  const state = await host({
+    displays: [
+      { id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } },
+      { id: 2, displayFrequency: 120, workArea: { x: 1728, y: 0, width: 1728, height: 1117 } },
+    ],
+  })
+  try {
+    const sent = () => state.sent.filter(([channel]) => channel === 'design-desktop:display-frequency')
+    // A move inside the frequency-less primary display reports nothing.
+    state.window.emit('move')
+    assert.deepEqual(sent(), [])
+    // Dragging onto the 120 Hz display pushes exactly one validated update.
+    state.window.setBounds({ x: 1800, y: 0, width: 1280, height: 800 })
+    state.window.emit('move')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120]])
+    // An unchanged display stays silent.
+    state.window.emit('move')
+    assert.equal(sent().length, 1)
+    // A display metric change (e.g. a refresh-rate switch) re-reports.
+    state.displays[1].displayFrequency = 144
+    state.screen.emit('display-metrics-changed')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120], ['design-desktop:display-frequency', 144]])
+    // A new renderer always receives the current frequency, including on reload.
+    state.displays[1].displayFrequency = 120
+    state.window.webContents.emit('did-finish-load')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 120])
+    state.window.webContents.emit('did-finish-load')
+    assert.deepEqual(sent().slice(2), Array(2).fill(['design-desktop:display-frequency', 120]))
+  } finally { await state.dispose() }
 })
 
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
@@ -1477,6 +1555,7 @@ test('workspace startup explicitly chooses original default, proves both SQLite 
     // created or stopped before the persistent one.
     assert.equal(state.startupStopCalls, 0)
     assert.equal(state.backends.length, 1)
+    assert.equal(state.backends[0].startupTimeoutMs, 150_000)
     assert.equal(state.backends.at(-1).workspaceDb, path.join(state.root, 'workspace-v1.sqlite3'))
     assert.equal(state.backends.at(-1).catalogDb, path.join(state.root, 'catalog-v1.sqlite3'))
     assert.equal((await state.invoke('workspace-root-status')).isDefault, true)

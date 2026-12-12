@@ -238,6 +238,7 @@ export function FigmaFontPicker({
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<FontFilterTab>('all')
   const [busy, setBusy] = useState(false)
+  const [catalogPending, setCatalogPending] = useState(false)
   const [status, setStatus] = useState<PropertyStatus>('')
   const [highlightIndex, setHighlightIndex] = useState(0)
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_RENDER_COUNT)
@@ -250,17 +251,25 @@ export function FigmaFontPicker({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const [owner] = useState(() => new ImportOwner())
+  const [catalogOwner] = useState(() => new ImportOwner())
+  const cancelCatalog = useCallback(() => {
+    catalogOwner.invalidate()
+    setCatalogPending(false)
+    setStatus('')
+  }, [catalogOwner])
 
   useEffect(() => {
     owner.activate()
-    return () => owner.dispose()
-  }, [owner])
+    catalogOwner.activate()
+    return () => { owner.dispose(); catalogOwner.dispose() }
+  }, [owner, catalogOwner])
 
   const session = useSyncExternalStore(editor.subscribe, () => editor.sessionGeneration)
   useEffect(() => {
     owner.invalidate()
+    cancelCatalog()
     setBusy(false)
-  }, [owner, editor, session])
+  }, [owner, editor, session, cancelCatalog])
 
   const mergedFonts = useMemo(
     () => ({ ...(docFonts ?? {}), ...(draftFonts ?? {}) }),
@@ -310,8 +319,8 @@ export function FigmaFontPicker({
     async (forceRefresh = false) => {
       if (!hasLocalSupport) return
       if (!forceRefresh && localFonts.length > 0) return
-      const request = owner.begin(editor)
-      setBusy(true)
+      const request = catalogOwner.begin(editor)
+      setCatalogPending(true)
       setStatus('正在读取本机字体…')
       try {
         if (native) {
@@ -348,11 +357,11 @@ export function FigmaFontPicker({
       } catch (err) {
         if (request.isCurrent()) setStatus(localErrorStatus(err))
       } finally {
-        if (request.isCurrent()) setBusy(false)
+        if (request.isCurrent()) setCatalogPending(false)
         request.finish()
       }
     },
-    [editor, hasLocalSupport, localFonts.length, native, owner],
+    [editor, hasLocalSupport, localFonts.length, native, catalogOwner],
   )
 
   const updatePopoverPosition = useCallback(() => {
@@ -393,11 +402,12 @@ export function FigmaFontPicker({
     if (isElectronFonts && localFonts.length === 0) {
       void loadLocalCatalog(false)
     }
-  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, variant])
+  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, onBeforeOpen, variant])
 
   const closePopover = useCallback(
     (restore = true) => {
       owner.invalidate()
+      cancelCatalog()
       setBusy(false)
       setDraggingFiles(false)
       setOpen(false)
@@ -406,7 +416,7 @@ export function FigmaFontPicker({
         else triggerRef.current?.focus({ preventScroll: true })
       }
     },
-    [onRestoreFocus, owner],
+    [onRestoreFocus, owner, cancelCatalog],
   )
 
   const lastSignal = useRef(openSignal)
@@ -463,14 +473,15 @@ export function FigmaFontPicker({
 
   const selectFamily = async (family: UnifiedFontFamily) => {
     const chosenStyle = pickBestStyleInFamily(family, activeWeight, activeItalic)
-    if (!chosenStyle) return
+    if (!chosenStyle || busy) return
+    cancelCatalog()
     const request = owner.begin(editor)
     setBusy(true)
     try {
       const resolved = await resolveFontStyleResource(chosenStyle, request, mergedFonts)
       request.assertCurrent()
       await onSelectResolved(resolved)
-      closePopover(true)
+      if (request.isCurrent()) closePopover(true)
     } catch (err) {
       if (request.isCurrent()) setStatus(localErrorStatus(err))
     } finally {
@@ -525,6 +536,8 @@ export function FigmaFontPicker({
     event.preventDefault()
     event.stopPropagation()
     setDraggingFiles(false)
+    if (busy) return
+    cancelCatalog()
     const dropped = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
       /\.(ttf|otf|ttc|otc)$/i.test(f.name),
     )
@@ -628,12 +641,15 @@ export function FigmaFontPicker({
             type="button"
             role="tab"
             aria-selected={tab === key}
+            disabled={busy}
             className={`figma-font-tab${tab === key ? ' is-active' : ''}`}
             onClick={() => {
+              if (tab === key) return
+              cancelCatalog()
               setTab(key)
               setHighlightIndex(0)
               setVisibleLimit(INITIAL_RENDER_COUNT)
-              if (key === 'local' && localFonts.length === 0) {
+              if ((key === 'local' || (key === 'all' && isElectronFonts)) && localFonts.length === 0) {
                 void loadLocalCatalog(false)
               }
             }}
@@ -647,7 +663,7 @@ export function FigmaFontPicker({
             className="figma-font-icon-btn figma-font-refresh-btn"
             title={localFonts.length > 0 ? tr('刷新本机字体') : tr('读取本机字体')}
             aria-label={localFonts.length > 0 ? tr('刷新本机字体') : tr('读取本机字体')}
-            disabled={busy}
+            disabled={busy || catalogPending}
             onClick={() => void loadLocalCatalog(true)}
           >
             ↻
@@ -658,7 +674,7 @@ export function FigmaFontPicker({
       {hasLocalSupport && !isElectronFonts && localFonts.length === 0 && (
         <div className="figma-font-local-banner">
           <span>{tr('授权读取电脑已安装字体')}</span>
-          <button type="button" disabled={busy} onClick={() => void loadLocalCatalog(true)}>
+          <button type="button" disabled={busy || catalogPending} onClick={() => void loadLocalCatalog(true)}>
             {tr('读取本机字体')}
           </button>
         </div>
@@ -757,7 +773,8 @@ export function FigmaFontPicker({
           onChange={async (e) => {
             const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : []
             e.currentTarget.value = ''
-            if (files.length === 0) return
+            if (files.length === 0 || busy) return
+            cancelCatalog()
             setBusy(true)
             try {
               await onImportFiles(files)

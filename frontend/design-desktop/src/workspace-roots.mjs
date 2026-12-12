@@ -53,6 +53,15 @@ async function atomicJson(filename, value) {
 
 export function workspaceRootError(error) {
   const code = typeof error?.code === 'string' ? error.code : 'WORKSPACE_ROOT_INVALID'
+  if (code === 'BACKEND_TIMEOUT')
+    return { status: 'error', code, message: '工作区检查超时。大型工作区在系统繁忙时可能需要更久，可重试。原工作区与设计已保留。' }
+  if (code === 'WORKSPACE_PROBE_CANCELLED')
+    return { status: 'error', code, message: '已取消工作区检查，原工作区与设计已保留。' }
+  if (['EACCES', 'EPERM', 'EROFS'].includes(code))
+    return { status: 'error', code, message: '无法读写工作区，请检查目录权限。原工作区与设计已保留。' }
+  if (['WORKSPACE_CORRUPT', 'CATALOG_CORRUPT', 'WORKSPACE_UNAVAILABLE', 'CATALOG_UNAVAILABLE',
+    'WORKSPACE_FUTURE_SCHEMA', 'WORKSPACE_MIGRATION', 'WORKSPACE_INVALID'].includes(code))
+    return { status: 'error', code, message: '工作区数据库未通过打开或版本检查。原工作区与设计已保留。' }
   return { status: 'error', code, message: code === 'WORKSPACE_ROOT_PEERS'
     ? '请先关闭其他本机窗口，再切换工作区。'
     : code === 'WORKSPACE_ROOT_STALE' ? '所选目录已变化，请重新选择。当前工作区未切换。'
@@ -133,7 +142,7 @@ export class WorkspaceRoots {
         try {
           const header = Buffer.alloc(16)
           const { bytesRead } = await fd.read(header, 0, 16, 0)
-          if (bytesRead !== 16 || header.toString('utf8') !== 'SQLite format 3\0') throw failure()
+          if (bytesRead !== 16 || header.toString('utf8') !== 'SQLite format 3\0') throw failure('WORKSPACE_INVALID')
         } finally { await fd.close() }
       }
       for (const suffix of ['-wal', '-shm', '-journal']) await regularFile(`${filename}${suffix}`)
@@ -162,13 +171,56 @@ export class WorkspaceRoots {
     const selection = await (window ? this.dialog.showOpenDialog(window, options) : this.dialog.showOpenDialog(options))
     return selection.canceled || selection.filePaths.length !== 1 ? undefined : selection.filePaths[0]
   }
-  async startup({ isolated = false, openStores = this.probe } = {}) {
+  async probeStartup(root, openStores = (config, signal) => this.probe(config, signal)) {
+    for (;;) {
+      // A retry is a new admission, including the saved directory identity.
+      await this.verify(root)
+      const controller = new AbortController()
+      let discard
+      const result = Promise.resolve().then(() => openStores(this.config(root), controller.signal))
+        .then(release => { discard = release; return null }, error => error ?? failure())
+      let timer, outcome
+      try {
+        const slow = Symbol('slow')
+        outcome = await Promise.race([result, new Promise(resolve => {
+          timer = setTimeout(() => resolve(slow), 15_000)
+        })])
+        if (outcome === slow) {
+          // On macOS a parentless native dialog must be dismissed by the
+          // user. Keep its text valid even if verification finishes meanwhile.
+          const choice = await this.dialog.showMessageBox({
+            type: 'info', title: '正在打开本地工作区',
+            message: '工作区检查已用时 15 秒。大型数据库可能需要更久。',
+            detail: '正在检查本地数据库和目录。首次启动响应最多等待 150 秒，取消不会切换工作区。',
+            buttons: ['继续', '取消检查'], defaultId: 0, cancelId: 1, noLink: true,
+          })
+          if (choice.response !== 0) controller.abort()
+          outcome = await result
+          if (controller.signal.aborted && outcome?.code !== 'WORKSPACE_ROOT_BUSY') throw failure('WORKSPACE_PROBE_CANCELLED')
+        }
+      } finally {
+        clearTimeout(timer)
+        if (typeof outcome === 'symbol') { controller.abort(); await result }
+        // The store may have finished opening while the slow-start dialog
+        // waited for a choice. A cancelled or failed dialog cannot adopt it.
+        if (controller.signal.aborted && typeof discard === 'function') await discard()
+      }
+      if (outcome === null) return discard
+      if (outcome?.code !== 'BACKEND_TIMEOUT') throw outcome
+      const retry = await this.dialog.showMessageBox({
+        type: 'warning', title: '工作区检查超时', message: workspaceRootError(outcome).message,
+        buttons: ['重试', '返回选择'], defaultId: 0, cancelId: 1, noLink: true,
+      })
+      if (retry.response !== 0) throw outcome
+    }
+  }
+  async startup({ isolated = false, openStores } = {}) {
     await this.initialize()
     if (isolated) { this.current = await this.prepare(); return this.current }
     // The host may keep the verified sidecar for this session. Release it if
     // the directory changes during the open or the selection cannot be saved.
     const accept = async (root, remember) => {
-      const discard = await openStores(this.config(root))
+      const discard = await this.probeStartup(root, openStores)
       try {
         await this.verify(root)
         if (remember) await this.persist(root)
@@ -214,7 +266,8 @@ export class WorkspaceRoots {
         return await accept(root, true)
       } catch (error) {
         warning = workspaceRootError(error).message
-        await this.dialog.showMessageBox({ type: 'error', title: '工作区未打开', message: warning, buttons: ['重新选择'], noLink: true })
+        if (!['BACKEND_TIMEOUT', 'WORKSPACE_PROBE_CANCELLED'].includes(error?.code))
+          await this.dialog.showMessageBox({ type: 'error', title: '工作区未打开', message: warning, buttons: ['重新选择'], noLink: true })
       }
     }
   }

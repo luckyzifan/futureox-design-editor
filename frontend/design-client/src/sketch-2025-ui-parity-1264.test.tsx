@@ -221,7 +221,7 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     // Verify Sketch 2025.1.3 slide-from-right/left/bottom/top labels and values.
     const animOptions = [...animSelect.options].map(opt => [opt.value, opt.textContent])
     expect(animOptions).toEqual([
-      ['none', '无'],
+      ['none', '即时'],
       ['smart', '智能动画'],
       ['dissolve', '叠化'],
       ['slide-right', '从右侧滑入'],

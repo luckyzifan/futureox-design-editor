@@ -296,19 +296,83 @@ export class TileFillScheduler {
   }
 }
 
-/** Product-default budget options: Figma values, optionally pinned by the
- * host through the house localStorage pattern (read per scheduler; storage is
- * optional and absent in non-browser hosts). */
-export function tileFrameBudgetOptionsFromHost(): TileFrameBudgetOptions {
-  let timeBudgetMs: number | undefined,
-    tileRenderBudget: number | undefined
-  try {
-    const ms = Number(localStorage.getItem('forma.render.tileFrameMs'))
-    if (Number.isFinite(ms) && ms > 0) timeBudgetMs = ms
-    const tiles = Number(localStorage.getItem('forma.render.tileFrameTiles'))
-    if (Number.isSafeInteger(tiles) && tiles > 0) tileRenderBudget = tiles
-  } catch {
-    /* Storage is optional; Figma defaults apply. */
-  }
-  return { timeBudgetMs, tileRenderBudget }
+/** Upper clamp for the host prefetch-rim width: the plan limit (<= 256 tiles)
+ * already bounds how much of a wider rim can ever be scheduled; the clamp only
+ * keeps address enumeration bounded. */
+export const MAX_TILE_PREFETCH_RINGS = 4
+
+/** Tile schedule budgets are execution policy: they come only from trusted
+ * host configuration (desktop launch arguments and the host's validated
+ * display-frequency push). Renderer storage, documents and callers can never
+ * supply or widen one, and web hosts without a bridge keep the exact product
+ * defaults. */
+export type TileSchedulePolicy = Readonly<{
+  /** Integer refresh rate (Hz) of the display owning the editor window, as
+   * reported by the desktop host. Absent keeps the product default. */
+  displayFrequencyHz?: number
+  /** Host launch pin fixing the derived frame time budget (A/B measurement
+   * only). The host bounds it to a whole number of milliseconds. */
+  tileFrameBudgetMs?: number
+  /** Whole prefetch-rim rings per plan (0 = the exact pre-rim plan). Absent
+   * keeps the viewport-height Figma default; no host supplies it yet. */
+  tilePrefetchRings?: number
+}>
+
+export const MIN_DISPLAY_FREQUENCY_HZ = 1
+export const MAX_DISPLAY_FREQUENCY_HZ = 1000
+
+export function validDisplayFrequencyHz(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) &&
+    value >= MIN_DISPLAY_FREQUENCY_HZ && value <= MAX_DISPLAY_FREQUENCY_HZ
+}
+
+export const MIN_TILE_FRAME_BUDGET_MS = 1
+export const MAX_TILE_FRAME_BUDGET_MS = 34
+
+/** Fail-closed policy construction: a malformed host value rejects the launch
+ * policy instead of silently degrading to defaults (mirrors
+ * createRenderPolicy's GPU budget admission). */
+export function createTileSchedulePolicy(values: {
+  displayFrequencyHz?: unknown
+  tileFrameBudgetMs?: unknown
+  tilePrefetchRings?: unknown
+} = {}): TileSchedulePolicy {
+  // Bridge payloads are unknown until admitted; each field narrows to number
+  // or is rejected below (null fails the undefined shortcut into the checks).
+  const displayFrequencyHz = values.displayFrequencyHz as number | undefined
+  const tileFrameBudgetMs = values.tileFrameBudgetMs as number | undefined
+  const tilePrefetchRings = values.tilePrefetchRings as number | undefined
+  if (displayFrequencyHz !== undefined && !validDisplayFrequencyHz(displayFrequencyHz))
+    throw new Error('Invalid display frequency; expected an integer from 1 to 1000 Hz')
+  if (tileFrameBudgetMs !== undefined && (!Number.isSafeInteger(tileFrameBudgetMs) ||
+      tileFrameBudgetMs < MIN_TILE_FRAME_BUDGET_MS || tileFrameBudgetMs > MAX_TILE_FRAME_BUDGET_MS))
+    throw new Error('Invalid tile frame budget; expected an integer from 1 to 34 ms')
+  if (tilePrefetchRings !== undefined && (!Number.isSafeInteger(tilePrefetchRings) ||
+      tilePrefetchRings < 0 || tilePrefetchRings > MAX_TILE_PREFETCH_RINGS))
+    throw new Error(`Invalid tile prefetch rings; expected an integer from 0 to ${MAX_TILE_PREFETCH_RINGS}`)
+  return Object.freeze({
+    ...(displayFrequencyHz === undefined ? {} : { displayFrequencyHz }),
+    ...(tileFrameBudgetMs === undefined ? {} : { tileFrameBudgetMs }),
+    ...(tilePrefetchRings === undefined ? {} : { tilePrefetchRings }),
+  })
+}
+
+/** Pure execution of the host-owned frame time budget: at most one display
+ * frame of the host-reported refresh rate, never above the 16 ms product
+ * default. 60 Hz and unknown hosts keep the product default exactly, and a
+ * host launch pin wins over the derivation for A/B measurement. */
+export function tileFrameTimeBudgetMs(policy?: TileSchedulePolicy): number {
+  const fixed = policy?.tileFrameBudgetMs
+  if (fixed !== undefined) return fixed
+  const hz = policy?.displayFrequencyHz
+  return hz === undefined || !validDisplayFrequencyHz(hz) || hz <= 60
+    ? DEFAULT_TILE_FRAME_TIME_BUDGET_MS
+    : Math.min(DEFAULT_TILE_FRAME_TIME_BUDGET_MS, 1000 / hz)
+}
+
+/** Scheduler budget options from the host policy alone. The off-screen
+ * rasterization count has no runtime source any more and stays at the product
+ * default; passing no policy reproduces the exact prior behavior. */
+export function tileFrameBudgetOptions(policy?: TileSchedulePolicy): TileFrameBudgetOptions {
+  return { timeBudgetMs: tileFrameTimeBudgetMs(policy) }
 }

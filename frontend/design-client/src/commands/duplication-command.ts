@@ -38,7 +38,7 @@ export function sketchCopyName(name: string, suffix: string) {
 /** A nested ordinary layer duplicates on its source coordinates. Frames,
  * sections, groups, symbols, instances and page-level roots keep the existing
  * +10,+10 default; the issue only establishes that nested ordinary layer rule. */
-function sketchNestedOrdinary(doc: DesignDocument, id: string, parents: ParentMap) {
+export function sketchNestedOrdinary(doc: DesignDocument, id: string, parents: ParentMap) {
   const node = doc.nodes[id], parentId = parents.get(id)
   if (!node || !parentId || !doc.nodes[parentId]) return false
   if (node.kind === 'frame' || node.kind === 'section' || node.kind === 'group' || node.kind === 'slice') return false

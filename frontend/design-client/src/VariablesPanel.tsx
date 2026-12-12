@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { DraftInput } from './DraftInput'
+import { gamutMark, paintReadout } from './color-field'
 import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
@@ -89,7 +90,7 @@ const VariableCell = memo(function VariableCell({ editor, id, variable, mode, ca
           aria-label={locale === 'en' ? `${variable.name} ${mode} curve` : `${variable.name} ${mode} 曲线`}
           value={String(value)} normalize={text => text.trim()} validate={literalValid}
           onCommit={text => change('修改变量值', doc => setVariableCell(doc, id, mode, text))} />}
-      </> : <DraftInput editor={editor} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : String(value)} validate={literalValid}
+      </> : <DraftInput editor={editor} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value)} validate={literalValid}
         normalize={text => { if (variable.kind !== 'number') return text; try { return String(parseVariableLiteral('number', text)) } catch { return text } }}
         title={tr(variable.kind === 'number' ? '支持有限小数与科学计数法；Enter 或失焦保存，Esc 取消' : variable.kind === 'color' ? '#RRGGBB 或受支持的 color()；Enter 或失焦保存，Esc 取消' : 'Enter 或失焦保存，Esc 取消')}
         onCommit={text => change('修改变量值', doc => setVariableCell(doc, id, mode, parseVariableLiteral(variable.kind, text, managed)))} />}
@@ -305,12 +306,15 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       <div className="variables-main">
         {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
           <div className="variables-collection-title"><DraftInput key={collectionId} editor={editor} aria-label={tr('重命名集合')} value={collection.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('重命名变量集合', d => renameVariableCollection(d, collectionId, value))} />
-            <label className="variables-import">{tr('导入模式')}<input type="file" accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onChange={event => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (!file) return
-              void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
-            }} /></label>
+            <label className="variables-import">
+              <span className="variables-import-trigger">{tr('导入模式')}</span>
+              <input type="file" className="sr-only" accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onChange={event => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (!file) return
+                void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
+              }} />
+            </label>
             <button type="button" onClick={() => requestRemoval({ kind: 'collection', id: collectionId })}>{tr('删除集合')}</button></div>
           <div className="variables-mode-settings">
             <label>{tr('当前模式')}<select aria-label={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} onChange={e => run('切换主题', d => setVariableMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>

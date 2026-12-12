@@ -159,14 +159,14 @@ try {
     await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('figma')
     const rightToggle = page.locator('.canvas-panel-toggle.right')
     if (await rightToggle.getAttribute('aria-expanded') === 'false') await rightToggle.click()
-    await expect(page.locator('[data-testid="figma-docked-zoom"] [data-testid="zoom-readout"]')).toBeVisible()
-    const dockedOk = await page.locator('[data-testid="figma-docked-zoom"] [data-testid="zoom-readout"]').evaluate(element => {
-      const rect = element.getBoundingClientRect()
-      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
-      return !!hit && (hit === element || element.contains(hit))
-    })
-    if (!dockedOk) failures.push(`${size.width}x${size.height} docked inspector zoom readout covered`)
-    // Collapse the right inspector to verify the floating canvas hand/zoom fallback above the bottom pill.
+    await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
+    const expanded = await measure()
+    if (!('pill' in expanded) || expanded.pill.h > 70 || expanded.zoomInInspector || !expanded.handOk || !expanded.zoomOk ||
+        [expanded.hand, expanded.zoom].some(box => {
+          const gap = expanded.pill.y - box.y - box.h
+          return gap < 4 || gap > 20 || !insideViewport(box, size.width, size.height) ||
+            box.x >= expanded.pill.x + expanded.pill.w || box.x + box.w <= expanded.pill.x
+        })) failures.push(`${size.width}x${size.height} navigation misplaced or covered with inspector open`)
     await rightToggle.click()
     await expect(rightToggle).toHaveAttribute('aria-expanded', 'false')
     await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
@@ -236,7 +236,7 @@ try {
     }
     await rightToggle.click()
     await expect(rightToggle).toHaveAttribute('aria-expanded', 'true')
-    await expect(page.locator('[data-testid="figma-docked-zoom"] [data-testid="zoom-readout"]')).toBeVisible()
+    await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
     await page.getByRole('button', { name: 'Sketch', exact: true }).click()
     await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('sketch')
     const sketch = await page.evaluate(() => {

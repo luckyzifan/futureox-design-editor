@@ -1,6 +1,6 @@
 import { ChevronRight, Layers, PanelsTopLeft } from 'lucide-react'
 import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay, setSketchOverlay } from './sketch-overlay'
-import { setSketchAnimation, setSketchTrigger } from './sketch-prototype-menu'
+import { setSketchAnimation, setSketchTrigger, sketchPrototypeLabels } from './sketch-prototype-menu'
 import { SketchScrollControls } from './SketchScrollControls'
 import { autoLinkLabel, isSketchAutoLink } from './sketch-auto-link'
 import { sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
@@ -31,11 +31,11 @@ function validTiming(raw: string, limit: number) {
 }
 
 const triggers: readonly { value: Interaction['trigger']; zh: string; en: string }[] = [
-  { value: 'click', zh: '单击时', en: 'On click' },
+  { value: 'click', ...sketchPrototypeLabels('sketch-trigger-tap') },
   { value: 'drag', zh: '拖动时', en: 'On drag' },
-  { value: 'mouse-down', zh: '按下时', en: 'Press' },
+  { value: 'mouse-down', ...sketchPrototypeLabels('sketch-trigger-press') },
   { value: 'mouse-up', zh: '鼠标松开', en: 'Mouse up' },
-  { value: 'hover', zh: '悬停时', en: 'Hover' },
+  { value: 'hover', ...sketchPrototypeLabels('sketch-trigger-hover') },
   { value: 'leave', zh: '离开时', en: 'On leave' },
   { value: 'while-hovering', zh: '悬停期间', en: 'While hovering' },
   { value: 'while-pressing', zh: '按住期间', en: 'While pressing' },
@@ -44,9 +44,9 @@ const triggers: readonly { value: Interaction['trigger']; zh: string; en: string
 ]
 
 const animations: readonly { value: PrototypeTransitionStyle | 'smart'; zh: string; en: string }[] = [
-  { value: 'none', zh: '无', en: 'None' },
-  { value: 'smart', zh: '智能动画', en: 'Smart Animate' },
-  { value: 'dissolve', zh: '叠化', en: 'Dissolve' },
+  { value: 'none', ...sketchPrototypeLabels('sketch-animation-instant') },
+  { value: 'smart', ...sketchPrototypeLabels('sketch-animation-smart') },
+  { value: 'dissolve', ...sketchPrototypeLabels('sketch-animation-dissolve') },
   { value: 'slide-right', zh: '从右侧滑入', en: 'Slide from right' },
   { value: 'slide-left', zh: '从左侧滑入', en: 'Slide from left' },
   { value: 'slide-bottom', zh: '从底部滑入', en: 'Slide from bottom' },
@@ -291,8 +291,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         })
       }}>
       {triggers.filter(item => !floating || ['click', 'hover', 'mouse-down', trigger].includes(item.value)).map(item =>
-        <option key={item.value} value={item.value}>{floating && item.value === 'click' ? (english ? 'Tap' : '轻触')
-          : english ? item.en : item.zh}</option>)}
+        <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
       {destination && <option value="toggle-on-tap">{english ? 'Toggle on Tap' : '点按切换'}</option>}
     </select></label>
     {trigger === 'key' && <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} readOnly value={event?.key?.startsWith('Gamepad:') ? '' : (event?.key || 'Enter')}
@@ -335,8 +334,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           setSketchAnimation(action, next, floating)
         })
       }}>
-      {animations.map(item => <option key={item.value} value={item.value}>{floating && item.value === 'none'
-        ? (english ? 'Instant' : '即时') : english ? item.en : item.zh}</option>)}
+      {animations.map(item => <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
     </select></label>
     <label hidden={floating && durationDisabled}>{floating ? (english ? 'Duration' : '持续时间') : durationLabel}<DraftInput key={layer.id} editor={editor}
       type="number" aria-label={durationLabel} min={0} max={10000 / durationUnit} step={50 / durationUnit}

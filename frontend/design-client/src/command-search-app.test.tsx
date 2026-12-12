@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { closeCommandSearch } from './command-search-session'
 import { Editor } from './engine'
+import { blank, node } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import * as localStore from './local-store'
@@ -81,6 +82,81 @@ async function key(target: EventTarget, value: string, init: KeyboardEventInit =
     for (let i = 0; i < 8; i++) await Promise.resolve()
   })
 }
+
+test('the Sketch blank canvas opens View and Command Bar and restores canvas focus', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  await render()
+  const activeEditor = editor!
+  const doc = blank(), rectangle = node('rectangle', 20, 20, 100, 80)
+  doc.nodes[rectangle.id] = rectangle
+  doc.pages[0].children = [rectangle.id]
+  await act(async () => {
+    activeEditor.load(doc)
+    activeEditor.set({ rulers: false })
+    activeEditor.select([rectangle.id])
+  })
+  await act(async () => { activeEditor.set({ view: { x: 0, y: 0, zoom: 0.8 } }) })
+  const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')!
+  const zoom = activeEditor.effectiveView().zoom
+  expect(zoom).toBe(0.8)
+  const before = activeEditor.state.doc
+  const version = activeEditor.state.version
+  const menu = () => document.querySelector<HTMLElement>('.canvas-context-menu[data-menu-origin="empty-canvas"]')!
+  const submenu = () => document.querySelector<HTMLElement>('.canvas-context-submenu[aria-label="查看"]')!
+  const openBlankMenu = async () => {
+    await act(async () => canvas.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, button: 2, clientX: 450, clientY: 300,
+    })))
+    expect(menu()).not.toBeNull()
+  }
+
+  await openBlankMenu()
+  expect(activeEditor.state.selection).toEqual([])
+  const viewItem = menu().querySelector<HTMLButtonElement>('[data-menu-group="view"]')!
+  expect(viewItem).not.toBeNull()
+  await act(async () => viewItem.focus())
+  await key(viewItem, 'ArrowRight')
+  const rulers = submenu().querySelector<HTMLButtonElement>('[aria-label="显示标尺"]')!
+  expect(document.activeElement).toBe(rulers)
+  expect(rulers.getAttribute('aria-checked')).toBe('false')
+  await key(rulers, 'Escape')
+  expect(submenu()).toBeNull()
+  expect(document.activeElement).toBe(viewItem)
+  await key(viewItem, 'ArrowRight')
+  await key(submenu().querySelector('[aria-label="显示标尺"]')!, 'Enter')
+  expect(activeEditor.state.rulers).toBe(true)
+  expect(document.activeElement).toBe(canvas)
+  await key(canvas, 'r', { ctrlKey: true })
+  expect(activeEditor.state.rulers).toBe(false)
+
+  await openBlankMenu()
+  await act(async () => menu().querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click())
+  const visibleUi = submenu().querySelector<HTMLButtonElement>('[aria-label="显示界面"]')!
+  expect(visibleUi.getAttribute('aria-checked')).toBe('true')
+  await act(async () => visibleUi.click())
+  expect(document.querySelector('.editor-workspace')?.classList.contains('ui-minimized')).toBe(true)
+  expect(document.activeElement).toBe(canvas)
+  await openBlankMenu()
+  await act(async () => menu().querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click())
+  expect(submenu().querySelector('[aria-label="显示界面"]')?.getAttribute('aria-checked')).toBe('false')
+  await key(submenu().querySelector('[aria-label="显示标尺"]')!, 'Escape')
+  await key(menu().querySelector('[data-menu-group="view"]')!, 'Escape')
+  await key(canvas, '.', { code: 'Period', metaKey: true })
+  expect(document.querySelector('.editor-workspace')?.classList.contains('ui-minimized')).toBe(false)
+
+  await openBlankMenu()
+  await act(async () => [...menu().querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === '命令栏…')!.click())
+  expect(menu()).toBeNull()
+  const search = document.querySelector<HTMLInputElement>('[role="combobox"]')!
+  expect(document.activeElement).toBe(search)
+  await key(search, 'Escape')
+  expect(document.querySelector('[role="combobox"]')).toBeNull()
+  expect(document.activeElement).toBe(canvas)
+  expect(activeEditor.effectiveView().zoom).toBe(zoom)
+  expect(activeEditor.state.doc).toBe(before)
+  expect(activeEditor.state.version).toBe(version)
+  expect(activeEditor.canUndo).toBe(false)
+})
 
 test('sketch layout opens command search from Mod+K without editing, and keeps the static menu and design system', async () => {
   await render()

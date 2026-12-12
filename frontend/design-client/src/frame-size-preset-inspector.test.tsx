@@ -191,3 +191,23 @@ test('the existing create panel still adds a frame when one is already selected'
   expect(current.state.doc).toBe(before)
   expect(current.canUndo).toBe(false)
 })
+
+test('Design handoff uses the shared status on single frames and an atomic mixed selection', async () => {
+  const doc = blank(), a = node('frame', 20, 0, 60, 60), b = node('section', 150, 0, 100, 100)
+  doc.nodes = { [a.id]: a, [b.id]: b }
+  doc.pages[0].children = [a.id, b.id]
+  const current = mount(doc, a.id)
+  const toggle = () => document.querySelector<HTMLInputElement>('[data-testid="design-status-toggle"]')!
+  await act(async () => toggle().click())
+  expect(current.state.doc.nodes[a.id].devStatus).toBe('ready')
+  await act(async () => current.select([a.id, b.id]))
+  expect(toggle().indeterminate).toBe(true)
+  await act(async () => toggle().click())
+  expect(toggle().checked).toBe(true)
+  expect(current.state.doc.nodes[b.id].devStatus).toBe('ready')
+  await act(async () => { current.undo() })
+  expect(current.state.doc.nodes[b.id].devStatus).toBeUndefined()
+  expect(current.state.doc.nodes[a.id].devStatus).toBe('ready')
+  await act(async () => current.update([b.id], { locked: true }))
+  expect(toggle().disabled).toBe(true)
+})

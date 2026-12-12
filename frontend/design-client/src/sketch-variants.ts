@@ -161,11 +161,15 @@ export function renameSketchVariantAxis(editor: Editor, setId: string, axis: str
 
 /** A variant's display name describes its property values. Its set still
  * owns the component name. The Figma rename command is unchanged. */
+export function sketchLayerRenameBlocked(doc: DesignDocument, id: string, parents: ParentMap = allParents(doc)) {
+  return !!doc.nodes[id]?.component && !!variantOwner(doc, id, parents)
+}
+
 export function allowSketchLayerRename(editor:Editor,ids:readonly string[]) {
   const {uiMode,locale}=interfacePreference.getSnapshot()
   if (uiMode !== 'sketch') return true
   const doc=editor.state.doc
-  if (!ids.some(id=>doc.nodes[id]?.component && variantOwner(doc,id,editor.parentMap(doc)))) return true
+  if (!ids.some(id=>sketchLayerRenameBlocked(doc,id,editor.parentMap(doc)))) return true
   editor.notify(locale==='en' ? 'Change the variant properties in the Inspector to rename this variant.'
     : '请在检查器中更改变体属性，以修改变体名称。')
   return false

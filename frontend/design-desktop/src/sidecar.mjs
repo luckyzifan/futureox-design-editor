@@ -45,7 +45,7 @@ for(const method of ['large.open','large.apply','large.commitCanvas','large.scen
 const largeDocumentJobs = new Set(['large.open','large.export','large.project','large.scene','large.canvasLayout','large.canvasSnapshot','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo'])
 
 export class Sidecar extends EventEmitter {
-  constructor(executable, recoveryDir, { timeoutMs = 30_000, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
+  constructor(executable, recoveryDir, { timeoutMs = 30_000, startupTimeoutMs = 0, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
     super()
     this.platform = platform
     this.killTree = killTree
@@ -53,6 +53,10 @@ export class Sidecar extends EventEmitter {
       throw new TypeError('Invalid aggregate request byte limit')
     this.queueTimeoutMs = Math.max(timeoutMs, queueTimeoutMs)
     this.timeoutMs = timeoutMs
+    // Set only by the host for a newly launched SQLite backend. The first
+    // reply or scheduling receipt ends startup for all subsequent requests.
+    this.startupDeadline = Number.isSafeInteger(startupTimeoutMs) && startupTimeoutMs > 0
+      ? performance.now() + Math.min(startupTimeoutMs, 150_000) : 0
     this.maxPendingBytes = maxPendingBytes
     this.pendingBytes = 0
     this.admittedCount = 0
@@ -180,6 +184,7 @@ export class Sidecar extends EventEmitter {
   }
 
   applyResponse(response) {
+    this.startupDeadline = 0
     if (Object.hasOwn(response, 'desktopScheduling')) {
       const event=response.desktopScheduling, pending=this.pending.get(event?.id)
       if(Object.keys(response).length!==1 || !event || Object.keys(event).length!==2 || !pending ||
@@ -285,7 +290,7 @@ export class Sidecar extends EventEmitter {
       const timer = setTimeout(() => {
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
-      }, this.executionTimeout(method))
+      }, Math.max(this.executionTimeout(method), this.startupDeadline - performance.now()))
       const pending = { resolve, reject, timer, bytes, method, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0 }
       this.pendingBytes += bytes
       this.admittedCount++

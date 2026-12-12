@@ -244,3 +244,61 @@ test.each([
   expect(box()).toEqual([20, 30, 40, 10])
   expect(instance.canUndo).toBe(false)
 })
+
+test('Sketch fixed dimensions use the parent for bare percentages and the child for arithmetic', async () => {
+  const { editor, childId } = await mount()
+  const child = () => editor.state.doc.nodes[childId]
+  const transform = child().transform
+  await setDimension('W', '50%')
+  await setDimension('H', '50%')
+  await setDimension('W', '50%')
+  expect(child()).toMatchObject({ width: 150, height: 100, transform })
+  await act(async () => { editor.undo() })
+  expect(child()).toMatchObject({ width: 150, height: 50 })
+  await act(async () => { editor.redo() })
+  expect(child().height).toBe(100)
+  await setDimension('W', '*50%')
+  await setDimension('H', '/2')
+  expect(child()).toMatchObject({ width: 75, height: 50 })
+})
+
+test('Figma fixed dimensions retain the current field as the percentage base', async () => {
+  const { editor, childId } = await mount({ uiMode: 'figma' })
+  await setDimension('W', '50%')
+  expect(editor.state.doc.nodes[childId].width).toBe(20)
+})
+
+test('Sketch arrow steps publish immediately and Escape only discards unfinished typing', async () => {
+  const { editor, childId } = await mount()
+  const width = () => editor.state.doc.nodes[childId].width
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="W"]')!
+  const press = async (key: string, shiftKey = false) => act(async () => {
+    field.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, cancelable: true, bubbles: true }))
+  })
+  await act(async () => field.focus())
+  await press('ArrowUp')
+  expect(width()).toBe(41)
+  await press('ArrowUp', true)
+  expect(width()).toBe(51)
+  await press('Escape')
+  expect(document.activeElement).not.toBe(field)
+  expect(width()).toBe(51)
+  await act(async () => { editor.undo() })
+  expect(width()).toBe(41)
+  await act(async () => {
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '41+16')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await press('Escape')
+  expect(width()).toBe(41)
+  expect(field.value).toBe('41')
+  await act(async () => { editor.undo() })
+  expect(width()).toBe(40)
+  await act(async () => field.focus())
+  for (let i = 0; i < 3; i++) await press('ArrowUp')
+  expect(width()).toBe(43)
+  await press('Escape')
+  expect(width()).toBe(43)
+  expect(document.activeElement).not.toBe(field)
+})

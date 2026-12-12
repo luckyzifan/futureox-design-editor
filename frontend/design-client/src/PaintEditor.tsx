@@ -5,7 +5,7 @@ import { PendingEditContext } from './pending-edit-context'
 import { pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
-import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient, paintSummaryLabel } from './ColorPickerPopover'
 import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
@@ -118,6 +118,7 @@ export function PaintEditor({
   const [stopAt, setStopAt] = useState(0)
   const [videoError, setVideoError] = useState('')
   const [videoLoading, setVideoLoading] = useState(false)
+  const [imageError, setImageError] = useState('')
   latestPaint.current = p
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
   useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
@@ -237,6 +238,7 @@ export function PaintEditor({
           if (selected) void importVideo(selected)
         }} />}
       {videoError && <p role="alert">{tr(videoError)}</p>}
+      {imageError && <p role="alert">{tr(imageError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
       <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
         {gradientKind ? <>
@@ -273,11 +275,11 @@ export function PaintEditor({
               <span aria-hidden="true">%</span>
             </span>
           </> : <>
-            <span className="paint-hex" title={p.color}>{hex}</span>
+            <span className="paint-hex" title={p.kind === 'solid' ? p.color : paintSummaryLabel(p.kind, !!p.video, hex, tr)}>{paintSummaryLabel(p.kind, !!p.video, hex, tr)}</span>
             <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
               blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
           </>}
-        </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
+        </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} paint={p} channel={channel} onKind={changeKind}
           blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
           onVideo={chooseVideo} isVideo={!!p.video}
           imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
@@ -424,28 +426,36 @@ export function PaintEditor({
             title={GIF_FIRST_FRAME_RULE}
             hidden
             onChange={async (e) => {
-              const f = e.target.files?.[0]
+              const f = e.currentTarget.files?.[0]
+              e.currentTarget.value = ''
               if (f) {
+                setImageError('')
                 const request = ++imageRequest.current, generation = editor?.sessionGeneration, page = editor?.state.page
                 const epoch = editor ? pendingOperationEpoch(editor) : 0
                 let pageChanged = false
                 const unsubscribe = editor?.subscribe(() => { if (editor.state.page !== page) pageChanged = true })
-                const current = () => mounted.current && !pageChanged && request === imageRequest.current && latestPaint.current === p &&
+                const current = () => mounted.current && !pageChanged && request === imageRequest.current &&
+                  latestPaint.current.id === p.id && latestPaint.current.kind === 'image' &&
                   (!editor || (editor.sessionGeneration === generation && editor.state.page === page && pendingOperationEpoch(editor) === epoch))
                 try {
                   const image = await imageData(f, maxImagePixels)
                   if (!current()) return
-                  onChange({ ...stillPaint(p), image: image.data })
+                  setImageError('')
+                  onChange({ ...stillPaint(latestPaint.current), image: image.data })
                 } catch (error) {
-                  if (current()) alert(String(error))
+                  if (current()) {
+                    const detail = error instanceof Error ? error.message : String(error)
+                    setImageError(detail)
+                    editor?.notify(detail)
+                  }
                 } finally {
                   unsubscribe?.()
                 }
               }
             }}
           />
-          <button className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
-            <ImagePlus size={14} />{tr("选择图片")}</button>
+          <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
+            <ImagePlus size={14} />{p.image ? tr("替换图片") : tr("选择图片")}</button>
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
           <select
             aria-label={tr("图片适应方式")}
