@@ -164,9 +164,15 @@ impl LayoutGrid {
         if !matches!(self.axis.as_str(), "column" | "row" | "uniform")
             || self.count > 64
             || (self.count == 0 && self.section_size.is_none())
-            || self.alignment.as_deref().is_some_and(|a| !matches!(a, "start" | "end" | "center" | "stretch"))
-            || (matches!(self.alignment.as_deref(), Some("start" | "end" | "center")) && self.section_size.is_none())
-            || self.section_size.is_some_and(|size| !size.is_finite() || !(0.01..=1e7).contains(&size))
+            || self
+                .alignment
+                .as_deref()
+                .is_some_and(|a| !matches!(a, "start" | "end" | "center" | "stretch"))
+            || (matches!(self.alignment.as_deref(), Some("start" | "end" | "center"))
+                && self.section_size.is_none())
+            || self
+                .section_size
+                .is_some_and(|size| !size.is_finite() || !(0.01..=1e7).contains(&size))
             || !self.gutter.is_finite()
             || self.gutter < 0.
             || self.gutter > 1e7
@@ -200,15 +206,27 @@ impl LayoutGrid {
     /// The archived fixed/auto grid keeps its track width when the frame resizes.
     pub fn spans(&self, extent: f64) -> Vec<crate::layout_grid::Span> {
         use crate::layout_grid::Span;
-        let Some(size) = self.section_size.filter(|_| self.alignment.as_deref() != Some("stretch")) else {
-            if extent <= 2. * self.margin { return Vec::new(); }
-            return crate::layout_grid::tracks_to_spans(&self.tracks(extent)).1.into_iter()
-                .map(|band| Span {start: band.start + self.margin, end: band.end + self.margin})
+        let Some(size) = self
+            .section_size
+            .filter(|_| self.alignment.as_deref() != Some("stretch"))
+        else {
+            if extent <= 2. * self.margin {
+                return Vec::new();
+            }
+            return crate::layout_grid::tracks_to_spans(&self.tracks(extent))
+                .1
+                .into_iter()
+                .map(|band| Span {
+                    start: band.start + self.margin,
+                    end: band.end + self.margin,
+                })
                 .collect();
         };
         let stride = size + self.gutter;
         let count = if self.count == 0 {
-            ((extent - self.margin).max(0.) / stride).ceil().clamp(0., 256.) as usize
+            ((extent - self.margin).max(0.) / stride)
+                .ceil()
+                .clamp(0., 256.) as usize
         } else {
             self.count as usize
         };
@@ -218,31 +236,41 @@ impl LayoutGrid {
             Some("center") => (extent - total) * 0.5,
             _ => self.margin,
         };
-        (0..count).filter_map(|i| {
-            let x = start + i as f64 * stride;
-            let lo = x.max(0.);
-            let hi = (x + size).min(extent);
-            (lo < hi).then_some(Span {start: lo, end: hi})
-        }).collect()
+        (0..count)
+            .filter_map(|i| {
+                let x = start + i as f64 * stride;
+                let lo = x.max(0.);
+                let hi = (x + size).min(extent);
+                (lo < hi).then_some(Span { start: lo, end: hi })
+            })
+            .collect()
     }
-
 }
 // Only cold, usually empty collections use this candidate. Hot paints,
 // children, paths and transfer buffers retain their existing representation.
-#[cfg(feature="compact-node-vectors")]
+#[cfg(feature = "compact-node-vectors")]
 pub type ColdNodeVec<T> = thin_vec::ThinVec<T>;
-#[cfg(not(feature="compact-node-vectors"))]
+#[cfg(not(feature = "compact-node-vectors"))]
 pub type ColdNodeVec<T> = Vec<T>;
-fn cold_node_vec_is_empty<T>(values:&ColdNodeVec<T>)->bool {values.is_empty()}
+fn cold_node_vec_is_empty<T>(values: &ColdNodeVec<T>) -> bool {
+    values.is_empty()
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum MaskChain { Start, Break }
+pub enum MaskChain {
+    Start,
+    Break,
+}
 
 /// Cut corners use the same fitted clockwise radii as rounded rectangles.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-pub enum CornerStyle { Angled, InsideSquare, InsideArc }
+pub enum CornerStyle {
+    Angled,
+    InsideSquare,
+    InsideArc,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -417,9 +445,15 @@ impl Node {
     /// snapshot. Do this per node while loading/adopting, never by rebuilding
     /// the whole map or shrinking/growing every pointer-frame draft.
     pub(crate) fn compact_storage(&mut self) {
-        if self.fills.capacity() > self.fills.len() { self.fills.shrink_to_fit(); }
-        if self.strokes.capacity() > self.strokes.len() { self.strokes.shrink_to_fit(); }
-        if self.effects.capacity() > self.effects.len() { self.effects.shrink_to_fit(); }
+        if self.fills.capacity() > self.fills.len() {
+            self.fills.shrink_to_fit();
+        }
+        if self.strokes.capacity() > self.strokes.len() {
+            self.strokes.shrink_to_fit();
+        }
+        if self.effects.capacity() > self.effects.len() {
+            self.effects.shrink_to_fit();
+        }
     }
 
     pub(crate) fn copied_paint_projection(&self) -> Option<crate::spatial::PaintProjection> {
@@ -428,7 +462,11 @@ impl Node {
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum GradientInterpolation { Rgb, Oklab, Oklch }
+pub enum GradientInterpolation {
+    Rgb,
+    Oklab,
+    Oklch,
+}
 
 impl GradientInterpolation {
     pub(crate) fn from_sketch(g: &serde_json::Value) -> Option<Self> {
@@ -439,9 +477,14 @@ impl GradientInterpolation {
             Some(0) => {
                 let stops = g["stops"].as_array()?;
                 let first = &stops.first()?["color"];
-                let different_alpha = stops.iter().any(|s| s["color"]["alpha"].as_f64() != first["alpha"].as_f64());
-                let different_color = stops.iter().any(|s| ["red","green","blue"].iter()
-                    .any(|key| s["color"][*key].as_f64() != first[*key].as_f64()));
+                let different_alpha = stops
+                    .iter()
+                    .any(|s| s["color"]["alpha"].as_f64() != first["alpha"].as_f64());
+                let different_color = stops.iter().any(|s| {
+                    ["red", "green", "blue"]
+                        .iter()
+                        .any(|key| s["color"][*key].as_f64() != first[*key].as_f64())
+                });
                 (different_alpha && different_color).then_some(Self::Rgb)
             }
             Some(1) => Some(Self::Oklab),
@@ -454,7 +497,11 @@ impl GradientInterpolation {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Paint {
     /// Absence preserves the document's classic gradient blending.
-    #[serde(default, rename = "colorInterpolation", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "colorInterpolation",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub color_interpolation: Option<GradientInterpolation>,
     /// Maps unit paint coordinates into normalized node coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -503,25 +550,50 @@ pub struct Stop {
 }
 impl Paint {
     pub(crate) fn validate_video_fill(&self, version: u32) -> Result<(), String> {
-        let Some(video) = self.video.as_deref() else { return Ok(()); };
-        if version < 34 || self.kind != "image" || !self.image.as_deref().is_some_and(|poster|
-            poster.len() <= 12 * 1024 * 1024 && poster.starts_with("data:image/png;base64,"))
+        let Some(video) = self.video.as_deref() else {
+            return Ok(());
+        };
+        if version < 34
+            || self.kind != "image"
+            || !self.image.as_deref().is_some_and(|poster| {
+                poster.len() <= 12 * 1024 * 1024 && poster.starts_with("data:image/png;base64,")
+            })
         {
             return Err("Local video fills require an image poster and document schema 34".into());
         }
         use base64::{Engine, engine::general_purpose::STANDARD};
         let validate = |payload: &str, valid: fn(&[u8]) -> bool| {
             const MAX_BYTES: usize = 8 * 1024 * 1024;
-            let padding = if payload.ends_with("==") { 2 } else if payload.ends_with('=') { 1 } else { 0 };
-            payload.len() <= MAX_BYTES.div_ceil(3) * 4 && payload.len().is_multiple_of(4)
+            let padding = if payload.ends_with("==") {
+                2
+            } else if payload.ends_with('=') {
+                1
+            } else {
+                0
+            };
+            payload.len() <= MAX_BYTES.div_ceil(3) * 4
+                && payload.len().is_multiple_of(4)
                 && (payload.len() / 4 * 3).saturating_sub(padding) <= MAX_BYTES
-                && payload.get(..12).and_then(|header| STANDARD.decode(header).ok()).is_some_and(|header| valid(&header))
+                && payload
+                    .get(..12)
+                    .and_then(|header| STANDARD.decode(header).ok())
+                    .is_some_and(|header| valid(&header))
         };
-        let valid = video.strip_prefix("data:video/webm;base64,").is_some_and(|payload|
-            validate(payload, |header| header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])))
-            || video.strip_prefix("data:video/mp4;base64,").is_some_and(|payload|
-                validate(payload, |header| header.get(4..8) == Some(b"ftyp")));
-        if !valid { return Err("Invalid local WebM or MP4 fill data".into()); }
+        let valid = video
+            .strip_prefix("data:video/webm;base64,")
+            .is_some_and(|payload| {
+                validate(payload, |header| {
+                    header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+                })
+            })
+            || video
+                .strip_prefix("data:video/mp4;base64,")
+                .is_some_and(|payload| {
+                    validate(payload, |header| header.get(4..8) == Some(b"ftyp"))
+                });
+        if !valid {
+            return Err("Invalid local WebM or MP4 fill data".into());
+        }
         Ok(())
     }
 
@@ -604,14 +676,22 @@ pub struct Effect {
         skip_serializing_if = "crate::components::is_false"
     )]
     pub sketch_backdrop: bool,
-    #[serde(default, rename="zoomBlur", skip_serializing_if="Option::is_none")]
+    #[serde(default, rename = "zoomBlur", skip_serializing_if = "Option::is_none")]
     pub zoom_blur: Option<crate::zoom_blur::ZoomBlur>,
-    #[serde(default, rename="motionAngle", skip_serializing_if="is_zero")]
+    #[serde(default, rename = "motionAngle", skip_serializing_if = "is_zero")]
     pub motion_angle: f64,
     /// Retained Sketch zoom origin while motion blur is the active mode.
-    #[serde(default, rename = "motionZoomOrigin", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "motionZoomOrigin",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub motion_zoom_origin: Option<[f64; 2]>,
-    #[serde(default, rename = "colorControls", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "colorControls",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub color_controls: Option<crate::color_controls::ColorControls>,
     #[serde(default)]
     pub id: String,
@@ -649,7 +729,11 @@ pub struct Effect {
     )]
     pub gradient_blur: Option<GradientBlurParameters>,
     /// Previous endpoints and strength scale while a uniform blur is active.
-    #[serde(default, rename = "inactiveGradientBlur", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "inactiveGradientBlur",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub inactive_gradient_blur: Option<InactiveGradientBlur>,
     /// kiwi `Effect.showShadowBehindNode` (ordinal 8): when `Some(false)`, an
     /// outer drop shadow is knocked out inside the node's visible fill coverage
@@ -697,7 +781,10 @@ impl SketchBlurRamp {
             && self.stops.iter().all(|stop| {
                 (0. ..=1.).contains(&stop.offset) && (0. ..=1.).contains(&stop.strength)
             })
-            && self.stops.windows(2).all(|pair| pair[0].offset <= pair[1].offset)
+            && self
+                .stops
+                .windows(2)
+                .all(|pair| pair[0].offset <= pair[1].offset)
     }
 }
 
@@ -716,8 +803,13 @@ pub struct GradientBlurParameters {
 
 impl GradientBlurParameters {
     fn validate(&self) -> bool {
-        self.start.iter().chain(&self.end).all(|v| v.is_finite() && v.abs() <= 1e7)
-            && [self.start_count, self.end_count].iter().all(|v| (0. ..=64.).contains(v))
+        self.start
+            .iter()
+            .chain(&self.end)
+            .all(|v| v.is_finite() && v.abs() <= 1e7)
+            && [self.start_count, self.end_count]
+                .iter()
+                .all(|v| (0. ..=64.).contains(v))
             && self.sketch.as_ref().is_none_or(SketchBlurRamp::validate)
     }
 }
@@ -778,7 +870,9 @@ impl Effect {
         }
     }
     pub(crate) fn sketch_ramp(&self) -> Option<&GradientBlurParameters> {
-        self.gradient_blur.as_ref().filter(|gradient| gradient.sketch.is_some())
+        self.gradient_blur
+            .as_ref()
+            .filter(|gradient| gradient.sketch.is_some())
     }
 
     pub fn blur_radius(&self) -> f64 {
@@ -786,7 +880,13 @@ impl Effect {
             * self
                 .gradient_blur
                 .as_ref()
-                .map(|g| if g.sketch.is_some() { 1. } else { g.start_count.max(g.end_count).max(1.) })
+                .map(|g| {
+                    if g.sketch.is_some() {
+                        1.
+                    } else {
+                        g.start_count.max(g.end_count).max(1.)
+                    }
+                })
                 .unwrap_or(1.)
     }
     pub fn validate_material(&self) -> Result<(), String> {
@@ -794,17 +894,32 @@ impl Effect {
             return Err("Invalid effect blend mode".into());
         }
         if (self.shadow_knockout && self.kind != "shadow")
-            || (self.sketch_backdrop && (!matches!(self.kind.as_str(), "background-blur" | "glass")
-                || self.gradient_blur.as_ref().is_some_and(|gradient| gradient.sketch.is_none())))
+            || (self.sketch_backdrop
+                && (!matches!(self.kind.as_str(), "background-blur" | "glass")
+                    || self
+                        .gradient_blur
+                        .as_ref()
+                        .is_some_and(|gradient| gradient.sketch.is_none())))
         {
             return Err("Invalid Sketch effect model".into());
         }
-        if (self.kind=="zoom-blur") != self.zoom_blur.is_some() || self.zoom_blur.is_some_and(|p|!p.validate()
-            || self.radius!=0. || self.color_controls.is_some() || self.glass.is_some() || self.texture.is_some() || self.noise.is_some() || self.gradient_blur.is_some()) {
+        if (self.kind == "zoom-blur") != self.zoom_blur.is_some()
+            || self.zoom_blur.is_some_and(|p| {
+                !p.validate()
+                    || self.radius != 0.
+                    || self.color_controls.is_some()
+                    || self.glass.is_some()
+                    || self.texture.is_some()
+                    || self.noise.is_some()
+                    || self.gradient_blur.is_some()
+            })
+        {
             return Err("Invalid zoom blur parameters".into());
         }
-        if !self.motion_angle.is_finite() || self.motion_angle.abs() > 1e7
-            || (self.motion_angle != 0. && !matches!(self.kind.as_str(), "motion-blur" | "zoom-blur"))
+        if !self.motion_angle.is_finite()
+            || self.motion_angle.abs() > 1e7
+            || (self.motion_angle != 0.
+                && !matches!(self.kind.as_str(), "motion-blur" | "zoom-blur"))
         {
             return Err("Invalid motion blur angle".into());
         }
@@ -814,11 +929,16 @@ impl Effect {
             return Err("Invalid retained zoom blur origin".into());
         }
 
-        if self.kind == "color-controls" && self.color_controls.is_none() { return Err("Color controls parameters required".into()); }
+        if self.kind == "color-controls" && self.color_controls.is_none() {
+            return Err("Color controls parameters required".into());
+        }
         if let Some(c) = &self.color_controls
-            && (!(matches!(self.kind.as_str(), "color-controls" | "background-blur") || self.kind=="glass" && self.glass.is_some())
-                || !c.validate() || self.texture.is_some()
-                || (self.gradient_blur.is_some() && self.kind != "background-blur")) {
+            && (!(matches!(self.kind.as_str(), "color-controls" | "background-blur")
+                || self.kind == "glass" && self.glass.is_some())
+                || !c.validate()
+                || self.texture.is_some()
+                || (self.gradient_blur.is_some() && self.kind != "background-blur"))
+        {
             return Err("Invalid color controls".into());
         }
         let gradient_kind = |parameters: &GradientBlurParameters| {
@@ -829,11 +949,19 @@ impl Effect {
             };
             supported && self.glass.is_none() && self.texture.is_none()
         };
-        if self.gradient_blur.as_ref().is_some_and(|parameters| !gradient_kind(parameters) || !parameters.validate())
-            || self.inactive_gradient_blur.as_ref().is_some_and(|inactive| {
-                !gradient_kind(&inactive.parameters) || self.gradient_blur.is_some()
-                    || !(0. ..=1000.).contains(&inactive.base_radius) || !inactive.parameters.validate()
-            })
+        if self
+            .gradient_blur
+            .as_ref()
+            .is_some_and(|parameters| !gradient_kind(parameters) || !parameters.validate())
+            || self
+                .inactive_gradient_blur
+                .as_ref()
+                .is_some_and(|inactive| {
+                    !gradient_kind(&inactive.parameters)
+                        || self.gradient_blur.is_some()
+                        || !(0. ..=1000.).contains(&inactive.base_radius)
+                        || !inactive.parameters.validate()
+                })
         {
             return Err("Invalid gradient blur parameters".into());
         }
@@ -928,7 +1056,11 @@ impl Effect {
         // The progressive kernel retains its admitted units; its optical
         // plate schedule converts these to the measured native filter radius.
         let uniform = self.radius * scale * std::f64::consts::SQRT_2;
-        if self.sketch_ramp().is_some() { uniform * 0.75 } else { uniform }
+        if self.sketch_ramp().is_some() {
+            uniform * 0.75
+        } else {
+            uniform
+        }
     }
 
     pub(crate) fn backdrop_outset(&self, scale: f64) -> f64 {
@@ -938,7 +1070,11 @@ impl Effect {
             // mask must also cover the full footprint of its upper octave.
             let pad = 3. * sigma + if self.sketch_ramp().is_some() { 3. } else { 2. };
             self.sketch_ramp().map_or(pad, |ramp| {
-                pad.max(f64::from(crate::sketch_progressive_blur::plate_read_reach(ramp, sigma, true)) + 3.)
+                pad.max(
+                    f64::from(crate::sketch_progressive_blur::plate_read_reach(
+                        ramp, sigma, true,
+                    )) + 3.,
+                )
             })
         } else {
             (self.blur_radius() * 2. + self.material_halo()) * scale
@@ -1026,50 +1162,118 @@ impl Node {
     /// paints, independently of their color/positive alpha. This is a render
     /// projection only; authored paints, effects and edit history stay intact.
     pub(crate) fn outline_mask_node(&self, inherited: bool) -> Option<Node> {
-        let shape=self.mask && self.mask_type.as_deref()==Some("shape");
-        if !shape && !inherited && (!self.mask || self.mask_type.as_deref()!=Some("outline")) {return None;}
+        let shape = self.mask && self.mask_type.as_deref() == Some("shape");
+        if !shape && !inherited && (!self.mask || self.mask_type.as_deref() != Some("outline")) {
+            return None;
+        }
         Some(self.mask_geometry(shape))
     }
     pub(crate) fn mask_geometry(&self, shape: bool) -> Node {
-        let white=Paint {id:String::new(),kind:"solid".into(),color:"#ffffff".into(),opacity:1.,visible:true,
-            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,color_interpolation:None,mesh:None};
-        let mut node=self.clone();
-        node.sketch_fade=None;
-        node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
+        let white = Paint {
+            id: String::new(),
+            kind: "solid".into(),
+            color: "#ffffff".into(),
+            opacity: 1.,
+            visible: true,
+            angle: 0.,
+            stops: Vec::new(),
+            image: None,
+            video: None,
+            fit: "cover".into(),
+            blend: "normal".into(),
+            transform: None,
+            adjust: None,
+            tile: None,
+            color_interpolation: None,
+            mesh: None,
+        };
+        let mut node = self.clone();
+        node.sketch_fade = None;
+        node.fills = if shape || self.fills.iter().any(|p| p.visible && p.opacity > 0.) {
+            vec![white.clone()]
+        } else {
+            Vec::new()
+        };
         if shape {
             node.strokes.clear();
             node.stroke_weights = None;
         }
         for stroke in &mut node.strokes {
-            stroke.visible=stroke.visible&&stroke.paint.visible&&stroke.paint.opacity>0.;
-            stroke.paint=white.clone();
+            stroke.visible = stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0.;
+            stroke.paint = white.clone();
         }
-        for run in &mut node.text_runs {run.color=None;}
+        for run in &mut node.text_runs {
+            run.color = None;
+        }
         node.effects.clear();
-        node.opacity=if shape || self.opacity>0. {1.} else {0.};
-        node.blend="normal".into();
+        node.opacity = if shape || self.opacity > 0. { 1. } else { 0. };
+        node.blend = "normal".into();
         node
     }
 
     /// Preserve the old summation/multiplication order for existing documents.
     /// Native-sigma filters additionally reserve their complete 3-sigma support
     /// and bilinear neighbours in device pixels, even below unit zoom.
-    pub fn effect_outset(&self, scale:f64) -> f64 {
-        let old=self.effects.iter().filter(|e|e.visible && !e.sketch_backdrop && !matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur"))
-            .map(|e|e.blur_radius()*2.+e.spread.abs()+e.x.abs()+e.y.abs()+e.material_halo()).sum::<f64>()*scale;
-        old+self.effects.iter().filter(|e|e.visible && matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur"))
+    pub fn effect_outset(&self, scale: f64) -> f64 {
+        let old = self
+            .effects
+            .iter()
+            .filter(|e| {
+                e.visible
+                    && !e.sketch_backdrop
+                    && !matches!(
+                        e.kind.as_str(),
+                        "gaussian-blur" | "motion-blur" | "zoom-blur"
+                    )
+            })
             .map(|e| {
-                let base = if e.radius > 0. { 3. * e.radius * scale + 2. } else { 0. };
+                e.blur_radius() * 2. + e.spread.abs() + e.x.abs() + e.y.abs() + e.material_halo()
+            })
+            .sum::<f64>()
+            * scale;
+        old + self
+            .effects
+            .iter()
+            .filter(|e| e.visible && matches!(e.kind.as_str(), "gaussian-blur" | "motion-blur"))
+            .map(|e| {
+                let base = if e.radius > 0. {
+                    3. * e.radius * scale + 2.
+                } else {
+                    0.
+                };
                 if e.kind == "gaussian-blur" {
                     if let Some(ramp) = e.sketch_ramp() {
-                        return base.max(f64::from(crate::sketch_progressive_blur::plate_read_reach(ramp, e.radius * scale, false)) + 2.);
+                        return base.max(
+                            f64::from(crate::sketch_progressive_blur::plate_read_reach(
+                                ramp,
+                                e.radius * scale,
+                                false,
+                            )) + 2.,
+                        );
                     }
                 }
                 base
-            }).sum::<f64>()
-            +self.effects.iter().filter(|e|e.visible).filter_map(|e|e.zoom_blur).map(|z|if z.amount>0. {3.*z.amount*scale+2.} else {0.}).sum::<f64>()
-            +self.effects.iter().filter(|e| e.visible && e.sketch_backdrop)
-                .map(|e| e.backdrop_outset(scale)).sum::<f64>()
+            })
+            .sum::<f64>()
+            + self
+                .effects
+                .iter()
+                .filter(|e| e.visible)
+                .filter_map(|e| e.zoom_blur)
+                .map(|z| {
+                    if z.amount > 0. {
+                        3. * z.amount * scale + 2.
+                    } else {
+                        0.
+                    }
+                })
+                .sum::<f64>()
+            + self
+                .effects
+                .iter()
+                .filter(|e| e.visible && e.sketch_backdrop)
+                .map(|e| e.backdrop_outset(scale))
+                .sum::<f64>()
     }
     pub fn fill_even_odd(&self) -> bool {
         if self.vector_brush.is_some() {
@@ -1112,7 +1316,8 @@ impl Node {
     }
 
     pub(crate) fn has_visible_fill(&self) -> bool {
-        self.background_fills().any(|paint| paint.visible && paint.opacity > 0.)
+        self.background_fills()
+            .any(|paint| paint.visible && paint.opacity > 0.)
     }
 
     pub(crate) fn knock_out_outer_shadow(&self, effect: &Effect) -> bool {
@@ -1161,8 +1366,11 @@ impl Node {
 
     pub(crate) fn text_shadow_radius(&self, effect: &Effect, scale: f64) -> f64 {
         let radius = effect.blur_radius() * scale;
-        if self.paints_text() && effect.kind == "shadow" && effect.shadow_knockout
-            && effect.spread == 0. && (3. ..=96.).contains(&radius)
+        if self.paints_text()
+            && effect.kind == "shadow"
+            && effect.shadow_knockout
+            && effect.spread == 0.
+            && (3. ..=96.).contains(&radius)
         {
             // Native alpha at 1×, 2× and 3× shows a tighter glow outside the
             // glyphs. Ease in the shoulder as the blur gets wide enough to
@@ -1177,19 +1385,30 @@ impl Node {
     /// Alpha of a simple, uniformly painted outline, for Sketch's shadow
     /// silhouette. Complex layers use their rendered alpha as before.
     pub(crate) fn shadow_paint_alpha(&self) -> f32 {
-        if !self.render_children().is_empty() || self.mask || self.clip
+        if !self.render_children().is_empty()
+            || self.mask
+            || self.clip
             || crate::individual_stroke::node_has_visible_stroke(self)
-            || self.effects.iter().any(|effect| effect.visible && effect.kind != "shadow")
+            || self
+                .effects
+                .iter()
+                .any(|effect| effect.visible && effect.kind != "shadow")
         {
             return 1.;
         }
-        let mut fills = self.fills.iter().filter(|paint| paint.visible && paint.opacity > 0.);
-        let Some(paint) = fills.next() else { return 1.; };
+        let mut fills = self
+            .fills
+            .iter()
+            .filter(|paint| paint.visible && paint.opacity > 0.);
+        let Some(paint) = fills.next() else {
+            return 1.;
+        };
         if paint.kind != "solid" || paint.blend != "normal" || fills.next().is_some() {
             return 1.;
         }
         crate::color::parse(&paint.color, crate::color::ColorSpace::Srgb)
-            .ok().map(|(_, _, alpha)| (alpha * paint.opacity) as f32)
+            .ok()
+            .map(|(_, _, alpha)| (alpha * paint.opacity) as f32)
             .filter(|alpha| *alpha >= 1. / 255.)
             .unwrap_or(1.)
     }
@@ -1256,7 +1475,10 @@ impl Node {
         }
         let mut saw_fill = false;
         let mut transparent_remainder = 1.0_f64;
-        for paint in self.background_fills().filter(|paint| paint.visible && paint.opacity > 0.) {
+        for paint in self
+            .background_fills()
+            .filter(|paint| paint.visible && paint.opacity > 0.)
+        {
             if paint.kind != "solid" || paint.blend != "normal" {
                 return 1.;
             }
@@ -1347,15 +1569,25 @@ pub fn selected_backdrop(effects: &[Effect]) -> Option<&Effect> {
     effects
         .iter()
         .find(|e| e.visible && matches!(e.kind.as_str(), "background-blur" | "glass"))
-        .filter(|e| e.backdrop_radius() > 0. || e.color_controls.is_some_and(|c| !c.is_identity()) || (e.kind == "glass" && e.glass_active()))
+        .filter(|e| {
+            e.backdrop_radius() > 0.
+                || e.color_controls.is_some_and(|c| !c.is_identity())
+                || (e.kind == "glass" && e.glass_active())
+        })
 }
 impl Network {
     fn validate_curve_modes(&self, schema: u32) -> Result<(), String> {
-        let Some(modes) = self.curve_modes.as_ref() else { return Ok(()); };
+        let Some(modes) = self.curve_modes.as_ref() else {
+            return Ok(());
+        };
         if schema < 28 || modes.len() > self.vertices.len() {
             return Err("Vector anchor modes require schema 28 and existing vertices".into());
         }
-        let ids: HashSet<&str> = self.vertices.iter().map(|vertex| vertex.id.as_str()).collect();
+        let ids: HashSet<&str> = self
+            .vertices
+            .iter()
+            .map(|vertex| vertex.id.as_str())
+            .collect();
         if modes.keys().any(|id| !ids.contains(id.as_str())) {
             return Err("Vector anchor mode names a missing vertex".into());
         }
@@ -1671,12 +1903,24 @@ impl Node {
         // A rectangle, frame, section, or slice with a stored corner radius
         // draws that radius on the fill. An imported sharp outline must not
         // keep the corner square after the inspector saves TL/TR/BR/BL.
-        if matches!(self.kind.as_str(), "slice" | "frame" | "section" | "rectangle")
-            && (self.radii.iter().any(|radius| *radius != 0.) || self.smoothing != 0.)
+        if matches!(
+            self.kind.as_str(),
+            "slice" | "frame" | "section" | "rectangle"
+        ) && (self.radii.iter().any(|radius| *radius != 0.) || self.smoothing != 0.)
         {
             let path = if self.corner_styles.is_some() || self.corner_style.is_some() {
-                let styles = self.corner_styles.as_deref().copied().unwrap_or([self.corner_style; 4]);
-                crate::individual_stroke::cut_corner_path(self.width, self.height, self.radii, styles, self.smoothing)
+                let styles = self
+                    .corner_styles
+                    .as_deref()
+                    .copied()
+                    .unwrap_or([self.corner_style; 4]);
+                crate::individual_stroke::cut_corner_path(
+                    self.width,
+                    self.height,
+                    self.radii,
+                    styles,
+                    self.smoothing,
+                )
             } else {
                 Path::rectangle(self.width, self.height, self.radii, self.smoothing)
             };
@@ -1792,7 +2036,11 @@ impl Document {
             if let Some(network) = &n.network {
                 network.validate_curve_modes(self.schema_version)?;
             }
-            if let Some(source) = n.vector_geometry.as_ref().and_then(|g| g.corner_source.as_ref()) {
+            if let Some(source) = n
+                .vector_geometry
+                .as_ref()
+                .and_then(|g| g.corner_source.as_ref())
+            {
                 source.network.validate_curve_modes(self.schema_version)?;
             }
             if self.schema_version < 27 && n.text_runs.iter().any(|run| run.italic) {
@@ -1890,10 +2138,17 @@ impl Document {
                 if self.schema_version < 12 || n.kind != "frame" {
                     return Err("Layout grids require a schema 12 frame".into());
                 }
-                if n.layout_grids.len() > MAX_LAYOUT_GRIDS || (n.layout_grid.is_some() && !n.layout_grids.is_empty()) {
+                if n.layout_grids.len() > MAX_LAYOUT_GRIDS
+                    || (n.layout_grid.is_some() && !n.layout_grids.is_empty())
+                {
                     return Err("Invalid layout grid list".into());
                 }
-                for grid in n.layout_grid.as_deref().into_iter().chain(n.layout_grids.iter()) {
+                for grid in n
+                    .layout_grid
+                    .as_deref()
+                    .into_iter()
+                    .chain(n.layout_grids.iter())
+                {
                     grid.validate(self.color_management.as_ref())?;
                 }
             }
@@ -1974,7 +2229,16 @@ impl Document {
                         || !export_ids.insert(&s.id)
                         || !matches!(
                             s.format.as_str(),
-                            "png" | "svg" | "jpeg" | "jpg" | "webp" | "pdf" | "pdf-vector" | "tiff" | "heic" | "eps"
+                            "png"
+                                | "svg"
+                                | "jpeg"
+                                | "jpg"
+                                | "webp"
+                                | "pdf"
+                                | "pdf-vector"
+                                | "tiff"
+                                | "heic"
+                                | "eps"
                         )
                         || !s.scale.is_finite()
                         || !(0.0..=128.).contains(&s.scale)
@@ -1985,11 +2249,10 @@ impl Document {
                 });
             // Scale 0 is not a native multiplier. It remains valid only as the
             // Sketch absolute-size sentinel carried with the source fields.
-            let bare_zero_scale = !zero_scales.is_empty()
-                && {
-                    let preserved = self.preserved_sketch_absolute_exports(n);
-                    zero_scales.iter().any(|index| !preserved.contains(index))
-                };
+            let bare_zero_scale = !zero_scales.is_empty() && {
+                let preserved = self.preserved_sketch_absolute_exports(n);
+                zero_scales.iter().any(|index| !preserved.contains(index))
+            };
             if malformed || bare_zero_scale {
                 return Err("Invalid layer export settings".into());
             }
@@ -2096,35 +2359,67 @@ impl Document {
                     return Err(format!("Missing font resource: {font}"));
                 }
             }
-            if self.schema_version < 22 && n.layout.as_ref().is_some_and(|layout| layout.reverse_flow) {
+            if self.schema_version < 22
+                && n.layout.as_ref().is_some_and(|layout| layout.reverse_flow)
+            {
                 return Err("Reverse stack flow requires schema 22".into());
             }
-            if n.graphic && (self.schema_version < 23 || n.kind != "frame"
-                || n.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None)) {
+            if n.graphic
+                && (self.schema_version < 23
+                    || n.kind != "frame"
+                    || n.layout
+                        .as_ref()
+                        .is_some_and(|layout| layout.mode != crate::layout::Flow::None))
+            {
                 return Err("Graphics require a non-stack frame and schema 23".into());
             }
-            if let Some(effects) = &n.spatial { effects.validate(n, self.schema_version)?; }
+            if let Some(effects) = &n.spatial {
+                effects.validate(n, self.schema_version)?;
+            }
             if n.sketch_layer_style_overridden && self.schema_version < 26 {
                 return Err("Local Sketch layer style overrides require schema 26".into());
             }
-            if self.schema_version < 29 && n.sizing.as_ref().is_some_and(crate::layout::Sizing::has_relative_sizing) {
+            if self.schema_version < 29
+                && n.sizing
+                    .as_ref()
+                    .is_some_and(crate::layout::Sizing::has_relative_sizing)
+            {
                 return Err("Relative stack sizing requires schema 29".into());
             }
-            if self.schema_version < 30 && n.layout.as_ref().is_some_and(|layout| layout.borders_affect_layout) {
+            if self.schema_version < 30
+                && n.layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.borders_affect_layout)
+            {
                 return Err("Stack borders in layout require schema 30".into());
             }
-            if self.schema_version < 31 && n.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some()) {
+            if self.schema_version < 31
+                && n.layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.stacking_order.is_some())
+            {
                 return Err("Stacking order requires schema 31".into());
             }
-            if self.schema_version < 38 && n.layout.as_ref().is_some_and(|layout|
-                layout.align_content.is_some() || layout.sketch_wrap_alignment.is_some()) {
+            if self.schema_version < 38
+                && n.layout.as_ref().is_some_and(|layout| {
+                    layout.align_content.is_some() || layout.sketch_wrap_alignment.is_some()
+                })
+            {
                 return Err("Wrapped alignContent requires schema 38".into());
             }
             if self.schema_version < 38
-                && (n.layout.as_deref().is_some_and(crate::layout::Layout::has_grid_tracks)
-                    || n.sizing.as_ref().is_some_and(crate::layout::Sizing::has_grid_placement))
+                && (n
+                    .layout
+                    .as_deref()
+                    .is_some_and(crate::layout::Layout::has_grid_tracks)
+                    || n.sizing
+                        .as_ref()
+                        .is_some_and(crate::layout::Sizing::has_grid_placement))
             {
-                return Err("Heterogeneous grid tracks and explicit cell placement require schema 38".into());
+                return Err(
+                    "Heterogeneous grid tracks and explicit cell placement require schema 38"
+                        .into(),
+                );
             }
             if n.sketch_template && (self.schema_version < 32 || n.kind != "frame") {
                 return Err("Sketch templates require a frame or graphic and schema 32".into());
@@ -2147,7 +2442,10 @@ impl Document {
                 return Err("Dev status requires schema 37 on an authored frame or section".into());
             }
             if let Some(binding) = &n.sketch_data {
-                binding.validate(self.schema_version, self.design_system.as_ref().map(|s| &s.sketch_datasets))?;
+                binding.validate(
+                    self.schema_version,
+                    self.design_system.as_ref().map(|s| &s.sketch_datasets),
+                )?;
             }
             n.validate_layout()?;
             n.validate_strokes()?;
@@ -2195,13 +2493,23 @@ impl Document {
                 ));
             }
             for e in &n.effects {
-                if matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur") && self.schema_version<18 {return Err("Spatial sigma filters require schema 18".into());}
-                if (e.color_controls.is_some() || e.kind == "color-controls") && self.schema_version < 17 {
+                if matches!(e.kind.as_str(), "gaussian-blur" | "motion-blur")
+                    && self.schema_version < 18
+                {
+                    return Err("Spatial sigma filters require schema 18".into());
+                }
+                if (e.color_controls.is_some() || e.kind == "color-controls")
+                    && self.schema_version < 17
+                {
                     return Err("Color controls require schema 17".into());
                 }
                 e.validate_material()?;
                 crate::color::pixel(self.color_management, &e.color, 1.)?;
-                if let Some(sc) = e.noise.as_ref().and_then(|np| np.secondary_color.as_deref()) {
+                if let Some(sc) = e
+                    .noise
+                    .as_ref()
+                    .and_then(|np| np.secondary_color.as_deref())
+                {
                     crate::color::pixel(self.color_management, sc, 1.)?;
                 }
                 if [e.radius, e.spread, e.x, e.y, e.amount, e.opacity]
@@ -2218,25 +2526,56 @@ impl Document {
         Ok(())
     }
     fn has_cut_corners(&self) -> bool {
-        self.nodes.values().any(|n| n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() ||
-            n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle") || ov.contains_key("cornerStyles") || ov.contains_key("autoCorners"))))
+        self.nodes.values().any(|n| {
+            n.auto_corners
+                || n.corner_style.is_some()
+                || n.corner_styles.is_some()
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides.values().any(|ov| {
+                        ov.contains_key("cornerStyle")
+                            || ov.contains_key("cornerStyles")
+                            || ov.contains_key("autoCorners")
+                    })
+                })
+        })
     }
     fn has_range_font_axes(&self) -> bool {
-        self.nodes.values().any(|n| n.text_runs.iter().any(|run| run.variations.is_some())
-            || n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|fields|
-                fields.get("textRuns").and_then(serde_json::Value::as_array)
-                    .is_some_and(|runs| runs.iter().any(|r| r.get("variations").is_some())))))
+        self.nodes.values().any(|n| {
+            n.text_runs.iter().any(|run| run.variations.is_some())
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides.values().any(|fields| {
+                        fields
+                            .get("textRuns")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|runs| runs.iter().any(|r| r.get("variations").is_some()))
+                    })
+                })
+        })
     }
     fn has_shared_corners(&self) -> bool {
-        self.design_system.as_ref().is_some_and(|s|
-            s.styles.values().any(|style| style.sketch_corners.is_some()))
+        self.design_system.as_ref().is_some_and(|s| {
+            s.styles
+                .values()
+                .any(|style| style.sketch_corners.is_some())
+        })
     }
     pub fn requires_schema38(&self) -> bool {
-        self.has_shared_corners() || self.has_range_font_axes() || self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
-            || self.nodes.values().any(|n| n.sketch_fade.is_some() ||
-                n.layout.as_ref().is_some_and(|l| l.sketch_wrap_alignment.is_some()) ||
-                n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|o|
-                    o.get("layout").is_some_and(|layout| layout.get("sketchWrapAlignment").is_some()))))
+        self.has_shared_corners()
+            || self.has_range_font_axes()
+            || self.has_cut_corners()
+            || crate::individual_stroke::requires_schema38(self)
+            || self.nodes.values().any(|n| {
+                n.sketch_fade.is_some()
+                    || n.layout
+                        .as_ref()
+                        .is_some_and(|l| l.sketch_wrap_alignment.is_some())
+                    || n.instance.as_ref().is_some_and(|i| {
+                        i.overrides.values().any(|o| {
+                            o.get("layout")
+                                .is_some_and(|layout| layout.get("sketchWrapAlignment").is_some())
+                        })
+                    })
+            })
             || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)
@@ -2268,78 +2607,210 @@ impl Document {
         })
     }
     pub fn requires_schema33(&self) -> bool {
-        let listed = |style: &crate::font::TextStyle| !style.list.is_empty() || style.list_level.is_some();
-        let paragraph = |p: &crate::font::TextParagraph| !p.list.is_empty() || p.list_level.is_some();
+        let listed =
+            |style: &crate::font::TextStyle| !style.list.is_empty() || style.list_level.is_some();
+        let paragraph =
+            |p: &crate::font::TextParagraph| !p.list.is_empty() || p.list_level.is_some();
         let raw = |value: &serde_json::Value| {
             value.get("list").is_some_and(|item| !item.is_null())
                 || value.get("listLevel").is_some_and(|item| !item.is_null())
         };
         self.nodes.values().any(|node| {
             node.text_style.as_ref().is_some_and(|style| listed(style))
-                || node.text_runs.iter().any(|run| run.paragraph.as_ref().is_some_and(paragraph))
+                || node
+                    .text_runs
+                    .iter()
+                    .any(|run| run.paragraph.as_ref().is_some_and(paragraph))
                 || node.instance.as_ref().is_some_and(|instance| {
                     instance.overrides.values().any(|override_value| {
                         override_value.get("textStyle").is_some_and(raw)
-                            || override_value.get("textRuns").and_then(|runs| runs.as_array()).is_some_and(|runs| {
-                                runs.iter().any(|run| run.get("paragraph").is_some_and(raw))
-                            })
+                            || override_value
+                                .get("textRuns")
+                                .and_then(|runs| runs.as_array())
+                                .is_some_and(|runs| {
+                                    runs.iter().any(|run| run.get("paragraph").is_some_and(raw))
+                                })
                     })
                 })
         })
     }
     pub fn requires_schema21(&self) -> bool {
-        let runs = |v: &serde_json::Value| v.as_array().is_some_and(|rows| rows.iter().any(|run| {
-            run.get("letterSpacing").is_some_and(|value| !value.is_null())
-                || run.get("lineHeight").is_some_and(|value| !value.is_null())
-        }));
-        self.nodes.values().any(|n| n.text_runs.iter().any(|r| r.letter_spacing.is_some() || r.line_height.is_some())
-            || n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|o| o.get("textRuns").is_some_and(runs))))
+        let runs = |v: &serde_json::Value| {
+            v.as_array().is_some_and(|rows| {
+                rows.iter().any(|run| {
+                    run.get("letterSpacing")
+                        .is_some_and(|value| !value.is_null())
+                        || run.get("lineHeight").is_some_and(|value| !value.is_null())
+                })
+            })
+        };
+        self.nodes.values().any(|n| {
+            n.text_runs
+                .iter()
+                .any(|r| r.letter_spacing.is_some() || r.line_height.is_some())
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides
+                        .values()
+                        .any(|o| o.get("textRuns").is_some_and(runs))
+                })
+        })
     }
     pub fn requires_schema20(&self) -> bool {
-        fn extended(a:&crate::prototype::Action)->bool {a.transition_style.is_some() || a.then_actions.iter().flatten().chain(a.else_actions.iter().flatten()).any(extended)}
-        if self.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten().any(|e| {
-            e.actions.iter().chain(e.end_actions.iter().flatten()).any(extended)
-        })) { return true }
-        let style = |v: &serde_json::Value| v.get("verticalAlign").and_then(|v|v.as_str()).is_some_and(|v|v!="top");
-        let runs = |v: &serde_json::Value| v.as_array().is_some_and(|r|r.iter().any(|v|v.get("paragraph").is_some_and(|p|!p.is_null())));
-        self.nodes.values().any(|n| n.text_style.as_ref().is_some_and(|s|s.vertical_align!="top") || n.text_runs.iter().any(|r|r.paragraph.is_some())
-            || n.instance.as_ref().is_some_and(|i|i.overrides.values().any(|o|o.get("textStyle").is_some_and(style)||o.get("textRuns").is_some_and(runs))))
-            || self.design_system.as_ref().is_some_and(|d|d.styles.values().any(|s|s.kind=="text" && style(&s.value)))
+        fn extended(a: &crate::prototype::Action) -> bool {
+            a.transition_style.is_some()
+                || a.then_actions
+                    .iter()
+                    .flatten()
+                    .chain(a.else_actions.iter().flatten())
+                    .any(extended)
+        }
+        if self.prototype.as_ref().is_some_and(|p| {
+            p.interactions.values().flatten().any(|e| {
+                e.actions
+                    .iter()
+                    .chain(e.end_actions.iter().flatten())
+                    .any(extended)
+            })
+        }) {
+            return true;
+        }
+        let style = |v: &serde_json::Value| {
+            v.get("verticalAlign")
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| v != "top")
+        };
+        let runs = |v: &serde_json::Value| {
+            v.as_array().is_some_and(|r| {
+                r.iter()
+                    .any(|v| v.get("paragraph").is_some_and(|p| !p.is_null()))
+            })
+        };
+        self.nodes.values().any(|n| {
+            n.text_style
+                .as_ref()
+                .is_some_and(|s| s.vertical_align != "top")
+                || n.text_runs.iter().any(|r| r.paragraph.is_some())
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides.values().any(|o| {
+                        o.get("textStyle").is_some_and(style) || o.get("textRuns").is_some_and(runs)
+                    })
+                })
+        }) || self.design_system.as_ref().is_some_and(|d| {
+            d.styles
+                .values()
+                .any(|s| s.kind == "text" && style(&s.value))
+        })
     }
     pub fn requires_schema19(&self) -> bool {
-        let spatial=|e:&Effect|matches!(e.kind.as_str(),"zoom-blur");
-        let raw=|v:&serde_json::Value|v.as_array().is_some_and(|es|es.iter().any(|e|matches!(e.get("kind").and_then(|k|k.as_str()),Some("zoom-blur"))));
-        self.nodes.values().any(|n|n.effects.iter().any(spatial) || n.instance.as_ref().is_some_and(|i|i.overrides.values().any(|o|o.get("effects").is_some_and(raw))))
-            || self.animations.iter().flat_map(|c|&c.tracks).flat_map(|t|&t.keyframes).any(|k|k.value.effects.iter().any(spatial))
-            || self.design_system.as_ref().is_some_and(|d|d.styles.values().any(|s|s.effects.iter().any(spatial)||(s.kind=="effect"&&raw(&s.value))))
+        let spatial = |e: &Effect| matches!(e.kind.as_str(), "zoom-blur");
+        let raw = |v: &serde_json::Value| {
+            v.as_array().is_some_and(|es| {
+                es.iter()
+                    .any(|e| matches!(e.get("kind").and_then(|k| k.as_str()), Some("zoom-blur")))
+            })
+        };
+        self.nodes.values().any(|n| {
+            n.effects.iter().any(spatial)
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides
+                        .values()
+                        .any(|o| o.get("effects").is_some_and(raw))
+                })
+        }) || self
+            .animations
+            .iter()
+            .flat_map(|c| &c.tracks)
+            .flat_map(|t| &t.keyframes)
+            .any(|k| k.value.effects.iter().any(spatial))
+            || self.design_system.as_ref().is_some_and(|d| {
+                d.styles
+                    .values()
+                    .any(|s| s.effects.iter().any(spatial) || (s.kind == "effect" && raw(&s.value)))
+            })
     }
     pub fn requires_schema18(&self) -> bool {
-        let spatial=|e:&Effect|matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur");
-        let raw=|v:&serde_json::Value|v.as_array().is_some_and(|es|es.iter().any(|e|matches!(e.get("kind").and_then(|k|k.as_str()),Some("gaussian-blur"|"motion-blur"))));
-        self.nodes.values().any(|n|n.effects.iter().any(spatial) || n.instance.as_ref().is_some_and(|i|i.overrides.values().any(|o|o.get("effects").is_some_and(raw))))
-            || self.animations.iter().flat_map(|c|&c.tracks).flat_map(|t|&t.keyframes).any(|k|k.value.effects.iter().any(spatial))
-            || self.design_system.as_ref().is_some_and(|d|d.styles.values().any(|s|s.effects.iter().any(spatial)||(s.kind=="effect"&&raw(&s.value))))
+        let spatial = |e: &Effect| matches!(e.kind.as_str(), "gaussian-blur" | "motion-blur");
+        let raw = |v: &serde_json::Value| {
+            v.as_array().is_some_and(|es| {
+                es.iter().any(|e| {
+                    matches!(
+                        e.get("kind").and_then(|k| k.as_str()),
+                        Some("gaussian-blur" | "motion-blur")
+                    )
+                })
+            })
+        };
+        self.nodes.values().any(|n| {
+            n.effects.iter().any(spatial)
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides
+                        .values()
+                        .any(|o| o.get("effects").is_some_and(raw))
+                })
+        }) || self
+            .animations
+            .iter()
+            .flat_map(|c| &c.tracks)
+            .flat_map(|t| &t.keyframes)
+            .any(|k| k.value.effects.iter().any(spatial))
+            || self.design_system.as_ref().is_some_and(|d| {
+                d.styles
+                    .values()
+                    .any(|s| s.effects.iter().any(spatial) || (s.kind == "effect" && raw(&s.value)))
+            })
     }
     pub fn requires_schema17(&self) -> bool {
-        let raw = |value: &serde_json::Value| value.as_array().is_some_and(|es|es.iter().any(|e|
-            e.get("kind").and_then(|k|k.as_str())==Some("color-controls") || e.get("colorControls").is_some_and(|c|!c.is_null())));
-        self.nodes.values().any(|n|n.effects.iter().any(|e|e.color_controls.is_some() || e.kind=="color-controls")
-            || n.instance.as_ref().is_some_and(|i|i.overrides.values().any(|o|o.get("effects").is_some_and(raw))))
-            || self.animations.iter().flat_map(|c|&c.tracks).flat_map(|t|&t.keyframes)
-                .any(|k|k.value.effects.iter().any(|e|e.color_controls.is_some() || e.kind=="color-controls"))
-            || self.design_system.as_ref().is_some_and(|d|d.styles.values().any(|s|
-                s.effects.iter().any(|e|e.color_controls.is_some() || e.kind=="color-controls") || (s.kind=="effect" && raw(&s.value))))
+        let raw = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|es| {
+                es.iter().any(|e| {
+                    e.get("kind").and_then(|k| k.as_str()) == Some("color-controls")
+                        || e.get("colorControls").is_some_and(|c| !c.is_null())
+                })
+            })
+        };
+        self.nodes.values().any(|n| {
+            n.effects
+                .iter()
+                .any(|e| e.color_controls.is_some() || e.kind == "color-controls")
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides
+                        .values()
+                        .any(|o| o.get("effects").is_some_and(raw))
+                })
+        }) || self
+            .animations
+            .iter()
+            .flat_map(|c| &c.tracks)
+            .flat_map(|t| &t.keyframes)
+            .any(|k| {
+                k.value
+                    .effects
+                    .iter()
+                    .any(|e| e.color_controls.is_some() || e.kind == "color-controls")
+            })
+            || self.design_system.as_ref().is_some_and(|d| {
+                d.styles.values().any(|s| {
+                    s.effects
+                        .iter()
+                        .any(|e| e.color_controls.is_some() || e.kind == "color-controls")
+                        || (s.kind == "effect" && raw(&s.value))
+                })
+            })
     }
     /// Native source storage validates the same scene semantics without the
     /// serialized JS/WASM carrier or logical node/page quotas.
-    #[cfg(not(target_arch="wasm32"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn validate_native_source(&self) -> Result<(), String> {
-        crate::capacity::with_source_storage_scope(true,||self.validate())
+        crate::capacity::with_source_storage_scope(true, || self.validate())
     }
     pub fn validate(&self) -> Result<(), String> {
         match self.raster_profile {
-            Some(crate::fidelity::RasterProfile::FigmaBrowser) => return Err("Figma browser raster target is a per-export option".into()),
-            Some(crate::fidelity::RasterProfile::FigmaMcp) => return Err("Figma MCP raster target is a per-export option".into()),
+            Some(crate::fidelity::RasterProfile::FigmaBrowser) => {
+                return Err("Figma browser raster target is a per-export option".into());
+            }
+            Some(crate::fidelity::RasterProfile::FigmaMcp) => {
+                return Err("Figma MCP raster target is a per-export option".into());
+            }
             _ => {}
         }
         #[cfg(test)]
@@ -2350,11 +2821,18 @@ impl Document {
     /// bodies. Its field-free patch names every source mutation; after scoped
     /// resolution it must name every old/new node in the affected islands.
     /// All whole-document schema, graph, component and reference checks remain.
-    pub(crate) fn validate_scoped_edit(&self, nodes:&std::collections::BTreeSet<String>) -> Result<(),String> {
+    pub(crate) fn validate_scoped_edit(
+        &self,
+        nodes: &std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
         self.validate_edit_scope(Some(nodes))
     }
     pub fn requires_schema22(&self) -> bool {
-        self.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.reverse_flow))
+        self.nodes.values().any(|node| {
+            node.layout
+                .as_ref()
+                .is_some_and(|layout| layout.reverse_flow)
+        })
     }
     /// Schema 24 exists for the projected 3D fields and schema 25 only adds
     /// the shared 3D space. Both versions follow the spatial fields that
@@ -2386,41 +2864,75 @@ impl Document {
         self.schema_version = version;
         changed
     }
-    fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
-        if self.schema_version<38 && self.requires_schema38() {
-            if self.has_shared_corners() { return Err("Shared Sketch corners require schema 38".into()); }
-            if self.has_range_font_axes() { return Err("Font variations in text ranges require document schema 38".into()); }
-            if self.has_cut_corners() { return Err("Cut corner styles require document schema 38".into()); }
+    fn validate_edit_scope(
+        &self,
+        changed: Option<&std::collections::BTreeSet<String>>,
+    ) -> Result<(), String> {
+        if self.schema_version < 38 && self.requires_schema38() {
+            if self.has_shared_corners() {
+                return Err("Shared Sketch corners require schema 38".into());
+            }
+            if self.has_range_font_axes() {
+                return Err("Font variations in text ranges require document schema 38".into());
+            }
+            if self.has_cut_corners() {
+                return Err("Cut corner styles require document schema 38".into());
+            }
             if crate::individual_stroke::requires_schema38(self) {
                 return Err("Individual stroke weights require document schema 38".into());
             }
-            if self.nodes.values().any(|n|n.sketch_fade.is_some()) || crate::gradient_color::requires_schema38(self) {
-                return Err("Sketch Fade and gradient interpolation require document schema 38".into());
+            if self.nodes.values().any(|n| n.sketch_fade.is_some())
+                || crate::gradient_color::requires_schema38(self)
+            {
+                return Err(
+                    "Sketch Fade and gradient interpolation require document schema 38".into(),
+                );
             }
-            return Err("Mesh gradients and compound vector brushes require document schema 38".into());
+            return Err(
+                "Mesh gradients and compound vector brushes require document schema 38".into(),
+            );
         }
-        if self.schema_version<21 && self.requires_schema21() {return Err("Per-run letter spacing and line height require schema 21".into());}
-        if self.schema_version<33 && self.requires_schema33() {return Err("Text lists require schema 33".into());}
-        if self.schema_version<37 && self.requires_schema37() {return Err("Balanced wrapping and ending truncation require schema 37".into());}
-        if self.schema_version<20 && self.requires_schema20() {return Err("Paragraph and vertical text layout require schema 20".into());}
-        if self.schema_version<19 && self.requires_schema19() {return Err("Zoom blur requires schema 19".into());}
-        if self.schema_version<18 && self.requires_schema18() {return Err("Spatial sigma filters require schema 18".into());}
-        if self.schema_version < 17 && self.requires_schema17() { return Err("Color controls require schema 17".into()); }
+        if self.schema_version < 21 && self.requires_schema21() {
+            return Err("Per-run letter spacing and line height require schema 21".into());
+        }
+        if self.schema_version < 33 && self.requires_schema33() {
+            return Err("Text lists require schema 33".into());
+        }
+        if self.schema_version < 37 && self.requires_schema37() {
+            return Err("Balanced wrapping and ending truncation require schema 37".into());
+        }
+        if self.schema_version < 20 && self.requires_schema20() {
+            return Err("Paragraph and vertical text layout require schema 20".into());
+        }
+        if self.schema_version < 19 && self.requires_schema19() {
+            return Err("Zoom blur requires schema 19".into());
+        }
+        if self.schema_version < 18 && self.requires_schema18() {
+            return Err("Spatial sigma filters require schema 18".into());
+        }
+        if self.schema_version < 17 && self.requires_schema17() {
+            return Err("Color controls require schema 17".into());
+        }
         if let Some(compatibility) = &self.fd_compatibility {
             compatibility.validate()?;
         }
         crate::reviews::validate(self)?;
         crate::connectors::validate(self)?;
-        let has_gradient = self
-            .nodes
-            .values()
-            .any(|n| n.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()))
-            || self
-                .animations
+        let has_gradient = self.nodes.values().any(|n| {
+            n.effects
                 .iter()
-                .flat_map(|c| &c.tracks)
-                .flat_map(|t| &t.keyframes)
-                .any(|k| k.value.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()));
+                .any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some())
+        }) || self
+            .animations
+            .iter()
+            .flat_map(|c| &c.tracks)
+            .flat_map(|t| &t.keyframes)
+            .any(|k| {
+                k.value
+                    .effects
+                    .iter()
+                    .any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some())
+            });
         let has_gradient = has_gradient
             || self.nodes.values().any(|n| {
                 n.instance.as_ref().is_some_and(|i| {
@@ -2428,8 +2940,11 @@ impl Document {
                         o.get("effects")
                             .and_then(|v| v.as_array())
                             .is_some_and(|es| {
-                                es.iter()
-                                    .any(|e| ["gradientBlur", "inactiveGradientBlur"].iter().any(|key| e.get(*key).is_some_and(|g| !g.is_null())))
+                                es.iter().any(|e| {
+                                    ["gradientBlur", "inactiveGradientBlur"]
+                                        .iter()
+                                        .any(|key| e.get(*key).is_some_and(|g| !g.is_null()))
+                                })
                             })
                     })
                 })
@@ -2438,8 +2953,11 @@ impl Document {
                 d.styles.values().any(|s| {
                     s.kind == "effect"
                         && s.value.as_array().is_some_and(|es| {
-                            es.iter()
-                                .any(|e| ["gradientBlur", "inactiveGradientBlur"].iter().any(|key| e.get(*key).is_some_and(|g| !g.is_null())))
+                            es.iter().any(|e| {
+                                ["gradientBlur", "inactiveGradientBlur"]
+                                    .iter()
+                                    .any(|key| e.get(*key).is_some_and(|g| !g.is_null()))
+                            })
                         })
                 })
             });
@@ -2512,7 +3030,10 @@ impl Document {
             crate::color::pixel(self.color_management, &page.background, 1.)?;
         }
         if let Some(ids) = changed {
-            self.validate_nodes(ids.iter().filter_map(|id| self.nodes.get(id).map(|node| (id, node))))?;
+            self.validate_nodes(
+                ids.iter()
+                    .filter_map(|id| self.nodes.get(id).map(|node| (id, node))),
+            )?;
         } else {
             self.validate_nodes(self.nodes.iter())?;
         }
@@ -2540,7 +3061,9 @@ impl Document {
         if seen.len() != self.nodes.len() {
             return Err("Unreachable node".into());
         }
-        if crate::spatial::has_spatial(self) { crate::spatial::validate_projections(self)?; }
+        if crate::spatial::has_spatial(self) {
+            crate::spatial::validate_projections(self)?;
+        }
         crate::repeat::validate_document(self)?;
         crate::components::validate(self)?;
         crate::animation::validate(self)?;
@@ -2640,26 +3163,51 @@ mod storage_layout_tests {
     use std::sync::Arc;
     #[test]
     fn shared_network_detaches_only_for_a_real_geometry_write() {
-        let mut source=crate::facet::sample_node("n","vector");source.width=10.;source.height=10.;
+        let mut source = crate::facet::sample_node("n", "vector");
+        source.width = 10.;
+        source.height = 10.;
         source.network=Some(serde_json::from_value(serde_json::json!({"vertices":[{"id":"a","x":-0.0,"y":1.25},{"id":"b","x":10,"y":10}],"edges":[{"id":"e","from":"a","to":"b","c1":{"x":1,"y":2}}],"fillRule":"nonzero"})).unwrap());
-        let encoded=serde_json::to_vec(&source).unwrap();let mut copy=source.clone();
-        assert!(Arc::ptr_eq(source.network.as_ref().unwrap(),copy.network.as_ref().unwrap()));
-        crate::mutation::resize(&mut copy,10.,10.);
-        assert!(Arc::ptr_eq(source.network.as_ref().unwrap(),copy.network.as_ref().unwrap()));
-        crate::mutation::resize(&mut copy,20.,30.);
-        assert!(!Arc::ptr_eq(source.network.as_ref().unwrap(),copy.network.as_ref().unwrap()));
-        assert_eq!(serde_json::to_vec(&source).unwrap(),encoded);
-        assert_eq!(copy.network.as_ref().unwrap().vertices[1].x,20.);
-        assert_eq!(copy.network.as_ref().unwrap().vertices[1].y,30.);
-        assert_eq!(copy.network.as_ref().unwrap().vertices[0].x.to_bits(),(-0_f64).to_bits());
+        let encoded = serde_json::to_vec(&source).unwrap();
+        let mut copy = source.clone();
+        assert!(Arc::ptr_eq(
+            source.network.as_ref().unwrap(),
+            copy.network.as_ref().unwrap()
+        ));
+        crate::mutation::resize(&mut copy, 10., 10.);
+        assert!(Arc::ptr_eq(
+            source.network.as_ref().unwrap(),
+            copy.network.as_ref().unwrap()
+        ));
+        crate::mutation::resize(&mut copy, 20., 30.);
+        assert!(!Arc::ptr_eq(
+            source.network.as_ref().unwrap(),
+            copy.network.as_ref().unwrap()
+        ));
+        assert_eq!(serde_json::to_vec(&source).unwrap(), encoded);
+        assert_eq!(copy.network.as_ref().unwrap().vertices[1].x, 20.);
+        assert_eq!(copy.network.as_ref().unwrap().vertices[1].y, 30.);
+        assert_eq!(
+            copy.network.as_ref().unwrap().vertices[0].x.to_bits(),
+            (-0_f64).to_bits()
+        );
     }
     #[test]
     fn frozen_vector_capacity_keeps_wire_values_and_cold_payloads_are_indirect() {
-        let mut n=crate::facet::sample_node("n","rectangle");n.fills.reserve(30);n.effects.reserve(10);n.strokes.reserve(10);
-        let encoded=serde_json::to_vec(&n).unwrap();n.compact_storage();
-        assert_eq!(serde_json::to_vec(&n).unwrap(),encoded);
-        assert_eq!(n.fills.capacity(),n.fills.len());assert_eq!(n.effects.capacity(),0);assert_eq!(n.strokes.capacity(),0);
-        assert!(std::mem::size_of::<Node>()<=1024,"hot Node slots must not regain inline cold payloads: {}",std::mem::size_of::<Node>());
+        let mut n = crate::facet::sample_node("n", "rectangle");
+        n.fills.reserve(30);
+        n.effects.reserve(10);
+        n.strokes.reserve(10);
+        let encoded = serde_json::to_vec(&n).unwrap();
+        n.compact_storage();
+        assert_eq!(serde_json::to_vec(&n).unwrap(), encoded);
+        assert_eq!(n.fills.capacity(), n.fills.len());
+        assert_eq!(n.effects.capacity(), 0);
+        assert_eq!(n.strokes.capacity(), 0);
+        assert!(
+            std::mem::size_of::<Node>() <= 1024,
+            "hot Node slots must not regain inline cold payloads: {}",
+            std::mem::size_of::<Node>()
+        );
     }
     #[test]
     fn stored_top_left_radius_rounds_the_fill_ahead_of_a_sharp_outline() {
@@ -2682,9 +3230,20 @@ mod storage_layout_tests {
             crate::vector_geometry::VectorGeometry::from_paths(&sharp, &sharp, "nonzero").unwrap(),
         ));
         let (fill, stroke) = node.paths().unwrap();
-        assert!(fill.commands.iter().any(|command| matches!(command, Command::Arc { .. })));
-        assert!(stroke.commands.iter().any(|command| matches!(command, Command::Arc { .. })));
-        let flat = fill.flatten(crate::math::Transform::default(), 0.5).unwrap();
+        assert!(
+            fill.commands
+                .iter()
+                .any(|command| matches!(command, Command::Arc { .. }))
+        );
+        assert!(
+            stroke
+                .commands
+                .iter()
+                .any(|command| matches!(command, Command::Arc { .. }))
+        );
+        let flat = fill
+            .flatten(crate::math::Transform::default(), 0.5)
+            .unwrap();
         let points = &flat[0].points;
         assert!(points.iter().any(|point| point.x < 8. && point.y < 8.));
         assert!(points.iter().all(|point| point.x > 1. || point.y > 1.));
