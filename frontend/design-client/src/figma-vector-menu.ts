@@ -57,8 +57,8 @@ function smoothTargets(editor: Editor, node: DesignNode): string[] {
   return network.vertices.filter(vertex => degrees.get(vertex.id) === 2).map(vertex => vertex.id)
 }
 
-/** Two selected open endpoints join with a curve whose handles continue each
- * existing tangent, rather than merely smoothing the anchors in place. */
+/** Join straight endpoints with a straight edge. Authored curves keep their
+ * tangents at the connection. */
 function joinEndpoints(network: Network, first: string, second: string): boolean {
   const degrees = degree(network)
   if (first === second || (degrees.get(first) ?? 0) !== 1 || (degrees.get(second) ?? 0) !== 1) return false
@@ -73,6 +73,10 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   const neighborB = vertex(edgeB.from === second ? edgeB.to : edgeB.from)
   const length = Math.hypot(b.x - a.x, b.y - a.y)
   if (length <= 1e-9) return false
+  if (!edgeA.c1 && !edgeA.c2 && !edgeB.c1 && !edgeB.c2) {
+    network.edges.push({ id: uid(), from: a.id, to: b.id })
+    return true
+  }
   const handle = (anchor: Point, neighbor: Point, existing: Point | undefined) => {
     const direction = existing
       ? { x: anchor.x - existing.x, y: anchor.y - existing.y }
@@ -91,9 +95,8 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   return true
 }
 
-/** Smooth Join Selection: two selected endpoints join with continuous curve
- * handles; a selected interior anchor gets mirrored handles. Without an anchor
- * selection the whole open path's joins become smooth. */
+/** Join selected endpoints or smooth interior anchors. With no selected anchor,
+ * smooth the interior joins of the open path. */
 export function canSmoothJoinSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
   if (!node?.network) return false
@@ -106,18 +109,16 @@ export function smoothJoinSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
   if (!node?.network) return false
   const chosen = selectedVertices(editor)
-  const before = editor.state.doc
+  const network = structuredClone(node.network)
   if (chosen.length === 2) {
-    editor.update([node.id], draft => {
-      if (draft.network) joinEndpoints(draft.network, chosen[0], chosen[1])
-    }, '平滑连接')
-  } else {
-    const ids = smoothTargets(editor, node)
-    if (!ids.length) return false
-    editor.update([node.id], draft => {
-      if (draft.network) changeCurveModes(draft.network, ids, 'mirrored')
-    }, '平滑连接')
+    if (!joinEndpoints(network, chosen[0], chosen[1])) return false
+    return editor.updatePointNetwork(node.id, network, [], '平滑连接')
   }
+  const targets = smoothTargets(editor, node)
+  if (!targets.length || !changeCurveModes(network, targets, 'mirrored')) return false
+  if (editor.state.tool === 'vector') return editor.updatePointNetwork(node.id, network, chosen, '平滑连接')
+  const before = editor.state.doc
+  editor.update([node.id], draft => { draft.network = network }, '平滑连接')
   return editor.state.doc !== before
 }
 

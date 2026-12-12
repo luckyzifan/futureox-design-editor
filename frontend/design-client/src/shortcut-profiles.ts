@@ -87,6 +87,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
     physicalCode: 'KeyK',
   })
+  if (profile === 'figma-like' && platform === 'mac')
+    bindings.push({ command: 'smooth-join', combo: 'Mod+Shift+J' })
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
   if (profile === 'figma-like' && uiMode !== 'sketch' && !figmaDraw) {
