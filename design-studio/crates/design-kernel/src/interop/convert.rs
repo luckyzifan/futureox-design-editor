@@ -26,6 +26,9 @@ mod foreign_sets;
 mod sections;
 #[path = "shared_corners.rs"]
 mod shared_corners;
+#[path = "sketch_identities.rs"]
+mod sketch_identities;
+use sketch_identities::{SketchIdentities, native_id, original_id};
 #[path = "start_points.rs"]
 mod start_points;
 #[path = "swatches.rs"]
@@ -1488,6 +1491,7 @@ struct Importer<'a> {
     legacy_transparent_artboards: bool,
     nodes: BTreeMap<String, Node>,
     ruler_data: Map<String, Value>,
+    identities: SketchIdentities<'a>,
     /// do_objectID → kernel id (prototype flow destinations address the
     /// archived UUID, not our restored original id).
     uuids: BTreeMap<String, String>,
@@ -2051,19 +2055,15 @@ impl<'a> Importer<'a> {
             "MSImmutableHotspotLayer" => "hotspot",
             class => class,
         };
-        let source_id = layer
-            .get("userInfo")
-            .and_then(|u| u.get("com.futureox.design-kernel"))
-            .and_then(|u| u.get("originalId"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                layer
-                    .get("do_objectID")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| format!("sketch-{}/{}", class, self.nodes.len()));
+        let native = native_id(layer);
+        let source_id = if library_copy.is_some() {
+            // Library embeddings can legitimately reuse native IDs from page masters.
+            original_id(layer).or(native)
+        } else {
+            self.identities.resolve(layer, native)
+        }
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("sketch-{}/{}", class, self.nodes.len()));
         // A library embed can reuse the page master's object IDs, including
         // descendants, while binding instances through a distinct symbol ID.
         let renamed = library_copy
@@ -3641,10 +3641,7 @@ impl<'a> Importer<'a> {
                             .insert(0, solid_paint(bg, 1., "normal", self.color_space));
                     }
                 } else if class == "artboard"
-                    && crate::sketch::implicit_white_artboard_background(
-                        layer,
-                        inside_artboard,
-                    )
+                    && crate::sketch::implicit_white_artboard_background(layer, inside_artboard)
                 {
                     node.fills.insert(
                         0,
@@ -5233,18 +5230,15 @@ fn import_sketch_file_roles(files: &BTreeMap<String, Vec<u8>>, library: bool) ->
         }
     }
 
-    let mut doc = import_sketch_parts(
+    import_sketch_parts(
         files,
         &meta,
         &document,
         &page_index,
         None,
         &Default::default(),
-    )?;
-    if library {
-        foreign_sets::remember_library_sources(&mut doc, &page_index)?;
-    }
-    Ok(doc)
+        library,
+    )
 }
 
 // Both archive and native-source imports execute the same semantic codec.
@@ -5257,6 +5251,7 @@ fn import_sketch_parts(
     page_index: &BTreeMap<String, Value>,
     page_references: Option<&Value>,
     source_bitmaps: &SourceBitmapRefs,
+    library: bool,
 ) -> Result<Document> {
     validate_sketch_shared_style_ids(&document)?;
 
@@ -5369,6 +5364,7 @@ fn import_sketch_parts(
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
+        identities: SketchIdentities::default(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         visibility: Vec::new(),
@@ -5393,36 +5389,24 @@ fn import_sketch_parts(
             let page = page_index
                 .get(file_id)
                 .ok_or_else(|| Error::MissingPart(format!("pages/{file_id}.json")))?;
-            let kernel_id = page
-                .get("userInfo")
-                .and_then(|u| u.get("com.futureox.design-kernel"))
-                .and_then(|u| u.get("originalId"))
-                .and_then(Value::as_str)
-                .unwrap_or(file_id);
-            let name = page.get("name").and_then(Value::as_str).unwrap_or("Page");
-            ordered.push((file_id.to_owned(), kernel_id.to_owned(), name.to_owned()));
+            ordered.push((file_id, page));
         }
     }
     if ordered.is_empty() {
-        ordered = page_index
-            .iter()
-            .map(|(file_id, p)| {
-                let kernel_id = p
-                    .get("userInfo")
-                    .and_then(|u| u.get("com.futureox.design-kernel"))
-                    .and_then(|u| u.get("originalId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(file_id.as_str())
-                    .to_string();
-                let name = p
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Page")
-                    .to_string();
-                (file_id.clone(), kernel_id, name)
-            })
-            .collect();
+        ordered.extend(page_index.iter().map(|(id, page)| (id.as_str(), page)));
     }
+
+    importer.identities = SketchIdentities::new(&ordered)?;
+    let ordered: Vec<_> = ordered
+        .into_iter()
+        .map(|(file_id, page)| {
+            let kernel_id = importer
+                .identities
+                .resolve(page, Some(file_id))
+                .unwrap_or(file_id);
+            (file_id, page, kernel_id)
+        })
+        .collect();
 
     let current_page = document
         .get("currentPageIndex")
@@ -5436,18 +5420,23 @@ fn import_sketch_parts(
                 let file = reference
                     .trim_start_matches("pages/")
                     .trim_end_matches(".json");
-                ordered.iter().position(|(file_id, _, _)| file_id == file)?
+                ordered
+                    .iter()
+                    .position(|(file_id, _, _)| *file_id == file)?
             } else {
                 index
             };
-            Some((index, ordered.get(index)?.1.clone()))
+            Some((index, ordered.get(index)?.2.to_owned()))
         });
 
     let mut page_metadata: Map<String, Value> = Map::new();
-    for (file_id, kernel_id, page_name) in ordered {
-        let page_json = page_index
-            .get(&file_id)
-            .ok_or_else(|| Error::MissingPart(format!("pages/{file_id}.json")))?;
+    for (file_id, page_json, kernel_id) in ordered {
+        let kernel_id = kernel_id.to_owned();
+        let page_name = page_json
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Page")
+            .to_owned();
         let mut page_node = crate::facet::sample_node(&kernel_id, "page");
         page_node.name = page_name.clone();
         let mut children = Vec::new();
@@ -5459,7 +5448,7 @@ fn import_sketch_parts(
         page_node.children = children.clone();
         let guides = crate::sketch::rulers::import(
             &mut page_node,
-            &file_id,
+            file_id,
             page_json,
             &mut importer.ruler_data,
         );
@@ -6288,6 +6277,9 @@ fn import_sketch_parts(
         version = version.max(38);
     }
     doc.schema_version = version;
+    if library {
+        foreign_sets::remember_library_sources(&mut doc, page_index, &importer.identities)?;
+    }
     Ok(doc)
 }
 
@@ -6481,6 +6473,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         legacy_transparent_artboards: false,
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
+        identities: SketchIdentities::default(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         visibility: Vec::new(),
@@ -7742,6 +7735,7 @@ fn import_sketch_source_parts_inner(
         pages,
         page_references,
         images,
+        false,
     )?)
 }
 
