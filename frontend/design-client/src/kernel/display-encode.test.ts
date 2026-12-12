@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { color_encode_display, color_encode_display_f16, float16_encode } from '../generated/design-kernel/design_kernel'
 import { encodeDisplayHalfFloat, handleDisplayEncodeRequest } from './display-encode'
 import { initializeKernelModule } from './module'
 import { defaultColorSettings, type ColorSettings } from '../color'
@@ -24,6 +25,11 @@ const sha256 = (half: Uint16Array) =>
  * kernel itself rejects them (structured failure on both paths). */
 function frame(kind: string, width = 8, height = 4): Float32Array {
   const linear = new Float32Array(width * height * 4)
+  let seed = 0x2f6e2b1
+  const random = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
+    return seed / 0x3fffffff - 1
+  }
   for (let i = 0; i < linear.length; i += 4) {
     const t = i / linear.length
     if (kind === 'in-range')
@@ -36,14 +42,9 @@ function frame(kind: string, width = 8, height = 4): Float32Array {
       linear.set([5e-8, 6e-5 * (1 + t), 1e-30, 0], i)
     else if (kind === 'mixed')
       linear.set([0.25 - t, 2.5 + t, -0.0125, -0.5 * t], i)
-    else if (kind === 'random') {
-      let seed = 0x2f6e2b1
-      const random = () => {
-        seed = (seed * 1103515245 + 12345) & 0x7fffffff
-        return seed / 0x3fffffff - 1
-      }
+    else if (kind === 'random')
       linear.set([random(), random() * 10, random() * -2, random()], i)
-    } else if (kind === 'non-finite')
+    else if (kind === 'non-finite')
       linear.set([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, t], i)
   }
   return linear
@@ -52,6 +53,8 @@ function frame(kind: string, width = 8, height = 4): Float32Array {
 const settingsCases: Array<[string, ColorSettings, 'srgb' | 'display-p3']> = [
   ['default srgb', defaultColorSettings(), 'srgb'],
   ['p3 wide document', { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }, 'display-p3'],
+  ['linear document to p3', { ...defaultColorSettings(), documentSpace: 'display-p3' }, 'display-p3'],
+  ['encoded p3 to srgb', { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }, 'srgb'],
   ['high peak', { ...defaultColorSettings(), peakLuminanceNits: 10000, referenceWhiteNits: 300 }, 'srgb'],
 ]
 
@@ -67,6 +70,7 @@ for (const [settingsName, settings, space] of settingsCases) {
       const sync = encodeDisplayHalfFloat(linear, settingsJson, space)
       expect(sync).toBeInstanceOf(Uint16Array)
       expect(sync.length).toBe(linear.length)
+      expect(sync).toEqual(float16_encode(color_encode_display(linear, settingsJson, space)))
       // The worker realm receives the request through a structured clone and a
       // transferred buffer; clone+transfer preserves the exact bytes.
       const transferred = structuredClone(linear)
@@ -86,6 +90,46 @@ for (const [settingsName, settings, space] of settingsCases) {
     })
   }
 }
+
+test('fused packing preserves repeated pixels, signed zero and finite input that overflows during conversion', () => {
+  const settingsJson = JSON.stringify(defaultColorSettings())
+  const linear = new Float32Array([
+    12, -3, 4, 0,
+    12, -3, 4, -0,
+    12, -3, 4, -0,
+    -5, 6, -2, 0,
+    0.2, 1.8, -0.01, 0.5,
+    0.2, 1.8, -0.01, 0.5,
+    3.4e38, -3.4e38, 1, 2e-10,
+    3.4e38, -3.4e38, 1, 2e-10,
+  ]).subarray(4)
+  for (const space of ['srgb', 'display-p3', 'srgb-linear', 'display-p3-linear', 'rec2020',
+    'rec2100-linear', 'rec2100-pq', 'rec2100-hlg', 'a98-rgb', 'prophoto-rgb', 'xyz-d50', 'xyz-d65']) {
+    const legacy = float16_encode(color_encode_display(linear, settingsJson, space))
+    expect(legacy[3]).toBe(0x8000)
+    expect(color_encode_display_f16(linear, settingsJson, space)).toEqual(legacy)
+    expect(color_encode_display_f16(linear.subarray(0, 0), settingsJson, space)).toHaveLength(0)
+  }
+})
+
+test('invalid buffer and configuration errors agree with the legacy display encoder', () => {
+  const settingsJson = JSON.stringify(defaultColorSettings())
+  const valid = new Float32Array([1, 1, 1, 1])
+  const errorText = (run: () => unknown) => {
+    try { run() } catch (error) { return String(error) }
+    throw new Error('Expected display encoding to reject the input')
+  }
+  for (const [linear, json, space] of [
+    [valid.subarray(0, 3), settingsJson, 'srgb'],
+    [new Float32Array([...valid, 0, 0, 0, NaN]), settingsJson, 'srgb'],
+    [valid, '{', 'srgb'],
+    [valid, settingsJson, 'invalid-space'],
+    [valid, JSON.stringify({ ...defaultColorSettings(), referenceWhiteNits: 0 }), 'display-p3'],
+  ] as const) {
+    expect(errorText(() => color_encode_display_f16(linear, json, space)))
+      .toBe(errorText(() => color_encode_display(linear, json, space)))
+  }
+})
 
 for (const [settingsName, settings, space] of settingsCases) {
   test(`non-finite input fails identically and closed on both paths (${settingsName})`, async () => {

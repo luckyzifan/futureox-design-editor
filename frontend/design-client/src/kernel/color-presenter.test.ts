@@ -1,7 +1,11 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { defaultColorSettings } from '../color'
 import { ColorPresenter } from './color-presenter'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 type FakeConfiguration = Record<string, unknown>
 
@@ -18,24 +22,31 @@ function fakeCanvas(
       if (request.missing) return null
       return request.actual ?? calls[calls.length - 1]
     },
+    getCurrentTexture: () => ({}),
+    unconfigure() {},
   }
   const canvas = {
     getContext: () => (request.contextMissing ? null : context),
+    dataset: {},
   }
   return { canvas: canvas as unknown as HTMLCanvasElement, calls }
 }
 
 function fakeGpu({ adapter = true } = {}) {
   const destroyed = vi.fn()
+  const writeTexture = vi.fn((_target: unknown, _data: Uint16Array) => {})
   const gpuDevice = {
     destroy: destroyed,
     lost: new Promise<void>(() => {}),
     limits: { maxTextureDimension2D: 8192 },
+    queue: { writeTexture, onSubmittedWorkDone: async () => {} },
+    pushErrorScope() {},
+    popErrorScope: async () => null,
   }
   const gpu = {
     requestAdapter: async () => (adapter ? { requestDevice: async () => gpuDevice } : null),
   }
-  return { gpu, destroyed }
+  return { gpu, destroyed, writeTexture }
 }
 
 function stubGpuGlobals(gpu: unknown) {
@@ -100,4 +111,26 @@ test('absent WebGPU or adapters report their own codes so the renderer can fall 
 
   stubGpuGlobals(fakeGpu({ adapter: false }).gpu)
   await expect(ColorPresenter.create(fakeCanvas({}).canvas)).rejects.toMatchObject({ code: 'adapter-unavailable' })
+})
+
+test.each([false, true])('uploads the exact encoded view even when its backing buffer is shared (%s)', async shared => {
+  const { gpu, writeTexture } = fakeGpu()
+  stubGpuGlobals(gpu)
+  vi.stubGlobal('window', {})
+  const presenter = await ColorPresenter.create(fakeCanvas({}).canvas)
+  const storage = shared ? new SharedArrayBuffer(16) : new ArrayBuffer(16)
+  const half = new Uint16Array(storage, 4, 4)
+  half.set([0x3c00, 0x8000, 0x3800, 0x3c00])
+  vi.spyOn(presenter as unknown as { encodeHalf(): Uint16Array }, 'encodeHalf').mockReturnValue(half)
+  try {
+    await presenter.present(new Float32Array(4), 1, 1, defaultColorSettings())
+    expect(writeTexture).toHaveBeenCalledTimes(1)
+    const upload = writeTexture.mock.calls[0][1]
+    expect(upload).toEqual(half)
+    if (shared) expect(upload.buffer).toBeInstanceOf(ArrayBuffer)
+    else {
+      expect(upload.buffer).toBe(storage)
+      expect(upload.byteOffset).toBe(half.byteOffset)
+    }
+  } finally { presenter.dispose() }
 })

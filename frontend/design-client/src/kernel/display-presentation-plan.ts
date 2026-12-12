@@ -15,8 +15,8 @@
  *      back in the shader. Those byte surfaces must therefore be tagged `srgb`
  *      even when the host reports a wide-gamut display; tagging them
  *      `display-p3` would reinterpret byte-identical content and oversaturate
- *      it. Only the float `ColorPresenter`, which encodes through
- *      `color_encode_display(..., space)`, is tagged with the plan space. */
+ *      it. The float `ColorPresenter` encodes to the plan space with the
+ *      shared half-float encoder and is tagged accordingly. */
 import type { HostDisplayCapability, HostDisplayColorSpace } from './host-display-policy'
 
 /** The only two display transports this renderer can produce. `float16` is the
