@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node, paint, stroke, effect, defaultLayout, defaultSizing, type DesignNode } from '../model'
 import { Editor } from '../engine'
+import { interfacePreference } from '../interface-preference'
 import { worldMatrix } from '../geometry'
 import { kernelLayout } from '../kernel/picking'
 import { prepareBooleanCreate, applyBooleanCreate, type LiveBooleanOperation } from './boolean-command'
@@ -138,4 +139,31 @@ test('non-UUID requested wrapper ID rejects before mutation', () => {
   const f = fixture(), before = structuredClone(f.doc)
   expect(() => prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'subtract', id: 'invalid-wrapper' }, { fresh: true }, 'verified-fill')).toThrow(/UUID/)
   expect(f.doc).toEqual(before)
+})
+
+test('Sketch combine results all use the localized default name and keep user renames', () => {
+  const previous = interfacePreference.getSnapshot().uiMode
+  interfacePreference.set({ uiMode: 'sketch' })
+  const f = fixture(), editor = new Editor(f.doc)
+  try {
+    const before = editor.state.doc
+    for (const operation of ['compoundEvenodd', 'union', 'subtract', 'intersect', 'exclude'] as const) {
+      editor.select([f.a.id, f.b.id])
+      editor.group(false, operation)
+      const result = editor.state.doc.nodes[editor.state.selection[0]]
+      expect(result.booleanOperation).toBe(operation)
+      expect(result.name).toBe('形状结合')
+      editor.undo()
+      expect(editor.state.doc).toEqual(before)
+    }
+    editor.select([f.a.id, f.b.id])
+    editor.group(false, 'subtract')
+    const id = editor.state.selection[0]
+    editor.update([id], node => { node.name = '自定义形状' }, '重命名')
+    editor.update([id], node => { node.booleanOperation = 'intersect' }, '切换布尔运算')
+    expect(editor.state.doc.nodes[id]).toMatchObject({ name: '自定义形状', booleanOperation: 'intersect' })
+  } finally {
+    editor.dispose()
+    interfacePreference.set({ uiMode: previous })
+  }
 })

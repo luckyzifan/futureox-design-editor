@@ -2836,7 +2836,12 @@ export class Editor {
       if (!this.state.selection.length) return
       const base = this.state.doc, session = this.sessionGeneration, revision = this.state.version
       if (booleanOperation) {
-        const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation }, { fresh: true }, 'existing-fill')
+        // Sketch's five combine commands all create a result container named
+        // 「形状结合」 (English: "Combined Shape"), regardless of the boolean
+        // operation. Figma keeps its operation-specific defaults.
+        const { uiMode, locale } = interfacePreference.getSnapshot()
+        const sketchName = uiMode === 'sketch' ? { name: locale === 'en' ? 'Combined Shape' : '形状结合' } : {}
+        const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, ...sketchName }, { fresh: true }, 'existing-fill')
         if (mask && plan.wrap.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
         return this.change(mask ? '创建蒙版' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)

@@ -1488,6 +1488,11 @@ struct Importer<'a> {
     legacy_transparent_artboards: bool,
     nodes: BTreeMap<String, Node>,
     ruler_data: Map<String, Value>,
+    /// Native do_objectID → kernel id for the editable page graph. A native
+    /// Sketch duplicate keeps the source layer's private `originalId`; the
+    /// first historical alias keeps its name and every later copy receives
+    /// this deterministic identity derived from its own native object id.
+    identities: BTreeMap<String, String>,
     /// do_objectID → kernel id (prototype flow destinations address the
     /// archived UUID, not our restored original id).
     uuids: BTreeMap<String, String>,
@@ -2031,7 +2036,7 @@ impl<'a> Importer<'a> {
         out
     }
 
-    fn layer(&mut self, layer: &Value, inside_artboard: bool, stack_item: bool) -> String {
+    fn layer(&mut self, layer: &Value, inside_artboard: bool, stack_item: bool) -> Result<String> {
         self.layer_in_library(layer, inside_artboard, stack_item, None, None)
     }
 
@@ -2042,7 +2047,7 @@ impl<'a> Importer<'a> {
         stack_item: bool,
         library_copy: Option<&str>,
         parent_frame: Option<SketchParentFrame>,
-    ) -> String {
+    ) -> Result<String> {
         let class = match layer
             .get("_class")
             .and_then(Value::as_str)
@@ -2051,30 +2056,58 @@ impl<'a> Importer<'a> {
             "MSImmutableHotspotLayer" => "hotspot",
             class => class,
         };
-        let source_id = layer
+        let original_id = layer
             .get("userInfo")
             .and_then(|u| u.get("com.futureox.design-kernel"))
             .and_then(|u| u.get("originalId"))
             .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                layer
-                    .get("do_objectID")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let native_id = layer
+            .get("do_objectID")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let source_id = original_id
+            .clone()
+            .or_else(|| native_id.map(str::to_string))
             .unwrap_or_else(|| format!("sketch-{}/{}", class, self.nodes.len()));
-        // A library embed can reuse the page master's object IDs, including
-        // descendants, while binding instances through a distinct symbol ID.
+        // Page layers are resolved against the archive-wide identity plan.
+        // Native Sketch duplicates keep their source's private originalId, so
+        // the first historical alias owns that name and later copies fall back
+        // to their own unique native object id (with a deterministic hash if
+        // that id is already claimed). Embedded library copies instead reuse
+        // the page master's IDs and receive an explicit library-scoped id.
+        let assigned = library_copy
+            .is_none()
+            .then(|| {
+                native_id.and_then(|native| {
+                    self.identities
+                        .get(&native.to_ascii_uppercase())
+                        .cloned()
+                })
+            })
+            .flatten();
+        if library_copy.is_none()
+            && assigned.is_none()
+            && self.nodes.contains_key(&source_id)
+        {
+            return Err(Error::InvalidDocument(
+                "duplicate layer identity without a native object ID".into(),
+            ));
+        }
         let renamed = library_copy
-            .filter(|_| self.nodes.contains_key(&source_id))
+            .filter(|_| assigned.is_none() && self.nodes.contains_key(&source_id))
             .map(|copy| {
                 (0..)
                     .map(|attempt| sketch_id(&format!("{copy}/{source_id}/{attempt}")))
                     .find(|candidate| !self.nodes.contains_key(candidate))
                     .expect("unclaimed library layer ID")
             });
-        let id = renamed.as_ref().unwrap_or(&source_id).clone();
+        let id = assigned
+            .as_ref()
+            .or(renamed.as_ref())
+            .unwrap_or(&source_id)
+            .clone();
         let clipping = layer.get("clippingBehavior").and_then(Value::as_i64);
         let behavior = layer.get("groupBehavior").and_then(Value::as_i64);
         // Pre-Frames artboards and Symbol sources have their own layer classes.
@@ -4260,7 +4293,7 @@ impl<'a> Importer<'a> {
                     child_stack,
                     library_copy,
                     child_frame,
-                );
+                )?;
                 if node.graphic
                     && let Some(member) = self.nodes.get_mut(&child_id)
                     && member.constraints.is_none()
@@ -4335,7 +4368,7 @@ impl<'a> Importer<'a> {
         }
         if let Some(uuid) = layer.get("do_objectID").and_then(Value::as_str) {
             let uuid = uuid.to_ascii_uppercase();
-            if renamed.is_some() {
+            if renamed.is_some() || assigned.is_some() {
                 self.uuids.entry(uuid).or_insert_with(|| id.clone());
             } else {
                 self.uuids.insert(uuid, id.clone());
@@ -4363,7 +4396,7 @@ impl<'a> Importer<'a> {
         }
         adaptable_capture(&mut node);
         self.nodes.insert(id.clone(), node);
-        id
+        Ok(id)
     }
 }
 
@@ -5074,7 +5107,7 @@ fn foreign_symbol_import(
     document: &Value,
     sketch_containers: &mut BTreeMap<String, Value>,
     sets: bool,
-) {
+) -> Result<()> {
     let (container, embedded, binding, missing) = if sets {
         (
             "foreignVariantSets",
@@ -5091,7 +5124,7 @@ fn foreign_symbol_import(
         )
     };
     let Some(entries) = document.get(container).and_then(Value::as_array) else {
-        return;
+        return Ok(());
     };
     let mut unresolved = Vec::new();
     for entry in entries {
@@ -5114,7 +5147,7 @@ fn foreign_symbol_import(
             .and_then(Value::as_str)
             .unwrap_or_default();
         let copy = format!("sketch/foreign/{library_id}/{entry_id}/{symbol_id}");
-        let id = importer.layer_in_library(master, false, false, Some(&copy), None);
+        let id = importer.layer_in_library(master, false, false, Some(&copy), None)?;
         let mut source = entry.clone();
         if let Some(map) = source
             .get_mut("remoteToLocalIDMap")
@@ -5160,6 +5193,120 @@ fn foreign_symbol_import(
     if !unresolved.is_empty() {
         sketch_containers.insert(missing.into(), Value::Array(unresolved));
     }
+    Ok(())
+}
+
+/// Resolve every editable page layer's kernel identity before any layer is
+/// admitted. A native Sketch duplicate receives a new `do_objectID` but keeps
+/// the source layer's private `originalId`; the Futureox-exported original keeps
+/// the alias and each copy uses its own native identity. Native object IDs must
+/// remain unique: a genuine repetition is a malformed graph and is rejected
+/// wholesale.
+fn plan_sketch_layer_identities(
+    ordered: &[(String, String, String)],
+    page_index: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, String>> {
+    let mut layers: Vec<(Option<&str>, Option<&str>)> = Vec::new();
+    let mut seen_native = std::collections::BTreeSet::new();
+    // source → native key of the layer that keeps the historical alias. A
+    // Futureox export's native object id is sketch_id(alias), so that layer is
+    // the original even when Sketch placed its duplicate before it in z-order.
+    let mut owners: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    for (file_id, _, _) in ordered {
+        let Some(page) = page_index.get(file_id) else {
+            continue;
+        };
+        let Some(page_layers) = page.get("layers").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut pending: Vec<&Value> = page_layers.iter().rev().collect();
+        let mut visited = 0usize;
+        while let Some(layer) = pending.pop() {
+            visited += 1;
+            if visited > 1_000_000 {
+                return Err(Error::InvalidDocument(
+                    "Sketch layer identity budget exceeded".into(),
+                ));
+            }
+            let native = layer
+                .get("do_objectID")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty());
+            let alias = layer
+                .pointer("/userInfo/com.futureox.design-kernel/originalId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty());
+            let Some(source) = alias.or(native) else {
+                continue;
+            };
+            if let Some(native) = native {
+                let key = native.to_ascii_uppercase();
+                if !seen_native.insert(key.clone()) {
+                    return Err(Error::InvalidDocument("duplicate native layer ID".into()));
+                }
+                let exported_original = alias.is_some_and(|alias| {
+                    key.eq_ignore_ascii_case(&sketch_id(alias))
+                });
+                match owners.entry(source) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(Some(key));
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        let owner_is_original = alias.is_some_and(|alias| {
+                            entry.get().as_deref().is_some_and(|owner| {
+                                owner.eq_ignore_ascii_case(&sketch_id(alias))
+                            })
+                        });
+                        if exported_original && !owner_is_original {
+                            entry.insert(Some(key));
+                        }
+                    }
+                }
+            } else {
+                owners.entry(source).or_insert(None);
+            }
+            layers.push((native, alias));
+            if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+                pending.extend(children.iter().rev());
+            }
+        }
+    }
+
+    let mut claimed: std::collections::BTreeSet<String> =
+        ordered.iter().map(|(_, page_id, _)| page_id.clone()).collect();
+    let mut identities = BTreeMap::new();
+    for (native, alias) in layers {
+        let Some(source) = alias.or(native) else {
+            continue;
+        };
+        let owner = owners.get(source).and_then(Option::as_deref);
+        let native_key = native.map(str::to_ascii_uppercase);
+        let preferred = if native_key.as_deref() == owner {
+            source
+        } else {
+            native.unwrap_or(source)
+        };
+        let id = if !claimed.contains(preferred) {
+            preferred.to_owned()
+        } else if let Some(native) = native.filter(|id| !claimed.contains(*id)) {
+            native.to_owned()
+        } else if let Some(native) = native {
+            let seed = alias.unwrap_or(source);
+            (0..)
+                .map(|attempt| sketch_id(&format!("{native}/{seed}/{attempt}")))
+                .find(|candidate| !claimed.contains(candidate))
+                .expect("unclaimed duplicate layer identity")
+        } else {
+            return Err(Error::InvalidDocument(
+                "duplicate historical layer alias without a native object ID".into(),
+            ));
+        };
+        claimed.insert(id.clone());
+        if let Some(native) = native_key {
+            identities.insert(native, id);
+        }
+    }
+    Ok(identities)
 }
 
 /// Import a `.sketch` bundle into the kernel document model.
@@ -5369,6 +5516,7 @@ fn import_sketch_parts(
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
+        identities: BTreeMap::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         visibility: Vec::new(),
@@ -5424,6 +5572,7 @@ fn import_sketch_parts(
             .collect();
     }
 
+    importer.identities = plan_sketch_layer_identities(&ordered, &page_index)?;
     let current_page = document
         .get("currentPageIndex")
         .and_then(Value::as_u64)
@@ -5453,7 +5602,7 @@ fn import_sketch_parts(
         let mut children = Vec::new();
         if let Some(layers) = page_json.get("layers").and_then(Value::as_array) {
             for layer in layers {
-                children.push(importer.layer(layer, false, false));
+                children.push(importer.layer(layer, false, false)?);
             }
         }
         page_node.children = children.clone();
@@ -5771,8 +5920,8 @@ fn import_sketch_parts(
     }
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
     // local master node (instances reference its symbolID as usual).
-    foreign_symbol_import(&mut importer, &document, &mut sketch_containers, false);
-    foreign_symbol_import(&mut importer, &document, &mut sketch_containers, true);
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers, false)?;
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers, true)?;
     if !importer.ruler_data.is_empty() {
         sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
     }
@@ -6481,6 +6630,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         legacy_transparent_artboards: false,
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
+        identities: BTreeMap::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         visibility: Vec::new(),

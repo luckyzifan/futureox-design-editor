@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
-import { apply, inverse } from './geometry'
-import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
+import { apply, bounds, inverse, multiply, translate } from './geometry'
+import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point } from './model'
 import type { PrototypeAction } from './prototype'
 
 /** Open endpoints are vertices with degree one. A network with exactly two
@@ -201,12 +201,27 @@ function directedChain(network: Network) {
   if (end && edges.length === network.edges.length && !outgoing.has(id)) return { start, end, edges }
 }
 
+function identityColorControls(effect: Effect) {
+  const controls = effect.colorControls
+  return effect.kind === 'color-controls' && controls !== undefined &&
+    controls.brightness === 0 && controls.contrast === 1 && controls.saturation === 1 && controls.hue === 0 &&
+    effect.radius === 0 && effect.opacity === 1 && (effect.blend ?? 'normal') === 'normal'
+}
+
+/** Sketch writes an enabled identity Color Controls effect on ordinary layers.
+ * It is a serialization artifact, not authored appearance, so it must not make
+ * an otherwise plain stroke ineligible for Join. Every other effect still
+ * blocks, because merging would drop the non-retained layer's appearance. */
+function plainPathEffects(effects: readonly Effect[]) {
+  return effects.every(identityColorControls)
+}
+
 function plainPathStroke(layer: DesignNode) {
   if (layer.kind !== 'vector' || !layer.network || !layer.visible || layer.opacity !== 1 || layer.blend !== 'normal' ||
-      layer.children.length || layer.fills.some(fill => fill.visible) || layer.effects.length || layer.mask || layer.maskChain || layer.clip ||
+      layer.children.length || layer.fills.some(fill => fill.visible) || !plainPathEffects(layer.effects) || layer.mask || layer.maskChain || layer.clip ||
       layer.component || layer.instance || layer.instanceOrigin || layer.connector || layer.repeat || layer.spatial ||
-      layer.vectorGeometry || layer.vectorBrush || layer.pathOffset !== undefined || layer.sizing ||
-      layer.cornerRadius !== undefined || layer.radii.some(radius => radius !== 0) || layer.smoothing !== 0 ||
+      layer.vectorGeometry || layer.vectorBrush || (layer.pathOffset ?? 0) !== 0 || layer.sizing ||
+      (layer.cornerRadius ?? 0) !== 0 || layer.radii.some(radius => radius !== 0) || layer.smoothing !== 0 ||
       Object.keys(layer.bindings ?? {}).some(key => !key.startsWith('sketch')) || Object.keys(layer.styleRefs ?? {}).length ||
       Object.keys(layer.variableModes ?? {}).length)
     return
@@ -240,7 +255,7 @@ function closePoint(a: Point, b: Point, epsilon = 1e-6) {
 }
 
 function planJoin(editor: Editor) {
-  if (editor.state.busy || editor.interactionActive || editor.state.tool !== 'select' || editor.state.selection.length !== 2)
+  if (editor.state.busy || editor.interactionActive || editor.state.selection.length !== 2)
     return
   const ids = editor.topSelection()
   if (ids.length !== 2 || ids[0] === ids[1]) return
@@ -264,11 +279,12 @@ function planJoin(editor: Editor) {
   if (first < 0 || second < 0) return
   const bottom = doc.nodes[siblings[Math.min(first, second)]], top = doc.nodes[siblings[Math.max(first, second)]]
   const lowerStroke = plainPathStroke(bottom), upperStroke = plainPathStroke(top)
-  if (!lowerStroke || !upperStroke || top.exportSettings?.length || lowerStroke.width !== upperStroke.width ||
-      lowerStroke.cap !== upperStroke.cap || lowerStroke.join !== upperStroke.join ||
-      (lowerStroke.miterLimit ?? 4) !== (upperStroke.miterLimit ?? 4) || lowerStroke.paint.color.toLowerCase() !== upperStroke.paint.color.toLowerCase())
-    return
   const [a, b, c, d, x, y] = bottom.transform
+  if (!lowerStroke || !upperStroke || top.exportSettings?.length) return
+  const widthMatches = Math.abs(lowerStroke.width - upperStroke.width) <= 1e-6
+  const miterMatches = Math.abs((lowerStroke.miterLimit ?? 4) - (upperStroke.miterLimit ?? 4)) <= 1e-6
+  if (!widthMatches || !miterMatches || lowerStroke.cap !== upperStroke.cap || lowerStroke.join !== upperStroke.join ||
+      lowerStroke.paint.color.toLowerCase() !== upperStroke.paint.color.toLowerCase()) return
   if (!bottom.transform.slice(0, 4).every((value, index) => value === top.transform[index])) return
   const lowerScaleX = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.width : 1
   const lowerScaleY = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.height : 1
@@ -308,7 +324,8 @@ function planJoin(editor: Editor) {
     }
   }
   if (!match) return
-  const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point !== undefined))
+  // Imported kernel JSON writes absent cubic handles as null, not undefined.
+  const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point != null))
   const points = [...upperNetwork.vertices, ...handles]
   // Compare both control handles and anchors in the common parent space.
   if (points.some(point => !closePoint(apply(bottom.transform, shift(point)), apply(top.transform, point))) ||
@@ -362,10 +379,33 @@ export function joinSelectionPaths(editor: Editor): boolean {
     edges: append ? [...lower.edges, ...bridge, ...mapped] : [...mapped, ...bridge, ...lower.edges],
     ...(Object.keys(curveModes).length ? { curveModes } : {}),
   }
+  // The joined contour may extend beyond the retained layer's original frame
+  // (or behind its origin). Rebase local geometry onto a frame that contains
+  // every anchor and handle, keeping the world-space result exact. This also
+  // keeps Sketch export point normalization inside [0, 1].
+  const controlPoints = network.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point != null))
+  const box = bounds([...network.vertices, ...controlPoints])
+  const dx = Math.abs(box.x) <= 1e-9 ? 0 : box.x
+  const dy = Math.abs(box.y) <= 1e-9 ? 0 : box.y
+  const shiftLocal = (point: Point): Point => ({ x: point.x - dx, y: point.y - dy })
+  const framed: Network = dx === 0 && dy === 0 ? network : {
+    ...network,
+    vertices: network.vertices.map(vertex => ({ ...vertex, ...shiftLocal(vertex) })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: shiftLocal(edge.c1) } : {}),
+      ...(edge.c2 ? { c2: shiftLocal(edge.c2) } : {}),
+    })),
+  }
+  const width = Math.max(0.01, box.width)
+  const height = Math.max(0.01, box.height)
   const result = editor.change('连接路径', doc => {
     const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(item => item.id === page)!.children
     const retained = doc.nodes[bottom.id]
-    retained.network = network
+    retained.network = framed
+    retained.width = width
+    retained.height = height
+    if (dx !== 0 || dy !== 0) retained.transform = multiply(retained.transform, translate(dx, dy))
     if (retained.bindings?.sketchNormalizedCoordinates) {
       delete retained.bindings.sketchNormalizedCoordinates
       if (!Object.keys(retained.bindings).length) delete retained.bindings
