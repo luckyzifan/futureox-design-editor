@@ -194,6 +194,8 @@ pub mod texture_replay;
 pub mod tile_level;
 pub use futureox_design_geometry::tile_stack;
 pub mod tiled_renderer;
+#[cfg(any(target_arch = "wasm32", test))]
+mod vector_offset_edit;
 pub mod vector_tools;
 pub use futureox_design_geometry::zoom_in_preview;
 pub use renderer::{Engine, RenderOptions, View};
@@ -969,6 +971,20 @@ mod wasm {
         let request = serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
         let result = vector_tools::apply(request).map_err(|e| JsValue::from_str(&e))?;
         serde_json::to_string(&result).map_err(|e| JsValue::from_str(&format!("{e}")))
+    }
+    #[wasm_bindgen]
+    pub fn vector_offset_edit_json(
+        node: &str,
+        amount: f64,
+        square: bool,
+    ) -> Result<String, JsValue> {
+        crate::capacity::check_document_bytes(node.len()).map_err(|e| JsValue::from_str(&e))?;
+        let node: scene::Node = serde_json::from_str(node)
+            .map_err(|_| JsValue::from_str("Invalid offset source geometry"))?;
+        let result = crate::vector_offset_edit::prepare(&node, amount, square)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&result)
+            .map_err(|_| JsValue::from_str("Invalid offset result geometry"))
     }
     #[wasm_bindgen]
     pub fn freehand_json(json: &str) -> Result<String, JsValue> {

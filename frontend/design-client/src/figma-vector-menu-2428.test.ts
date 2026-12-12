@@ -7,6 +7,7 @@ import {
   bindFigmaVectorDialog,
   deleteAndHealSelection,
   figmaVectorOperationTarget,
+  previewFigmaVectorOperation,
   smoothJoinSelection,
   splitVectorSelection,
 } from './figma-vector-menu'
@@ -130,7 +131,10 @@ test('#2428 Simplify and Offset open a parameter target without mutation; apply 
     expect(editor.authoredDocument).toEqual(editor.state.doc)
     const simplify = figmaVectorOperationTarget(editor, 'simplify')!
     const simplifyBefore = editor.authoredDocument
-    applyFigmaVectorOperation(editor, simplify, 10)
+    expect(simplify.defaultValue).toBe(3)
+    expect(previewFigmaVectorOperation(simplify, 3, 'round')?.network?.vertices).toHaveLength(4)
+    expect(editor.authoredDocument).toBe(simplifyBefore)
+    applyFigmaVectorOperation(editor, simplify, 3)
     expect(editor.authoredDocument.nodes[vector.id].network!.vertices).toHaveLength(4)
     editor.undo()
     expect(editor.authoredDocument).toEqual(simplifyBefore)
@@ -146,9 +150,21 @@ test('#2428 Simplify and Offset open a parameter target without mutation; apply 
     expect(figmaVectorOperationTarget(editor, 'offset')?.id).toBe(plain.id)
     const beforeOffset = editor.authoredDocument
     const offset = figmaVectorOperationTarget(editor, 'offset')!
-    applyFigmaVectorOperation(editor, offset, 12)
-    expect(editor.authoredDocument.nodes[plain.id].pathOffset).toBe(12)
-    editor.undo()
-    expect(editor.authoredDocument).toEqual(beforeOffset)
+    expect(offset.defaultValue).toBe(5)
+    const round = previewFigmaVectorOperation(offset, 12, 'round')!
+    const square = previewFigmaVectorOperation(offset, 12, 'square')!
+    expect(round.vectorGeometry!.fill.length).toBeGreaterThan(square.vectorGeometry!.fill.length)
+    expect(editor.authoredDocument).toBe(beforeOffset)
+    for (const join of ['round', 'square'] as const) {
+      const target = figmaVectorOperationTarget(editor, 'offset')!
+      const candidate = previewFigmaVectorOperation(target, 12, join)!
+      applyFigmaVectorOperation(editor, target, 12, join)
+      expect(editor.authoredDocument.nodes[plain.id]).toMatchObject({
+        kind: 'vector', width: 104, height: 84, transform: [1, 0, 0, 1, 188, 28],
+        vectorGeometry: candidate.vectorGeometry,
+      })
+      editor.undo()
+      expect(editor.authoredDocument).toEqual(beforeOffset)
+    }
   } finally { editor.dispose() }
 })
