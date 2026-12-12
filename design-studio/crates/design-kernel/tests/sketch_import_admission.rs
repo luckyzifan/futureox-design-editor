@@ -891,3 +891,54 @@ fn open_sketch_outline_with_a_repeated_anchor_still_fills() {
         .document;
     assert_eq!(render(&again, 20, 20), pixels);
 }
+
+#[test]
+fn legacy_artboard_export_flags_do_not_erase_a_nested_default_white_backdrop() {
+    use futureox_design_kernel::sketch::{Document, Session, preview::display_snapshot};
+
+    for enabled in [false, true] {
+        for include in [false, true] {
+            let board = |id: &str, size: i32, children: Vec<Value>| {
+                json!({
+                    "_class": "artboard", "do_objectID": id, "name": id,
+                    "frame": {"x": 0, "y": 0, "width": size, "height": size},
+                    "backgroundColor": {"red": 1, "green": 1, "blue": 1, "alpha": 1},
+                    "hasBackgroundColor": enabled, "includeBackgroundColorInExport": include,
+                    "layers": children
+                })
+            };
+            let outer = board("outer", 40, vec![board("nested", 20, vec![])]);
+            let bytes = archive_with_meta(
+                json!({"_class":"document", "pages":[{"_ref":"pages/p"}]}),
+                &[("p", page("p", vec![outer]))],
+                json!({"app":"com.bohemiancoding.sketch3","appVersion":"93","version":144}),
+            );
+            let editable = interop::import_sketch_report(&bytes).unwrap().document;
+            let native = Document::from_sketch(&bytes).unwrap();
+            let session = Session::new(native, "backdrop".into(), 1).unwrap();
+            let preview = display_snapshot(&session, "p").unwrap();
+            for doc in [&editable, &preview.document] {
+                assert_eq!(!doc.nodes["outer"].fills.is_empty(), enabled);
+                assert_eq!(doc.nodes["nested"].fills.len(), 1);
+                let pixels = render(doc, 40, 40);
+                let inner = (10 * 40 + 10) * 4;
+                let outer = (30 * 40 + 30) * 4;
+                assert_eq!(&pixels[inner..inner + 4], &[255; 4]);
+                assert_eq!(pixels[outer + 3], if enabled { 255 } else { 0 });
+            }
+            let mut engine = futureox_design_kernel::Engine::new();
+            engine.load_document(&serde_json::to_string(&editable).unwrap()).unwrap();
+            let png = engine.render_region_png(&futureox_design_kernel::export::RegionRequest {
+                page_id: editable.pages[0].id.clone(),
+                bounds: futureox_design_kernel::export::ExportBounds {
+                    x: 0., y: 0., width: 40., height: 40.,
+                },
+                scale: 1., node_ids: Some(vec!["outer".into()]),
+                raster_profile: None, color_output: None,
+            }).unwrap();
+            let image = image::load_from_memory(&png).unwrap().to_rgba8();
+            assert_eq!(image.get_pixel(10, 10).0, [255; 4]);
+            assert_eq!(image.get_pixel(30, 30).0[3], if enabled && include { 255 } else { 0 });
+        }
+    }
+}
