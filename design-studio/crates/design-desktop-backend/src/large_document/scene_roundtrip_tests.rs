@@ -38,18 +38,23 @@ impl Fixture {
     }
 
     fn with_metadata(page: &str, metadata: &[u8]) -> (Self, Value) {
+        Self::with_assets(page, metadata, BTreeMap::new())
+    }
+
+    fn with_assets(page: &str, metadata: &[u8], assets: BTreeMap<String, Vec<u8>>) -> (Self, Value) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!("futureox-source-roundtrip-{}-{}",
             std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&root).unwrap();
         let source = root.join("modeled.sketch");
-        let members = BTreeMap::from([
+        let mut members = BTreeMap::from([
             ("meta.json".into(), metadata.to_vec()),
             ("document.json".into(), format!(r#"{{"colorSpace":1,"pages":[{{"_ref":"pages/{PAGE}"}}]}}"#).into_bytes()),
             (format!("pages/{PAGE}.json"), page.as_bytes().to_vec()),
             ("user.json".into(), br#"{ "opaque": -0.0 }"#.to_vec()),
             ("previews/preview.png".into(), vec![0, 1, 255, 128, 17]),
         ]);
+        members.extend(assets);
         let mut zip = zip::ZipWriter::new(File::create(&source).unwrap());
         for (name, bytes) in &members {
             zip.start_file(name, zip::write::SimpleFileOptions::default()
@@ -114,6 +119,78 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
+}
+
+#[test]
+fn duplicate_file_backed_bitmap_keeps_the_original_member() {
+    const GROUP: &str = "10000000-0000-4000-8000-000000000030";
+    const COPY: &str = "10000000-0000-4000-8000-000000000031";
+    const MEMBER: &str = "images/source-photo.png";
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[11, 67, 139, 255]).unwrap();
+        writer.finish().unwrap();
+    }
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    page["layers"][0] = json!({
+        "_class":"group","do_objectID":GROUP,"name":"bitmap working set",
+        "frame":{"x":0,"y":0,"width":32,"height":32},
+        "layers":[{
+            "_class":"bitmap","do_objectID":RECT,"name":"owned bitmap",
+            "frame":{"x":0,"y":0,"width":32,"height":32},
+            "image":{"_class":"MSJSONFileReference","_ref_class":"MSImageData","_ref":MEMBER}
+        }],
+    });
+    let (fixture, status) = Fixture::with_assets(
+        &page.to_string(), br#"{"version":136}"#, BTreeMap::from([
+            (MEMBER.into(), png.clone()),
+            // A large unrelated ZIP member selects the file-backed bitmap path.
+            ("images/cold-payload.bin".into(), vec![0x7b; 17 * 1024 * 1024]),
+        ]),
+    );
+    let working_key = fixture.key(GROUP);
+    fixture.call(&status, "large.scene", json!({"key":working_key})).unwrap();
+    let (mut group, mut duplicate) = {
+        let lock = fixture.sessions.current.lock().unwrap();
+        let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
+        (doc.nodes[GROUP].clone(), doc.nodes[RECT].clone())
+    };
+    let original_uri = duplicate.fills[0].image.as_deref().unwrap().to_owned();
+    assert!(original_uri.starts_with("design-app://app/source-image/"));
+    duplicate.id = COPY.into();
+    duplicate.transform.0[4] = 48.;
+    group.children.push(COPY.into());
+
+    duplicate.fills[0].image = Some("design-app://app/source-image/foreign/foreign.png".into());
+    let before = fixture.snapshot();
+    let rejected = fixture.call(&status, "large.sceneCommit", json!({
+        "key":working_key, "requestId":"outside-source-bitmap", "json":json!({"subtree":{GROUP:group,COPY:duplicate}}).to_string(),
+    }));
+    assert!(rejected.is_err());
+    assert_eq!(fixture.snapshot(), before, "rejection kept the working copy and history");
+
+    duplicate.fills[0].image = Some(original_uri.into());
+    let committed = fixture.call(&status, "large.sceneCommit", json!({
+        "key":working_key, "requestId":"duplicate-source-bitmap", "json":json!({"subtree":{GROUP:group,COPY:duplicate}}).to_string(),
+    })).unwrap();
+    assert_eq!(committed["revision"], 1);
+    let members = fixture.export_members(&committed, "duplicated.sketch");
+    let page: Value = serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let layers = page["layers"][0]["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0]["image"]["_ref"], MEMBER);
+    let exported_link = layers[1]["image"]["_ref"].as_str().or_else(|| {
+        layers[1].pointer("/style/fills").and_then(Value::as_array)?
+            .iter().find_map(|fill| fill["image"]["_ref"].as_str())
+    });
+    assert_eq!(exported_link, Some(MEMBER), "duplicate class: {}", layers[1]["_class"]);
+    assert_eq!(layers[1]["frame"]["x"], 48.);
+    assert_eq!(members[MEMBER], png);
+    assert_eq!(members["images/cold-payload.bin"], fixture.members["images/cold-payload.bin"]);
 }
 
 #[test]

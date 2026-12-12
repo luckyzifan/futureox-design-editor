@@ -631,37 +631,44 @@ pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
         json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":json,"warnings":warnings}),
     )
 }
-fn scene_layers(document: &Document) -> Result<Vec<Value>> {
-    let bytes = interop::export_sketch(document).map_err(issue)?;
-    let mut archive = zip::ZipArchive::new(io::Cursor::new(bytes)).map_err(issue)?;
-    let mut metadata = String::new();
-    archive
-        .by_name("document.json")
-        .map_err(issue)?
-        .read_to_string(&mut metadata)
-        .map_err(issue)?;
-    let metadata: Value = serde_json::from_str(&metadata).map_err(issue)?;
-    let path = format!(
-        "{}.json",
-        metadata["pages"][0]["_ref"]
-            .as_str()
-            .ok_or_else(|| issue("Export page reference missing"))?
-            .trim_end_matches(".json")
-    );
-    let page: Value =
-        serde_json::from_reader(archive.by_name(&path).map_err(issue)?).map_err(issue)?;
-    let layers = page["layers"]
-        .as_array()
-        .ok_or_else(|| issue("Export has no working root"))?;
-    Ok(layers.clone())
-}
-fn scene_layer(document: &Document) -> Result<Value> {
-    let mut layers = scene_layers(document)?;
-    if layers.len() != 1 {
-        return Err(issue("Keep the selected working root; edit its descendants inside it"));
+fn source_layer_views(
+    session: &Session,
+    baseline: &Document,
+    edited: &Document,
+    cancel: &AtomicBool,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let links = super::bitmaps::existing_links(session, baseline, cancel)?;
+    let before = interop::export_sketch_source_layers(baseline, &links).map_err(issue)?;
+    check_cancel(cancel).map_err(issue)?;
+    let after = interop::export_sketch_source_layers(edited, &links).map_err(issue)?;
+    let before_refs = report_image_links(&before);
+    let after_refs = report_image_links(&after);
+    if !after_refs.is_subset(&before_refs) {
+        return Err(issue("New Sketch image references require a source asset transaction"));
     }
-    Ok(layers.pop().expect("single checked source root"))
+    Ok((before, after))
 }
+
+fn report_image_links(roots: &[Value]) -> HashSet<&str> {
+    let mut references = HashSet::new();
+    let mut pending: Vec<_> = roots.iter().collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(fields) => {
+                if let Some(reference) = fields.get("_ref").and_then(Value::as_str)
+                    .filter(|reference| reference.starts_with("images/"))
+                {
+                    references.insert(reference);
+                }
+                pending.extend(fields.values());
+            }
+            Value::Array(values) => pending.extend(values),
+            _ => {}
+        }
+    }
+    references
+}
+
 pub(super) fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
     // JS JSON transport normalizes 0.0 to 0 (and -0 to 0). Compare the bounded
     // working view by exact numeric value, keeping original raw source bytes
@@ -1266,31 +1273,7 @@ fn validate_topology_changes(
     {
         return Err(issue("New working node conflicts with an unloaded source node"));
     }
-    fn image_refs(roots: &[Value]) -> HashSet<&str> {
-        let mut references = HashSet::new();
-        let mut pending: Vec<_> = roots.iter().collect();
-        while let Some(value) = pending.pop() {
-            match value {
-                Value::Object(fields) => {
-                    if let Some(reference) = fields.get("_ref").and_then(Value::as_str)
-                        .filter(|reference| reference.starts_with("images/"))
-                    {
-                        references.insert(reference);
-                    }
-                    pending.extend(fields.values());
-                }
-                Value::Array(values) => pending.extend(values),
-                _ => {}
-            }
-        }
-        references
-    }
-    let before = scene_layers(baseline)?;
-    let after = scene_layers(edited)?;
-    if !image_refs(&after).is_subset(&image_refs(&before)) {
-        return Err(issue("New Sketch image references require a source asset transaction"));
-    }
-    Ok((before, after))
+    source_layer_views(s, baseline, edited, cancel)
 }
 
 pub(super) fn commit_scene_subtree(
@@ -1490,10 +1473,12 @@ pub(super) fn commit_canvas(
                 "New working node conflicts with an unloaded source node",
             ));
         }
-        let before = scene_layer(&projection.document)?;
-        let after = scene_layer(&document)?;
+        let (before, after) = source_layer_views(s, &projection.document, &document, cancel)?;
+        let ([before], [after]) = (before.as_slice(), after.as_slice()) else {
+            return Err(issue("Keep the selected working root; edit its descendants inside it"));
+        };
         let original = read_span(s, p, s.parts[p].index.entries[n].span)?;
-        let bytes = raw_object(&original, &before, &after)?;
+        let bytes = raw_object(&original, before, after)?;
         next.changes[p]
             .replace(
                 s.parts[p].index.entries[n].span,

@@ -94,36 +94,7 @@ impl Access {
         }
     }
     pub fn resolve(&self, uri: &str) -> Result<Asset, String> {
-        let (owner, filename) = uri
-            .strip_prefix(PREFIX)
-            .and_then(|v| v.split_once('/'))
-            .ok_or("Invalid Sketch bitmap reference")?;
-        if owner != self.directory.owner {
-            return Err("Stale Sketch bitmap owner".into());
-        }
-        let (filename, rows) = filename
-            .strip_suffix("?samples=1")
-            .map_or((filename, false), |v| (v, true));
-        let (hash, extent) = filename
-            .strip_suffix(".png")
-            .and_then(|v| v.split_once('-'))
-            .ok_or("Invalid Sketch bitmap name")?;
-        let (w, h) = extent
-            .split_once('x')
-            .ok_or("Invalid Sketch bitmap extent")?;
-        if hash.len() != 64
-            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
-            || ![w, h]
-                .iter()
-                .all(|s| s.len() <= 9 && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return Err("Invalid Sketch bitmap name".into());
-        }
-        let width: u32 = w.parse().map_err(|_| "Invalid Sketch bitmap width")?;
-        let height: u32 = h.parse().map_err(|_| "Invalid Sketch bitmap height")?;
-        if width == 0 || height == 0 {
-            return Err("Empty Sketch bitmap".into());
-        }
+        let (filename, _, [width, height], rows) = bitmap_name(uri, &self.directory.owner)?;
         Ok(Asset {
             base: self.directory.directory.join(filename),
             width,
@@ -134,6 +105,54 @@ impl Access {
         })
     }
 }
+fn bitmap_name<'a>(
+    uri: &'a str,
+    expected_owner: &str,
+) -> Result<(&'a str, &'a str, [u32; 2], bool), String> {
+    let (owner, filename) = uri
+        .strip_prefix(PREFIX)
+        .and_then(|v| v.split_once('/'))
+        .ok_or("Invalid Sketch bitmap reference")?;
+    if owner != expected_owner {
+        return Err("Stale Sketch bitmap owner".into());
+    }
+    let (filename, rows) = filename
+        .strip_suffix("?samples=1")
+        .map_or((filename, false), |v| (v, true));
+    let (hash, extent) = filename
+        .strip_suffix(".png")
+        .and_then(|v| v.split_once('-'))
+        .ok_or("Invalid Sketch bitmap name")?;
+    let (w, h) = extent
+        .split_once('x')
+        .ok_or("Invalid Sketch bitmap extent")?;
+    if hash.len() != 64
+        || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        || ![w, h]
+            .iter()
+            .all(|s| s.len() <= 9 && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("Invalid Sketch bitmap name".into());
+    }
+    let width: u32 = w.parse().map_err(|_| "Invalid Sketch bitmap width")?;
+    let height: u32 = h.parse().map_err(|_| "Invalid Sketch bitmap height")?;
+    if width == 0 || height == 0 {
+        return Err("Empty Sketch bitmap".into());
+    }
+    Ok((filename, hash, [width, height], rows))
+}
+
+/// Inspect the URI of an already admitted source layer. The host still has
+/// to resolve the archive member in its private working copy.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn archive_key<'a>(uri: &'a str, owner: &str) -> Result<Option<(&'a str, [u32; 2])>, String> {
+    if !is_source(uri) {
+        return Ok(None);
+    }
+    let (_, key, extent, _) = bitmap_name(uri, owner)?;
+    Ok(Some((key, extent)))
+}
+
 pub(crate) fn is_source(uri: &str) -> bool {
     uri.starts_with(PREFIX)
 }
