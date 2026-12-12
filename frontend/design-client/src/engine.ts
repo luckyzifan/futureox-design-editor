@@ -35,7 +35,7 @@ import { sameLiveBlur, type LiveBlur } from './live-blur'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type UiMode } from './interface-preference'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
 import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
@@ -78,6 +78,7 @@ import {
   type Stroke,
   uid,
   node,
+  copyName,
   paint,
   blank,
   demo,
@@ -2684,7 +2685,7 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  duplicatePage(id = this.state.page) {
+  duplicatePage(id = this.state.page, layout: UiMode = 'sketch') {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 212)
     try {
     const session = this.sessionGeneration, documentId = this.state.doc.id
@@ -2692,15 +2693,28 @@ export class Editor {
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
     const source = this.state.doc, page = source.pages.find(value => value.id === id)
     if (!page) return false
-    const content = this.copyGraph(page.children), copied = { ...cloneValue(page), id: uid(), name: `${page.name} 副本`.slice(0, 200), children: [] as string[] }
+    let name = `${page.name} 副本`.slice(0, 200)
+    if (layout === 'figma') {
+      const names = new Set(userPages(source).map(page => page.name))
+      const numbered = /^(.*\S) (\d+)$/.exec(page.name)
+      const suffix = Number(numbered?.[2])
+      const useNumber = !!numbered && Number.isSafeInteger(suffix) && suffix < Number.MAX_SAFE_INTEGER - names.size - 1
+      const base = useNumber ? numbered[1] : page.name
+      let next = useNumber ? Math.max(2, suffix + 1) : 2
+      name = copyName(base, ` ${next}`)
+      while (names.has(name)) name = copyName(base, ` ${++next}`)
+    }
+    const content = this.copyGraph(page.children), copied = { ...cloneValue(page), id: uid(), name, children: [] as string[] }
+    const target = layout === 'figma' ? page.id : copied.id
     const result = this.change('复制页面', d => {
       d.pages.splice(d.pages.findIndex(value => value.id === id) + 1, 0, copied)
       duplicateGraph(d, content, { page: copied.id })
     }, [])
     if (result.status !== 'committed') return false
-    if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === copied.id)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
-    this.set({ page: copied.id })
-    return ownsDocument() && this.state.page === copied.id
+    if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === copied.id) ||
+        !this.state.doc.pages.some(page => page.id === target)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
+    if (this.state.page !== target) this.set({ page: target })
+    return ownsDocument() && this.state.page === target
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
