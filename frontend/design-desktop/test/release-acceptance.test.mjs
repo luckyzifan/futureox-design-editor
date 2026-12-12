@@ -974,6 +974,8 @@ test('a release package inventory is read from package bytes, not from the lockf
     assert.match(report.fromPackage.notDistribution.note, /not the component list/)
     const noto = report.fromPackage.fonts.find(item => item.packagePath.endsWith('fonts/NotoSansSC.ttf'))
     assert.equal(noto.sha256, digest(await readFile(path.join(resources, 'fonts/NotoSansSC.ttf'))))
+    assert.equal(noto.version, '2.004-H2')
+    assert.match(noto.source, /^https:\/\//)
     assert.equal(noto.license, 'OFL-1.1')
     assert.equal(noto.traceable, true)
     const mark = report.fromPackage.icons.find(item => item.packagePath.endsWith('mark.png'))
@@ -1106,6 +1108,49 @@ test('component inventory lists bundle JS and WASM without calling them a closed
     assert.equal(report.packageResources.entries.find(entry => entry.installPath === 'app/renderer/kernel.wasm').sha256, createHash('sha256').update(wasm).digest('hex'))
     assert.equal(report.notDistribution.note.includes('not the files inside a release package'), true)
     assert.equal(report.electron.chromiumBinaryHashed, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('package font versions come from shipped bytes and keep the matching checkout source', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-font-package-bytes-'))
+  try {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..')
+    const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+    const bundle = path.join(root, 'futureox-desgin-linux-x64')
+    await mkdir(path.join(bundle, 'resources'), { recursive: true })
+    await writeFile(path.join(bundle, 'version'), '44.7.0\n')
+    await writeFile(path.join(bundle, 'LICENSE'), 'Electron MIT License\n')
+    await writeFile(path.join(bundle, 'LICENSES.chromium.html'), '<html>Chromium</html>\n')
+    const font = await readFile(new URL('../../design-client/public/fonts/abeezee/ABeeZee-Regular.ttf', import.meta.url))
+    const notice = await readFile(new URL('../../design-client/public/fonts/abeezee/OFL.txt', import.meta.url))
+    await writeFile(path.join(bundle, 'resources/app.asar'), asarFromFiles([
+      { path: 'renderer/index.html', bytes: Buffer.from('<!doctype html><title>Futureox</title>\n') },
+      { path: 'renderer/fonts/ABeeZee-Regular.ttf', bytes: font },
+      { path: 'renderer/fonts/OFL.txt', bytes: notice },
+    ]))
+    const inventory = await inventoryFromPackageBytes({
+      root: repoRoot,
+      layout: electronPackageLayout(bundle),
+      openAsar,
+      rust: { crates: [], notDistributed: ['utoipa@6.0.0'] },
+      javascript: { distributed: [], developmentOnly: ['vite'] },
+      sourceFonts: [{
+        traceable: true,
+        path: 'frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf',
+        sha256: digest(font),
+        version: '1.003',
+        source: 'https://raw.githubusercontent.com/google/fonts/main/ofl/abeezee/ABeeZee-Regular.ttf',
+        license: 'OFL-1.1',
+        notices: [{ sha256: digest(notice) }],
+      }],
+    })
+    const item = inventory.fonts.find(font => font.packagePath.endsWith('renderer/fonts/ABeeZee-Regular.ttf'))
+    assert.equal(item.version, '1.003')
+    assert.equal(item.source, 'https://raw.githubusercontent.com/google/fonts/main/ofl/abeezee/ABeeZee-Regular.ttf')
+    assert.equal(item.license, 'OFL-1.1')
+    assert.equal(item.traceable, true)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

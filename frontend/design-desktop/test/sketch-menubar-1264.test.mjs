@@ -523,9 +523,12 @@ test('Sketch 2026 text, canvas display grid and rename entries (#2203, #2204, #2
     assert.equal(click(leaf(text, 'List Type'), 'Numbered'), 'text-numbered-list')
     assert.equal(click(leaf(text, 'List Type'), 'None'), 'text-list-none')
     const align = leaf(text, 'Align')
-    assert.equal(leaf(align, 'Align Left').accelerator, 'CmdOrCtrl+{')
-    assert.equal(leaf(align, 'Align Center').accelerator, 'CmdOrCtrl+|')
-    assert.equal(leaf(align, 'Align Right').accelerator, 'CmdOrCtrl+}')
+    assert.equal(leaf(align, 'Align Left').accelerator, 'Shift+Command+[')
+    assert.equal(leaf(align, 'Align Center').accelerator, 'Shift+Command+\\')
+    assert.equal(leaf(align, 'Align Right').accelerator, 'Shift+Command+]')
+    for (const label of ['Align Left', 'Align Center', 'Align Right']) {
+      assert.equal(leaf(align, label).registerAccelerator, false)
+    }
     assert.equal(click(align, 'Align Left'), 'text-align-left')
     assert.equal(click(align, 'Align Middle'), 'text-align-middle')
     assert.equal(click(text, 'Text on Path'), 'set-tool-text-path')

@@ -80,6 +80,7 @@ export function buildAcceptancePlan({
             'scripts/test-entrypoints.test.mjs',
             'scripts/run-platform-matrix.test.mjs',
             'scripts/capture-perf-report.test.mjs',
+            'scripts/capture-perf-metrics.test.mjs',
             'scripts/run-acceptance.test.mjs',
           ],
           cwd: REPO_ROOT,
@@ -197,10 +198,21 @@ export function buildAcceptancePlan({
           args: [
             'scripts/capture-perf-report.mjs',
             '--check',
+            // The contracts stage already ran typecheck and repo contracts.
+            // Re-running them here made the gate fail on unrelated concurrent
+            // build load; keep the stable microbenchmarks in this stage.
+            '--skip-build',
             ...(perfBaseline ? [`--baseline=${perfBaseline}`] : []),
           ],
           cwd: REPO_ROOT,
           timeoutMs: 180_000,
+        },
+        {
+          id: 'cross-dimensional-perf-metrics',
+          command: nodeCmd,
+          args: ['scripts/capture-perf-metrics.mjs', '--skip-startup'],
+          cwd: REPO_ROOT,
+          timeoutMs: 60_000,
         },
         {
           id: 'client-algorithmic-complexity-gate',

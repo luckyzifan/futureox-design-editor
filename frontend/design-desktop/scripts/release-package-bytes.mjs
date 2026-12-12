@@ -345,6 +345,7 @@ function walkPackage(packageDir, resourcesPrefix, brandIcon) {
           role: classified.role,
           origin: 'file',
           text: (limit = 2_000_000) => hashed.size > limit ? null : readFileSync(full, 'utf8'),
+          read: (limit = 32_000_000) => hashed.size > limit ? null : readFileSync(full),
           prefix: (length = 4, offset = 0) => readPrefix(full, length, offset),
         })
       } catch (error) {
@@ -368,6 +369,54 @@ function fontLicense(relative) {
   if (value.includes('/fonts/')) return 'OFL-1.1'
   if (value.includes('notosanssc')) return 'OFL-1.1'
   return null
+}
+
+const SFNT_SIGNATURES = new Set(['\u0000\u0001\u0000\u0000', 'OTTO', 'true', 'typ1'])
+
+/** Read nameID 5 (font revision/version) from an actual TTF/OTF buffer.
+ * Packaged asar copies may not keep a sources.json beside the font, so the
+ * component version must come from the shipped bytes rather than a checkout
+ * manifest. Malformed or unsupported SFNT data returns null instead of a guess. */
+export function readOpenTypeVersion(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 12) return null
+  if (!SFNT_SIGNATURES.has(bytes.toString('latin1', 0, 4))) return null
+  const tableCount = bytes.readUInt16BE(4)
+  if (tableCount === 0 || tableCount > 512) return null
+  let nameTable = null
+  for (let index = 0; index < tableCount; index += 1) {
+    const record = 12 + index * 16
+    if (record + 16 > bytes.length) return null
+    if (bytes.toString('latin1', record, record + 4) !== 'name') continue
+    nameTable = bytes.readUInt32BE(record + 8)
+    break
+  }
+  if (nameTable === null || nameTable + 6 > bytes.length) return null
+  const recordCount = bytes.readUInt16BE(nameTable + 2)
+  const strings = nameTable + bytes.readUInt16BE(nameTable + 4)
+  let fallback = null
+  for (let index = 0; index < recordCount; index += 1) {
+    const record = nameTable + 6 + index * 12
+    if (record + 12 > bytes.length) return fallback
+    const platform = bytes.readUInt16BE(record)
+    if (bytes.readUInt16BE(record + 6) !== 5) continue
+    const length = bytes.readUInt16BE(record + 8)
+    const start = strings + bytes.readUInt16BE(record + 10)
+    if (length === 0 || start + length > bytes.length) continue
+    let text
+    if (platform === 0 || platform === 3) {
+      let value = ''
+      for (let offset = start; offset + 1 < start + length; offset += 2) value += String.fromCharCode(bytes.readUInt16BE(offset))
+      text = value
+    } else {
+      text = bytes.toString('latin1', start, start + length)
+    }
+    const match = text.match(/Version\s+([^\s;]+)/i) ?? text.match(/^([0-9][^\s;]*)/)
+    const version = (match ? match[1] : text.trim()) || null
+    if (!version) continue
+    if (platform === 3) return version
+    fallback ??= version
+  }
+  return fallback
 }
 
 function recordedFontHash(text, relative, base) {
@@ -780,6 +829,10 @@ export function inventoryFromPackageBytes({
         if (!value || value.length > limit) return null
         return value.toString('utf8')
       }
+      let read = (limit = 32_000_000) => {
+        const value = opened.read(entry.path)
+        return !value || value.length > limit ? null : value
+      }
       let prefix = () => opened.read(entry.path)?.subarray(0, 4) ?? Buffer.alloc(0)
       if (entry.unpacked && unpackedFull && isFile(unpackedFull)) {
         const hashed = hashReadonlyFile(unpackedFull)
@@ -787,6 +840,7 @@ export function inventoryFromPackageBytes({
         bytes = hashed.size
         origin = 'unpacked'
         text = (limit = 2_000_000) => hashed.size > limit ? null : readFileSync(unpackedFull, 'utf8')
+        read = (limit = 32_000_000) => hashed.size > limit ? null : readFileSync(unpackedFull)
         prefix = () => readPrefix(unpackedFull, 4)
       }
       const classified = classifyApp(entry.path)
@@ -798,6 +852,7 @@ export function inventoryFromPackageBytes({
         role: classified.role,
         origin,
         text,
+        read,
         prefix,
       })
     }
@@ -952,23 +1007,34 @@ export function inventoryFromPackageBytes({
   const fonts = content.filter(file => file.kind === 'font').map(file => {
     const { sourceFile, recorded } = findFontManifestRecord(file, content)
     const notices = nearestFontNotices(file, content)
+    // The same font is often shipped once outside the asar and again inside
+    // renderer assets. Match the checkout input by exact bytes first, then fall
+    // back to bytes only so the second copy keeps the upstream source mapping.
     const input = sourceFonts.find(item => item.traceable && item.sha256 === file.sha256 &&
-      item.notices.some(origin => notices.some(notice => notice.sha256 === origin.sha256)))
+      item.notices.some(origin => notices.some(notice => notice.sha256 === origin.sha256))) ??
+      sourceFonts.find(item => item.traceable && item.sha256 === file.sha256)
     const license = recorded.license ?? input?.license ?? fontLicense(file.path)
     const hashAgrees = recorded.sha256 ? recorded.sha256 === file.sha256 : Boolean(input)
+    const version = recorded.version ?? input?.version ?? readOpenTypeVersion(file.read?.())
+    const source = recorded.source ?? input?.source ?? input?.path ?? (recorded.sha256 ? sourceFile?.path : null) ?? null
+    const gap = !license ? 'font_license_unmapped'
+      : !notices.length ? 'font_notice_not_in_package'
+        : !hashAgrees ? 'source_hash_mismatch'
+          : !version ? 'font_version_unmapped'
+            : !source ? 'font_source_unmapped' : null
     return {
       id: file.path,
       packagePath: file.path,
       sha256: file.sha256,
       bytes: file.bytes,
-      version: recorded.version ?? input?.version ?? null,
-      source: recorded.source ?? input?.source ?? input?.path ?? (recorded.sha256 ? sourceFile?.path : null) ?? null,
+      version,
+      source,
       recordedSha256: recorded.sha256 ?? input?.sha256 ?? null,
       license,
       notices,
       distribution: 'in_release_package',
-      traceable: Boolean(license && notices.length && hashAgrees),
-      gap: !license ? 'font_license_unmapped' : (!notices.length ? 'font_notice_not_in_package' : (hashAgrees ? null : 'source_hash_mismatch')),
+      traceable: gap === null,
+      gap,
     }
   })
   const icons = content.filter(file => file.kind === 'icon').map(file => ({

@@ -7,6 +7,7 @@
 // tracks every active child for signal teardown, and verifies zero leaked scratch dirs.
 
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,6 +18,24 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 export const SUPPORTED_PLATFORMS = Object.freeze(['darwin', 'win32', 'linux'])
 export const SUPPORTED_BACKENDS = Object.freeze(['cpu', 'webgpu', 'native'])
 export const MAX_MATRIX_CONCURRENCY = 8
+// Every platform plan must carry these shared coverage tags. Backend tags are
+// validated separately from the requested `--backends` list.
+export const REQUIRED_SHARED_COVERAGE = Object.freeze(['layer-conversion', 'full-format'])
+const REQUIRED_COVERAGE_SUITES = Object.freeze({
+  'full-format': 'src/file-formats-comprehensive.test.ts',
+  'layer-conversion': 'src/hierarchy-conversions-comprehensive.test.ts',
+})
+
+const KERNEL_BINDING_FILES = Object.freeze([
+  'frontend/design-client/src/generated/design-kernel/design_kernel.js',
+  'frontend/design-client/public/kernel/design_kernel_bg.wasm',
+])
+
+/** Vitest suites import the generated kernel bindings. Fail before launching a
+ * suite with an actionable message instead of an ERR_MODULE_NOT_FOUND stack. */
+export function kernelBindingProblems(root = REPO_ROOT) {
+  return KERNEL_BINDING_FILES.filter(relative => !existsSync(path.join(root, relative)))
+}
 
 export function parseConcurrency(raw, defaultValue = 1) {
   if (raw === undefined) return defaultValue
@@ -51,12 +70,13 @@ export function buildPlatformMatrix({
   const bunCmd = process.platform === 'win32' ? 'bun.exe' : 'bun'
   const nodeCmd = process.execPath
 
-  /** @type {Array<{ id: string, scope: 'shared' | 'darwin' | 'win32' | 'linux', backend: 'shared' | 'cpu' | 'webgpu' | 'native', command: string, args: string[], cwd: string, timeoutMs: number }>} */
+  /** @type {Array<{ id: string, scope: 'shared' | 'darwin' | 'win32' | 'linux', backend: 'shared' | 'cpu' | 'webgpu' | 'native', coverage: string[], command: string, args: string[], cwd: string, timeoutMs: number }>} */
   const suites = [
     {
       id: 'repo-contracts',
       scope: 'shared',
       backend: 'shared',
+      coverage: ['contracts'],
       command: nodeCmd,
       args: ['scripts/check-repo-contracts.mjs'],
       cwd: REPO_ROOT,
@@ -66,6 +86,7 @@ export function buildPlatformMatrix({
       id: 'repo-contract-tests',
       scope: 'shared',
       backend: 'shared',
+      coverage: ['contract-tests'],
       command: nodeCmd,
       args: [
         '--test',
@@ -73,6 +94,7 @@ export function buildPlatformMatrix({
         'scripts/test-entrypoints.test.mjs',
         'scripts/run-platform-matrix.test.mjs',
         'scripts/capture-perf-report.test.mjs',
+        'scripts/capture-perf-metrics.test.mjs',
         'scripts/run-acceptance.test.mjs',
       ],
       cwd: REPO_ROOT,
@@ -82,6 +104,7 @@ export function buildPlatformMatrix({
       id: 'render-contracts',
       scope: 'shared',
       backend: 'shared',
+      coverage: ['render-contracts'],
       command: bunCmd,
       args: ['run', '--cwd', 'frontend/design-client', 'test:render-contracts'],
       cwd: REPO_ROOT,
@@ -91,6 +114,7 @@ export function buildPlatformMatrix({
       id: 'design-mcp-tests',
       scope: 'shared',
       backend: 'shared',
+      coverage: ['mcp'],
       command: bunCmd,
       args: ['run', '--cwd', 'frontend/design-mcp', 'test'],
       cwd: REPO_ROOT,
@@ -100,6 +124,7 @@ export function buildPlatformMatrix({
       id: 'desktop-shared-host-tests',
       scope: 'shared',
       backend: 'shared',
+      coverage: ['desktop-host'],
       command: nodeCmd,
       args: [
         '--test',
@@ -112,6 +137,9 @@ export function buildPlatformMatrix({
         'test/boundary-security-hosts.test.mjs',
         'test/preload.test.mjs',
         'test/visual-omission.test.mjs',
+        'test/release-acceptance-harness.test.mjs',
+        'test/external-mcp-clients.test.mjs',
+        'test/journey-scratch.test.mjs',
       ],
       cwd: path.join(REPO_ROOT, 'frontend/design-desktop'),
       timeoutMs: 120_000,
@@ -120,6 +148,7 @@ export function buildPlatformMatrix({
       id: 'client-hierarchy-formats-concurrency-and-boundaries',
       scope: 'shared',
       backend: 'cpu',
+      coverage: ['full-format', 'layer-conversion', 'concurrency', 'boundaries'],
       command: bunCmd,
       args: [
         'run', '--cwd', 'frontend/design-client', 'vitest', 'run',
@@ -141,6 +170,7 @@ export function buildPlatformMatrix({
       id: 'backend-webgpu-overlay-and-budgets',
       scope: 'shared',
       backend: 'webgpu',
+      coverage: ['webgpu', 'high-zoom-selection', 'gpu-budgets'],
       command: bunCmd,
       args: [
         'run', '--cwd', 'frontend/design-client', 'vitest', 'run',
@@ -160,6 +190,7 @@ export function buildPlatformMatrix({
       id: 'backend-cpu-policy-and-tiles',
       scope: 'shared',
       backend: 'cpu',
+      coverage: ['cpu', 'tiles', 'memory-policy'],
       command: bunCmd,
       args: [
         'run', '--cwd', 'frontend/design-client', 'vitest', 'run',
@@ -178,6 +209,7 @@ export function buildPlatformMatrix({
       id: 'backend-native-bridge-tests',
       scope: 'shared',
       backend: 'native',
+      coverage: ['native', 'bridge'],
       command: nodeCmd,
       args: ['--test', 'test/native-render-frame.test.mjs', 'test/source-bitmap.test.mjs'],
       cwd: path.join(REPO_ROOT, 'frontend/design-desktop'),
@@ -188,6 +220,7 @@ export function buildPlatformMatrix({
         id: 'backend-native-rust-gpu-tests',
         scope: 'shared',
         backend: 'native',
+        coverage: ['native', 'rust-gpu'],
         command: 'cargo',
         args: ['test', '--manifest-path', 'design-studio/Cargo.toml', '-p', 'futureox-design-gpu', '--lib', 'issue_2028'],
         cwd: REPO_ROOT,
@@ -203,6 +236,7 @@ export function buildPlatformMatrix({
       id: 'platform-darwin-host-tests',
       scope: 'darwin',
       backend: 'shared',
+      coverage: ['platform:darwin', 'menu-bar'],
       command: nodeCmd,
       args: [
         '--test',
@@ -222,6 +256,7 @@ export function buildPlatformMatrix({
       id: 'platform-win32-host-tests',
       scope: 'win32',
       backend: 'shared',
+      coverage: ['platform:win32', 'installer', 'process-tree'],
       command: nodeCmd,
       args: [
         '--test',
@@ -241,6 +276,7 @@ export function buildPlatformMatrix({
       id: 'platform-linux-host-tests',
       scope: 'linux',
       backend: 'shared',
+      coverage: ['platform:linux', 'installer'],
       command: nodeCmd,
       args: ['--test', 'test/release-deb-install.test.mjs'],
       cwd: path.join(REPO_ROOT, 'frontend/design-desktop'),
@@ -250,6 +286,7 @@ export function buildPlatformMatrix({
       id: 'platform-linux-client-tests',
       scope: 'linux',
       backend: 'cpu',
+      coverage: ['platform:linux', 'cpu'],
       command: bunCmd,
       args: ['run', '--cwd', 'frontend/design-client', 'vitest', 'run', 'src/linux-cpu-issues-1952-1955.test.ts'],
       cwd: REPO_ROOT,
@@ -257,9 +294,26 @@ export function buildPlatformMatrix({
     })
   }
 
+  const coverage = [...new Set(suites.flatMap(suite => suite.coverage))].sort()
+  for (const tag of REQUIRED_SHARED_COVERAGE) {
+    if (!coverage.includes(tag)) throw new Error(`Platform matrix is missing required shared coverage: ${tag}`)
+    const source = REQUIRED_COVERAGE_SUITES[tag]
+    const owners = suites.filter(suite => suite.coverage.includes(tag))
+    if (!owners.some(suite => suite.args.some(arg => arg.endsWith(source)))) {
+      throw new Error(`Platform matrix coverage ${tag} does not name its executable suite ${source}`)
+    }
+  }
+  for (const backend of backendSet) {
+    if (!suites.some(suite => suite.backend === backend)) {
+      throw new Error(`Platform matrix requested backend ${backend} without a matching suite`)
+    }
+  }
+
   return {
     platform,
     backends: [...backendSet],
+    requiredCoverage: [...REQUIRED_SHARED_COVERAGE],
+    coverage,
     verificationScope: 'unit-and-contract-matrix (not real-GPU Electron visual acceptance)',
     suites,
   }
@@ -355,6 +409,12 @@ async function main() {
     console.log(JSON.stringify({ ...plan, concurrency }, null, 2))
     return
   }
+  if (plan.suites.some(suite => suite.args.includes('vitest'))) {
+    const missing = kernelBindingProblems()
+    if (missing.length) {
+      throw new Error(`Missing kernel bindings: ${missing.join(', ')}. Run: bun run --cwd frontend/design-client build:kernel`)
+    }
+  }
 
   const activeChildren = new Set()
   const activeScratches = new Set()
@@ -410,6 +470,8 @@ async function main() {
     platform: plan.platform,
     arch: process.arch,
     backends: plan.backends,
+    requiredCoverage: plan.requiredCoverage,
+    coverage: plan.coverage,
     concurrency,
     verificationScope: plan.verificationScope,
     totalDurationMs: Math.round(performance.now() - startedAt),

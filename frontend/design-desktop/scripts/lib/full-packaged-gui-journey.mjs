@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile } from 'node:fs/promises'
+import { chmod, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,7 @@ import { stopTestTree } from '../../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../../src/sidecar.mjs'
 import { hashReadonlyFile } from '../release-package-resources.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './high-zoom-contract.mjs'
+import { createJourneyScratch } from './journey-scratch.mjs'
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const requireClient = createRequire(path.join(repoRoot, 'frontend/design-client/package.json'))
@@ -135,16 +136,14 @@ export async function runFullPackagedGuiJourney({
   figFixture = path.join(repoRoot, 'testing/fixtures/design/fig-interop-v106.fig'),
   sketchFixture = path.join(repoRoot, 'testing/fixtures/regression/canvas-spatial-blur.sketch'),
   fdFixture = path.join(repoRoot, 'docs/branding/futureox-desgin.fd'),
+  retainArtifacts = process.env.FUTUREOX_RETAIN_GUI_JOURNEY_ARTIFACTS === '1',
 }) {
   const { _electron: electron, expect } = requireClient('@playwright/test')
   const { unzipSync, strFromU8 } = requireClient('fflate')
-  const journeyDir = await mkdtemp(path.join(outputDir, 'full-gui-journey-'))
-  const profileDir = path.join(journeyDir, 'profile')
-  const exportsDir = path.join(journeyDir, 'exports')
-  const sidecarRecDir = path.join(journeyDir, 'sidecar-verify')
-  await mkdir(profileDir, { recursive: true, mode: 0o700 })
-  await mkdir(exportsDir, { recursive: true, mode: 0o700 })
-  await mkdir(sidecarRecDir, { recursive: true, mode: 0o700 })
+  const scratch = await createJourneyScratch(outputDir, { retainArtifacts })
+  const profileDir = scratch.profile
+  const exportsDir = scratch.exports
+  const sidecarRecDir = scratch.sidecar
   await chmod(profileDir, 0o700)
 
   const fixturesBefore = {
@@ -598,8 +597,12 @@ export async function runFullPackagedGuiJourney({
       fd: { basename: path.basename(fdFixture), sha256Before: fixturesBefore.fd.sha256, sha256After: fixturesAfter.fd, unchanged: true },
     }
     result.pageErrors = pageErrors.length
+    result.artifactsRetained = scratch.retainArtifacts
     return result
   } finally {
     await closePackaged(app)
+    // The journey keeps the verified hashes in its report, not the temporary
+    // profile, exports, or sidecar state. Retaining them is an explicit opt-in.
+    await scratch.remove()
   }
 }

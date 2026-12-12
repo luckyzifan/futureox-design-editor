@@ -64,9 +64,14 @@ async function waitForTestTree(child, milliseconds) {
   return true
 }
 
+export function windowsTaskkillArgs(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new TypeError('taskkill requires a positive process id')
+  return ['/PID', String(pid), '/T', '/F']
+}
+
 function killWindowsTree(pid) {
   return new Promise(resolve => {
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 }, () => resolve())
+    execFile('taskkill', windowsTaskkillArgs(pid), { windowsHide: true, timeout: 10_000 }, () => resolve())
   })
 }
 

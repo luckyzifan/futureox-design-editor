@@ -150,9 +150,49 @@ jobs:
         run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
       - name: Build the production kernel bindings
         run: npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client build:kernel
+      - name: Run the render and renderer contract suites
+        if: matrix.shard == 1
+        run: |
+          npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client test:render-contracts
+          npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client test:renderer-contracts
       - name: Run the renderer suites (shard ${{ matrix.shard }} of 2)
         working-directory: frontend/design-client
         run: npm exec --yes --package=bun@1.4.0 -- bunx vitest run --shard=${{ matrix.shard }}/2
+
+  desktop-linux:
+    # Linux previously ran no desktop-host suites. These are the shared host
+    # contracts from scripts/run-platform-matrix.mjs; macOS-only and Windows-only
+    # drivers stay in their own jobs. No packaged Electron app is required.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the locked desktop dependencies
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+      - name: Check the Electron host sources
+        working-directory: frontend/design-desktop
+        run: npm run build:host
+      - name: Run the shared desktop host suites
+        working-directory: frontend/design-desktop
+        run: |
+          node --test \
+            test/gpu-working-budget.test.mjs \
+            test/memory-policy.test.mjs \
+            test/renderer-memory-policy.test.mjs \
+            test/memory-cleanup.test.mjs \
+            test/async-error-hardening.test.mjs \
+            test/concurrency-races.test.mjs \
+            test/boundary-security-hosts.test.mjs \
+            test/preload.test.mjs \
+            test/visual-omission.test.mjs \
+            test/release-acceptance-harness.test.mjs \
+            test/external-mcp-clients.test.mjs \
+            test/journey-scratch.test.mjs
 
   desktop-macos:
     # The macOS menu-bar, plugin host, and window integration paths had no
@@ -174,3 +214,6 @@ jobs:
       - name: Run the macOS menu-bar and plugin host suites
         working-directory: frontend/design-desktop
         run: node --test test/sketch-menubar-1264.test.mjs test/plugin-host.test.mjs
+      - name: Run the release acceptance harness tests
+        working-directory: frontend/design-desktop
+        run: node --test test/release-acceptance-harness.test.mjs test/external-mcp-clients.test.mjs test/journey-scratch.test.mjs
