@@ -28,6 +28,7 @@ import { NumberField } from './fields'
 import type { ReactNode } from 'react'
 import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
+import { detachSharedStyleFieldInDraft } from './FigmaSharedStylePicker'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
 export function parseCommaList(text: string) {
@@ -138,26 +139,34 @@ export function TextStylePanel({
     editor.updateProperties(
       ids,
       (n) => {
+        const beforeStyle = JSON.stringify(n.textStyle), beforeSize = n.fontSize
         applyWholeTextStyle(n, patch)
         if (patch.wrap !== undefined) n.sizing = { ...defaultSizing(), ...n.sizing, width: patch.wrap ? 'fixed' : 'hug', height: 'hug' }
+        // A local typography edit replaces a linked Figma text style in the
+        // same history entry instead of being overwritten by resolve_node.
+        if (uiMode === 'figma' && (beforeStyle !== JSON.stringify(n.textStyle) || beforeSize !== n.fontSize))
+          detachSharedStyleFieldInDraft(n, 'textStyle')
       },
       '修改文字排版',
     )
   const updateLineHeight = (mode: LineHeightMode, value?: number) => {
     editor.updateProperties(ids, n => {
+      const beforeStyle = JSON.stringify(n.textStyle)
       if (mode === 'auto') {
         applyWholeTextStyle(n, { lineHeightAuto: true, lineBoxBaseline: 'figma-font-metrics' })
-        return
+      } else {
+        const previous = n.textStyle ?? defaultTextStyle()
+        const pixels = previous.lineHeightPixels ?? previous.lineHeight * n.fontSize
+        const lineHeightPixels = mode === 'pixels' ? value ?? Math.max(.1, Math.min(40960, Math.round(pixels))) : undefined
+        const multiplier = lineHeightPixels !== undefined ? lineHeightPixels / n.fontSize
+          : value === undefined ? pixels / n.fontSize : value / 100
+        applyWholeTextStyle(n, {
+          lineHeight: Math.max(.1, Math.min(10, multiplier)), lineHeightPixels,
+          lineHeightAuto: false, lineBoxBaseline: 'figma-pixel-leading',
+        })
       }
-      const previous = n.textStyle ?? defaultTextStyle()
-      const pixels = previous.lineHeightPixels ?? previous.lineHeight * n.fontSize
-      const lineHeightPixels = mode === 'pixels' ? value ?? Math.max(.1, Math.min(40960, Math.round(pixels))) : undefined
-      const multiplier = lineHeightPixels !== undefined ? lineHeightPixels / n.fontSize
-        : value === undefined ? pixels / n.fontSize : value / 100
-      applyWholeTextStyle(n, {
-        lineHeight: Math.max(.1, Math.min(10, multiplier)), lineHeightPixels,
-        lineHeightAuto: false, lineBoxBaseline: 'figma-pixel-leading',
-      })
+      if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
+        detachSharedStyleFieldInDraft(n, 'textStyle')
     }, '修改文字排版')
   }
   // These pre-existing list/axis inputs keep local drafts. Font application,

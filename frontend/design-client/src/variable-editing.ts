@@ -28,7 +28,7 @@ export function bindingScopeNames(path: string): readonly string[] | undefined {
   if (path === 'opacity') return ['OPACITY']
   if (path === 'text') return ['TEXT_CONTENT']
   if (path === 'fontSize') return ['FONT_SIZE']
-  if (path === 'layout.gap' || path === 'layout.lineGap') return ['GAP']
+  if (path === 'layout.gap' || path === 'layout.lineGap' || /^layout\.padding\.[0-3]$/.test(path)) return ['GAP']
   if (path === 'textStyle.weight') return ['FONT_WEIGHT']
   if (path === 'textStyle.lineHeight') return ['LINE_HEIGHT']
   if (path === 'textStyle.letterSpacing') return ['LETTER_SPACING']
@@ -43,12 +43,32 @@ export function bindingAccepts(path: string, kind: string) {
   if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|radii\.)/.test(path)) return kind === 'number'
   return false
 }
-/** Scopes filter picker candidates. An existing binding still resolves. */
-export function variableVisibleForBinding(variable: { kind: string; scopes?: string[] }, path: string) {
+/** The fill scope a concrete layer can actually consume. Frames and sections
+ * use Frame fill; text uses Text fill; every shape uses Shape fill. */
+function fillScopeForKind(kind: DesignNode['kind']) {
+  return kind === 'text' ? 'TEXT_FILL' : kind === 'frame' || kind === 'section' ? 'FRAME_FILL' : 'SHAPE_FILL'
+}
+function layerAcceptsPath(kind: DesignNode['kind'], path: string) {
+  if (path === 'text' || path === 'fontSize' || path.startsWith('textStyle.')) return kind === 'text'
+  if (path === 'layout.gap' || path === 'layout.lineGap' || path.startsWith('layout.padding.'))
+    return kind === 'frame' || kind === 'group' || kind === 'section'
+  return true
+}
+/** Scopes filter picker candidates. An existing binding still resolves. When a
+ * target layer kind is known, fill scopes and text/layout-only paths are also
+ * checked against that layer instead of being offered on every node (#2622). */
+export function variableVisibleForBinding(variable: { kind: string; scopes?: string[] }, path: string, nodeKind?: DesignNode['kind']) {
   if (!bindingAccepts(path, variable.kind)) return false
+  if (nodeKind !== undefined && !layerAcceptsPath(nodeKind, path)) return false
   if (variable.scopes === undefined || variable.scopes.includes('ALL_SCOPES')) return true
   const needed = bindingScopeNames(path)
   if (!needed) return false
+  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) {
+    // Without a concrete layer only a truly universal fill scope is safe.
+    if (nodeKind === undefined) return variable.scopes.includes('ALL_FILLS')
+    const layerScope = fillScopeForKind(nodeKind)
+    return variable.scopes.some(scope => scope === 'ALL_FILLS' || scope === layerScope)
+  }
   return variable.scopes.some(scope => needed.includes(scope))
 }
 export const VARIABLE_PAGE_SIZE = 40

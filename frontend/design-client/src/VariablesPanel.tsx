@@ -238,15 +238,16 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const references = useMemo(() => !removal || !removalExists ? [] : removal.kind === 'variable' ? variableReferences(doc, removal.id) : removal.kind === 'collection' ? collectionReferences(doc, removal.id) : modeReferences(doc, removal.id, removal.mode!), [doc, removal, removalExists])
   const removalName = removal && removalExists ? removal.kind === 'variable' ? system.variables[removal.id].name : removal.kind === 'mode' ? removal.mode : system.collections[removal.id].name : ''
   const n = doc.nodes[selection[0]]
+  const bindingKind = selection.length && selection.every(id => doc.nodes[id]?.kind === n?.kind) ? n?.kind : undefined
   const selectedBindings = selection.map(id => doc.nodes[id]?.bindings?.[property] || '')
   const binding = selectedBindings.every(value => value === selectedBindings[0]) ? selectedBindings[0] || '' : '__mixed__'
   const bindingMatches = useMemo(() => {
     let kinds: VariableKind[]
     try { kinds = bindingKindsForProperty(property) } catch { kinds = [] }
     return kinds.flatMap(kind => index.byKind.get(kind) || [])
-      .filter(([, variable]) => variableVisibleForBinding(variable, property) && variable.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase()))
+      .filter(([, variable]) => variableVisibleForBinding(variable, property, bindingKind) && variable.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase()))
       .sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]))
-  }, [index, property, bindingQuery])
+  }, [index, property, bindingQuery, bindingKind])
   const bindingOptions = bindingMatches.slice(0, 100)
   if (binding && binding !== '__mixed__' && !bindingOptions.some(([id]) => id === binding)) {
     const selected = system.variables[binding]

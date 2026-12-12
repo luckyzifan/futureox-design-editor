@@ -234,6 +234,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   const bindingPath = fillTarget
     ? (fillTarget.kind === 'solid-fill' ? `fills.${fillTarget.fillIndex}.color` : `strokes.${fillTarget.strokeIndex}.paint.color`)
     : undefined
+  const bindingKind = fillTarget ? session.editor.state.doc.nodes[fillTarget.nodeId]?.kind : undefined
   const bindVariable = (variableId: string) => {
     if (!fillTarget || !session.active || !session.canCommit) return
     const editor = session.editor
@@ -286,7 +287,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   const gesture = useRef(false)
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview
     color={draft.color} opacity={draft.opacity} valid={session.canCommit} error={session.error} kind={kind}
-    bindingPath={bindingPath}
+    bindingPath={bindingPath} bindingKind={bindingKind}
     blend={blend}
     onBlend={onBlend}
     onUpdate={patch => { session.update(patch); render(value => value + 1) }}
@@ -343,10 +344,11 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, bindingKind: bindingNodeKind, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
+  bindingKind?: import('./model').Kind
   blend?: Blend
   onBlend?: (blend: Blend) => void
   onUpdate: (patch: Partial<ColorDraft>) => void
@@ -501,7 +503,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const fileColors = tab === 'libraries' && editor ? collectFileColors(editor.state.doc, editor.state.page) : { styles: [], colors: [] }
   const system = editor?.state.doc.designSystem
   const colorVariables = variablesOpen ? Object.entries(system?.variables ?? {}).filter(([, variable]) =>
-    bindingPath ? variableVisibleForBinding(variable, bindingPath) : variable.kind === 'color') : []
+    bindingPath ? variableVisibleForBinding(variable, bindingPath, bindingNodeKind) : variable.kind === 'color') : []
   const canBindVariable = preview && kind === 'solid' && !!onBindVariable
   const canCreateStyle = liveSolidFill && !!onCreateStyle && valid
   const savedName = styleName?.trim() ?? ''

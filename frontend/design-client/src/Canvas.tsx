@@ -1471,6 +1471,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   }
   const seedForTool = (kind: ShapeCreationKind | 'graphic') => {
     const seed = createShapeSeed(kind)
+    if (uiMode === 'figma' && (kind === 'frame' || kind === 'section')) seed.blend = 'pass-through'
     if (kind === 'section' && uiMode === 'sketch') {
       seed.fills = []
       seed.name = locale === 'en' ? 'Section' : '分区'

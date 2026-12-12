@@ -205,6 +205,7 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
     }
     if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, error: '当前画布位置不可用' }
     const frame = kind === 'graphic' ? createShapeSeed('graphic') : node('frame',x,y,size.width,size.height)
+    if (!sketch && kind === 'frame') frame.blend = 'pass-through'
     if (frame.graphic) {
       Object.assign(frame, {width:size.width, height:size.height, transform:[1,0,0,1,x,y]})
     }

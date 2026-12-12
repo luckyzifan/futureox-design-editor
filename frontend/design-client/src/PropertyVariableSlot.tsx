@@ -30,7 +30,7 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const boundId = node?.bindings?.[path] || ''
   const bound = boundId ? system?.variables[boundId] : undefined
   const variables = Object.entries(system?.variables || {})
-    .filter(([, variable]) => kinds.includes(variable.kind) && variableVisibleForBinding(variable, path))
+    .filter(([, variable]) => kinds.includes(variable.kind) && variableVisibleForBinding(variable, path, node?.kind))
     .map(([id, variable]) => ({
       id, name: variable.name, collectionId: variable.collection,
       collectionName: system?.collections[variable.collection]?.name || variable.collection,

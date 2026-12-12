@@ -20,12 +20,17 @@ const active = (n: DesignNode) => !!n.layout && n.layout.mode !== 'none'
  * depend on solved geometry and stay rejected. Sketch/FIG receipts are not
  * executable geometry sources; `sketchNormalizedCoordinates` only changes how
  * a later resize writes the authored transform. */
-function geometryBinding(path: string) {
+function geometryBinding(path: string, intent: 'add' | 'remove' = 'add') {
   if (/^(fills|strokes|effects)(\.|$)/.test(path) || path === 'opacity') return false
   if (path.startsWith('fig') || path.startsWith('sketch')) return false
+  // Removing auto layout deletes layout.gap/lineGap/padding themselves. Their
+  // bindings are cleared in the same atomic edit, so they cannot block the
+  // removal or be resolved against a missing layout object (#2622).
+  if (intent === 'remove' && (path === 'layout' || path.startsWith('layout.'))) return false
   return true
 }
-const boundGeometry = (n: DesignNode) => Object.keys(n.bindings || {}).some(geometryBinding)
+const boundGeometry = (n: DesignNode, intent: 'add' | 'remove' = 'add') =>
+  Object.keys(n.bindings || {}).some(path => geometryBinding(path, intent))
 /** Shared UI/MCP intent admission. Structural locks reject, property locks
  * remain editable; neither policy filters explicit targets. Instances and
  * bound geometry require dedicated intent; the current phase does not detach. */
@@ -49,7 +54,7 @@ function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], in
     const masterProperty = propertyIntent && index.ids.includes(id) && n.kind === 'frame' && !!n.component
     if (n.component && !masterProperty || n.componentSet || n.instance || n.instanceOrigin)
       reject('instance_structure', 'Layout commands cannot restructure components or edit instance internals')
-    if (boundGeometry(n) || n.board || n.connector || n.textPath) reject('unsupported_layout_topology', 'Bound or dependent layout geometry is not supported by this command')
+    if (boundGeometry(n, intent) || n.board || n.connector || n.textPath) reject('unsupported_layout_topology', 'Bound or dependent layout geometry is not supported by this command')
     if (!n.transform.every(Number.isFinite) || Math.abs(n.transform[0] * n.transform[3] - n.transform[1] * n.transform[2]) < 1e-12 || !Number.isFinite(n.width) || !Number.isFinite(n.height)) reject('unsupported_transform', 'Layout geometry must have a finite invertible basis')
     for (const child of n.children) visit(child)
   }
@@ -74,7 +79,7 @@ export function layoutCommandAdmission(doc: DesignDocument, ids: readonly string
         reject('unsupported_layout_topology', 'Changing the surrounding flow inside an active layout ancestor is not supported')
       if (!fixedFrame && intent === 'remove' && active(doc.nodes[id]) && (p.sizing?.width === 'hug' || p.sizing?.height === 'hug'))
         reject('unsupported_layout_topology', 'Removing layout inside a responsive ancestor is not supported for this selection')
-      if (p.component || p.componentSet || boundGeometry(p)) reject('unsupported_layout_topology', 'Derived ancestor layout is not supported')
+      if (p.component || p.componentSet || boundGeometry(p, intent)) reject('unsupported_layout_topology', 'Derived ancestor layout is not supported')
       if (!p.transform.every(Number.isFinite) || Math.abs(p.transform[0] * p.transform[3] - p.transform[1] * p.transform[2]) < 1e-12) reject('unsupported_transform', 'Ancestor basis must be finite and invertible')
     }
   }
@@ -160,6 +165,13 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
     const n = doc.nodes[id]
     const layout = n.layout!
     delete n.layout
+    // Bound gap/padding values no longer address an existing layout object.
+    // Drop them with the layout so validation and later resolution stay valid.
+    if (n.bindings) {
+      for (const path of Object.keys(n.bindings))
+        if (path === 'layout' || path.startsWith('layout.')) delete n.bindings[path]
+      if (!Object.keys(n.bindings).length) delete n.bindings
+    }
     n.sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
     for (const childId of n.children) {
       const child = doc.nodes[childId]

@@ -22,9 +22,16 @@ export function internalPageIds(doc: DesignDocument): string[] {
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && doc.pages.some(page => page.id === id)) : []
 }
 
-/** Pages a person can switch to. Hidden Figma canvases stay in the file so component masters remain reachable. */
+/** Pages a person can switch to. Hidden Figma canvases and installed-library
+ * master pages stay in the file so components remain reachable, but they do
+ * not clutter the page list (#2623). */
 export function userPages(doc: DesignDocument): Page[] {
   const hidden = new Set(internalPageIds(doc))
+  for (const library of Object.values(doc.designSystem?.libraries || {}))
+    if (library.pageId) hidden.add(library.pageId)
+  const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+  if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary))
+    for (const id of Object.keys(auxiliary)) hidden.add(id)
   const visible = doc.pages.filter(page => !hidden.has(page.id))
   return visible.length ? visible : doc.pages
 }

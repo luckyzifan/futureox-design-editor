@@ -24,6 +24,7 @@ import { rememberDocumentEditor } from './sketch-document-editor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { clearStyleStack } from './style-stack'
+import { removePaintRow } from './paint-row-clipboard'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
@@ -410,7 +411,7 @@ export function SketchStyleSections({
                       title={tr('删除')}
                       onClick={() => update(target => {
                         const idx = target.fills.findIndex(entry => entry.id === tint.id)
-                        if (idx >= 0) target.fills.splice(idx, 1)
+                        if (idx >= 0) removePaintRow(target, 'fills', idx)
                       }, '删除色调')}
                     >
                       <Trash2 size={13} />

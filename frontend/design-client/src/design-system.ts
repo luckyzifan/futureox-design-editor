@@ -510,6 +510,111 @@ function embeddedSketchLibrary(doc: DesignDocument, p: LibraryPackage): DesignSy
   if(new Set(Object.values(nodeMap)).size!==Object.keys(nodeMap).length)throw Error('组件库图层 ID 映射不唯一')
   return roots.length ? {name:p.name,version:0,digest:'',componentIds:roots,nodeMap} : undefined
 }
+/** Remove one installed library release. References fail closed with an
+ * actionable message; unreferenced masters, their hidden page and namespaced
+ * variables/styles are removed atomically. */
+export function uninstallLibrary(doc: DesignDocument, id: string) {
+  const system = doc.designSystem, library = system?.libraries[id]
+  if (!system || !library) throw new Error('组件库不存在')
+  const prefix = `${id}/`
+  const libraryNodes = new Set([...Object.values(library.nodeMap), ...library.componentIds])
+  for (const [otherId, other] of Object.entries(system.libraries)) {
+    if (otherId !== id && [...Object.values(other.nodeMap), ...other.componentIds].some(nodeId => libraryNodes.has(nodeId)))
+      throw new Error('组件库包含其他组件库共用的图层')
+  }
+  const generatedByOwner = new Map<string, string[]>()
+  for (const node of Object.values(doc.nodes)) if (node.instanceOrigin) {
+    const owner = node.instanceOrigin.owner
+    const children = generatedByOwner.get(owner) ?? []
+    children.push(node.id)
+    generatedByOwner.set(owner, children)
+  }
+  for (const nodeId of libraryNodes) {
+    for (const child of generatedByOwner.get(nodeId) ?? []) libraryNodes.add(child)
+  }
+  if ([...libraryNodes].some(nodeId => doc.nodes[nodeId]?.children.some(child => !libraryNodes.has(child))))
+    throw new Error('组件库内仍有本地编辑的图层；请先移出这些图层')
+
+  const foreignReference = (value: unknown) => typeof value === 'string' && (
+    libraryNodes.has(value) || value.startsWith(prefix)
+  )
+  const references: string[] = []
+  for (const [nodeId, node] of Object.entries(doc.nodes)) {
+    if (libraryNodes.has(nodeId)) continue
+    const records: Array<{
+      instance?: { componentId: string }
+      bindings?: Record<string, string>
+      styleRefs?: Record<string, string>
+      variableModes?: Record<string, string>
+    }> = [node, ...Object.values(node.instance?.overrides || {})]
+    let referenced = node.children.some(child => libraryNodes.has(child)) ||
+      foreignReference(node.instance?.componentId) ||
+      Object.values(node.instance?.overrides ?? {}).some(override => foreignReference(override.swapComponent))
+    for (const record of records) {
+      if (record.instance && foreignReference(record.instance.componentId) ||
+          [...Object.values(record.bindings || {}), ...Object.values(record.styleRefs || {})].some(foreignReference) ||
+          Object.keys(record.variableModes || {}).some(foreignReference)) {
+        referenced = true; break
+      }
+    }
+    if (!referenced) for (const p of Object.values(node.component?.properties || {}))
+      if (p.kind === 'instance-swap' && foreignReference(p.defaultValue)) {
+        referenced = true; break
+      }
+    if (!referenced && node.instance) {
+      const component = doc.nodes[node.instance.componentId]?.component
+      referenced = Object.entries(node.instance.propertyValues ?? {}).some(([key, value]) =>
+        component?.properties[key]?.kind === 'instance-swap' && foreignReference(value))
+    }
+    if (referenced) references.push(nodeId)
+  }
+  if (references.length)
+    throw new Error(`组件库仍被 ${references.length} 个图层引用；请先分离或替换这些实例和样式引用`)
+  if (Object.entries(system.variables).some(([key, variable]) => !key.startsWith(prefix) &&
+      (foreignReference(variable.collection) || Object.values(variable.values).some(value =>
+        typeof value === 'object' && foreignReference(value.alias)))))
+    throw new Error('本地变量仍引用此组件库')
+  for (const nodeId of libraryNodes) delete doc.nodes[nodeId]
+  for (const page of doc.pages) page.children = page.children.filter(child => !libraryNodes.has(child))
+  if (library.pageId) {
+    const page = doc.pages.find(page => page.id === library.pageId)
+    if (page && !page.children.length) {
+      doc.pages = doc.pages.filter(candidate => candidate.id !== page.id)
+      const containers = system.sketchContainers
+      const auxiliary = containers?.sketchAuxiliaryPages as Record<string, string> | undefined
+      if (auxiliary) {
+        delete auxiliary[page.id]
+        if (!Object.keys(auxiliary).length) delete containers!.sketchAuxiliaryPages
+      }
+    }
+  }
+  for (const key of Object.keys(system.collections)) if (key.startsWith(prefix)) {
+    delete system.collections[key]
+    delete system.activeModes[key]
+  }
+  for (const key of Object.keys(system.variables)) if (key.startsWith(prefix)) delete system.variables[key]
+  for (const key of Object.keys(system.styles)) if (key.startsWith(prefix)) delete system.styles[key]
+  if (system.fontSources) for (const nodeId of libraryNodes) delete system.fontSources[nodeId]
+  const installedStyles = system.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+  if (installedStyles) for (const [styleId, libraryId] of Object.entries(installedStyles))
+    if (libraryId === id || libraryId.toLowerCase() === id.toLowerCase()) delete installedStyles[styleId]
+  for (const key of ['nodeMetadata', 'textSourceLayouts'] as const) {
+    const entries = system.sketchContainers?.[key] as Record<string, unknown> | undefined
+    if (entries) for (const nodeId of libraryNodes) delete entries[nodeId]
+  }
+  delete system.libraries[id]
+  // A document that only carried this library must not keep an empty design
+  // system behind (which also forces the design-file schema on reload).
+  for (const key of ['sketchContainers', 'fontSources', 'sketchDatasets'] as const)
+    if (system[key] && !Object.keys(system[key]!).length) delete system[key]
+  const empty = !Object.keys(system.collections).length && !Object.keys(system.variables).length &&
+    !Object.keys(system.activeModes).length && !Object.keys(system.styles).length &&
+    !Object.keys(system.libraries).length && !Object.keys(system.fontSources || {}).length &&
+    !Object.keys(system.sketchDatasets || {}).length && !Object.keys(system.sketchContainers || {}).length
+  if (empty) delete doc.designSystem
+  return { removed: [...libraryNodes] }
+}
+
 /** Import immutable releases with stable local IDs; normal component resolution
  * reapplies the consuming document's instance overrides after each update. */
 export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSnapshot = false) {

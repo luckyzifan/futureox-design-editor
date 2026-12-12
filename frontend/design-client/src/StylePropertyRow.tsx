@@ -5,7 +5,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Effect } from './model'
 import { commitPendingEdits } from './pending-edits'
 import type { StyleField, StyleItem } from './style-stack'
-import { clearWholeTextRunColor } from './text'
+import { movePaintRow } from './paint-row-clipboard'
 
 export function useSketchStyleOptions(sketch: boolean) {
   const [option, setOption] = useState(false)
@@ -80,10 +80,15 @@ export function useSketchStyleReorder(editor: Editor) {
           const from = ordered.findIndex(entry => entry.id === picked.itemId)
           const to = ordered.findIndex(entry => entry.id === itemId)
           if (from < 0 || to < 0) return
+          if (field !== 'effects') {
+            // Keep index-addressed variable bindings attached to their paint
+            // row while the Sketch drag gesture reorders the same stack.
+            movePaintRow(draft, field, indexes[from], indexes[to])
+            return
+          }
           const [moved] = ordered.splice(from, 1)
           ordered.splice(to, 0, moved)
           indexes.forEach((index, i) => { list[index] = ordered[i] })
-          if (field === 'fills') clearWholeTextRunColor(draft)
         }, '排列样式')
       },
       end() { active.current = null },

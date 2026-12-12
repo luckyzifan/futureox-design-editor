@@ -15,7 +15,10 @@ function compatibleStyle(field: SharedStyleField, style: StyleRecord): boolean {
     return style.kind === 'paint' && (Array.isArray(style.value) && style.value.length > 0 || !style.strokes?.length)
   }
   if (field === 'strokes') {
-    return style.kind === 'paint' && (style.strokes?.length ?? 0) > 0
+    // Figma paint styles carry one palette and can be applied to either a fill
+    // or a border. A Sketch layer style may additionally carry full strokes.
+    return style.kind === 'paint' &&
+      ((style.strokes?.length ?? 0) > 0 || (Array.isArray(style.value) && style.value.length > 0))
   }
   if (field === 'textStyle') return style.kind === 'text'
   return style.kind === 'effect'
@@ -54,13 +57,22 @@ function jsonClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+/** Drop one resolved style reference inside an existing draft edit. Local
+ * edits made while a Figma style is linked must detach that field in the same
+ * undo step; otherwise the kernel re-applies the style and the edit appears to
+ * bounce back after commit (#2622). */
+export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedStyleField) {
+  if (!target.styleRefs?.[field]) return false
+  delete target.styleRefs[field]
+  if (field === 'fills') delete target.sketchLayerStyleOverridden
+  if (!Object.keys(target.styleRefs).length) delete target.styleRefs
+  return true
+}
+
 export function detachSharedStyleField(editor: Editor, nodeId: string, field: SharedStyleField) {
   editor.change('解除共享样式', draft => {
     const target = draft.nodes[nodeId]
-    if (!target?.styleRefs?.[field]) return
-    delete target.styleRefs[field]
-    if (field === 'fills') delete target.sketchLayerStyleOverridden
-    if (!Object.keys(target.styleRefs).length) delete target.styleRefs
+    if (target) detachSharedStyleFieldInDraft(target, field)
   })
 }
 
