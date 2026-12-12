@@ -1,4 +1,5 @@
-import { filename, rasterExportBounds } from './export'
+import { rasterExportBounds } from './export'
+import { assetPathSegments, filename, safeAssetRelativePath } from './export-names'
 import { kernelExportPlan } from './kernel/picking'
 import { SKETCH_EPS_REASON, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
@@ -13,6 +14,7 @@ export const ALL_ASSETS_HIDDEN_REASON = '请选择当前页面的 1–1000 个�
 export const ALL_ASSETS_CONFLICT_REASON = '与其他所选预设的文件名冲突，未写入'
 export const ALL_ASSETS_BUDGET_REASON = '批量导出总尺寸超过 6400 万像素，请拆分批次'
 export const ALL_ASSETS_CANCEL_REASON = '已取消导出'
+export const ALL_ASSETS_PATH_REASON = '导出路径无效或超过 200 个字符'
 
 export type AllAssetScope = 'page' | 'document' | 'selection'
 export type AllAssetTask = {
@@ -52,7 +54,10 @@ export function allAssetPath(
   mode: ExportAffixMode = 'suffix',
 ): string {
   const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
-  return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
+  const segments = assetPathSegments(nodeName)
+  const leaf = segments.pop() ?? 'design'
+  segments.push(`${filename(formatLayerExportStem(leaf, setting, mode))}.${extension}`)
+  return segments.join('/')
 }
 
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
@@ -84,7 +89,10 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
     if (!selected || selected.has(id)) node.exportSettings?.forEach((setting, index) => {
       const size = readSketchExportSize(doc, node, index)
       const absoluteSize = size.unit === 'x' ? undefined : size
-      const classified = classify(doc, pageId, node, setting, size, nextHidden)
+      const path = allAssetPath(node.name, absoluteSize ? { ...setting, scale: 1 } : setting, readSketchExportAffixMode(doc, node, index))
+      const classified = nextHidden || safeAssetRelativePath(path)
+        ? classify(doc, pageId, node, setting, size, nextHidden)
+        : { executable: false, blockReason: ALL_ASSETS_PATH_REASON, pixelCount: 0 }
       into.push({
         id: `${pageId}:${node.id}:${index}:${setting.id}`,
         documentId: doc.id,
@@ -98,7 +106,7 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
         scale: setting.scale,
         suffix: setting.suffix,
         ...(absoluteSize ? { absoluteSize } : {}),
-        path: allAssetPath(node.name, absoluteSize ? { ...setting, scale: 1 } : setting, readSketchExportAffixMode(doc, node, index)),
+        path,
         hidden: nextHidden,
         ...classified,
       })

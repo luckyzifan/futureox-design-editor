@@ -29,6 +29,7 @@ import { commitPendingEdits } from './pending-edits'
 import {
   applySketchExportPreset,
   defaultLayerExportSetting,
+  nextLayerExportSetting,
   readSketchExportSize,
   setSketchExportSize,
   type SketchExportPresetId,
@@ -404,9 +405,9 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
             disabled={!nodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
             onClick={() => {
               if (!commitPendingEdits(editor)) return
-              editor.updateProperties(ids, node => {
+              editor.updateProperties(ids, (node, draft) => {
                 node.exportSettings ??= []
-                if (node.exportSettings.length < 16) node.exportSettings.push(defaultLayerExportSetting())
+                if (node.exportSettings.length < 16) node.exportSettings.push(nextLayerExportSetting(draft, node))
               }, '添加图层导出设置')
             }}
           >＋</button>

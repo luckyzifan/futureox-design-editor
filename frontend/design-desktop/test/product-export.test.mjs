@@ -8,7 +8,9 @@ import { desktopText } from '../src/native-locale.mjs'
 import {
   exportDialogName,
   normalizeExportChoice,
+  publishAssetExportFolder,
   publishProductExport,
+  readAssetExportFolder,
   syncExportDirectory,
   validateProductExport,
 } from '../src/product-export.mjs'
@@ -67,6 +69,34 @@ test('asset ZIP admission binds the manifest to the delivered entries', () => {
   const forged = makeZip([['manifest.json', manifest([{ ...item, sha256: '0'.repeat(64) }])], [item.path, PNG]], { method: 0 })
   assert.equal(reason(() => validateProductExport('assets-zip', forged)), 'bundle')
   assert.equal(exportDialogName('assets-zip', 'Export-assets.zip'), 'Export-assets.zip')
+})
+
+test('nested asset archives and native folders preserve distinct paths and existing siblings', async () => {
+  const sha256 = createHash('sha256').update(PNG).digest('hex')
+  const bundle = names => {
+    const items = names.map(path => ({ path, format: 'png', status: 'delivered', bytes: PNG.length, sha256 }))
+    const manifest = Buffer.from(JSON.stringify({ kind: 'futureox-all-assets', version: 1, items }))
+    return makeZip([['manifest.json', manifest], ...names.map(name => [name, PNG])], { method: 0 })
+  }
+  const nested = bundle(['图标/arrow.png', '图标_arrow.png'])
+  assert.deepEqual(validateProductExport('assets-zip', nested), nested)
+  for (const name of ['../arrow.png', 'icons/../arrow.png', 'icons/NUL.png', 'icons /arrow.png', 'C:/icons.png', 'manifest.json/arrow.png']) {
+    assert.equal(reason(() => readAssetExportFolder(bundle([name]))), 'name')
+  }
+  assert.equal(reason(() => readAssetExportFolder(bundle(['icons.png', 'ICONS.PNG/arrow.png']))), 'entries')
+  assert.equal(reason(() => readAssetExportFolder(bundle(['Icons/a.png', 'icons/b.png']))), 'entries')
+  const root = await mkdtemp(path.join(tmpdir(), 'product-asset-folder-'))
+  try {
+    const sibling = path.join(root, 'sentinel.txt')
+    await writeFile(sibling, 'preserved')
+    const files = readAssetExportFolder(nested)
+    const name = await publishAssetExportFolder(root, 'Review-assets.zip', files)
+    for (const [entry, bytes] of files) assert.deepEqual(await readFile(path.join(root, name, entry)), bytes)
+    assert.deepEqual((await readdir(root)).sort(), [name, 'sentinel.txt'].sort())
+    assert.equal(await readFile(sibling, 'utf8'), 'preserved')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('dialog names and destinations stay inside the chosen file and extension', async () => {

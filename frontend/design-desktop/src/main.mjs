@@ -55,7 +55,9 @@ import {
   HTML_ZIP_BYTE_LIMIT,
   exportDialogName,
   normalizeExportChoice,
+  publishAssetExportFolder,
   publishProductExport,
+  readAssetExportFolder,
   validateProductExport,
 } from './product-export.mjs'
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
@@ -1493,55 +1495,71 @@ register('source-reveal', async (value) => {
 // Run outside the document exclusive lock so an open export save dialog never
 // blocks background recovery writes or workspace saves with BUSY.
 let productExportActive = false
-register('export-product-file', async value => {
-  if (productExportActive) {
-    return { status: 'error', code: 'BUSY', message: desktopText[interfaceLocale].busy || '另一个文件操作仍在进行中' }
-  }
-  productExportActive = true
-  try {
-    const params = record(value, ['kind', 'filename', 'bytes'])
-    const kind = params.kind
+function registerProductExport(name, action) {
+  register(name, async value => {
     const text = desktopText[interfaceLocale]
-    if (kind !== 'fd' && kind !== 'html-zip' && kind !== 'assets-zip') {
+    if (productExportActive) return { status: 'error', code: 'BUSY', message: text.productExportBusy }
+    productExportActive = true
+    try { return await action(value, text) }
+    finally { productExportActive = false }
+  }, false)
+}
+registerProductExport('export-product-file', async (value, text) => {
+  const params = record(value, ['kind', 'filename', 'bytes'])
+  const kind = params.kind
+  if (kind !== 'fd' && kind !== 'html-zip' && kind !== 'assets-zip') {
+    return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected(kind) }
+  }
+  const expected = kind === 'fd' ? '.fd' : '.zip'
+  const limit = kind === 'fd' ? Math.min(FD_EXPORT_BYTE_LIMIT, DOCUMENT_BYTE_LIMIT)
+    : kind === 'assets-zip' ? ASSET_ZIP_BYTE_LIMIT : HTML_ZIP_BYTE_LIMIT
+  let admitted
+  try { admitted = validateProductExport(kind, params.bytes, limit) }
+  catch (error) {
+    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
       return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected(kind) }
     }
-    const expected = kind === 'fd' ? '.fd' : '.zip'
-    const limit = kind === 'fd' ? Math.min(FD_EXPORT_BYTE_LIMIT, DOCUMENT_BYTE_LIMIT)
-      : kind === 'assets-zip' ? ASSET_ZIP_BYTE_LIMIT : HTML_ZIP_BYTE_LIMIT
-    let admitted
-    try { admitted = validateProductExport(kind, params.bytes, limit) }
-    catch (error) {
-      if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
-        return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected(kind) }
-      }
-      throw error
-    }
-    const selection = await dialog.showSaveDialog(window, {
-      title: text.exportDesign,
-      defaultPath: exportDialogName(kind, params.filename),
-      filters: [{ name: text.exportFileFilter, extensions: [expected.slice(1)] }],
-      properties: ['showOverwriteConfirmation', 'createDirectory'],
-    })
-    if (selection.canceled || !selection.filePath) return cancelled()
-    let choice
-    try { choice = normalizeExportChoice(kind, selection.filePath) }
-    catch (error) {
-      const actual = typeof error?.actual === 'string' ? error.actual : ''
-      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportExtension(actual, expected) }
-    }
-    try { await publishProductExport(choice, admitted) }
-    catch (error) {
-      if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
-        const message = error.reason === 'exists' ? text.exportAppendedExists(expected) : text.productExportRejected(kind)
-        return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message }
-      }
-      throw error
-    }
-    return { status: 'ok', displayName: choice.basename }
-  } finally {
-    productExportActive = false
+    throw error
   }
-}, false)
+  const selection = await dialog.showSaveDialog(window, {
+    title: text.exportDesign,
+    defaultPath: exportDialogName(kind, params.filename),
+    filters: [{ name: text.exportFileFilter, extensions: [expected.slice(1)] }],
+    properties: ['showOverwriteConfirmation', 'createDirectory'],
+  })
+  if (selection.canceled || !selection.filePath) return cancelled()
+  let choice
+  try { choice = normalizeExportChoice(kind, selection.filePath) }
+  catch (error) {
+    const actual = typeof error?.actual === 'string' ? error.actual : ''
+    return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportExtension(actual, expected) }
+  }
+  try { await publishProductExport(choice, admitted) }
+  catch (error) {
+    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+      const message = error.reason === 'exists' ? text.exportAppendedExists(expected) : text.productExportRejected(kind)
+      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message }
+    }
+    throw error
+  }
+  return { status: 'ok', displayName: choice.basename }
+})
+registerProductExport('export-asset-folder', async (value, text) => {
+  const params = record(value, ['filename', 'bytes'])
+  try {
+    const files = readAssetExportFolder(params.bytes)
+    const selection = await dialog.showOpenDialog(window, {
+      title: text.chooseAssetExportFolder,
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
+    const displayName = await publishAssetExportFolder(selection.filePaths[0], params.filename, files)
+    return { status: 'ok', displayName }
+  } catch (error) {
+    if (error?.code !== 'PRODUCT_EXPORT_REJECTED') throw error
+    return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected('assets-zip') }
+  }
+})
 register('recovery-write', async (value) => {
   const params = record(value, ['handle', 'documentJson', 'documentDeflate', 'displayName'])
   if (

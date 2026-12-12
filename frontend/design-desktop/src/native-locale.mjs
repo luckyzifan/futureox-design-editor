@@ -143,6 +143,8 @@ const en = {
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '(no extension)'
     return `This export format ${shown} is not supported here.`
   },
+  chooseAssetExportFolder: 'Choose where to save the exported assets',
+  productExportBusy: 'Another export is in progress.',
   productExportRejected(kind) {
     if (kind === 'fd') return 'The .fd export failed validation and was not written.'
     if (kind === 'assets-zip') return 'The preset asset ZIP failed validation and was not written.'
@@ -189,6 +191,8 @@ const zhCN = {
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '（无扩展名）'
     return `此处不支持导出格式 ${shown}。`
   },
+  chooseAssetExportFolder: '选择素材导出的保存位置',
+  productExportBusy: '另一个导出仍在进行中。',
   productExportRejected(kind) {
     if (kind === 'fd') return '无法写入 .fd：内容未通过设计文件校验。'
     if (kind === 'assets-zip') return '无法写入预设资产 ZIP：压缩包未通过校验。'
