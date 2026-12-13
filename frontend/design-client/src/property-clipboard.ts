@@ -56,15 +56,39 @@ export function pasteProperties(target:DesignDocument,ids:string[],packet:Return
     .filter(key => options.includeCorners !== false || !cornerFields.has(key))
   keepReferences(source,allowed)
   const deps=importDesignDependencies(target,packet.document,[source]);importFonts(target,packet.document,[source]);remapDesignDependencies(source,deps)
+  const sourceIsPrimitive = ['polygon', 'star'].includes(source.kind)
+  const sourceIsBox = source.kind === 'rectangle'
+  const copyCorners = options.includeCorners !== false && packet.kind === 'all' && (sourceIsPrimitive || sourceIsBox)
   for(const id of ids){
     const n=target.nodes[id];if(!n)throw Error('粘贴目标已移除')
-    const keys=allowed.filter(key=>(!typography.includes(key as any)||n.kind==='text')&&(key!=='cornerRadius'||(['polygon','star'].includes(n.kind)&&!n.network))&&(key!=='strokeWeights'||(['rectangle','frame','section'].includes(n.kind)&&!n.network)))
+    const targetIsBox = ['rectangle', 'frame', 'section'].includes(n.kind) && !n.network
+    const targetIsPrimitive = ['polygon', 'star'].includes(n.kind) && !n.network
+    const keys=allowed.filter(key=>
+      (!typography.includes(key as any)||n.kind==='text')
+      &&(key!=='cornerRadius'||(targetIsPrimitive&&sourceIsPrimitive))
+      &&(key!=='radii'||(targetIsBox&&sourceIsBox))
+      &&(!['cornerStyle','cornerStyles','autoCorners','smoothing'].includes(key)||targetIsBox)
+      &&(key!=='strokeWeights'||targetIsBox)
+    )
     for(const key of keys){if((source as any)[key]===undefined)delete (n as any)[key];else (n as any)[key]=cloneValue((source as any)[key])}
+    // Bridge single-radius primitives (polygon/star) <-> 4-corner boxes (rectangle/frame/section).
+    if (copyCorners && sourceIsPrimitive && targetIsBox) {
+      const r = source.cornerRadius ?? 0
+      n.radii = [r, r, r, r]
+    } else if (copyCorners && sourceIsBox && targetIsPrimitive) {
+      const r = Math.max(...source.radii)
+      if (r > 0) n.cornerRadius = r
+      else delete n.cornerRadius
+    }
     // Applying one text style intentionally clears mixed run formatting without
     // copying character ranges from text with a different length.
     if(packet.kind==='all'&&source.kind==='text'&&n.kind==='text')delete n.textRuns
-    n.bindings={...Object.fromEntries(Object.entries(n.bindings||{}).filter(([key])=>!keys.includes(key.split('.')[0]))),...Object.fromEntries(Object.entries(source.bindings||{}).filter(([key])=>keys.includes(key.split('.')[0])))}
+    const bindingKeys = new Set(keys)
+    if (copyCorners && sourceIsPrimitive && targetIsBox) bindingKeys.add('radii')
+    if (copyCorners && sourceIsBox && targetIsPrimitive) bindingKeys.add('cornerRadius')
+    n.bindings={...Object.fromEntries(Object.entries(n.bindings||{}).filter(([key])=>!bindingKeys.has(key.split('.')[0]))),...Object.fromEntries(Object.entries(source.bindings||{}).filter(([key])=>keys.includes(key.split('.')[0])))}
     n.styleRefs={...Object.fromEntries(Object.entries(n.styleRefs||{}).filter(([key])=>!keys.includes(key))),...Object.fromEntries(Object.entries(source.styleRefs||{}).filter(([key])=>keys.includes(key)))}
+    if (target.schemaVersion < 7 && (n.cornerRadius ?? 0) !== 0) target.schemaVersion = 7
     if(keys.includes('fills')){
       if(source.sketchLayerStyleOverridden){n.sketchLayerStyleOverridden=true;if(target.schemaVersion<26)target.schemaVersion=26}
       else delete n.sketchLayerStyleOverridden

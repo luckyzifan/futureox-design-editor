@@ -17,8 +17,9 @@ function nextSketchPin(current: ConstraintAnchor | undefined, edge: 'start' | 'e
 }
 
 function writeSketchPins(node: DesignNode, horizontal: ConstraintAnchor, vertical: ConstraintAnchor) {
-  if (horizontal === 'center' && vertical === 'center') delete node.constraints
-  else node.constraints = { ...node.constraints, horizontal, vertical }
+  // Explicitly write center/center when all edges are unpinned so the layout
+  // solver floats the layer relative to center instead of falling back to top-left fixed.
+  node.constraints = { ...node.constraints, horizontal, vertical }
 }
 
 export function editSketchPin(node: DesignNode, axis: 'horizontal' | 'vertical', edge: 'start' | 'end', alternate: boolean) {

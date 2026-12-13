@@ -2,7 +2,8 @@ import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
-import { blank, defaultLayout, node } from './model'
+import { setAbsolutePositioning } from './layout-properties'
+import { blank, defaultLayout, defaultSizing, node } from './model'
 import { setSketchReservesSpace, sketchReservesSpace } from './sketch-container-sizing'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { resolveShortcut } from './shortcut-profiles'
@@ -113,4 +114,49 @@ test('a hidden Sketch stack item can keep its slot, including when navigating in
   editor.undo()
   editor.undo()
   expect(editor.state.doc.nodes[second.id].transform[4]).toBe(0)
+})
+
+test('#2639 setAbsolutePositioning preserves Hug sizing while converting Fill/Relative to Fixed', () => {
+  const hugFrame = node('frame', 0, 0, 80, 40)
+  hugFrame.layout = { ...defaultLayout(), mode: 'horizontal' }
+  hugFrame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  setAbsolutePositioning(hugFrame, true)
+  expect(hugFrame.sizing).toMatchObject({ absolute: true, width: 'hug', height: 'hug' })
+  setAbsolutePositioning(hugFrame, false)
+  expect(hugFrame.sizing).toMatchObject({ absolute: false, width: 'hug', height: 'hug' })
+
+  const fillAndRel = node('rectangle', 0, 0, 50, 30)
+  fillAndRel.sizing = { ...defaultSizing(), width: 'fill', height: 'relative', heightRatio: 0.5 }
+  setAbsolutePositioning(fillAndRel, true)
+  expect(fillAndRel.sizing).toMatchObject({ absolute: true, width: 'fixed', height: 'fixed' })
+  expect(fillAndRel.sizing.heightRatio).toBeUndefined()
+})
+
+test('#2639 Figma mode arrow keys reorder Auto Layout children along the flow axis', () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const doc = blank('Figma AL arrows')
+  const card = node('frame', 0, 0, 300, 100)
+  card.layout = { ...defaultLayout(), mode: 'horizontal', gap: 10, padding: [0, 0, 0, 0] }
+  const a = node('rectangle', 0, 0, 40, 40)
+  const b = node('rectangle', 0, 0, 40, 40)
+  const c = node('rectangle', 0, 0, 40, 40)
+  const abs = node('rectangle', 10, 10, 12, 12)
+  abs.sizing = { ...defaultSizing(), absolute: true }
+  card.children = [a.id, b.id, c.id, abs.id]
+  doc.pages[0].children = [card.id]
+  doc.nodes = Object.fromEntries([card, a, b, c, abs].map(layer => [layer.id, layer]))
+  const editor = new Editor(doc)
+  editors.push(editor)
+
+  editor.select([a.id])
+  const step1 = sketchStackArrowPlan(editor, 'ArrowRight', false)
+  expect(step1?.get(card.id)).toEqual([b.id, a.id, c.id, abs.id])
+  editor.change('reorder', draft => { draft.nodes[card.id].children = step1!.get(card.id)! })
+  const step2 = sketchStackArrowPlan(editor, 'ArrowRight', false)
+  expect(step2?.get(card.id)).toEqual([b.id, c.id, a.id, abs.id])
+  expect(sketchStackArrowPlan(editor, 'ArrowDown', false)?.size).toBe(0)
+
+  // Absolute child delegates back to regular arrow-key nudge (undefined plan)
+  editor.select([abs.id])
+  expect(sketchStackArrowPlan(editor, 'ArrowRight', false)).toBeUndefined()
 })

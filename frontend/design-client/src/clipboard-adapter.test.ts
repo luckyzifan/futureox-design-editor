@@ -1,8 +1,12 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
+import { deflateSync, inflateSync } from 'fflate'
 import { Editor } from './engine'
 import { blank, node } from './model'
+import { figArchive } from './import-fig'
 import { dispatchEditorCommand } from './editor-commands'
 import { CLIPBOARD_FORMA_TYPE, CLIPBOARD_TEXT_PREFIX, MAX_CLIPBOARD_BYTES, readEditorClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 
@@ -163,5 +167,62 @@ describe('production rich clipboard adapter', () => {
     expect(writeText).not.toHaveBeenCalled()
     browser({ write: async () => { throw new DOMException('denied', 'NotAllowedError') }, writeText })
     await expect(writeWebGraphClipboard('graph')).rejects.toThrow('denied'); expect(writeText).not.toHaveBeenCalled()
+  })
+  it('#2644 pastes Figma HTML clipboard payloads and inline HTML <svg> end-to-end with one-step undo', async () => {
+    const seed = new Uint8Array(readFileSync(new URL(
+      '../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig', import.meta.url,
+    )))
+    const seedCanvas = figArchive(seed)['canvas.fig']
+    const schemaLen = new DataView(seedCanvas.buffer, seedCanvas.byteOffset, seedCanvas.byteLength).getUint32(12, true)
+    const schemaPart = seedCanvas.slice(16, 16 + schemaLen)
+    const encoder = compileSchema(decodeBinarySchema(inflateSync(schemaPart)))
+    const guid = (localID: number) => ({ sessionID: 1, localID })
+    const message = encoder.encodeMessage({
+      blobs: [],
+      nodeChanges: [
+        { guid: guid(1), type: 'DOCUMENT', name: 'Document', documentColorProfile: 'SRGB' },
+        { guid: guid(2), type: 'CANVAS', name: 'Internal Only Canvas', internalOnly: true, parentIndex: { guid: guid(1), position: 'a' } },
+        { guid: guid(3), type: 'CANVAS', name: 'Page 1', parentIndex: { guid: guid(1), position: 'b' } },
+        { guid: guid(4), type: 'RECTANGLE', name: 'Button Primary', parentIndex: { guid: guid(3), position: 'a' }, size: { x: 140, y: 44 }, fillPaints: [{ type: 'SOLID', color: { r: 0, g: 0.5, b: 1, a: 1 } }] },
+      ],
+    })
+    const parts = [schemaPart, deflateSync(message)]
+    const bytes = new Uint8Array(12 + parts.reduce((n, part) => n + 4 + part.length, 0))
+    const view = new DataView(bytes.buffer)
+    bytes.set(new TextEncoder().encode('fig-kiwi'))
+    view.setUint32(8, 15, true)
+    let at = 12
+    for (const part of parts) { view.setUint32(at, part.length, true); bytes.set(part, at + 4); at += 4 + part.length }
+    const figmaBase64 = Buffer.from(bytes).toString('base64')
+    const figMeta = Buffer.from(JSON.stringify({ fileKey: 'k', pasteID: 1, dataType: 'scene' })).toString('base64')
+
+    // Desktop native bridge path returning { figma, figmaMeta }
+    const editor = new Editor(blank()); editors.push(editor)
+    const before = editor.state.doc
+    vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { read: async () => ({ status: 'ok', figma: figmaBase64, figmaMeta: figMeta }) } } })
+    await dispatchEditorCommand(editor, 'paste')
+    expect(editor.state.selection).toHaveLength(1)
+    const pasted = editor.state.doc.nodes[editor.state.selection[0]]
+    expect(pasted.kind).toBe('rectangle')
+    expect(pasted.name).toBe('Button Primary')
+    expect([pasted.width, pasted.height]).toEqual([140, 44])
+    editor.undo()
+    expect(editor.state.doc).toBe(before)
+
+    // Web clipboard HTML carrier extracting Figma payload ahead of text/plain
+    vi.unstubAllGlobals()
+    const html = `<meta charset='utf-8'><div><span data-metadata="<!--(figmeta)${figMeta}(/figmeta)-->"></span><span data-buffer="<!--(figma)${figmaBase64}(/figma)-->"></span></div><span>Button Primary</span>`
+    browser({ read: async () => [item({ 'text/html': text(html, 'text/html'), 'text/plain': text('Button Primary') })] })
+    expect(await readEditorClipboard()).toEqual({ figma: figmaBase64, figmaMeta: figMeta })
+
+    // Web clipboard HTML carrier extracting inline <svg> ahead of text/plain
+    browser({ read: async () => [item({ 'text/html': text('<div><svg width="20" height="20"><rect width="20" height="20"/></svg></div>', 'text/html'), 'text/plain': text('IconName') })] })
+    expect(await readEditorClipboard()).toEqual({ svg: '<svg width="20" height="20"><rect width="20" height="20"/></svg>' })
+
+    // Invalid base64 Figma clipboard fails closed without mutating document/history
+    vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { read: async () => ({ status: 'ok', figma: '!!!invalid!!!' }) } } })
+    await dispatchEditorCommand(editor, 'paste')
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
   })
 })

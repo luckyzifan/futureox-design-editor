@@ -5,7 +5,72 @@ export const MAX_CLIPBOARD_IMAGE_BYTES = 24 * 1024 * 1024
 export const CLIPBOARD_TEXT_PREFIX = 'FORMA-NODES-V1\n'
 export const CLIPBOARD_FORMA_TYPE = 'web application/x-forma-nodes-v1'
 const nativePngType = 'web application/x-forma-png-v1'
-const priority = [CLIPBOARD_FORMA_TYPE, 'application/x-forma-nodes-v1', nativePngType, 'image/svg+xml', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'] as const
+const priority = [CLIPBOARD_FORMA_TYPE, 'application/x-forma-nodes-v1', nativePngType, 'image/svg+xml', 'text/html', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'] as const
+const figmaBufferRe = /(?:<!--|&lt;!--)\(figma\)([A-Za-z0-9+/=\s]+?)(?:\(\/figma\))?(?:-->|--&gt;)/
+const figmaMetaRe = /(?:<!--|&lt;!--)\(figmeta\)([A-Za-z0-9+/=\s]+?)(?:\(\/figmeta\))?(?:-->|--&gt;)/
+const base64Re = /^[A-Za-z0-9+/]+={0,2}$/
+
+function isTagBoundary(ch: string | undefined) {
+  return ch === '>' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '/'
+}
+
+function extractHtmlClipboard(html: string): DesktopClipboard | { htmlPng: string } | null {
+  const graph = /data-forma-nodes=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
+  if (graph && graph.length % 4 !== 1 && base64Re.test(graph)) {
+    const binary = atob(graph)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return { forma: new TextDecoder().decode(bytes) }
+  }
+  const bufferMatch = figmaBufferRe.exec(html)
+  if (bufferMatch) {
+    const figma = bufferMatch[1].replace(/\s+/g, '')
+    if (figma && figma.length % 4 !== 1 && base64Re.test(figma)) {
+      const metaMatch = figmaMetaRe.exec(html)
+      const figmaMeta = metaMatch?.[1].replace(/\s+/g, '')
+      return figmaMeta && figmaMeta.length % 4 !== 1 && base64Re.test(figmaMeta)
+        ? { figma, figmaMeta }
+        : { figma }
+    }
+  }
+  const lower = html.toLowerCase()
+  let start = -1
+  for (let i = 0; i < lower.length; ) {
+    const idx = lower.indexOf('<svg', i)
+    if (idx < 0) break
+    if (isTagBoundary(lower[idx + 4])) { start = idx; break }
+    i = idx + 4
+  }
+  if (start >= 0) {
+    let depth = 0, pos = start
+    while (pos < lower.length) {
+      const nextOpen = lower.indexOf('<svg', pos === start ? start : pos + 1)
+      const nextClose = lower.indexOf('</svg', pos + 1)
+      if (nextOpen >= 0 && (nextClose < 0 || nextOpen < nextClose)) {
+        if (isTagBoundary(lower[nextOpen + 4])) {
+          const tagEnd = lower.indexOf('>', nextOpen + 4)
+          if (tagEnd < 0) break
+          if (lower[tagEnd - 1] !== '/') depth++
+          else if (depth === 0) return { svg: html.slice(start, tagEnd + 1) }
+          pos = tagEnd
+          continue
+        }
+        pos = nextOpen + 4
+        continue
+      }
+      if (nextClose < 0) break
+      if (!isTagBoundary(lower[nextClose + 5])) { pos = nextClose + 5; continue }
+      const closeEnd = lower.indexOf('>', nextClose + 5)
+      if (closeEnd < 0) break
+      depth--
+      if (depth <= 0) return { svg: html.slice(start, closeEnd + 1) }
+      pos = closeEnd
+    }
+  }
+  const png = /data-forma-png=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
+  if (png && png.length % 4 !== 1 && base64Re.test(png)) return { htmlPng: png }
+  return null
+}
 
 export function assertClipboardSize(value: string) {
   if (new TextEncoder().encode(value).byteLength > MAX_CLIPBOARD_BYTES) throw new Error('剪贴板内容超过 32 MiB')
@@ -35,9 +100,11 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
     try { items = await clipboard.read() }
     catch (error) { if (!unsupported(error)) throw error; return readTextOnly(clipboard) }
     if (items.length > 16) throw new Error('剪贴板项目过多')
+    let htmlPng: string | undefined
     for (const mime of priority) {
       const item = items.find(item => item.types.includes(mime))
       if (!item) continue
+      if (mime === 'text/plain' && htmlPng) return { image: `data:image/png;base64,${htmlPng}` }
       const blob = await item.getType(mime)
       if (blob.size > MAX_CLIPBOARD_BYTES) throw new Error('剪贴板内容超过 32 MiB')
       // A MIME declaration must agree with the Blob; custom web types carry
@@ -51,10 +118,17 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
         return { image: await imageDataUrl(blob, mime) }
       }
       const text = await blob.text(); assertClipboardSize(text)
+      if (mime === 'text/html') {
+        const extracted = extractHtmlClipboard(text)
+        if (!extracted) continue
+        if ('htmlPng' in extracted) { htmlPng = extracted.htmlPng; continue }
+        return extracted
+      }
       if (mime === 'image/svg+xml') return { svg: text }
       if (mime === 'text/plain') return { text }
       return { forma: text }
     }
+    if (htmlPng) return { image: `data:image/png;base64,${htmlPng}` }
     // An available clipboard with no supported types must not revive a prior
     // internal copy. This differs deliberately from an unavailable API (null).
     if (items.length) throw new Error('剪贴板没有支持的图层、SVG、图片或文字格式')
