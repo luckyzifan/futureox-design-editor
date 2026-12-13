@@ -80,7 +80,9 @@ fn replace_document_with_parts(bytes: &[u8], document: &Value, parts: &[(&str, &
         output.write_all(&data).unwrap();
     }
     for (name, data) in parts {
-        output.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        output
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         output.write_all(data).unwrap();
     }
     output.finish().unwrap().into_inner()
@@ -258,19 +260,54 @@ fn nonembedded_native_declarations_preserve_names_and_report_substitution() {
     }
     let report = interop::import_sketch_report(&replace_document(&bytes, &source)).unwrap();
     assert!(report.document.fonts.is_empty());
-    assert_eq!(report.document.design_system.as_ref().unwrap().sketch_containers["nonEmbeddedFontReferences"], source["fontReferences"]);
-    assert!(report.warnings.iter().any(|w| w.contains("fonts without embedded resources")));
+    assert_eq!(
+        report
+            .document
+            .design_system
+            .as_ref()
+            .unwrap()
+            .sketch_containers["nonEmbeddedFontReferences"],
+        source["fontReferences"]
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("fonts without embedded resources"))
+    );
     for node in report.document.nodes.values().filter(|n| n.kind == "text") {
         assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
     }
-    // Explicit data (even null), a wrong class or malformed declaration is
-    // never reclassified as an installed-font fallback.
-    for invalid in [json!(null), json!({}), json!({"_class":"MSJSONOriginalDataReference","_ref_class":"MSFontData"})] {
-        let mut corrupt = source.clone(); corrupt["fontReferences"][0]["fontData"] = invalid;
+    // Explicit `"fontData": null` is emitted by third-party exporters for
+    // installed/system fonts (#2823) and must be accepted as a non-embedded
+    // font declaration, while non-null malformed objects stay rejected.
+    let mut null_font_data = source.clone();
+    null_font_data["fontReferences"][0]["fontData"] = json!(null);
+    let null_report =
+        interop::import_sketch_report(&replace_document(&bytes, &null_font_data)).unwrap();
+    assert!(null_report.document.fonts.is_empty());
+    assert!(
+        null_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("fonts without embedded resources"))
+    );
+    for invalid in [
+        json!({}),
+        json!({"_class":"MSJSONOriginalDataReference","_ref_class":"MSFontData"}),
+    ] {
+        let mut corrupt = source.clone();
+        corrupt["fontReferences"][0]["fontData"] = invalid;
         assert!(interop::import_sketch_report(&replace_document(&bytes, &corrupt)).is_err());
     }
-    for (field, value) in [("_class", json!("other")), ("postscriptNames", json!([])), ("postscriptNames", json!([42])), ("fontFamilyName", json!(""))] {
-        let mut corrupt = source.clone(); corrupt["fontReferences"][0][field] = value;
+    for (field, value) in [
+        ("_class", json!("other")),
+        ("postscriptNames", json!([])),
+        ("postscriptNames", json!([42])),
+        ("fontFamilyName", json!("")),
+    ] {
+        let mut corrupt = source.clone();
+        corrupt["fontReferences"][0][field] = value;
         assert!(interop::import_sketch_report(&replace_document(&bytes, &corrupt)).is_err());
     }
 }
@@ -281,25 +318,57 @@ fn thirty_four_declarations_with_file_fonts_preserve_bytes_and_installed_metadat
     let bytes = interop::export_sketch(&original).unwrap();
     let mut source = archive_json(&bytes);
     let references = source["fontReferences"].as_array_mut().unwrap();
-    let contents = STANDARD.decode(references[0]["fontData"]["data"]["_data"].as_str().unwrap()).unwrap();
+    let contents = STANDARD
+        .decode(references[0]["fontData"]["data"]["_data"].as_str().unwrap())
+        .unwrap();
     let part = "fonts/external-archive-id";
-    references[0]["fontData"] = json!({"_class":"MSJSONFileReference","_ref_class":"MSFontData","_ref":part});
-    let installed: Vec<_> = (0..31).map(|n| json!({"_class":"fontReference","fontFamilyName":"External",
-        "postscriptNames":[format!("External-{n}")]})).collect();
+    references[0]["fontData"] =
+        json!({"_class":"MSJSONFileReference","_ref_class":"MSFontData","_ref":part});
+    let installed: Vec<_> = (0..31)
+        .map(|n| {
+            json!({"_class":"fontReference","fontFamilyName":"External",
+        "postscriptNames":[format!("External-{n}")]})
+        })
+        .collect();
     references.extend(installed.clone());
-    let parse = |d: &Value| interop::import_sketch_report(&replace_document_with_parts(&bytes, d, &[(part,&contents)]));
+    let parse = |d: &Value| {
+        interop::import_sketch_report(&replace_document_with_parts(
+            &bytes,
+            d,
+            &[(part, &contents)],
+        ))
+    };
     let imported = parse(&source).unwrap().document;
     assert_eq!(imported.fonts, original.fonts);
-    assert_eq!(imported.design_system.as_ref().unwrap().sketch_containers["nonEmbeddedFontReferences"], json!(installed));
+    assert_eq!(
+        imported.design_system.as_ref().unwrap().sketch_containers["nonEmbeddedFontReferences"],
+        json!(installed)
+    );
     let exported = archive_json(&interop::export_sketch(&imported).unwrap());
-    assert_eq!(&exported["fontReferences"].as_array().unwrap()[3..], installed);
-    for bad in [json!({"_ref":"fonts/missing"}),json!({"_ref":"../fonts/wrong"}),
-        json!({"sha1":{"_data":"AA=="}}),json!({"data":{"_data":""}})] {
+    assert_eq!(
+        &exported["fontReferences"].as_array().unwrap()[3..],
+        installed
+    );
+    for bad in [
+        json!({"_ref":"fonts/missing"}),
+        json!({"_ref":"../fonts/wrong"}),
+        json!({"sha1":{"_data":"AA=="}}),
+        json!({"data":{"_data":""}}),
+    ] {
         let mut corrupt = source.clone();
-        corrupt["fontReferences"][0]["fontData"].as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        corrupt["fontReferences"][0]["fontData"]
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
         assert!(parse(&corrupt).is_err());
     }
     let mut too_many = source;
-    too_many["fontReferences"] = json!(vec![too_many["fontReferences"][0].clone();33]);
-    assert!(parse(&too_many).err().unwrap().to_string().contains("32 embedded"));
+    too_many["fontReferences"] = json!(vec![too_many["fontReferences"][0].clone(); 33]);
+    assert!(
+        parse(&too_many)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("32 embedded")
+    );
 }

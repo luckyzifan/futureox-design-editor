@@ -670,11 +670,12 @@ impl<'a> KeyedConverter<'a> {
         Ok(None)
     }
 
-    fn register_image_bytes(&mut self, sha_hint: Option<&[u8]>, raw: &[u8]) -> Result<String> {
-        let key = match sha_hint {
-            Some(s) if s.len() == 20 => hex_bytes(s),
-            _ => sha1_hex(raw),
-        };
+    fn register_image_bytes_keyed(
+        &mut self,
+        key_hint: Option<String>,
+        raw: &[u8],
+    ) -> Result<String> {
+        let key = key_hint.unwrap_or_else(|| sha1_hex(raw));
         if !self.images.contains_key(&key) {
             if self.images.len() >= archive::MAX_ENTRIES - 2 {
                 return Err(Error::Limit("archive entries"));
@@ -692,6 +693,11 @@ impl<'a> KeyedConverter<'a> {
             self.images.insert(key.clone(), raw.to_vec());
         }
         Ok(key)
+    }
+
+    fn register_image_bytes(&mut self, sha_hint: Option<&[u8]>, raw: &[u8]) -> Result<String> {
+        let key_hint = sha_hint.filter(|s| s.len() == 20).map(hex_bytes);
+        self.register_image_bytes_keyed(key_hint, raw)
     }
 
     fn harvest_all_images(&mut self) -> Result<()> {
@@ -732,13 +738,13 @@ impl<'a> KeyedConverter<'a> {
                     v
                 };
                 for (k, val) in pairs {
-                    let key_sha = self.data(k);
+                    let key_hint = self.sha1_key(k);
                     if let Some(img_obj) = self.deref(val).and_then(Plist::as_dictionary)
                         && let Some(bytes) = img_obj.get("data").and_then(|x| self.data(x))
                     {
-                        self.register_image_bytes(key_sha, bytes)?;
+                        self.register_image_bytes_keyed(key_hint, bytes)?;
                     } else if let Some(bytes) = self.data(val) {
-                        self.register_image_bytes(key_sha, bytes)?;
+                        self.register_image_bytes_keyed(key_hint, bytes)?;
                     }
                 }
             }
@@ -746,12 +752,33 @@ impl<'a> KeyedConverter<'a> {
         Ok(())
     }
 
+    fn sha1_key(&self, v: &'a Plist) -> Option<String> {
+        if let Some(bytes) = self.data(v).filter(|b| b.len() == 20) {
+            return Some(hex_bytes(bytes));
+        }
+        self.string(v)
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|s| s.to_ascii_lowercase())
+    }
+
+    fn dict_key(&self, v: &'a Plist) -> Option<String> {
+        if let Some(s) = self.string(v) {
+            return Some(s.to_owned());
+        }
+        match self.deref(v)? {
+            Plist::Integer(i) => i
+                .as_signed()
+                .map(|n| n.to_string())
+                .or_else(|| i.as_unsigned().map(|n| n.to_string())),
+            _ => None,
+        }
+    }
+
     fn image_ref_value(&mut self, v: &'a Plist) -> Result<Option<Value>> {
         let Some(resolved) = self.deref(v) else {
             return Ok(None);
         };
-        if let Some(sha) = self.data(resolved).filter(|b| b.len() == 20) {
-            let key = hex_bytes(sha);
+        if let Some(key) = self.sha1_key(resolved) {
             if self.images.contains_key(&key) {
                 return Ok(Some(json!({
                     "_class": "MSJSONFileReference",
@@ -766,15 +793,25 @@ impl<'a> KeyedConverter<'a> {
                 self.class_name(d),
                 Some("MSImageData" | "MSImmutableImageData")
             )
-            && let Some(bytes) = d.get("data").and_then(|x| self.data(x))
         {
-            let sha = d.get("sha1").and_then(|x| self.data(x));
-            let key = self.register_image_bytes(sha, bytes)?;
-            return Ok(Some(json!({
-                "_class": "MSJSONFileReference",
-                "_ref_class": "MSImageData",
-                "_ref": format!("images/{key}")
-            })));
+            if let Some(bytes) = d.get("data").and_then(|x| self.data(x)) {
+                let sha = d.get("sha1").and_then(|x| self.data(x));
+                let key = self.register_image_bytes(sha, bytes)?;
+                return Ok(Some(json!({
+                    "_class": "MSJSONFileReference",
+                    "_ref_class": "MSImageData",
+                    "_ref": format!("images/{key}")
+                })));
+            }
+            if let Some(key) = d.get("sha1").and_then(|x| self.sha1_key(x))
+                && self.images.contains_key(&key)
+            {
+                return Ok(Some(json!({
+                    "_class": "MSJSONFileReference",
+                    "_ref_class": "MSImageData",
+                    "_ref": format!("images/{key}")
+                })));
+            }
         }
         Ok(None)
     }
@@ -903,11 +940,11 @@ impl<'a> KeyedConverter<'a> {
                 d.get("NS.objects").and_then(Plist::as_array),
             ) {
                 for (k, val) in ks.iter().zip(vs.iter()).take(256) {
-                    if let Some(key_str) = self.string(k)
+                    if let Some(key_str) = self.dict_key(k)
                         && let Some(conv) = self.convert_value(val, depth + 1, active)?
                     {
                         self.budget.charge(0, key_str.len())?;
-                        map.insert(key_str.to_owned(), conv);
+                        map.insert(key_str, conv);
                     }
                 }
             } else {
@@ -918,11 +955,11 @@ impl<'a> KeyedConverter<'a> {
                     ) else {
                         break;
                     };
-                    if let Some(key_str) = self.string(k)
+                    if let Some(key_str) = self.dict_key(k)
                         && let Some(conv) = self.convert_value(val, depth + 1, active)?
                     {
                         self.budget.charge(0, key_str.len())?;
-                        map.insert(key_str.to_owned(), conv);
+                        map.insert(key_str, conv);
                     }
                 }
             }
@@ -939,14 +976,19 @@ impl<'a> KeyedConverter<'a> {
             return Ok(decoded);
         }
         if matches!(cname, "MSAttributedString" | "MSImmutableAttributedString") {
-            if let Some(inner) = d
-                .get("archivedAttributedString")
-                .and_then(|x| self.deref(x))
-                .and_then(Plist::as_dictionary)
-                && let Some(decoded) = archived_text::decode_in_objects(self.objects, inner)
-            {
-                self.budget.charge_json(&decoded)?;
-                return Ok(Some(decoded));
+            if let Some(raw) = d.get("archivedAttributedString") {
+                if let Some(inner) = self.deref(raw).and_then(Plist::as_dictionary)
+                    && let Some(decoded) = archived_text::decode_in_objects(self.objects, inner)
+                {
+                    self.budget.charge_json(&decoded)?;
+                    return Ok(Some(decoded));
+                }
+                if let Some(bytes) = self.data(raw)
+                    && let Ok(decoded) = archived_text::decode_bytes(bytes)
+                {
+                    self.budget.charge_json(&decoded)?;
+                    return Ok(Some(decoded));
+                }
             }
             return Ok(Some(
                 json!({"_class": "attributedString", "string": "", "attributes": []}),
@@ -989,6 +1031,15 @@ impl<'a> KeyedConverter<'a> {
                     "_ref": format!("images/{key}")
                 })));
             }
+            if let Some(key) = d.get("sha1").and_then(|x| self.sha1_key(x))
+                && self.images.contains_key(&key)
+            {
+                return Ok(Some(json!({
+                    "_class": "MSJSONFileReference",
+                    "_ref_class": "MSImageData",
+                    "_ref": format!("images/{key}")
+                })));
+            }
             return Ok(None);
         }
         let Some(sketch_class) = mapped_sketch_class(cname) else {
@@ -1012,12 +1063,18 @@ impl<'a> KeyedConverter<'a> {
                 continue;
             }
             if k == "storage" && sketch_class == "text" {
-                if !out.contains_key("attributedString")
-                    && let Some(st) = self.deref(raw_val).and_then(Plist::as_dictionary)
-                    && let Some(decoded) = archived_text::decode_in_objects(self.objects, st)
-                {
-                    self.budget.charge_json(&decoded)?;
-                    out.insert("attributedString".into(), decoded);
+                if !out.contains_key("attributedString") {
+                    if let Some(st) = self.deref(raw_val).and_then(Plist::as_dictionary)
+                        && let Some(decoded) = archived_text::decode_in_objects(self.objects, st)
+                    {
+                        self.budget.charge_json(&decoded)?;
+                        out.insert("attributedString".into(), decoded);
+                    } else if let Some(bytes) = self.data(raw_val)
+                        && let Ok(decoded) = archived_text::decode_bytes(bytes)
+                    {
+                        self.budget.charge_json(&decoded)?;
+                        out.insert("attributedString".into(), decoded);
+                    }
                 }
                 continue;
             }
@@ -1066,6 +1123,7 @@ impl<'a> KeyedConverter<'a> {
         if needs_object_id(sketch_class) {
             let candidate = out
                 .get("do_objectID")
+                .or_else(|| out.get("objectID"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty() && *s != "$null" && s.len() <= 128 && !s.contains('/'))
                 .map(str::to_owned);

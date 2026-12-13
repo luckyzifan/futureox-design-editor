@@ -189,8 +189,9 @@ fn zip_traversal_duplicate_entries_and_expansion_ratio_fail_closed() {
     for path in [
         "../escape",
         "/absolute",
+        "\\absolute",
         "a/../b",
-        "a\\b",
+        "a\\..\\b",
         "C:drive",
         "a//b",
     ] {
@@ -201,6 +202,16 @@ fn zip_traversal_duplicate_entries_and_expansion_ratio_fail_closed() {
             "{path}"
         );
     }
+    // Windows backslash separators normalize to `/` (#2823), and colliding
+    // normalized entries still fail closed as duplicates.
+    let mut win_entries = parts(vec![]);
+    win_entries.push(("a\\b".into(), vec![1]));
+    let win_doc = Document::from_sketch(&archive(win_entries, false)).unwrap();
+    assert_eq!(win_doc.resource("a/b"), Some(&[1][..]));
+    let mut dup_win_entries = parts(vec![]);
+    dup_win_entries.push(("a/b".into(), vec![1]));
+    dup_win_entries.push(("a\\b".into(), vec![2]));
+    assert!(Document::from_sketch(&archive(dup_win_entries, false)).is_err());
     // ZIP writer rejects duplicate names; mutate equal-length central/local names
     // to construct a duplicate fixture without weakening the production reader.
     let mut entries = parts(vec![]);

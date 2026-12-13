@@ -91,14 +91,29 @@ pub fn read_zip_public(bytes: &[u8]) -> std::result::Result<BTreeMap<String, Vec
 // format detection
 // ---------------------------------------------------------------------------
 
-/// A `.sketch` bundle is a zip whose root holds `meta.json` + `document.json`,
-/// or a legacy `<v43` monolithic SQLite3 `.sketch` archive (`payload.main`).
+fn sketch_archive_markers(files: &BTreeMap<String, Vec<u8>>) -> bool {
+    let Some(doc_bytes) = files.get("document.json") else {
+        return false;
+    };
+    if files.contains_key("meta.json") {
+        return true;
+    }
+    if files.contains_key("canvas.fig") {
+        return false;
+    }
+    serde_json::from_slice::<Value>(doc_bytes).is_ok_and(|doc| {
+        doc.get("_class").and_then(Value::as_str) == Some("document")
+            || doc.get("pages").and_then(Value::as_array).is_some()
+    })
+}
+
+/// A `.sketch` bundle is a zip whose root holds `document.json` (with optional
+/// `meta.json`), or a legacy `<v43` monolithic SQLite3 `.sketch` archive (`payload.main`).
 pub fn is_sketch_file(bytes: &[u8]) -> bool {
     if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
         return crate::sketch::legacy_sqlite::has_sketch_payload(bytes);
     }
-    matches!(read_zip(bytes), Ok(files)
-        if files.contains_key("meta.json") && files.contains_key("document.json"))
+    matches!(read_zip(bytes), Ok(files) if sketch_archive_markers(&files))
 }
 
 /// A `.fig` bundle is a zip containing `canvas.fig` (Kiwi scene graph) or a
@@ -120,8 +135,7 @@ pub fn import_any(bytes: &[u8]) -> Result<Document> {
     // resource-limit diagnostic instead of falling through to the generic
     // "markers not found" message that hides the real rejection reason.
     let sniffed = read_zip(bytes);
-    let sketch = matches!(&sniffed, Ok(files)
-        if files.contains_key("meta.json") && files.contains_key("document.json"));
+    let sketch = matches!(&sniffed, Ok(files) if sketch_archive_markers(files));
     let fig = matches!(&sniffed, Ok(files) if files.contains_key("canvas.fig"));
     if sketch {
         return import_sketch(bytes);
@@ -149,6 +163,7 @@ pub fn import_any(bytes: &[u8]) -> Result<Document> {
 
 #[path = "sketch_styles.rs"]
 mod sketch_styles;
+use sketch_styles::*;
 pub(crate) use sketch_styles::{
     FADE_WARNING, SketchProgressiveBlur, legacy_sketch_group_blur, sketch_blur_enabled,
     sketch_blurs, sketch_border_weights, sketch_center_dashes, sketch_container_corners,
@@ -156,7 +171,6 @@ pub(crate) use sketch_styles::{
     sketch_progressive_blur, sketch_radius, sketch_rectangle_style, sketch_smooth_corner_value,
     sketch_style_miter_limit, sketch_vertical_alignment,
 };
-use sketch_styles::*;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn repeated_archive_image_references_share_exact_encoded_bytes() {
@@ -291,13 +305,141 @@ fn kind_for_class(class: &str) -> &'static str {
         "rectangle" => "rect",
         "oval" => "ellipse",
         "star" => "star",
-        "polygon" | "triangle" => "polygon",
-        "shapePath" | "shape" | "customShape" => "path",
+        "polygon" => "polygon",
+        "triangle" | "shapePath" | "shape" | "customShape" => "path",
         "text" => "text",
         "bitmap" => "image",
         "slice" => "slice",
         "hotspot" => "rectangle", // Paintless hit region; prototype actions use the shared player.
         _ => "group",
+    }
+}
+
+/// Resolve a Sketch image reference against the archive file table.
+/// Supports normalized separators (`\` -> `/`, leading `./`), exact lookup,
+/// case-insensitive filename matching (`images/upper.png` <-> `images/upper.PNG`),
+/// and missing-extension refs (`images/noext` <-> `images/noext.png`).
+pub(super) fn lookup_archive_image<'a>(
+    files: &'a BTreeMap<String, Vec<u8>>,
+    reference: &str,
+) -> Option<(&'a String, &'a Vec<u8>)> {
+    let replaced = reference.replace('\\', "/");
+    let mut norm = replaced.as_str();
+    while let Some(rest) = norm.strip_prefix("./") {
+        norm = rest;
+    }
+    norm = norm.trim_start_matches('/');
+    if norm.is_empty() {
+        return None;
+    }
+    let with_images = if norm.starts_with("images/") {
+        norm.to_owned()
+    } else {
+        format!("images/{norm}")
+    };
+    if let Some(hit) = files
+        .get_key_value(&with_images)
+        .or_else(|| files.get_key_value(norm))
+    {
+        return Some(hit);
+    }
+    let with_images_lower = with_images.to_ascii_lowercase();
+    let norm_lower = norm.to_ascii_lowercase();
+    // Pass 1: case-insensitive exact match.
+    if let Some(hit) = files.iter().find(|(k, _)| {
+        let kl = k.to_ascii_lowercase();
+        kl == with_images_lower || kl == norm_lower
+    }) {
+        return Some(hit);
+    }
+    // Pass 2: missing extension in `_ref` (e.g. `images/noext` -> `images/noext.png`),
+    // or extension present in `_ref` while archive stores bare hash (`images/noext`).
+    let prefix_dot = format!("{with_images_lower}.");
+    if let Some(hit) = files.iter().find(|(k, _)| {
+        let kl = k.to_ascii_lowercase();
+        kl.strip_prefix(&prefix_dot)
+            .is_some_and(|ext| !ext.is_empty() && !ext.contains('/'))
+    }) {
+        return Some(hit);
+    }
+    if let Some((stem, ext)) = with_images_lower.rsplit_once('.')
+        && !ext.contains('/')
+        && let Some(hit) = files.iter().find(|(k, _)| k.to_ascii_lowercase() == stem)
+    {
+        return Some(hit);
+    }
+    None
+}
+
+#[cfg(feature = "pdf-interop")]
+fn rasterize_sketch_pdf_asset(bytes: &[u8]) -> Option<String> {
+    let mut doc = crate::pdf_import::import_pdf(bytes).ok()?;
+    let page = doc.pages.first()?.clone();
+    let frame_id = page.children.first()?.clone();
+    let (w, h) = {
+        let frame = doc.nodes.get_mut(&frame_id)?;
+        // Embedded Sketch PDF assets (such as Apple iOS UI Kit icons) composite
+        // on a transparent canvas rather than an opaque white paper sheet.
+        frame.fills.clear();
+        (frame.width, frame.height)
+    };
+    if !(w.is_finite() && h.is_finite() && w > 0. && h > 0.) {
+        return None;
+    }
+    let max_dim = 2048.0_f64;
+    let scale = (2.0_f64).min(max_dim / w.max(h)).max(1.0 / w.max(h));
+    let px_w = (w * scale).round().clamp(1.0, max_dim) as u32;
+    let px_h = (h * scale).round().clamp(1.0, max_dim) as u32;
+    let zoom = (px_w as f64 / w).min(px_h as f64 / h);
+    let mut engine = crate::Engine::new();
+    let encoded_doc = serde_json::to_string(&doc).ok()?;
+    engine.load_document(&encoded_doc).ok()?;
+    let rgba = engine
+        .render(&crate::RenderOptions {
+            page_id: page.id,
+            width: px_w,
+            height: px_h,
+            view: crate::View { x: 0., y: 0., zoom },
+            transparent: true,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: crate::fidelity::RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .ok()?;
+    let img = image::RgbaImage::from_raw(px_w, px_h, rgba)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(image_data_uri(out.get_ref()))
+}
+
+#[cfg(not(feature = "pdf-interop"))]
+fn rasterize_sketch_pdf_asset(_bytes: &[u8]) -> Option<String> {
+    None
+}
+
+/// Encode a Sketch archive image asset into a validated embedded raster data
+/// URI (`png`/`jpeg`/`webp`/`gif`/`tiff`). Embedded `.pdf` assets (Apple iOS
+/// Sketch Kit standard) are rasterized cleanly via the kernel PDF renderer;
+/// non-raster/unsupported assets (`.svg`, `.heic`, `.bmp`, or unreadable PDFs)
+/// fail explicitly instead of emitting invalid `application/octet-stream` URIs.
+pub(super) fn sketch_image_data_uri(bytes: &[u8]) -> std::result::Result<String, &'static str> {
+    let mime = sniff_image_mime(bytes);
+    if is_embedded_raster_mime(mime) {
+        return Ok(image_data_uri(bytes));
+    }
+    match mime {
+        "application/pdf" => {
+            rasterize_sketch_pdf_asset(bytes).ok_or("sketch-image-asset-pdf-unsupported")
+        }
+        "image/svg+xml" => Err("sketch-image-asset-svg-unsupported"),
+        "image/heic" => Err("sketch-image-asset-heic-unsupported"),
+        "image/bmp" => Err("sketch-image-asset-bmp-unsupported"),
+        _ => Err("sketch-image-asset-unsupported-format"),
     }
 }
 
@@ -317,7 +459,10 @@ struct SketchParentFrame {
 
 struct Importer<'a> {
     source_bitmaps: &'a SourceBitmapRefs,
-    image_sources: std::cell::RefCell<std::collections::HashMap<&'a str, std::sync::Arc<str>>>,
+    image_sources: std::cell::RefCell<
+        std::collections::HashMap<&'a str, std::result::Result<std::sync::Arc<str>, &'static str>>,
+    >,
+    unsupported_image_assets: std::cell::RefCell<std::collections::BTreeSet<&'static str>>,
     available_fonts: std::collections::BTreeSet<String>,
     font_postscripts: BTreeMap<String, String>,
     opentype_receipt_bytes: usize,
@@ -367,10 +512,7 @@ impl<'a> Importer<'a> {
         let extent = if let Some((_, dims)) = self.source_bitmap(reference) {
             dims.map(f64::from)
         } else {
-            let bytes = self
-                .files
-                .get(&format!("images/{reference}"))
-                .or_else(|| self.files.get(reference))?;
+            let (_, bytes) = lookup_archive_image(self.files, reference)?;
             bitmap_extent(bytes)?
         };
         let size = extent.map(|value| value * scale);
@@ -400,24 +542,162 @@ impl<'a> Importer<'a> {
         }
     }
 
+    fn hydrate_inline_layer_style_images(&self, style: &mut Value) {
+        for key in ["fills", "borders"] {
+            let Some(parts) = style.get_mut(key).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for part in parts {
+                if let Some(uri) = self.image_ref(part)
+                    && let Some(img) = part.get_mut("image").and_then(Value::as_object_mut)
+                {
+                    img.insert("_resolvedDataUri".into(), Value::String(uri.to_string()));
+                }
+            }
+        }
+    }
+
+    fn collect_legacy_sketch_overrides(
+        &self,
+        prefix: Option<&str>,
+        map: &Map<String, Value>,
+        depth: usize,
+        count: &mut usize,
+        overrides: &mut crate::components::Overrides,
+        import_lossy: &mut Vec<String>,
+    ) {
+        if depth > 16 || *count >= 4096 {
+            return;
+        }
+        for (key, value) in map {
+            if *count >= 4096 {
+                break;
+            }
+            if key.is_empty() || key == "_class" || key == "overrideName" {
+                continue;
+            }
+            if key == "symbolID"
+                && value.is_string()
+                && let Some(target) = prefix
+            {
+                let (path, leaf) = match target.rfind('/') {
+                    Some(i) => (target[..i].to_owned(), &target[i + 1..]),
+                    None => ("self".to_owned(), target),
+                };
+                *count += 1;
+                overrides
+                    .entry(path)
+                    .or_default()
+                    .insert(format!("{leaf}_symbolID"), value.clone());
+                continue;
+            }
+            let full_path = match prefix {
+                Some(p) => format!("{p}/{key}"),
+                None => key.clone(),
+            };
+            let (clean_path, leaf) = match full_path.rfind('/') {
+                Some(i) => (full_path[..i].to_owned(), &full_path[i + 1..]),
+                None => ("self".to_owned(), full_path.as_str()),
+            };
+            match value {
+                Value::String(_) => {
+                    *count += 1;
+                    overrides
+                        .entry(clean_path)
+                        .or_default()
+                        .insert(format!("{leaf}_stringValue"), value.clone());
+                }
+                Value::Bool(_) => {
+                    *count += 1;
+                    overrides
+                        .entry(clean_path)
+                        .or_default()
+                        .insert(format!("{leaf}_isVisible"), value.clone());
+                }
+                Value::Object(obj) => {
+                    let cls = obj.get("_class").and_then(Value::as_str);
+                    if obj.get("_ref").and_then(Value::as_str).is_some()
+                        || cls == Some("MSJSONFileReference")
+                        || obj.get("_ref_class").and_then(Value::as_str) == Some("MSImageData")
+                    {
+                        let field = format!("{leaf}_image");
+                        let resolved = match sketch_override_value_from_native(
+                            self.files,
+                            self.source_bitmaps,
+                            &field,
+                            value,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                import_lossy.push(format!(
+                                    "override-{full_path}_image-image-ref-unresolved"
+                                ));
+                                value.clone()
+                            }
+                        };
+                        *count += 1;
+                        overrides
+                            .entry(clean_path)
+                            .or_default()
+                            .insert(field, resolved);
+                    } else if cls == Some("style") {
+                        let mut cloned = value.clone();
+                        self.hydrate_inline_layer_style_images(&mut cloned);
+                        *count += 1;
+                        overrides
+                            .entry(clean_path)
+                            .or_default()
+                            .insert(format!("{leaf}_layerStyle"), cloned);
+                    } else if cls == Some("color") {
+                        *count += 1;
+                        overrides
+                            .entry(clean_path)
+                            .or_default()
+                            .insert(format!("{leaf}_tintColor"), value.clone());
+                    } else {
+                        self.collect_legacy_sketch_overrides(
+                            Some(&full_path),
+                            obj,
+                            depth + 1,
+                            count,
+                            overrides,
+                            import_lossy,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn image_ref(&self, layer: &Value) -> Option<std::sync::Arc<str>> {
+        if let Some(uri) = layer
+            .pointer("/image/_resolvedDataUri")
+            .and_then(Value::as_str)
+            .filter(|uri| uri.starts_with("data:image/"))
+        {
+            return Some(std::sync::Arc::from(uri));
+        }
         let reference = layer.get("image").and_then(|i| i.get("_ref"))?.as_str()?;
         if let Some((uri, _)) = self.source_bitmap(reference) {
             return Some(uri.clone());
         }
-        let (key, bytes) = self
-            .files
-            .get_key_value(&format!("images/{reference}"))
-            .or_else(|| self.files.get_key_value(reference))?;
+        let (key, bytes) = lookup_archive_image(self.files, reference)?;
         // The same immutable archive asset is often painted by many layers.
-        // Encode it once; each node still owns the complete original data URI.
-        Some(
-            self.image_sources
-                .borrow_mut()
-                .entry(key.as_str())
-                .or_insert_with(|| std::sync::Arc::from(image_data_uri(bytes)))
-                .clone(),
-        )
+        // Encode or rasterize it once; each node owns its resolved data URI.
+        let cached = self
+            .image_sources
+            .borrow_mut()
+            .entry(key.as_str())
+            .or_insert_with(|| sketch_image_data_uri(bytes).map(std::sync::Arc::from))
+            .clone();
+        match cached {
+            Ok(uri) => Some(uri),
+            Err(reason) => {
+                self.unsupported_image_assets.borrow_mut().insert(reason);
+                None
+            }
+        }
     }
 
     /// Whether `paint_part` would admit this part, checked without building
@@ -446,13 +726,18 @@ impl<'a> Importer<'a> {
     }
 
     fn image_resolves(&self, part: &Value) -> bool {
+        if part
+            .pointer("/image/_resolvedDataUri")
+            .and_then(Value::as_str)
+            .is_some_and(|uri| uri.starts_with("data:image/"))
+        {
+            return true;
+        }
         part.get("image")
             .and_then(|i| i.get("_ref"))
             .and_then(Value::as_str)
             .map(|r| {
-                self.source_bitmap(r).is_some()
-                    || self.files.contains_key(&format!("images/{r}"))
-                    || self.files.contains_key(r)
+                self.source_bitmap(r).is_some() || lookup_archive_image(self.files, r).is_some()
             })
             .unwrap_or(false)
     }
@@ -519,13 +804,21 @@ impl<'a> Importer<'a> {
                     image_paint(part)
                 } else {
                     part.get("color").map(|c| {
-                        if is_border {
+                        if is_border && self.futureox_archive {
                             return solid_paint(c, base_opacity, blend, self.color_space);
                         }
-                        // Sketch stores the solid fill's opacity in its color.
-                        // Put it on the editable opacity control, with straight RGB.
+                        // Sketch stores solid fill and solid border opacity in
+                        // color.alpha (and legacy Sketch mirrored it in
+                        // contextSettings.opacity). Put it on the editable
+                        // opacity control with straight RGB instead of squaring
+                        // color.alpha * contextSettings.opacity.
                         let alpha = color_alpha(c);
-                        let mut paint = solid_paint(c, alpha, blend, self.color_space);
+                        let effective = if is_border && alpha == 1. && base_opacity < 1. {
+                            base_opacity
+                        } else {
+                            alpha
+                        };
+                        let mut paint = solid_paint(c, effective, blend, self.color_space);
                         if alpha != 1. {
                             paint.color = sketch_css_color(c, self.color_space, 1.);
                         }
@@ -683,6 +976,33 @@ impl<'a> Importer<'a> {
                     parts.iter().rev().collect()
                 };
                 for part in ordered {
+                    let (ctx_opacity, ctx_blend) = blend_of(part);
+                    let color_val = part.get("color");
+                    let color_alpha_val = color_val.map(color_alpha).unwrap_or(1.);
+                    let effective_opacity = (color_alpha_val * ctx_opacity).clamp(0., 1.);
+                    let color = match color_val {
+                        Some(c) if self.color_space == ColorSpace::DisplayP3 => {
+                            sketch_css_color(c, self.color_space, 1.)
+                        }
+                        Some(c) => {
+                            let resolved = adaptable_resolved(c);
+                            let channels = ["red", "green", "blue"].map(|k| f64_at(resolved, k));
+                            if channels.into_iter().all(|v| {
+                                (0. ..=1.).contains(&v)
+                                    && (v - (255. * v).round() / 255.).abs() <= 1e-15
+                            }) {
+                                color_hex(c)
+                            } else {
+                                sketch_css_color(c, self.color_space, 1.)
+                            }
+                        }
+                        None => "#000000".into(),
+                    };
+                    let blend = if crate::blend::valid_mode(&ctx_blend) {
+                        ctx_blend
+                    } else {
+                        "normal".into()
+                    };
                     out.push(Effect {
                         id: String::new(),
                         kind: if inner { "inner-shadow" } else { "shadow" }.into(),
@@ -691,13 +1011,9 @@ impl<'a> Importer<'a> {
                         x: f64_at(part, "offsetX"),
                         y: f64_at(part, "offsetY"),
                         spread: f64_at(part, "spread"),
-                        color: part
-                            .get("color")
-                            .map(color_hex)
-                            .unwrap_or_else(|| "#000000".into()),
-                        // shadow alpha lives in the archived color payload
-                        opacity: part.get("color").map(color_alpha).unwrap_or(1.),
-                        blend: "normal".into(),
+                        color,
+                        opacity: effective_opacity,
+                        blend,
                         amount: 0.,
                         glass: None,
                         texture: None,
@@ -921,10 +1237,24 @@ impl<'a> Importer<'a> {
         // A plain group can retain clippingBehavior=1 without clipping its children.
         let modern_frame = class == "group" && matches!(behavior, Some(1 | 2));
         let is_section = class == "group" && matches!(behavior, Some(3 | 4));
+        let path_field_for_kind = |key| {
+            layer
+                .as_object()
+                .and_then(|fields| crate::sketch::path_field(fields, key))
+        };
+        let primitive_has_points = path_field_for_kind("points")
+            .and_then(Value::as_array)
+            .is_some_and(|p| !p.is_empty());
+        let primitive_as_path = matches!(class, "rectangle" | "oval" | "star" | "polygon")
+            && primitive_has_points
+            && (bool_at(layer, "edited")
+                || sketch_bool(path_field_for_kind("isClosed")) == Some(false));
         let kind = if is_section {
             "section"
         } else if modern_frame {
             "frame"
+        } else if primitive_as_path {
+            "path"
         } else {
             kind_for_class(class)
         };
@@ -987,6 +1317,7 @@ impl<'a> Importer<'a> {
                 | "triangle"
                 | "shapePath"
                 | "shape"
+                | "customShape"
                 | "text"
                 | "bitmap"
                 | "slice"
@@ -1002,10 +1333,7 @@ impl<'a> Importer<'a> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .into();
-        node.visible = layer
-            .get("isVisible")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        node.visible = sketch_bool(layer.get("isVisible")).unwrap_or(true);
         node.locked = bool_at(layer, "isLocked");
         let frame = layer.get("frame").unwrap_or(&Value::Null);
         node.constrain_proportions = bool_at(&frame, "constrainProportions");
@@ -1518,7 +1846,7 @@ impl<'a> Importer<'a> {
             }
         }
         match class {
-            "rectangle" => {
+            "rectangle" if !primitive_as_path => {
                 // Shared rectangle corners use radii; cornerRadius belongs to
                 // polygon/star fillets and is invalid on a rectangle.
                 node.radii = [sketch_radius(f64_at(layer, "fixedRadius")); 4];
@@ -1535,7 +1863,7 @@ impl<'a> Importer<'a> {
                 }
                 sketch_rectangle_style(&mut node, layer, style, &mut import_lossy);
             }
-            "oval" | "star" | "polygon" | "triangle" => {
+            "oval" | "star" | "polygon" if !primitive_as_path => {
                 node.points = layer
                     .get("numberOfPoints")
                     .and_then(Value::as_u64)
@@ -1546,14 +1874,15 @@ impl<'a> Importer<'a> {
                     .and_then(Value::as_f64)
                     .unwrap_or(0.5);
             }
-            "shapePath" | "shape" => {
+            "shapePath" | "shape" | "customShape" | "triangle" | "rectangle" | "oval" | "star"
+            | "polygon" => {
                 node.smoothing = sketch_smooth_corner_value(layer, style);
                 let path_field = |key| {
                     layer
                         .as_object()
                         .and_then(|fields| crate::sketch::path_field(fields, key))
                 };
-                if path_field("isClosed").and_then(Value::as_bool) == Some(false) {
+                if sketch_bool(path_field("isClosed")) == Some(false) {
                     node.bindings.insert("sketchOpenPath".into(), "true".into());
                     let mut source_alignments = Map::new();
                     for (index, stroke) in node.strokes.iter_mut().enumerate() {
@@ -1593,7 +1922,25 @@ impl<'a> Importer<'a> {
                     node.bindings
                         .insert("sketchNormalizedCoordinates".into(), "true".into());
                 }
-                if let Some(points) = path_field("points").and_then(Value::as_array) {
+                let default_triangle_points;
+                let points = match path_field("points")
+                    .and_then(Value::as_array)
+                    .filter(|p| !p.is_empty())
+                {
+                    Some(points) => Some(points.as_slice()),
+                    None if class == "triangle" => {
+                        default_triangle_points = vec![
+                            json!({"point": "{0.5, 0}"}),
+                            json!({"point": "{1, 1}"}),
+                            json!({"point": "{0, 1}"}),
+                        ];
+                        node.bindings
+                            .insert("sketchNormalizedCoordinates".into(), "true".into());
+                        Some(default_triangle_points.as_slice())
+                    }
+                    None => None,
+                };
+                if let Some(points) = points {
                     let mut network = crate::scene::Network {
                         filled_faces: None,
                         curve_modes: None,
@@ -1760,7 +2107,8 @@ impl<'a> Importer<'a> {
                         node.bindings.insert(
                             "sketchSourceTextSizingRaw".into(),
                             json!(SketchTextSizingReceipt {
-                                horizontal: sketch_layout_value(layer, "horizontalSizing").is_some(),
+                                horizontal: sketch_layout_value(layer, "horizontalSizing")
+                                    .is_some(),
                                 vertical: sketch_layout_value(layer, "verticalSizing").is_some(),
                                 model: node.sizing.clone().expect("Sketch text sizing"),
                             })
@@ -1802,7 +2150,23 @@ impl<'a> Importer<'a> {
                     .and_then(Value::as_str)
                     .filter(|name| !name.is_empty());
                 node.font_size = encoded_font_size.or(shared_font_size).unwrap_or(12.);
-                if let Some(runs) = attr.get("attributes").and_then(Value::as_array) {
+                let mut explicit_line_height_multiple = false;
+                if let Some(raw_runs) = attr.get("attributes").and_then(Value::as_array) {
+                    let is_sorted = raw_runs.windows(2).all(|w| {
+                        w[0].get("location").and_then(Value::as_u64).unwrap_or(0)
+                            <= w[1].get("location").and_then(Value::as_u64).unwrap_or(0)
+                    });
+                    let sorted_owned;
+                    let runs: &[Value] = if is_sorted {
+                        raw_runs.as_slice()
+                    } else {
+                        let mut cloned = raw_runs.clone();
+                        cloned.sort_by_key(|run| {
+                            run.get("location").and_then(Value::as_u64).unwrap_or(0)
+                        });
+                        sorted_owned = cloned;
+                        sorted_owned.as_slice()
+                    };
                     text_features::import(
                         layer,
                         runs,
@@ -1822,7 +2186,11 @@ impl<'a> Importer<'a> {
                             .and_then(|f| f.get("size"))
                             .and_then(Value::as_f64);
                         let color = a.get("MSAttributedStringColorAttribute").map(|c| {
-                            if from_archive && let Some(value) = c["archiveSrgb"].as_str() {
+                            if from_archive
+                                && let Some(value) = c["archiveColor"]
+                                    .as_str()
+                                    .or_else(|| c["archiveSrgb"].as_str())
+                            {
                                 return value.to_owned();
                             }
                             if self.color_space == ColorSpace::Srgb
@@ -1962,13 +2330,25 @@ impl<'a> Importer<'a> {
                                 .into();
                                 let line_px = para
                                     .get("minimumLineHeight")
-                                    .or_else(|| para.get("maximumLineHeight"))
-                                    .and_then(Value::as_f64);
+                                    .and_then(Value::as_f64)
+                                    .filter(|px| *px > 0.)
+                                    .or_else(|| {
+                                        para.get("maximumLineHeight")
+                                            .and_then(Value::as_f64)
+                                            .filter(|px| *px > 0.)
+                                    });
+                                let line_mult = para
+                                    .get("lineHeightMultiple")
+                                    .and_then(Value::as_f64)
+                                    .filter(|m| m.is_finite() && *m > 0.);
                                 if let Some(px) = line_px
-                                    && px > 0.
                                     && node.font_size >= 1.
                                 {
                                     style.line_height = (px / node.font_size).clamp(0.1, 10.);
+                                } else if let Some(mult) = line_mult {
+                                    style.line_height = mult.clamp(0.1, 10.);
+                                    style.line_height_auto = false;
+                                    explicit_line_height_multiple = true;
                                 }
                                 // minimum/maximumLineHeight collapse into the
                                 // kernel's single line-height ratio; a real
@@ -1987,12 +2367,15 @@ impl<'a> Importer<'a> {
                                     .and_then(Value::as_f64)
                                     .unwrap_or(0.)
                                     .clamp(0., 10_000.);
+                                style.paragraph_indent = para
+                                    .get("firstLineHeadIndent")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.)
+                                    .clamp(0., 10_000.);
                                 // allowsDefaultTighteningForTruncation has no
                                 // kernel TextStyle slot; ride bindings and
                                 // report instead of silently dropping.
-                                if para
-                                    .get("allowsDefaultTighteningForTruncation")
-                                    .and_then(Value::as_bool)
+                                if sketch_bool(para.get("allowsDefaultTighteningForTruncation"))
                                     == Some(true)
                                 {
                                     node.bindings
@@ -2069,7 +2452,9 @@ impl<'a> Importer<'a> {
                         };
                         let mut normalized = Vec::with_capacity(node.text_runs.len());
                         let mut prev_end = 0usize;
-                        for mut run in std::mem::take(&mut node.text_runs) {
+                        let mut pending_runs = std::mem::take(&mut node.text_runs);
+                        pending_runs.sort_by_key(|run| run.start);
+                        for mut run in pending_runs {
                             let s = snap_start(run.start.min(utf16)).max(prev_end);
                             let e = snap_end(run.end.min(utf16));
                             if s < e {
@@ -2098,7 +2483,7 @@ impl<'a> Importer<'a> {
                 }
                 // When attributedString.attributes is absent or empty (e.g. empty
                 // text layers or style-only Sketch files), the layer descriptor
-                // supplies the authored font and weight.
+                // supplies the complete authored text style, color, and alignment.
                 if node.text_runs.is_empty()
                     && let Some(encoded) = layer.pointer("/style/textStyle/encodedAttributes")
                 {
@@ -2115,6 +2500,105 @@ impl<'a> Importer<'a> {
                         .filter(|w| w.is_finite())
                     {
                         style.weight = (w as f32).clamp(1., 1000.);
+                    }
+                    if let Some(axes) = sketch_font_axes(
+                        encoded.pointer("/MSAttributedStringFontAttribute/attributes/variation"),
+                        &mut import_lossy,
+                    ) {
+                        style.variations = axes;
+                    }
+                    if let Some(c) = encoded.get("MSAttributedStringColorAttribute")
+                        && node.fills.is_empty()
+                    {
+                        let color = if self.color_space == ColorSpace::Srgb
+                            && color_alpha(c) == 1.
+                            && ["red", "green", "blue"].iter().all(|channel| {
+                                let v = f64_at(adaptable_resolved(c), channel);
+                                (0. ..=1.).contains(&v)
+                                    && (v - (255. * v).round() / 255.).abs() < 1e-10
+                            }) {
+                            color_hex(c)
+                        } else {
+                            gradient_stop_color(c, self.color_space)
+                        };
+                        let mut p = blank_paint("solid");
+                        p.color = color;
+                        node.fills.push(p);
+                    }
+                    if let Some(para) = encoded
+                        .get("paragraphStyle")
+                        .or_else(|| encoded.get("textStyleBasicParagraphStyle"))
+                    {
+                        style.align = alignment_from_code(
+                            para.get("alignment").and_then(Value::as_i64).unwrap_or(0),
+                        )
+                        .into();
+                        let line_px = para
+                            .get("minimumLineHeight")
+                            .and_then(Value::as_f64)
+                            .filter(|px| *px > 0.)
+                            .or_else(|| {
+                                para.get("maximumLineHeight")
+                                    .and_then(Value::as_f64)
+                                    .filter(|px| *px > 0.)
+                            });
+                        let line_mult = para
+                            .get("lineHeightMultiple")
+                            .and_then(Value::as_f64)
+                            .filter(|m| m.is_finite() && *m > 0.);
+                        if let Some(px) = line_px
+                            && node.font_size >= 1.
+                        {
+                            style.line_height = (px / node.font_size).clamp(0.1, 10.);
+                            if (0.1..=40960.).contains(&px) {
+                                style.line_height_pixels = Some(px);
+                            }
+                            style.line_height_auto = false;
+                        } else if let Some(mult) = line_mult {
+                            style.line_height = mult.clamp(0.1, 10.);
+                            style.line_height_auto = false;
+                            explicit_line_height_multiple = true;
+                        }
+                        style.paragraph_spacing = para
+                            .get("paragraphSpacing")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.)
+                            .clamp(0., 10_000.);
+                        style.paragraph_indent = para
+                            .get("firstLineHeadIndent")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.)
+                            .clamp(0., 10_000.);
+                    }
+                    if let Some(kerning) = encoded
+                        .get("kerning")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                    {
+                        style.letter_spacing = kerning.clamp(-1000., 1000.);
+                    }
+                    if let Some(vertical) = sketch_vertical_alignment(layer, encoded) {
+                        match vertical {
+                            0 => style.vertical_align = "top".into(),
+                            1 => style.vertical_align = "center".into(),
+                            2 => style.vertical_align = "bottom".into(),
+                            _ => {
+                                node.bindings.insert(
+                                    "sketchTextVerticalAlignment".into(),
+                                    vertical.to_string(),
+                                );
+                                import_lossy
+                                    .push("text-vertical-alignment-value-not-modeled".into());
+                            }
+                        }
+                    }
+                    match encoded
+                        .get("MSAttributedStringTextTransformAttribute")
+                        .and_then(Value::as_i64)
+                    {
+                        Some(1) => style.text_case = crate::font::TextCase::Upper,
+                        Some(2) => style.text_case = crate::font::TextCase::Lower,
+                        _ => {}
                     }
                 }
                 if !node.text.is_empty()
@@ -2279,8 +2763,10 @@ impl<'a> Importer<'a> {
                 }
                 // No authored min/max line box: Sketch uses the font's metrics.
                 // Keep 1.35 stored so an explicit editor line height still wins.
-                if let Some(style) = node.text_style.as_mut()
+                if !explicit_line_height_multiple
+                    && let Some(style) = node.text_style.as_mut()
                     && (style.line_height - 1.35).abs() <= 1e-9
+                    && style.line_height_pixels.is_none()
                     && node.text_runs.iter().all(|run| {
                         run.line_height.is_none()
                             && run.paragraph.as_ref().is_none_or(|paragraph| {
@@ -2316,14 +2802,32 @@ impl<'a> Importer<'a> {
                 node.bindings
                     .insert("sketchSourceBitmap".into(), "true".into());
                 if let Some(uri) = self.image_ref(layer) {
-                    node.fills.push({
-                        let mut p = blank_paint("image");
-                        p.image = Some(uri.into());
-                        if sketch_bitmap_uses_full_image(layer) {
-                            p.fit = "stretch".into();
+                    let mut p = blank_paint("image");
+                    p.image = Some(uri.into());
+                    if sketch_bitmap_uses_full_image(layer) {
+                        p.fit = "stretch".into();
+                    } else if let Some(crop) = sketch_bitmap_crop_transform(layer) {
+                        p.transform = Some(crop);
+                    }
+                    // Sketch composites style.fills (tints / gradient overlays)
+                    // ON TOP OF the bitmap pixels, so the bitmap sits at index 0.
+                    node.fills.insert(0, p);
+                    if let Some(raw_gradients) = node.bindings.get("sketchSourceGradients")
+                        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_gradients)
+                    {
+                        let mut shifted = Map::new();
+                        for (k, v) in map {
+                            if let Ok(idx) = k.parse::<usize>() {
+                                shifted.insert((idx + 1).to_string(), v);
+                            } else {
+                                shifted.insert(k, v);
+                            }
                         }
-                        p
-                    });
+                        node.bindings.insert(
+                            "sketchSourceGradients".into(),
+                            Value::Object(shifted).to_string(),
+                        );
+                    }
                 }
             }
             "symbolMaster" => {
@@ -2462,7 +2966,7 @@ impl<'a> Importer<'a> {
                                 // a self-contained data URI so re-export cannot
                                 // dangle. An unresolvable reference keeps the raw
                                 // dict and is reported, never silently dropped.
-                                let value = match sketch_override_value_from_native(
+                                let mut value = match sketch_override_value_from_native(
                                     self.files,
                                     self.source_bitmaps,
                                     field,
@@ -2476,6 +2980,9 @@ impl<'a> Importer<'a> {
                                         raw
                                     }
                                 };
+                                if field.ends_with("_layerStyle") && value.is_object() {
+                                    self.hydrate_inline_layer_style_images(&mut value);
+                                }
                                 overrides
                                     .entry(clean_path)
                                     .or_default()
@@ -2487,6 +2994,36 @@ impl<'a> Importer<'a> {
                                 "sketchMalformedOverrides".into(),
                                 "overrideValues must be an array".into(),
                             );
+                        }
+                    }
+                    // Sketch 43–52 archived symbol overrides in an `overrides`
+                    // nested dictionary (often wrapped under `"0"`) instead of
+                    // the modern `overrideValues` array.
+                    if overrides.is_empty()
+                        && let Some(legacy_map) = layer
+                            .get("overrides")
+                            .and_then(Value::as_object)
+                            .filter(|map| !map.is_empty())
+                    {
+                        let mut count = 0usize;
+                        let root_map = if legacy_map.len() == 1
+                            && let Some(inner) = legacy_map.get("0").and_then(Value::as_object)
+                        {
+                            inner
+                        } else {
+                            legacy_map
+                        };
+                        self.collect_legacy_sketch_overrides(
+                            None,
+                            root_map,
+                            0,
+                            &mut count,
+                            &mut overrides,
+                            &mut import_lossy,
+                        );
+                        if !overrides.is_empty() {
+                            node.bindings
+                                .insert("sketchLegacyOverrides".into(), "true".into());
                         }
                     }
                     node.instance = Some(
@@ -2840,7 +3377,7 @@ impl<'a> Importer<'a> {
                     let key = spelling.trim_start_matches('_');
                     if key == "flexItem" && stack_item && value.is_object() {
                         let mut understood = false;
-                        if let Some(ignore) = value["ignoreLayout"].as_bool() {
+                        if let Some(ignore) = sketch_bool(value.get("ignoreLayout")) {
                             node.sizing.get_or_insert_with(Default::default).absolute = ignore;
                             understood = true;
                         }
@@ -3000,11 +3537,15 @@ impl<'a> Importer<'a> {
             // Sketch 2026.3 stack min/max bounds live on the layer, not inside
             // flexItem. Missing axes are unconstrained.
             for (key, is_min) in [("minSize", true), ("maxSize", false)] {
-                let Some(value) = layer.get(key).filter(|value| value.is_object()) else { continue };
+                let Some(value) = layer.get(key).filter(|value| value.is_object()) else {
+                    continue;
+                };
                 let size = |axis: &str, floor: f64, ceiling: f64| {
-                    value.get(axis).and_then(Value::as_f64).filter(|n| {
-                        n.is_finite() && *n >= 0. && *n <= ceiling
-                    }).map(|n| n.max(floor))
+                    value
+                        .get(axis)
+                        .and_then(Value::as_f64)
+                        .filter(|n| n.is_finite() && *n >= 0. && *n <= ceiling)
+                        .map(|n| n.max(floor))
                 };
                 let width = size("width", if is_min { 0.01 } else { 0.01 }, 1e7);
                 let height = size("height", if is_min { 0.01 } else { 0.01 }, 1e7);
@@ -3013,11 +3554,19 @@ impl<'a> Importer<'a> {
                 }
                 let sizing = node.sizing.get_or_insert_with(Default::default);
                 if is_min {
-                    if let Some(value) = width { sizing.min_width = value; }
-                    if let Some(value) = height { sizing.min_height = value; }
+                    if let Some(value) = width {
+                        sizing.min_width = value;
+                    }
+                    if let Some(value) = height {
+                        sizing.min_height = value;
+                    }
                 } else {
-                    if let Some(value) = width { sizing.max_width = value; }
-                    if let Some(value) = height { sizing.max_height = value; }
+                    if let Some(value) = width {
+                        sizing.max_width = value;
+                    }
+                    if let Some(value) = height {
+                        sizing.max_height = value;
+                    }
                 }
             }
             if parent_frame.is_some_and(|frame| frame.native || frame.symbol)
@@ -3294,14 +3843,83 @@ impl<'a> Importer<'a> {
     }
 }
 
+fn color_needs_management(color: &str) -> bool {
+    crate::color::unmanaged_straight(color).is_err()
+        && crate::color::parse(color, ColorSpace::Srgb).is_ok()
+}
+
+fn paint_needs_management(paint: &Paint) -> bool {
+    color_needs_management(&paint.color)
+        || paint.stops.iter().any(|s| color_needs_management(&s.color))
+}
+
+fn json_colors_need_management(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.starts_with("color(") && color_needs_management(s),
+        Value::Array(items) => items.iter().any(json_colors_need_management),
+        Value::Object(map) => map.values().any(json_colors_need_management),
+        _ => false,
+    }
+}
+
+/// If an unmanaged/encoded-sRGB Sketch document carries extended sRGB (`<0` or
+/// `>1`) or wide-gamut colors on strokes, text, gradient stops, shadows,
+/// backgrounds, shared styles, or symbol instances/overrides, promote
+/// `doc.color_management` to sRGB color management so validation and rendering
+/// preserve those values instead of failing `Unmanaged color requires bounded sRGB`.
+pub(super) fn promote_extended_srgb_color_management(doc: &mut Document) -> bool {
+    if doc.color_management.is_some() {
+        return false;
+    }
+    let page_needs = doc
+        .pages
+        .iter()
+        .any(|p| color_needs_management(&p.background));
+    let node_needs = doc.nodes.values().any(|n| {
+        n.fills.iter().any(paint_needs_management)
+            || n.strokes.iter().any(|s| paint_needs_management(&s.paint))
+            || n.effects.iter().any(|e| color_needs_management(&e.color))
+            || n.text_runs
+                .iter()
+                .any(|r| r.color.as_deref().is_some_and(color_needs_management))
+            || n.instance.as_ref().is_some_and(|inst| {
+                inst.overrides
+                    .values()
+                    .any(|fields| fields.values().any(json_colors_need_management))
+            })
+    });
+    let system_needs = doc.design_system.as_ref().is_some_and(|s| {
+        s.styles.values().any(|st| {
+            json_colors_need_management(&st.value)
+                || st
+                    .strokes
+                    .iter()
+                    .any(|stroke| paint_needs_management(&stroke.paint))
+                || st
+                    .effects
+                    .iter()
+                    .any(|effect| color_needs_management(&effect.color))
+        })
+    });
+    if page_needs || node_needs || system_needs {
+        doc.color_management = Some(crate::color::ColorSettings::default());
+        doc.schema_version = doc.schema_version.max(3);
+        true
+    } else {
+        false
+    }
+}
+
 #[path = "sketch_metadata_and_archive.rs"]
 mod sketch_metadata_and_archive;
-pub use sketch_metadata_and_archive::{import_sketch, sketch_page_color};
 #[cfg(not(target_arch = "wasm32"))]
 pub use sketch_metadata_and_archive::sketch_page_style;
 use sketch_metadata_and_archive::*;
+pub use sketch_metadata_and_archive::{import_sketch, sketch_page_color};
 #[path = "sketch_symbols.rs"]
 mod sketch_symbols;
+#[allow(unused_imports)]
+use sketch_symbols::*;
 pub use sketch_symbols::{
     MAX_IMPORT_WARNINGS, SketchImportReport, import_sketch_library_report, import_sketch_report,
     import_sketch_report_with_libraries,
@@ -3311,11 +3929,11 @@ pub use sketch_symbols::{
     import_sketch_source_bitmap_window, import_sketch_source_parts,
     import_sketch_source_parts_with_pages, import_sketch_source_window,
 };
-#[allow(unused_imports)]
-use sketch_symbols::*;
 #[path = "sketch_export.rs"]
 mod sketch_export;
-pub use sketch_export::{export_fig, export_sketch, export_sketch_baked};
+pub(crate) use sketch_export::text_layout_signature;
+#[allow(unused_imports)]
+use sketch_export::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use sketch_export::{
     SKETCH_COPIED_NODE_BINDINGS, SKETCH_EXPORT_PRESET_BINDINGS, SketchExportPreset,
@@ -3325,9 +3943,7 @@ pub use sketch_export::{
     validate_sketch_new_layer_for_source_save, validate_sketch_new_layer_in_source,
     validate_sketch_new_layer_in_source_with_presets,
 };
-pub(crate) use sketch_export::text_layout_signature;
-#[allow(unused_imports)]
-use sketch_export::*;
+pub use sketch_export::{export_fig, export_sketch, export_sketch_baked};
 
 // ---------------------------------------------------------------------------
 

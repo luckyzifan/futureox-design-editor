@@ -70,3 +70,48 @@ test('actual File read byte count is checked again before any codec runs', async
   expect(scope.postMessage.mock.calls.at(-1)![0].error).toContain('1 GiB')
   expect(scope.postMessage.mock.calls.some(call => 'result' in call[0])).toBe(false)
 })
+
+test('sketch-with-libraries normalizes kernel nodes with nodeFromKernel (clears paint.image: null)', async () => {
+  vi.resetModules()
+  const { blank, node, validateDocument } = await import('./model')
+  const rawDoc = blank('lib-doc')
+  const sample = node('rectangle', 0, 0, 100, 50)
+  const nodeId = sample.id
+  rawDoc.pages[0].children.push(nodeId)
+  ;(rawDoc.nodes as Record<string, unknown>)[nodeId] = {
+    ...sample,
+    fills: [{ id: '', kind: 'solid', color: '#ff0000', opacity: 1, visible: true, angle: 0, stops: [], image: null, fit: 'cover', blend: 'normal' }],
+    textStyle: null,
+    network: null,
+  }
+  vi.doMock('./kernel/module', () => ({
+    initializeKernelModule: vi.fn(async () => {}),
+    offerKernelModuleShare: vi.fn(),
+    validateKernelDocument: vi.fn(),
+  }))
+  vi.doMock('./generated/design-kernel/design_kernel', () => ({
+    import_sketch_with_libraries_json: vi.fn(() => JSON.stringify({ document: rawDoc, warnings: [] })),
+  }))
+  const isolatedScope: WorkerScope = { postMessage: vi.fn() }
+  vi.stubGlobal('self', isolatedScope)
+  await import('./import-worker')
+  await isolatedScope.onmessage!({
+    data: {
+      format: 'sketch-with-libraries',
+      name: 'normalized-project',
+      project: new ArrayBuffer(4),
+      libraries: [new ArrayBuffer(4)],
+    },
+  } as MessageEvent)
+  const payload = isolatedScope.postMessage.mock.calls.at(-1)?.[0]
+  expect(payload?.error).toBeUndefined()
+  const normalizedNode = payload?.result?.document?.nodes?.[nodeId]
+  expect(normalizedNode).toBeDefined()
+  expect(Object.hasOwn(normalizedNode.fills[0], 'image')).toBe(false)
+  expect(Object.hasOwn(normalizedNode, 'textStyle')).toBe(false)
+  expect(Object.hasOwn(normalizedNode, 'network')).toBe(false)
+  expect(() => validateDocument(payload.result.document)).not.toThrow()
+  vi.doUnmock('./kernel/module')
+  vi.doUnmock('./generated/design-kernel/design_kernel')
+  vi.stubGlobal('self', scope)
+})

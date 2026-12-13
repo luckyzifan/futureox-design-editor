@@ -57,6 +57,8 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       importStage = 233 // decode
       const [project, ...attached] = buffers
       const result = JSON.parse(kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer))))
+      for (const [id, value] of Object.entries(result.document.nodes))
+        result.document.nodes[id] = nodeFromKernel(value as DesignDocument['nodes'][string])
       result.document.id = uid()
       result.document.name = event.data.name || result.document.name
       await matchBundledImportFonts(result.document)

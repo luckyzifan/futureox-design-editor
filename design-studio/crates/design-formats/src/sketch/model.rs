@@ -252,8 +252,11 @@ impl Document {
             let bytes = files.get(name).ok_or_else(|| Error::Missing(name.into()))?;
             serde_json::from_slice(bytes).map_err(|e| Error::Invalid(format!("{name}: {e}")))
         };
-        let legacy_transparent_artboards =
-            super::uses_legacy_transparent_artboards(&parse("meta.json")?);
+        let legacy_transparent_artboards = if files.contains_key("meta.json") {
+            super::uses_legacy_transparent_artboards(&parse("meta.json")?)
+        } else {
+            false
+        };
         let native_document = parse("document.json")?;
         if native_document.get("_class").and_then(Value::as_str) != Some("document") {
             return Err(Error::Invalid("native document class".into()));
@@ -269,38 +272,65 @@ impl Document {
         let mut paths = HashSet::new();
         let mut ids = HashSet::new();
         let mut count = 0;
-        for reference in refs {
-            let path = reference
-                .get("_ref")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Error::Missing("page _ref".into()))?;
-            if !path.starts_with("pages/") || !archive::safe_path(path) {
-                return Err(Error::Invalid("native page reference path".into()));
-            }
-            let path = if path.ends_with(".json") {
-                path.to_owned()
+        for (page_index, reference) in refs.iter().enumerate() {
+            if let Some(raw_ref) = reference.get("_ref").and_then(Value::as_str) {
+                let normalized = archive::normalize_archive_path(raw_ref, false)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| Error::Invalid("native page reference path".into()))?;
+                if !normalized.starts_with("pages/") {
+                    return Err(Error::Invalid("native page reference path".into()));
+                }
+                let path = if normalized.ends_with(".json") {
+                    normalized
+                } else {
+                    format!("{normalized}.json")
+                };
+                if !paths.insert(path.clone()) {
+                    return Err(Error::Ambiguous("repeated page reference".into()));
+                }
+                let source = std::str::from_utf8(
+                    files
+                        .get(&path)
+                        .ok_or_else(|| Error::Missing(path.clone()))?,
+                )
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+                let root = Layer::parse(parse(&path)?, source, 0, &mut count, &mut ids)?;
+                if root.kind() != LayerKind::Page {
+                    return Err(Error::Invalid(
+                        "page reference points to a non-page layer".into(),
+                    ));
+                }
+                pages.push(NativePage {
+                    archive_path: path,
+                    root,
+                });
+            } else if reference.get("_class").and_then(Value::as_str) == Some("page") {
+                let inline_id = reference
+                    .get("do_objectID")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("page-{page_index}"));
+                let path = format!("pages/{inline_id}.json");
+                if !paths.insert(path.clone()) {
+                    return Err(Error::Ambiguous("repeated page reference".into()));
+                }
+                let source =
+                    serde_json::to_string(reference).map_err(|e| Error::Invalid(e.to_string()))?;
+                let root = Layer::parse(reference.clone(), &source, 0, &mut count, &mut ids)?;
+                if root.kind() != LayerKind::Page {
+                    return Err(Error::Invalid(
+                        "page reference points to a non-page layer".into(),
+                    ));
+                }
+                pages.push(NativePage {
+                    archive_path: path,
+                    root,
+                });
             } else {
-                format!("{path}.json")
-            };
-            if !paths.insert(path.clone()) {
-                return Err(Error::Ambiguous("repeated page reference".into()));
+                return Err(Error::Missing("page _ref".into()));
             }
-            let source = std::str::from_utf8(
-                files
-                    .get(&path)
-                    .ok_or_else(|| Error::Missing(path.clone()))?,
-            )
-            .map_err(|e| Error::Invalid(e.to_string()))?;
-            let root = Layer::parse(parse(&path)?, source, 0, &mut count, &mut ids)?;
-            if root.kind() != LayerKind::Page {
-                return Err(Error::Invalid(
-                    "page reference points to a non-page layer".into(),
-                ));
-            }
-            pages.push(NativePage {
-                archive_path: path,
-                root,
-            });
         }
         Ok(Self {
             files,

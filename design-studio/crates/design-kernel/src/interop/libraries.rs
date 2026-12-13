@@ -31,24 +31,27 @@ fn select_library_members(
     let mut selected = BTreeSet::new();
     let mut unchecked = Vec::new();
     let mut total = 0u64;
-    for required in ["meta.json", "document.json"] {
-        let Some(member) = members.iter().find(|member| member.name == required) else {
-            return Err(Error::MissingPart(required.into()));
-        };
-        let limit = if required == "document.json" {
-            limits.document_entry
-        } else {
-            limits.entry
-        };
-        if member.size > limit {
+    if let Some(meta) = members.iter().find(|member| member.name == "meta.json") {
+        if meta.size > limits.entry {
             return Err(archive_limit("entry expanded bytes"));
         }
-        if total.saturating_add(member.size) > limits.total {
+        if total.saturating_add(meta.size) > limits.total {
             return Err(archive_limit("total expanded bytes"));
         }
-        total += member.size;
-        selected.insert(required.to_owned());
+        total += meta.size;
+        selected.insert("meta.json".to_owned());
     }
+    let Some(doc_member) = members.iter().find(|member| member.name == "document.json") else {
+        return Err(Error::MissingPart("document.json".into()));
+    };
+    if doc_member.size > limits.document_entry {
+        return Err(archive_limit("entry expanded bytes"));
+    }
+    if total.saturating_add(doc_member.size) > limits.total {
+        return Err(archive_limit("total expanded bytes"));
+    }
+    total += doc_member.size;
+    selected.insert("document.json".to_owned());
     for member in members {
         if !member.name.starts_with("pages/") || !member.name.ends_with(".json") {
             continue;
@@ -61,6 +64,102 @@ fn select_library_members(
         selected.insert(member.name.clone());
     }
     Ok((selected, unchecked))
+}
+
+fn collect_image_refs(value: &Value, refs: &mut BTreeSet<String>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if let Some(reference) = map.get("_ref").and_then(Value::as_str)
+                && !reference.is_empty()
+                && (map.get("_ref_class").and_then(Value::as_str) == Some("MSImageData")
+                    || reference.starts_with("images/"))
+            {
+                refs.insert(reference.to_owned());
+            }
+            for v in map.values() {
+                collect_image_refs(v, refs, depth + 1);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_image_refs(item, refs, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn match_library_image_member<'a>(members: &'a [ZipMember], reference: &str) -> Option<&'a str> {
+    let replaced = reference.replace('\\', "/");
+    let mut norm = replaced.as_str();
+    while let Some(rest) = norm.strip_prefix("./") {
+        norm = rest;
+    }
+    norm = norm.trim_start_matches('/');
+    if norm.is_empty() {
+        return None;
+    }
+    let with_images = if norm.starts_with("images/") {
+        norm.to_owned()
+    } else {
+        format!("images/{norm}")
+    };
+    if let Some(m) = members
+        .iter()
+        .find(|m| m.name == with_images || m.name == norm)
+    {
+        return Some(m.name.as_str());
+    }
+    let with_images_lower = with_images.to_ascii_lowercase();
+    let norm_lower = norm.to_ascii_lowercase();
+    if let Some(m) = members.iter().find(|m| {
+        let ml = m.name.to_ascii_lowercase();
+        ml == with_images_lower || ml == norm_lower
+    }) {
+        return Some(m.name.as_str());
+    }
+    let prefix_dot = format!("{with_images_lower}.");
+    if let Some(m) = members.iter().find(|m| {
+        let ml = m.name.to_ascii_lowercase();
+        ml.strip_prefix(&prefix_dot)
+            .is_some_and(|ext| !ext.is_empty() && !ext.contains('/'))
+    }) {
+        return Some(m.name.as_str());
+    }
+    if let Some((stem, ext)) = with_images_lower.rsplit_once('.')
+        && !ext.contains('/')
+        && let Some(m) = members.iter().find(|m| m.name.to_ascii_lowercase() == stem)
+    {
+        return Some(m.name.as_str());
+    }
+    None
+}
+
+fn rewrite_image_refs(value: &mut Value, remaps: &BTreeMap<String, String>, depth: usize) {
+    if depth > 64 || remaps.is_empty() {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if let Some(reference) = map.get("_ref").and_then(Value::as_str)
+                && let Some(replacement) = remaps.get(reference)
+            {
+                map.insert("_ref".into(), Value::String(replacement.clone()));
+            }
+            for v in map.values_mut() {
+                rewrite_image_refs(v, remaps, depth + 1);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_image_refs(item, remaps, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn attach_sketch_libraries_with(
@@ -85,6 +184,13 @@ pub(super) fn attach_sketch_libraries_with(
             );
         }
     }
+    if let Some(inline_pages) = document.get("pages").and_then(Value::as_array) {
+        for page in inline_pages {
+            if page.get("_class").and_then(Value::as_str) == Some("page") {
+                pages.push(page.clone());
+            }
+        }
+    }
     let mut defined = BTreeSet::new();
     let mut needed = BTreeSet::new();
     let mut style_ids = BTreeSet::new();
@@ -102,7 +208,7 @@ pub(super) fn attach_sketch_libraries_with(
     // reference that still needs a library copy; unused collisions do not.
     let mut styles: BTreeMap<String, Option<LibraryStyle>> = BTreeMap::new();
     let mut checked = Vec::new();
-    for library in libraries {
+    for (library_index, library) in libraries.iter().enumerate() {
         let (lib_files, unchecked) = read_library_definitions_limited(library, limits)?;
         let lib_doc = json_part(&lib_files, "document.json")?;
         let document_id = lib_doc
@@ -136,6 +242,13 @@ pub(super) fn attach_sketch_libraries_with(
                 );
             }
         }
+        if let Some(inline_pages) = lib_doc.get("pages").and_then(Value::as_array) {
+            for page in inline_pages {
+                if page.get("_class").and_then(Value::as_str) == Some("page") {
+                    lib_pages.push(page.clone());
+                }
+            }
+        }
         let mut lib_defined = BTreeSet::new();
         let mut lib_needed = BTreeSet::new();
         let mut lib_styles = BTreeSet::new();
@@ -149,7 +262,13 @@ pub(super) fn attach_sketch_libraries_with(
             &mut lib_refs,
         );
         for page in &lib_pages {
-            index_library_masters(page.get("layers"), &document_id, &name, &mut masters)?;
+            index_library_masters(
+                page.get("layers"),
+                library_index,
+                &document_id,
+                &name,
+                &mut masters,
+            )?;
         }
         if let Some(entries) = lib_doc.get("foreignSymbols").and_then(Value::as_array) {
             for entry in entries {
@@ -157,7 +276,13 @@ pub(super) fn attach_sketch_libraries_with(
                     .get("symbolMaster")
                     .filter(|master| master.is_object())
                 {
-                    remember_library_master(master, &document_id, &name, &mut masters)?;
+                    remember_library_master(
+                        master,
+                        library_index,
+                        &document_id,
+                        &name,
+                        &mut masters,
+                    )?;
                 }
             }
         }
@@ -165,17 +290,20 @@ pub(super) fn attach_sketch_libraries_with(
             for entry in entries {
                 index_library_masters(
                     entry["variantSet"].get("layers"),
+                    library_index,
                     &document_id,
                     &name,
                     &mut masters,
                 )?;
             }
         }
-        index_library_styles(&lib_doc, &document_id, &name, &mut styles)?;
+        index_library_styles(&lib_doc, library_index, &document_id, &name, &mut styles)?;
     }
     document["sketchCheckedLibraries"] = Value::Array(checked);
     let mut pending: Vec<String> = needed.difference(&defined).cloned().collect();
     let mut linked = 0usize;
+    let mut linked_masters: Vec<(usize, Value)> = Vec::new();
+    let mut needed_images_by_lib: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     while let Some(symbol) = pending.pop() {
         if defined.contains(&symbol) {
             continue;
@@ -189,6 +317,13 @@ pub(super) fn attach_sketch_libraries_with(
                 "Sketch library dependency set exceeds 512 symbols; select a smaller library working set".into(),
             ));
         }
+        collect_image_refs(
+            &master.master,
+            needed_images_by_lib
+                .entry(master.source_library)
+                .or_default(),
+            0,
+        );
         let entry = json!({
             "_class": "MSImmutableForeignSymbol",
             "do_objectID": sketch_id(&format!("{}:{}", master.document_id, symbol)),
@@ -207,16 +342,9 @@ pub(super) fn attach_sketch_libraries_with(
             &mut referenced_styles,
         );
         pending.extend(nested);
-        let symbols = document
-            .as_object_mut()
-            .ok_or_else(|| Error::MalformedJson("document.json".into()))?
-            .entry("foreignSymbols")
-            .or_insert_with(|| json!([]));
-        symbols
-            .as_array_mut()
-            .ok_or_else(|| Error::MalformedJson("foreignSymbols".into()))?
-            .push(entry);
+        linked_masters.push((master.source_library, entry));
     }
+    let mut linked_styles: Vec<(usize, &'static str, Value)> = Vec::new();
     for style_id in referenced_styles {
         if style_ids.contains(&style_id) {
             continue;
@@ -230,6 +358,13 @@ pub(super) fn attach_sketch_libraries_with(
             }
             None => continue,
         };
+        collect_image_refs(
+            &style.local,
+            needed_images_by_lib
+                .entry(style.source_library)
+                .or_default(),
+            0,
+        );
         let entry = json!({
             "_class": style.class_name,
             "do_objectID": sketch_id(&format!("{}:{}", style.document_id, style_id)),
@@ -243,7 +378,89 @@ pub(super) fn attach_sketch_libraries_with(
         if let Some(local) = style.local.get("do_objectID").and_then(Value::as_str) {
             style_ids.insert(local.to_ascii_uppercase());
         }
-        let container = style.container;
+        linked_styles.push((style.source_library, style.container, entry));
+    }
+    // Extract ONLY the image members referenced by linked library symbols and
+    // shared styles, keeping unused library bitmaps compressed and respecting
+    // the same per-entry and total expanded byte budgets.
+    let mut remaps_by_lib: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
+    let mut current_total: u64 = files.values().map(|v| v.len() as u64).sum();
+    for (lib_idx, refs) in needed_images_by_lib {
+        if refs.is_empty() {
+            continue;
+        }
+        let members = sketch_zip_members(libraries[lib_idx], limits)?;
+        let mut wanted = BTreeSet::new();
+        let mut ref_to_member: BTreeMap<String, String> = BTreeMap::new();
+        for reference in &refs {
+            if let Some(member) = match_library_image_member(&members, reference) {
+                wanted.insert(member.to_owned());
+                ref_to_member.insert(reference.clone(), member.to_owned());
+            }
+        }
+        if wanted.is_empty() {
+            continue;
+        }
+        let extracted = read_zip_bounded_filtered(libraries[lib_idx], limits, Some(&wanted))?;
+        let mut member_target: BTreeMap<String, String> = BTreeMap::new();
+        for (member_name, data) in extracted {
+            if let Some(existing) = files.get(&member_name) {
+                if existing == &data {
+                    member_target.insert(member_name.clone(), member_name);
+                    continue;
+                }
+                let base = member_name.strip_prefix("images/").unwrap_or(&member_name);
+                let mut candidate = format!("images/lib-{lib_idx}-{base}");
+                let mut suffix = 0usize;
+                while files.contains_key(&candidate) {
+                    suffix += 1;
+                    candidate = format!("images/lib-{lib_idx}-{suffix}-{base}");
+                }
+                current_total = current_total.saturating_add(data.len() as u64);
+                if current_total > limits.total {
+                    return Err(archive_limit("total expanded bytes"));
+                }
+                files.insert(candidate.clone(), data);
+                member_target.insert(member_name, candidate);
+            } else {
+                current_total = current_total.saturating_add(data.len() as u64);
+                if current_total > limits.total {
+                    return Err(archive_limit("total expanded bytes"));
+                }
+                files.insert(member_name.clone(), data);
+                member_target.insert(member_name.clone(), member_name);
+            }
+        }
+        let mut remaps = BTreeMap::new();
+        for (orig_ref, member_name) in ref_to_member {
+            if let Some(final_name) = member_target.get(&member_name)
+                && final_name != &orig_ref
+            {
+                remaps.insert(orig_ref, final_name.clone());
+            }
+        }
+        if !remaps.is_empty() {
+            remaps_by_lib.insert(lib_idx, remaps);
+        }
+    }
+    for (lib_idx, mut entry) in linked_masters {
+        if let Some(remaps) = remaps_by_lib.get(&lib_idx) {
+            rewrite_image_refs(&mut entry, remaps, 0);
+        }
+        let symbols = document
+            .as_object_mut()
+            .ok_or_else(|| Error::MalformedJson("document.json".into()))?
+            .entry("foreignSymbols")
+            .or_insert_with(|| json!([]));
+        symbols
+            .as_array_mut()
+            .ok_or_else(|| Error::MalformedJson("foreignSymbols".into()))?
+            .push(entry);
+    }
+    for (lib_idx, container, mut entry) in linked_styles {
+        if let Some(remaps) = remaps_by_lib.get(&lib_idx) {
+            rewrite_image_refs(&mut entry, remaps, 0);
+        }
         let values = document
             .as_object_mut()
             .ok_or_else(|| Error::MalformedJson("document.json".into()))?
@@ -385,6 +602,7 @@ fn collect_one_layer(
 
 fn remember_library_master(
     master: &Value,
+    source_library: usize,
     document_id: &str,
     name: &str,
     masters: &mut BTreeMap<String, LibraryMaster>,
@@ -407,6 +625,7 @@ fn remember_library_master(
     masters.insert(
         key,
         LibraryMaster {
+            source_library,
             document_id: document_id.to_owned(),
             name: name.to_owned(),
             master: master.clone(),
@@ -417,6 +636,7 @@ fn remember_library_master(
 
 fn index_library_masters(
     layers: Option<&Value>,
+    source_library: usize,
     document_id: &str,
     name: &str,
     masters: &mut BTreeMap<String, LibraryMaster>,
@@ -426,15 +646,22 @@ fn index_library_masters(
     };
     for layer in layers {
         if layer.get("_class").and_then(Value::as_str) == Some("symbolMaster") {
-            remember_library_master(layer, document_id, name, masters)?;
+            remember_library_master(layer, source_library, document_id, name, masters)?;
         }
-        index_library_masters(layer.get("layers"), document_id, name, masters)?;
+        index_library_masters(
+            layer.get("layers"),
+            source_library,
+            document_id,
+            name,
+            masters,
+        )?;
     }
     Ok(())
 }
 
 fn index_library_styles(
     document: &Value,
+    source_library: usize,
     document_id: &str,
     name: &str,
     styles: &mut BTreeMap<String, Option<LibraryStyle>>,
@@ -454,6 +681,7 @@ fn index_library_styles(
                     object.get("do_objectID").and_then(Value::as_str),
                     container,
                     class_name,
+                    source_library,
                     document_id,
                     name,
                     styles,
@@ -476,6 +704,7 @@ fn index_library_styles(
                     remote,
                     container,
                     class_name,
+                    source_library,
                     document_id,
                     name,
                     styles,
@@ -488,6 +717,7 @@ fn index_library_styles(
                         Some(local_id),
                         container,
                         class_name,
+                        source_library,
                         document_id,
                         name,
                         styles,
@@ -499,11 +729,13 @@ fn index_library_styles(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn remember_library_style(
     local: &Value,
     remote: Option<&str>,
     container: &'static str,
     class_name: &'static str,
+    source_library: usize,
     document_id: &str,
     name: &str,
     styles: &mut BTreeMap<String, Option<LibraryStyle>>,
@@ -521,6 +753,7 @@ fn remember_library_style(
     }
     styles.entry(key).or_insert_with(|| {
         Some(LibraryStyle {
+            source_library,
             document_id: document_id.to_owned(),
             name: name.to_owned(),
             class_name,
@@ -539,12 +772,14 @@ fn remember_library_style(
 
 #[derive(Clone)]
 struct LibraryMaster {
+    source_library: usize,
     document_id: String,
     name: String,
     master: Value,
 }
 #[derive(Clone)]
 struct LibraryStyle {
+    source_library: usize,
     document_id: String,
     name: String,
     class_name: &'static str,

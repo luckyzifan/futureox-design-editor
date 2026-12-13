@@ -537,7 +537,7 @@ fn bounded_archive_rejects_forged_sizes_and_compression_bombs() {
 
 #[test]
 fn bounded_archive_rejects_paths_duplicates_and_symlinks() {
-    for name in ["../a", "/a", "C:a", "a\\b", "a//b", "./a"] {
+    for name in ["../a", "/a", "\\a", "C:a", "a//b", "a\\..\\b", "./../a"] {
         let bytes = write_zip(&[(name.into(), vec![1])]).unwrap();
         assert!(
             read_zip(&bytes)
@@ -547,6 +547,14 @@ fn bounded_archive_rejects_paths_duplicates_and_symlinks() {
             "{name}"
         );
     }
+    // Windows backslash separators and leading `./` normalize cleanly (#2823),
+    // while colliding normalized entries fail closed as duplicates.
+    let win_bytes = write_zip(&[("a\\b".into(), vec![1]), ("./c".into(), vec![2])]).unwrap();
+    let win_files = read_zip(&win_bytes).unwrap();
+    assert_eq!(win_files.get("a/b").map(Vec::as_slice), Some(&[1][..]));
+    assert_eq!(win_files.get("c").map(Vec::as_slice), Some(&[2][..]));
+    let dup_norm = write_zip(&[("a/b".into(), vec![1]), ("a\\b".into(), vec![2])]).unwrap();
+    assert!(read_zip(&dup_norm).is_err());
     let mut duplicate = write_zip(&[("a".into(), vec![1]), ("b".into(), vec![2])]).unwrap();
     // ZipWriter itself refuses duplicate names: forge an actual ZIP instead.
     for at in 0..duplicate.len().saturating_sub(46) {
@@ -3217,8 +3225,12 @@ fn nested_sketch_artboards_keep_the_white_backdrop_whatever_saved_the_document()
                 "saved by {version:?}"
             );
             assert_eq!(document.nodes["explicit"].fills.len(), 1);
-            assert!(document.nodes["explicit"].fills[0].color.contains("0 1 0")
-                || document.nodes["explicit"].fills[0].color.starts_with("#00ff00"));
+            assert!(
+                document.nodes["explicit"].fills[0].color.contains("0 1 0")
+                    || document.nodes["explicit"].fills[0]
+                        .color
+                        .starts_with("#00ff00")
+            );
         };
         check(&imported);
         check(&preview.document);
@@ -3906,36 +3918,54 @@ fn per_run_text_transform_maps_to_authored_text_case() {
 #[test]
 fn sketch_2026_stack_item_alignment_and_size_bounds_round_trip() {
     let frame = json!({"_class":"group","groupBehavior":1,"do_objectID":"stack",
-        "frame":{"width":320,"height":80},"topPadding":8,"rightPadding":8,"bottomPadding":8,"leftPadding":8,
-        "groupLayout":{"_class":"MSImmutableFlexGroupLayout","flexDirection":0,"allGuttersGap":8},
-        "layers":[
-            {"_class":"rectangle","do_objectID":"child","frame":{"width":80,"height":40},
-             "horizontalSizing":0,
-             "minSize":{"width":80.0},"maxSize":{"width":240.0},
-             "flexItem":{"_class":"MSImmutableFlexItem","alignSelf":1,"ignoreLayout":false,"preserveSpaceWhenHidden":false}}
-        ]});
+    "frame":{"width":320,"height":80},"topPadding":8,"rightPadding":8,"bottomPadding":8,"leftPadding":8,
+    "groupLayout":{"_class":"MSImmutableFlexGroupLayout","flexDirection":0,"allGuttersGap":8},
+    "layers":[
+        {"_class":"rectangle","do_objectID":"child","frame":{"width":80,"height":40},
+         "horizontalSizing":0,
+         "minSize":{"width":80.0},"maxSize":{"width":240.0},
+         "flexItem":{"_class":"MSImmutableFlexItem","alignSelf":1,"ignoreLayout":false,"preserveSpaceWhenHidden":false}}
+    ]});
     let files = BTreeMap::from([
         ("meta.json".into(), br#"{"version":196}"#.to_vec()),
-        ("document.json".into(), br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),
-        ("pages/p.json".into(), serde_json::to_vec(&json!({"_class":"page","layers":[frame]})).unwrap()),
+        (
+            "document.json".into(),
+            br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec(),
+        ),
+        (
+            "pages/p.json".into(),
+            serde_json::to_vec(&json!({"_class":"page","layers":[frame]})).unwrap(),
+        ),
     ]);
     let doc = import_sketch(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()).unwrap();
-    let sizing = doc.nodes["child"].sizing.as_ref().expect("stack child sizing");
+    let sizing = doc.nodes["child"]
+        .sizing
+        .as_ref()
+        .expect("stack child sizing");
     assert_eq!(sizing.align_self, Some(crate::layout::Align::Center));
     assert!((sizing.min_width - 80.).abs() < 1e-9);
     assert!((sizing.max_width - 240.).abs() < 1e-9);
 
     let bytes = export_sketch(&doc).unwrap();
     let exported: Value = serde_json::from_slice(
-        read_zip(&bytes).unwrap().iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1,
-    ).unwrap();
+        read_zip(&bytes)
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
     let child = &exported["layers"][0]["layers"][0];
     assert_eq!(child["flexItem"]["alignSelf"], json!(1));
     assert_eq!(child["minSize"]["width"], json!(80.));
     assert_eq!(child["maxSize"]["width"], json!(240.));
 
     let back = import_sketch(&bytes).unwrap();
-    let sizing = back.nodes["child"].sizing.as_ref().expect("reimported sizing");
+    let sizing = back.nodes["child"]
+        .sizing
+        .as_ref()
+        .expect("reimported sizing");
     assert_eq!(sizing.align_self, Some(crate::layout::Align::Center));
     assert!((sizing.min_width - 80.).abs() < 1e-9);
     assert!((sizing.max_width - 240.).abs() < 1e-9);
@@ -4169,8 +4199,14 @@ fn sketch_2026_angular_gradient_layout_grids_and_export_options_roundtrip() {
     let t = r1.fills[0].transform.expect("angular transform");
     let center = t.point(crate::math::Point::new(0.5, 0.5));
     let edge = t.point(crate::math::Point::new(1.0, 0.5));
-    assert!((center.x - 0.5).abs() < 1e-6 && (center.y - 0.5).abs() < 1e-6, "center={center:?}");
-    assert!((edge.x - 1.0).abs() < 1e-6 && (edge.y - 0.5).abs() < 1e-6, "edge={edge:?}");
+    assert!(
+        (center.x - 0.5).abs() < 1e-6 && (center.y - 0.5).abs() < 1e-6,
+        "center={center:?}"
+    );
+    assert!(
+        (edge.x - 1.0).abs() < 1e-6 && (edge.y - 0.5).abs() < 1e-6,
+        "edge={edge:?}"
+    );
 
     // 2) Authored artboard with plural `layout_grids`, `jpeg` + `pdf-vector` presets,
     //    preserved `layerOptions: 2`, and angular gradient must emit native Sketch fields.
@@ -4222,15 +4258,23 @@ fn sketch_2026_angular_gradient_layout_grids_and_export_options_roundtrip() {
         },
     ]
     .into();
-    board.bindings.insert("sketchExportLayerOptions".into(), "2".into());
+    board
+        .bindings
+        .insert("sketchExportLayerOptions".into(), "2".into());
     board.bindings.insert(
         "sketchExportIncludedLayerIds".into(),
         r#"["11111111-1111-4111-8111-111111111111"]"#.into(),
     );
     let mut ang = blank_paint("angular");
     ang.stops = vec![
-        crate::scene::Stop { offset: 0., color: "#ff0000".into() },
-        crate::scene::Stop { offset: 1., color: "#0000ff".into() },
+        crate::scene::Stop {
+            offset: 0.,
+            color: "#ff0000".into(),
+        },
+        crate::scene::Stop {
+            offset: 1.,
+            color: "#0000ff".into(),
+        },
     ];
     board.fills = vec![ang];
 
@@ -4260,7 +4304,10 @@ fn sketch_2026_angular_gradient_layout_grids_and_export_options_roundtrip() {
     // Verify native import works even if userInfo is stripped (not relying on userInfo fallback).
     let mut stripped_files = files.clone();
     let mut stripped_page = page.clone();
-    stripped_page["layers"][0].as_object_mut().unwrap().remove("userInfo");
+    stripped_page["layers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("userInfo");
     let page_key = stripped_files
         .keys()
         .find(|k| k.starts_with("pages/"))

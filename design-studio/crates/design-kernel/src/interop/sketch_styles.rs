@@ -48,7 +48,7 @@ pub(super) fn restore_fade(context: &mut Value, fade: &Value) {
 }
 pub(super) const SKETCH_RESPONSIVE_MASTER: &str = "sketchResponsiveSymbolMaster";
 pub(super) fn bool_at(v: &Value, key: &str) -> bool {
-    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+    sketch_bool(v.get(key)).unwrap_or(false)
 }
 
 /// Figma Desktop paints a Sketch artboard from `hasBackgroundColor` and
@@ -105,7 +105,8 @@ pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
 }
 /// Sketch stores side *insets* relative to the border thickness. These
 /// belong to the border, unlike Figma's one set of weights for the layer.
-pub(super) const SKETCH_SIDE_INSETS: [&str; 4] = ["topInset", "rightInset", "bottomInset", "leftInset"];
+pub(super) const SKETCH_SIDE_INSETS: [&str; 4] =
+    ["topInset", "rightInset", "bottomInset", "leftInset"];
 
 pub(crate) fn sketch_border_weights(
     border: &Value,
@@ -237,7 +238,9 @@ pub(crate) fn sketch_rectangle_style(
                 radius > 0.
                     && points.len() == 4
                     && node.radii == [radius; 4]
-                    && points.iter().all(|point| point["cornerRadius"].as_f64() == Some(radius))
+                    && points
+                        .iter()
+                        .all(|point| point["cornerRadius"].as_f64() == Some(radius))
             }),
         };
     if node.radii.iter().any(|r| *r > 0.) {
@@ -249,8 +252,10 @@ pub(crate) fn sketch_rectangle_style(
             && node.corner_style.is_none()
             && node.corner_styles.is_none()
         {
-            node.bindings
-                .insert(crate::sketch_round::IMPLICIT_RECEIPT.into(), node.radii[0].to_string());
+            node.bindings.insert(
+                crate::sketch_round::IMPLICIT_RECEIPT.into(),
+                node.radii[0].to_string(),
+            );
         }
     }
 }
@@ -536,7 +541,10 @@ pub(super) fn adaptable_collect_style(style: &Value, out: &mut Vec<(String, Stri
 }
 
 /// Locate the color dict addressed by a slot inside an exported style dict.
-pub(super) fn adaptable_slot_in_style<'a>(style: &'a mut Value, slot: &str) -> Option<&'a mut Value> {
+pub(super) fn adaptable_slot_in_style<'a>(
+    style: &'a mut Value,
+    slot: &str,
+) -> Option<&'a mut Value> {
     let mut parts = slot.split('.');
     let array = match parts.next()? {
         "fill" => "fills",
@@ -761,7 +769,12 @@ pub(super) fn blend_of(style: &Value) -> (f64, String) {
     (opacity, blend)
 }
 
-pub(super) fn solid_paint(color: &Value, base_opacity: f64, blend: &str, space: ColorSpace) -> Paint {
+pub(super) fn solid_paint(
+    color: &Value,
+    base_opacity: f64,
+    blend: &str,
+    space: ColorSpace,
+) -> Paint {
     let mut paint = blank_paint("solid");
     paint.color = gradient_stop_color(color, space);
     paint.opacity = base_opacity;
@@ -769,22 +782,63 @@ pub(super) fn solid_paint(color: &Value, base_opacity: f64, blend: &str, space: 
     paint
 }
 
-/// A plain bitmap is drawn into its whole layer frame. Restrict this mapping
-/// to the default crop rectangle; cropped archives keep their existing path.
-pub(super) fn sketch_bitmap_uses_full_image(layer: &Value) -> bool {
+/// Parse Sketch's `clippingMask` crop rectangle `"{{x, y}, {w, h}}"` in
+/// normalized image coordinates.
+pub(super) fn sketch_bitmap_clipping_mask(layer: &Value) -> Option<[f64; 4]> {
     match layer.get("clippingMask") {
-        None | Some(Value::Null) => true,
         Some(Value::String(mask)) if mask.len() <= 80 => {
             let values = mask
                 .split(|c: char| c == '{' || c == '}' || c == ',')
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .map(str::parse::<f64>)
-                .collect::<std::result::Result<Vec<_>, _>>();
-            values.is_ok_and(|values| values == [0., 0., 1., 1.])
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .ok()?;
+            if values.len() == 4 && values.iter().all(|v| v.is_finite()) {
+                Some([values[0], values[1], values[2], values[3]])
+            } else {
+                None
+            }
         }
-        _ => false,
+        _ => None,
     }
+}
+
+/// A plain bitmap is drawn into its whole layer frame when `clippingMask` is
+/// absent or the identity rectangle `{{0, 0}, {1, 1}}`.
+pub(super) fn sketch_bitmap_uses_full_image(layer: &Value) -> bool {
+    match layer.get("clippingMask") {
+        None | Some(Value::Null) => true,
+        _ => sketch_bitmap_clipping_mask(layer) == Some([0., 0., 1., 1.]),
+    }
+}
+
+/// Convert a non-identity Sketch bitmap `clippingMask` (`[cx, cy, cw, ch]`)
+/// into the kernel `Paint.transform` (image UV -> normalized node UV) so the
+/// renderer samples exactly `[cx, cx + cw] × [cy, cy + ch]`.
+pub(super) fn sketch_bitmap_crop_transform(layer: &Value) -> Option<Transform> {
+    let [cx, cy, cw, ch] = sketch_bitmap_clipping_mask(layer)?;
+    if [cx, cy, cw, ch] == [0., 0., 1., 1.] || cw <= 0. || ch <= 0. {
+        return None;
+    }
+    let uv_from_node = Transform([cw, 0., 0., ch, cx, cy]);
+    let transform = uv_from_node.inverse().ok()?;
+    (transform.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7) && transform.inverse().is_ok())
+        .then_some(transform)
+}
+
+/// Inverse of `sketch_bitmap_crop_transform`: recover an axis-aligned Sketch
+/// bitmap `clippingMask` (`[cx, cy, cw, ch]`) from a `Paint.transform`.
+pub(super) fn sketch_bitmap_clipping_mask_from_transform(transform: Transform) -> Option<[f64; 4]> {
+    let uv = transform.inverse().ok()?.0;
+    if !uv.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let [cw, b, c, ch, cx, cy] = uv;
+    if b.abs() > 1e-9 || c.abs() > 1e-9 || cw <= 0. || ch <= 0. {
+        return None;
+    }
+    Some([cx, cy, cw, ch])
 }
 
 pub(crate) fn sketch_blurs(style: &Value) -> Vec<&Value> {
@@ -851,8 +905,8 @@ pub(crate) enum SketchProgressiveBlur {
 
 pub(super) fn sketch_progressive_enabled(blur: &Value) -> bool {
     // Modern archives and legacy Plugin API aliases both occur in saved files.
-    blur.get("progressive").and_then(Value::as_bool) == Some(true)
-        || blur.get("isProgressive").and_then(Value::as_bool) == Some(true)
+    sketch_bool(blur.get("progressive")) == Some(true)
+        || sketch_bool(blur.get("isProgressive")) == Some(true)
             && matches!(blur.get("type").and_then(Value::as_i64), Some(0 | 3))
 }
 
@@ -951,7 +1005,10 @@ pub(crate) fn sketch_progressive_blur(
     ))
 }
 
-pub(super) fn sketch_progressive_note(blur: &Value, size: Option<[f64; 2]>) -> Option<&'static str> {
+pub(super) fn sketch_progressive_note(
+    blur: &Value,
+    size: Option<[f64; 2]>,
+) -> Option<&'static str> {
     sketch_progressive_blur(blur, size).err()
 }
 
@@ -985,7 +1042,7 @@ pub(super) fn modern_blur(mut blur: Value) -> Value {
 // independently, including values outside this preview projection.
 pub(super) const SKETCH_GLASS_DEPTH_SCALE: f64 = 16.;
 pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
-    let custom = blur.get("isCustomGlass").and_then(Value::as_bool) != Some(false);
+    let custom = sketch_bool(blur.get("isCustomGlass")) != Some(false);
     let number = |key: &str, default: f64, max: f64| {
         let v = match blur.get(key) {
             Some(v) => v.as_f64()?,
@@ -994,7 +1051,7 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
         (v.is_finite() && (0. ..=max).contains(&v)).then_some(v)
     };
     let light = match blur.get("skipLightingEffects") {
-        Some(v) => !v.as_bool()?,
+        Some(v) => !sketch_bool(Some(v))?,
         None => true,
     };
     let controls = if custom {
@@ -1195,4 +1252,3 @@ pub(super) fn blur_projection(effects: &[Effect]) -> Vec<Effect> {
         })
         .collect()
 }
-

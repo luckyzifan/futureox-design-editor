@@ -12,6 +12,9 @@ pub mod archived_text {
     pub fn decode(_: &str) -> Result<Value, &'static str> {
         Err("legacy Sketch binary plist support is disabled in this kernel build")
     }
+    pub fn decode_bytes(_: &[u8]) -> Result<Value, &'static str> {
+        Err("legacy Sketch binary plist support is disabled in this kernel build")
+    }
 }
 #[cfg(feature = "sketch-legacy-plist")]
 pub mod legacy_sqlite;
@@ -82,7 +85,8 @@ pub fn uses_legacy_transparent_artboards(meta: &Value) -> bool {
 /// keep their authored/legacy transparency.
 pub fn implicit_white_artboard_background(layer: &Value, inside_artboard: bool) -> bool {
     inside_artboard
-        && layer.get("hasBackgroundColor").and_then(Value::as_bool) != Some(true)
+        && !matches!(layer.get("hasBackgroundColor"), Some(Value::Bool(true)))
+        && layer.get("hasBackgroundColor").and_then(Value::as_u64) != Some(1)
         && !layer
             .pointer("/userInfo/com.futureox.design-kernel")
             .is_some_and(Value::is_object)

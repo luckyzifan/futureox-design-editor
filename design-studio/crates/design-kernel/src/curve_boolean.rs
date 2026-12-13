@@ -132,7 +132,8 @@ fn append_contours(g: &mut Network, paths: Vec<SimpleBezierPath>, closed: bool) 
             y: start.1,
         });
         for (i, (a, b, p)) in segments.iter().enumerate() {
-            let last = closed && i + 1 == segments.len() && (p.0 - start.0).hypot(p.1 - start.1) < 0.01;
+            let last =
+                closed && i + 1 == segments.len() && (p.0 - start.0).hypot(p.1 - start.1) < 0.01;
             let to = if last { base } else { g.vertices.len() };
             if !last {
                 g.vertices.push(Vertex {
@@ -160,26 +161,47 @@ fn source_segment_count(path: &Path) -> Result<usize, String> {
     let mut pen = start;
     for command in &path.commands {
         match *command {
-            Command::Move(p) => { start = p; pen = p; }
+            Command::Move(p) => {
+                start = p;
+                pen = p;
+            }
             Command::Line(p) | Command::Quad(_, p) | Command::Cubic(_, _, p) => {
                 count += 1;
                 pen = p;
             }
-            Command::Arc { center, radius, start: angle, sweep } => {
+            Command::Arc {
+                center,
+                radius,
+                start: angle,
+                sweep,
+            } => {
                 // Use the existing decomposition and endpoint, including its
                 // degenerate zero-sweep segment and subdivision guard.
                 let pieces = crate::path::rational_arc(
-                    center, radius, angle, sweep, std::f64::consts::FRAC_PI_4,
+                    center,
+                    radius,
+                    angle,
+                    sweep,
+                    std::f64::consts::FRAC_PI_4,
                 )?;
                 count += pieces.len().max(1);
-                pen = pieces.last().map(|(_, piece)| piece.end).unwrap_or_else(||
-                    center + Point::new(radius.x * angle.cos(), radius.y * angle.sin()));
+                pen = pieces
+                    .last()
+                    .map(|(_, piece)| piece.end)
+                    .unwrap_or_else(|| {
+                        center + Point::new(radius.x * angle.cos(), radius.y * angle.sin())
+                    });
             }
             Command::SmoothCorner(corner) => {
-                for point in corner.legacy_points() { count += 1; pen = point; }
+                for point in corner.legacy_points() {
+                    count += 1;
+                    pen = point;
+                }
             }
             Command::Close => {
-                if (pen - start).length() > 1e-10 { count += 1; }
+                if (pen - start).length() > 1e-10 {
+                    count += 1;
+                }
                 pen = start;
             }
         }
@@ -213,42 +235,67 @@ fn admit_dense_paths(paths: &[Vec<SimpleBezierPath>]) -> Result<(), String> {
     let mut hulls = Vec::new();
     for path in paths.iter().flatten() {
         let mut from = path.0;
-        for &(a,b,to) in &path.1 {
-            let points = [from,a,b,to];
-            let x = points.iter().map(|p|p.0).fold(f64::INFINITY,f64::min)-0.001;
-            let y = points.iter().map(|p|p.1).fold(f64::INFINITY,f64::min)-0.001;
-            let xx = points.iter().map(|p|p.0).fold(f64::NEG_INFINITY,f64::max)+0.001;
-            let yy = points.iter().map(|p|p.1).fold(f64::NEG_INFINITY,f64::max)+0.001;
-            if ![x,y,xx,yy].iter().all(|v|v.is_finite()) { return Err("Invalid dense Boolean bounds".into()); }
-            hulls.push([x,y,xx,yy]); from=to;
+        for &(a, b, to) in &path.1 {
+            let points = [from, a, b, to];
+            let x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min) - 0.001;
+            let y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min) - 0.001;
+            let xx = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) + 0.001;
+            let yy = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) + 0.001;
+            if ![x, y, xx, yy].iter().all(|v| v.is_finite()) {
+                return Err("Invalid dense Boolean bounds".into());
+            }
+            hulls.push([x, y, xx, yy]);
+            from = to;
         }
     }
-    if hulls.len() > crate::vector_geometry::MAX_COMMANDS { return Err("Dense Boolean input command budget exceeded".into()); }
+    if hulls.len() > crate::vector_geometry::MAX_COMMANDS {
+        return Err("Dense Boolean input command budget exceeded".into());
+    }
     // Select the sparser axis. A tall narrow contour can have thousands of
     // disjoint edges sharing x; counting only x would falsely reject it.
-    let sweep_work = |axis:usize| {
-        let mut starts:Vec<_>=hulls.iter().map(|h|h[axis]).collect();
-        let mut ends:Vec<_>=hulls.iter().map(|h|h[axis+2]).collect();
-        starts.sort_by(f64::total_cmp);ends.sort_by(f64::total_cmp);
-        starts.iter().enumerate().map(|(i,start)| i.saturating_sub(ends.partition_point(|end|end<start))).sum::<usize>()
+    let sweep_work = |axis: usize| {
+        let mut starts: Vec<_> = hulls.iter().map(|h| h[axis]).collect();
+        let mut ends: Vec<_> = hulls.iter().map(|h| h[axis + 2]).collect();
+        starts.sort_by(f64::total_cmp);
+        ends.sort_by(f64::total_cmp);
+        starts
+            .iter()
+            .enumerate()
+            .map(|(i, start)| i.saturating_sub(ends.partition_point(|end| end < start)))
+            .sum::<usize>()
     };
-    let work=[sweep_work(0),sweep_work(1)];let axis=usize::from(work[1]<work[0]);
+    let work = [sweep_work(0), sweep_work(1)];
+    let axis = usize::from(work[1] < work[0]);
     // At most the pair work of the former 8192-edge all-pairs ceiling.
     // Count actual 2D hull overlaps separately: parallel, disjoint segments
     // sharing one coordinate must not be mistaken for intersections.
-    if work[axis] > 32_000_000 {return Err("Dense Boolean intersection work budget exceeded".into());}
-    hulls.sort_by(|a,b|a[axis].total_cmp(&b[axis]));
-    let other=1-axis;let mut active:Vec<[f64;4]>=Vec::new();let mut overlaps=0usize;
+    if work[axis] > 32_000_000 {
+        return Err("Dense Boolean intersection work budget exceeded".into());
+    }
+    hulls.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
+    let other = 1 - axis;
+    let mut active: Vec<[f64; 4]> = Vec::new();
+    let mut overlaps = 0usize;
     for hull in hulls {
-        active.retain(|old|old[axis+2]>=hull[axis]);
-        overlaps+=active.iter().filter(|old|old[other]<=hull[other+2]&&old[other+2]>=hull[other]).count();
-        if overlaps>2_000_000{return Err("Dense Boolean intersection work budget exceeded".into());}
+        active.retain(|old| old[axis + 2] >= hull[axis]);
+        overlaps += active
+            .iter()
+            .filter(|old| old[other] <= hull[other + 2] && old[other + 2] >= hull[other])
+            .count();
+        if overlaps > 2_000_000 {
+            return Err("Dense Boolean intersection work budget exceeded".into());
+        }
         active.push(hull);
     }
     Ok(())
 }
 
-fn clip_paths(paths: &[Vec<SimpleBezierPath>], inputs: &[(Path,Transform,bool)], op:Operation, output_limit:usize) -> Result<Vec<SimpleBezierPath>,String> {
+fn clip_paths(
+    paths: &[Vec<SimpleBezierPath>],
+    inputs: &[(Path, Transform, bool)],
+    op: Operation,
+    output_limit: usize,
+) -> Result<Vec<SimpleBezierPath>, String> {
     let accuracy = 0.001;
     let mut graph = GraphPath::new();
     for (i, p) in paths.iter().enumerate() {
@@ -256,25 +303,34 @@ fn clip_paths(paths: &[Vec<SimpleBezierPath>], inputs: &[(Path,Transform,bool)],
         // with several contours needs the original sign when crossings cancel.
         let signed = op == Operation::CompoundNonzero || (!inputs[i].2 && p.len() > 1);
         let mut operand = GraphPath::from_merged_paths(p.iter().map(|path| {
-            let label = if signed && matches!(PathDirection::from(path), PathDirection::Anticlockwise) {
-                i + inputs.len()
-            } else { i };
+            let label =
+                if signed && matches!(PathDirection::from(path), PathDirection::Anticlockwise) {
+                    i + inputs.len()
+                } else {
+                    i
+                };
             (path, PathLabel(label as u32))
         }));
         // Operand self-intersections are split before cross-operand clipping.
         operand.self_collide(accuracy);
-        if operand.num_points() > crate::vector_geometry::MAX_COMMANDS { return Err("Boolean intersection graph budget exceeded".into()); }
+        if operand.num_points() > crate::vector_geometry::MAX_COMMANDS {
+            return Err("Boolean intersection graph budget exceeded".into());
+        }
         graph = if i == 0 {
             graph.merge(operand)
         } else {
             graph.collide(operand, accuracy)
         };
-        if graph.num_points() > crate::vector_geometry::MAX_COMMANDS { return Err("Boolean intersection graph budget exceeded".into()); }
+        if graph.num_points() > crate::vector_geometry::MAX_COMMANDS {
+            return Err("Boolean intersection graph budget exceeded".into());
+        }
     }
     graph.round(accuracy);
     graph.set_edge_kinds_by_ray_casting(|counts| {
-        let winding = |i: usize| i64::from(counts.get(i).copied().unwrap_or(0))
-            - i64::from(counts.get(i + inputs.len()).copied().unwrap_or(0));
+        let winding = |i: usize| {
+            i64::from(counts.get(i).copied().unwrap_or(0))
+                - i64::from(counts.get(i + inputs.len()).copied().unwrap_or(0))
+        };
         let filled: Vec<_> = inputs
             .iter()
             .enumerate()
@@ -289,7 +345,9 @@ fn clip_paths(paths: &[Vec<SimpleBezierPath>], inputs: &[(Path,Transform,bool)],
             Operation::Intersect => filled.iter().all(|v| *v),
             Operation::Exclude => filled.iter().filter(|v| **v).count() % 2 != 0,
             Operation::CompoundNonzero => (0..inputs.len()).map(winding).sum::<i64>() != 0,
-            Operation::CompoundEvenodd => counts.iter().map(|v|i64::from(*v)).sum::<i64>().abs()%2!=0,
+            Operation::CompoundEvenodd => {
+                counts.iter().map(|v| i64::from(*v)).sum::<i64>().abs() % 2 != 0
+            }
         }
     });
     graph.heal_exterior_gaps();
@@ -300,27 +358,53 @@ fn clip_paths(paths: &[Vec<SimpleBezierPath>], inputs: &[(Path,Transform,bool)],
     Ok(result)
 }
 
-fn combine_dense(inputs:&[(Path,Transform,bool)], op:Operation) -> Result<crate::vector_geometry::VectorGeometry,String> {
-    let paths=inputs.iter().map(|(p,m,_)|curves(p,*m)).collect::<Result<Vec<_>,_>>()?;
+fn combine_dense(
+    inputs: &[(Path, Transform, bool)],
+    op: Operation,
+) -> Result<crate::vector_geometry::VectorGeometry, String> {
+    let paths = inputs
+        .iter()
+        .map(|(p, m, _)| curves(p, *m))
+        .collect::<Result<Vec<_>, _>>()?;
     admit_dense_paths(&paths)?;
     // Dense imported contours can have thousands of distinct segments inside
     // flo_curves' fixed 0.001 coincidence tolerance. Scale this derived work
     // space by an exact power of two; preserve authored f64 inputs and tighten
     // clipping to 2^-10 of the ordinary local tolerance, never coarsen it.
-    const WORK_SCALE:f64=1024.;
-    let scale=|p:Coord2|Coord2(p.0*WORK_SCALE,p.1*WORK_SCALE);
-    let working:Vec<Vec<SimpleBezierPath>>=paths.iter().map(|operand|operand.iter().map(|(start,curves)|
-        (scale(*start),curves.iter().map(|(a,b,to)|(scale(*a),scale(*b),scale(*to))).collect())).collect()).collect();
-    let result=clip_paths(&working, inputs, op, crate::vector_geometry::MAX_COMMANDS)?;
-    let unscale=|p:Coord2|Point::new(p.0/WORK_SCALE,p.1/WORK_SCALE);
-    let mut path=Path::default();
-    for (start,segments) in result {
-        if segments.is_empty() {continue;}
+    const WORK_SCALE: f64 = 1024.;
+    let scale = |p: Coord2| Coord2(p.0 * WORK_SCALE, p.1 * WORK_SCALE);
+    let working: Vec<Vec<SimpleBezierPath>> = paths
+        .iter()
+        .map(|operand| {
+            operand
+                .iter()
+                .map(|(start, curves)| {
+                    (
+                        scale(*start),
+                        curves
+                            .iter()
+                            .map(|(a, b, to)| (scale(*a), scale(*b), scale(*to)))
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let result = clip_paths(&working, inputs, op, crate::vector_geometry::MAX_COMMANDS)?;
+    let unscale = |p: Coord2| Point::new(p.0 / WORK_SCALE, p.1 / WORK_SCALE);
+    let mut path = Path::default();
+    for (start, segments) in result {
+        if segments.is_empty() {
+            continue;
+        }
         path.commands.push(Command::Move(unscale(start)));
-        for (a,b,p) in segments {path.commands.push(Command::Cubic(unscale(a),unscale(b),unscale(p)));}
+        for (a, b, p) in segments {
+            path.commands
+                .push(Command::Cubic(unscale(a), unscale(b), unscale(p)));
+        }
         path.commands.push(Command::Close);
     }
-    crate::vector_geometry::VectorGeometry::from_paths(&path,&path,"evenodd")
+    crate::vector_geometry::VectorGeometry::from_paths(&path, &path, "evenodd")
 }
 thread_local! {
     // Pure exact operands/results only; no document IDs, fonts, GPU resources,
@@ -328,10 +412,20 @@ thread_local! {
     // The pre-existing cache retains its 8 MiB/1024-entry admission limits.
     static RESOLUTION_MEMO: std::cell::RefCell<crate::curve_boolean_cache::Cache> = Default::default();
 }
-pub fn resolve(doc: &mut Document) -> Result<(), String> {resolve_roots(doc,None)}
-pub(crate) fn resolve_roots(doc:&mut Document,roots:Option<&std::collections::BTreeSet<String>>)->Result<(),String>{
-    let roots: Vec<_> = doc.pages.iter().flat_map(|page| page.children.iter())
-        .filter(|id| roots.is_none_or(|roots| roots.contains(*id))).cloned().collect();
+pub fn resolve(doc: &mut Document) -> Result<(), String> {
+    resolve_roots(doc, None)
+}
+pub(crate) fn resolve_roots(
+    doc: &mut Document,
+    roots: Option<&std::collections::BTreeSet<String>>,
+) -> Result<(), String> {
+    let roots: Vec<_> = doc
+        .pages
+        .iter()
+        .flat_map(|page| page.children.iter())
+        .filter(|id| roots.is_none_or(|roots| roots.contains(*id)))
+        .cloned()
+        .collect();
     resolve_subtrees(doc, roots)
 }
 
@@ -340,33 +434,96 @@ pub(crate) fn resolve_subtrees(doc: &mut Document, roots: Vec<String>) -> Result
 }
 #[cfg(test)]
 fn resolve_cached(doc: &mut Document, memoize: bool) -> Result<(), String> {
-    let roots = doc.pages.iter().flat_map(|page| page.children.iter().cloned()).collect();
-    resolve_with_cache(doc, &mut crate::curve_boolean_cache::Cache::default(), memoize, roots)
+    let roots = doc
+        .pages
+        .iter()
+        .flat_map(|page| page.children.iter().cloned())
+        .collect();
+    resolve_with_cache(
+        doc,
+        &mut crate::curve_boolean_cache::Cache::default(),
+        memoize,
+        roots,
+    )
 }
 /// Tie the source outline to the complete editable geometry of a flat
 /// boolean. Any changed operand falls back to the ordinary boolean solver.
-pub(crate) fn fig_outline_key(node: &crate::scene::Node, children: &[&crate::scene::Node]) -> Option<String> {
+pub(crate) fn fig_outline_key(
+    node: &crate::scene::Node,
+    children: &[&crate::scene::Node],
+) -> Option<String> {
     use sha2::{Digest, Sha256};
     let geometry = node.vector_geometry.as_ref()?;
-    if children.is_empty() || children.len() > 64 || children.iter().any(|child|
-        !child.children.is_empty() || child.boolean_operation.is_some() || child.instance.is_some() ||
-        child.kind == "text" || child.vector_brush.is_some() || !child.style_refs.is_empty() || !child.bindings.is_empty())
+    if children.is_empty()
+        || children.len() > 64
+        || children.iter().any(|child| {
+            !child.children.is_empty()
+                || child.boolean_operation.is_some()
+                || child.instance.is_some()
+                || child.kind == "text"
+                || child.vector_brush.is_some()
+                || !child.style_refs.is_empty()
+                || !child.bindings.is_empty()
+        })
     {
         return None;
     }
     let mut hash = Sha256::new();
-    hash.update(serde_json::to_vec(&(node.width, node.height, node.boolean_operation, geometry)).ok()?);
+    hash.update(
+        serde_json::to_vec(&(node.width, node.height, node.boolean_operation, geometry)).ok()?,
+    );
     for child in children {
         let fills = child.fills.iter().any(|p| p.visible && p.opacity > 0.);
-        let strokes: Vec<_> = child.strokes.iter().map(|s| (
-            s.width, &s.align, &s.cap, &s.join, s.miter_limit, &s.dash, s.dash_offset, s.center_dashes, s.visible, s.paint.visible,
-            s.paint.opacity > 0., &s.width_profile, s.start_marker, s.end_marker,
-        )).collect();
-        hash.update(serde_json::to_vec(&(child.kind.as_str(), child.transform, child.width, child.height,
-            child.visible, child.radii, child.smoothing, child.arc, child.corner_radius, child.points, child.inner_radius,
-            &child.network, &child.vector_geometry, child.path_offset, fills, strokes)).ok()?);
+        let strokes: Vec<_> = child
+            .strokes
+            .iter()
+            .map(|s| {
+                (
+                    s.width,
+                    &s.align,
+                    &s.cap,
+                    &s.join,
+                    s.miter_limit,
+                    &s.dash,
+                    s.dash_offset,
+                    s.center_dashes,
+                    s.visible,
+                    s.paint.visible,
+                    s.paint.opacity > 0.,
+                    &s.width_profile,
+                    s.start_marker,
+                    s.end_marker,
+                )
+            })
+            .collect();
+        hash.update(
+            serde_json::to_vec(&(
+                child.kind.as_str(),
+                child.transform,
+                child.width,
+                child.height,
+                child.visible,
+                child.radii,
+                child.smoothing,
+                child.arc,
+                child.corner_radius,
+                child.points,
+                child.inner_radius,
+                &child.network,
+                &child.vector_geometry,
+                child.path_offset,
+                fills,
+                strokes,
+            ))
+            .ok()?,
+        );
     }
-    Some(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Some(
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
 }
 
 fn stroke_paints_area(s: &Stroke) -> bool {
@@ -390,7 +547,10 @@ fn fig_stroke_operands(doc: &Document, node: &Node) -> bool {
             .filter(|child| child.visible)
             .all(|child| {
                 child.children.is_empty()
-                    && matches!(child.kind.as_str(), "rectangle" | "ellipse" | "vector" | "line" | "polygon" | "star")
+                    && matches!(
+                        child.kind.as_str(),
+                        "rectangle" | "ellipse" | "vector" | "line" | "polygon" | "star"
+                    )
                     && child.vector_brush.is_none()
                     && !child.fills.iter().any(|p| p.visible && p.opacity > 0.)
                     && child.strokes.iter().any(stroke_paints_area)
@@ -408,11 +568,19 @@ fn stroke_operand(node: &Node) -> Result<Option<Path>, String> {
         // The inner edge of a uniform centered stroke collapses when its
         // width reaches the diameter. Send the resulting disk to the Boolean
         // solver as one contour instead of intersecting overlapping strips.
-        if node.kind == "ellipse" && node.width > 0. && node.width == node.height
-            && node.arc.is_none() && node.path_offset == 0. && node.network.is_none() && node.vector_geometry.is_none()
-            && stroke.align == "center" && stroke.width >= node.width
-            && stroke.width_profile.is_empty() && stroke.dash.is_empty()
-            && stroke.start_marker.is_none() && stroke.end_marker.is_none()
+        if node.kind == "ellipse"
+            && node.width > 0.
+            && node.width == node.height
+            && node.arc.is_none()
+            && node.path_offset == 0.
+            && node.network.is_none()
+            && node.vector_geometry.is_none()
+            && stroke.align == "center"
+            && stroke.width >= node.width
+            && stroke.width_profile.is_empty()
+            && stroke.dash.is_empty()
+            && stroke.start_marker.is_none()
+            && stroke.end_marker.is_none()
         {
             if outline.commands.len().saturating_add(3) > crate::vector_geometry::MAX_COMMANDS {
                 return Err("Boolean stroke command budget exceeded".into());
@@ -421,7 +589,12 @@ fn stroke_operand(node: &Node) -> Result<Option<Path>, String> {
             let radius = (node.width + stroke.width) / 2.;
             outline.commands.extend([
                 Command::Move(Point::new(center.x + radius, center.y)),
-                Command::Arc { center, radius: Point::new(radius, radius), start: 0., sweep: std::f64::consts::TAU },
+                Command::Arc {
+                    center,
+                    radius: Point::new(radius, radius),
+                    start: 0.,
+                    sweep: std::f64::consts::TAU,
+                },
                 Command::Close,
             ]);
             continue;
@@ -460,10 +633,18 @@ fn stroke_operand(node: &Node) -> Result<Option<Path>, String> {
             combined
         };
         for contour in expanded {
-            if outline.commands.len().saturating_add(contour.points.len()).saturating_add(1) > crate::vector_geometry::MAX_COMMANDS {
+            if outline
+                .commands
+                .len()
+                .saturating_add(contour.points.len())
+                .saturating_add(1)
+                > crate::vector_geometry::MAX_COMMANDS
+            {
                 return Err("Boolean stroke command budget exceeded".into());
             }
-            outline.commands.extend(Path::polygon(&contour.points, true).commands);
+            outline
+                .commands
+                .extend(Path::polygon(&contour.points, true).commands);
         }
     }
     Ok((!outline.commands.is_empty()).then_some(outline))
@@ -575,24 +756,49 @@ fn preserve_zero_seams(g: &mut Network, seams: &[Point]) {
 }
 
 fn identical_operands(inputs: &[(Path, Transform, bool)]) -> bool {
-    let Some((path, transform, even)) = inputs.first() else { return false };
-    inputs.iter().skip(1).all(|(next, pose, rule)| next == path && pose == transform && rule == even)
+    let Some((path, transform, even)) = inputs.first() else {
+        return false;
+    };
+    inputs
+        .iter()
+        .skip(1)
+        .all(|(next, pose, rule)| next == path && pose == transform && rule == even)
 }
 
-fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache::Cache, memoize: bool, roots: Vec<String>) -> Result<(), String> {
-    fn visit(doc: &mut Document, id: &str, depth: usize, cache: &mut crate::curve_boolean_cache::Cache, memoize: bool) -> Result<(), String> {
+fn resolve_with_cache(
+    doc: &mut Document,
+    cache: &mut crate::curve_boolean_cache::Cache,
+    memoize: bool,
+    roots: Vec<String>,
+) -> Result<(), String> {
+    fn visit(
+        doc: &mut Document,
+        id: &str,
+        depth: usize,
+        cache: &mut crate::curve_boolean_cache::Cache,
+        memoize: bool,
+    ) -> Result<(), String> {
         if depth > 64 {
             return Err("Boolean depth exceeded".into());
         }
-        let children = doc.nodes.get(id).ok_or_else(|| format!("Missing boolean subtree node {id}"))?
-            .children.clone();
+        let children = doc
+            .nodes
+            .get(id)
+            .ok_or_else(|| format!("Missing boolean subtree node {id}"))?
+            .children
+            .clone();
         for child in &children {
             visit(doc, child, depth + 1, cache, memoize)?;
         }
         if let Some(op) = doc.nodes[id].boolean_operation {
             let node = &doc.nodes[id];
             if let Some(source) = crate::interop::sketch_binding(doc, node, "figBooleanOutlineKey")
-                && fig_outline_key(node, &children.iter().map(|id| &doc.nodes[id]).collect::<Vec<_>>()).as_deref() == Some(source)
+                && fig_outline_key(
+                    node,
+                    &children.iter().map(|id| &doc.nodes[id]).collect::<Vec<_>>(),
+                )
+                .as_deref()
+                    == Some(source)
             {
                 return Ok(());
             }
@@ -600,7 +806,10 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
             // A stroked vector union paints its closed result and the open
             // centerlines of its operands with the parent's stroke. Open
             // paths contribute no fill area to the Boolean clipper.
-            let keep_open_strokes = op == Operation::Union && node.kind == "vector" && !node.strokes.is_empty() && !stroke_operands;
+            let keep_open_strokes = (op == Operation::Union || op.compound_rule().is_some())
+                && node.kind == "vector"
+                && !node.strokes.is_empty()
+                && !stroke_operands;
             let track_zero_seams = !stroke_operands && node.strokes.iter().any(stroke_paints_area);
             let mut zero_seams = Vec::new();
             if track_zero_seams {
@@ -625,7 +834,8 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
                     }
                     Ok((
                         if op.compound_rule().is_some() && n.boolean_operation.is_none() {
-                            if let Some(network)=&n.network {
+                            let mut closed_from_repeated = false;
+                            let fill = if let Some(network)=&n.network {
                                 // Native contour traversal carries winding direction.
                                 // Planar face reconstruction can reverse the inner loop.
                                 let path = crate::vector_geometry::VectorGeometry::ordered_network(network, true)
@@ -641,11 +851,24 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
                                         // They enclose a region in the parent compound fill.
                                         let (_, mut contour) = crate::vector_geometry::VectorGeometry::ordered_network(network, false)?.paths()?;
                                         contour.commands.push(Command::Close);
+                                        closed_from_repeated = true;
                                         contour
                                     }
                                     Err(_) => n.paths()?.0,
                                 }
-                            } else { n.paths()?.0 }
+                            } else { n.paths()?.0 };
+                            if keep_open_strokes && !closed_from_repeated {
+                                let (_, stroke) = n.paths()?;
+                                if stroke.commands.chunk_by(|_, next| !matches!(next, Command::Move(_)))
+                                    .any(|contour| !matches!(contour.last(), Some(Command::Close)))
+                                {
+                                    let previous = open_strokes.len();
+                                    curves_with_open(&stroke, n.transform, Some(&mut open_strokes))?;
+                                    open_edges += open_strokes[previous..].iter().map(|(_, segments)| segments.len()).sum::<usize>();
+                                    if open_edges > 8192 { return Err("Boolean open stroke segment budget exceeded".into()); }
+                                }
+                            }
+                            fill
                         } else {
                             let (mut fill, stroke) = n.paths()?;
                             if keep_open_strokes && stroke.commands.chunk_by(|_, next| !matches!(next, Command::Move(_)))
@@ -682,67 +905,163 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
                     Operation::CompoundNonzero | Operation::CompoundEvenodd => {}
                 }
             }
-            if let Some(rule)=op.compound_rule() {
-                if doc.schema_version<16{return Err("Compound paths require schema 16".into());}
-                let key=crate::curve_boolean_cache::Cache::key(&inputs,op);
-                let geometry=if let Some(value)=memoize.then(||cache.get_geometry(&key)).flatten(){value}else{
-                    let _span = crate::drag_profile::Span::boolean_solve();
-                    let mut path=Path::default();
-                    for (input,matrix,_) in &inputs {
-                        for (start,segments) in curves(input,*matrix)? {
-                            if path.commands.len().saturating_add(segments.len()).saturating_add(2)>crate::vector_geometry::MAX_COMMANDS{return Err("Compound path command budget exceeded".into());}
-                            path.commands.push(Command::Move(Point::new(start.0,start.1)));
-                            for (a,b,to) in segments {path.commands.push(Command::Cubic(Point::new(a.0,a.1),Point::new(b.0,b.1),Point::new(to.0,to.1)));}
-                            path.commands.push(Command::Close);
+            if let Some(rule) = op.compound_rule() {
+                if doc.schema_version < 16 {
+                    return Err("Compound paths require schema 16".into());
+                }
+                let key = crate::curve_boolean_cache::Cache::key(&inputs, op);
+                let geometry =
+                    if let Some(value) = memoize.then(|| cache.get_geometry(&key)).flatten() {
+                        value
+                    } else {
+                        let _span = crate::drag_profile::Span::boolean_solve();
+                        let mut path = Path::default();
+                        for (input, matrix, _) in &inputs {
+                            for (start, segments) in curves(input, *matrix)? {
+                                if path
+                                    .commands
+                                    .len()
+                                    .saturating_add(segments.len())
+                                    .saturating_add(2)
+                                    > crate::vector_geometry::MAX_COMMANDS
+                                {
+                                    return Err("Compound path command budget exceeded".into());
+                                }
+                                path.commands
+                                    .push(Command::Move(Point::new(start.0, start.1)));
+                                for (a, b, to) in segments {
+                                    path.commands.push(Command::Cubic(
+                                        Point::new(a.0, a.1),
+                                        Point::new(b.0, b.1),
+                                        Point::new(to.0, to.1),
+                                    ));
+                                }
+                                path.commands.push(Command::Close);
+                            }
                         }
-                    }
-                    let value=crate::vector_geometry::VectorGeometry::from_paths(&path,&path,rule)?;
-                    if memoize{cache.insert_geometry(key,&value);}value
-                };
-                let node=doc.nodes.get_mut(id).unwrap();node.network=None;node.vector_geometry=Some(geometry.into());
-                return Ok(());
-            }
-            let segments = inputs.iter().try_fold(0usize, |count, (path, _, _)| {
-                source_segment_count(path).map(|segments| count + segments)
-            }).map_err(|error| format!("Boolean node {id}: {error}"))?;
-            if segments > 8192 {
-                if doc.schema_version < 16 { return Err("Dense Boolean render geometry requires schema 16".into()); }
-                let key=crate::curve_boolean_cache::Cache::key(&inputs,op);
-                let geometry=if let Some(value)=memoize.then(||cache.get_geometry(&key)).flatten(){value}else{
-                    let _span = crate::drag_profile::Span::boolean_solve();
-                    let value=combine_dense(&inputs,op).map_err(|e|format!("Boolean node {id}: {e}"))?;
-                    if memoize{cache.insert_geometry(key,&value);}value
-                };
+                        let value =
+                            crate::vector_geometry::VectorGeometry::from_paths(&path, &path, rule)?;
+                        if memoize {
+                            cache.insert_geometry(key, &value);
+                        }
+                        value
+                    };
                 let geometry = if open_strokes.is_empty() {
                     geometry
                 } else {
                     let (fill, mut stroke) = geometry.paths()?;
                     for (start, segments) in open_strokes {
-                        stroke.commands.push(Command::Move(Point::new(start.0, start.1)));
-                        stroke.commands.extend(segments.into_iter().map(|(a, b, p)|
-                            Command::Cubic(Point::new(a.0, a.1), Point::new(b.0, b.1), Point::new(p.0, p.1))));
+                        if stroke
+                            .commands
+                            .len()
+                            .saturating_add(segments.len())
+                            .saturating_add(1)
+                            > crate::vector_geometry::MAX_COMMANDS
+                        {
+                            return Err("Compound path command budget exceeded".into());
+                        }
+                        stroke
+                            .commands
+                            .push(Command::Move(Point::new(start.0, start.1)));
+                        stroke
+                            .commands
+                            .extend(segments.into_iter().map(|(a, b, p)| {
+                                Command::Cubic(
+                                    Point::new(a.0, a.1),
+                                    Point::new(b.0, b.1),
+                                    Point::new(p.0, p.1),
+                                )
+                            }));
                     }
-                    crate::vector_geometry::VectorGeometry::from_paths(&fill, &stroke, &geometry.fill_rule)?
+                    crate::vector_geometry::VectorGeometry::from_paths(
+                        &fill,
+                        &stroke,
+                        &geometry.fill_rule,
+                    )?
                 };
-                let node=doc.nodes.get_mut(id).unwrap(); node.network=None;node.vector_geometry=Some(geometry.into());
+                let node = doc.nodes.get_mut(id).unwrap();
+                node.network = None;
+                node.vector_geometry = Some(geometry.into());
+                return Ok(());
+            }
+            let segments = inputs
+                .iter()
+                .try_fold(0usize, |count, (path, _, _)| {
+                    source_segment_count(path).map(|segments| count + segments)
+                })
+                .map_err(|error| format!("Boolean node {id}: {error}"))?;
+            if segments > 8192 {
+                if doc.schema_version < 16 {
+                    return Err("Dense Boolean render geometry requires schema 16".into());
+                }
+                let key = crate::curve_boolean_cache::Cache::key(&inputs, op);
+                let geometry =
+                    if let Some(value) = memoize.then(|| cache.get_geometry(&key)).flatten() {
+                        value
+                    } else {
+                        let _span = crate::drag_profile::Span::boolean_solve();
+                        let value = combine_dense(&inputs, op)
+                            .map_err(|e| format!("Boolean node {id}: {e}"))?;
+                        if memoize {
+                            cache.insert_geometry(key, &value);
+                        }
+                        value
+                    };
+                let geometry = if open_strokes.is_empty() {
+                    geometry
+                } else {
+                    let (fill, mut stroke) = geometry.paths()?;
+                    for (start, segments) in open_strokes {
+                        stroke
+                            .commands
+                            .push(Command::Move(Point::new(start.0, start.1)));
+                        stroke
+                            .commands
+                            .extend(segments.into_iter().map(|(a, b, p)| {
+                                Command::Cubic(
+                                    Point::new(a.0, a.1),
+                                    Point::new(b.0, b.1),
+                                    Point::new(p.0, p.1),
+                                )
+                            }));
+                    }
+                    crate::vector_geometry::VectorGeometry::from_paths(
+                        &fill,
+                        &stroke,
+                        &geometry.fill_rule,
+                    )?
+                };
+                let node = doc.nodes.get_mut(id).unwrap();
+                node.network = None;
+                node.vector_geometry = Some(geometry.into());
                 return Ok(());
             }
             let mut g = if inputs.is_empty() {
                 network(vec![])
             } else {
                 let key = crate::curve_boolean_cache::Cache::key(&inputs, op);
-                if let Some(cached) = memoize.then(|| cache.get(&key)).flatten() { cached } else {
+                if let Some(cached) = memoize.then(|| cache.get(&key)).flatten() {
+                    cached
+                } else {
                     let _span = crate::drag_profile::Span::boolean_solve();
-                    let result = combine(&inputs, op).map_err(|e| format!("Boolean node {id}: {e}"))?;
-                    if memoize { cache.insert(key, &result); } result
+                    let result =
+                        combine(&inputs, op).map_err(|e| format!("Boolean node {id}: {e}"))?;
+                    if memoize {
+                        cache.insert(key, &result);
+                    }
+                    result
                 }
             };
             if open_edges > 0 && g.vertices.len() + open_edges + open_strokes.len() > 10000 {
-                return Err(format!("Boolean node {id}: vector network vertex budget exceeded"));
+                return Err(format!(
+                    "Boolean node {id}: vector network vertex budget exceeded"
+                ));
             }
             append_contours(&mut g, open_strokes, false);
             preserve_zero_seams(&mut g, &zero_seams);
-            let node=doc.nodes.get_mut(id).unwrap();node.vector_geometry=None;node.network=Some((g).into());
+            let node = doc.nodes.get_mut(id).unwrap();
+            node.vector_geometry = None;
+            node.network = Some((g).into());
         }
         Ok(())
     }
@@ -755,9 +1074,19 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
 /// An operand pose can leave the resolved outline unchanged (for example an
 /// open contour in a union). Evaluate that complete, bounded Boolean again
 /// before reporting zero page damage. Never infer this from its bounds.
-pub(crate) fn operand_keeps_outline(doc: &Document, parent: &str, operand: &str, pose: Transform) -> bool {
-    let Some(group) = doc.nodes.get(parent) else { return false; };
-    if group.boolean_operation.is_none() || group.children.len() > 32 || !group.children.iter().any(|id| id == operand) {
+pub(crate) fn operand_keeps_outline(
+    doc: &Document,
+    parent: &str,
+    operand: &str,
+    pose: Transform,
+) -> bool {
+    let Some(group) = doc.nodes.get(parent) else {
+        return false;
+    };
+    if group.boolean_operation.is_none()
+        || group.children.len() > 32
+        || !group.children.iter().any(|id| id == operand)
+    {
         return false;
     }
     // The isolated pose proof below does not carry FIG source metadata.
@@ -765,39 +1094,81 @@ pub(crate) fn operand_keeps_outline(doc: &Document, parent: &str, operand: &str,
         return false;
     }
     let geometry_items = |n: &crate::scene::Node| {
-        n.network.as_ref().map_or(0, |g| g.vertices.len()+g.edges.len()) +
-            n.vector_geometry.as_ref().map_or(0, |g| g.fill.len()+g.stroke.as_ref().map_or(0,Vec::len))
+        n.network
+            .as_ref()
+            .map_or(0, |g| g.vertices.len() + g.edges.len())
+            + n.vector_geometry
+                .as_ref()
+                .map_or(0, |g| g.fill.len() + g.stroke.as_ref().map_or(0, Vec::len))
     };
     let mut total = geometry_items(group);
-    if total > 4096 { return false; }
-    let Some(page) = doc.pages.first() else { return false; };
+    if total > 4096 {
+        return false;
+    }
+    let Some(page) = doc.pages.first() else {
+        return false;
+    };
     let mut island = Document {
-        fd_compatibility: None, reviews: vec![], design_system: None, prototype: None,
-        schema_version: doc.schema_version, color_management: doc.color_management,
-        raster_profile: doc.raster_profile, id: doc.id.clone(), name: doc.name.clone(),
-        pages: vec![crate::scene::Page { id: page.id.clone(), name: page.name.clone(), background: page.background.clone(),
-            guides: vec![], children: vec![parent.to_owned()] }],
-        nodes: Default::default(), fonts: Default::default(), animations: vec![],
+        fd_compatibility: None,
+        reviews: vec![],
+        design_system: None,
+        prototype: None,
+        schema_version: doc.schema_version,
+        color_management: doc.color_management,
+        raster_profile: doc.raster_profile,
+        id: doc.id.clone(),
+        name: doc.name.clone(),
+        pages: vec![crate::scene::Page {
+            id: page.id.clone(),
+            name: page.name.clone(),
+            background: page.background.clone(),
+            guides: vec![],
+            children: vec![parent.to_owned()],
+        }],
+        nodes: Default::default(),
+        fonts: Default::default(),
+        animations: vec![],
     };
     for id in &group.children {
-        let Some(node) = doc.nodes.get(id) else { return false; };
-        if !node.children.is_empty() || node.kind == "text" || node.boolean_operation.is_some() ||
-            node.network.as_ref().is_some_and(|net| net.edges.len()>512) ||
-            node.vector_geometry.as_ref().is_some_and(|geometry|geometry.fill.len()>512) { return false; }
+        let Some(node) = doc.nodes.get(id) else {
+            return false;
+        };
+        if !node.children.is_empty()
+            || node.kind == "text"
+            || node.boolean_operation.is_some()
+            || node
+                .network
+                .as_ref()
+                .is_some_and(|net| net.edges.len() > 512)
+            || node
+                .vector_geometry
+                .as_ref()
+                .is_some_and(|geometry| geometry.fill.len() > 512)
+        {
+            return false;
+        }
         total = total.saturating_add(geometry_items(node));
-        if total > 4096 { return false; }
+        if total > 4096 {
+            return false;
+        }
         let mut copy = node.clone();
-        if id == operand { copy.transform = pose; }
-        island.nodes.insert(id.clone(),copy);
+        if id == operand {
+            copy.transform = pose;
+        }
+        island.nodes.insert(id.clone(), copy);
     }
-    island.nodes.insert(parent.to_owned(),group.clone());
-    if resolve(&mut island).is_err() { return false; }
-    let next=&island.nodes[parent];
-    if next.network != group.network || next.vector_geometry != group.vector_geometry { return false; }
+    island.nodes.insert(parent.to_owned(), group.clone());
+    if resolve(&mut island).is_err() {
+        return false;
+    }
+    let next = &island.nodes[parent];
+    if next.network != group.network || next.vector_geometry != group.vector_geometry {
+        return false;
+    }
     // PartialEq collapses signed zero. Keep the same serialized coordinate bits
     // for the no-damage receipt as for geometry/packet identity.
-    let shape = |n: &crate::scene::Node| serde_json::to_vec(&(&n.network,&n.vector_geometry)).ok();
-    shape(next).is_some_and(|encoded| shape(group).as_ref()==Some(&encoded))
+    let shape = |n: &crate::scene::Node| serde_json::to_vec(&(&n.network, &n.vector_geometry)).ok();
+    shape(next).is_some_and(|encoded| shape(group).as_ref() == Some(&encoded))
 }
 #[cfg(test)]
 mod memo_tests {
@@ -805,99 +1176,220 @@ mod memo_tests {
     #[test]
     fn union_keeps_opposite_winding_holes_in_one_operand() {
         fn rect(path: &mut Path, lo: f64, hi: f64, reverse: bool) {
-            let corners = if reverse { [(lo,lo), (lo,hi), (hi,hi), (hi,lo)] }
-                else { [(lo,lo), (hi,lo), (hi,hi), (lo,hi)] };
-            for (i,(x,y)) in corners.into_iter().enumerate() {
-                let p = Point::new(x,y);
-                path.commands.push(if i == 0 { Command::Move(p) } else { Command::Line(p) });
+            let corners = if reverse {
+                [(lo, lo), (lo, hi), (hi, hi), (hi, lo)]
+            } else {
+                [(lo, lo), (hi, lo), (hi, hi), (lo, hi)]
+            };
+            for (i, (x, y)) in corners.into_iter().enumerate() {
+                let p = Point::new(x, y);
+                path.commands.push(if i == 0 {
+                    Command::Move(p)
+                } else {
+                    Command::Line(p)
+                });
             }
             path.commands.push(Command::Close);
         }
-        for (inner_reversed, evenodd, contours) in [(true,false,2), (false,false,1), (false,true,2)] {
+        for (inner_reversed, evenodd, contours) in
+            [(true, false, 2), (false, false, 1), (false, true, 2)]
+        {
             let mut path = Path::default();
             rect(&mut path, 0., 20., false);
             rect(&mut path, 5., 15., inner_reversed);
             let inputs = [(path, Transform::default(), evenodd)];
             let curves = [curves(&inputs[0].0, inputs[0].1).unwrap()];
-            assert_eq!(clip_paths(&curves,&inputs,Operation::Union,100).unwrap().len(), contours);
+            assert_eq!(
+                clip_paths(&curves, &inputs, Operation::Union, 100)
+                    .unwrap()
+                    .len(),
+                contours
+            );
         }
     }
     #[test]
     fn repeated_boolean_geometry_matches_uncached_resolution() {
-        let mut nodes=serde_json::Map::new();let mut roots=Vec::new();
+        let mut nodes = serde_json::Map::new();
+        let mut roots = Vec::new();
         for i in 0..32 {
-            let id=format!("b{i}");let a=format!("a{i}");let b=format!("c{i}");roots.push(id.clone());
+            let id = format!("b{i}");
+            let a = format!("a{i}");
+            let b = format!("c{i}");
+            roots.push(id.clone());
             nodes.insert(id.clone(),serde_json::json!({"id":id,"kind":"group","width":80,"height":80,"booleanOperation": (["union","subtract","intersect","exclude"][i%4]),"children":[a,b]}));
-            for (id,x) in [(a,0.),(b,20.125)] {nodes.insert(id.clone(),serde_json::json!({"id":id,"kind":"ellipse","width":48,"height":48,"transform":[1,0,0,1,x,0]}));}
+            for (id, x) in [(a, 0.), (b, 20.125)] {
+                nodes.insert(id.clone(),serde_json::json!({"id":id,"kind":"ellipse","width":48,"height":48,"transform":[1,0,0,1,x,0]}));
+            }
         }
         let mut fast:Document=serde_json::from_value(serde_json::json!({"schemaVersion":5,"id":"d","name":"memo","pages":[{"id":"p","name":"p","background":"#ffffff","children":roots}],"nodes":nodes})).unwrap();
-        let mut reference=fast.clone();resolve_cached(&mut fast,true).unwrap();resolve_cached(&mut reference,false).unwrap();
-        assert_eq!(serde_json::to_vec(&fast).unwrap(),serde_json::to_vec(&reference).unwrap());
+        let mut reference = fast.clone();
+        resolve_cached(&mut fast, true).unwrap();
+        resolve_cached(&mut reference, false).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&fast).unwrap(),
+            serde_json::to_vec(&reference).unwrap()
+        );
     }
     #[test]
     fn persistent_memo_is_geometry_exact_across_material_edits() {
         let mut doc:Document=serde_json::from_value(serde_json::json!({"schemaVersion":16,"id":"d","name":"cache","pages":[{"id":"p","name":"p","background":"#ffffff","children":["b"]}],"nodes":{
             "b":{"id":"b","kind":"vector","width":80,"height":80,"booleanOperation":"union","children":["a","c"]},
             "a":{"id":"a","kind":"ellipse","width":48,"height":48},"c":{"id":"c","kind":"ellipse","width":48,"height":48,"transform":[1,0,0,1,20.125,0]}}})).unwrap();
-        RESOLUTION_MEMO.with(|memo|*memo.borrow_mut()=Default::default());
-        resolve(&mut doc).unwrap();let initial=doc.nodes["b"].network.clone();
-        doc.nodes.get_mut("a").unwrap().opacity=0.375;
-        resolve(&mut doc).unwrap();assert_eq!(doc.nodes["b"].network,initial);
-        assert!(RESOLUTION_MEMO.with(|memo|memo.borrow().hits)>0);
-        let mut reference=doc.clone();doc.nodes.get_mut("c").unwrap().transform.0[4]+=7.;reference.nodes.get_mut("c").unwrap().transform.0[4]+=7.;
-        resolve(&mut doc).unwrap();resolve_cached(&mut reference,false).unwrap();assert_eq!(doc,reference);assert_ne!(doc.nodes["b"].network,initial);
+        RESOLUTION_MEMO.with(|memo| *memo.borrow_mut() = Default::default());
+        resolve(&mut doc).unwrap();
+        let initial = doc.nodes["b"].network.clone();
+        doc.nodes.get_mut("a").unwrap().opacity = 0.375;
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["b"].network, initial);
+        assert!(RESOLUTION_MEMO.with(|memo| memo.borrow().hits) > 0);
+        let mut reference = doc.clone();
+        doc.nodes.get_mut("c").unwrap().transform.0[4] += 7.;
+        reference.nodes.get_mut("c").unwrap().transform.0[4] += 7.;
+        resolve(&mut doc).unwrap();
+        resolve_cached(&mut reference, false).unwrap();
+        assert_eq!(doc, reference);
+        assert_ne!(doc.nodes["b"].network, initial);
     }
     #[test]
     fn dense_render_boolean_retains_source_and_rejects_dense_intersection_storms() {
-        use crate::vector_geometry::{Curve,VectorGeometry};
-        let mut fill=vec![Curve::Move([0.,0.])];
-        for side in 0..4 {for step in 1..=2200 {let t=step as f64/2200.;fill.push(Curve::Line(match side {0=>[40.*t,0.],1=>[40.,40.*t],2=>[40.*(1.-t),40.],_=>[0.,40.*(1.-t)]}));}}
-        fill.push(Curve::Close);let geometry=VectorGeometry{fill_rule:"nonzero".into(),fill,stroke:None,corner_source:None};
+        use crate::vector_geometry::{Curve, VectorGeometry};
+        let mut fill = vec![Curve::Move([0., 0.])];
+        for side in 0..4 {
+            for step in 1..=2200 {
+                let t = step as f64 / 2200.;
+                fill.push(Curve::Line(match side {
+                    0 => [40. * t, 0.],
+                    1 => [40., 40. * t],
+                    2 => [40. * (1. - t), 40.],
+                    _ => [0., 40. * (1. - t)],
+                }));
+            }
+        }
+        fill.push(Curve::Close);
+        let geometry = VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill,
+            stroke: None,
+            corner_source: None,
+        };
         let mut doc:Document=serde_json::from_value(serde_json::json!({"schemaVersion":16,"id":"d","name":"dense","pages":[{"id":"p","name":"p","background":"#ffffff","children":["b"]}],"nodes":{
             "b":{"id":"b","kind":"vector","width":40,"height":40,"booleanOperation":"union","children":["a"]},
             "a":{"id":"a","kind":"vector","width":40,"height":40,"vectorGeometry":geometry}}})).unwrap();
-        doc.validate().unwrap();let source=doc.nodes["a"].clone();resolve(&mut doc).unwrap();doc.validate().unwrap();
-        assert_eq!(doc.nodes["a"],source);assert!(doc.nodes["b"].boolean_operation.is_some());assert!(doc.nodes["b"].vector_geometry.is_some());
-        let path=doc.nodes["b"].paths().unwrap().0;
-        let input=source.paths().unwrap().0;
+        doc.validate().unwrap();
+        let source = doc.nodes["a"].clone();
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        assert_eq!(doc.nodes["a"], source);
+        assert!(doc.nodes["b"].boolean_operation.is_some());
+        assert!(doc.nodes["b"].vector_geometry.is_some());
+        let path = doc.nodes["b"].paths().unwrap().0;
+        let input = source.paths().unwrap().0;
         // Dense representation takes the same established clipping algebra as
         // a four-edge rectangle, retaining the original source independently.
-        let simple=Path{commands:vec![Command::Move(Point::new(0.,0.)),Command::Line(Point::new(40.,0.)),Command::Line(Point::new(40.,40.)),Command::Line(Point::new(0.,40.)),Command::Close], ..Path::default()};
-        let expected=combine(&[(simple,Transform::default(),false)],Operation::Union).unwrap();
-        assert_eq!(path.control_bounds(Transform::default()),expected.paths().unwrap().0.control_bounds(Transform::default()));
-        assert!(combine(&[(input,Transform::default(),false)],Operation::Union).is_err(),"point-editing path keeps its original segment limit");
-        let storm=vec![(Coord2(0.,0.),vec![(Coord2(0.,1.),Coord2(1.,0.),Coord2(1.,1.));9000])];
-        assert!(admit_dense_paths(&[storm]).unwrap_err().contains("work budget"));
+        let simple = Path {
+            commands: vec![
+                Command::Move(Point::new(0., 0.)),
+                Command::Line(Point::new(40., 0.)),
+                Command::Line(Point::new(40., 40.)),
+                Command::Line(Point::new(0., 40.)),
+                Command::Close,
+            ],
+            ..Path::default()
+        };
+        let expected = combine(&[(simple, Transform::default(), false)], Operation::Union).unwrap();
+        assert_eq!(
+            path.control_bounds(Transform::default()),
+            expected
+                .paths()
+                .unwrap()
+                .0
+                .control_bounds(Transform::default())
+        );
+        assert!(
+            combine(&[(input, Transform::default(), false)], Operation::Union).is_err(),
+            "point-editing path keeps its original segment limit"
+        );
+        let storm = vec![(
+            Coord2(0., 0.),
+            vec![(Coord2(0., 1.), Coord2(1., 0.), Coord2(1., 1.)); 9000],
+        )];
+        assert!(
+            admit_dense_paths(&[storm])
+                .unwrap_err()
+                .contains("work budget")
+        );
     }
 
     #[test]
     fn source_segment_count_matches_curve_expansion_and_closure() {
         use crate::path::SmoothCorner;
         let origin = Point::default();
-        let explicit = Path { commands: vec![
-            Command::Move(origin), Command::Line(Point::new(10., 0.)),
-            Command::Line(origin), Command::Close,
-        ], ..Path::default() };
-        let implicit = Path { commands: vec![
-            Command::Move(origin), Command::Line(Point::new(10., 0.)), Command::Close,
-        ], ..Path::default() };
+        let explicit = Path {
+            commands: vec![
+                Command::Move(origin),
+                Command::Line(Point::new(10., 0.)),
+                Command::Line(origin),
+                Command::Close,
+            ],
+            ..Path::default()
+        };
+        let implicit = Path {
+            commands: vec![
+                Command::Move(origin),
+                Command::Line(Point::new(10., 0.)),
+                Command::Close,
+            ],
+            ..Path::default()
+        };
         assert_eq!(source_segment_count(&explicit).unwrap(), 2);
         assert_eq!(source_segment_count(&implicit).unwrap(), 2);
-        let mut multiple = explicit.clone(); multiple.commands.extend(implicit.commands.clone());
+        let mut multiple = explicit.clone();
+        multiple.commands.extend(implicit.commands.clone());
         assert_eq!(source_segment_count(&multiple).unwrap(), 4);
-        let cubic = Path { commands: vec![Command::Move(origin),
-            Command::Quad(Point::new(2., 3.), Point::new(5., 0.)),
-            Command::Cubic(Point::new(6., 1.), Point::new(6., 2.), origin), Command::Close], ..Path::default() };
-        let smooth = Path { commands: vec![Command::Move(origin),
-            Command::SmoothCorner(SmoothCorner { center: origin, radius: 5., power: 4., quadrant: 1 }), Command::Close], ..Path::default() };
+        let cubic = Path {
+            commands: vec![
+                Command::Move(origin),
+                Command::Quad(Point::new(2., 3.), Point::new(5., 0.)),
+                Command::Cubic(Point::new(6., 1.), Point::new(6., 2.), origin),
+                Command::Close,
+            ],
+            ..Path::default()
+        };
+        let smooth = Path {
+            commands: vec![
+                Command::Move(origin),
+                Command::SmoothCorner(SmoothCorner {
+                    center: origin,
+                    radius: 5.,
+                    power: 4.,
+                    quadrant: 1,
+                }),
+                Command::Close,
+            ],
+            ..Path::default()
+        };
         let arcs = [0., std::f64::consts::FRAC_PI_2, -std::f64::consts::TAU].map(|sweep| Path {
-            commands: vec![Command::Move(Point::new(5., 0.)), Command::Arc {
-                center: origin, radius: Point::new(5., 5.), start: 0., sweep,
-            }, Command::Close],
+            commands: vec![
+                Command::Move(Point::new(5., 0.)),
+                Command::Arc {
+                    center: origin,
+                    radius: Point::new(5., 5.),
+                    start: 0.,
+                    sweep,
+                },
+                Command::Close,
+            ],
             ..Path::default()
         });
-        for path in [explicit, implicit, multiple, cubic, smooth].into_iter().chain(arcs) {
-            let actual: usize = curves(&path, Transform::default()).unwrap().iter().map(|(_, pieces)| pieces.len()).sum();
+        for path in [explicit, implicit, multiple, cubic, smooth]
+            .into_iter()
+            .chain(arcs)
+        {
+            let actual: usize = curves(&path, Transform::default())
+                .unwrap()
+                .iter()
+                .map(|(_, pieces)| pieces.len())
+                .sum();
             assert_eq!(source_segment_count(&path).unwrap(), actual);
         }
     }
@@ -919,7 +1411,8 @@ mod memo_tests {
                 "source": {"id": "source", "kind": "vector", "width": 200, "height": 200,
                     "network": {"vertices": vertices, "edges": edges, "fillRule": "nonzero"}},
             },
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -929,14 +1422,24 @@ mod memo_tests {
             doc.validate().unwrap();
             let source = doc.nodes["source"].clone();
             let path = source.paths().unwrap().0;
-            assert!(path.commands.len() > 8192, "this must hit the former false dense route");
+            assert!(
+                path.commands.len() > 8192,
+                "this must hit the former false dense route"
+            );
             assert_eq!(source_segment_count(&path).unwrap(), segments);
             resolve_cached(&mut doc, false).unwrap();
             doc.validate().unwrap();
             assert_eq!(doc.schema_version, 15);
             assert_eq!(doc.nodes["source"], source);
             assert!(doc.nodes["result"].vector_geometry.is_none());
-            assert!(!doc.nodes["result"].network.as_ref().unwrap().edges.is_empty());
+            assert!(
+                !doc.nodes["result"]
+                    .network
+                    .as_ref()
+                    .unwrap()
+                    .edges
+                    .is_empty()
+            );
         }
     }
 
@@ -945,7 +1448,11 @@ mod memo_tests {
         let mut doc = legacy_ring_document(8193);
         doc.validate().unwrap();
         let before = doc.clone();
-        assert!(resolve_cached(&mut doc, false).unwrap_err().contains("requires schema 16"));
+        assert!(
+            resolve_cached(&mut doc, false)
+                .unwrap_err()
+                .contains("requires schema 16")
+        );
         assert_eq!(doc, before);
     }
 

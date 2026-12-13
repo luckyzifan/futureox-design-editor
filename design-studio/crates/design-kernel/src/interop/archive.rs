@@ -36,42 +36,44 @@ fn checked_archive(
     if bytes.len() > limits.input {
         return Err(archive_limit("input bytes"));
     }
-    // Preflight the original directory before ZipArchive allocates its index.
-    // ZIP32's end record has a bounded comment. Compute the physical directory
-    // start from its size so ordinary prepended/self-extracting data still works.
-    let zip64_window = &bytes[bytes.len().saturating_sub(22 + 20 + u16::MAX as usize)..];
-    if zip64_window
-        .windows(4)
-        .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
-    {
-        return Err(Error::Unsupported(
-            "ZIP64 archives are not supported (ZIP32 required)".into(),
-        ));
-    }
-    let end = (bytes.len().saturating_sub(22 + u16::MAX as usize)..bytes.len().saturating_sub(21))
-        .rev()
-        .find(|&at| {
-            bytes.get(at..at + 4) == Some(b"PK\x05\x06")
-                && at + 22 + u16::from_le_bytes([bytes[at + 20], bytes[at + 21]]) as usize
-                    == bytes.len()
-        })
-        .ok_or_else(|| Error::NotAZip("missing ZIP32 end record".into()))?;
-    if u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]) == u16::MAX
-        || u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) == u32::MAX
-        || u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap()) == u32::MAX
-    {
-        return Err(Error::Unsupported(
-            "ZIP64 archives are not supported (ZIP32 required)".into(),
-        ));
-    }
-    let directory_size = u32::from_le_bytes(bytes[end + 12..end + 16].try_into().unwrap()) as usize;
-    let directory_start = end
-        .checked_sub(directory_size)
-        .ok_or_else(|| Error::NotAZip("invalid central directory size".into()))?;
+    let has_zip64_pre_eocd = |limit: usize| {
+        let start = limit.saturating_sub(4096);
+        bytes[start..limit]
+            .windows(4)
+            .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
+    };
+    let end = crate::sketch::archive::find_zip_eocd(bytes);
+    let archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+        Ok(archive) => archive,
+        Err(e) => {
+            if has_zip64_pre_eocd(end.unwrap_or(bytes.len())) {
+                return Err(Error::Unsupported(
+                    "ZIP64 archives with malformed or unsupported trailers are not supported"
+                        .into(),
+                ));
+            }
+            return Err(Error::NotAZip(e.to_string()));
+        }
+    };
+    let end = match end {
+        Some(pos) => pos,
+        None => {
+            return Err(if has_zip64_pre_eocd(bytes.len()) {
+                Error::Unsupported(
+                    "ZIP64 archives with malformed or unsupported trailers are not supported"
+                        .into(),
+                )
+            } else {
+                Error::NotAZip("missing ZIP end record".into())
+            });
+        }
+    };
+    let directory_start = usize::try_from(archive.central_directory_start())
+        .map_err(|_| Error::NotAZip("invalid central directory offset".into()))?;
     let mut at = directory_start;
-    // zip 2.x deduplicates central-directory names. Count original records so
-    // ambiguous duplicates cannot silently overwrite each other. As in the
-    // strict Sketch adapter, accept ZIP32 only; never extract to the filesystem.
+    // zip deduplicates central-directory names. Count original records so
+    // ambiguous duplicates cannot silently overwrite each other. Both ZIP32
+    // and valid bounded ZIP64 archives are admitted; never extract to disk.
     let mut records = 0;
     while bytes.get(at..at.saturating_add(4)) == Some(b"PK\x01\x02") {
         let header = bytes
@@ -80,24 +82,40 @@ fn checked_archive(
         let length = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]) as usize;
         at = at
             .checked_add(46 + length(28) + length(30) + length(32))
-            .filter(|end| *end <= bytes.len())
+            .filter(|end_pos| *end_pos <= bytes.len())
             .ok_or_else(|| Error::NotAZip("truncated central entry".into()))?;
         records += 1;
         if records > limits.entries {
             return Err(archive_limit("entry count"));
         }
     }
-    if at != end || bytes.get(at..at.saturating_add(4)) != Some(b"PK\x05\x06") {
-        return Err(Error::Unsupported(
-            "non-ZIP32 or unsupported central directory trailer".into(),
-        ));
-    }
-    let cursor = std::io::Cursor::new(bytes);
-    let archive = zip::ZipArchive::new(cursor).map_err(|e| Error::NotAZip(e.to_string()))?;
-    if archive.central_directory_start() != directory_start as u64 {
-        return Err(Error::NotAZip(
-            "inconsistent central directory offset".into(),
-        ));
+    if at == end && bytes.get(at..at.saturating_add(4)) == Some(b"PK\x05\x06") {
+        if records == 0 && end > 0 && has_zip64_pre_eocd(end) {
+            return Err(Error::Unsupported(
+                "ZIP64 archives with malformed or unsupported trailers are not supported".into(),
+            ));
+        }
+    } else {
+        match crate::sketch::archive::verify_zip64_trailer(bytes, at, end, records) {
+            Ok(true) => {}
+            Err(()) => {
+                return Err(Error::Unsupported(
+                    "ZIP64 archives with malformed or unsupported trailers are not supported"
+                        .into(),
+                ));
+            }
+            Ok(false) => {
+                if has_zip64_pre_eocd(end) {
+                    return Err(Error::Unsupported(
+                        "ZIP64 archives with malformed or unsupported trailers are not supported"
+                            .into(),
+                    ));
+                }
+                return Err(Error::Unsupported(
+                    "non-ZIP32 or unsupported central directory trailer".into(),
+                ));
+            }
+        }
     }
     if records != archive.len() {
         return Err(Error::NotAZip(
@@ -132,26 +150,31 @@ pub(super) fn read_zip_bounded_filtered(
     let mut total = 0u64;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
-        let name = file
+        let raw_name = file
             .name()
             .map_err(|e| Error::Io(e.to_string()))?
             .into_owned();
-        let path = name.strip_suffix('/').unwrap_or(&name);
-        if !crate::sketch::archive::safe_path(path) || !names.insert(path.to_owned()) {
-            return Err(Error::NotAZip(format!(
-                "unsafe/duplicate archive path: {name}"
-            )));
-        }
+        let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
         if file
             .unix_mode()
             .is_some_and(|mode| mode & 0o170000 == 0o120000)
         {
             return Err(Error::NotAZip("archive symlink".into()));
         }
-        if file.is_dir() {
+        let Some(name) = crate::sketch::archive::normalize_archive_path(&raw_name, is_dir)
+            .map_err(|()| Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")))?
+        else {
+            continue;
+        };
+        if !names.insert(name.clone()) {
+            return Err(Error::NotAZip(format!(
+                "unsafe/duplicate archive path: {raw_name}"
+            )));
+        }
+        if is_dir {
             continue;
         }
-        if only.is_some_and(|wanted| !wanted.contains(&name) && !wanted.contains(path)) {
+        if only.is_some_and(|wanted| !wanted.contains(&name) && !wanted.contains(&raw_name)) {
             continue;
         }
         let declared = file.size();
@@ -205,23 +228,28 @@ pub(super) fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<
     let mut names = BTreeSet::new();
     for i in 0..archive.len() {
         let file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
-        let name = file
+        let raw_name = file
             .name()
             .map_err(|e| Error::Io(e.to_string()))?
             .into_owned();
-        let path = name.strip_suffix('/').unwrap_or(&name);
-        if !crate::sketch::archive::safe_path(path) || !names.insert(path.to_owned()) {
-            return Err(Error::NotAZip(format!(
-                "unsafe/duplicate archive path: {name}"
-            )));
-        }
+        let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
         if file
             .unix_mode()
             .is_some_and(|mode| mode & 0o170000 == 0o120000)
         {
             return Err(Error::NotAZip("archive symlink".into()));
         }
-        if file.is_dir() {
+        let Some(name) = crate::sketch::archive::normalize_archive_path(&raw_name, is_dir)
+            .map_err(|()| Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")))?
+        else {
+            continue;
+        };
+        if !names.insert(name.clone()) {
+            return Err(Error::NotAZip(format!(
+                "unsafe/duplicate archive path: {raw_name}"
+            )));
+        }
+        if is_dir {
             continue;
         }
         members.push(ZipMember {

@@ -166,7 +166,10 @@ pub(super) fn shared_style_override(
     Ok(("styleRefs".into(), json!({ field: id })))
 }
 
-pub(super) fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value, Value)> {
+pub(super) fn layer_style_parts(
+    document: &Document,
+    style: &Value,
+) -> Result<(Value, Value, Value)> {
     let files = BTreeMap::new();
     let bitmaps = SourceBitmapRefs::new();
     let color_space = document
@@ -177,6 +180,7 @@ pub(super) fn layer_style_parts(document: &Document, style: &Value) -> Result<(V
     let importer = Importer {
         source_bitmaps: &bitmaps,
         image_sources: Default::default(),
+        unsupported_image_assets: Default::default(),
         available_fonts: Default::default(),
         font_postscripts: Default::default(),
         opentype_receipt_bytes: text_features::DOCUMENT_LIMIT,
@@ -366,6 +370,142 @@ pub(super) fn valid_sketch_override_syntax(full_path: &str, native_field: &str) 
         && !native_field.chars().any(char::is_control)
 }
 
+pub(super) fn is_sketch_color_dict(value: &Value) -> bool {
+    value.get("_class").and_then(Value::as_str) == Some("color")
+        || (value.is_object()
+            && value.get("red").and_then(Value::as_f64).is_some()
+            && value.get("green").and_then(Value::as_f64).is_some()
+            && value.get("blue").and_then(Value::as_f64).is_some())
+}
+
+fn apply_sketch_color_override(
+    overrides: &mut crate::components::Overrides,
+    key: &str,
+    target_node: &Node,
+    native_field: &str,
+    color_val: &Value,
+    color_space: ColorSpace,
+) -> Result<bool> {
+    let Some(slot_spec) = native_field.strip_prefix("color:") else {
+        return Ok(false);
+    };
+    let alpha = color_alpha(color_val);
+    let css_color = if alpha != 1. || color_space == ColorSpace::DisplayP3 {
+        sketch_css_color(color_val, color_space, 1.)
+    } else {
+        gradient_stop_color(color_val, color_space)
+    };
+    let slot = overrides.entry(key.to_owned()).or_default();
+    if let Some(idx_str) = slot_spec.strip_prefix("fill-")
+        && let Ok(idx) = idx_str.parse::<usize>()
+    {
+        let mut fills: Vec<Paint> = slot
+            .get("fills")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_else(|| target_node.fills.to_vec());
+        if let Some(paint) = fills.get_mut(idx)
+            && paint.kind == "solid"
+        {
+            paint.color = css_color;
+            paint.opacity = alpha;
+            slot.insert(
+                "fills".into(),
+                serde_json::to_value(&fills).map_err(|e| Error::MalformedJson(e.to_string()))?,
+            );
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if let Some(idx_str) = slot_spec.strip_prefix("border-")
+        && let Ok(idx) = idx_str.parse::<usize>()
+    {
+        let mut strokes: Vec<Stroke> = slot
+            .get("strokes")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_else(|| target_node.strokes.to_vec());
+        if let Some(stroke) = strokes.get_mut(idx)
+            && stroke.paint.kind == "solid"
+        {
+            stroke.paint.color = css_color;
+            stroke.paint.opacity = alpha;
+            slot.insert(
+                "strokes".into(),
+                serde_json::to_value(&strokes).map_err(|e| Error::MalformedJson(e.to_string()))?,
+            );
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if let Some(idx_str) = slot_spec
+        .strip_prefix("shadow-")
+        .or_else(|| slot_spec.strip_prefix("innerShadow-"))
+        && let Ok(idx) = idx_str.parse::<usize>()
+    {
+        let inner = slot_spec.starts_with("innerShadow-");
+        let want_kind = if inner { "inner-shadow" } else { "shadow" };
+        let mut effects: Vec<Effect> = slot
+            .get("effects")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_else(|| target_node.effects.to_vec());
+        let matching: Vec<usize> = effects
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (e.kind == want_kind).then_some(i))
+            .collect();
+        // Outer shadows are stored bottom-to-top in Sketch and reversed on import.
+        let target_effect_idx = if inner {
+            matching.get(idx).copied()
+        } else {
+            matching.iter().rev().nth(idx).copied()
+        };
+        if let Some(ei) = target_effect_idx {
+            effects[ei].color = css_color;
+            effects[ei].opacity = alpha;
+            slot.insert(
+                "effects".into(),
+                serde_json::to_value(&effects).map_err(|e| Error::MalformedJson(e.to_string()))?,
+            );
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if matches!(slot_spec, "text" | "textColor") && target_node.kind == "text" {
+        let mut fills: Vec<Paint> = slot
+            .get("fills")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_else(|| target_node.fills.to_vec());
+        if let Some(paint) = fills.iter_mut().find(|p| p.kind == "solid") {
+            paint.color = css_color.clone();
+            paint.opacity = alpha;
+        } else {
+            let mut paint = blank_paint("solid");
+            paint.color = css_color.clone();
+            paint.opacity = alpha;
+            fills.push(paint);
+        }
+        slot.insert(
+            "fills".into(),
+            serde_json::to_value(&fills).map_err(|e| Error::MalformedJson(e.to_string()))?,
+        );
+        if !target_node.text_runs.is_empty() || slot.contains_key("textRuns") {
+            let mut runs: Vec<crate::font::TextRun> = slot
+                .get("textRuns")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_else(|| target_node.text_runs.to_vec());
+            let run_color = gradient_stop_color(color_val, color_space);
+            for run in &mut runs {
+                run.color = Some(run_color.clone());
+            }
+            slot.insert(
+                "textRuns".into(),
+                serde_json::to_value(&runs).map_err(|e| Error::MalformedJson(e.to_string()))?,
+            );
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub(super) fn valid_stale_sketch_override_payload(native_field: &str, value: &Value) -> bool {
     match native_field {
         "stringValue" | "symbolID" | "textStyle" | "flowDestination" => value.is_string(),
@@ -373,12 +513,14 @@ pub(super) fn valid_stale_sketch_override_payload(native_field: &str, value: &Va
         "canOverride" => value.is_boolean(),
         "layerStyle" => value.is_string() || is_layer_style_dict(value),
         "image" => {
-            value.as_str().is_some_and(|s| s.starts_with("data:image/"))
+            value.is_null()
+                || value
+                    .as_str()
+                    .is_some_and(|s| s.is_empty() || s.starts_with("data:image/"))
                 || value.get("_class").and_then(Value::as_str) == Some("MSJSONFileReference")
+                || value.get("_ref").and_then(Value::as_str).is_some()
         }
-        field if field == "tintColor" || field.starts_with("color:") => {
-            value.get("_class").and_then(Value::as_str) == Some("color")
-        }
+        field if field == "tintColor" || field.starts_with("color:") => is_sketch_color_dict(value),
         _ => false,
     }
 }
@@ -669,7 +811,11 @@ pub(super) fn node_location(document: &Document, id: &str) -> String {
     node_location_in(document, &node_parents(document), id)
 }
 
-pub(super) fn node_location_in(document: &Document, parent: &BTreeMap<String, String>, id: &str) -> String {
+pub(super) fn node_location_in(
+    document: &Document,
+    parent: &BTreeMap<String, String>,
+    id: &str,
+) -> String {
     let mut names = Vec::new();
     let mut cursor = Some(id.to_owned());
     let mut guard = 0usize;
@@ -987,6 +1133,13 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                     .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
             })
         });
+    let color_space = document
+        .color_management
+        .as_ref()
+        .map(|settings| settings.document_space)
+        .unwrap_or(ColorSpace::Srgb);
+    let mut retained_official_warnings: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
@@ -1008,6 +1161,9 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                     .entry(node.id.clone())
                     .or_default()
                     .push(entry.clone());
+                if entry["retainedOfficialOverride"] == true {
+                    continue;
+                }
                 if entry["missingLocalSwap"] == true
                     && let Some(symbol) = entry["value"].as_str()
                 {
@@ -1104,7 +1260,16 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                         continue;
                     }
                 };
-                match native_field {
+                let effective_field = if native_field == "stringValue"
+                    && value.is_string()
+                    && node.bindings.contains_key("sketchLegacyOverrides")
+                    && target_node.instance.is_some()
+                {
+                    "symbolID"
+                } else {
+                    native_field
+                };
+                match effective_field {
                     "stringValue" if value.is_string() => {
                         push_override(&mut overrides, key, "text".into(), value.clone())?;
                     }
@@ -1202,10 +1367,44 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                             .map_err(|e| Error::MalformedJson(e.to_string()))?;
                         push_override(&mut overrides, key, "fills".into(), fills_json)?;
                     }
+                    "image"
+                        if value.is_null()
+                            || value.as_str() == Some("")
+                            || value.get("_class").and_then(Value::as_str)
+                                == Some("MSJSONFileReference")
+                            || value.get("_ref").and_then(Value::as_str).is_some() =>
+                    {
+                        stale_by_instance
+                            .entry(node.id.clone())
+                            .or_default()
+                            .push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": raw_override_name,
+                                "value": value,
+                                "retainedOfficialOverride": true,
+                            }));
+                        retained_official_warnings.insert(
+                            "Sketch: unresolved or unsupported image override retained as source metadata."
+                                .into(),
+                        );
+                    }
+                    "layerStyle" | "textStyle" if value.as_str() == Some("") => {
+                        // Sketch represents "No Style" (clearing a shared style
+                        // override back to local/default style) as an empty string `""`.
+                        stale_by_instance
+                            .entry(node.id.clone())
+                            .or_default()
+                            .push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": raw_override_name,
+                                "value": "",
+                                "retainedOfficialOverride": true,
+                            }));
+                    }
                     "layerStyle" | "textStyle" if value.is_string() => {
                         let (field, mapped) = shared_style_override(
                             document,
-                            native_field,
+                            effective_field,
                             value.as_str().unwrap_or_default(),
                             &node.name,
                             &node.id,
@@ -1218,6 +1417,58 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                         push_override(&mut overrides, key.clone(), "fills".into(), fills)?;
                         push_override(&mut overrides, key.clone(), "strokes".into(), strokes)?;
                         push_override(&mut overrides, key, "effects".into(), effects)?;
+                    }
+                    "flowDestination" if value.is_string() => {
+                        stale_by_instance
+                            .entry(node.id.clone())
+                            .or_default()
+                            .push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": raw_override_name,
+                                "value": value,
+                                "retainedOfficialOverride": true,
+                            }));
+                        retained_official_warnings.insert(
+                            "Sketch: flowDestination symbol override retained for export; interactive override playback is not modeled."
+                                .into(),
+                        );
+                    }
+                    "tintColor" if is_sketch_color_dict(value) => {
+                        stale_by_instance
+                            .entry(node.id.clone())
+                            .or_default()
+                            .push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": raw_override_name,
+                                "value": value,
+                                "retainedOfficialOverride": true,
+                            }));
+                        retained_official_warnings.insert(
+                            "Sketch: tintColor symbol override retained for export.".into(),
+                        );
+                    }
+                    field if field.starts_with("color:") && is_sketch_color_dict(value) => {
+                        if !apply_sketch_color_override(
+                            &mut overrides,
+                            &key,
+                            target_node,
+                            field,
+                            value,
+                            color_space,
+                        )? {
+                            stale_by_instance
+                                .entry(node.id.clone())
+                                .or_default()
+                                .push(json!({
+                                    "_class": "overrideValue",
+                                    "overrideName": raw_override_name,
+                                    "value": value,
+                                    "retainedOfficialOverride": true,
+                                }));
+                            retained_official_warnings.insert(
+                                "Sketch: color symbol override retained for export.".into(),
+                            );
+                        }
                     }
                     _ => {
                         return Err(Error::Unsupported(format!(
@@ -1261,6 +1512,9 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
         warnings.push(format!(
             "Sketch nested replacement {symbol} is missing. The original symbol is used and the override retained for export."
         ));
+    }
+    for warning in retained_official_warnings {
+        warnings.push(warning);
     }
     Ok(warnings)
 }
@@ -1459,6 +1713,22 @@ pub(super) fn import_sketch_source_parts_inner(
 pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     let stale_override_warnings = admit_sketch_symbols(&mut document)?;
     let mut warnings = std::collections::BTreeSet::new();
+    if promote_extended_srgb_color_management(&mut document) {
+        warnings.insert(extended_fills::NOTICE.to_owned());
+    }
+    if let Some(system) = document.design_system.as_mut()
+        && let Some(unsupported) = system
+            .sketch_containers
+            .remove("sketchUnsupportedImageAssets")
+        && unsupported
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    {
+        warnings.insert(
+            "Sketch: unsupported embedded image asset format (e.g. SVG/HEIC/unreadable PDF) was omitted instead of emitting an invalid data URI."
+                .to_owned(),
+        );
+    }
     if document.nodes.values().any(|n| {
         n.bindings
             .keys()
@@ -1814,15 +2084,33 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             }
         }
         for node in document.nodes.values_mut() {
-            if let Some(id) = node.style_refs.get("sketchSharedStyleID").cloned() {
-                let id = system
+            if let Some(raw_id) = node.style_refs.get("sketchSharedStyleID").cloned() {
+                let mapped_id = system
                     .sketch_containers
                     .get("sharedStyleIds")
-                    .and_then(|ids| ids.get(&id))
+                    .and_then(|ids| ids.get(&raw_id))
                     .and_then(Value::as_str)
-                    .unwrap_or(&id)
-                    .to_owned();
-                if let Some(shared) = system.styles.get(&id) {
+                    .unwrap_or(&raw_id);
+                let resolved_id = if system.styles.contains_key(mapped_id) {
+                    Some(mapped_id.to_owned())
+                } else if let Some((key, _)) = system
+                    .styles
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(mapped_id))
+                {
+                    Some(key.clone())
+                } else {
+                    system
+                        .sketch_containers
+                        .get("sketchStyleAliases")
+                        .and_then(|aliases| aliases.get(&mapped_id.to_ascii_uppercase()))
+                        .and_then(Value::as_str)
+                        .filter(|alias| system.styles.contains_key(*alias))
+                        .map(str::to_owned)
+                };
+                if let Some(id) = resolved_id
+                    && let Some(shared) = system.styles.get(&id)
+                {
                     let field = if shared.kind == "text" {
                         "textStyle"
                     } else {
