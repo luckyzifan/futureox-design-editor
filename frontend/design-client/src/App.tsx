@@ -2821,6 +2821,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-density={adaptivePanels.density}
       data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-ui-mode={uiMode}
+      data-dev-mode={uiMode === 'figma' ? (figmaDev ? 'on' : 'off') : undefined}
       data-cpu-only={desktop?.renderPolicy?.cpuOnly || renderExecutionPolicy.cpuOnly ? 'true' : undefined}
       data-sketch-assets={sketchComponentsVisible ? '' : undefined}
       data-document-chooser={documentChooserActive || undefined}

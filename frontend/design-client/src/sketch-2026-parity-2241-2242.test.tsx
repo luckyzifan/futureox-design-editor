@@ -414,7 +414,9 @@ describe('#2241 — Sketch 2026.4.1 Selective Paste (14 Ops), ⌥⌘V / ⌃⌥�
       editor.select([src.id])
       const ctx = { profile: 'sketch-like' as const, platform: 'mac' as const, desktop: true, uiMode: 'sketch' as const }
       const menuCommands = canvasContextItems(editor, ctx, 'sketch', 'canvas').map(i => i.command)
-      expect(menuCommands).toContain('paste-to-replace')
+      // Sketch's Paste menu keeps its native operations; Figma's Paste to
+      // replace stays available from the command bar and native Edit menu.
+      expect(menuCommands).not.toContain('paste-to-replace')
       expect(menuCommands).toContain('paste-as-rich-text')
       expect(menuCommands).toContain('paste-properties-with-corners')
       expect(menuCommands).toContain('duplicate-without-interactions')

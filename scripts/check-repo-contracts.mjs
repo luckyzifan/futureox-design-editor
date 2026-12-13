@@ -235,6 +235,19 @@ export function checkRepoContracts(repoRoot) {
     const dependencies = kernel.split(/^\[/m).find(section => section.startsWith('dependencies]')) ?? ''
     if (!/^moxcms\.workspace\s*=\s*true\s*(?:#.*)?$/m.test(dependencies))
       add('vendored-icc-dependency', kernelManifest, 'The kernel must inherit the workspace moxcms path')
+    // A direct path dependency stops Cargo from substituting a registry copy,
+    // but `[patch.crates-io]` can still hide a version drift until a resolver
+    // change. Prove the committed lock has exactly one moxcms: the path copy.
+    const lockFile = 'design-studio/Cargo.lock'
+    if (existsSync(path.join(root, lockFile)) && existsSync(vendorManifest)) {
+      const lock = readFileSync(path.join(root, lockFile), 'utf8')
+      const packages = [...lock.matchAll(/\[\[package\]\]\nname = "moxcms"\nversion = "([^"]+)"([\s\S]*?)(?=\n\[\[package\]\]|\s*$)/g)]
+      const vendorVersion = readFileSync(vendorManifest, 'utf8').match(/^version = "([^"]+)"/m)?.[1]
+      if (packages.length !== 1 || packages[0][2].includes('source = "registry+'))
+        add('vendored-icc-dependency', lockFile, 'Cargo.lock must resolve exactly one path moxcms, never a registry copy')
+      else if (vendorVersion && packages[0][1] !== vendorVersion)
+        add('vendored-icc-dependency', lockFile, `Cargo.lock moxcms ${packages[0][1]} does not match vendor ${vendorVersion}`)
+    }
   }
 
   // 12. Documentation hygiene: no corrupted control characters in Markdown and

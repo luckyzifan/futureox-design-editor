@@ -84,6 +84,17 @@ export function validMakeGridOptions(target: MakeGridTarget, options: MakeGridOp
     rows * columns <= MAX_GRID_CELLS && Number.isFinite(gapX) && gapX >= 0 && Number.isFinite(gapY) && gapY >= 0
 }
 
+/** Canvas handles adjust the live preview only; the document is untouched
+ * until the panel's Finish action commits the single undo step. */
+export function adjustMakeGridPreview(editor: Editor, next: MakeGridOptions): boolean {
+  const current = getMakeGridPreview(editor)
+  if (!current || !makeGridTargetIsCurrent(editor, current.target) || !validMakeGridOptions(current.target, next)) return false
+  if (current.options.rows === next.rows && current.options.columns === next.columns &&
+      current.options.gapX === next.gapX && current.options.gapY === next.gapY) return true
+  setMakeGridPreview(editor, { target: current.target, options: { ...next } })
+  return true
+}
+
 export function applySketchGrid(editor: Editor, target: MakeGridTarget, options: MakeGridOptions) {
   if (!makeGridTargetIsCurrent(editor, target) || !validMakeGridOptions(target, options)) return
   const { cells, template, originX, originY, cellWidth, cellHeight } = target.source

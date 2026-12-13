@@ -4,8 +4,8 @@ import type { UiMode } from '../../interface-preference'
 import { apply, bounds, multiply } from '../../geometry'
 import { selectionSizePillLayout } from '../../selection-size-label'
 import { measurementTicks, SPACING_RED, type MeasurementAxis } from '../../canvas-measurements'
-import { SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
-import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from '../../page-frame-chrome'
+import { COMPONENT_PURPLE, SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
+import { MASK_OUTLINE_GREEN } from '../../page-frame-chrome'
 import { CanvasLabels, type CanvasLabel } from './canvas-labels'
 
 /** Move alignment guide. The DOM path and the GPU overlay both use this hex. */
@@ -13,11 +13,11 @@ export const ALIGNMENT_GUIDE = '#ed6996'
 
 export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:number }
 export type SelectionMemberOverlay = { corners: Point[]; reference?: boolean }
-export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; chrome?: 'component-set' | 'mask'; members?: SelectionMemberOverlay[] }; pixelGrid: boolean
+export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; chrome?: 'component-set' | 'mask'; accent?: 'component'; members?: SelectionMemberOverlay[] }; pixelGrid: boolean
   guides?: readonly CanvasGuide[]; crispMeasurements?: boolean
   labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
 const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
-  alignmentGuide = srgbUnit(ALIGNMENT_GUIDE), componentPurple = srgbUnit(COMPONENT_SET_PURPLE), maskGreen = srgbUnit(MASK_OUTLINE_GREEN)
+  alignmentGuide = srgbUnit(ALIGNMENT_GUIDE), componentPurple = srgbUnit(COMPONENT_PURPLE), maskGreen = srgbUnit(MASK_OUTLINE_GREEN)
 
 export function translateOverlay(overlay: CanvasOverlay, offsets: Map<string, Point>): CanvasOverlay {
   const offset = (owners?: string[]) => owners?.map(id=>offsets.get(id)).find(Boolean) || {x:0,y:0}
@@ -316,8 +316,9 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
     const points = overlay.selection.corners.map(p => ({ x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }))
     const sketch = overlay.selection.uiMode === 'sketch'
     const chrome = overlay.selection.chrome
-    const memberColor = sketch ? sketchAccent : blue
-    const stroke = chrome === 'component-set' ? componentPurple : chrome === 'mask' ? maskGreen : memberColor
+    const component = overlay.selection.accent === 'component'
+    const memberColor = sketch ? sketchAccent : component ? componentPurple : blue
+    const stroke = component || chrome === 'component-set' ? componentPurple : chrome === 'mask' ? maskGreen : memberColor
     const handleStroke = sketch ? handleBorder : stroke
     if (overlay.selection.members?.length) {
       for (const member of overlay.selection.members) {

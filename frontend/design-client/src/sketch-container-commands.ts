@@ -55,6 +55,17 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   const ids = roots.filter(id => typeOf(doc.nodes[id]) !== target)
   if (!ids.length) return
   const en = locale === 'en'
+  // A plain group's fill stack is its tint stack. A frame would silently treat
+  // those paints as its own background, changing the composited result and
+  // losing the Sketch tint semantics. Fail closed until the person removes or
+  // records the tint intent explicitly.
+  if (target !== 'group' && ids.some(id => doc.nodes[id].kind === 'group' &&
+      doc.nodes[id].fills.some(paint => paint.visible && paint.opacity > 0))) {
+    editor.notify(en
+      ? 'Remove the group tints before converting this group to a frame.'
+      : '请先移除编组色调，再将编组转换为画框。')
+    return
+  }
   const stacks = ids.filter(id => {
     const mode = doc.nodes[id].layout?.mode
     return mode === 'horizontal' || mode === 'vertical'
@@ -168,6 +179,7 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
     if (!canChangeSketchContainer(doc, n, parentNode, 'frame')) return
     const flags = readLayerFlags(doc, n)
     if (!flags || n.layout?.mode === 'grid' ||
+        n.fills.some(paint => paint.visible && paint.opacity > 0) ||
         (hasSketchSmartLayout(doc, n) && readSketchSmartLayoutDirection(doc, n) === 'none')) return
     flagsById.set(id, flags)
     convertible.push(id)

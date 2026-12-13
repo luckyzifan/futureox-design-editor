@@ -294,7 +294,7 @@ const contextOrder: EditorCommand[] = [
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete',
-  'copy-as-svg', 'copy-as-png', 'paste-over-selection', 'paste-to-replace', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
+  'copy-as-svg', 'copy-as-png', 'paste-over-selection', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
   'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
   'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
   'select-all', 'select-children', 'select-parent', 'select-matching',

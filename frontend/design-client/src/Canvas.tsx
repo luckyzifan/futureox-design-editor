@@ -23,8 +23,10 @@ import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPath
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 
 import { sketchLayoutShown } from './sketch-canvas-grids'
-import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
+import { componentChromeNode, componentChromeSelection } from './component-chrome'
+import { componentDragSnapshot, endComponentDrag, moveComponentDrag, subscribeComponentDrag } from './component-drag'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
@@ -232,7 +234,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder } = useInterfacePreferences()
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
-  const selectionColor = selectionStroke(uiMode)
+  const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
+  const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => state.doc.nodes[id]))
+  const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
   const devMode = useFigmaDevMode()
   const devInspect = devMode && uiMode === 'figma'
   useEffect(() => {
@@ -1897,11 +1901,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const chromeSelected = useMemo(() => chromeScene === currentScene ? selected : chromeScene.selected(selectionFeedback.ids),
     [chromeScene, currentScene, selected, selectionFeedback.ids])
   const soleChrome = chromeSelected.length === 1 ? chromeDocument.nodes[chromeSelected[0].id] : undefined
+  const chromeComponentSelection = componentChromeSelection(uiMode, chromeSelected.map(entry => chromeDocument.nodes[entry.id]))
   const componentSetSelection = uiMode === 'figma' && !!soleChrome?.componentSet
-  const maskSelection = uiMode === 'figma' && !!soleChrome?.mask && !componentSetSelection
-  const selectionAccent = componentSetSelection ? COMPONENT_SET_PURPLE : maskSelection ? MASK_OUTLINE_GREEN : selectionColor
+  const maskSelection = uiMode === 'figma' && !!soleChrome?.mask && !componentSetSelection && !chromeComponentSelection
+  const selectionAccent = componentSetSelection || componentSelection ? COMPONENT_SET_PURPLE : maskSelection ? MASK_OUTLINE_GREEN : selectionColor
   const selectionDash = componentSetSelection ? '6 4' : maskSelection ? '4 3' : undefined
   const selectionChromeKind = componentSetSelection ? 'component-set' : maskSelection ? 'mask' : undefined
+  const componentDrop = !devInspect && componentDrag?.point && componentDrag.session === editor.sessionGeneration &&
+    componentDrag.documentId === state.doc.id && componentDrag.page === state.page &&
+    state.doc.nodes[componentDrag.componentId]?.component
+    ? state.doc.nodes[componentDrag.componentId] : undefined
   const chromeLooseSelectionBox = useMemo(() => chromeDocument === state.doc
     ? looseSelectionBox : unionBounds(chromeSelected.map(e => e.bounds)),
     [chromeDocument, state.doc, looseSelectionBox, chromeSelected])
@@ -5544,6 +5553,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (current()) editor.notify(String(error))
     } finally {
       unsubscribe()
+      endComponentDrag()
     }
   }
   const penMatrix = pen?.id ? worldMatrix(state.doc, pen.id) : identity()
@@ -5728,7 +5738,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (draft?.pointerId === e.pointerId && !recoverMouseCapture(e, draft))
           cancelCapturedDrag(draft, ActionReason.lostCapture)
       }}
-      onDragOver={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        e.preventDefault()
+        if (devInspect || !e.dataTransfer.types.includes('application/x-forma-component')) return
+        moveComponentDrag(world(e))
+      }}
+      onDragLeave={(e) => {
+        const next = e.relatedTarget
+        if (next instanceof Node && e.currentTarget.contains(next)) return
+        moveComponentDrag(null)
+      }}
       onDrop={drop}
       onContextMenu={e => {
         if (!host.current?.contains(e.target as Node)) return
@@ -6324,6 +6343,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             Keep it above tiles and responsive while that result refines. */}
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
+          {componentDrop && componentDrag?.point && <g data-testid="component-drop-preview" pointerEvents="none" transform={`translate(${componentDrag.point.x} ${componentDrag.point.y})`}>
+            <rect width={componentDrop.width} height={componentDrop.height} fill={`color-mix(in srgb, ${COMPONENT_PURPLE} 10%, transparent)`}
+              stroke={COMPONENT_PURPLE} strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} vectorEffect="non-scaling-stroke" />
+          </g>}
           {checkVisual?.base === state.doc && [...checkVisual.ids].map(id => {
             const entry = chromeScene.entry(id)
             const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
@@ -6332,7 +6355,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               fill="none" stroke={HOVER_BLUE} strokeWidth={2} vectorEffect="non-scaling-stroke" /> : null
           })}
           {selectionChromeOn && (
-            <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined} data-selection-count={chromeSelected.length}>
+            <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined}
+              data-selection-count={chromeSelected.length} data-selection-accent={chromeComponentSelection ? 'component' : undefined}>
               {uiMode === 'sketch' && chromeDocument === state.doc && state.sketchColorHover?.map(id => {
                 const entry = chromeScene.entry(id)
                 const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
@@ -6441,7 +6465,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
               </g>)}
               {zoom <= 16 && showTransformHandles && <SelectionScaleHandles handles={drawnHandles}
-                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity} accent={selectionDash ? selectionAccent : undefined}
+                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity}
+                accent={selectionDash || chromeComponentSelection ? selectionAccent : undefined}
                 onResize={(event, index) => {
                   event.stopPropagation()
                   start(event, 'resize', index)
@@ -6482,7 +6507,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 const pill = uiMode === 'figma'
                   ? selectionSizePillLayout(spatialOutline ?? drawnCorners, chromeSelectionBox)
                   : { anchor: { x: chromeSelectionBox.x + chromeSelectionBox.width / 2, y: chromeSelectionBox.y + chromeSelectionBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
-                return <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent" chipFill={selectionAccent}
+                return <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered
+                  tone={chromeComponentSelection ? 'component' : 'accent'} chipFill={selectionAccent}
                   x={pill.anchor.x}
                   y={pill.anchor.y + pill.offsetY / zoom}
                   rotateOrigin={pill.angle !== 0 ? pill.anchor : undefined}

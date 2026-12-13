@@ -1,6 +1,8 @@
 import type { UiMode } from './interface-preference'
 
 export const SELECTION_BLUE = '#4597f7'
+/** Figma component, component-set, and instance canvas chrome. */
+export const COMPONENT_PURPLE = '#9747ff'
 // Sketch 2026.4 light appearance. Keep Figma selection colors independent.
 export const SKETCH_SELECTION = '#595bff'
 export const SKETCH_HANDLE_BORDER = '#ffffff'
