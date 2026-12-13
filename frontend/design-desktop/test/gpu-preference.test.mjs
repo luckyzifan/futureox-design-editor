@@ -113,6 +113,20 @@ test('GPU policy is selected before readiness and GPU steering stays out of the 
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
 })
 
+test('main forwards the same host adapter choice to the renderer for requestAdapter', async () => {
+  const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  // The renderer's canvas requestAdapter preference follows the one host
+  // adapter choice; an unnamed host (auto) forwards nothing so Chromium's own
+  // adapter selection applies there too, and a strict CPU launch never
+  // requests an adapter.
+  assert.match(main, /\.\.\.\(gpuPreference === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-adapter-preference=\$\{gpuPreference\}`\]\)/)
+  assert.ok(
+    main.indexOf('const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)') <
+    main.indexOf('--core-gpu-adapter-preference='),
+    'The adapter preference must derive from the launch-time host choice',
+  )
+})
+
 test('Windows defaults to four minutes and the other platforms retain two minutes', () => {
   assert.equal(DEFAULT_NATIVE_RENDER_TIMEOUT_MS, 120_000)
   assert.equal(MIN_NATIVE_RENDER_TIMEOUT_MS, 10_000)

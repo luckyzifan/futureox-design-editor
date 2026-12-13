@@ -24,6 +24,16 @@ if (gpuColdStartArguments.length) {
   gpuColdStartFallbackMs = Number(raw)
   if (!Number.isSafeInteger(gpuColdStartFallbackMs) || String(gpuColdStartFallbackMs) !== raw || gpuColdStartFallbackMs < 1000 || gpuColdStartFallbackMs > 29000) throw invalid()
 }
+// Sandboxed preload accepts the same finite adapter choices as the host.
+const gpuAdapterPrefix = '--core-gpu-adapter-preference='
+const gpuAdapterArguments = process.argv.filter(value => value === '--core-gpu-adapter-preference' || value.startsWith(gpuAdapterPrefix))
+let gpuAdapterPreference
+if (gpuAdapterArguments.length) {
+  const raw = gpuAdapterArguments[0].slice(gpuAdapterPrefix.length)
+  if (gpuAdapterArguments.length !== 1 || (raw !== 'auto' && raw !== 'integrated' && raw !== 'discrete'))
+    throw new TypeError('--core-gpu-adapter-preference must occur once with auto, integrated or discrete')
+  if (raw !== 'auto') gpuAdapterPreference = raw
+}
 function exactBareHostSwitch(flag) {
   const matches = process.argv.filter(value => value === flag || value.startsWith(`${flag}=`))
   if (matches.length > 1 || (matches.length === 1 && matches[0] !== flag))
@@ -353,6 +363,7 @@ contextBridge.exposeInMainWorld(
       ...(displayDither ? { displayDither: true } : {}),
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+      ...(gpuAdapterPreference === undefined ? {} : { gpuAdapterPreference }),
     }),
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.

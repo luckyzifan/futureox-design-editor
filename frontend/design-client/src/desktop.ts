@@ -520,6 +520,7 @@ export interface DesktopBridge {
       colorDepth?: number
     }>
     gpuWorkingBudgetMiB?: number
+    gpuAdapterPreference?: 'integrated' | 'discrete'
     /** Optional host-owned ceiling (1..16) for lazy CPU tile pool workers. */
     cpuTileWorkers?: number
   }>

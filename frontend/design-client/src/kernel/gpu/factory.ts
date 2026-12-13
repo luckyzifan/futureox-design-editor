@@ -4,7 +4,7 @@ import { GpuRenderer } from './renderer'
 import { WebGpuDriver } from './webgpu'
 import { WebGlDriver } from './webgl'
 import { figma_unpremultiply_rgba8 } from '../../generated/design-kernel/design_kernel'
-import { validGpuWorkingBudgetMiB } from '../render-policy'
+import { type GpuAdapterPreference, validGpuAdapterPreference, validGpuWorkingBudgetMiB } from '../render-policy'
 export async function createGpu(
   backend: 'webgpu' | 'webgl2',
   optimized = true,
@@ -18,12 +18,15 @@ export async function createGpu(
   displayMath = false,
   gpuWorkingBudgetMiB?: number,
   displayDither = false,
+  gpuAdapterPreference?: GpuAdapterPreference,
 ) {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
     throw Error('Invalid GPU working budget')
+  if (gpuAdapterPreference !== undefined && !validGpuAdapterPreference(gpuAdapterPreference))
+    throw Error('Invalid GPU adapter preference')
   return new GpuRenderer(
     backend === 'webgpu'
-      ? await WebGpuDriver.create(floating, hdr, !!color, optimized, displayMath, gpuWorkingBudgetMiB)
+      ? await WebGpuDriver.create(floating, hdr, !!color, optimized, displayMath, gpuWorkingBudgetMiB, gpuAdapterPreference)
       : new WebGlDriver(floating, !!color, optimized, displayDither === true),
     optimized,
     solidBatch && !floating,

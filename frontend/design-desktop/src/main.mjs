@@ -1976,6 +1976,7 @@ async function buildWindow() {
       additionalArguments: [
         `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
+        ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
         ...displayCapabilityArguments(screen.getPrimaryDisplay()),

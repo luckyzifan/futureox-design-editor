@@ -15,11 +15,23 @@ export type RenderPolicy = Readonly<{ cpuOnly: boolean; hdrCompositing: boolean;
   /** Host launch bit for 8-bit display dithering. Presentation only: the WebGL
    * compositor confines it to the final canvas present, so exports and readbacks
    * stay byte-identical. Absent means the historical no-dither behavior. */
-  displayDither?: boolean }>
+  displayDither?: boolean
+  gpuAdapterPreference?: 'integrated' | 'discrete' }>
 /** Explicit host admission budget, not preallocation or an adapter-memory
  * query. Never derive it from documents or individual render requests. */
 export function validGpuWorkingBudgetMiB(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= 4096
+}
+export type GpuAdapterPreference = 'auto' | 'integrated' | 'discrete'
+export function validGpuAdapterPreference(value: unknown): value is GpuAdapterPreference {
+  return value === 'auto' || value === 'integrated' || value === 'discrete'
+}
+
+/** Only a host-selected adapter preference overrides Chromium's default. */
+export function adapterPowerPreference(preference: unknown): 'low-power' | 'high-performance' | undefined {
+  if (preference === 'integrated') return 'low-power'
+  if (preference === 'discrete') return 'high-performance'
+  return undefined
 }
 export type RenderBackend = 'auto' | 'webgpu' | 'webgl2' | 'cpu'
 export type DisplayRenderRequest = {
@@ -104,12 +116,15 @@ export function prefersNativeBackend(preference: unknown): preference is NativeB
 }
 
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
-  desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false): RenderPolicy {
+  desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false, gpuAdapterPreference?: GpuAdapterPreference): RenderPolicy {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
     throw Error('Invalid GPU working budget; expected an integer from 256 to 4096 MiB')
+  if (gpuAdapterPreference !== undefined && !validGpuAdapterPreference(gpuAdapterPreference))
+    throw Error('Invalid GPU adapter preference; expected auto, integrated or discrete')
   return Object.freeze({ cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
     ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
-    ...(displayDither ? { displayDither: true } : {}) })
+    ...(displayDither ? { displayDither: true } : {}),
+    ...(gpuAdapterPreference && gpuAdapterPreference !== 'auto' ? { gpuAdapterPreference } : {}) })
 }
 
 // Older/malformed desktop bridges fail safely; ordinary web use still defaults
@@ -123,13 +138,14 @@ export function hostRenderPolicy(
   desktopDisplay = false,
   gpuWorkingBudgetMiB?: number,
   displayDither = false,
+  gpuAdapterPreference?: GpuAdapterPreference,
 ): RenderPolicy {
   // Desktop continues to require complete effects/correlated coverage. Its
   // optional screen-density/arithmetic capability is a separate launch bit;
   // it must not inherit the browser's effect-skipping policy.
   return createRenderPolicy(desktopPresent && cpuOnly !== false, hdrCompositing, imageMips, imageAtlas, desktopPresent,
     desktopPresent && desktopDisplay, desktopPresent ? gpuWorkingBudgetMiB : undefined,
-    desktopPresent && displayDither === true)
+    desktopPresent && displayDither === true, desktopPresent ? gpuAdapterPreference : undefined)
 }
 
 export function effectiveBackend(
@@ -197,11 +213,15 @@ export function pinRenderPolicy(current: RenderPolicy | undefined, incoming: unk
     throw Error('Invalid GPU working budget in render execution policy')
   const gpuWorkingBudgetMiB = budgetRaw as number | undefined
   const displayDither = (incoming as { displayDither?: unknown }).displayDither === true
+  const adapterRaw = (incoming as { gpuAdapterPreference?: unknown }).gpuAdapterPreference
+  if (adapterRaw !== undefined && !validGpuAdapterPreference(adapterRaw))
+    throw Error('Invalid GPU adapter preference in render execution policy')
+  const gpuAdapterPreference = adapterRaw === 'auto' ? undefined : adapterRaw
   if (current && (current.cpuOnly !== cpuOnly || current.hdrCompositing !== hdrCompositing ||
       current.imageMips !== imageMips || current.imageAtlas !== imageAtlas || current.desktopFullMath !== desktopFullMath ||
       current.desktopDisplay !== desktopDisplay || current.gpuWorkingBudgetMiB !== gpuWorkingBudgetMiB ||
-      (current.displayDither === true) !== displayDither))
+      (current.displayDither === true) !== displayDither || current.gpuAdapterPreference !== gpuAdapterPreference))
     throw new Error('Render execution policy cannot change within a worker')
   return current ?? createRenderPolicy(cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
-    gpuWorkingBudgetMiB, displayDither)
+    gpuWorkingBudgetMiB, displayDither, gpuAdapterPreference)
 }

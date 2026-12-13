@@ -26,7 +26,7 @@ export function SketchReadOnlyPreview({ result, revision = 0, firstPage = true }
         const { createGpu } = await import('./kernel/gpu/factory')
         if (!current) return
         gpu = await createGpu('webgpu', true, true, frame.scene.colorManagement, undefined, false,
-          !!frame.scene.colorManagement, false, false, false, gpuWorkingBudgetMiB)
+          !!frame.scene.colorManagement, false, false, false, gpuWorkingBudgetMiB, false, policy.gpuAdapterPreference)
         if (!current) return
         const rendered = await gpu.render(frame.scene)
         try {

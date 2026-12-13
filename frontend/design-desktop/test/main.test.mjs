@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, tileFrameBudget, customRendererRoot = false, displays, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, gpuPreference, tileFrameBudget, customRendererRoot = false, displays, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -23,6 +23,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     root,
     gpuWorkingBudget,
     gpuStartupMemory,
+    gpuPreference,
     tileFrameBudget,
     handlers: new Map(),
     open: [],
@@ -328,6 +329,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   source = source.replace("from './document-capacity.mjs'", `from ${JSON.stringify(new URL('../src/document-capacity.mjs', import.meta.url).href)}`)
   source = source.replace("from './gpu-working-budget.mjs'", `from ${JSON.stringify(new URL('../src/gpu-working-budget.mjs', import.meta.url).href)}`)
   source = source.replace('process.env.CORE_GPU_WORKING_BUDGET_MIB', `globalThis[${JSON.stringify(key)}].gpuWorkingBudget`)
+  source = source.replace('process.env.CORE_GPU_PREFERENCE', `globalThis[${JSON.stringify(key)}].gpuPreference`)
   source = source.replace('process.env.CORE_TILE_FRAME_BUDGET_MS', `globalThis[${JSON.stringify(key)}].tileFrameBudget`)
   source = source.replace('arch: process.arch, ...STARTUP_MEMORY', `arch: 'arm64', ...globalThis[${JSON.stringify(key)}].gpuStartupMemory`)
   source = source.replace("from './keyboard-shortcuts.mjs'", `from ${JSON.stringify(new URL('../src/keyboard-shortcuts.mjs', import.meta.url).href)}`)
@@ -433,6 +435,26 @@ test('host forwards a validated GPU working budget and leaves the lower-memory d
       const arguments_ = state.window.options.webPreferences.additionalArguments
       assert.deepEqual(arguments_.filter(value => value.startsWith('--core-gpu-working-budget-mib')), value === undefined || value === 'auto' ? [] : [`--core-gpu-working-budget-mib=${value}`])
       assert.equal(arguments_.includes('--core-cpu-only'), false)
+    } finally { await state.dispose() }
+  }
+})
+
+test('host forwards the adapter preference without overriding the other launch flags', async () => {
+  for (const [preference, gpuSwitch] of [
+    [undefined, undefined],
+    ['auto', undefined],
+    ['integrated', 'force_low_power_gpu'],
+    ['discrete', 'force_high_performance_gpu'],
+  ]) {
+    const state = await host({ gpuPreference: preference })
+    try {
+      const args = state.window.options.webPreferences.additionalArguments
+      assert.deepEqual(args.filter(arg => arg.startsWith('--core-gpu-adapter-preference=')),
+        gpuSwitch ? [`--core-gpu-adapter-preference=${preference}`] : [])
+      assert.deepEqual(state.electron.app.commandLine.switches
+        .map(([name]) => name)
+        .filter(name => name === 'force_low_power_gpu' || name === 'force_high_performance_gpu'),
+      gpuSwitch ? [gpuSwitch] : [])
     } finally { await state.dispose() }
   }
 })

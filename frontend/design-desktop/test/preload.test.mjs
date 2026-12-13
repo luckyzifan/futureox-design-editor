@@ -425,6 +425,24 @@ test('malformed or duplicate host GPU budget arguments reject before exposing a 
   assert.throws(() => load(['--core-gpu-working-budget-mib=256', '--core-gpu-working-budget-mib=4096']), /must occur once/)
 })
 
+test('host GPU adapter preference is immutable and rejects malformed launch values', () => {
+  for (const argv of [[], ['--core-gpu-adapter-preference=auto'], ['?gpuAdapterPreference=discrete']]) {
+    assert.equal(Object.hasOwn(load(argv).api.renderPolicy, 'gpuAdapterPreference'), false)
+  }
+  for (const preference of ['integrated', 'discrete']) {
+    const { api } = load([`--core-gpu-adapter-preference=${preference}`])
+    assert.equal(api.renderPolicy.gpuAdapterPreference, preference)
+    assert.equal(Object.isFrozen(api.renderPolicy), true)
+    assert.throws(() => { api.renderPolicy.gpuAdapterPreference = 'auto' }, TypeError)
+  }
+  for (const argv of [
+    ['--core-gpu-adapter-preference'],
+    ['--core-gpu-adapter-preference=high-performance'],
+    ['--core-gpu-adapter-preference= integrated'],
+    ['--core-gpu-adapter-preference=auto', '--core-gpu-adapter-preference=discrete'],
+  ]) assert.throws(() => load(argv), /core-gpu-adapter-preference must occur once/)
+})
+
 test('tile frame budget and display frequency stay outside the frozen render policy', () => {
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'tileFrameBudgetMs'), false)
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'displayFrequencyHz'), false)

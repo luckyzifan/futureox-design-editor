@@ -164,6 +164,7 @@ export const renderExecutionPolicy = hostRenderPolicy(
   // Presentation-only 8-bit dither, pinned from the immutable host bridge. Any
   // value other than `true` (absent on web/older bridges) stays off.
   desktopHost?.renderPolicy?.displayDither === true,
+  desktopHost?.renderPolicy?.gpuAdapterPreference,
 )
 // Tile schedule budgets are execution policy (host-owned, never renderer or
 // document derived). The desktop bridge supplies the window display's refresh

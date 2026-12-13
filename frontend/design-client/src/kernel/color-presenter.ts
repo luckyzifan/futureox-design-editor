@@ -1,3 +1,4 @@
+import { adapterPowerPreference, type GpuAdapterPreference } from './render-policy'
 /// <reference types="@webgpu/types" />
 import {
   color_encode_display,
@@ -76,10 +77,11 @@ export class ColorPresenter {
     )
     if (mismatch) throw new FloatDisplayError(`浏览器未接受浮点显示配置（${mismatch}）`, mismatch)
   }
-  static async create(canvas: HTMLCanvasElement, hdrCompositing = false) {
+  static async create(canvas: HTMLCanvasElement, hdrCompositing = false, gpuAdapterPreference?: GpuAdapterPreference) {
     if (!navigator.gpu)
       throw new FloatDisplayError('显示端无 WebGPU，使用 sRGB SDR 预览', 'webgpu-unavailable')
-    const adapter = await navigator.gpu.requestAdapter()
+    const powerPreference = adapterPowerPreference(gpuAdapterPreference)
+    const adapter = await navigator.gpu.requestAdapter(powerPreference === undefined ? undefined : { powerPreference })
     if (!adapter)
       throw new FloatDisplayError('显示端无 GPU 适配器，使用 sRGB SDR 预览', 'adapter-unavailable')
     const device = await adapter.requestDevice()

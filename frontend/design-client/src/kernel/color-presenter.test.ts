@@ -113,6 +113,23 @@ test('absent WebGPU or adapters report their own codes so the renderer can fall 
   await expect(ColorPresenter.create(fakeCanvas({}).canvas)).rejects.toMatchObject({ code: 'adapter-unavailable' })
 })
 
+test.each([
+  [undefined, undefined],
+  ['discrete', { powerPreference: 'high-performance' }],
+  ['integrated', { powerPreference: 'low-power' }],
+] as const)('requests the display adapter with the host preference %s', async (preference, options) => {
+  const { gpu } = fakeGpu()
+  const adapter = vi.spyOn(gpu, 'requestAdapter')
+  stubGpuGlobals(gpu)
+  vi.stubGlobal('window', {})
+  const presenter = await ColorPresenter.create(fakeCanvas({}).canvas, false, preference)
+  try {
+    expect(adapter).toHaveBeenCalledExactlyOnceWith(options)
+  } finally {
+    presenter.dispose()
+  }
+})
+
 test.each([false, true])('uploads the exact encoded view even when its backing buffer is shared (%s)', async shared => {
   const { gpu, writeTexture } = fakeGpu()
   stubGpuGlobals(gpu)

@@ -19,6 +19,7 @@ import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-
 import { isOptInFlagEnabled } from '../render-flag-policy'
 import { ReadbackStagingPool, type ReadbackStagingLease } from './readback-staging-pool'
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
+import { adapterPowerPreference, type GpuAdapterPreference } from '../render-policy'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
 import defaultVectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
@@ -789,20 +790,23 @@ private queuedNativeInteractionPresentation = false
     readonly certifiedFilter = managed,
     readonly displayMath = false,
     readonly displayBudgetBytes = displayTextureBudget(),
+    readonly gpuAdapterPreference?: GpuAdapterPreference,
   ) {}
   private get layerFormat(): ManagedLayerFormat {
     return selectManagedLayerFormat(this.managed, this.hdr, this.displayMath, this.displayHalfFloatEnabled)
   }
-  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false, gpuWorkingBudgetMiB?: number) {
+  static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false,
+    gpuWorkingBudgetMiB?: number, gpuAdapterPreference?: GpuAdapterPreference) {
     displayMath = displayMath && managed && !hdr
     const displayBudgetBytes = displayTextureBudget(gpuWorkingBudgetMiB)
-    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, displayBudgetBytes])
+    const preference = gpuAdapterPreference === 'auto' ? undefined : gpuAdapterPreference
+    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, displayBudgetBytes, preference])
     const revived = await WebGpuDriver.reviveParked(poolKey)
     if (revived) {
       revived.prefixEnabled = managed && certified && import.meta.env.VITE_DESIGN_EXACT_PREFIX !== '0'
       return revived
     }
-    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, displayBudgetBytes)
+    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, displayBudgetBytes, preference)
     try {
       await driver.initialize()
       if (driver.terminal) throw new Error('WebGPU 设备已丢失')
@@ -858,7 +862,9 @@ private queuedNativeInteractionPresentation = false
   }
   private async initialize() {
     if (!navigator.gpu) throw new Error('浏览器未提供 WebGPU')
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+    const powerPreference = adapterPowerPreference(this.gpuAdapterPreference)
+    const adapterOptions = powerPreference === undefined ? undefined : { powerPreference }
+    const adapter = await navigator.gpu.requestAdapter(adapterOptions)
       .catch(error => { throw new Error(`GPU_UNAVAILABLE: ${String(error)}`, { cause: error }) })
     if (!adapter) throw new Error('没有可用的 WebGPU 适配器')
     // Explicit profiling builds only; normal development/release builds do not
@@ -889,7 +895,7 @@ private queuedNativeInteractionPresentation = false
       // GPUAdapter is single-use on current Chromium. The same hardware class
       // supplies a presentation-only queue; all document pixel work stays on
       // this existing renderer and its unchanged working-resource budget.
-      const displayAdapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+      const displayAdapter=await navigator.gpu.requestAdapter(adapterOptions)
       if(!displayAdapter||displayAdapter.info.isFallbackAdapter)throw Error('Hardware presentation adapter unavailable')
       this.presentationDevice=await displayAdapter.requestDevice({requiredLimits:{maxTextureDimension2D:this.device.limits.maxTextureDimension2D}})
       this.presentationDevice.lost.then(info=>{
