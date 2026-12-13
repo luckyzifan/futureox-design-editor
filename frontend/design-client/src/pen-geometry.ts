@@ -1,4 +1,4 @@
-import { distance } from './geometry'
+import { cubicAt, distance } from './geometry'
 import { uid, type CurveMode, type Edge, type Network, type Point } from './model'
 import { splitEdge } from './vector'
 
@@ -180,14 +180,6 @@ function nearestVertex(network: Network, point: Point, limit: number) {
     if (delta <= bestDistance) { best = vertex; bestDistance = delta }
   }
   return best
-}
-
-function cubicAt(a: Point, b: Point, c: Point, d: Point, t: number): Point {
-  const s = 1 - t
-  return {
-    x: s * s * s * a.x + 3 * s * s * t * b.x + 3 * s * t * t * c.x + t * t * t * d.x,
-    y: s * s * s * a.y + 3 * s * s * t * b.y + 3 * s * t * t * c.y + t * t * t * d.y,
-  }
 }
 
 export function penSegmentHit(network: Network, point: Point, limit: number): { edgeId: string; t: number } | null {

@@ -2,13 +2,14 @@
 // certificate through environment variables; without one the result is
 // explicitly unsigned and nothing claims otherwise. Every signature this module
 // reports was verified with `signtool verify /pa`.
-import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseKeyValueArgs } from './lib/cli-args.mjs'
+import { sha256File } from './lib/hash-file.mjs'
 
 export const DEFAULT_TIMESTAMP_URL = 'http://timestamp.digicert.com'
 
@@ -74,16 +75,6 @@ export function findSigntool({ env = process.env, platform = process.platform } 
   throw new Error('signtool.exe is unavailable; install the Windows SDK or set SIGNTOOL')
 }
 
-function digest(file) {
-  const hash = createHash('sha256')
-  return new Promise((resolve, reject) => {
-    const stream = createReadStream(file)
-    stream.on('error', reject)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex')))
-  })
-}
-
 const defaultRun = (command, args) => spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 600000 })
 
 /**
@@ -110,7 +101,7 @@ async function signAndVerify({ files, labels, configuration, env, run, tool }) {
       if (verified.error) throw new Error('Unable to run signtool verify: ' + verified.error.message)
       if (verified.status !== 0) throw new Error(`signtool verify rejected ${labels[index]} (exit ${verified.status ?? verified.signal})`)
     }
-    for (const [index, name] of labels.entries()) digests[name] = await digest(files[index])
+    for (const [index, name] of labels.entries()) digests[name] = await sha256File(files[index])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -196,7 +187,7 @@ export async function signWindowsFile({
       await writeFile(reportPath ?? path.join(path.dirname(path.resolve(file)), `${name}.sign-report.json`),
         `${JSON.stringify(report, null, 2)}\n`)
     }
-    return { ...report, sha256: await digest(file) }
+    return { ...report, sha256: await sha256File(file) }
   }
   const tool = findTool({ env, platform })
   const digests = await signAndVerify({ files: [file], labels: [name], configuration, env, run, tool })
@@ -208,18 +199,9 @@ export async function signWindowsFile({
   return verified
 }
 
-function parseArgs(argv) {
-  const options = {}
-  for (const arg of argv) {
-    const match = /^--([a-z-]+)(?:=(.*))?$/.exec(arg)
-    if (match) options[match[1]] = match[2] ?? true
-  }
-  return options
-}
-
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (invoked) {
-  const options = parseArgs(process.argv.slice(2))
+  const options = parseKeyValueArgs(process.argv.slice(2))
   try {
     // `--file` signs one artifact produced after the package, such as the
     // compiled installer; `--root` signs the whole packaged tree.

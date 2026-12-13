@@ -1,4 +1,6 @@
 /** Left-rail Find. Shell state only: it never enters the document or its history. */
+import { focusableHtmlElement } from './command-search-session'
+
 type Listener = () => void
 const listeners = new Set<Listener>()
 let generation = 0
@@ -28,13 +30,8 @@ export function layerFindReturnTarget() {
   return returnFocus
 }
 
-function htmlElement(value: EventTarget | null | undefined): HTMLElement | null {
-  if (typeof HTMLElement === 'undefined' || !(value instanceof HTMLElement) || value === document.body) return null
-  return value
-}
-
 export function requestLayerFind(focus?: EventTarget | null) {
-  const element = htmlElement(focus) ?? (typeof document === 'undefined' ? null : htmlElement(document.activeElement))
+  const element = focusableHtmlElement(focus) ?? (typeof document === 'undefined' ? null : focusableHtmlElement(document.activeElement))
   if (generation === 0) {
     returnFocus = element
     generation += 1

@@ -32,11 +32,11 @@ fn leaf_selection(count: usize) -> (Document, Vec<String>) {
 
 #[test]
 fn batch_leaf_moves_match_full_damage_fresh_pixels_and_undo() {
-    let (original, ids) = leaf_selection(128);
+    let (original, ids) = leaf_selection(500);
     let mut engine = Engine::new();
     engine.install_document(original.clone()).unwrap();
     engine.compile_gpu(&options()).unwrap();
-    for count in [17, 100, 128] {
+    for count in [17, 100, 128, 500] {
         let mut moved = original.clone();
         for id in &ids[..count] {
             moved.nodes.get_mut(id).unwrap().transform.0[4] += 2.125;
@@ -58,7 +58,8 @@ fn batch_leaf_moves_match_full_damage_fresh_pixels_and_undo() {
 
 #[test]
 fn batch_damage_declines_oversized_mixed_and_dependent_poses() {
-    let (mut doc, ids) = leaf_selection(129);
+    let limit = crate::dirty_region::MAX_INDEXED_POSE_NODES;
+    let (mut doc, ids) = leaf_selection(limit + 1);
     let mut transforms = std::collections::BTreeMap::new();
     for id in &ids {
         let mut next = doc.nodes[id].transform;
@@ -71,7 +72,7 @@ fn batch_damage_declines_oversized_mixed_and_dependent_poses() {
         crate::dirty_region::resolved_leaf_pose_damage_indexed(doc, &index, changes, &fonts)
     };
     assert!(indexed(&doc, &transforms).is_none());
-    transforms.remove(&ids[128]);
+    transforms.remove(&ids[limit]);
     assert!(indexed(&doc, &transforms).is_some());
     transforms.get_mut(&ids[0]).unwrap().0[0] = 1.25;
     assert!(indexed(&doc, &transforms).is_none());

@@ -20,13 +20,28 @@ typedef struct {
     int32_t units;
     CGFloat normalization;
     bool valid;
-} PingFangFace;
+} CachedCoreTextFace;
 
 static pthread_once_t g_faces_once = PTHREAD_ONCE_INIT;
-static PingFangFace g_text_face = {NULL, 0, 0.0, false};
-static PingFangFace g_display_face = {NULL, 0, 0.0, false};
+static CachedCoreTextFace g_text_face = {NULL, 0, 0.0, false};
+static CachedCoreTextFace g_display_face = {NULL, 0, 0.0, false};
 
-static void init_face(PingFangFace *out, CGFloat size, const char *expected_postscript) {
+#define SYSTEM_FACE_CACHE_CAP 32
+#define SYSTEM_FACE_NAME_MAX 128
+
+typedef struct {
+    char postscript[SYSTEM_FACE_NAME_MAX];
+    int32_t size_tenths;
+    uint64_t last_use;
+    CachedCoreTextFace face;
+    bool occupied;
+} SystemFaceSlot;
+
+static pthread_mutex_t g_system_face_mu = PTHREAD_MUTEX_INITIALIZER;
+static SystemFaceSlot g_system_faces[SYSTEM_FACE_CACHE_CAP];
+static uint64_t g_system_face_clock = 0;
+
+static void init_pingfang_face(CachedCoreTextFace *out, CGFloat size, const char *expected_postscript) {
     out->valid = false;
     CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, CFSTR("zh-Hans"));
     if (!base) return;
@@ -38,7 +53,7 @@ static void init_face(PingFangFace *out, CGFloat size, const char *expected_post
     CFStringRef ps = CTFontCopyPostScriptName(font);
     bool match = false;
     if (ps) {
-        char buf[128];
+        char buf[SYSTEM_FACE_NAME_MAX];
         if (CFStringGetCString(ps, buf, sizeof(buf), kCFStringEncodingUTF8)) {
             match = (strcmp(buf, expected_postscript) == 0);
         }
@@ -56,8 +71,42 @@ static void init_face(PingFangFace *out, CGFloat size, const char *expected_post
 }
 
 static void init_all_faces(void) {
-    init_face(&g_text_face, 16.0, ".PingFangUITextSC-Regular");
-    init_face(&g_display_face, 46.0, ".PingFangUIDisplaySC-Regular");
+    init_pingfang_face(&g_text_face, 16.0, ".PingFangUITextSC-Regular");
+    init_pingfang_face(&g_display_face, 46.0, ".PingFangUIDisplaySC-Regular");
+}
+
+static void init_named_face(CachedCoreTextFace *out, const char *postscript, CGFloat size) {
+    out->valid = false;
+    out->font = NULL;
+    out->units = 0;
+    out->normalization = 0.0;
+    if (!postscript || postscript[0] == '\0' || !(size > 0.0 && size < 4096.0)) {
+        return;
+    }
+    CFStringRef name = CFStringCreateWithCString(kCFAllocatorDefault, postscript, kCFStringEncodingUTF8);
+    if (!name) return;
+    CTFontRef font = CTFontCreateWithName(name, size, NULL);
+    CFRelease(name);
+    if (!font) return;
+
+    CFStringRef actual = CTFontCopyPostScriptName(font);
+    bool match = false;
+    if (actual) {
+        char buf[SYSTEM_FACE_NAME_MAX];
+        if (CFStringGetCString(actual, buf, sizeof(buf), kCFStringEncodingUTF8)) {
+            match = (strcmp(buf, postscript) == 0);
+        }
+        CFRelease(actual);
+    }
+    unsigned int units = CTFontGetUnitsPerEm(font);
+    if (!match || units == 0) {
+        CFRelease(font);
+        return;
+    }
+    out->font = font;
+    out->units = (int32_t)units;
+    out->normalization = (CGFloat)units / size;
+    out->valid = true;
 }
 
 typedef struct {
@@ -117,27 +166,14 @@ static void walk_cgpath_element(void *info, const CGPathElement *element) {
     ctx->out[ctx->count++] = cmd;
 }
 
-int32_t futureox_macos_pingfang_available(void) {
-    pthread_once(&g_faces_once, init_all_faces);
-    return (g_text_face.valid || g_display_face.valid) ? 1 : 0;
-}
-
-/*
- * Returns:
- *   > 0 : number of outline commands written into `out_cmds` (1..=4096)
- *     0 : glyph has no outline or face unavailable
- *    -1 : validation failure (unexpected units or invalid command range)
- */
-int32_t futureox_macos_pingfang_outline(
-    int32_t display,
+static int32_t extract_face_outline(
+    const CachedCoreTextFace *face,
     uint16_t glyph,
     int32_t expected_units,
     FutureoxOutlineCmd *out_cmds,
     size_t capacity,
     double *out_advance
 ) {
-    pthread_once(&g_faces_once, init_all_faces);
-    const PingFangFace *face = display ? &g_display_face : &g_text_face;
     if (!face->valid || !face->font) {
         return 0;
     }
@@ -174,5 +210,132 @@ int32_t futureox_macos_pingfang_outline(
     }
     *out_advance = advance_units;
     return (int32_t)ctx.count;
+}
+
+int32_t futureox_macos_pingfang_available(void) {
+    pthread_once(&g_faces_once, init_all_faces);
+    return (g_text_face.valid || g_display_face.valid) ? 1 : 0;
+}
+
+/*
+ * Returns:
+ *   > 0 : number of outline commands written into `out_cmds` (1..=4096)
+ *     0 : glyph has no outline or face unavailable
+ *    -1 : validation failure (unexpected units or invalid command range)
+ */
+int32_t futureox_macos_pingfang_outline(
+    int32_t display,
+    uint16_t glyph,
+    int32_t expected_units,
+    FutureoxOutlineCmd *out_cmds,
+    size_t capacity,
+    double *out_advance
+) {
+    pthread_once(&g_faces_once, init_all_faces);
+    const CachedCoreTextFace *face = display ? &g_display_face : &g_text_face;
+    return extract_face_outline(face, glyph, expected_units, out_cmds, capacity, out_advance);
+}
+
+/*
+ * Bounded thread-safe LRU CoreText outline extractor keyed by
+ * (PostScriptName, optical_size_tenths). Retains CFRetain'd font across the
+ * extraction call so LRU eviction on another thread cannot release it mid-read.
+ */
+int32_t futureox_macos_system_font_outline(
+    const char *postscript,
+    double optical_size,
+    uint16_t glyph,
+    int32_t expected_units,
+    FutureoxOutlineCmd *out_cmds,
+    size_t capacity,
+    double *out_advance
+) {
+    if (!postscript || postscript[0] == '\0' || !isfinite(optical_size) || optical_size <= 0.0 || optical_size >= 4096.0) {
+        return 0;
+    }
+    size_t name_len = strnlen(postscript, SYSTEM_FACE_NAME_MAX);
+    if (name_len == 0 || name_len >= SYSTEM_FACE_NAME_MAX) {
+        return 0;
+    }
+    int32_t size_tenths = (int32_t)llround(optical_size * 10.0);
+    if (size_tenths <= 0) {
+        return 0;
+    }
+    CGFloat bucket_size = (CGFloat)size_tenths / 10.0;
+
+    CachedCoreTextFace local_face = {NULL, 0, 0.0, false};
+    pthread_mutex_lock(&g_system_face_mu);
+    int found = -1;
+    int free_idx = -1;
+    int lru_idx = 0;
+    uint64_t lru_use = UINT64_MAX;
+    for (int i = 0; i < SYSTEM_FACE_CACHE_CAP; i++) {
+        if (g_system_faces[i].occupied) {
+            if (g_system_faces[i].size_tenths == size_tenths &&
+                strcmp(g_system_faces[i].postscript, postscript) == 0) {
+                found = i;
+                break;
+            }
+            if (g_system_faces[i].last_use < lru_use) {
+                lru_use = g_system_faces[i].last_use;
+                lru_idx = i;
+            }
+        } else if (free_idx < 0) {
+            free_idx = i;
+        }
+    }
+    if (found >= 0) {
+        g_system_faces[found].last_use = ++g_system_face_clock;
+        local_face = g_system_faces[found].face;
+        if (local_face.valid && local_face.font) {
+            CFRetain(local_face.font);
+        }
+        pthread_mutex_unlock(&g_system_face_mu);
+    } else {
+        pthread_mutex_unlock(&g_system_face_mu);
+        CachedCoreTextFace created = {NULL, 0, 0.0, false};
+        init_named_face(&created, postscript, bucket_size);
+
+        pthread_mutex_lock(&g_system_face_mu);
+        int slot_idx = free_idx >= 0 ? free_idx : lru_idx;
+        for (int i = 0; i < SYSTEM_FACE_CACHE_CAP; i++) {
+            if (g_system_faces[i].occupied &&
+                g_system_faces[i].size_tenths == size_tenths &&
+                strcmp(g_system_faces[i].postscript, postscript) == 0) {
+                slot_idx = i;
+                break;
+            }
+        }
+        if (g_system_faces[slot_idx].occupied &&
+            g_system_faces[slot_idx].size_tenths == size_tenths &&
+            strcmp(g_system_faces[slot_idx].postscript, postscript) == 0) {
+            if (created.font) {
+                CFRelease(created.font);
+            }
+            g_system_faces[slot_idx].last_use = ++g_system_face_clock;
+            local_face = g_system_faces[slot_idx].face;
+        } else {
+            if (g_system_faces[slot_idx].occupied && g_system_faces[slot_idx].face.font) {
+                CFRelease(g_system_faces[slot_idx].face.font);
+            }
+            memcpy(g_system_faces[slot_idx].postscript, postscript, name_len + 1);
+            g_system_faces[slot_idx].size_tenths = size_tenths;
+            g_system_faces[slot_idx].last_use = ++g_system_face_clock;
+            g_system_faces[slot_idx].face = created;
+            g_system_faces[slot_idx].occupied = true;
+            local_face = created;
+        }
+        if (local_face.valid && local_face.font) {
+            CFRetain(local_face.font);
+        }
+        pthread_mutex_unlock(&g_system_face_mu);
+    }
+
+    if (!local_face.valid || !local_face.font) {
+        return 0;
+    }
+    int32_t res = extract_face_outline(&local_face, glyph, expected_units, out_cmds, capacity, out_advance);
+    CFRelease(local_face.font);
+    return res;
 }
 #endif

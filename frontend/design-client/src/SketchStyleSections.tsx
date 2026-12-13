@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { BlurEffectPanel } from './BlurEffectPanel'
-import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, switchSketchBlurKind } from './blur-settings'
+import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
 import { ColorInput } from './ColorInput'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
@@ -34,17 +34,6 @@ const SKETCH_BLUR_FAMILY = new Set<Effect['kind']>([
   'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
 ])
 const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter' && mode !== 'plus-darker')
-
-function radToDeg(radians: number): number {
-  const degrees = (radians * 180) / Math.PI
-  const rounded = Math.round(degrees * 100) / 100
-  return Object.is(rounded, -0) ? 0 : Math.max(-180, Math.min(180, rounded))
-}
-
-function degToRad(degrees: number): number {
-  const clamped = Math.max(-180, Math.min(180, degrees))
-  return (clamped * Math.PI) / 180
-}
 
 function isIdentityColorControls(controls: ColorControls | undefined): boolean {
   if (!controls) return true

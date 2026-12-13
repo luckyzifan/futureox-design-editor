@@ -222,52 +222,20 @@ import { download, exportDocument, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
 import { exportFigInWorker, exportSketchInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
+import { AppDesignToolbar } from './AppDesignToolbar'
+import {
+  figmaDrawExtraTools,
+  figmaDrawPaintTools,
+  figmaToolbarTools,
+  loadAgentDock,
+  loadCheckDesigns,
+  loadExportPanel,
+  loadVariablesWorkspace,
+  toolItems,
+  utilityToolItems,
+} from './app-tool-catalog'
+import { useSketchWorkspaceActions } from './useSketchWorkspaceActions'
 import { ExportOwner, commitExportEdits, type ExportRequest } from './export-ownership'
-const toolItems: { id: Tool; label: string; icon: GlyphIcon }[] = [
-  { id: 'select', label: '选择', icon: toolGlyph.select },
-  { id: 'hand', label: '平移', icon: toolGlyph.hand },
-  { id: 'zoom', label: '区域缩放', icon: toolGlyph.zoom },
-  { id: 'scale', label: '缩放', icon: toolGlyph.scale },
-  { id: 'slice', label: '切片', icon: toolGlyph.slice },
-  { id: 'frame', label: '画板', icon: toolGlyph.frame },
-  { id: 'section', label: '分区', icon: toolGlyph.section },
-  { id: 'rectangle', label: '矩形', icon: toolGlyph.rectangle },
-  { id: 'ellipse', label: '椭圆', icon: toolGlyph.ellipse },
-  { id: 'polygon', label: '多边形', icon: toolGlyph.polygon },
-  { id: 'star', label: '星形', icon: toolGlyph.star },
-  { id: 'line', label: '直线', icon: toolGlyph.line },
-  { id: 'arrow', label: '箭头', icon: toolGlyph.arrow },
-  { id: 'pen', label: '钢笔', icon: toolGlyph.pen },
-  { id: 'pencil', label: '铅笔', icon: toolGlyph.pencil },
-  { id:'marker',label:'马克笔',icon: toolGlyph.marker },
-  { id:'washi-tape',label:'和纸胶带',icon: toolGlyph['washi-tape'] },
-  { id: 'brush', label: '画笔', icon: toolGlyph.brush },
-  { id: 'text', label: '文字', icon: toolGlyph.text },
-]
-const utilityToolItems: { id: Tool; label: string; icon: GlyphIcon }[] = [
-  { id: 'eraser', label: '橡皮', icon: toolGlyph.eraser },
-  { id: 'eyedropper', label: '吸管', icon: toolGlyph.eyedropper },
-  { id: 'paint-bucket', label: '油漆桶', icon: toolGlyph['paint-bucket'] },
-  { id: 'measure', label: '测量', icon: toolGlyph.measure },
-  { id: 'slice', label: '切片', icon: toolGlyph.slice },
-  { id: 'crop', label: '裁切', icon: toolGlyph.crop },
-]
-const figmaDrawPaintTools = new Set<Tool>(['brush', 'marker', 'washi-tape'])
-const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
-const figmaCommandTools = ['eyedropper', 'measure', 'comments', 'annotate'] as const
-const figmaToolbarTools = new Set<Tool>([
-  ...toolItems.filter(({ id }) => !figmaDrawPaintTools.has(id)).map(({ id }) => id),
-  ...utilityToolItems.map(({ id }) => id), ...figmaCommandTools, ...(Object.keys(boardToolNames) as BoardTool[]),
-])
-const figmaDrawExtraTools = new Set<Tool>([...figmaDrawPaintTools, ...figmaDrawUtilityTools, 'vector'])
-// Secondary panels load on the user's first open instead of at startup; the
-// loaders stay module-level so App re-renders never restart an in-flight
-// import (see ./deferred-panel). Only load timing changes — panel behavior,
-// props and rendered output are identical to the previous static imports.
-const loadExportPanel = () => import('./ExportPanel').then(module => ({ default: module.ExportPanel }))
-const loadCheckDesigns = () => import('./CheckDesignsPanel').then(module => ({ default: module.CheckDesignsPanel }))
-const loadVariablesWorkspace = () => import('./VariablesWorkspace').then(module => ({ default: module.VariablesWorkspace }))
-const loadAgentDock = () => import('./design-ai/DesignAgentDock').then(module => ({ default: module.DesignAgentDock }))
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
@@ -1643,172 +1611,45 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     setShowSettings(true)
   }, [ready, switching, desktopStatus.transitioning, editor, showHome])
-  const canUseSketchSelectionCommand = useCallback(() =>
-    uiMode === 'sketch' && ready && !switching && !showHome && !largeDocument && !source?.nativeCanvas &&
-    !source?.openingPreview && !desktopStatus.busy && !desktopStatus.transitioning && !editor.state.busy &&
-    !editor.interactionActive && !modalOwnsKeyboard(document.activeElement),
-  [uiMode, ready, switching, showHome, largeDocument, source, desktopStatus.busy, desktopStatus.transitioning, editor])
-  const openTypographyInspector = useCallback((command: 'text-change-typeface' | 'text-list-options') => {
-    if (!canUseSketchSelectionCommand()) return false
-    const ids = editor.topSelection()
-    if (!ids.length || ids.some(id => editor.state.doc.nodes[id]?.kind !== 'text') ||
-        ['comments', 'annotate'].includes(editor.state.tool) || !commitPendingEdits(editor)) return false
-    flushSync(() => { setShowInspector(true); setUiMinimized(false) })
-    if (command === 'text-change-typeface') {
-      return openTypefaceSelect(document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-typeface]'))
-    }
-    const list = document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-list-type]')
-    if (!list) return false
-    for (let ancestor = list.parentElement; ancestor; ancestor = ancestor.parentElement) {
-      if (ancestor instanceof HTMLDetailsElement) ancestor.open = true
-    }
-    list.scrollIntoView?.({ block: 'nearest' })
-    list.focus({ preventScroll: true })
-    return true
-  }, [editor, canUseSketchSelectionCommand, setShowInspector])
-  useEffect(() => bindTypographyInspector(editor, openTypographyInspector), [editor, openTypographyInspector])
-  useEffect(() => bindSketchSelectionReplacement(editor,kind => {
-    if (!canUseSketchSelectionCommand() || sketchComponentsVisible || !commitPendingEdits(editor)) return
-    if (source) {
-      editor.notify(locale === 'en' ? 'Open the complete document to replace a source layer.' : '请打开完整文档后替换源图层。')
-      return
-    }
-    setSelectionReplacement(replacementSelection(editor,kind))
-  }), [editor,canUseSketchSelectionCommand,sketchComponentsVisible,source,locale])
-  useEffect(() => bindSketchSymbolDialog(editor, () => {
-    if (!canUseSketchSelectionCommand() || sketchComponentsVisible || !commitPendingEdits(editor)) return false
-    const ids = sketchSymbolSelection(editor)
-    if (!ids.length) return false
-    setSketchSymbol({ ids, documentId: editor.state.doc.id, page: editor.state.page, generation: editor.sessionGeneration })
-    return true
-  }), [editor, canUseSketchSelectionCommand, sketchComponentsVisible])
-  const replaceSketchTemplate = useCallback(() => {
-    if (!canUseSketchSelectionCommand()) return false
-    const canApply = () => frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready'
-    if (!canApply() || !commitPendingEdits(editor) || !canApply()) return false
-    setShowFramePresets('apply')
-    return true
-  }, [canUseSketchSelectionCommand, editor])
-  const openSketchInsertion = useCallback((kind: SketchInsertionAnchor['kind']) => {
-    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
-    const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
-    if (!canvas || !canvas.clientWidth || !canvas.clientHeight) return false
-    setSketchInsertion({ kind, documentId: editor.state.doc.id, page: editor.state.page, generation: editor.sessionGeneration,
-      point: keyboardPlacementPoint(editor.flushPendingView(), { width: canvas.clientWidth, height: canvas.clientHeight }) })
-    return true
-  }, [canUseSketchSelectionCommand, editor])
-  const switchSketchWorkspace = useCallback((components: boolean) => {
-    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
-    editor.flushPendingView()
-    flushSync(() => {
-      setSketchComponents(components)
-      if (!components) {
-        setWorkspaceSection('layers')
-        setShowLayers(true)
-        setUiMinimized(false)
-      }
-    })
-    if (components) sketchComponentSearch.current?.focus({ preventScroll: true })
-    else document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
-    return true
-  }, [canUseSketchSelectionCommand, editor])
-  const openSketchAssetCategory = useCallback((category: SketchComponentCategory) => {
-    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
-    editor.flushPendingView()
-    flushSync(() => {
-      setSketchCategory(category)
-      setSketchComponents(true)
-      setUiMinimized(false)
-    })
-    sketchComponentSearch.current?.focus({ preventScroll: true })
-    return true
-  }, [canUseSketchSelectionCommand, editor])
-  const showSelectedInAssetsView = useCallback(() => {
-    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
-    const sel = editor.topSelection()
-    const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
-    const sourceId = single?.component ? single.id : single?.instance?.componentId
-    if (!sourceId || !editor.state.doc.nodes[sourceId]?.component) {
-      editor.notify(locale === 'en' ? 'Select a component source or instance.' : '请选择组件源或组件实例。')
-      return false
-    }
-    flushSync(() => {
-      setSketchCategory('symbols')
-      setSketchComponents(true)
-      setUiMinimized(false)
-    })
-    assetCommand.current?.('reveal:' + sourceId)
-    return true
-  }, [canUseSketchSelectionCommand, editor, locale])
-  const unlinkSelectedFromLibrary = useCallback(() => {
-    if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
-    const sel = editor.topSelection()
-    const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
-    const sourceId = single?.component ? single.id : single?.instance?.componentId
-    const link = sourceId ? assetLink(editor.authoredDocument, 'symbols', sourceId) : undefined
-    if (!link) {
-      editor.notify(locale === 'en' ? 'Selected component is not linked to a library.' : '所选组件未关联外部组件库。')
-      return false
-    }
-    unlinkAsset(editor, editor.authoredDocument, link)
-    return true
-  }, [canUseSketchSelectionCommand, editor, locale])
-  const openSketchAgentsToggle = useCallback(() => {
-    if (!ready || switching || showHome || s.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
-    const nextOpen = toggleAgentDock()
-    if (nextOpen) {
-      setSketchComponents(false)
-      setShowInspector(true)
-      setUiMinimized(false)
-    }
-    return true
-  }, [editor, ready, s.busy, setShowInspector, showHome, switching])
-  const openSketchAgentsSession = useCallback(() => {
-    if (!ready || switching || showHome || s.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
-    setSketchComponents(false)
-    setShowInspector(true)
-    setUiMinimized(false)
-    startOrResumeAgentSession()
-    return true
-  }, [editor, ready, s.busy, setShowInspector, showHome, switching])
-  const handleSketchMcpServer = useCallback((op: 'start' | 'stop') => {
-    const en = locale === 'en'
-    if (!desktop?.automation) {
-      editor.notify(en ? 'Local MCP Server is available in the desktop app.' : '本机 MCP 服务器仅在桌面端可用。')
-      return
-    }
-    if (op === 'stop') {
-      void desktop.automation.disable().then(res => {
-        editor.notify(!res.enabled
-          ? (en ? 'Local MCP Server stopped.' : '已停止本机 MCP 服务器。')
-          : (en ? 'Could not stop MCP Server.' : '未能停止 MCP 服务器。'))
-      }).catch(err => editor.notify(String(err)))
-      return
-    }
-    void desktop.automation.status().then(status => {
-      if (status.enabled) {
-        editor.notify(en ? 'Local MCP Server is already running.' : '本机 MCP 服务器已在运行。')
-        return
-      }
-      return desktop.automation!.enable({ scope: 'read' }).then(res => {
-        editor.notify(res.enabled
-          ? (en ? 'Local MCP Server started (read-only).' : '已启动本机 MCP 服务器（只读）。')
-          : (en ? 'Could not start MCP Server.' : '未能启动本机 MCP 服务器。'))
-      })
-    }).catch(err => editor.notify(String(err)))
-  }, [desktop, editor, locale])
-  useEffect(() => {
-    if (uiMode !== 'sketch') return
-    return bindSketchWorkspaceActions(editor, action => {
-      if (action === 'toggle-agents') openSketchAgentsToggle()
-      else if (action === 'start-agent-session') openSketchAgentsSession()
-      else if (action === 'insert-frame-template') openSketchInsertion('frame-template')
-      else if (action === 'insert-graphic-template') openSketchInsertion('graphic-template')
-      else if (action === 'show-in-assets') showSelectedInAssetsView()
-      else if (action === 'start-mcp-server') handleSketchMcpServer('start')
-      else if (action === 'stop-mcp-server') handleSketchMcpServer('stop')
-    })
-  }, [editor, handleSketchMcpServer, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, showSelectedInAssetsView, uiMode])
+  const {
+    canUseSketchSelectionCommand,
+    openTypographyInspector,
+    replaceSketchTemplate,
+    openSketchInsertion,
+    switchSketchWorkspace,
+    openSketchAssetCategory,
+    showSelectedInAssetsView,
+    unlinkSelectedFromLibrary,
+    openSketchAgentsToggle,
+    openSketchAgentsSession,
+    handleSketchMcpServer,
+  } = useSketchWorkspaceActions({
+    editor,
+    desktop,
+    locale,
+    uiMode,
+    ready,
+    switching,
+    showHome,
+    largeDocument,
+    source,
+    desktopBusy: desktopStatus.busy,
+    desktopTransitioning: desktopStatus.transitioning,
+    editorBusy: s.busy,
+    sketchComponentsVisible,
+    sketchComponentSearch,
+    assetCommand,
+    setShowInspector,
+    setUiMinimized,
+    setSelectionReplacement,
+    setSketchSymbol,
+    setShowFramePresets,
+    setSketchInsertion,
+    setSketchComponents,
+    setWorkspaceSection,
+    setShowLayers,
+    setSketchCategory,
+  })
   useEffect(() => {
     if (uiMode !== 'sketch') return
     const shortcut = (event: KeyboardEvent) => {
@@ -2630,167 +2471,68 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const vectorCandidate = figmaVectorEdit && s.tool !== 'pen' && s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
   const dockedVector = isVectorEditableNode(vectorCandidate) ? vectorCandidate : null
-  const designToolbar = figmaVectorEdit ? (
-    <DesignToolbar disabled={toolbarDisabled} className="figma-workspace-tools figma-vector-edit-toolbar">
-      {dockedVector ? <VectorEditBar embedded mode="figma" editor={editor} node={dockedVector} tool={s.tool}
-        locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} /> :
-        <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />}
-    </DesignToolbar>
-  ) : (
-          <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
-            {!figmaDev && <>
-            {ready && !showHome && !source?.nativeCanvas && !source?.openingPreview && !editor.interactionActive && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'section', 'slice', 'line', 'arrow', 'pen', 'eraser'].includes(s.tool) && (
-              <div className="creation-tool-hint" role="status">
-                <b>{localizedToolLabel(s.tool, locale)}</b>
-                <span>{s.tool === 'pen' ? toolbarText.penToolHint : s.tool === 'eraser' ? toolbarText.eraserToolHint : s.tool === 'line' || s.tool === 'arrow' ? toolbarText.creationHintLine : toolbarText.creationHint}</span>
-              </div>
-            )}
-            <div className="tool-group">
-              <ToolPopover label={toolbarText.moveTools} icon={<MoveIcon size={18} />} open={showMove} onOpenChange={open => openToolbarMenu('move', open)}
-                primary={{ label: moveTool.label, title: `${moveTool.label}${moveTool.key ? ` (${moveTool.key})` : ''}`, active: s.tool === moveTool.id, onClick: () => chooseTool(moveTool.id) }}>
-                {tools.filter(({ id }) => ['select', 'hand', 'scale', 'zoom'].includes(id)).map(({ id, label, key, icon: Icon }) => (
-                  <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={moveTool.id === id} onClick={() => { chooseTool(id); setShowMove(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
-                ))}
-              </ToolPopover>
-              <ToolPopover label={toolbarText.regionTools} icon={<RegionIcon size={18} />} open={showRegions} onOpenChange={open => openToolbarMenu('regions', open)}
-                primary={{ label: regionTool.label, title: `${regionTool.label}${regionTool.key ? ` (${regionTool.key})` : ''}`, active: s.tool === regionTool.id, onClick: () => chooseTool(regionTool.id) }}>
-                {(['frame', 'section', 'slice'] as const).map(id => tools.find(tool => tool.id === id)!).map(({ id, label, key, icon: Icon }) => (
-                  <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={regionTool.id === id} onClick={() => { chooseTool(id); setShowRegions(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
-                ))}
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => { if (!commitPendingEdits(editor)) return; setShowRegions(false); setShowFramePresets('create') }}>{toolbarText.devicePresets}</button>
-              </ToolPopover>
-              <ToolPopover label={toolbarText.shapeTools} icon={<ShapeIcon size={18} />} open={showShapes} onOpenChange={open => openToolbarMenu('shapes', open)}
-                primary={{ label: shapeTool.label, title: `${shapeTool.label}${shapeTool.key ? ` (${shapeTool.key})` : ''}`, active: s.tool === shapeTool.id, onClick: () => chooseTool(shapeTool.id) }}>
-                {shapeTools.map(({ id, label, key, icon: Icon }) => (
-                  <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={shapeTool.id === id} onClick={() => { chooseTool(id); setShowShapes(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
-                ))}
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
-                  setShowShapes(false)
-                  finishImageCropEdit(editor)
-                  requestPlaceImagePicker()
-                }}>
-                  <ImagePlus size={16} /><span>{locale === 'en' ? 'Place image…' : '置入图片…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
-                </button>
-                <button type="button" role="menuitem" tabIndex={-1} aria-label={english ? 'Place video' : '置入视频'} onClick={() => {
-                  if (!commitPendingEdits(editor)) return
-                  setShowShapes(false)
-                  placeVideoInput.current?.click()
-                }}><span>{english ? 'Place video' : '置入视频'}</span></button>
-              </ToolPopover>
-              {figmaDraw && tools.filter(({ id }) => id === 'pencil' || id === 'brush').map(({ id, label, key, icon: Icon }) =>
-                <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
-                  aria-keyshortcuts={key || undefined} data-tooltip={key ? `${label} (${key})` : label}
-                  className={s.tool === id ? 'active' : undefined}
-                  onClick={() => chooseTool(id)}><Icon size={18} aria-hidden="true" /></button>)}
-              {figmaDraw && (() => {
-                const sbLabel = localizedToolLabel('shape-builder', locale, '形状构建器')
-                const sbKey = toolShortcutLabel('shape-builder', shortcutContext)
-                const SbIcon = toolGlyph['shape-builder']
-                return <button type="button" data-testid="draw-shape-builder-tool" aria-label={sbLabel}
-                  aria-pressed={s.tool === 'shape-builder'} aria-keyshortcuts={sbKey || undefined}
-                  data-tooltip={sbKey ? `${sbLabel} (${sbKey})` : sbLabel}
-                  className={s.tool === 'shape-builder' ? 'active' : undefined}
-                  onClick={() => chooseTool('shape-builder')}><SbIcon size={18} aria-hidden="true" /></button>
-              })()}
-              <ToolPopover label={figmaDesignTools ? toolbarText.creationTools : toolbarText.drawingTools} icon={<DrawingIcon size={18} />} open={showDrawing} onOpenChange={open => openToolbarMenu('drawing', open)}
-                primary={figmaDraw ? undefined : { label: drawingTool.label, title: `${drawingTool.label}${drawingTool.key ? ` (${drawingTool.key})` : ''}`, active: s.tool === drawingTool.id, onClick: () => chooseTool(drawingTool.id) }}>
-                {drawingTools.map(({ id, label, key, icon: Icon }) => (
-                  <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={drawingTool.id === id} onClick={() => { chooseTool(id); setShowDrawing(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
-                ))}
-                {!figmaDesignTools && <>
-                {figmaDrawUtilityTools.map(id=><button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={localizedToolLabel(id, locale, utilityToolNames[id])} onClick={()=>{chooseTool(id);setShowDrawing(false)}}>{localizedToolLabel(id, locale, utilityToolNames[id])}</button>)}
-                <button type="button" role="menuitem" tabIndex={-1} disabled={s.busy || s.selection.length !== 1 || !editor.topSelection().includes(s.selection[0]) || ['frame', 'section', 'group', 'text'].includes(s.doc.nodes[s.selection[0]]?.kind)} onClick={() => { editor.set({ tool: 'vector', editingVertex: null }); setShowDrawing(false) }}>{toolbarText.editVector}</button>
-                <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('outline-stroke')} onClick={() => { void dispatchEditorCommand(editor, 'outline-stroke'); setShowDrawing(false) }}>{toolbarText.outlineStroke}</button>
-                </>}
-              </ToolPopover>
-              <button type="button" data-tooltip={`${localizedToolLabel('text', locale, '文字')}${toolShortcutLabel('text', shortcutContext) ? ` (${toolShortcutLabel('text', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('text', locale, '文字')} aria-pressed={s.tool === 'text'} className={s.tool === 'text' ? 'active' : ''} onClick={() => chooseTool('text')}><toolGlyph.text size={18} /></button>
-              {!figmaDraw && <button type="button" aria-label={codeToolLabel}
-                data-tooltip={codeToolKey ? `${codeToolLabel} (${codeToolKey})` : codeToolLabel}
-                aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}
-                className={s.tool === 'code-block' ? 'active' : ''}
-                onClick={() => chooseTool('code-block')}><Braces size={17} aria-hidden="true" /></button>}
-              <button type="button" data-testid="canvas-specification" aria-label={s.selection.length === 1 &&
-                isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
-                disabled={toolbarDisabled || !!source || !!largeDocument} onClick={insertSpecification}>
-                <FileText size={17} aria-hidden="true" />
-              </button>
-              <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool==='comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={()=>chooseTool('comments')}><toolGlyph.comments size={18} /></button>
-              <ToolPopover label={toolbarText.utilityTools} icon={<UtilityIcon size={18} />} open={showUtility} onOpenChange={open => openToolbarMenu('utility', open)}
-                primary={{ label: utilityTool.label, title: `${utilityTool.label}${utilityTool.key ? ` (${utilityTool.key})` : ''}`, active: s.tool === utilityTool.id, onClick: () => chooseTool(utilityTool.id) }}>
-                {utilityTools.map(({ id, label, key, icon: Icon }) => (
-                  <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={utilityTool.id === id} onClick={() => { chooseTool(id); setShowUtility(false) }}><Icon size={16} /><span>{label}</span>{key ? <kbd>{key}</kbd> : null}</button>
-                ))}
-              </ToolPopover>
-            </div>
-            <i />
-            <div className="tool-group">
-              <button type="button" aria-label={resourcesLabel} data-tooltip={`${resourcesLabel} (Shift+I)`}
-                aria-haspopup="dialog" onClick={insertResource}><Component size={17} aria-hidden="true" /></button>
-              <ToolPopover label={toolbarText.arrangeAndEdit} icon={<SlidersHorizontal size={18} />} open={showCommands} onOpenChange={open => openToolbarMenu('commands', open)}>
-                {action('撤销', toolGlyph.undo, () => { void dispatchEditorCommand(editor, 'undo'); setShowCommands(false) }, !editor.canUndo || s.busy, true)}
-                {action('重做', toolGlyph.redo, () => { void dispatchEditorCommand(editor, 'redo'); setShowCommands(false) }, !editor.canRedo || s.busy, true)}
-                {figmaCommandTools.map(id=><button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={localizedToolLabel(id, locale, utilityToolNames[id])} onClick={()=>{chooseTool(id);setShowCommands(false)}}>{localizedToolLabel(id, locale, utilityToolNames[id])}</button>)}
-                <strong>{toolbarText.whiteboardAndResponsive}</strong>{(Object.entries(boardToolNames) as [BoardTool,string][]).map(([id,label])=>{const itemLabel=localizedToolLabel(id, locale, label),itemKey=toolShortcutLabel(id, shortcutContext);return <button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={itemLabel} onClick={()=>{chooseTool(id);setShowCommands(false)}}><span>{itemLabel}</span>{itemKey ? <kbd>{itemKey}</kbd> : null}</button>})}
-                <strong>{toolbarText.alignAndDistribute}</strong><div className="arrangement-grid">
-                  {action('左对齐', AlignLeft, () => alignSelection(editor, 'x', 'start'), !alignment.align, true)}
-                  {action('水平居中', AlignCenterHorizontal, () => alignSelection(editor, 'x', 'center'), !alignment.align, true)}
-                  {action('右对齐', AlignRight, () => alignSelection(editor, 'x', 'end'), !alignment.align, true)}
-                  {action('顶部对齐', ArrowUpToLine, () => alignSelection(editor, 'y', 'start'), !alignment.align, true)}
-                  {action('垂直居中', AlignVerticalJustifyCenter, () => alignSelection(editor, 'y', 'center'), !alignment.align, true)}
-                  {action('底部对齐', ArrowDownToLine, () => alignSelection(editor, 'y', 'end'), !alignment.align, true)}
-                  {action('水平等距', AlignHorizontalDistributeCenter, () => alignSelection(editor, 'x', 'distribute'), !alignment.distribute, true)}
-                  {action('垂直等距', AlignVerticalDistributeCenter, () => alignSelection(editor, 'y', 'distribute'), !alignment.distribute, true)}
-                </div>
-                <strong>{toolbarText.combineShapes}</strong>
-                {([['union', toolbarText.union], ['subtract', toolbarText.subtract], ['intersect', toolbarText.intersect], ['exclude', toolbarText.exclude], ['divide', toolbarText.divideLegacy]] as const).map(([operation, label]) =>
-                  <button type="button" role="menuitem" tabIndex={-1} key={operation} disabled={s.selection.length < 2 || s.busy} onClick={() => { void editor.geometry(operation); setShowCommands(false) }}>{label}</button>)}
-                <button type="button" role="menuitem" tabIndex={-1} disabled={!s.selection.length || s.busy} onClick={() => { setShowShapeBuilder(true); setShowCommands(false) }}>{toolbarText.shapeBuilder}</button>
-                <button type="button" role="menuitem" tabIndex={-1} disabled={s.selection.length < 2} onClick={() => { void dispatchEditorCommand(editor, 'mask-selection'); setShowCommands(false) }}>{toolbarText.maskGroup}</button>
-                <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('group')} onClick={() => { void dispatchEditorCommand(editor, 'group'); setShowCommands(false) }}>{toolbarText.group} <kbd>{shortcutLabel('group', shortcutContext)}</kbd></button>
-                <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('ungroup')} onClick={() => { void dispatchEditorCommand(editor, 'ungroup'); setShowCommands(false) }}>{toolbarText.ungroup} <kbd>{shortcutLabel('ungroup', shortcutContext)}</kbd></button>
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setShowTools('variables'); setShowCommands(false) }}>{toolbarText.designSystems}</button>
-                <button type="button" role="menuitem" tabIndex={-1} aria-pressed={showAnimation} onClick={() => {
-                  setShowCommands(false)
-                  if (commitPendingEdits(editor)) { setFigmaDrawMode(false); setShowAnimation(value => !value) }
-                }}>{locale === 'en' ? 'Motion' : '动效'}</button>
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
-                  setShowCommands(false)
-                  requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
-                }}>{locale === 'en' ? 'Quick insert' : '快速插入组件'} <kbd>Shift+I</kbd></button>
-              </ToolPopover>
-              <button type="button" className="command-search-trigger" aria-label={commandSearchLabels.label} aria-haspopup="dialog" aria-expanded={commandSearchOpen}
-                title={`${commandSearchLabels.label} (${shortcutLabels('open-command-search', shortcutContext)})`}
-                onClick={() => requestCommandSearch()}>
-                <Search size={18} />
-              </button>
-            </div>
-            </>}
-            <div className="tool-group figma-mode-cluster">
-              <FigmaToolbeltMode disabled={toolbarDisabled}
-                mode={figmaDev ? 'dev' : showAnimation ? 'motion' : figmaDraw ? 'draw' : 'design'}
-                onChange={next => {
-                  if (toolbarDisabled || !commitPendingEdits(editor) || editor.interactionActive) return false
-                  openToolbarMenu('drawing', false)
-                  if (next !== 'draw' && !figmaToolbarTools.has(editor.state.tool) && editor.state.tool !== 'vector') {
-                    cancelToolActivation(editor)
-                    editor.set({ tool: 'select' })
-                  }
-                  setFigmaDevMode(next === 'dev')
-                  setFigmaDrawMode(next === 'draw')
-                  setShowAnimation(next === 'motion')
-                  return true
-                }} />
-            </div>
-            {figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools" role="group"
-              aria-label={locale === 'en' ? 'Canvas navigation' : '画布导航'}>
-              {!figmaDev && <button type="button" aria-label={handToolLabel} aria-pressed={s.tool === 'hand'}
-                title={handToolLabel} disabled={toolbarDisabled} onClick={() => chooseTool('hand')}>
-                <toolGlyph.hand size={16} aria-hidden="true" />
-              </button>}
-              {figmaZoom}
-            </div>}
-            {!figmaDev && figmaDraw && s.tool === 'pencil' && !toolbarDisabled && <DrawPencilToolbar editor={editor} />}
-    </DesignToolbar>
+  const designToolbar = (
+    <AppDesignToolbar
+      editor={editor}
+      state={s}
+      locale={locale}
+      english={english}
+      toolbarText={toolbarText}
+      shortcutContext={shortcutContext}
+      ready={ready}
+      showHome={showHome}
+      source={source}
+      largeDocument={largeDocument}
+      toolbarDisabled={toolbarDisabled}
+      figmaDev={figmaDev}
+      figmaDraw={figmaDraw}
+      figmaDesignTools={figmaDesignTools}
+      figmaVectorEdit={figmaVectorEdit}
+      figmaViewsFloat={figmaViewsFloat}
+      dockedVector={dockedVector}
+      tools={tools}
+      shapeTools={shapeTools}
+      drawingTools={drawingTools}
+      utilityTools={utilityTools}
+      moveTool={moveTool}
+      regionTool={regionTool}
+      shapeTool={shapeTool}
+      drawingTool={drawingTool}
+      utilityTool={utilityTool}
+      showMove={showMove}
+      showRegions={showRegions}
+      showShapes={showShapes}
+      showDrawing={showDrawing}
+      showUtility={showUtility}
+      showCommands={showCommands}
+      showAnimation={showAnimation}
+      commandSearchOpen={commandSearchOpen}
+      commandSearchLabel={commandSearchLabels.label}
+      alignment={alignment}
+      resourcesLabel={resourcesLabel}
+      handToolLabel={handToolLabel}
+      codeToolLabel={codeToolLabel}
+      codeToolKey={codeToolKey}
+      figmaZoom={figmaZoom}
+      placeVideoInput={placeVideoInput}
+      chooseTool={chooseTool}
+      exitVectorEdit={exitVectorEdit}
+      openToolbarMenu={openToolbarMenu}
+      setShowMove={setShowMove}
+      setShowRegions={setShowRegions}
+      setShowShapes={setShowShapes}
+      setShowDrawing={setShowDrawing}
+      setShowUtility={setShowUtility}
+      setShowCommands={setShowCommands}
+      setShowFramePresets={setShowFramePresets}
+      setShowShapeBuilder={setShowShapeBuilder}
+      setShowTools={setShowTools}
+      setShowAnimation={setShowAnimation}
+      insertSpecification={insertSpecification}
+      insertResource={insertResource}
+      commandDisabled={commandDisabled}
+      action={action}
+    />
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockOpen && !selectionShowsInspector)

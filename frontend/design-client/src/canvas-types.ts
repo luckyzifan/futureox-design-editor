@@ -1,0 +1,236 @@
+import type React from 'react'
+import type { CanvasCamera } from './canvas-camera'
+import type { Editor, EditorState, Tool } from './engine'
+import type { lastFigmaFrameSize } from './figma-frame-size'
+import type { ParentMap, scene, SpatialIndex } from './geometry'
+import type { cpuLeafTranslationPlan } from './gesture-follow'
+import type { GroupDragPreviewPlan } from './group-drag-preview'
+import type { SpatialPivotPlane, StrokeHandle } from './kernel/picking'
+import type { PresentedFrame } from './kernel/Surface'
+import type { Bounds, DesignDocument, DesignNode, Matrix, Network, Point } from './model'
+import type { PenDraft } from './pen-geometry'
+import type { retainedBoardPlan } from './retained-board-preview'
+import type { ArcDragState } from './shape-control-handles'
+import type { ShapeCreationSeed } from './shape-creation'
+import type { FadeHandle } from './sketch-fade-geometry'
+import type { SpatialHandle } from './spatial-canvas-controls'
+import type { TextPathPolyline } from './typography-advanced'
+
+export type TextEditEntry = { id: string; session: number; page: string; token: number }
+export type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; session: number; page: string; revision: number }
+export type CanvasHandleTap = {
+  id: string
+  session: number
+  page: string
+  revision: number
+  handle: number | string
+  screen: Point
+  alt: boolean
+  paired: boolean
+}
+export type CanvasTitleTap = {
+  id: string
+  session: number
+  page: string
+  revision: number
+  screen: Point
+  paired: boolean
+}
+export type FrameTitleEditState = {
+  id: string
+  session: number
+  page: string
+  draft: string
+  initial: string
+}
+export type CanvasPointerInput = React.PointerEvent | PointerEvent
+export const shapeParameters = new Set(['arcStart', 'arcSweep', 'arcInner', 'cornerRadius', 'points', 'innerRadius'])
+
+export type Drag = {
+  renderFallbackCount?: number
+  actionSamples?: number
+  actionToken?: number
+  actionRevision?: number
+  actionBefore?: number[]
+  actionProposal?: number[]
+  actionResolved?: number[]
+  actionSelection?: number
+
+  pointerId: number
+  /** Mouse button that owns a pan: 0 left, 1 middle. Release waits for this button. */
+  pointerButton?: 0 | 1
+  session: number
+  page: string
+  cropFrame?: string
+  moveFromAnywhere?: boolean
+  movePlacementPoint?: Point
+  /** null means a frame whose contents cannot be preserved independently. */
+  commandCropFrame?: string | null
+  kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'width' | 'parameter' | 'crop'
+  start: Point
+  screen: Point
+  view: CanvasCamera
+  ids: string[]
+  matrices: Record<string, Matrix>
+  box: { x: number; y: number; width: number; height: number }
+  basis?: Matrix
+  localBox?: Bounds
+  handle?: number
+  node?: DesignNode
+  sizes?: Record<
+    string,
+    {
+      width: number
+      height: number
+      transform: Matrix
+      sizing: DesignNode['sizing']
+      network?: Network
+    }
+  >
+  vertex?: string
+  vertices?: string[]
+  edge?: string
+  control?: 'c1' | 'c2'
+  widthHandle?: StrokeHandle
+  widthSide?: 'left' | 'right'
+  widthIndex?: number
+  additive?: boolean
+  sketchMarquee?: boolean
+  shiftMarquee?: boolean
+  forcedMarquee?: boolean
+  marqueeIgnoreId?: string | null
+  /** Non-deep Figma marquee started on an unselected top-level frame fill. */
+  marqueeFrameScope?: string
+  originSelection: string[]
+  clickSelection?: string[] | null
+  alignmentReferenceClick?: string
+  frameTitleHitId?: string
+  moved?: boolean
+  duplicating?: boolean
+  originalIds?: string[]
+  sourceParents?: ParentMap
+  sourceDocument?: DesignDocument
+  sourceEntries?: Readonly<ReturnType<typeof scene>>
+  parentMatrices?: Record<string, Matrix>
+  pickIndex?: SpatialIndex
+  layoutPointerOrigin?: Point
+  creationSeed?: ShapeCreationSeed
+  creationClick?: boolean
+  figmaFrameClick?: { parent?: string; size?: ReturnType<typeof lastFigmaFrameSize> }
+  creationTool?: Tool
+  hotspotBounds?: Bounds
+  parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter'
+  spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
+  textPath?: { mode: 'offset' | 'normal'; polyline: TextPathPolyline; inverse: Matrix; normal: Point }
+  materialFill?: number
+  materialStop?: number
+  blurEndpoint?: 'start' | 'end'
+  blurStop?: number
+  pointer?: Point
+  sourceTap?: boolean
+  screenDistance?: number
+  /** Anchor and pointer captured when Space went down during shape creation. */
+  spaceAnchor?: Point
+  spacePointer?: Point
+  modifiers?: { shift: boolean; alt: boolean }
+  lastInput?: CanvasPointerInput
+  lastScreen?: Point
+  lastModifiers?: { shift: boolean; alt: boolean; ctrl: boolean; meta: boolean }
+  sampledMovement?: boolean
+  followPlan?: ReturnType<typeof retainedBoardPlan>
+  /** Nested leaf bitmap. Null means this drag already proved it cannot use one. */
+  leafFollow?: Exclude<ReturnType<typeof cpuLeafTranslationPlan>, null> | null
+  rotationDegrees?: number
+  /** Group or multi-layer bitmap. Null means this drag cannot use one. */
+  groupFollow?: GroupDragPreviewPlan | null
+  /** This gesture's own-paint image failed to load or static preconditions rejected it. */
+  rotationSourceRejected?: boolean
+  rotationSourceOthers?: Float64Array
+  rotationSourceAncestors?: { node: DesignNode; matrix: Matrix }[]
+  renderRotationRaster?: boolean
+  rotationCenter?: Point
+  originalPivot?: Point
+  /** Live pointer cursor for a transform gesture. The captured host keeps it
+   * while the pointer is over the canvas, and it follows the pointer angle. */
+  gestureCursor?: string
+  /** Shared orientation of a multi-selection rotation. Shift aligns the
+   * resulting world angle to 15° steps instead of the relative delta. */
+  initialRotation?: number
+  /** K scale gesture: uniform factor about the sampled world anchor. Committed
+   * by baking geometry (width/height/styles), never by a scale matrix. */
+  scaleFactor?: number
+  scaleAnchorWorld?: Point
+  /** Unwrapped ellipse angle state while an arc start/sweep handle is dragged. */
+  arcDrag?: ArcDragState
+}
+
+export type Pen = PenDraft & {
+  session: number
+  page: string
+  id?: string
+}
+
+export const emptyBox = { x: 0, y: 0, width: 0, height: 0 }
+export const DEFAULT_SELECTION_PIVOT: { point: Point; visible: boolean } = { visible: false, point: { x: 0.5, y: 0.5 } }
+
+/** Presentation signal: progressive tile commits that keep the camera,
+ * document, page and epoch stable (idle refinement) must not re-render the
+ * whole canvas tree — only meaningful display changes notify subscribers,
+ * while the snapshot stays current for the next render from any other cause. */
+export class PresentedSignal {
+  private listeners = new Set<() => void>()
+  private cached: { frame: PresentedFrame | null } = { frame: null }
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+  getSnapshot = () => this.cached
+  set = (frame: PresentedFrame | null) => {
+    const previous = this.cached.frame
+    this.cached = { frame }
+    if (frame === previous) return
+    const stable =
+      !!previous &&
+      !!frame &&
+      previous.view.x === frame.view.x &&
+      previous.view.y === frame.view.y &&
+      previous.view.zoom === frame.view.zoom &&
+      previous.document === frame.document &&
+      previous.interactionDocument === frame.interactionDocument &&
+      previous.pageId === frame.pageId &&
+      previous.epoch === frame.epoch &&
+      previous.gpuOverlay === frame.gpuOverlay &&
+      previous.gpuSelectionIdentity === frame.gpuSelectionIdentity &&
+      previous.gpuOverlayIdentity === frame.gpuOverlayIdentity &&
+      previous.gpuOverlayCapture === frame.gpuOverlayCapture &&
+      !!previous.preview === !!frame.preview
+    if (stable) return
+    this.listeners.forEach((listener) => listener())
+  }
+}
+
+/** Tools the camera-free shell serves: plain navigation and selection. Every
+ * other tool keeps the per-frame render, and so does any chrome that positions
+ * itself from the camera (see cameraFreeActive), so nothing goes stale between
+ * two renders. A tool missing from this list fails closed to the legacy path. */
+export const CAMERA_FREE_TOOLS: readonly Tool[] = ['select', 'multiselect', 'scale', 'hand', 'zoom']
+
+export type ShellSnapshot = { state: EditorState | Omit<EditorState, 'view'>; zoom: number }
+
+/** Canvas shell subscription. It is inert unless the camera-free shell is
+ * active: the published pair then changes only when the view-free snapshot or
+ * the committed zoom changes, never for a same-zoom pan. Inactive, it is the
+ * editor snapshot itself. */
+export function createShellSnapshotStore(editor: Editor) {
+  const active = { current: false }
+  let published: ShellSnapshot | undefined
+  const getSnapshot = (): ShellSnapshot => {
+    const state = active.current ? editor.canvasSnapshot() : editor.snapshot()
+    const zoom = editor.state.view.zoom
+    if (!published || published.state !== state || published.zoom !== zoom) published = { state, zoom }
+    return published
+  }
+  return { active, getSnapshot }
+}

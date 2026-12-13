@@ -1170,13 +1170,7 @@ fn png_rgba(png: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 fn png_raw(png: &[u8]) -> Vec<u8> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
-    decoder.set_transformations(png::Transformations::IDENTITY);
-    let mut reader = decoder.read_info().unwrap();
-    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
-    let frame = reader.next_frame(&mut buffer).unwrap();
-    buffer.truncate(frame.buffer_size());
-    buffer
+    crate::export_formats::tests::png_samples_raw(png)
 }
 
 /// Pixel oracle for tests. libde265 decodes the embedded HEVC items.

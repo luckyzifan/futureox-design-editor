@@ -2,8 +2,8 @@ import { selectionParentBounds } from './canvas-view'
 import { prepareDuplication } from './commands/duplication-command'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 import { duplicateGraph } from './duplicate-graph'
+import { createEditorPreviewChannel, sketchTargetIsCurrent } from './editor-preview-channel'
 import type { Editor } from './engine'
-import { interfacePreference } from './interface-preference'
 import type { DesignDocument } from './model'
 import { interactivePath } from './selection-hierarchy'
 
@@ -73,11 +73,7 @@ export function canMakeSketchGrid(editor: Editor) {
 }
 
 export function makeGridTargetIsCurrent(editor: Editor, target: MakeGridTarget) {
-  const state = editor.state
-  return interfacePreference.getSnapshot().uiMode === 'sketch' && !state.busy && !editor.interactionActive &&
-    state.doc === target.document && state.version === target.revision && editor.sessionGeneration === target.session &&
-    state.page === target.page && state.selection.length === target.selection.length &&
-    state.selection.every((id, index) => id === target.selection[index])
+  return sketchTargetIsCurrent(editor, target)
 }
 
 export function validMakeGridOptions(target: MakeGridTarget, options: MakeGridOptions) {
@@ -154,50 +150,26 @@ export function computeMakeGridPreviewRects(target: MakeGridTarget, options: Mak
 }
 
 export type MakeGridPreviewState = { target: MakeGridTarget; options: MakeGridOptions }
-type PreviewChannel = {
-  state: MakeGridPreviewState | null
-  listeners: Set<() => void>
-}
 
-const previewChannels = new WeakMap<Editor, PreviewChannel>()
-
-function previewChannel(editor: Editor): PreviewChannel {
-  let channel = previewChannels.get(editor)
-  if (!channel) {
-    channel = { state: null, listeners: new Set() }
-    previewChannels.set(editor, channel)
-  }
-  return channel
-}
-
-function samePreview(a: MakeGridPreviewState | null, b: MakeGridPreviewState | null) {
+const makeGridPreviewChannel = createEditorPreviewChannel<MakeGridPreviewState>((a, b) => {
   if (a === b) return true
   if (!a || !b) return false
   return a.target === b.target && a.options.rows === b.options.rows && a.options.columns === b.options.columns &&
     a.options.gapX === b.options.gapX && a.options.gapY === b.options.gapY
-}
-
-function publishPreview(editor: Editor, next: MakeGridPreviewState | null) {
-  const channel = previewChannel(editor)
-  if (samePreview(channel.state, next)) return
-  channel.state = next
-  for (const listener of channel.listeners) listener()
-}
+})
 
 export function getMakeGridPreview(editor: Editor): MakeGridPreviewState | null {
-  return previewChannels.get(editor)?.state ?? null
+  return makeGridPreviewChannel.get(editor)
 }
 
 export function setMakeGridPreview(editor: Editor, next: MakeGridPreviewState | null) {
-  publishPreview(editor, next)
+  makeGridPreviewChannel.set(editor, next)
 }
 
 export function clearMakeGridPreview(editor: Editor) {
-  publishPreview(editor, null)
+  makeGridPreviewChannel.clear(editor)
 }
 
 export function subscribeMakeGridPreview(editor: Editor, listener: () => void): () => void {
-  const channel = previewChannel(editor)
-  channel.listeners.add(listener)
-  return () => { channel.listeners.delete(listener) }
+  return makeGridPreviewChannel.subscribe(editor, listener)
 }

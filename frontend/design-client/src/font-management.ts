@@ -3,7 +3,7 @@ import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-font
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { fontMatchKey, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
+import { fontMatchKey, lookupMatchedFont, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
 
 export const FONT_PAGE_SIZE = 40
 export type FontChoice = { id: string; family: string; style?: string; postscript?: string }
@@ -72,10 +72,6 @@ export function fontTargets(doc: DesignDocument, scope: FontScope, options: Font
 
 /** Read only identities the document operation is allowed to change. Locked,
  * shared-style and inherited-only fields must not consume the resource cap. */
-function matchedSourceFont(matches: Map<string, { id: string; resource: FontResource }>, name: string, digest?: string) {
-  if (digest) return matches.get(fontMatchKey(name, digest))
-  return matches.get(name)
-}
 export function unmatchedEditableSourceFontRequests(doc: DesignDocument): SourceFontRequest[] {
   const requests: SourceFontRequest[] = []
   for (const target of fontTargets(doc, { kind: 'document' }).targets) {
@@ -287,10 +283,10 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
   for (const target of targets.targets) {
     const n = doc.nodes[target.id], source = sourceFonts(doc, n), original = n.textStyle?.fontId ?? 'default'
     if (target.runs) for (const [index, name] of Object.entries(source.runs || {})) {
-      const run = n.textRuns?.[Number(index)], match = matchedSourceFont(matches, name, source.runDigests?.[index])
+      const run = n.textRuns?.[Number(index)], match = lookupMatchedFont(matches, name, source.runDigests?.[index])
       if (run && match && (run.fontId ?? original) === 'default') { install(match); run.fontId = match.id }
     }
-    const match = source.style && matchedSourceFont(matches, source.style, source.digest)
+    const match = source.style && lookupMatchedFont(matches, source.style, source.digest)
     if (target.style && match && original === 'default') {
       // A style-only instance override cannot author inherited run fields. If
       // changing its base would retarget another source face, leave the base

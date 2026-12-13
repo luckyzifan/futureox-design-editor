@@ -92,6 +92,24 @@ test('negative control: catches React or presentation imports in pure kernel pol
   assert.ok(res.violations.some(v => v.rule === 'pure-policy-no-react'))
 })
 
+test('ICC resolution requires the direct vendored dependency in both manifests', async t => {
+  const manifest = 'design-studio/Cargo.toml'
+  const kernel = 'design-studio/crates/design-kernel/Cargo.toml'
+  const vendor = 'vendor/moxcms/Cargo.toml'
+  const workspace = '[workspace.dependencies]\nmoxcms = { version = "0.8.1" }\n[patch.crates-io]\nmoxcms = { path = "../vendor/moxcms" }\n'
+  const dir = await createTempRepo(t, {
+    [manifest]: workspace,
+    [kernel]: '[dependencies]\nmoxcms.workspace = true\n',
+    [vendor]: '[package]\nname = "moxcms"\nversion = "0.8.1"\n',
+  })
+  const violations = () => checkRepoContracts(dir).violations.filter(row => row.rule === 'vendored-icc-dependency')
+  assert.deepEqual(violations().map(row => row.file), [manifest])
+  await writeFile(path.join(dir, manifest), workspace.replace('version =', 'path = "../vendor/moxcms", version ='))
+  assert.deepEqual(violations(), [])
+  await writeFile(path.join(dir, kernel), '[dependencies]\nmoxcms = "0.8.1"\n')
+  assert.deepEqual(violations().map(row => row.file), [kernel])
+})
+
 test('negative control: catches corrupted Markdown control characters', async t => {
   const dir = await createTempRepo(t, {
     'testing/README.md': 'powershell --log-dir .\\test-results\n`\\.\\pipe\x0cutureox-design-*`\n',

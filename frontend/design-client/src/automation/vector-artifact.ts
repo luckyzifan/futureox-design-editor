@@ -1,5 +1,5 @@
 import type { DesignDocument } from '../model'
-import { SVG_OPTION_SCHEMA, validateSvgOptions, type SvgExportOptions } from '../export-options'
+import { SVG_OPTION_SCHEMA, validateSvgOptions, type SvgExportOptions } from '../svg-export-schema'
 import { createSvgArtifact } from '../svg-artifact'
 import { kernelLayout } from '../kernel/picking'
 import { assetReference, boundedInteger, contextOptions, contextEntries } from './context'

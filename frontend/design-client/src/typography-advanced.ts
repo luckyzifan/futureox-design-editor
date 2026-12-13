@@ -1,4 +1,4 @@
-import { networkD, strokeWalks, vertexIndex } from './geometry'
+import { cubicAt, networkD, strokeWalks, vertexIndex } from './geometry'
 import type { Network, Point } from './model'
 
 export const MAX_OPENTYPE_FEATURES = 16
@@ -137,14 +137,6 @@ export function clampListLevel(level: number): number {
 export function listLevelPreviewMarker(kind: 'bullet' | 'ordered', level: number): string {
   const clamped = clampListLevel(level)
   return kind === 'ordered' ? ORDERED_MARKERS[clamped] : BULLET_MARKERS[clamped]
-}
-
-function cubicAt(a: Point, b: Point, c: Point, d: Point, t: number): Point {
-  const s = 1 - t
-  return {
-    x: s * s * s * a.x + 3 * s * s * t * b.x + 3 * s * t * t * c.x + t * t * t * d.x,
-    y: s * s * s * a.y + 3 * s * s * t * b.y + 3 * s * t * t * c.y + t * t * t * d.y,
-  }
 }
 
 export type TextPathPolyline = {

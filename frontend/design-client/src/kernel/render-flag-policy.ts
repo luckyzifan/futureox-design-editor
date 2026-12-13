@@ -37,6 +37,7 @@ export const EXPERIMENTAL_OPT_IN_FLAGS = [
   'VITE_DESIGN_RENDER_BUNDLES',
   'VITE_DESIGN_READBACK_STAGING_POOL',
   'VITE_DESIGN_RIGID_SIBLING_SELECTION',
+  'VITE_DESIGN_WIDE_MOVE_PREVIEW',
   'VITE_DESIGN_SHARP_ZOOM',
   'VITE_DESIGN_SPARSE_COVERAGE',
   'VITE_DESIGN_SPARSE_VERTEX_UPLOAD',
@@ -118,6 +119,10 @@ export function isOptInFlagEnabled(
   flag: ExperimentalOptInFlag,
 ): boolean {
   return env[flag] === '1'
+}
+
+export function movePreviewPoseLimit(value: unknown): number {
+  return value === '1' ? 4096 : 256
 }
 
 /** Strict default-on evaluator: only the exact string `'0'` disables the flag. */
