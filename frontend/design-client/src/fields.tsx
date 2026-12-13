@@ -1,7 +1,7 @@
 import { formatAngleDegrees } from './selection-handles'
 import { usePropertyText } from './property-interface-messages'
 import { createInputDiagnostics, dimensionExpectation, numericInputFamily, InputPhase } from './input-diagnostics'
-import { propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
+import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
 import { useContext, useEffect, useMemo, useRef } from 'react'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
@@ -15,7 +15,7 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -24,6 +24,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   min?: number
   max?: number
   clampMinimum?: boolean
+  clampRelative?: boolean
   step?: number
   unitDescription?: string
   /** Stable semantic label for history; independent from localized presentation. */
@@ -84,6 +85,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     }
     const clamped = clampMinimum && v < min
     if (clamped) v = min
+    if (clampRelative && isRelativeNumericExpression(draft.current) && Number.isFinite(v)) {
+      v = Math.max(min, Math.min(max, v))
+    }
     const stale = editor && (!ownsDraft() || value !== original.current)
     if (!draft.current.trim() || !Number.isFinite(v) || v < min || v > max || stale) {
       diagnostic.valid(false)

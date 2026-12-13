@@ -15,28 +15,61 @@ function normalized(value:unknown):unknown {
 function visibleEntries<T extends {visible?: boolean}>(items:readonly T[]):T[] {
   return items.filter(item=>item.visible!==false)
 }
+function normalizeColorValue(value: string | undefined): string | undefined {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value
+}
+function normalizePaintValue(p: DesignNode['fills'][number]) {
+  return {
+    ...p,
+    color: normalizeColorValue(p.color),
+    ...(p.stops ? { stops: p.stops.map(stop => ({ ...stop, color: normalizeColorValue(stop.color)! })) } : {}),
+    ...(p.mesh ? { mesh: { ...p.mesh, points: p.mesh.points.map(pt => ({ ...pt, color: normalizeColorValue(pt.color)! })) } } : {}),
+  }
+}
+function entryBindings(bindings: Record<string, string> | undefined, prefix: string) {
+  if (!bindings) return undefined
+  const entries = Object.entries(bindings)
+    .filter(([key]) => key === prefix || key.startsWith(prefix + '.'))
+    .map(([key, value]) => [key.slice(prefix.length), value] as const)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return entries.length ? entries : undefined
+}
 function signature(n:DesignNode,kind:SelectionQuery){
   switch(kind){
     case 'fill':{
-      const fills=visibleEntries(n.fills)
+      const fills=n.fills
+        .map((p,index)=>p.visible===false?null:[normalizePaintValue(p),entryBindings(n.bindings,`fills.${index}`)] as const)
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
       // An absent appearance is no shared trait: matching it page-wide would
       // select every container, group and text that simply has no fill.
       return fills.length||n.styleRefs?.fills?[fills,n.styleRefs?.fills]:undefined
     }
     case 'stroke':{
-      const strokes=visibleEntries(n.strokes)
+      const strokes=n.strokes
+        .map((s,index)=>s.visible===false?null:[{...s,paint:normalizePaintValue(s.paint)},entryBindings(n.bindings,`strokes.${index}`)] as const)
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
       return strokes.length||n.styleRefs?.strokes?[strokes,n.styleRefs?.strokes]:undefined
     }
     case 'effect':{
-      const effects=visibleEntries(n.effects)
+      const effects=n.effects
+        .map((e,index)=>e.visible===false?null:[{...e,color:normalizeColorValue(e.color)},entryBindings(n.bindings,`effects.${index}`)] as const)
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
       return effects.length||n.styleRefs?.effects?[effects,n.styleRefs?.effects]:undefined
     }
-    case 'font':return n.kind==='text'?[n.textStyle?.fontId||'default',n.textStyle?.weight||400,
-      !!n.textStyle?.italic,n.textRuns?.map(r=>[r.fontId||'default',r.weight??400,!!r.italic])]:undefined
+    case 'font':{
+      if(n.kind!=='text')return undefined
+      const baseFont=n.textStyle?.fontId||'default'
+      const baseWeight=n.textStyle?.weight||400
+      const baseItalic=!!n.textStyle?.italic
+      const runFonts=(n.textRuns??[])
+        .map(r=>[r.fontId||baseFont,r.weight??baseWeight,r.italic??baseItalic] as const)
+        .filter(([font,weight,italic])=>font!==baseFont||weight!==baseWeight||italic!==baseItalic)
+      return [baseFont,baseWeight,baseItalic,runFonts.length?runFonts:undefined]
+    }
     case 'text':return n.kind==='text'?[n.fontSize,n.textStyle,n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))]:undefined
     case 'instance':return n.instance?.componentId
     // Appearance only: two equal-looking layers match regardless of size.
-    default:return [n.kind,n.opacity,n.blend,visibleEntries(n.fills),visibleEntries(n.strokes),visibleEntries(n.effects),
+    default:return [n.kind,n.opacity,n.blend,visibleEntries(n.fills).map(normalizePaintValue),visibleEntries(n.strokes).map(s=>({...s,paint:normalizePaintValue(s.paint)})),visibleEntries(n.effects).map(e=>({...e,color:normalizeColorValue(e.color)})),
       n.radii,n.smoothing,n.fontSize,n.textStyle,n.bindings,n.styleRefs]
   }
 }
