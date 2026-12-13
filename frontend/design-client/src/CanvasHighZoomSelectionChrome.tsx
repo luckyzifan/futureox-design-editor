@@ -9,7 +9,7 @@ import type { Editor, EditorState } from './engine'
 import { clipSegmentToViewport, clippedScreenEdgesPath, crispScreenOutlinePath } from './kernel/gpu/canvas-overlay'
 import type { Point } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { SELECTION_BLUE, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX } from './selection-blue'
+import { COMPONENT_PURPLE, SELECTION_BLUE, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX } from './selection-blue'
 import type { selectionHandles } from './selection-handles'
 
 export function CanvasHighZoomSelectionChrome({
@@ -93,6 +93,7 @@ export function CanvasHighZoomSelectionChrome({
       data-selection-readonly={selectionFeedback.readOnly}
       data-selection-locked={selectionFeedback.locked || undefined}
       data-selection-count={chromeSelected.length}
+      data-selection-accent={selectionAccent === COMPONENT_PURPLE ? 'component' : undefined}
     >
       {showSelectionChrome &&
         chromeSelected.length > 1 &&
@@ -218,7 +219,7 @@ export function CanvasHighZoomSelectionChrome({
           zoom={zoom}
           opacity={documentChromeOpacity}
           project={toScreen}
-          accent={selectionDash ? selectionAccent : undefined}
+          accent={selectionDash || selectionAccent === COMPONENT_PURPLE ? selectionAccent : undefined}
           onResize={(event, index) => {
             event.stopPropagation()
             onStart(event, 'resize', index)

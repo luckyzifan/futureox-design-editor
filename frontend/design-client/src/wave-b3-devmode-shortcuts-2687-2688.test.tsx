@@ -281,7 +281,9 @@ describe('#2688 shortcut conflicts, Settings dialog, and ShortcutReference', () 
 
   test('SettingsDialog Reset Defaults resets sketchLayerPreference and KeyboardProfileSettings reflects uiMode/layout', () => {
     sketchLayerPreference.set({ distributionPolicy: 'subpixels', flattenBitmapScale: 3 })
-    expect(sketchLayerPreference.getSnapshot()).toEqual({ distributionPolicy: 'subpixels', flattenBitmapScale: 3 })
+    expect(sketchLayerPreference.getSnapshot()).toEqual({
+      distributionPolicy: 'subpixels', flattenBitmapScale: 3, duplicateOffset: false, renameDuplicates: true,
+    })
 
     const ed = new Editor(blank('Settings Reset'))
     editor = ed
@@ -292,7 +294,9 @@ describe('#2688 shortcut conflicts, Settings dialog, and ShortcutReference', () 
     const resetBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('恢复偏好默认值'))!
     expect(resetBtn).toBeDefined()
     act(() => { resetBtn.click() })
-    expect(sketchLayerPreference.getSnapshot()).toEqual({ distributionPolicy: 'ask', flattenBitmapScale: 2 })
+    expect(sketchLayerPreference.getSnapshot()).toEqual({
+      distributionPolicy: 'ask', flattenBitmapScale: 2, duplicateOffset: false, renameDuplicates: true,
+    })
 
     // KeyboardProfileSettings uses uiMode & figmaKeyboardLayout in context
     interfacePreference.set({ uiMode: 'figma', figmaKeyboardLayout: 'de-qwertz' })

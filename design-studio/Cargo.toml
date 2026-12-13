@@ -56,7 +56,9 @@ zune-jpeg = "0.5.15"
 png = "0.18.1"
 half = "2.7.1"
 flo_curves = "0.8.1"
-moxcms = { path = "../vendor/moxcms", version = "0.8.1", features = ["extended_range"] }
+# Exact path version: a semver drift must fail resolution instead of silently
+# selecting a registry copy that bypasses the audited scalar-FMA patch.
+moxcms = { path = "../vendor/moxcms", version = "=0.8.1", features = ["extended_range"] }
 base64 = "0.22.1"
 ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }
 harfrust = "=0.16.2"

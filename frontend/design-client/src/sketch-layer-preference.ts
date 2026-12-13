@@ -11,11 +11,17 @@ export type SketchLayerPreferences = Readonly<{
   distributionPolicy: SketchDistributionPolicy
   /** Settings > Layers > Flatten Bitmaps, in multiples of 1x. */
   flattenBitmapScale: SketchFlattenScale
+  /** Settings > Layers > Duplicating > Offset duplicated layers. */
+  duplicateOffset: boolean
+  /** Settings > Layers > Duplicating > Rename duplicated layers. */
+  renameDuplicates: boolean
 }>
 
 export const DEFAULT_SKETCH_LAYER_PREFERENCES: SketchLayerPreferences = Object.freeze({
   distributionPolicy: 'ask',
   flattenBitmapScale: 2,
+  duplicateOffset: false,
+  renameDuplicates: true,
 })
 
 const DISTRIBUTION_POLICIES: readonly SketchDistributionPolicy[] = ['ask', 'subpixels', 'pixels']
@@ -24,7 +30,8 @@ const FLATTEN_SCALES: readonly SketchFlattenScale[] = [1, 2, 3]
 type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>
 
 const equal = (a: SketchLayerPreferences, b: SketchLayerPreferences) =>
-  a.distributionPolicy === b.distributionPolicy && a.flattenBitmapScale === b.flattenBitmapScale
+  a.distributionPolicy === b.distributionPolicy && a.flattenBitmapScale === b.flattenBitmapScale &&
+  a.duplicateOffset === b.duplicateOffset && a.renameDuplicates === b.renameDuplicates
 
 export function createSketchLayerPreference(storage: () => PreferenceStorage | undefined) {
   let initialized = false
@@ -53,6 +60,8 @@ export function createSketchLayerPreference(storage: () => PreferenceStorage | u
       const scale = record.flattenBitmapScale
       if (typeof scale === 'number' && FLATTEN_SCALES.includes(scale as SketchFlattenScale))
         next.flattenBitmapScale = scale as SketchFlattenScale
+      if (typeof record.duplicateOffset === 'boolean') next.duplicateOffset = record.duplicateOffset
+      if (typeof record.renameDuplicates === 'boolean') next.renameDuplicates = record.renameDuplicates
     }
     if (!equal(snapshot, next)) snapshot = Object.freeze(next)
   }
@@ -75,7 +84,9 @@ export function createSketchLayerPreference(storage: () => PreferenceStorage | u
             ? !DISTRIBUTION_POLICIES.includes(value as SketchDistributionPolicy)
             : key === 'flattenBitmapScale'
               ? !FLATTEN_SCALES.includes(value as SketchFlattenScale)
-              : true)) return false
+              : key === 'duplicateOffset' || key === 'renameDuplicates'
+                ? typeof value !== 'boolean'
+                : true)) return false
       const next = { ...getSnapshot(), ...patch }
       if (!equal(snapshot, next)) snapshot = Object.freeze(next)
       let persisted = false

@@ -10,6 +10,8 @@ import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-ov
 import type { StrokeHandle } from './kernel/picking'
 import type { DesignDocument, DesignNode, Point } from './model'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
+import { COMPONENT_PURPLE } from './selection-blue'
+import { componentChromeNode } from './component-chrome'
 import { PEN_BLUE } from './pen-geometry'
 import { HOVER_BLUE, HOVER_STROKE_PX } from './selection-blue'
 import { selectionMemberCorners } from './selection-outline'
@@ -302,8 +304,8 @@ export function CanvasSceneAnnotationsSvg({
                   fontWeight={label.bold ? 'bold' : undefined}
                   fontSize={label.size / zoom}
                   fill={
-                    state.doc.nodes[entry.id]?.componentSet && uiMode === 'figma'
-                      ? COMPONENT_SET_PURPLE
+                    uiMode === 'figma' && (state.doc.nodes[entry.id]?.componentSet || componentChromeNode(state.doc.nodes[entry.id]))
+                      ? (state.doc.nodes[entry.id]?.componentSet ? COMPONENT_SET_PURPLE : COMPONENT_PURPLE)
                       : !hidePanChrome && (selection.has(entry.id) || hover === entry.id)
                         ? selectionColor
                         : label.color
@@ -437,7 +439,8 @@ export function CanvasSceneAnnotationsSvg({
                 data-chrome="hover"
                 data-node-id={hover}
                 d={d}
-                fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE}
+                fill={uiMode === 'sketch' ? selectionColor
+                  : componentChromeNode(state.doc.nodes[hover]) ? COMPONENT_PURPLE : HOVER_BLUE}
                 stroke="none"
                 shapeRendering="crispEdges"
                 pointerEvents="none"
@@ -465,7 +468,8 @@ export function CanvasSceneAnnotationsSvg({
               data-chrome="hover"
               data-node-id={hover}
               d={d}
-              fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE}
+              fill={uiMode === 'sketch' ? selectionColor
+                : componentChromeNode(state.doc.nodes[hover]) ? COMPONENT_PURPLE : HOVER_BLUE}
               stroke="none"
               shapeRendering="crispEdges"
               pointerEvents="none"

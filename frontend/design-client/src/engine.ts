@@ -4235,9 +4235,12 @@ export class Editor {
       const base = this.state.doc, session = this.sessionGeneration, revision = this.state.version
       const { uiMode, locale } = interfacePreference.getSnapshot()
       const sketch = uiMode === 'sketch'
-      const plan = prepareDuplication(base, this.state.selection, { kind: 'default' },
+      const duplicatePreference = sketchLayerPreference.getSnapshot()
+      const plan = prepareDuplication(base, this.state.selection,
+        sketch && duplicatePreference.duplicateOffset ? { kind: 'world-offset', x: 10, y: 10 } : { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: this.duplicationRepeat(),
-          canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份' })
+          canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份',
+          renameCopies: !sketch || duplicatePreference.renameDuplicates })
       const parents = this.parentMap(base)
       const clearUndoSelection = sketch && (!behindSource ||
         plan.content.roots.every(id => sketchNestedOrdinary(base, id, parents) || topLevelOrdinary(base, id, { parents, pageId: plan.pageId })))

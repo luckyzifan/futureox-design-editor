@@ -33,7 +33,7 @@ export function CanvasCameraLeaf({ editor, display, children }: {
 
 export function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, centered = false, tone = 'paper', chipFill, rotateOrigin, rotateDeg }: {
   testId: string; x: number; y: number; text: string; size: number; zoom: number; fill: string; opacity: number; centered?: boolean
-  tone?: 'paper' | 'accent' | 'measure'
+  tone?: 'paper' | 'accent' | 'component' | 'measure'
   chipFill?: string
   rotateOrigin?: Point
   rotateDeg?: number
@@ -41,10 +41,11 @@ export function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opac
   const width = selectionChromeChipWidth(text, size), pad = tone === 'measure' ? DISTANCE_PILL_PAD_X : 6
   const boxW = (width + pad * 2) / zoom, boxH = (size + (tone === 'measure' ? DISTANCE_PILL_EXTRA_HEIGHT : 8)) / zoom
   const textFill = tone === 'paper' ? fill : '#ffffff'
-  const frame = tone === 'accent' ? 'selection-chrome-frame selection-size-pill'
+  const frame = tone === 'component' ? 'selection-chrome-frame selection-size-pill selection-size-pill-component'
+    : tone === 'accent' ? 'selection-chrome-frame selection-size-pill'
     : tone === 'measure' ? 'selection-chrome-frame measurement-distance-pill'
     : 'selection-chrome-frame'
-  const pillFill = (tone === 'accent' || tone === 'measure') && chipFill ? { fill: chipFill } : undefined
+  const pillFill = (tone === 'accent' || tone === 'component' || tone === 'measure') && chipFill ? { fill: chipFill } : undefined
   const roundedAngle = rotateDeg && Math.abs(rotateDeg) >= 1e-4 ? Math.round(rotateDeg * 100) / 100 : 0
   const transform = rotateOrigin && roundedAngle !== 0 ? `rotate(${rotateDeg} ${rotateOrigin.x} ${rotateOrigin.y})` : undefined
   return <g data-testid={testId} data-pill={tone} data-pill-angle={roundedAngle !== 0 ? roundedAngle : undefined}

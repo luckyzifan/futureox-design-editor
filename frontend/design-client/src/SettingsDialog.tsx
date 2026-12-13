@@ -247,6 +247,20 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 ? 'Raster resolution used by Flatten Selection to Bitmap.'
                 : '“拼合选中图像”使用的栅格分辨率。'}</p>
             </div>
+            <div className="settings-card">
+              <h3>{locale==='en' ? 'Duplicating' : '复制'}</h3>
+              <label className="settings-toggle"><input type="checkbox" checked={layerPreferences.duplicateOffset}
+                data-testid="sketch-duplicate-offset"
+                onChange={event => sketchLayerPreference.set({ duplicateOffset: event.currentTarget.checked })} />
+                <span>{locale==='en' ? 'Offset duplicated layers' : '偏移复制图层的位置'}</span></label>
+              <label className="settings-toggle"><input type="checkbox" checked={layerPreferences.renameDuplicates}
+                data-testid="sketch-duplicate-rename"
+                onChange={event => sketchLayerPreference.set({ renameDuplicates: event.currentTarget.checked })} />
+                <span>{locale==='en' ? 'Rename duplicated layers' : '重命名复制图层'}</span></label>
+              <p className="settings-help">{locale==='en'
+                ? 'Applies to Command+D and other duplicate commands. Offset uses the native 10pt step.'
+                : '作用于 ⌘D 等复制命令；偏移采用原生的 10pt 步长。'}</p>
+            </div>
             {(!interfacePreference.getPersistenceSnapshot() || !sketchLayerPreference.getPersistenceSnapshot()) && <p role="status">{text.temporary}</p>}
           </section>}
           <section role="tabpanel" id={`${id}-panel-canvas`} aria-labelledby={`${id}-tab-canvas`} hidden={section !== 'canvas'}>

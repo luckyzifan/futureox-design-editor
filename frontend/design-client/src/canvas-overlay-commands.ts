@@ -7,6 +7,8 @@ import { SELECTION_BLUE, SIZE_PILL_TEXT, SKETCH_SELECTION } from './selection-bl
 import type { CanvasLabel } from './kernel/gpu/canvas-labels'
 import type { CanvasOverlay } from './kernel/gpu/canvas-overlay'
 import { COMPONENT_SET_PURPLE, fitFrameTitle, frameChromeLabel, FRAME_TITLE_SIZE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
+import { COMPONENT_PURPLE } from './selection-blue'
+import { componentChromeSelection } from './component-chrome'
 import type { UiMode } from './interface-preference'
 import { dormantVariantSet } from './sketch-variants'
 
@@ -70,10 +72,12 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   const titleIdentity = labels.map(label => [label.owners, label.text, label.color, label.kind, label.chip])
   const uiMode = input.uiMode ?? 'figma'
   const single = showSelection && selected.length === 1 ? document.nodes[selected[0].id] : undefined
+  const componentSelection = showSelection && componentChromeSelection(uiMode, selected.map(entry => document.nodes[entry.id]))
   const selectionChrome = uiMode !== 'sketch' && single?.componentSet ? 'component-set'
-    : uiMode !== 'sketch' && single?.mask ? 'mask' : undefined
+    : uiMode !== 'sketch' && single?.mask && !componentSelection ? 'mask' : undefined
   const selectionIdentity = showSelection
-    ? [owners, input.canTransform, uiMode, selectionChrome ?? '', ...(uiMode === 'sketch' && selected.length > 1 && input.alignmentReference ? [input.alignmentReference] : [])]
+    ? [owners, input.canTransform, uiMode, selectionChrome ?? '', componentSelection ? 'component' : 'shape',
+      ...(uiMode === 'sketch' && selected.length > 1 && input.alignmentReference ? [input.alignmentReference] : [])]
     : null
   const selectionName = single?.name ?? ''
   const targetIdentity = measurementTarget ? [measurementTarget.id, measurementTarget.bounds.x, measurementTarget.bounds.y,
@@ -101,9 +105,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   // uiIdentity so retained move/rotate/scale captures preserve release ownership.
   const measurementZoom = measurementTarget && !direct ? Math.round(zoom * 100) / 100 : 0
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
-  const uiIdentity = JSON.stringify([7, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
+  const uiIdentity = JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
-  const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([7, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
+  const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
@@ -116,7 +120,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
       offset: { x: 0, y: pill.offsetY },
       ...(pill.angle !== 0 ? { basis: pill.basis } : {}),
       text: sizeText, size: 10, color: SIZE_PILL_TEXT, centered: true, kind: 'selection-size', frame: 'accent',
-      accent: selectionChrome === 'component-set' ? COMPONENT_SET_PURPLE : selectionChrome === 'mask' ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE,
+      accent: componentSelection ? COMPONENT_PURPLE : selectionChrome === 'component-set' ? COMPONENT_SET_PURPLE
+        : selectionChrome === 'mask' ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE,
       owners,
     })
   }
@@ -135,7 +140,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     selectionIdentity:selectionIdentity ? JSON.stringify(selectionIdentity) : undefined,
     commands:{pixelGrid:input.pixelGrid,labels,measurements,...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),
-    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode,...(selectionChrome?{chrome:selectionChrome}:{}),...(members?.length?{members}:{})}:undefined}}
+    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode,
+      ...(selectionChrome?{chrome:selectionChrome}:{}),...(componentSelection?{accent:'component' as const}:{}),...(members?.length?{members}:{})}:undefined}}
 }
 
 /** A late ACK for the same document must not hide a newer UI state. */

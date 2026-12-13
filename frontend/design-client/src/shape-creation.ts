@@ -1,6 +1,8 @@
 import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultTextStyle, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
+import { interfacePreference } from './interface-preference'
+import { applySketchDefaultStyle } from './sketch-default-style'
 
 export type ShapeCreationKind = 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'frame' | 'section' | 'text'
 export type ShapeCreationSeed = DesignNode & { kind: ShapeCreationKind }
@@ -68,6 +70,12 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
     seed.fills = []
   }
   if (kind === 'polygon' || kind === 'star') seed.points = creationPointCount(points ?? (kind === 'polygon' ? 3 : 5), 0)
+  // Sketch's Set as Default Style applies to new shapes, never to frames,
+  // sections, slices, or text (which carry their own typography).
+  if (interfacePreference.getSnapshot().uiMode === 'sketch' &&
+      ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow'].includes(kind)) {
+    applySketchDefaultStyle(seed)
+  }
   return seed
 }
 

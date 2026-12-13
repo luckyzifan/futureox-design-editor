@@ -62,6 +62,7 @@ export interface DuplicationPlan {
    * the copy with the native suffix. */
   sketchCopies: boolean
   copySuffix: string
+  renameCopies: boolean
 }
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 /** Explicit MCP axes retain their established world-space meaning, including
@@ -108,7 +109,7 @@ function copyForDuplication(doc: DesignDocument, roots: string[], mutable: boole
   return { nodes, roots, document: source }
 }
 export function prepareDuplication(doc: DesignDocument, selected: readonly string[], intent: DuplicationIntent,
-  state: { fresh: boolean; singleStep: boolean; mutable: boolean; repeat?: DuplicationRepeat | null; destination?: string; canvas?: 'figma' | 'ordinary'; copySuffix?: string }): DuplicationPlan {
+  state: { fresh: boolean; singleStep: boolean; mutable: boolean; repeat?: DuplicationRepeat | null; destination?: string; canvas?: 'figma' | 'ordinary'; copySuffix?: string; renameCopies?: boolean }): DuplicationPlan {
   const index = indexSelection(doc, selected)
   for (const id of index.ids) {
     assertStructuralParent(doc, index.parents.get(id)!, index.parents)
@@ -144,7 +145,7 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
     transforms.set(id, delta)
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms, pageId: index.pageId,
-    figmaDefault, sketchCopies, copySuffix }
+    figmaDefault, sketchCopies, copySuffix, renameCopies: state.renameCopies !== false }
 }
 function figmaDuplicateShift(doc: DesignDocument, index: { ids: string[]; parents: ParentMap; pageId: string }) {
   const box = unionBounds(index.ids.map(id => {
@@ -258,7 +259,7 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
   if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
   if (plan.sketchCopies) created.roots.forEach((id, index) => {
     const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
-    if (copy && source) copy.name = sketchCopyName(source.name, plan.copySuffix)
+    if (copy && source && plan.renameCopies) copy.name = sketchCopyName(source.name, plan.copySuffix)
   })
   return created
 }

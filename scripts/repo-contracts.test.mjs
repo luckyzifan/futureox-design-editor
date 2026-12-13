@@ -110,6 +110,25 @@ test('ICC resolution requires the direct vendored dependency in both manifests',
   assert.deepEqual(violations().map(row => row.file), [kernel])
 })
 
+test('ICC lock gate rejects a registry moxcms and a vendor/lock version drift', async t => {
+  const manifest = 'design-studio/Cargo.toml'
+  const kernel = 'design-studio/crates/design-kernel/Cargo.toml'
+  const vendor = 'vendor/moxcms/Cargo.toml'
+  const lock = 'design-studio/Cargo.lock'
+  const dir = await createTempRepo(t, {
+    [manifest]: '[workspace.dependencies]\nmoxcms = { path = "../vendor/moxcms", version = "0.8.1" }\n',
+    [kernel]: '[dependencies]\nmoxcms.workspace = true\n',
+    [vendor]: '[package]\nname = "moxcms"\nversion = "0.8.1"\n',
+    [lock]: '[[package]]\nname = "moxcms"\nversion = "0.8.1"\n',
+  })
+  const violations = () => checkRepoContracts(dir).violations.filter(row => row.rule === 'vendored-icc-dependency')
+  assert.deepEqual(violations(), [])
+  await writeFile(path.join(dir, lock), '[[package]]\nname = "moxcms"\nversion = "0.9.1"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "x"\n')
+  assert.deepEqual(violations().map(row => row.file), [lock])
+  await writeFile(path.join(dir, lock), '[[package]]\nname = "moxcms"\nversion = "0.9.1"\n')
+  assert.deepEqual(violations().map(row => row.file), [lock])
+})
+
 test('negative control: catches corrupted Markdown control characters', async t => {
   const dir = await createTempRepo(t, {
     'testing/README.md': 'powershell --log-dir .\\test-results\n`\\.\\pipe\x0cutureox-design-*`\n',

@@ -8,8 +8,8 @@ import { commitPendingEdits } from './pending-edits'
 import { rotateCopiesTargetIsCurrent } from './sketch-rotate-copies'
 import { interfacePreference } from './interface-preference'
 import {
-  computeMakeGridPreviewRects, getMakeGridPreview, makeGridTargetIsCurrent, subscribeMakeGridPreview,
-  type MakeGridPreviewState,
+  adjustMakeGridPreview, computeMakeGridPreviewRects, getMakeGridPreview, makeGridTargetIsCurrent, subscribeMakeGridPreview,
+  type MakeGridOptions, type MakeGridPreviewState,
 } from './sketch-make-grid'
 import {
   computeRotateCopyPreviewOutlines,
@@ -317,12 +317,75 @@ export function MakeGridCanvasPreview({ editor, zoom, locale }: {
     () => preview && current ? computeMakeGridPreviewRects(preview.target, preview.options) : [],
     [preview, current],
   )
+  type DragMode = 'columns' | 'rows' | 'corner'
+  const drag = useRef<{
+    pointerId: number; mode: DragMode; startX: number; startY: number
+    options: MakeGridOptions; matrix: Matrix
+    cellWidth: number; cellHeight: number
+  } | null>(null)
+  useEffect(() => () => { drag.current = null }, [])
   if (!preview || !current || !rects.length) return null
   const added = rects.filter(rect => !rect.existing).length
   const matrix = rects[0].transform
   const pureTranslation = matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1
   const scale = ((Math.hypot(matrix[0], matrix[1]) + Math.hypot(matrix[2], matrix[3])) / 2) || 1
   const strokeScale = pureTranslation ? zoom : zoom * scale
+  const minX = Math.min(...rects.map(rect => rect.x)), maxX = Math.max(...rects.map(rect => rect.x + rect.width))
+  const minY = Math.min(...rects.map(rect => rect.y)), maxY = Math.max(...rects.map(rect => rect.y + rect.height))
+  const { existing, cellWidth, cellHeight } = preview.target.source
+  const begin = (event: ReactPointerEvent<SVGGElement>, mode: DragMode) => {
+    event.preventDefault()
+    event.stopPropagation()
+    drag.current = {
+      pointerId: event.pointerId, mode, startX: event.clientX, startY: event.clientY,
+      options: { ...preview.options }, matrix, cellWidth, cellHeight,
+    }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+  const move = (event: ReactPointerEvent<SVGGElement>) => {
+    const active = drag.current
+    if (!active || active.pointerId !== event.pointerId) return
+    event.preventDefault()
+    event.stopPropagation()
+    // Screen -> world -> parent-local. A rotated parent still derives the
+    // lattice step in its own axes, not from screen x/y alone.
+    const dxWorld = (event.clientX - active.startX) / zoom
+    const dyWorld = (event.clientY - active.startY) / zoom
+    const [a, b, c, d] = active.matrix
+    const determinant = a * d - b * c
+    if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-9) return
+    const localDX = (dxWorld * d - dyWorld * c) / determinant
+    const localDY = (a * dyWorld - b * dxWorld) / determinant
+    const columnsStep = Math.max(1, active.cellWidth + active.options.gapX)
+    const rowsStep = Math.max(1, active.cellHeight + active.options.gapY)
+    const columnDelta = Math.round(localDX / columnsStep)
+    const rowDelta = Math.round(localDY / rowsStep)
+    const next: MakeGridOptions = { ...active.options }
+    if (event.altKey) {
+      if (active.mode !== 'rows') next.gapX = Math.max(0, Math.round((active.options.gapX + localDX) * 100) / 100)
+      if (active.mode !== 'columns') next.gapY = Math.max(0, Math.round((active.options.gapY + localDY) * 100) / 100)
+    } else {
+      if (active.mode !== 'rows') next.columns = Math.max(existing.columns, active.options.columns + columnDelta)
+      if (active.mode !== 'columns') next.rows = Math.max(existing.rows, active.options.rows + rowDelta)
+    }
+    adjustMakeGridPreview(editor, next)
+  }
+  const end = (event: ReactPointerEvent<SVGGElement>) => {
+    if (drag.current?.pointerId !== event.pointerId) return
+    drag.current = null
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+  }
+  const handle = (mode: DragMode, x: number, y: number, cursor: string, testId: string) =>
+    <g data-testid={testId} data-make-grid-handle={mode} pointerEvents="all" style={{ cursor }}
+      onPointerDown={event => begin(event, mode)} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
+      <circle cx={x} cy={y} r={11 / zoom} fill="transparent" />
+      <circle cx={x} cy={y} r={4 / zoom} fill="#ffffff" stroke="#0d99ff" strokeWidth={1 / zoom} />
+      <title>{mode === 'corner'
+        ? (locale === 'en' ? 'Drag rows and columns; Option-drag spacing' : '拖拽调整行列；按住 Option 调整间距')
+        : mode === 'columns'
+          ? (locale === 'en' ? 'Drag columns; Option-drag horizontal spacing' : '拖拽调整列数；按住 Option 调整水平间距')
+          : (locale === 'en' ? 'Drag rows; Option-drag vertical spacing' : '拖拽调整行数；按住 Option 调整垂直间距')}</title>
+    </g>
   return (
     <g data-testid="make-grid-preview-overlay" data-added-copies={added} pointerEvents="none">
       <g transform={pureTranslation ? undefined : matrixString(matrix)}>
@@ -341,6 +404,9 @@ export function MakeGridCanvasPreview({ editor, zoom, locale }: {
       <text x={rects[0].x} y={rects[0].y - 6 / zoom} fontSize={11 / zoom} fill="#0d99ff">
         {locale === 'en' ? `${preview.options.rows} × ${preview.options.columns} · ${added} new` : `${preview.options.rows} × ${preview.options.columns} · 新增 ${added}`}
       </text>
+      {handle('columns', maxX, (minY + maxY) / 2, 'ew-resize', 'make-grid-handle-columns')}
+      {handle('rows', (minX + maxX) / 2, maxY, 'ns-resize', 'make-grid-handle-rows')}
+      {handle('corner', maxX, maxY, 'nwse-resize', 'make-grid-handle-corner')}
     </g>
   )
 }

@@ -21,7 +21,11 @@ const sketch = { profile: 'sketch-like' as const, platform: 'mac' as const, uiMo
 
 test('native menu ids for the new layer style and frame conversion items resolve', () => {
   for (const id of ['style-add-tint', 'style-add-fill', 'style-add-border', 'style-add-shadow',
-    'style-add-inner-shadow', 'sketch-remove-unused-styles', 'convert-groups-to-frames', 'set-tool-offset-path'])
+    'style-add-inner-shadow', 'sketch-remove-unused-styles', 'convert-groups-to-frames', 'set-tool-offset-path',
+    'style-move-fills-to-tints', 'style-copy-fills-to-tints', 'style-set-default-style', 'sketch-clip-content',
+    'pin-left', 'pin-right', 'pin-top', 'pin-bottom', 'pin-all', 'pin-none', 'reset-pins',
+    'sketch-width-fixed', 'sketch-width-fit', 'sketch-width-fill', 'sketch-width-relative',
+    'sketch-height-fixed', 'sketch-height-fit', 'sketch-height-fill', 'sketch-height-relative'])
     expect(resolveDesktopEditorCommand(id)).toBe(id)
 })
 

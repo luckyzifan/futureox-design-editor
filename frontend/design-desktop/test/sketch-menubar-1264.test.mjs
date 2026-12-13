@@ -343,7 +343,8 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     state.sent = []
     for (const item of style.submenu.filter(item => item.click)) item.click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['style-add-tint', 'style-add-fill', 'style-add-border',
-      'style-add-shadow', 'style-add-inner-shadow', 'sketch-add-glass', 'sketch-add-fade',
+      'style-add-shadow', 'style-add-inner-shadow', 'style-move-fills-to-tints', 'style-copy-fills-to-tints',
+      'style-set-default-style', 'sketch-add-glass', 'sketch-add-fade',
       'sketch-add-layer-blur', 'sketch-add-background-blur', 'sketch-add-motion-zoom-blur',
       'toggle-sketch-fills', 'toggle-sketch-borders',
       'swap-fills-and-strokes', 'set-tool-eyedropper', 'sketch-remove-unused-styles'])
@@ -354,12 +355,14 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.equal(layer.find(item => item.label === 'Edit Parent Component').accelerator, 'Shift+Command+Return')
     assert.equal(layer.find(item => item.label === 'Round to Pixel').accelerator, 'Shift+Command+P')
     const pin = layer.find(item => item.label === 'Pin')?.submenu
-    assert.deepEqual(pin.filter(item => item.click).map(item => item.label), ['Auto Pin', 'Auto Pin Contents'])
+    assert.deepEqual(pin.filter(item => item.click).map(item => item.label), ['Auto Pin', 'Auto Pin Contents',
+      'Pin to Left', 'Pin to Right', 'Pin to Top', 'Pin to Bottom', 'Pin to All', 'Pin to None', 'Reset Pins to Default'])
     state.sent = []
     pin.filter(item => item.click).forEach(item => item.click())
     layer.find(item => item.label === 'Round to Pixel').click()
     layer.find(item => item.label === 'Edit Parent Component').click()
-    assert.deepEqual(state.sent.map(([, id]) => id), ['auto-pin-selection', 'auto-pin-contents', 'round-to-pixel', 'edit-selection'])
+    assert.deepEqual(state.sent.map(([, id]) => id), ['auto-pin-selection', 'auto-pin-contents', 'pin-left', 'pin-right',
+      'pin-top', 'pin-bottom', 'pin-all', 'pin-none', 'reset-pins', 'round-to-pixel', 'edit-selection'])
     state.sent = []
     layer.find(item => item.label === 'Path').submenu.find(item => item.label === 'Offset…').click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['set-tool-offset-path'])

@@ -1,11 +1,11 @@
 import type { SceneEntry } from './geometry'
 import type { DesignNode } from './model'
 import type { UiMode } from './interface-preference'
-import { SELECTION_BLUE, SKETCH_SELECTION } from './selection-blue'
+import { COMPONENT_PURPLE, SELECTION_BLUE, SKETCH_SELECTION } from './selection-blue'
 
 export const FRAME_TITLE_SIZE = 11
 /** Figma desktop component-set chrome. The container stays this purple when selected. */
-export const COMPONENT_SET_PURPLE = '#9747ff'
+export const COMPONENT_SET_PURPLE = COMPONENT_PURPLE
 /** Figma mask outline. Distinct from selection blue and component purple. */
 export const MASK_OUTLINE_GREEN = '#1bc47d'
 export const CANVAS_CHROME_FONT = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif'
@@ -79,5 +79,13 @@ export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: U
     const chip = sectionChipFill(node)
     return { offset: { x: 6, y: -6 }, color: selected ? SELECTION_BLUE : sectionLabelColor(chip), kind: 'section-title', chip }
   }
-  return { offset: { x: 0, y: -12 }, color: selected ? (uiMode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE) : '#73778b', kind: 'frame-title' }
+  if (uiMode === 'sketch') {
+    return { offset: { x: 0, y: -12 }, color: selected ? SKETCH_SELECTION : '#73778b', kind: 'frame-title' }
+  }
+  const component = !!(node.component || node.componentSet || node.instance)
+  return {
+    offset: { x: 0, y: -12 },
+    color: component ? COMPONENT_PURPLE : selected ? SELECTION_BLUE : '#73778b',
+    kind: 'frame-title',
+  }
 }
