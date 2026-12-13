@@ -215,16 +215,21 @@ parentPort.on('message', (message) => {
         assertValidJsonObjectBytes(rawDocumentBytes, DOCUMENT_BYTE_LIMIT)
       }
       if (rawDocumentBytes) {
-        const SENTINEL = '__FUTUREOX_RAW_DOC_SENTINEL__'
-        params.document = SENTINEL
-        const envelopeShell = { id: message.requestId, method: message.method, params, scheduling: true }
-        assertDocumentSerialization(envelopeShell, DOCUMENT_TRANSFER_BYTES)
-        const shellText = JSON.stringify(envelopeShell)
-        const token = JSON.stringify(SENTINEL)
-        const idx = shellText.indexOf(token)
-        if (idx < 0) throw Error('Invalid document envelope')
-        const prefix = Buffer.from(shellText.slice(0, idx), 'utf8')
-        const suffix = Buffer.from(shellText.slice(idx + token.length), 'utf8')
+        delete params.document
+        const envelopeHead = { id: message.requestId, method: message.method, params, scheduling: true }
+        assertDocumentSerialization(envelopeHead, DOCUMENT_TRANSFER_BYTES)
+        const paramsJson = JSON.stringify(params)
+        if (!paramsJson || paramsJson[0] !== '{' || paramsJson[paramsJson.length - 1] !== '}') {
+          throw Error('Invalid document envelope')
+        }
+        const paramsBody = paramsJson.length === 2 ? '' : `${paramsJson.slice(1, -1)},`
+        const headerParts = []
+        if (message.requestId !== undefined) headerParts.push(`"id":${JSON.stringify(message.requestId)}`)
+        if (message.method !== undefined) headerParts.push(`"method":${JSON.stringify(message.method)}`)
+        const prefixText = `{${headerParts.length ? `${headerParts.join(',')},` : ''}"params":{${paramsBody}"document":`
+        const suffixText = '},"scheduling":true}'
+        const prefix = Buffer.from(prefixText, 'utf8')
+        const suffix = Buffer.from(suffixText, 'utf8')
         const total = prefix.length + rawDocumentBytes.length + suffix.length
         if (total > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
         const frame = Buffer.concat([prefix, rawDocumentBytes, suffix], total)

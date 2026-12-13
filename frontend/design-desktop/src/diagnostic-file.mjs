@@ -1,4 +1,5 @@
-import { mkdir, open, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, open, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { DIAGNOSTIC_BYTES, parseDiagnostics } from './diagnostic-store.mjs'
@@ -15,10 +16,21 @@ export function diagnosticFileAdapter(directory) {
     },
     async write(raw) {
       const safe = JSON.stringify(parseDiagnostics(raw))
-      await mkdir(directory, {recursive:true})
-      const file = await open(`${filename}.tmp`, 'w', 0o600)
-      try { await file.writeFile(safe); await file.sync() } finally { await file.close() }
-      await renameWithRetry(`${filename}.tmp`, filename)
+      await mkdir(directory, { recursive: true })
+      const tmp = path.join(directory, `.local-errors-v1.${process.pid}.${randomUUID()}.tmp`)
+      const file = await open(tmp, 'wx', 0o600)
+      try {
+        try {
+          await file.writeFile(safe)
+          await file.sync()
+        } finally {
+          await file.close()
+        }
+        await renameWithRetry(tmp, filename)
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {})
+        throw error
+      }
     },
   }
 }

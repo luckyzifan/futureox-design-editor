@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
-import { FIGMA_MCP_GAPS, FIGMA_MCP_TOOLS, FigmaFacade } from '../src/figma-facade.mjs'
+import { FIGMA_MCP_GAPS, FIGMA_MCP_TOOLS, FigmaFacade, spokenNodeId } from '../src/figma-facade.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS } from '../src/figma-weave-tools.mjs'
 import {
   FIGMA_REMOTE_DOC, REMOTE_FIGMA_GAPS, REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS,
-  UNSUPPORTED_REMOTE_CAPABILITY, remoteToolArgumentsProblem,
+  UNSUPPORTED_REMOTE_CAPABILITY, UPLOAD_ASSET_BYTES, UPLOAD_ASSET_DATA_URL_MAX_LENGTH,
+  UPLOAD_BATCH_ENCODED_BYTES, remoteToolArgumentsProblem,
 } from '../src/figma-remote-tools.mjs'
+import { HTTP_MAX_BODY_BYTES } from '../src/figma-http.mjs'
 
 const METHODS = [
   'document.get', 'page.list', 'node.find', 'node.get', 'selection.get', 'context.get', 'code.export',
@@ -124,7 +126,10 @@ test('the remote catalog is listed with Figma names, schemas, and dedicated gap 
   assert.equal(video.inputSchema.properties.ttlSeconds.maximum, 604800)
   const upload = tools.get('upload_assets')
   assert.equal(upload.inputSchema.properties.assets.maxItems, 60)
-  assert.equal(upload.inputSchema.properties.assets.items.properties.dataUrl.maxLength, 14000000)
+  assert.equal(upload.inputSchema.properties.assets.items.properties.dataUrl.maxLength, UPLOAD_ASSET_DATA_URL_MAX_LENGTH)
+  assert.equal(upload.inputSchema.properties.assets.items.properties.content.maxLength, UPLOAD_ASSET_BYTES)
+  assert.ok(UPLOAD_ASSET_DATA_URL_MAX_LENGTH < HTTP_MAX_BODY_BYTES)
+  assert.ok(UPLOAD_BATCH_ENCODED_BYTES < HTTP_MAX_BODY_BYTES)
   const illustration = tools.get('generate_vector_illustration')
   assert.equal(illustration.inputSchema.properties.width.minimum, 16)
   assert.equal(illustration.inputSchema.properties.width.maximum, 2048)
@@ -551,9 +556,57 @@ test('upload_assets pre-validates every asset before the first Design API call',
   assert.equal(mimeMismatch.error.code, 'invalid_params')
   const tooMany = await api.callTool('upload_assets', { fileKey: 'f', assets: Array.from({ length: 61 }, () => ({ content: SVG, mimeType: 'image/svg+xml' })) })
   assert.equal(tooMany.error.code, 'invalid_params')
-  const tooBig = await api.callTool('upload_assets', { fileKey: 'f', assets: [{ content: '你'.repeat(4 * 1024 * 1024), mimeType: 'image/svg+xml' }] })
+  const tooBig = await api.callTool('upload_assets', { fileKey: 'f', assets: [{ content: '你'.repeat(200_000), mimeType: 'image/svg+xml' }] })
   assert.equal(tooBig.error.code, 'asset_too_large')
+  // Combined inline payload must stay within the HTTP body headroom even when each item is <= 512 KiB.
+  const halfSvg = `<svg>${'a'.repeat(500 * 1024)}</svg>`
+  const batchTooBig = await api.callTool('upload_assets', { fileKey: 'f', assets: [{ content: halfSvg, mimeType: 'image/svg+xml' }, { content: halfSvg, mimeType: 'image/svg+xml' }] })
+  assert.equal(batchTooBig.error.code, 'asset_too_large')
   assert.equal(calls.length, 0)
+})
+
+test('get_comments, get_context_for_code_connect, and upload_assets resolve get_metadata nodeIds (#2634)', async () => {
+  const pages = [{ id: 'page-uuid-1', name: 'Page 1' }]
+  const cardNode = { id: 'card-uuid-1', name: 'Card', kind: 'frame', width: 120, height: 80, childCount: 0, component: { variants: {}, properties: {}, slots: {} } }
+  const spokenCard = spokenNodeId(cardNode.id, pages)
+  const review = {
+    id: 'rev-1', pageId: 'page-uuid-1', nodeId: cardNode.id,
+    position: { x: 1, y: 2 }, kind: 'comment', resolved: false,
+    messages: [{ id: 'm1', author: 'A', text: 'Note on card', createdAt: 10 }],
+  }
+  const { api, calls } = facade({
+    'document.get': () => ({}),
+    'page.list': () => ({ pages }),
+    'node.find': () => ({ nodes: [cardNode], nextCursor: null }),
+    'node.get': request => ({ node: request.params.id === cardNode.id ? cardNode : undefined, ...(request.params.id === cardNode.id ? cardNode : {}) }),
+    'component.get': () => ({ ...cardNode, template: {}, instanceIds: [] }),
+    'review.list': request => ({
+      items: request.params.pageId === 'page-uuid-1' || request.params.pageId === undefined ? [review] : [],
+      total: 1, nextOffset: null,
+    }),
+    'batch.apply': batchUploadResult,
+  }, { mutate: ['batch.apply'] })
+
+  const comments = ok(await api.callTool('get_comments', { fileKey: 'f', pageId: '0:1', nodeId: spokenCard }))
+  assert.deepEqual(comments.result.comments.map(c => c.id), ['rev-1'])
+  assert.equal((await api.callTool('get_comments', { fileKey: 'f', nodeId: '999:999' })).error.code, 'not_found')
+
+  const ctx = ok(await api.callTool('get_context_for_code_connect', { fileKey: 'f', nodeId: spokenCard.replace(':', '-') }))
+  assert.equal(ctx.result.node.id, cardNode.id)
+  assert.equal(ctx.result.isComponent, true)
+  assert.equal((await api.callTool('get_context_for_code_connect', { fileKey: 'f', nodeId: '999:999' })).error.code, 'not_found')
+
+  const uploaded = ok(await api.callTool('upload_assets', {
+    fileKey: 'f', currentPageId: '0:1', nodeId: spokenCard,
+    assets: [{ name: 'pic', mimeType: 'image/png', dataUrl: pngDataUrl(4, 4) }],
+  }))
+  assert.equal(uploaded.result.imported, 1)
+  const batchCall = calls.find(c => c.method === 'batch.apply')
+  assert.equal(batchCall.params.operations[0].params.parentId, cardNode.id)
+  assert.equal((await api.callTool('upload_assets', {
+    fileKey: 'f', nodeId: '999:999',
+    assets: [{ name: 'pic', mimeType: 'image/png', dataUrl: pngDataUrl(4, 4) }],
+  })).error.code, 'not_found')
 })
 
 test('remote-only generation, capture, Make, plugin, and shader tools return typed boundaries', async () => {

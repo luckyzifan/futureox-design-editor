@@ -2048,16 +2048,19 @@ async function buildWindow() {
   })
   memoryGovernor.start()
 
-  // Forward renderer console logs to terminal (for debugging)
-  window.webContents.on('console-message', (event, level, message, line, sourceId) => {
-    if(renderDiagnosticsEnabled && message.startsWith(PREFIX) && message.length < 262144) {
-      try { const value=JSON.parse(message.slice(PREFIX.length)); if(value.batch){const batch=sanitizeBatch(value.batch);if(batch.length)console.log(PREFIX+JSON.stringify({batch}))}else{const record=sanitizeRecord(value); if(record) console.log(PREFIX+JSON.stringify(record))} } catch {}
-      return
-    }
-    if (message.includes('[imageLevel]') || message.includes('[Image Pixel Check]') || message.includes('GPU')) {
-      const levelName = ['', 'INFO', 'WARN', 'ERROR'][level] || 'LOG'
-      console.log(`[RENDERER ${levelName}] ${message}`)
-    }
+  // Only forward explicitly opted-in, allowlist-sanitized render diagnostic records.
+  window.webContents.on('console-message', (_event, _level, message) => {
+    if (!renderDiagnosticsEnabled || typeof message !== 'string' || !message.startsWith(PREFIX) || message.length >= 262144) return
+    try {
+      const value = JSON.parse(message.slice(PREFIX.length))
+      if (value.batch) {
+        const batch = sanitizeBatch(value.batch)
+        if (batch.length) console.log(PREFIX + JSON.stringify({ batch }))
+      } else {
+        const record = sanitizeRecord(value)
+        if (record) console.log(PREFIX + JSON.stringify(record))
+      }
+    } catch {}
   })
 
   window.webContents.on('render-process-gone', (_event, details) => {
