@@ -116,7 +116,8 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "无分类": "No category",
   "钉选属性": "Pinned properties",
   "标注正文": "Annotation text",
-  "添加标注…": "Add annotation…"
+  "添加标注…": "Add annotation…",
+  "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images."
 })
 function catalogValue(source: string): string | undefined {
   if (Object.prototype.hasOwnProperty.call(english, source)) return english[source]
@@ -146,6 +147,8 @@ const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[
   { pattern: /^操作失败，当前画布已保留：([\s\S]*)$/, format: ([detail]) => `Operation failed; the current canvas was kept: ${translateProfessional(detail, 'en')}` },
   { pattern: /^图片加载失败:\s*([\s\S]*)$/, format: ([detail]) => `Failed to load image: ${translateProfessional(detail, 'en')}` },
   { pattern: /^已加载 (\d+) 张图片，单击或拖拽画布依次置入$/, format: ([count]) => `Loaded ${count} images. Click or drag on the canvas to place them in order.` },
+  { pattern: /^已导入 (\d+) 个图层；已跳过 (\d+) 个不支持的文件$/, format: ([imported, skipped]) => `Imported ${imported} ${imported === '1' ? 'layer' : 'layers'}; skipped ${skipped} unsupported ${skipped === '1' ? 'file' : 'files'}.` },
+  { pattern: /^已忽略其余 (\d+) 个未同时导入的文件（一次只能打开一个设计文件）$/, format: ([skipped]) => `Skipped ${skipped} additional ${skipped === '1' ? 'file' : 'files'} that could not be opened together with the design file.` },
 ]
 function translateKnownSegments(source: string): string | null {
   const parts = source.split('；')

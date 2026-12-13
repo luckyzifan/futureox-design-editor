@@ -3,7 +3,14 @@ const numberSource = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?'
 const number = new RegExp(`^${numberSource}$`)
 const token = new RegExp(numberSource, 'y')
 const length = new RegExp(`^(${numberSource})(px|in|cm|mm|q|pt|pc)?$`, 'i')
+const relativeLength = new RegExp(`^(${numberSource})(%|em|rem)$`, 'i')
 const scales: Record<string, number> = { px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16 }
+
+export type SvgLengthContext = {
+  percentBase?: number
+  emBase?: number
+  remBase?: number
+}
 
 export function svgNumber(value: string, label: string): number {
   const source = value.trim(), parsed = Number(source)
@@ -40,6 +47,36 @@ export function svgAbsoluteLength(value: string, label: string): number {
   return result
 }
 
+/** Resolve absolute CSS lengths as well as standard `%`, `em`, and `rem` lengths against caller-supplied reference bases. */
+export function svgLength(value: string, label: string, context?: SvgLengthContext): number {
+  const trimmed = value.trim()
+  const abs = length.exec(trimmed)
+  if (abs) {
+    const result = Number(abs[1]) * scales[(abs[2] || 'px').toLowerCase()]
+    if (!Number.isFinite(result)) throw new Error(`SVG ${label} 需要有限长度`)
+    return result
+  }
+  const rel = relativeLength.exec(trimmed)
+  if (rel) {
+    const amount = Number(rel[1])
+    const unit = rel[2].toLowerCase()
+    if (unit === '%') {
+      if (context?.percentBase === undefined || !Number.isFinite(context.percentBase)) {
+        throw new Error(`SVG ${label} 百分比长度缺少有效参考尺寸`)
+      }
+      const result = (amount / 100) * context.percentBase
+      if (!Number.isFinite(result)) throw new Error(`SVG ${label} 需要有限长度`)
+      return result
+    }
+    const base = unit === 'rem' ? (context?.remBase ?? context?.emBase ?? 16) : (context?.emBase ?? 16)
+    if (!Number.isFinite(base)) throw new Error(`SVG ${label} 相对字体长度缺少有效参考字号`)
+    const result = amount * base
+    if (!Number.isFinite(result)) throw new Error(`SVG ${label} 需要有限长度`)
+    return result
+  }
+  throw new Error(`SVG ${label} 长度格式无效（支持 px/in/cm/mm/Q/pt/pc/%/em/rem）`)
+}
+
 export function svgFraction(value: string, label: string): number {
   const source = value.trim()
   return source.endsWith('%') ? svgNumber(source.slice(0, -1), label) / 100 : svgNumber(source, label)
@@ -47,7 +84,7 @@ export function svgFraction(value: string, label: string): number {
 
 export function svgStrokeDasharray(value: string): string {
   const source = value.trim()
-  if (!source || source === 'none') return ''
+  if (!source || source.toLowerCase() === 'none') return ''
   if (source.length > 1000 || /^,|,$|,\s*,/.test(source)) throw new Error('SVG stroke-dasharray 无效或超限')
   const result = source.split(/[\s,]+/).map(part => {
     const length = svgAbsoluteLength(part, 'stroke-dasharray')

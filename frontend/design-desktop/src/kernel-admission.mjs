@@ -13,6 +13,18 @@ export function formatForNativePath(filePath) {
   throw new Error('Unsupported native document format')
 }
 
+const PENDING_NATIVE_FORMATS = new Set(['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'])
+
+/** File formats admitted into the OS/main pending-open queue (Finder / detached Open). */
+export function pendingFileFormatForNativePath(filePath) {
+  if (typeof filePath !== 'string' || filePath.length > 32 * 1024 || filePath.includes('\0') || !path.isAbsolute(filePath))
+    throw new Error('Invalid native document path')
+  const extension = path.extname(filePath).toLowerCase()
+  const format = extension.startsWith('.') ? extension.slice(1) : ''
+  if (PENDING_NATIVE_FORMATS.has(format)) return format
+  throw new Error('Unsupported native document format')
+}
+
 /** Discard backend extras: filesystem paths and native JSON must not reach the renderer. */
 export function sketchInspection(result, documentId, sessionEpoch, displayName) {
   const owner = result?.owner

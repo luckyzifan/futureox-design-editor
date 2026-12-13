@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { svgColorParser } from './svg-color'
+import { svgColorParser, svgColorWithAlphaParser } from './svg-color'
 import { importSvg } from './import-svg'
 import { validateDocument } from './model'
 
@@ -14,33 +14,31 @@ test('opaque hex parsing is CPU-only, exact and import-local', () => {
   expect(createElement).not.toHaveBeenCalled()
 })
 
-test('fallback creates one context and normalizes each unique color once; invalid colors cannot reuse a previous value', () => {
-  let assignments = 0, value = '#000000'
-  // Deliberate Canvas host double: verifies cache and sentinel control flow,
-  // not browser CSS color parsing or pixel fidelity.
-  const context = {
-    get fillStyle() { return value },
-    set fillStyle(input: string) {
-      assignments++
-      if (/^#[\da-f]{6}$/i.test(input)) value = input.toLowerCase()
-      if (input === 'rgb(255 0 0)') value = '#ff0000'
-      if (input === 'hsl(240 100% 50%)') value = '#0000ff'
-      if (input === 'transparent') value = 'rgba(0, 0, 0, 0)'
-    },
-  }
-  const getContext = vi.fn(() => context), createElement = vi.fn(() => ({ getContext }))
-  vi.stubGlobal('document', { createElement })
+test('pure-CPU parser resolves rgb/rgba/hsl/hsla/#rrggbbaa/transparent without Canvas2D and rejects invalid colors', () => {
+  vi.stubGlobal('document', undefined)
+  vi.stubGlobal('OffscreenCanvas', undefined)
   const parse = svgColorParser()
+  const parseAlpha = svgColorWithAlphaParser()
+
   for (let i = 0; i < 1000; i++) expect(parse('rgb(255 0 0)')).toBe('#ff0000')
-  expect(assignments).toBe(4)
+  expect(parse('rgb(255, 0, 0)')).toBe('#ff0000')
+  expect(parse('rgb(100%, 0%, 50%)')).toBe('#ff0080')
   expect(parse('hsl(240 100% 50%)')).toBe('#0000ff')
-  expect(assignments).toBe(8)
-  expect(() => parse('invalid')).toThrow(/不支持/)
-  expect(() => parse('transparent')).toThrow(/fill-opacity/)
-  expect(createElement).toHaveBeenCalledTimes(1)
-  expect(getContext).toHaveBeenCalledTimes(1)
-  expect(svgColorParser()('rgb(255 0 0)')).toBe('#ff0000')
-  expect(createElement).toHaveBeenCalledTimes(2)
+  expect(parse('hsl(120, 100%, 50%)')).toBe('#00ff00')
+  expect(parse('hsl(0.5turn 100% 50%)')).toBe('#00ffff')
+
+  expect(parseAlpha('rgba(255, 0, 0, 0.5)')).toEqual({ color: '#ff0000', alpha: 0.5 })
+  expect(parseAlpha('rgb(255 0 0 / 50%)')).toEqual({ color: '#ff0000', alpha: 0.5 })
+  expect(parseAlpha('hsla(240, 100%, 50%, 0.25)')).toEqual({ color: '#0000ff', alpha: 0.25 })
+  expect(parseAlpha('#ff000080')).toEqual({ color: '#ff0000', alpha: 0x80 / 255 })
+  expect(parseAlpha('#0f08')).toEqual({ color: '#00ff00', alpha: 0x88 / 255 })
+  expect(parseAlpha('transparent')).toEqual({ color: '#000000', alpha: 0 })
+  expect(parse('transparent')).toBe('color(srgb 0 0 0 / 0)')
+
+  for (const bad of ['invalid', 'rgb(1, 2)', 'rgb(1, 50%, 0)', 'rgba(1,2,3,NaN)', '#12345', 'hsl(10, 20)', 'rgb(1,2,3,4,5)']) {
+    expect(() => parse(bad), bad).toThrow(/不支持/)
+    expect(() => parseAlpha(bad), bad).toThrow(/不支持/)
+  }
 })
 
 test('a DOM-free SVG import preserves a rectangular clip and an editable named-color curve', () => {

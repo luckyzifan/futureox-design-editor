@@ -20,6 +20,7 @@ import { detach, pushInstanceChanges, resetInstance } from './components'
 import { requestRotateCopies } from './sketch-rotate-copies'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import { readPngDensityScaleFromDataUrl } from './image-import'
+import { reportImportWarnings } from './import-warnings-bus'
 import { convertSelectionToHotspot, removePrototypeLinks, setSketchNavigation, sketchWireSources, setPrototypeStart } from './sketch-prototype-actions'
 import { fitSelectionToPixelBounds, roundSelectionToPixels } from './sketch-pixel-alignment'
 import type { Editor } from './engine'
@@ -668,6 +669,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (!current()) throw new Error('读取剪贴板期间设计已变化，请重新粘贴')
       let normalized: string | undefined
       let pastedPlainText: { width: number; height: number } | undefined
+      let importedWarnings: string[] | undefined
+      const versionBeforePaste = editor.state.version
       if (content) {
         if(content.text?.startsWith(PROPERTY_PREFIX)){
           if (command === 'paste-over-selection') throw Error('覆盖粘贴需要图层、图片或文字内容，不支持属性剪贴板')
@@ -683,13 +686,19 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const binary = atob(raw)
           const bytes = new Uint8Array(binary.length)
           for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-          const { importFig } = await import('./import-fig')
+          const [{ importFig, retainFigTextBoxes }, { applyBundledFigFonts }] = await Promise.all([
+            import('./import-fig'),
+            import('./bundled-import-fonts'),
+          ])
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-          const imported = importFig(bytes, '粘贴的 Figma 图层')
+          const { instanceTextLayouts, ...fig } = importFig(bytes, '粘贴的 Figma 图层')
+          const imported = await applyBundledFigFonts(fig, instanceTextLayouts, retainFigTextBoxes)
+          if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const hidden = new Set(internalPageIds(imported.document))
           const sourcePage = imported.document.pages.find(p =>
             p.children.length > 0 && p.name !== 'Internal Only Canvas' && !hidden.has(p.id))
           if (!sourcePage) throw new Error('剪贴板 Figma 数据不包含可粘贴图层')
+          if (imported.warnings.length) importedWarnings = imported.warnings
           normalized = JSON.stringify({ format: 'forma-nodes', version: 1, document: imported.document, roots: sourcePage.children })
         }
         else if (content.svg || /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content.text || '')) {
@@ -697,6 +706,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const input = content.svg || content.text!; assertSize(input)
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const imported = importSvg(input, '粘贴的矢量')
+          if (imported.warnings.length) importedWarnings = imported.warnings
           normalized = packet(imported.document)
         } else if (content.image) {
           assertSize(content.image)
@@ -742,6 +752,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
         try { editor.change('覆盖粘贴', draft => applyPasteOverPlan(draft, before, plan.document), plan.selection) }
         finally { activateDocumentFonts(editor.state.doc) }
+        if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings)
         return
       }
       const reuseSessionClipboard = !!normalized &&
@@ -767,6 +778,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if(command==='paste' || command==='paste-to-replace') editor.pasteToSelection(command==='paste-to-replace')
       else if (command === 'paste-in-place' && interfacePreference.getSnapshot().uiMode === 'sketch') editor.pasteToSelection(false, true)
       else editor.paste(command === 'paste-in-place', command === 'paste-here' ? options.worldPoint : undefined)
+      if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings)
       return
     }
     if (command === 'eraser-or-prototype' || command === 'zoom-next-frame' || command === 'zoom-previous-frame' || command === 'next-page' || command === 'previous-page' || command === 'jump-to-node') {

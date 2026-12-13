@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatForNativePath, sketchInspection } from '../src/kernel-admission.mjs'
+import { formatForNativePath, pendingFileFormatForNativePath, sketchInspection } from '../src/kernel-admission.mjs'
 import { BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
 
 test('native file formats select adapters inside the shared design kernel', () => {
@@ -13,6 +13,23 @@ test('native file formats select adapters inside the shared design kernel', () =
   assert.equal(formatForNativePath('/tmp/design.FIG'), 'fig')
   for (const path of ['/tmp/design.forma', '/tmp/design.FORMA', '/tmp/design.json', '/tmp/a.sketch.fd.exe', '../a.sketch', '/tmp/\0a.sketch'])
     assert.throws(() => formatForNativePath(path))
+})
+
+test('#2825: pending native queue admits fd/sketch/fig/svg/svgz/pdf/json and rejects unsupported or unsafe paths', () => {
+  for (const [filePath, expected] of [
+    ['/tmp/design.fd', 'fd'],
+    ['/tmp/design.SKETCH', 'sketch'],
+    ['/tmp/design.fig', 'fig'],
+    ['/tmp/icon.svg', 'svg'],
+    ['/tmp/icon.SVGZ', 'svgz'],
+    ['/tmp/page.pdf', 'pdf'],
+    ['/tmp/ir.json', 'json'],
+  ]) {
+    assert.equal(pendingFileFormatForNativePath(filePath), expected)
+  }
+  for (const bad of ['/tmp/pic.avif', '/tmp/pic.bmp', '/tmp/design.forma', '/tmp/notes.txt', '../icon.svg', '/tmp/\0icon.svg']) {
+    assert.throws(() => pendingFileFormatForNativePath(bad))
+  }
 })
 test('inspection accepts only exact Sketch schema/owner and strips private backend payloads', () => {
   const result = { owner: { kernel_id: 'sketch', document_schema: 'sketch-native-v1', document_id: 'owned', session_epoch: 4 }, pageCount: 1, layerCount: 3, editable: false, renderable: false, path: '/private/file', documentJson: 'private' }

@@ -1,8 +1,8 @@
 import { identity, paint, type Matrix, type Paint } from './model'
 import { multiply } from './geometry'
-import { svgAbsoluteLength, svgFraction } from './svg-values'
-import { svgPresentation, type SvgStyle } from './svg-presentation'
-import { svgStopOpacity } from './svg-color'
+import { svgAbsoluteLength, svgFraction, svgLength } from './svg-values'
+import { svgPresentation, type SvgStyle, type SvgStylesheet } from './svg-presentation'
+import { svgStopOpacity, type ParsedSvgColor } from './svg-color'
 import { originalSvgRamp } from './svg-perceptual'
 
 type Template = { attributes: Map<string, string>; stops: Element[]; parsedStops?: Paint['stops']; mode?:'oklab'|'oklch'; opacity?:number; matrix?: Matrix }
@@ -30,7 +30,12 @@ function needsStraightRamp(stops: Paint['stops']) {
 }
 
 /** Resolve local template chains once per import, never external resources. */
-export function svgGradientParser(xml: Document, color: (value: string) => string, transform: (value: string) => Matrix, classStyles: ReadonlyMap<string, SvgStyle>) {
+export function svgGradientParser(
+  xml: Document,
+  color: (value: string) => ParsedSvgColor | string,
+  transform: (value: string) => Matrix,
+  classStyles: SvgStylesheet | ReadonlyMap<string, SvgStyle>,
+) {
   const cache = new Map<Element, Template>()
   const resolve = (element: Element): Template => {
     const cached = cache.get(element)
@@ -96,19 +101,21 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
     const coordinate = (value: string, axis: 'x' | 'y' | 'r') => {
       const source = value.trim()
       if (!user) return svgFraction(source, '渐变坐标')
-      if (!source.endsWith('%')) return svgAbsoluteLength(source, '渐变坐标')
       const reference = axis === 'x' ? viewport.width : axis === 'y' ? viewport.height : Math.hypot(viewport.width, viewport.height) / Math.SQRT2
+      if (!source.endsWith('%')) {
+        return /em$/i.test(source) ? svgLength(source, '渐变坐标', { percentBase: reference, emBase: 16, remBase: 16 }) : svgAbsoluteLength(source, '渐变坐标')
+      }
       return svgFraction(source, '渐变坐标') * reference
     }
     if (!template.parsedStops) {
       let previousOffset = 0
       let inheritedColor: string | undefined
       template.parsedStops = template.stops.map(stop => {
-        const { inline, style } = svgPresentation(stop, {}, classStyles)
-        const opacity=svgFraction(inline['stop-opacity'] || stop.getAttribute('stop-opacity') || '1', 'stop-opacity')
+        const { inline, fromStylesheet, style } = svgPresentation(stop, {}, classStyles)
+        const opacity = svgFraction(inline['stop-opacity'] || fromStylesheet['stop-opacity'] || stop.getAttribute('stop-opacity') || '1', 'stop-opacity')
         const offset = Math.max(previousOffset, Math.min(1, Math.max(0, svgFraction(stop.getAttribute('offset') || '0', '渐变 offset'))))
         previousOffset = offset
-        let value = inline['stop-color'] || stop.getAttribute('stop-color') || '#000000'
+        let value = inline['stop-color'] || fromStylesheet['stop-color'] || stop.getAttribute('stop-color') || '#000000'
         if (value.trim().toLowerCase() === 'currentcolor') {
           const stopColor = specifiedColor(style.color)
           if (stopColor) value = stopColor
@@ -125,7 +132,10 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
             value = inheritedColor
           }
         }
-        return { offset, color: svgStopOpacity(color(value),opacity) }
+        const parsed = color(value)
+        const baseColor = typeof parsed === 'string' ? parsed : parsed.color
+        const effectiveOpacity = typeof parsed === 'string' ? opacity : parsed.alpha * opacity
+        return { offset, color: svgStopOpacity(baseColor, effectiveOpacity) }
       })
       if (!template.parsedStops.length) throw new Error('SVG 渐变没有色标')
       if (template.parsedStops.length === 1) template.parsedStops.push({ ...template.parsedStops[0], offset: 1 })

@@ -63,6 +63,10 @@ const FIG_STATIC_EN: Readonly<Record<string, string>> = {
   'SVG 文本锚点需要检查': 'SVG text anchors need review.',
   '已跳过不支持的 SVG foreignObject 内容': 'Skipped unsupported SVG foreignObject content.',
   'SVG 外链图片已替换为占位图层（未加载外部链接）': 'External SVG image reference was replaced with a placeholder layer (external URLs are never fetched).',
+  'SVG <marker> 端点标记已映射为内置描边端点，自定义尺寸或造型可能与原文件略有差异': 'SVG <marker> endpoints were mapped to built-in stroke markers; custom marker size or shape may differ slightly from the source file.',
+  'PDF Helvetica 文字已转为可编辑文字，使用随包替代字体 Inter，字形和字距可能有差异': 'PDF Helvetica text was converted to editable text using the bundled Inter fallback; glyph shapes and spacing may differ.',
+  'PDF 中使用未支持字体、编码或绘制模式的文字未转换': 'Some PDF text using unsupported fonts, encodings, or rendering modes was not converted.',
+  'PDF 中未支持的剪裁、透明度模式、图形或图像指令未完整转换': 'Some unsupported PDF clipping, transparency, vector, or image operators were not converted completely.',
 }
 
 const FIG_PATTERNS_EN: ReadonlyArray<{ pattern: RegExp; format: (match: RegExpExecArray) => string }> = [
@@ -79,6 +83,15 @@ const FIG_PATTERNS_EN: ReadonlyArray<{ pattern: RegExp; format: (match: RegExpEx
   { pattern: /^FIG strokeCap=(.+) 尚不能无损表达，已按平头保留$/, format: m => `FIG strokeCap=${m[1]} cannot be represented losslessly yet and was imported with butt caps.` },
   { pattern: /^字体 (.+) 尚需匹配，已保留文字内容$/, format: m => `Font “${m[1]}” needs matching; text content was preserved.` },
   { pattern: /^字体 (.+) 需要在导入后匹配；当前使用内置字体$/, format: m => `Font “${m[1]}” needs matching after import; currently using the built-in fallback font.` },
+  { pattern: /^字体 (.+) 的来源摘要 ([A-Za-z0-9]+) 与随包文件不一致，不能把同名的另一个文件当成这份文字的字形或换行。文字已保留，显示用当前回退。$/, format: m => `Font “${m[1]}” source digest (${m[2]}) does not match the bundled file, so another file with the same name cannot be used for its glyphs or line breaks. Text content was preserved using the current fallback font.` },
+  { pattern: /^字体 (.+) 没有同名文件，已用 (.+) 显示$/, format: m => `No exact bundled file was found for font “${m[1]}”; displaying with “${m[2]}”.` },
+  { pattern: /^字体 (.+) 没有同名随包文件。不能把 Regular 或 Italic 的换行当成这个请求的结果。文字已保留，显示用当前回退。$/, format: m => `No exact bundled file is shipped for font “${m[1]}”; Regular or Italic metrics cannot be substituted for its line breaks. Text content was preserved using the current fallback font.` },
+  { pattern: /^字体 (.+) 未捆绑。许可 (.+)，下载：(.+)$/, format: m => `Font “${m[1]}” is not bundled. License: ${m[2]}; download: ${m[3]}` },
+  { pattern: /^字体 (.+) 未捆绑，文字已保留，显示用当前回退。$/, format: m => `Font “${m[1]}” is not bundled; text content was preserved using the current fallback font.` },
+  { pattern: /^不支持的 SVG 混合模式 (.+)，已回退为 normal$/, format: m => `Unsupported SVG blend mode “${m[1]}” fell back to normal.` },
+  { pattern: /^SVG 文本子节点 (.+) 暂不支持，已跳过$/, format: m => `Unsupported SVG text child element <${m[1]}> was skipped.` },
+  { pattern: /^SVG 文本基线 dominant-baseline=(.+) 已近似换算，请核对垂直位置$/, format: m => `SVG text baseline dominant-baseline=${m[1]} was approximated; please verify vertical alignment.` },
+  { pattern: /^SVG 路径标记 <marker>（(.+)）暂不能无损导入，已保留主路径$/, format: m => `SVG path marker (${m[1]}) could not be imported losslessly; the main path was preserved.` },
   { pattern: /^FIG 矢量 (.+) 的网络几何未能解码，已保留包围盒：(.+)$/s, format: m => `Vector network geometry for FIG layer “${m[1]}” could not be decoded (bounding box preserved): ${m[2]}` },
   { pattern: /^FIG 笔刷预设「(.+)」缺少可用轮廓$/, format: m => `FIG brush preset “${m[1]}” has no usable outline.` },
   { pattern: /^FIG 笔刷图层「(.+)」轮廓未能解码：(.+)$/s, format: m => `Outline for FIG brush layer “${m[1]}” could not be decoded: ${m[2]}` },
@@ -102,6 +115,31 @@ function translateFigWarningToEnglish(message: string): string {
   for (const { pattern, format } of FIG_PATTERNS_EN) {
     const match = pattern.exec(message)
     if (match) return format(match)
+  }
+  return message
+}
+
+function translateEnglishWarningToChinese(message: string): string {
+  if (message === 'Editable SVG imports its validated text model; unavailable font IDs use the built-in font. Visual equivalence is not guaranteed.') {
+    return '可编辑 SVG 已导入经校验的文字模型；不可用的字体 ID 将使用内置字体，视觉效果不保证完全一致。'
+  }
+  if (message.startsWith('Editable SVG references font families without embedding fonts.')) {
+    return '可编辑 SVG 仅引用字体名称而未嵌入字体文件；缺失字体、回退字体、排版和渲染差异可能影响外观，如需精确视觉保真请使用轮廓导出。'
+  }
+  if (message.startsWith('Caller-authorized local fonts are embedded whole, without subsetting.')) {
+    return 'SVG 嵌入了完整的本地字体文件（未子集化）；OS/2 标志校验不代表授权许可，缺失回退字体或排版差异仍可能影响外观。'
+  }
+  const unresolvedStyle = /^FIG (.+?): unresolved shared style (.+)$/.exec(message)
+  if (unresolvedStyle) {
+    return `FIG 图层「${unresolvedStyle[1]}」：未解析的共享样式引用 ${unresolvedStyle[2]}。`
+  }
+  const variableBinding = /^FIG (.+?): variable bindings retained as source metadata, not executable$/.exec(message)
+  if (variableBinding) {
+    return `FIG 图层「${variableBinding[1]}」：变量绑定已保留为源元数据，暂不可直接执行。`
+  }
+  const figDocument = /^FIG document: (.+)$/.exec(message)
+  if (figDocument) {
+    return `FIG 文档：${figDocument[1]}`
   }
   return message
 }
@@ -175,7 +213,7 @@ export function importWarningText(message: string, locale: InterfaceLocale = 'zh
   const diagnostic = translateSketchKernelDiagnostic(message, locale)
   if (diagnostic) return diagnostic
   if (locale === 'en') return translateFigWarningToEnglish(message)
-  return message
+  return translateEnglishWarningToChinese(message)
 }
 
 /** Compatibility information never captures the rest of the editor's input. */
