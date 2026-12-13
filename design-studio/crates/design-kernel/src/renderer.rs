@@ -6429,6 +6429,14 @@ impl Engine {
         options: &RenderOptions,
         output: crate::color::ColorOutput,
     ) -> Result<Vec<u8>, String> {
+        self.render_color_png_with_density(options, output, None)
+    }
+    pub(crate) fn render_color_png_with_density(
+        &mut self,
+        options: &RenderOptions,
+        output: crate::color::ColorOutput,
+        pixel_dims: Option<png::PixelDimensions>,
+    ) -> Result<Vec<u8>, String> {
         let settings = self
             .doc
             .as_ref()
@@ -6441,7 +6449,14 @@ impl Engine {
         let pixels = self.render_linear(options);
         self.rendering_png_region = previous;
         let pixels = pixels?;
-        crate::export::encode_color_png(options.width, options.height, &pixels, settings, output)
+        crate::export::encode_color_png_with_density(
+            options.width,
+            options.height,
+            &pixels,
+            settings,
+            output,
+            pixel_dims,
+        )
     }
     pub(crate) fn export_tile(
         &mut self,

@@ -101,11 +101,15 @@ export async function encodeAllAssetTask(
   if (!node) throw new Error('图层不存在')
   if (task.format === 'eps' || task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
-  const target = fitSketchExport(layerPresetTarget(document, node, task), task.absoluteSize, remainingPixels)
+  const isVector = format === 'svg' || format === 'pdf-vector'
+  const exportScale = isVector ? 1 : task.scale
+  const target = isVector
+    ? layerPresetTarget(document, node, task)
+    : fitSketchExport(layerPresetTarget(document, node, task), task.absoluteSize, remainingPixels)
   const colorOutput = layerExportColorOutput(document, node.id, encoding)
   const asset = session
-    ? await session.exportImage(task.pageId, format, task.scale, colorOutput, target)
-    : await exportImage(document, task.pageId, format, task.scale, colorOutput, signal, target)
+    ? await session.exportImage(task.pageId, format, exportScale, colorOutput, target)
+    : await exportImage(document, task.pageId, format, exportScale, colorOutput, signal, target)
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const bytes = new Uint8Array(await asset.blob.arrayBuffer())
   return { bytes, width: asset.width, height: asset.height }

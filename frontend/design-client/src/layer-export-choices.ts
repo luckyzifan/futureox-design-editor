@@ -11,6 +11,12 @@ export const FIGMA_LAYER_EXPORT_FORMATS = [
   'png', 'jpeg', 'svg', 'pdf',
 ] as const satisfies readonly ExportSetting['format'][]
 
+/** Vector formats in Figma's inspector (SVG and PDF) are resolution-independent
+ * and lock their scale control at 1x (#2768). */
+export function isFigmaVectorExportFormat(format: ExportSetting['format']): boolean {
+  return format === 'svg' || format === 'pdf' || format === 'pdf-vector'
+}
+
 /** The FIG preset keeps its existing PDF wire value. Figma's inspector uses
  * the vector exporter with its existing fidelity and raster fallback checks. */
 export function layerExportEncoder(format: ExportSetting['format'], figmaMode: boolean) {

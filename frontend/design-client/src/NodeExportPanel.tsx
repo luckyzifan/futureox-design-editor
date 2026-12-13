@@ -45,6 +45,7 @@ import { propertyExpression } from './numeric-expression'
 import {
   FIGMA_EXPORT_SCALE_PRESETS,
   exportScalePresetId,
+  isFigmaVectorExportFormat,
   layerExportEncoder,
   layerExportFormatLabel,
   layerExportFormatOptions,
@@ -201,8 +202,9 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         const size = readSketchExportSize(request.document, layer, i)
         if (size.value === 0)
           throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
-        const scale = sketchExportScale(size, box)
-        const pixels = format === 'svg' || format === 'pdf-vector'
+        const isVector = format === 'svg' || format === 'pdf-vector'
+        const scale = isVector ? 1 : sketchExportScale(size, box)
+        const pixels = isVector
           ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
         return { setting, format, target, box, size, scale, pixels }
       })
@@ -228,14 +230,14 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           const { figDocument: _, ...rest } = source.designSystem.sketchContainers
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
-        const fitted = fitSketchExport(target, size, remaining + pixels)
+        const fitted = format === 'svg' || format === 'pdf-vector' ? target : fitSketchExport(target, size, remaining + pixels)
         const asset = format==='svg' && approximate
           ? compatibleSketchSvg(document,request.page,fitted,scale)
           : await exportImage(document, request.page, format, scale, colorOutput, request.signal, fitted)
         if (pixels && asset.width && asset.height) remaining += pixels - asset.width * asset.height
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
-        const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
+        const naming = size.unit === 'x' && !(figmaMode && (format === 'svg' || format === 'pdf-vector')) ? setting : { ...setting, scale: 1 }
         const name=filename(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
         if(save){
           download(name,asset.blob)
@@ -319,18 +321,21 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {(node.exportSettings||[]).map((setting,i)=>{
       const affixMode = readSketchExportAffixMode(editor.state.doc, node, i)
       const size = readSketchExportSize(editor.state.doc, node, i)
+      const scaleLocked = figmaMode && isFigmaVectorExportFormat(setting.format)
+      const displaySize: SketchExportSize = scaleLocked ? { unit: 'x', value: 1 } : size
       const changeSize = (next: SketchExportSize) => update((settings, target, doc) => {
         const index = settings.findIndex(item => item.id === setting.id)
         if (index >= 0) setSketchExportSize(doc, target, index, next)
       })
-      const presetId = matchingExportScalePreset(size)
+      const presetId = matchingExportScalePreset(displaySize)
       return <div key={setting.id}>
         <select
           className="node-export-scale-preset"
           aria-label={indexed('导出倍率预设', 'Export scale preset', i)}
           value={presetId}
-          disabled={busy}
+          disabled={busy || scaleLocked}
           onChange={event => {
+            if (scaleLocked) return
             const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === event.currentTarget.value)
             if (!preset || !commitPendingEdits(editor)) return
             update((settings, target, doc) => {
@@ -352,18 +357,19 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           })}
         </select>
         <div className="node-export-setting">
-        <NumberField key={size.unit} label={indexed('导出倍率', 'Export scale', i)}
+        <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
           caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
-          value={size.value} min={.001} max={16384} formatValue={value => value + size.unit}
-          onChange={value => changeSize({ ...size, value: size.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) })}
+          disabled={busy || scaleLocked}
+          value={displaySize.value} min={.001} max={16384} formatValue={value => value + displaySize.unit}
+          onChange={value => { if (!scaleLocked) changeSize({ ...displaySize, value: displaySize.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) }) }}
           resolveInput={(text, original) => {
             const normalized = text.trim().toLowerCase()
             const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
-            const unit = !suffix ? size.unit : suffix === 'x' || suffix === '×' ? 'x'
+            const unit = !suffix ? displaySize.unit : suffix === 'x' || suffix === '×' ? 'x'
               : suffix.startsWith('h') ? 'h' : 'w'
             const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
             if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
-            return { value, unitChanged: unit !== size.unit, commit: value => changeSize({unit, value}) }
+            return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
           }}/>
         {!figmaMode && <select
           aria-label={indexed('前后缀模式', 'Affix mode', i)}
@@ -389,7 +395,21 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
           onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
         />
-        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
+        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event => {
+          const nextFormat = event.target.value as ExportSetting['format']
+          update((settings, target, doc) => {
+            const index = settings.findIndex(item => item.id === setting.id)
+            if (index < 0) return
+            const item = settings[index]
+            item.format = nextFormat
+            if (figmaMode && isFigmaVectorExportFormat(nextFormat)) {
+              const previous = readSketchExportSize(doc, target, index)
+              const fixed: SketchExportSize = { unit: 'x', value: 1 }
+              setSketchExportSize(doc, target, index, fixed)
+              item.suffix = nextFigmaExportSuffix(item.suffix, previous, fixed)
+            }
+          })
+        }}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
         <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
           if(commitPendingEdits(editor))update((s,target,doc)=>{
             const idx=s.findIndex(item=>item.id===setting.id)

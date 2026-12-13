@@ -371,7 +371,7 @@ export type KernelOptions = {
   sdrTilePresentation?: boolean
   /** Explicit displayed-document session owner for exact tile reuse. */
   tileOwner?: { documentId: string; sessionEpoch: number }
-  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed; bitDepth?: 8 | 16 }
+  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed; bitDepth?: 8 | 16; includePageBackground?: boolean }
   colorOutput?: import('../color').ColorOutput
   animation?: import('../animation').AnimationSample
   rasterProfile?: 'analytic' | 'figma' | 'figmaSubpixel' | 'figmaSoftware' | 'figmaBrowser' | 'figmaMcp'

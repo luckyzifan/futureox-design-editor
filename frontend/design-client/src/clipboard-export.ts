@@ -1,4 +1,4 @@
-import {boundedVectorColors, hasExtendedSketchPreview, sliceExportTarget} from './export-metadata'
+import {boundedVectorColors, figmaSliceIncludesPageBackground, hasExtendedSketchPreview, sliceExportTarget} from './export-metadata'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import {interfacePreference} from './interface-preference'
@@ -58,8 +58,15 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
     const { exportImage, exportRasterBatch } = await import('./export')
     const managedPng = format === 'png' && !!request.document.colorManagement
     const first = request.selection[0]
-    const target = request.selection.length === 1 && request.document.nodes[first].kind === 'slice'
-      ? sliceExportTarget(request.document, first) : {kind:'selection' as const, nodeIds:[...request.selection]}
+    const figmaMode = interfacePreference.getSnapshot().uiMode === 'figma'
+    const firstNode = request.document.nodes[first]
+    const slice = request.selection.length === 1 && firstNode?.kind === 'slice'
+      ? sliceExportTarget(request.document, first) : undefined
+    const target = slice
+      ? (slice.kind === 'slice' && figmaSliceIncludesPageBackground(request.document, firstNode, figmaMode)
+        ? { ...slice, includePageBackground: true }
+        : slice)
+      : {kind:'selection' as const, nodeIds:[...request.selection]}
     const { blob } = managedPng
       ? (await exportRasterBatch(request.document, request.page, [2], target,
         { space: 'srgb', toneMap: 'clip' }, request.signal, 'clipboard-png'))[0]

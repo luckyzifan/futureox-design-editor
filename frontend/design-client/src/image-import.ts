@@ -70,11 +70,14 @@ export async function imageData(
       size = await trustedRasterSize(data, colorManagement)
     }
   }
-  const { width, height } = size
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
+  const { width: pixelWidth, height: pixelHeight } = size
+  if (!Number.isSafeInteger(pixelWidth) || !Number.isSafeInteger(pixelHeight) || pixelWidth < 1 || pixelHeight < 1)
     throw new Error('图片尺寸无效')
-  if (width * height > maxPixels)
+  if (pixelWidth * pixelHeight > maxPixels)
     throw new Error('图片超过像素预算；为保持原图精度，未自动缩小或重新编码')
+  const density = mime === 'image/png' ? readPngDensityScaleFromDataUrl(data) : null
+  const width = density && density.x > 1 ? Math.max(1, pixelWidth / density.x) : pixelWidth
+  const height = density && density.y > 1 ? Math.max(1, pixelHeight / density.y) : pixelHeight
   return mime === 'image/gif'
     ? { data, width, height, animation: 'first-frame' }
     : { data, width, height }
@@ -121,6 +124,85 @@ export async function admitRasterDataUrl(
   colorManagement?: RasterAdmissionColorSettings | null,
 ): Promise<{ width: number; height: number }> {
   return trustedRasterSize(data, colorManagement)
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const PNG_PHYS_MAX_DPI = 72 * 128
+const PNG_HEADER_PREFIX_BASE64_CHARS = 349_524 // ~256 KiB decoded prefix, always multiple of 4
+
+function pngPpuToScale(ppu: number): number {
+  if (!Number.isFinite(ppu) || ppu <= 0) return 1
+  const dpi = Math.round(ppu * 0.0254)
+  // 72 DPI (1x) and 96 DPI (standard desktop/web 1x) keep 1:1 placement;
+  // high-DPI exports (e.g. 108/144/216/288 DPI -> 1.5x/2x/3x/4x) scale to
+  // logical design dimensions while retaining full bitmap sampling (#2769).
+  if (!Number.isFinite(dpi) || dpi <= 96 || dpi > PNG_PHYS_MAX_DPI) return 1
+  return dpi / 72
+}
+
+function scanPngPhysChunk(bytes: Uint8Array): { found: true; scale: { x: number; y: number } | null } | { found: false; truncated: boolean } {
+  if (bytes.length < 8) return { found: false, truncated: false }
+  for (let i = 0; i < 8; i++) if (bytes[i] !== PNG_SIGNATURE[i]) return { found: false, truncated: false }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let offset = 8
+  for (let chunks = 0; chunks < 256 && offset + 12 <= bytes.length; chunks++) {
+    const length = view.getUint32(offset, false)
+    const c0 = bytes[offset + 4], c1 = bytes[offset + 5], c2 = bytes[offset + 6], c3 = bytes[offset + 7]
+    const next = offset + 12 + length
+    // IDAT / IEND end the pre-image-data metadata section where pHYs may appear.
+    if (
+      (c0 === 0x49 && c1 === 0x44 && c2 === 0x41 && c3 === 0x54) ||
+      (c0 === 0x49 && c1 === 0x45 && c2 === 0x4e && c3 === 0x44)
+    ) {
+      return { found: false, truncated: false }
+    }
+    if (next > bytes.length) return { found: false, truncated: true }
+    // pHYs = 0x70 0x48 0x59 0x73, always 9 bytes: ppuX (u32 BE), ppuY (u32 BE), unit (u8)
+    if (c0 === 0x70 && c1 === 0x48 && c2 === 0x59 && c3 === 0x73) {
+      if (length !== 9) return { found: true, scale: null }
+      const unit = bytes[offset + 16]
+      if (unit !== 1) return { found: true, scale: null }
+      const x = pngPpuToScale(view.getUint32(offset + 8, false))
+      const y = pngPpuToScale(view.getUint32(offset + 12, false))
+      return { found: true, scale: x > 1 || y > 1 ? { x, y } : null }
+    }
+    offset = next
+  }
+  return { found: false, truncated: offset + 12 > bytes.length }
+}
+
+/** Parse PNG `pHYs` physical pixel density (meters) into logical placement scale.
+ * Returns null when absent, unknown unit, or baseline 72/96 DPI. */
+export function readPngDensityScale(bytes: Uint8Array): { x: number; y: number } | null {
+  const result = scanPngPhysChunk(bytes)
+  return result.found ? result.scale : null
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array | null {
+  try {
+    const binary = atob(base64)
+    const out = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+    return out
+  } catch {
+    return null
+  }
+}
+
+export function readPngDensityScaleFromDataUrl(dataUrl: string): { x: number; y: number } | null {
+  if (!dataUrl.startsWith('data:image/png;base64,')) return null
+  const base64 = dataUrl.slice('data:image/png;base64,'.length)
+  if (!base64) return null
+  const prefixLength = base64.length > PNG_HEADER_PREFIX_BASE64_CHARS
+    ? PNG_HEADER_PREFIX_BASE64_CHARS - (PNG_HEADER_PREFIX_BASE64_CHARS % 4)
+    : base64.length
+  const prefixBytes = decodeBase64Bytes(base64.slice(0, prefixLength))
+  if (!prefixBytes) return null
+  const first = scanPngPhysChunk(prefixBytes)
+  if (first.found) return first.scale
+  if (!first.truncated || prefixLength === base64.length) return null
+  const fullBytes = decodeBase64Bytes(base64)
+  return fullBytes ? readPngDensityScale(fullBytes) : null
 }
 
 function declaredMime(file: File): string | null {

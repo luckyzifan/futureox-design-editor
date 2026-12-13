@@ -705,7 +705,7 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
   if (target.kind === 'slice') {
     const b = target.bounds
     const t = target.transform ? target.transform.join(',') : ''
-    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}`
+    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}:${target.includePageBackground ? 1 : 0}`
   }
   return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}`
 }
@@ -852,6 +852,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const omittedFrameFill = layer?.kind === 'frame' && !isSketchFrameFillIncludedInExport(authored, layer)
       && layer.fills.some(paint => paint.visible)
     const fitTrimmed = omittedFrameFill ? undefined : target.fitTrimmed
+    const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground
     const client = ensureKernel()
     const assets: RasterExportAsset[] = []
     for (const [index, scale] of scales.entries()) {
@@ -866,10 +867,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
             bounds: box,
             scale,
             ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
+            ...(includePageBackground ? { includePageBackground: true } : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
             ...(isPng && pngDepth ? { bitDepth: pngDepth } : {}),
           },
-          transparent: true,
+          transparent: !includePageBackground,
           grid: false,
           rasterProfile: targetProfile ?? spatialProfile,
           colorOutput,

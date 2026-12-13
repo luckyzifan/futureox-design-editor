@@ -876,6 +876,8 @@ fn effective_blend<'a>(node_blend: &'a str, paint: &'a Paint) -> &'a str {
     }
 }
 
+/// ISO 32000-1 Table 136/137 standard PDF blend mode names (PascalCase).
+/// Unsupported blend modes return `None` so vector PDF export fails closed.
 pub(super) fn pdf_blend_mode(blend: &str) -> Option<&'static str> {
     match blend {
         "normal" | "pass-through" => Some("Normal"),
@@ -3364,5 +3366,56 @@ mod tests {
         let cmyk_text = String::from_utf8_lossy(&cmyk_pdf);
         assert!(cmyk_text.contains("/ColorSpace /DeviceCMYK"), "{cmyk_text}");
         assert!(cmyk_text.contains("/Decode [1 0 1 0 1 0 1 0]"), "{cmyk_text}");
+    }
+
+    #[test]
+    fn extgstate_emits_iso_pascal_case_blend_modes_never_lowercase_normal_2771() {
+        let doc = document(
+            json!({
+                "opaque": {
+                    "id": "opaque", "kind": "rectangle", "width": 60., "height": 50.,
+                    "transform": [1., 0., 0., 1., 10., 10.],
+                    "fills": [{"kind": "solid", "color": "#ff0000"}]
+                },
+                "translucent": {
+                    "id": "translucent", "kind": "rectangle", "width": 60., "height": 50.,
+                    "transform": [1., 0., 0., 1., 40., 30.],
+                    "opacity": 0.55,
+                    "blend": "normal",
+                    "fills": [{"kind": "solid", "color": "#0000ff"}]
+                },
+                "multiplied": {
+                    "id": "multiplied", "kind": "rectangle", "width": 20., "height": 20.,
+                    "transform": [1., 0., 0., 1., 10., 70.],
+                    "blend": "multiply",
+                    "fills": [{"kind": "solid", "color": "#00aa00"}]
+                },
+                "hardlight": {
+                    "id": "hardlight", "kind": "rectangle", "width": 20., "height": 20.,
+                    "transform": [1., 0., 0., 1., 35., 70.],
+                    "blend": "hard-light",
+                    "fills": [{"kind": "solid", "color": "#aa00aa", "opacity": 0.8}]
+                },
+                "colordodge": {
+                    "id": "colordodge", "kind": "rectangle", "width": 20., "height": 20.,
+                    "transform": [1., 0., 0., 1., 60., 70.],
+                    "blend": "color-dodge",
+                    "fills": [{"kind": "solid", "color": "#00aaaa"}]
+                }
+            }),
+            &["opaque", "translucent", "multiplied", "hardlight", "colordodge"],
+        );
+        let pdf = encode_pdf_vector(&doc, "p", 139., 110., None).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/MediaBox [0 0 139 110]"), "{text}");
+        assert!(text.contains("/ca 0.55 /CA 0.55 /BM /Normal"), "{text}");
+        assert!(text.contains("/BM /Multiply"), "{text}");
+        assert!(text.contains("/BM /HardLight"), "{text}");
+        assert!(text.contains("/BM /ColorDodge"), "{text}");
+        assert!(!text.contains("/BM /normal"), "must never emit lowercase /BM /normal");
+        assert!(!text.contains("/BM /multiply"), "must never emit lowercase /BM /multiply");
+        assert!(!text.contains("/BM /hard-light"), "must never emit kebab-case /BM /hard-light");
+        assert!(!text.contains("/BM /color-dodge"), "must never emit kebab-case /BM /color-dodge");
     }
 }

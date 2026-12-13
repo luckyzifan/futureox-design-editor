@@ -39,6 +39,7 @@ import {
 import {
   FIGMA_EXPORT_SCALE_PRESETS,
   exportScalePresetId,
+  isFigmaVectorExportFormat,
   nextFigmaExportSuffix,
 } from './layer-export-choices'
 import { isEffectivelyLocked } from './layer-lock'
@@ -419,10 +420,11 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
               editor.updateProperties(ids, (node, doc) => {
                 node.exportSettings ??= []
                 if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
+                const item = node.exportSettings[0]
+                if (!sketch && item && isFigmaVectorExportFormat(item.format)) return
                 const previous = readSketchExportSize(doc, node, 0)
                 setSketchExportSize(doc, node, 0, preset)
                 if (!sketch) {
-                  const item = node.exportSettings[0]
                   if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
                 }
               }, '修改图层导出设置')
