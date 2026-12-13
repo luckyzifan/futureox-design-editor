@@ -28,7 +28,7 @@ import { displayPresentationPlan } from './display-presentation-plan'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
-import { pageHasFilteredContent } from './canvas-effect-sampling'
+import { pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import { scenePoseSource } from '../pose-document'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
 import { LodSnapshotCache } from './lod-snapshot-cache'
@@ -751,6 +751,8 @@ export function ProgressiveSurfaceImpl(
     props.interaction?.active && selectionCount > 16 && selectionCount <= 128
     ? scenePoseSource(doc)?.document ?? doc : doc
   const filteredContent = useMemo(() => pageHasFilteredContent(filterDocument, pageId),
+    [filterDocument.nodes, filterDocument.pages, pageId])
+  const sketchBackdropContent = useMemo(() => pageHasSketchBackdrop(filterDocument, pageId),
     [filterDocument.nodes, filterDocument.pages, pageId])
   const dpr = useDevicePixelRatio()
   const clippedBoardSetting = import.meta.env.VITE_DESIGN_CLIPPED_BOARD_DRAG
@@ -2062,10 +2064,11 @@ export function ProgressiveSurfaceImpl(
     }
     const physW = Math.ceil(width * dpr), physH = Math.ceil(height * dpr)
     const physicalCamera = { x: view.x * dpr, y: view.y * dpr, zoom: view.zoom * dpr }
-    // Unmanaged analytic pages with visible filtering effects rely on crop-anchored
-    // prefix-sum blur/shadow passes whose 1-LSB rounding and peak intermediate surfaces
-    // depend on the 512px tile lattice; keep them on atomic tiled refinement.
-    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !filteredContent
+    // Unmanaged analytic pages with Sketch backdrop blurs rely on crop-anchored
+    // prefix-sum backdrop passes whose 1-LSB rounding and peak intermediate surfaces
+    // depend on the 512px tile lattice; keep them on atomic tiled refinement while
+    // keeping sRGB Figma/Sketch shadow, layer-blur, and instance pages on wholeViewportCommit.
+    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !sketchBackdropContent
     const wholeViewportCropX = renderCamera.x - physicalCamera.x
     const wholeViewportCropY = renderCamera.y - physicalCamera.y
     const wholeViewportCropAligned =
@@ -2082,18 +2085,18 @@ export function ProgressiveSurfaceImpl(
     // capture, even when the previous edit frame still covers the viewport.
     const batchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 4096
     const rigidBatchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 128
-    const canWholeViewportRefineBase = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
-      !reuseOverviewTiles &&
+    const canReuseCommittedViewport = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
-      !navigationZoom.active && !cameraMoving && !zooming &&
-      !props.panGestureActive && !props.interaction?.active && (!retainedEditViewport || batchEdit) &&
+      !cameraMoving && !zooming && !props.panGestureActive &&
       !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
       !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
       phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
       physW >= 1 && physH >= 1 && physW <= 4096 && physH <= 4096 && physW * physH <= 4_194_304
+    const canWholeViewportRefineBase = canReuseCommittedViewport &&
+      !reuseOverviewTiles && !navigationZoom.active && !props.interaction?.active && (!retainedEditViewport || batchEdit)
     const matchingCommittedViewport = () => {
-      if (!canWholeViewportRefineBase || syncedDoc.current !== doc) return undefined
+      if (!canReuseCommittedViewport || syncedDoc.current !== doc) return undefined
       const device = previewDevice.current
       if (device.client !== c || !device.key) return undefined
       for (const tile of tileRef.current.values()) {
@@ -2119,7 +2122,7 @@ export function ProgressiveSurfaceImpl(
         const { onScreen, offScreen } = prioritizeTileFill(tiles, focus)
         return prioritizeUncoveredTiles([...onScreen, ...offScreen], residents, focus, priorities)
       }
-      const cachedWhole = allowWholeViewport && !focus && !clippedCommit ? matchingCommittedViewport() : undefined
+      const cachedWhole = !clippedCommit ? matchingCommittedViewport() : undefined
       if (cachedWhole && activePlan.current?.key === frameKey) {
         const touched = new Map(tileRef.current)
         touched.delete(cachedWhole.key)
@@ -3142,7 +3145,7 @@ export function ProgressiveSurfaceImpl(
           const options = {
             pageId, width: w, height: h,
             view: camera,
-            transparent: false, grid: false, rasterProfile, livePreview: true, renderIntent: 'preview' as const,
+            transparent: false, grid: false, checkerboard: props.checkerboard, rasterProfile, livePreview: true, renderIntent: 'preview' as const,
             // Keep the same physical camera when a whole-frame halo cannot
             // fit: the worker already assembles bounded regions privately.
             ...(nativeNavigation || ratio === dpr && residentDisplay &&
@@ -3699,8 +3702,16 @@ export function ProgressiveSurfaceImpl(
         }
         const finishingCoverage = coverageFlight.current
         if (finishingCoverage?.contract === contract && finishingCoverage.generation === generation) {
-          await finishingCoverage.done
-          if (!current()) return
+          if (canWholeViewportRefine && !finishingCoverage.tile &&
+              (!finishingCoverage.coversViewport(view, width, height)
+                ? finishingCoverage.cancelForNative()
+                : finishingCoverage.cancelForNative(detailLevel))) {
+            // An obsolete navigation preview from a prior pan/zoom step must
+            // not stall the settled atomic whole-viewport commit behind it.
+          } else {
+            await finishingCoverage.done
+            if (!current()) return
+          }
         }
         const needsStartupPreviewNow = needsStartupPreview && !canWholeViewportRefine && !hasCurrentIntersectingTile()
         if (needsStartupPreviewNow && !pendingCoverage()) {
@@ -3724,6 +3735,7 @@ export function ProgressiveSurfaceImpl(
             if (String(error).includes('PREVIEW_CANCELLED')) {
               if (!current()) return
             } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
+              !isRecoverablePreviewBudget(error) && !retainedPressureError(error) && !isDisplayBudgetError(error) &&
               !/PREVIEW_BUDGET|GPU.*(?:budget|预算)|Invalid GPU viewport|GPU 区域超过安全限制/i.test(String(error))) throw error
             // The worker preserves existing residents on this optional failure.
             // Keep the UI placeholder until the atomic exact frame is ready.
@@ -3787,7 +3799,7 @@ export function ProgressiveSurfaceImpl(
             if (String(error).includes('PREVIEW_CANCELLED')) {
               if (!current()) return
             } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
-                !isRecoverablePreviewBudget(error) && !isDisplayBudgetError(error) &&
+                !isRecoverablePreviewBudget(error) && !retainedPressureError(error) && !isDisplayBudgetError(error) &&
                 !/PREVIEW_BUDGET|GPU.*(?:budget|预算)/i.test(String(error))) throw error
           }
         }
@@ -3822,7 +3834,7 @@ export function ProgressiveSurfaceImpl(
           tilesCoverBounds([...displayed.residents.values()], viewport, displayed.rasterScale)
         // A previous document's retained image cannot start coarse work ahead
         // of the new document's first native-density frame.
-        const canFillCoarse = !adaptivePan && (!directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview))
+        const canFillCoarse = !adaptivePan && !canWholeViewportRefine && (!directDesktopExactStartup || (reusableFrame && displayed && !displayed.preview))
         if (canFillCoarse && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
           try {
             // Coarse bucket layer first: a world-aligned grid (phase 0) whose
@@ -3937,7 +3949,8 @@ export function ProgressiveSurfaceImpl(
         // A bounded navigation preview is optional. Preserve current resident
         // pixels under pressure; only final exact refinement is authoritative.
         if (navigationZoom.active && !/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) &&
-          /PREVIEW_BUDGET|GPU.*(?:budget|预算)|Invalid GPU viewport|GPU 区域超过安全限制/i.test(String(error))) {
+          (isRecoverablePreviewBudget(error) || retainedPressureError(error) || isDisplayBudgetError(error) ||
+            /PREVIEW_BUDGET|GPU.*(?:budget|预算)|Invalid GPU viewport|GPU 区域超过安全限制/i.test(String(error)))) {
           // A whole-viewport halo can exceed admission while one regional
           // native tile still fits. Keep the same quality and byte budgets;
           // let the existing one-turn scheduler resolve the latest visible

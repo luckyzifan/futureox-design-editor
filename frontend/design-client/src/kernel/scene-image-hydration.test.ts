@@ -462,22 +462,43 @@ test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-prof
       rgba[i + 3] = (x + y) % 5 === 0 ? 0 : (x + y) % 7 === 0 ? 255 : ((x * 23 + y * 29) & 255)
     }
   }
-  const encodedWithIcc = encode_png_rgba(width, height, rgba)
-  // Strip iCCP chunk to produce an ordinary sRGB PNG alongside the ICC-profiled control.
-  const chunks: Uint8Array[] = [encodedWithIcc.subarray(0, 8)]
-  for (let off = 8; off + 8 <= encodedWithIcc.length;) {
-    const len = new DataView(encodedWithIcc.buffer, encodedWithIcc.byteOffset + off, 4).getUint32(0)
-    const type = String.fromCharCode(encodedWithIcc[off + 4], encodedWithIcc[off + 5], encodedWithIcc[off + 6], encodedWithIcc[off + 7])
-    const total = 12 + len
-    if (type !== 'iCCP') chunks.push(encodedWithIcc.subarray(off, off + total))
-    off += total
-  }
-  const plainPng = Buffer.concat(chunks)
+  const plainPng = Buffer.from(encode_png_rgba(width, height, rgba))
   const plainSource = 'data:image/png;base64,' + plainPng.toString('base64')
-  const iccSource = 'data:image/png;base64,' + Buffer.from(encodedWithIcc).toString('base64')
   const persistence = { key: async () => undefined, read: async () => undefined, write: vi.fn() }
   const engine = new VectorEngine()
   try {
+    // Extract a real Display-P3 iCCP chunk and splice it into plainPng (replacing sRGB)
+    // to form a genuine ICC-profiled PNG negative control.
+    const seedDoc = blank()
+    seedDoc.schemaVersion = 4
+    seedDoc.colorManagement = defaultColorSettings()
+    seedDoc.rasterProfile = 'figma'
+    engine.load_document(JSON.stringify(seedDoc))
+    const p3Png = engine.render_color_png(JSON.stringify({
+      pageId: seedDoc.pages[0].id, width: 1, height: 1, view: { x: 0, y: 0, zoom: 1 }, transparent: true, grid: false, rasterProfile: 'figma',
+    }), JSON.stringify({ space: 'display-p3' }))
+    let iccpChunk: Uint8Array | undefined
+    for (let off = 8; off + 8 <= p3Png.length;) {
+      const len = new DataView(p3Png.buffer, p3Png.byteOffset + off, 4).getUint32(0)
+      const type = String.fromCharCode(p3Png[off + 4], p3Png[off + 5], p3Png[off + 6], p3Png[off + 7])
+      const total = 12 + len
+      if (type === 'iCCP') { iccpChunk = p3Png.subarray(off, off + total); break }
+      off += total
+    }
+    expect(iccpChunk).toBeDefined()
+    const iccChunks: Uint8Array[] = [plainPng.subarray(0, 8)]
+    for (let off = 8; off + 8 <= plainPng.length;) {
+      const len = new DataView(plainPng.buffer, plainPng.byteOffset + off, 4).getUint32(0)
+      const type = String.fromCharCode(plainPng[off + 4], plainPng[off + 5], plainPng[off + 6], plainPng[off + 7])
+      const total = 12 + len
+      if (type === 'IHDR') {
+        iccChunks.push(plainPng.subarray(off, off + total), iccpChunk!)
+      } else if (type !== 'sRGB') {
+        iccChunks.push(plainPng.subarray(off, off + total))
+      }
+      off += total
+    }
+    const iccSource = 'data:image/png;base64,' + Buffer.concat(iccChunks).toString('base64')
     for (const managed of [false, true]) {
       const doc = blank()
       if (managed) {
@@ -526,6 +547,23 @@ test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-prof
       }
       expect(new Uint32Array(iccWin.buffer, iccWin.byteOffset, iccWin.length))
         .toEqual(new Uint32Array(expectedIcc.buffer, expectedIcc.byteOffset, expectedIcc.length))
+      // Sparse bilinear-tap grid with duplicates and non-monotonic order matches
+      // full linear decode bit-for-bit and hits the decoded cache on repeat calls.
+      const xs = [0, 1, 1, 2, 18, 17, 63]
+      const ys = [47, 46, 8, 8, 9, 0]
+      const grid = load.sampleGrid!(plainSource, [width, height], xs, ys)!
+      expect(grid).toBeInstanceOf(Float32Array)
+      const expectedGrid = new Float32Array(xs.length * ys.length * 4)
+      for (let yi = 0; yi < ys.length; yi++) {
+        for (let xi = 0; xi < xs.length; xi++) {
+          const srcAt = (ys[yi] * width + xs[xi]) * 4
+          const dstAt = (yi * xs.length + xi) * 4
+          expectedGrid.set(full.subarray(srcAt, srcAt + 4), dstAt)
+        }
+      }
+      expect(new Uint32Array(grid.buffer, grid.byteOffset, grid.length))
+        .toEqual(new Uint32Array(expectedGrid.buffer, expectedGrid.byteOffset, expectedGrid.length))
+      expect(load.sampleGrid!(plainSource, [width, height], xs, ys)).toBe(grid)
     }
   } finally {
     engine.free()

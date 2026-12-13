@@ -62,8 +62,8 @@ test.each(['owner','contract','offset','size','density','placement','phase','tin
 
 test('pixel contracts retain page, sampling and native policy while ignoring crop and transport',()=>{
  const a={pageId:'one',rasterProfile:'figmaSubpixel',transparent:false,interactiveEffects:false,view:{x:0,y:0,zoom:1},width:512,height:512}
- expect(pixelSourceContract({...a,view:{x:1,y:2,zoom:3},gpuViewport:{x:8,y:8,w:16,h:16},frameResources:{scope:'new'}})).toBe(pixelSourceContract(a))
- for(const patch of [{pageId:'two'},{rasterProfile:'figma'},{transparent:true},{interactiveEffects:true},{gpuPainterSupport:true}])
+ expect(pixelSourceContract({...a,view:{x:1,y:2,zoom:3},gpuViewport:{x:8,y:8,w:16,h:16},frameResources:{scope:'new'},gpuAnalyticRegions:true,checkerboard:false})).toBe(pixelSourceContract(a))
+ for(const patch of [{pageId:'two'},{rasterProfile:'figma'},{transparent:true},{checkerboard:true},{interactiveEffects:true},{gpuPainterSupport:true}])
   expect(pixelSourceContract({...a,...patch})).not.toBe(pixelSourceContract(a))
 })
 

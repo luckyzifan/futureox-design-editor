@@ -2471,6 +2471,9 @@ mod wasm {
                 .straight_srgb8_band(y, h)
                 .map_err(|e| JsValue::from_str(&e))
         }
+        pub fn linear_grid(&mut self, xs: &[u32], ys: &[u32]) -> Result<Vec<f32>, JsValue> {
+            self.inner.linear_grid(xs, ys).map_err(|e| JsValue::from_str(&e))
+        }
     }
     #[wasm_bindgen]
     pub fn source_jpeg_srgb8(uri: &str) -> Result<Vec<u8>, JsValue> {
