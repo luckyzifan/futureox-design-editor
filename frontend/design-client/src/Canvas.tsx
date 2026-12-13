@@ -78,7 +78,8 @@ import { useCanvasColorPicker } from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
-import { formatShortcutCombo, shortcutLabel, shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
@@ -2357,7 +2358,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (nudge.active && !arrows.includes(e.key) && !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) nudge.finish()
       if(e.key==='Escape')cancelToolActivation(editor)
       const mode = interfacePreference.getSnapshot().uiMode
-      const shortcutContext = { profile: shortcutProfileForUiMode(mode), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: mode, figmaDraw: mode === 'figma' && figmaDrawMode() }
+      const shortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: mode, figmaDraw: mode === 'figma' && figmaDrawMode(), profileExplicit: isShortcutProfileExplicit() }
       if (e.key === 'Escape' && rotationShortcut.current && !drag.current) {
         e.preventDefault()
         setRotationShortcut(false)
@@ -4584,6 +4585,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               sketch: !!d.sketchMarquee, shift: e.shiftKey, alt: e.altKey, deep: !!deep,
               multiselect: d.creationTool === 'multiselect', startedAdditive: !!d.additive,
               passedThreshold: true,
+              containByDefault: interfacePreference.getSnapshot().marqueeContainMode === 'contain',
             })
             const { doc, page } = editor.state
             const ids = plan.apply ? canvasMarqueeSelection(doc, page, d.originSelection,
@@ -5132,6 +5134,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         sketch: !!d.sketchMarquee, shift: e.shiftKey, alt: e.altKey, deep: !!deep,
         multiselect: d.creationTool === 'multiselect', startedAdditive: !!d.additive,
         passedThreshold: dragThresholdPassed(d.screen, release, !!d.moved),
+        containByDefault: interfacePreference.getSnapshot().marqueeContainMode === 'contain',
       })
       if (plan.apply) {
         // React's rubber-band state may still describe the previous move. The

@@ -69,6 +69,7 @@ import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionReque
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
+import { useInterfacePreferences } from './interface-preference'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
   if (!settled.nodes[rootId] || !beforeDoc.nodes[rootId]) return undefined
@@ -192,7 +193,7 @@ export function PrototypePlayer({
   inline = false,
   inlineCanvas,
   presentation = false,
-  sketch = false,
+  sketch: sketchProp,
   nativePreview,
   previewNotice,
   startNode,
@@ -224,6 +225,8 @@ export function PrototypePlayer({
   onOpenExternalLink?: (link: { url: string; openInNewTab: boolean }) => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const sketch = sketchProp ?? (uiMode === 'sketch')
   const [openingDocument] = useState(liveDocument)
   const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
   const [displayMode, setDisplayMode] = useState(() =>
@@ -1868,6 +1871,7 @@ export function PrototypePlayer({
     >
       <div
         className={presentMode ? 'prototype-player prototype-present' : inline ? 'prototype-player prototype-inline-card' : 'prototype-player'}
+        data-ui-mode={sketch ? 'sketch' : uiMode}
         style={inline ? { width: inlineSize.width, height: inlineSize.height } : undefined}
         data-sketch-preview={sketch || undefined}
         data-present-mode={presentMode ? 'true' : undefined}

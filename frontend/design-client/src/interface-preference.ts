@@ -59,14 +59,17 @@ export function sketchCommandBarCombo(value: unknown) {
   return isReservedSketchCommandBarCombo(value) ? DEFAULT_SKETCH_COMMAND_BAR : value
 }
 export type SketchAppearance = 'system' | 'light' | 'dark'
+export type MarqueeContainMode = 'intersect' | 'contain'
 const appearanceValue = (value: unknown): SketchAppearance => value === 'light' || value === 'dark' ? value : 'system'
 export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance; sketchCanvas: SketchAppearance;
   sketchFrameOrder: SketchFrameOrder;
+  sketchHideInsertWindow: boolean;
+  marqueeContainMode: MarqueeContainMode;
   figmaComments: boolean; figmaAnnotations: boolean; figmaResolved: boolean;
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null;
   sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -110,6 +113,8 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
       sketchCanvas: appearanceValue(value.sketchCanvas),
       sketchPreserveInstanceSize: value.sketchPreserveInstanceSize !== false,
       sketchFrameOrder: value.sketchFrameOrder === 'rtl' ? 'rtl' : 'ltr',
+      sketchHideInsertWindow: value.sketchHideInsertWindow !== false,
+      marqueeContainMode: value.marqueeContainMode === 'contain' ? 'contain' : 'intersect',
       sketchCommandBar: sketchCommandBarCombo(value.sketchCommandBar),
       sketchOutlines: value.sketchOutlines !== false,
       sketchHighlights: value.sketchHighlights !== false,

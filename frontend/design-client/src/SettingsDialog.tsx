@@ -44,7 +44,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   busy?: boolean
 }) {
   const text = useInterfaceText()
-  const { uiMode, locale, sketchFrameOrder } = useInterfacePreferences()
+  const { uiMode, locale, sketchFrameOrder, marqueeContainMode } = useInterfacePreferences()
   const sections: typeof commonSections = [
     ...commonSections.slice(0, 2),
     { id: 'layers', label: 'layersTab' },
@@ -138,7 +138,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const interfaceSaved = interfacePreference.reset()
     const sketchLayerSaved = sketchLayerPreference.reset()
     const canvasSaved = settingsPreference.reset()
-    const keyboardSaved = shortcutPreference.set('figma-like')
+    const keyboardSaved = shortcutPreference.reset()
     const nudgeSaved = nudgePreference.reset()
     rulerUnitPreference.reset()
     devUnitPreference.reset()
@@ -277,6 +277,20 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   onChange={event => { setMessage(''); editor.set({ [key]: event.target.checked }) }} /><span>{text[label]}</span></label>
                 <p id={`${id}-${key}-help`} className="settings-help">{text[detail]}</p>
               </div>)}
+              <div className="settings-control">
+                <label className="settings-toggle">
+                  <input type="checkbox" data-testid="marquee-contain-mode"
+                    checked={marqueeContainMode === 'contain'}
+                    onChange={event => {
+                      setMessage('')
+                      interfacePreference.set({ marqueeContainMode: event.target.checked ? 'contain' : 'intersect' })
+                    }} />
+                  <span>{locale === 'en' ? 'Marquee selects only fully contained layers' : '框选仅选中完全包含的图层'}</span>
+                </label>
+                <p className="settings-help">{locale === 'en'
+                  ? 'When enabled, dragging a marquee selects only layers completely inside the box (hold Alt/Option to intersect).'
+                  : '开启后，拖动框选仅选中完全落在选框内的图层（按住 Option/Alt 可临时相交选中）。'}</p>
+              </div>
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-saving`} aria-labelledby={`${id}-tab-saving`} hidden={section !== 'saving'}>

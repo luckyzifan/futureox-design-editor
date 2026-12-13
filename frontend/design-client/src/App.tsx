@@ -84,7 +84,7 @@ import { interfaceText, interfacePreference, useInterfacePreferences } from './i
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { bindEditorSettings } from './settings-preference'
 import { WorkspaceRootControls, chooseWorkspaceRoot } from './WorkspaceRootControls'
-import { useShortcutProfile } from './shortcut-preference'
+import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './prototype-chrome'
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
 import { prototypeFlowsOnPage } from './prototype-flows'
@@ -258,11 +258,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const menuText = fileMenuText[locale]
   const commandSearchLabels = commandSearchCopy(uiMode, locale)
   const shortcutProfile = useShortcutProfile()
+  const shortcutProfileMode = useShortcutProfileMode()
   const commandSearchOpen = useSyncExternalStore(subscribeCommandSearch, commandSearchSnapshot, () => 0) !== 0
   const shortcutRefOpen = useSyncExternalStore(subscribeShortcutReference, shortcutReferenceOpen, () => false)
   const figmaDraw = useFigmaDrawMode()
   useEffect(() => () => setFigmaDrawMode(false), [])
-  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw }), [shortcutProfile, uiMode, figmaDraw])
+  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, profileExplicit: shortcutProfileMode !== 'follow-layout' }), [shortcutProfile, shortcutProfileMode, uiMode, figmaDraw])
+  const sourceBrowsing = !!source && !source.showLayers
   const tools = useMemo(() => toolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const utilityTools = useMemo(() => utilityToolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const [importReport, setImportReport] = useState<{ documentId: string; warnings: string[] } | null>(null)
@@ -958,7 +960,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
-  const sketchDocumentInspector = uiMode === 'sketch' && !source && !s.selection.length &&
+  const sketchDocumentInspector = uiMode === 'sketch' && !sourceBrowsing && !s.selection.length &&
     !['frame', 'graphic', 'scale', 'comments', 'annotate'].includes(s.tool)
   useEffect(() => {
     if (uiMode !== 'sketch') {
@@ -1049,7 +1051,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!ready || showHome || source || placingImageFiles.current || editor.interactionActive || editor.state.busy) return
     placeImageInput.current?.click()
   }, [placePickerGeneration, ready, showHome, source, editor])
-  const selectedMaster=uiMode==='sketch' && ready && !showHome && !source &&
+  const selectedMaster=uiMode==='sketch' && ready && !showHome && !sourceBrowsing &&
     !sketchComponentsVisible && s.selection.length===1
       ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined
   const selectionLibrary=selectedMaster && assetLink(s.doc,'symbols',selectedMaster)
@@ -1099,7 +1101,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       assetCommand.current?.('reveal:' + request.assetId)
     })
   }, [uiMode])
-  const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
+  const sketchPause = uiMode === 'sketch' && ready && !showHome && !sourceBrowsing ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
     let active = true
@@ -2563,7 +2565,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     ? <WorkspaceTabs session={desktopSession} activeId={s.doc.id} sidebar editor={source ? undefined : editor} /> : undefined
   const figmaChromeHidden = uiMode === 'figma' && uiHidden
   const selectionShowsInspector = uiMinimized ? uiMode === 'figma' && s.selection.length > 0 : showInspector
-  const figmaNameInSidebar = uiMode === 'figma' && !source && showLayers && !uiMinimized && !uiHidden && !showHome
+  const figmaNameInSidebar = uiMode === 'figma' && !sourceBrowsing && showLayers && !uiMinimized && !uiHidden && !showHome
   function figmaFileButton(docked: boolean) {
     return <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
             <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
@@ -2673,9 +2675,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
-              onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
-              onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
-              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined}
+              onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
+              onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? () => setShowTools('styles') : undefined}
+              onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? () => openExportPanel() : undefined}
               onRelaunchPlugin={({ pluginId, command }) => {
                 pluginLaunchToken.current += 1
                 setPluginLaunch({ pluginId, command, token: pluginLaunchToken.current })
@@ -2909,6 +2911,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onCreateTemplate={(id) => openWebDesign(() => switchDocument(documentFromHomeTemplate(id)))}
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         chooseLayout={!!desktop && uiMode === 'figma'}
+        onDropFiles={async files => {
+          const first = files[0]
+          if (!first) return false
+          await importDesignFile(first, 'open')
+          return 'pending'
+        }}
         onOpenFile={openLocalDesign} onSettings={() => {
           homeSettingsFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           openSettings()
@@ -3394,7 +3402,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         data-variables-active={variablesExpanded ? '' : undefined}>
         {sketchComponentsVisible && <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           viewMode={sketchAssetsViewMode} onViewMode={setSketchAssetsViewMode} initialAssetId={sketchInitialAssetId}
-          searchField={sketchComponentSearch} onInsert={id => {
+          searchField={sketchComponentSearch}
+          onReturnToCanvas={() => { switchSketchWorkspace(false) }}
+          onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
@@ -3427,10 +3437,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
-            railNavigation={uiMode === 'figma' && !source && !figmaNameInSidebar}
-            expandPages={uiMode === 'figma' && !source}
+            railNavigation={uiMode === 'figma' && !sourceBrowsing && !figmaNameInSidebar}
+            expandPages={uiMode === 'figma' && !sourceBrowsing}
             showDocumentTitle={!figmaNameInSidebar}
-            onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined} />}
+            onOpenLibraries={uiMode === 'figma' && !sourceBrowsing ? openLibraries : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&uiMode==='sketch'&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
@@ -3529,7 +3539,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         available={ready && !showHome && !switching && !source?.nativeCanvas && !source?.openingPreview} />}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
-      {uiMode === 'sketch' && !showHome && !source && !sketchComponentsVisible &&
+      {uiMode === 'sketch' && !showHome && !sourceBrowsing && !sketchComponentsVisible &&
         <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}

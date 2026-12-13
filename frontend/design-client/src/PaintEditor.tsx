@@ -14,7 +14,7 @@ import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './l
 import { commitPaintEntry, commitPaintReadout, nearestStopIndex, normalizePaintEntry, paintReadout, parseColorInput } from './color-field'
 import { validColor } from './color'
 import { InputFamily } from './input-diagnostics'
-import { rememberPaintChannel } from './eyedropper-target'
+import { rememberGradientStop, rememberPaintChannel } from './eyedropper-target'
 import type { PaintColorTarget } from './property-preview'
 import {
   applyImageFillMode,
@@ -354,7 +354,7 @@ export function PaintEditor({
             </div>
           ) : undefined
           const popoverImageControls = p.kind === 'image' ? (
-            <div className="popover-image-controls" style={{ gridColumn: '1 / -1', display: 'grid', gap: 6 }}>
+            <div className="popover-image-controls" data-testid="popover-image-controls" style={{ gridColumn: '1 / -1', display: 'grid', gap: 6 }}>
               <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
               </button>
@@ -459,12 +459,14 @@ export function PaintEditor({
               if ((event.target as Element).closest('button')) return
               const rect = event.currentTarget.getBoundingClientRect()
               if (!rect.width) return
-              setStopAt(nearestStopIndex(p.stops, Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))))
+              const nextStop = nearestStopIndex(p.stops, Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)))
+              setStopAt(nextStop)
+              rememberGradientStop(editor, { channel, stopIndex: nextStop })
             }}
           >
             {p.stops.map((stop, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === stopAt}
               aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${stop.offset * 100}%`, background: stop.color }}
-              onClick={() => setStopAt(index)}
+              onClick={() => { setStopAt(index); rememberGradientStop(editor, { channel, stopIndex: index }) }}
               onKeyDown={event => {
                 if (interfacePreference.getSnapshot().uiMode !== 'sketch' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
                     event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !/^[0-9=]$/.test(event.key)) return

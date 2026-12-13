@@ -138,12 +138,19 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
           {!pathOf(group) && <GamutBadge color={group.color} />}
           {pathOf(group) || paintReadout(group.color)}
         </span> : allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
-          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={() => {}} />
+          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
+            opacity={typeof opacity === 'number' ? opacity : undefined}
+            onChange={() => {}} />
         </fieldset> :
-          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={color => {
-            if (!editableIds.length) return
-            editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, color), '修改选区颜色')
-          }} />}
+          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
+            opacity={typeof opacity === 'number' ? opacity : undefined}
+            onChange={(color, nextOpacity) => {
+              if (!editableIds.length) return
+              editor.updateProperties(editableIds, node => {
+                replaceSelectionColor(node, editableUses, color)
+                if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, editableGroup, nextOpacity)
+              }, '修改选区颜色')
+            }} />}
         {opacity !== undefined && <label className="sketch-selection-opacity" title={references}>
           <DraftInput aria-label={en ? 'Selection color opacity' : '选区颜色不透明度'} inputMode="decimal" disabled={allLocked}
             placeholder={en ? 'Mixed' : '混合'} onFocus={event => event.currentTarget.select()}

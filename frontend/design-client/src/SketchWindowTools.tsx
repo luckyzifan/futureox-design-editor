@@ -18,6 +18,7 @@ import { desktopBridge } from './desktop'
 import { useInterfacePreferences } from './interface-preference'
 import { localizedToolLabel } from './tool-registry'
 import { RASTER_FILE_ACCEPT } from './image-import'
+import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { editableInstancePath } from './sketch-instance-path'
 import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
@@ -183,6 +184,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {onInsertGraphicTemplate && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertGraphicTemplate() }}>{label('图形模板…', 'Graphic Template…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); imageInput.current?.click() }}>{label('图片…', 'Image…')}</button>
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); finishImageCropEdit(editor); requestPlaceImagePicker() }}>
+          {label('批量置入图片…', 'Place images…')} ({shortcutLabel('place-image', { profile: 'sketch-like', platform: shortcutPlatform() })})
+        </button>
         {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onPresets() }}>{text.devicePresets}</button>

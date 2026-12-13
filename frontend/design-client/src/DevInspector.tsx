@@ -10,6 +10,7 @@ import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSett
 import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
 import { propertyUnits } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
+import { useInterfacePreferences } from './interface-preference'
 
 export { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES }
 
@@ -376,10 +377,11 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
  * workspace clipboard is a host capability: design-app:// windows deny the
  * browser clipboard API, so the desktop bridge is tried first and the web
  * fallback is kept for tabs. */
-export function DevInspector({ editor, document, page, selection, locale, syntax, onSyntaxChange }: {
+export function DevInspector({ editor, document, page, selection, locale, syntax = 'css', onSyntaxChange }: {
   editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string
-  syntax: DevSyntax; onSyntaxChange: (syntax: DevSyntax) => void
+  syntax?: DevSyntax; onSyntaxChange?: (syntax: DevSyntax) => void
 }) {
+  const { uiMode } = useInterfacePreferences()
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
   const [exportingKey, setExportingKey] = useState<string | null>(null)
@@ -463,12 +465,12 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       </label>
     </div>
   )
-  if (!layers.length) return <div className="dev-inspector">
+  if (!layers.length) return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
     <DevAnnotationsSection editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
   </div>
-  return <div className="dev-inspector">
+  return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
     {handoff.length > 0 && <section aria-label={en ? 'Ready for dev' : '待开发'}>
       <h3>{en ? 'Ready for dev' : '待开发'}</h3>
@@ -546,7 +548,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       <div className="dev-code-tabs" role="group" aria-label={en ? 'Code syntax' : '代码语法'}>
         {([['css', 'CSS'], ['swiftui', 'SwiftUI'], ['compose', 'Compose']] as const).map(([id, label]) =>
           <button type="button" key={id} aria-pressed={syntax === id}
-            onClick={() => { setMessage(''); onSyntaxChange(id) }}>{label}</button>)}
+            onClick={() => { setMessage(''); onSyntaxChange?.(id) }}>{label}</button>)}
       </div>
       {syntax === 'css' && <button type="button" onClick={generate}>{en ? 'Generate CSS' : '生成 CSS'}</button>}
       {code && <>

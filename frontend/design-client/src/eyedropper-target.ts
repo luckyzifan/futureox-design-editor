@@ -1,6 +1,7 @@
 import type { Editor } from './engine'
 
 export type PaintChannel = 'fill' | 'stroke'
+export type GradientStopContext = Readonly<{ channel: PaintChannel; stopIndex: number; paintIndex?: number }>
 type RememberedChannel = {
   channel: PaintChannel
   session: number
@@ -8,6 +9,7 @@ type RememberedChannel = {
   selection: string
 }
 const channels = new WeakMap<Editor, RememberedChannel>()
+const gradientStops = new WeakMap<Editor, GradientStopContext | null>()
 
 function selectionKey(editor: Editor) {
   return editor.state.selection.join(',')
@@ -24,6 +26,8 @@ export function rememberPaintChannel(editor: Editor | null | undefined, channel:
     page: editor.state.page,
     selection: selectionKey(editor),
   })
+  const activeStop = gradientStops.get(editor)
+  if (activeStop && activeStop.channel !== channel) gradientStops.set(editor, null)
 }
 
 export function rememberedPaintChannel(editor: Editor): PaintChannel {
@@ -34,6 +38,17 @@ export function rememberedPaintChannel(editor: Editor): PaintChannel {
     return 'fill'
   }
   return entry.channel
+}
+
+/** Remember the active gradient stop so canvas eyedropper updates that stop instead of clobbering the fill. */
+export function rememberGradientStop(editor: Editor | null | undefined, context: GradientStopContext | null) {
+  if (!editor) return
+  if (context) rememberPaintChannel(editor, context.channel)
+  gradientStops.set(editor, context)
+}
+
+export function rememberedGradientStop(editor: Editor): GradientStopContext | null {
+  return gradientStops.get(editor) ?? null
 }
 
 /** Mac desktop Figma: I, and Control+C, start the sampler. Control+C is not copy on macOS. */

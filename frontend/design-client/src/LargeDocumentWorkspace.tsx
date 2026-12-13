@@ -25,6 +25,7 @@ import { initializePicking } from './kernel/picking'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { sourceSceneEdits, sourceSubtreeEdits } from './source-scene-patch'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
+import { useInterfacePreferences } from './interface-preference'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { validSourceObjectKey } from './source-object-key'
 import { BufferedAutosave } from './buffered-autosave'
@@ -55,7 +56,7 @@ export type SourceWorkspace = {
   failureStage?:SourceFailureStage; stageReport?:SourceStageReport
   onOpeningStatus?:(status:'ready'|'failed')=>void
   openingOverlayActive?:boolean
-  canvas:RefObject<HTMLDivElement|null>; navigation:ReactNode; showLayers:boolean; warnings:string[]
+  canvas:RefObject<HTMLDivElement|null>; navigation:ReactNode; showLayers:boolean; editingCanvas?:boolean; warnings:string[]
   dismissWarnings():void; dismissError?():void; cancel():void; save():Promise<void>; exportFile():Promise<void>; leave():Promise<void>; openFile(file:File):Promise<void>
   prepareExport(open:()=>void):void
   exportSelectedSketch?():Promise<string|undefined>
@@ -72,6 +73,9 @@ export type SourceWorkspace = {
  * UI is the ordinary App workbench; no separate Canvas/Inspector implementation. */
 export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,renderWorkbench,onInitialOpening,outerOpeningOverlayActive}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void;outerOpeningOverlayActive?:boolean}) {
   const { locale, tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const boardNoun = uiMode === 'sketch' ? (locale === 'en' ? 'Artboard' : '画框') : tr('画板')
+  const searchBoardPlaceholder = uiMode === 'sketch' ? (locale === 'en' ? 'Search artboards…' : '搜索画框…') : tr('搜索画板…')
   const [editor]=useState(()=>new Editor(blank()))
   const state=useSyncExternalStore(editor.subscribe,editor.panelSnapshot)
   const [status,setStatus]=useState<LargeDocumentStatus|null>(null),statusRef=useRef<LargeDocumentStatus|null>(null)
@@ -1052,7 +1056,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const currentPageEntry=pages.find(([id])=>id===activeSourcePage)
   const pageMaterialRows=materialRows.filter(item=>!activeSourcePage||item.pageId===activeSourcePage)
   const filteredMaterialRows=pageMaterialRows.filter(item=>`${item.name} ${item.pageName}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-  const nativeNavigation=<section className="source-board-navigation" data-preview-cache={opening?.cacheHit} data-thumbnail-renders={opening?.rendered} data-detail-roots={nativeSnapshot?.roots??0} data-preview-count={opening?.images.size} data-preview-complete={!!opening && opening.finished && opening.images.size===opening.items.length} data-active-source-page={activeSourcePage} data-listing="true" data-has-canvas={!overview} aria-label={tr('页面与画板')}>
+  const nativeNavigation=<section className="source-board-navigation" data-ui-mode={uiMode} data-preview-cache={opening?.cacheHit} data-thumbnail-renders={opening?.rendered} data-detail-roots={nativeSnapshot?.roots??0} data-preview-count={opening?.images.size} data-preview-complete={!!opening && opening.finished && opening.images.size===opening.items.length} data-active-source-page={activeSourcePage} data-listing="true" data-has-canvas={!overview} aria-label={tr('页面与画板')}>
     {pages.length>0&&<div className="source-pages-section">
       <div className="source-pages-heading"><span>{tr('页面')}</span><small>{pages.length}</small></div>
       <nav className="source-page-list" aria-label={tr('页面列表')}>
@@ -1064,14 +1068,14 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         })}
       </nav>
     </div>}
-    <div className="source-pages-heading"><Frame size={15}/><span title={currentPageEntry?.[1]||tr('画板')}>{currentPageEntry?.[1]||tr('画板')}</span><small>{pageMaterialRows.length}</small></div>
-    <form className="layer-search source-search" onSubmit={event=>event.preventDefault()}><Search size={13}/><input aria-label={tr('搜索素材')} placeholder={tr('搜索画板…')} value={query} onChange={event=>setQuery(event.target.value)}/>{query&&<button type="button" aria-label={tr('清除搜索')} onClick={()=>setQuery('')}><X size={12}/></button>}</form>
+    <div className="source-pages-heading"><Frame size={15}/><span title={currentPageEntry?.[1]||boardNoun}>{currentPageEntry?.[1]||boardNoun}</span><small>{pageMaterialRows.length}</small></div>
+    <form className="layer-search source-search" onSubmit={event=>event.preventDefault()}><Search size={13}/><input aria-label={tr('搜索素材')} placeholder={searchBoardPlaceholder} value={query} onChange={event=>setQuery(event.target.value)}/>{query&&<button type="button" aria-label={tr('清除搜索')} onClick={()=>setQuery('')}><X size={12}/></button>}</form>
     <div className="source-workspace-rows" role="list" data-source-material-list aria-label={tr('全部素材')}>{filteredMaterialRows.map(item=><div className="source-page-row" data-active={browsing?selectedMaterialId===item.id:active?.id===item.id} role="listitem" key={item.key}>
       <button className="source-page-entry" data-source-material-id={item.id} disabled={busy&&!browsing} title={`${item.pageName} · ${item.name}${tr('；双击编辑')}`} onClick={event=>{if(browsing)navigate(activeSourcePage,item);else if(event.detail<2)editMaterial(item)}} onDoubleClick={()=>{if(browsing)editMaterial(item)}}><span className="source-row-icon"><Frame size={14}/></span><span className="source-row-copy"><span className="source-row-name">{item.name}</span><small className="source-row-page">{item.pageName}</small></span></button>
     </div>)}{!busy&&filteredMaterialRows.length===0&&<p className="source-list-empty">{tr(query.trim()?'没有匹配的页面或画板':'没有可显示的页面或画板')}</p>}</div>
     <footer className="source-history"><span>{tr('完整源文件保留全部内容')}</span><button aria-label={tr('撤销已保存修改')} disabled={busy||!status?.undoCount} onClick={()=>void history('undo')}><Undo2 size={14}/></button><button aria-label={tr('重做已保存修改')} disabled={busy||!status?.redoCount} onClick={()=>void history('redo')}><Redo2 size={14}/></button></footer>
   </section>
-  const navigation=nativeSnapshot||opening||active&&catalogue.length?nativeNavigation:<section className="source-board-navigation" data-listing={viewTab==='source'} data-has-canvas={!!active} aria-label={tr('源文件页面')}>
+  const navigation=nativeSnapshot||opening||active&&catalogue.length?nativeNavigation:<section className="source-board-navigation" data-ui-mode={uiMode} data-listing={viewTab==='source'} data-has-canvas={!!active} aria-label={tr('源文件页面')}>
     <nav className="source-view-tabs" aria-label={tr('侧栏视图')}><button aria-pressed={viewTab==='source'} onClick={()=>setViewTab('source')}>{tr('页面 / 画板')}</button><button disabled={!active} aria-pressed={viewTab==='layers'} onClick={()=>setViewTab('layers')}>{locale === 'en' ? 'Layers' : '图层'}</button></nav>
     {viewTab==='source'&&<>
       <div className="source-pages-heading">{parents.length>0?<button className="source-back" aria-label={tr('全部页面')} title={tr('返回全部页面')} disabled={busy} onClick={allPages}><ArrowLeft size={14}/></button>:null}<span title={parents.at(-1)?.name}>{parents.at(-1)?.name||tr('页面')}</span><small>{total}</small></div>
@@ -1103,7 +1107,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   return renderWorkbench({editor,ready:!!active||overview||!!opening,busy,locked:editorLocked,dirty:!!active&&editor.authoredDocument!==baseline.current,
     onOpeningStatus:onInitialOpening?onOpeningStatus:undefined,
     openingOverlayActive:Boolean(outerOpeningOverlayActive||(onInitialOpening&&openingOverlayPending)),
-    name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,warnings,
+    name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,editingCanvas:!!active&&!overview,warnings,
     prepareExport,exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
     selectMaterialAt:browsing?point=>setSelectedMaterialId(pickMaterial(point)?.id):undefined,
     interactCanvasPoint:browsing?interactCanvasPoint:undefined,

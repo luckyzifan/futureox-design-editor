@@ -61,10 +61,13 @@ import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { download } from './persistence'
 import { usePropertyText } from './property-interface-messages'
+import { useInterfacePreferences } from './interface-preference'
 import { breakOpenPageMaskChain } from './shape-creation'
 
 type Preview = { name: string; url: string; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
-export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
+export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
+  const { uiMode } = useInterfacePreferences()
+  const figmaMode = figmaModeProp ?? (uiMode === 'figma')
   const removeFormats = useSketchStyleOptions(!figmaMode)
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
@@ -257,7 +260,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   }
   const includeFrameFill = !figmaMode && node.kind === 'frame' && !node.graphic
     ? isSketchFrameFillIncludedInExport(editor.state.doc, node) : true
-  return <section aria-label={tr('图层导出设置')} className="node-export-panel" data-property-section="export">
+  return <section aria-label={tr('图层导出设置')} className="node-export-panel" data-ui-mode={figmaMode ? 'figma' : 'sketch'} data-property-section="export">
     <div className="section-title">
       <h3>{tr('导出')}</h3>
       <span className="node-export-title-actions">

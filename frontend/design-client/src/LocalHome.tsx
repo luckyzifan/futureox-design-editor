@@ -15,6 +15,7 @@ import {
   loadHomeOrganization, moveHomeEntries, nextHomeSelection, saveHomeOrganization, toggleHomeStar,
   visibleHomeEntries, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
+import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
 import './local-home.css'
 
 /** Initial Home never mounts the renderer. Once entered, retain its component
@@ -64,13 +65,15 @@ export function clampFloatingMenuPosition(input: {
   return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
 }
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onResume,onContinue,onNew,onNewSpecification,onOpenFile,onCreateTemplate,onSettings}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSettings}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
  libraries?:readonly {id:string;name:string}[]
  onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:()=>Promise<boolean>;onNewSpecification?:()=>Promise<boolean>
- onCreateTemplate?:(id:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onSettings:()=>void
+ onCreateTemplate?:(id:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onDropFiles?:(files:File[])=>Promise<boolean|'pending'>|void;onSettings:()=>void
 }) {
- const { locale } = useInterfacePreferences()
+ const { locale, uiMode } = useInterfacePreferences()
+ const homeMeta = useLocalHomeMeta()
+ const [dragOver,setDragOver]=useState(false)
  const text = useInterfaceText()
  const [layoutEntry] = useState(chooseLayout)
  const [entries,setEntries]=useState<HomeEntry[]>([]),[deletedEntries,setDeletedEntries]=useState<HomeEntry[]>([])
@@ -164,7 +167,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   finally{if(alive.current&&ticket.current===own)setLoading(false)}
  }
  async function reloadDeleted(){
-  const listDeleted=latest.current.listDeleted
+  const listDeleted=latest.current.listDeleted ?? latest.current.listTrash
   if(!listDeleted)return
   try{const values=await listDeleted();if(alive.current)setDeletedEntries(values)}
   catch(e){if(alive.current)setError(e instanceof Error?e.message:'读取本机设计失败')}
@@ -177,9 +180,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return()=>clearTimeout(timer)
  },[partial,ready,query])
  useEffect(()=>{
-  if(section!=='trash'||!listReady||!source.listDeleted)return
+  if(section!=='trash'||!listReady||!(source.listDeleted ?? source.listTrash))return
   void reloadDeleted()
- },[section,listReady,source.listDeleted])
+ },[section,listReady,source.listDeleted,source.listTrash])
  async function run(work:()=>Promise<boolean|'pending'>){
   if(operation.current||busy||!ready)return
   operation.current=true;setWorking(true);setError('');setNotice('')
@@ -253,7 +256,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   if(query){setQuery('');search.current?.focus();return}
   continueEditing()
  }
- const pool=section==='trash'&&source.listDeleted?deletedEntries:entries
+ const pool=section==='trash'&&(source.listDeleted ?? source.listTrash)?deletedEntries:entries
  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
  const orderedIds=ordered.map(entry=>entry.id)
  const orderedIdsKey=orderedIds.join('\0')
@@ -361,7 +364,22 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    }
   }
  }
- return <section ref={root} className="local-home" aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown}>
+ const handleDrop = (event: React.DragEvent<HTMLElement>) => {
+  event.preventDefault()
+  setDragOver(false)
+  if (disabled) return
+  const dropped = [...(event.dataTransfer?.files ?? [])]
+  if (!dropped.length) return
+  const supported = dropped.filter(isSupportedHomeDropFile)
+  if (!supported.length) {
+   setError(locale === 'en' ? 'Unsupported file format. Drop .fd, .fig, or .sketch files.' : '不支持的文件格式，请拖入 .fd、.fig 或 .sketch 设计文件。')
+   return
+  }
+  if (onDropFiles) {
+   void run(async () => (await onDropFiles(supported)) ?? 'pending')
+  }
+ }
+ return <section ref={root} className="local-home" data-ui-mode={uiMode} data-drop-active={dragOver ? 'true' : undefined} aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown} onDragOver={e=>{e.preventDefault();if(!disabled)setDragOver(true)}} onDragLeave={e=>{if(e.currentTarget===e.target)setDragOver(false)}} onDrop={handleDrop}>
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
    <nav aria-label={text.homeSections}>{SECTIONS.map(id=>{const Icon=sectionIcon(id);return <button key={id} type="button" data-home-section={id} aria-current={section===id?'page':undefined} onClick={()=>chooseSection(id)}><Icon size={16}/>{id==='recent'?text.homeRecent:sectionTitle[id]}</button>})}</nav>
    <nav aria-label={text.settingsTitle}>
@@ -397,8 +415,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const meta = locale === 'en' ? `Version ${entry.revision} · Updated ${when}` : `版本 ${entry.revision} · 更新于 ${when}`
     const editing = renaming?.id === entry.id ? renaming : null
     const current = source.currentId === entry.id
-    const previewUrl = previews[`${entry.id}:${entry.revision}`]
-    const card = <>{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<span className="local-home-placeholder" aria-hidden="true"><FileMark kind={homeFileFormat(entry.name,entry.format)} size={40}/></span>}
+    const entryFormat = homeFileFormat(entry.name, entry.format)
+    const previewUrl = previews[`${entry.id}:${entry.revision}`] ?? (isSafeHomeThumbnail(entry.thumbnail) ? entry.thumbnail : undefined) ?? homeMeta.thumbnails[entry.id]
+    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span></span>
      <span className="local-home-file-meta">
       {editing
        ?<input className="local-home-rename" aria-label={text.renameDesignField} defaultValue={editing.name} autoFocus

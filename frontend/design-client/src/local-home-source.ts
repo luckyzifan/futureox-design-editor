@@ -1,7 +1,11 @@
 import type { DesktopSession } from './desktop-session'
 import type { LocalEntry } from './local-store'
 
-export type HomeEntry = Pick<LocalEntry,'id'|'name'|'revision'|'updatedAt'|'deleted'> & { format?: 'fd' | 'fig' | 'sketch' }
+export type HomeEntry = Pick<LocalEntry,'id'|'name'|'revision'|'updatedAt'|'deleted'> & {
+  format?: 'fd' | 'fig' | 'sketch'
+  thumbnail?: string
+  folder?: string
+}
 /** Per-document metadata operations surfaced on Home entries. Rename, duplicate
  * and trash stay optional so a host can offer restore or export alone. */
 export type HomeDocumentOps = {
@@ -17,6 +21,7 @@ export type HomeSource = {
   currentId?:string
   list:(limit?:number)=>Promise<HomeEntry[]>
   listDeleted?:()=>Promise<HomeEntry[]>
+  listTrash?:()=>Promise<HomeEntry[]>
   open:(id:string)=>Promise<boolean>
   /** Cache-first artboard preview. Listing itself stays metadata-only. */
   preview?:(entry:HomeEntry)=>Promise<string | undefined>
