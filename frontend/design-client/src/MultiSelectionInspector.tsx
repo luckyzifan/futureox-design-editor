@@ -4,7 +4,6 @@ import { FontManagementPanel } from './FontManagementPanel'
 import { MultiStylePanel } from './MultiStylePanel'
 import {smartSelection,smartSpacing} from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
-import { CalculatedDimension } from './fields'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { propertyExpression } from './numeric-expression'
 import { ActionContextMenu } from './ActionContextMenu'
@@ -97,7 +96,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     else if (field === 'rotation') anglePivot
       ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForFigmaAngle(value), anglePivot, editor.parentMap())
       : rotateNode(node, nodeDegreesForFigmaAngle(value), selectionLocalBounds(editor.state.doc, node.id))
-    else if (field === 'opacity') node.opacity = value / 100
+    else if (field === 'opacity') node.opacity = Math.max(0, Math.min(1, value / 100))
     else {
       const doc = editor.state.doc
       const parent = sketch ? doc.nodes[editor.parentMap(doc).get(node.id) ?? ''] : undefined
@@ -108,7 +107,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const parents = editor.parentMap()
   const anyLocked = nodes.some(node => isEffectivelyLocked(editor.state.doc, node.id, parents))
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
-  const showComponentOptions = nodes.length > 1 && nodes.every(n => n.kind === 'frame' && !n.component && !n.componentSet && !n.instance && !n.instanceOrigin)
+  const showComponentOptions = nodes.length > 1 && editor.topSelection(true).length === nodes.length &&
+    nodes.every(n => n.kind !== 'section' && !n.component && !n.componentSet && !n.instance && !n.instanceOrigin)
   const componentOptionsLabel = locale === 'en' ? 'Create component options' : '创建组件选项'
   const smartIds = anyLocked ? [] : editor.topSelection()
   const smart = smartIds.length >= 2 && smartIds.length <= 256
@@ -147,14 +147,11 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       return selectionMetric(node, field, editor.state.doc, rotation || opacity ? undefined : readUnits(node.id))
     })
     const shared = rotation ? commonValue(values.map(value => Number(formatAngleDegrees(value)))) : commonValue(values)
-    if (!sketch && dimension && nodes.some(node => node.kind === 'text' && node.sizing?.[field] === 'hug')) {
-      return <CalculatedDimension label={field === 'width' ? 'W' : 'H'} value={shared} />
-    }
     const shortCaption = rotation ? '∠' : opacity && !sketch ? '◐' : undefined
     return <MixedNumberField historyLabel={label} unit={opacity ? 'percent' : rotation ? 'angle' : 'length'}
       diagnosticFamily={opacity ? 10 : field === 'width' ? 3 : field === 'height' ? 4 : 2}
       label={tr(label)} caption={shortCaption} formatValue={rotation ? formatAngleDegrees : undefined} value={shared}
-      min={dimension ? 0.01 : opacity ? 0 : -1e6} max={opacity ? 100 : 1e6}
+      min={dimension ? 0.01 : opacity ? 0 : -1e6} max={opacity ? 100 : 1e6} clampRelative={opacity}
       bases={values} onExpression={value => metric(field, value)} onChange={value => metric(field, value)} />
   }
   const rotation = metricField('rotation', '旋转 °')
@@ -166,9 +163,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode} data-sketch-locked={sketch && anyLocked || undefined}>
-    <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
-    {sketch && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
-      {spacingBesideTidy && spacingFields}</div>}
+    {sketch && <fieldset className="sketch-locked-fieldset" disabled={sketch && anyLocked}>
+      <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
+        {spacingBesideTidy && spacingFields}</div>
+    </fieldset>}
     <div className={sketch ? 'panel-tabs' : 'panel-tabs property-selection-context'}>
       {sketch ? <span>{propertyLayerCount(nodes.length, locale)}</span> : <>
         <div className="property-selection-title">
@@ -285,6 +283,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </>}
     </div>
     <div className="inspector-scroll">
+      <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
       <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
       <fieldset className="inspector-edit-scope" disabled={!sketch && anyLocked}>
@@ -302,8 +301,11 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         {dimensions}{textSizing}
       </section>}
       </fieldset>
+      </fieldset>
+      </fieldset>
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
+        <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
         {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
@@ -334,11 +336,13 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
             </select>
           </label>
         )}
+        </fieldset>
         <div className="selection-actions">
-          <button type="button" onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>{tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</button>
-          <button type="button" onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}>{tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</button>
+          <button type="button" disabled={editor.state.busy || editor.interactionActive} onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>{tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</button>
+          <button type="button" disabled={editor.state.busy || editor.interactionActive} onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}>{tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</button>
         </div>
       </section>
+      <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
       {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
@@ -424,6 +428,5 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </section>
       </fieldset>
     </div>
-    </fieldset>
   </aside>
 }

@@ -28,7 +28,7 @@ function mount(doc: DesignDocument, selection: string[]) {
   document.body.append(host)
   root = createRoot(host)
   const render = (ids: string[]) => root!.render(
-    <DevInspector editor={current} document={current.state.doc} page={current.state.page} selection={ids} locale="zh-CN" />)
+    <DevInspector editor={current} document={current.state.doc} page={current.state.page} selection={ids} locale="zh-CN" syntax="css" onSyntaxChange={() => {}} />)
   act(() => { render(selection) })
   return { current, render }
 }

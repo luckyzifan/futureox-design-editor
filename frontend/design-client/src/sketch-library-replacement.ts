@@ -1,11 +1,11 @@
-import { inheritSketchTypography } from './sketch-library-resources'
+import { inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { remapInstance, swapInstance } from './components'
 import { equalValue } from './document-patch'
 import type { Editor } from './engine'
 import { allParents, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
-import type { DesignDocument, DesignNode } from './model'
+import type { ComponentInstance, DesignDocument, DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import { readSketchNodeBinding } from './sketch-node-bindings'
@@ -15,6 +15,7 @@ type Library = NonNullable<DesignDocument['designSystem']>['libraries'][string]
 type Problem = 'missing'|'ambiguous'|'unavailable'|'incompatible'
 export type LibrarySwapRow = {
   id:string; page:string; from:string; label:string; to?:string; problem?:Problem
+  overrideKey?:string; propertyKey?:string
 }
 
 function catalog(doc:DesignDocument,library:Library,parents:ParentMap) {
@@ -63,11 +64,21 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
     symbols.set(symbol,n.id)
   }
   const rows:LibrarySwapRow[]=[]
-  function consider(placement:DesignNode,page:string) {
-    const source=placement.instance!.componentId
+  function subOverridesFor(instance:ComponentInstance, prefix:string):ComponentInstance['overrides'] {
+    const out:ComponentInstance['overrides']={}
+    const head=prefix+'/'
+    for(const [k,v] of Object.entries(instance.overrides))
+      if(k.startsWith(head)) out[k.slice(head.length)]=v
+    return out
+  }
+  function consider(placement:DesignNode,page:string,source:string,opts?:{overrideKey?:string;propertyKey?:string}) {
     if (!a.owned.has(source)) return
     const entry=a.byId.get(source)
-    const row:LibrarySwapRow={id:placement.id,page,from:source,label:entry?.label ?? doc.nodes[source]?.name ?? source}
+    const row:LibrarySwapRow={
+      id:placement.id,page,from:source,label:entry?.label ?? doc.nodes[source]?.name ?? source,
+      ...(opts?.overrideKey!==undefined ? {overrideKey:opts.overrideKey} : {}),
+      ...(opts?.propertyKey!==undefined ? {propertyKey:opts.propertyKey} : {}),
+    }
     rows.push(row)
     if (!entry || !interactivePath(doc,page,placement.id,false,parents).length) {
       row.problem='unavailable'; return
@@ -82,22 +93,49 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
         conflicting.has(source) || conflicting.has(target)) {
       row.problem='ambiguous'; return
     }
-    if (readSketchNodeBinding(doc,placement,'sketchStaleOverrides')) {
+    if (!opts && readSketchNodeBinding(doc,placement,'sketchStaleOverrides')) {
       row.problem='incompatible'; return
     }
     try {
-      remapInstance(doc,placement.instance!,target,'en')
+      if (!opts) remapInstance(doc,placement.instance!,target,'en')
+      else if (opts.overrideKey !== undefined) {
+        const sub=subOverridesFor(placement.instance!,opts.overrideKey)
+        if (Object.keys(sub).length) remapInstance(doc,{componentId:source,overrides:sub,propertyValues:{}},target,'en')
+      }
       row.to=target
     } catch { row.problem='incompatible' }
+  }
+  const selectedDerivedKeys=(ownerId:string)=>{
+    if(!selected) return undefined
+    const keys=new Set<string>()
+    for(const sel of selected) {
+      const n=doc.nodes[sel]
+      if(n?.instanceOrigin?.owner===ownerId) keys.add(n.instanceOrigin.key)
+    }
+    return keys
   }
   for (const page of doc.pages) {
     if (libraryPages.has(page.id)) continue
     const visit=(id:string,included:boolean)=>{
       const node=doc.nodes[id]
-      if (libraryNodes.has(id) || node.instanceOrigin) return
+      if (!node || libraryNodes.has(id) || node.instanceOrigin) return
       const active=included || !!selected?.has(id)
       if (node.instance) {
-        if (active) consider(node,page.id)
+        if (active) {
+          consider(node,page.id,node.instance.componentId)
+          for (const [overrideKey,ov] of Object.entries(node.instance.overrides))
+            if (typeof ov.swapComponent==='string') consider(node,page.id,ov.swapComponent,{overrideKey})
+          const props=doc.nodes[node.instance.componentId]?.component?.properties
+          if (props) for (const [propertyKey,value] of Object.entries(node.instance.propertyValues ?? {}))
+            if (props[propertyKey]?.kind==='instance-swap' && typeof value==='string')
+              consider(node,page.id,value,{propertyKey})
+        } else {
+          const derived=selectedDerivedKeys(node.id)
+          if (derived?.size) for (const [overrideKey,ov] of Object.entries(node.instance.overrides))
+            if (derived.has(overrideKey) && typeof ov.swapComponent==='string')
+              consider(node,page.id,ov.swapComponent,{overrideKey})
+        }
+        node.children.forEach(child=>visit(child,active))
         return
       }
       node.children.forEach(child=>visit(child,active))
@@ -111,7 +149,13 @@ export type LibraryKind = 'all' | 'symbol' | 'layer' | 'text' | 'color'
 type AssetRow = LibrarySwapRow & { kind?: Exclude<LibraryKind,'all'|'symbol'>; field?:string }
 
 export function libraryRowKey(row: AssetRow) {
-  return JSON.stringify([row.id,row.kind ?? 'symbol',row.field ?? ''])
+  return JSON.stringify([
+    row.id,
+    row.kind ?? 'symbol',
+    row.field ?? '',
+    ...(row.overrideKey !== undefined ? [row.overrideKey] : []),
+    ...(row.propertyKey !== undefined ? [row.propertyKey] : []),
+  ])
 }
 
 function resourceIndex(doc: DesignDocument, library:string) {
@@ -148,32 +192,63 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
   const a=resourceIndex(doc,from),b=resourceIndex(doc,to)
   const parent=allParents(doc)
   const pages=new Set(Object.values(s.libraries).map(lib=>lib.pageId))
+  const libraryNodes=new Set(Object.values(s.libraries).flatMap(lib=>Object.values(lib.nodeMap)))
   const roots=selection && new Set(selection)
+  const selectedDerivedKeys=(ownerId:string)=>{
+    if(!roots) return undefined
+    const keys=new Set<string>()
+    for(const sel of roots) {
+      const node=doc.nodes[sel]
+      if(node?.instanceOrigin?.owner===ownerId) keys.add(node.instanceOrigin.key)
+    }
+    return keys
+  }
   for (const page of doc.pages) {
     if(pages.has(page.id)) continue
     const visit=(id:string,within:boolean)=>{
       const n=doc.nodes[id]
+      if (!n || n.instanceOrigin || libraryNodes.has(id)) return
       const included=within||!!roots?.has(id)
-      if (n.instance||n.instanceOrigin) return
-      if (included) {
-        const check=(type:NonNullable<AssetRow['kind']>, field:string, source:string) => {
-          if (kind!=='all' && type!==kind) return
-          const entry=a.byId.get(type+':'+source)
-          if (!entry) return
-          const targets=b.byPath.get(entry.key) ?? []
-          const row:AssetRow={id,page:page.id,from:source,kind:type,field,label:entry.label}
-          if (!interactivePath(doc,page.id,id,false,parent).length) row.problem='unavailable'
-          else if (targets.length>1 || a.byPath.get(entry.key)!.length>1) row.problem='ambiguous'
-          else if (!targets.length) row.problem='missing'
-          else if (type==='layer' && (n.sketchLayerStyleOverridden || n.styleRefs?.strokes || n.styleRefs?.effects ||
-              Object.keys(n.bindings||{}).some(key=>/^(fills|strokes|effects)\./.test(key)))) row.problem='incompatible'
-          else row.to=targets[0]
-          rows.push(row)
+      const check=(type:NonNullable<AssetRow['kind']>, field:string, source:string,
+        targetRecord:{styleRefs?:Record<string,string>; bindings?:Record<string,string>; sketchLayerStyleOverridden?:boolean},
+        overrideKey?:string) => {
+        if (kind!=='all' && type!==kind) return
+        const entry=a.byId.get(type+':'+source)
+        if (!entry) return
+        const targets=b.byPath.get(entry.key) ?? []
+        const row:AssetRow={
+          id,page:page.id,from:source,kind:type,field,label:entry.label,
+          ...(overrideKey!==undefined ? {overrideKey} : {}),
         }
-        if(n.styleRefs?.fills) check('layer','fills',n.styleRefs.fills)
-        if(n.styleRefs?.textStyle) check('text','textStyle',n.styleRefs.textStyle)
+        if (!interactivePath(doc,page.id,id,false,parent).length) row.problem='unavailable'
+        else if (targets.length>1 || a.byPath.get(entry.key)!.length>1) row.problem='ambiguous'
+        else if (!targets.length) row.problem='missing'
+        else if (type==='layer' && (targetRecord.sketchLayerStyleOverridden || targetRecord.styleRefs?.strokes || targetRecord.styleRefs?.effects ||
+            Object.keys(targetRecord.bindings||{}).some(key=>/^(fills|strokes|effects)\./.test(key)))) row.problem='incompatible'
+        else row.to=targets[0]
+        rows.push(row)
+      }
+      if (included) {
+        if(n.styleRefs?.fills) check('layer','fills',n.styleRefs.fills,n)
+        if(n.styleRefs?.textStyle) check('text','textStyle',n.styleRefs.textStyle,n)
         for (const [field,key] of Object.entries(n.bindings??{})) {
-          if (/^(fills\.\d+|strokes\.\d+\.paint)\.color$/.test(field)) check('color',field,key)
+          if (/^(fills\.\d+|strokes\.\d+\.paint)\.color$/.test(field) || a.byId.has('color:'+key)) check('color',field,key,n)
+        }
+      }
+      if (n.instance) {
+        const derived=included ? undefined : selectedDerivedKeys(n.id)
+        if (included || derived?.size) {
+          for (const [overrideKey,ov] of Object.entries(n.instance.overrides)) {
+            if (!included && !derived?.has(overrideKey)) continue
+            const styleRefs = ov.styleRefs as Record<string, string> | undefined
+            const bindings = ov.bindings as Record<string, string> | undefined
+            const targetRecord = { styleRefs, bindings }
+            if (styleRefs?.fills) check('layer','fills',styleRefs.fills,targetRecord,overrideKey)
+            if (styleRefs?.textStyle) check('text','textStyle',styleRefs.textStyle,targetRecord,overrideKey)
+            for (const [field,key] of Object.entries(bindings??{})) {
+              if (/^(fills\.\d+|strokes\.\d+\.paint)\.color$/.test(field) || a.byId.has('color:'+key)) check('color',field,key,targetRecord,overrideKey)
+            }
+          }
         }
       }
       n.children.forEach(child=>visit(child,included))
@@ -195,9 +270,50 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
     if (!row.to || row.problem || seen.has(libraryRowKey(row)) || !equalValue(row,allowed.get(libraryRowKey(row)))) return false
     seen.add(libraryRowKey(row))
   }
+  // Apply override and property replacements before top-level instance swaps so
+  // remapped overrides carry the replaced destination references.
+  const ordered=[...chosen].sort((x,y)=>{
+    const rank=(row:AssetRow)=>row.overrideKey!==undefined || row.propertyKey!==undefined ? 0 : row.kind ? 1 : 2
+    return rank(x)-rank(y)
+  })
   return editor.change(chosen.some(row=>row.kind) ? '替换组件库' : '替换组件库实例',doc=>{
-    for (const {id,to,kind,field} of chosen) {
+    for (const {id,to,kind,field,overrideKey,propertyKey} of ordered) {
       const n=doc.nodes[id]
+      if (propertyKey!==undefined) {
+        n.instance!.propertyValues[propertyKey]=to!
+        continue
+      }
+      if (overrideKey!==undefined) {
+        const ov=n.instance!.overrides[overrideKey]
+        const bindings=ov.bindings as Record<string,string>|undefined
+        const styleRefs=ov.styleRefs as Record<string,string>|undefined
+        if (kind==='color') { bindings![field!]=to!; continue }
+        if (kind==='text') {
+          const styles=doc.designSystem!.styles
+          syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs!.textStyle]?.value,styles[to!]?.value)
+          styleRefs!.textStyle=to!
+          continue
+        }
+        if (kind==='layer') {
+          ov.styleRefs={...styleRefs,[field!]:to!}
+          if (field==='fills') {
+            delete ov.fills; delete ov.strokes; delete ov.effects
+            syncInstanceOverrideSharedCorners(doc,n,overrideKey,doc.designSystem!.styles[to!]?.sketchCorners)
+          }
+          continue
+        }
+        const head=overrideKey+'/'
+        const sub:ComponentInstance['overrides']={}
+        for(const [k,v] of Object.entries(n.instance!.overrides))
+          if(k.startsWith(head)) sub[k.slice(head.length)]=v
+        if(Object.keys(sub).length && typeof ov.swapComponent==='string') {
+          const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:{}},to!,locale)
+          for(const k of Object.keys(n.instance!.overrides)) if(k.startsWith(head)) delete n.instance!.overrides[k]
+          for(const [k,v] of Object.entries(remapped.overrides)) n.instance!.overrides[head+k]=v
+        }
+        ov.swapComponent=to!
+        continue
+      }
       if (kind==='color') { n.bindings![field!]=to!; continue }
       if (kind==='text') {
         const styles=doc.designSystem!.styles

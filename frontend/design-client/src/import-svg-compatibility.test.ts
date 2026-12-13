@@ -72,6 +72,36 @@ test('href overrides xlink:href and child stop lists override inherited lists', 
   expect(shape(doc).fills[0].stops).toEqual([{ offset: .4, color: '#123456' }, { offset: 1, color: '#123456' }])
 })
 
+test('gradient stops resolve currentColor from their defining gradient or their own declaration', () => {
+  const doc = imported(svg(`
+    <style>.stop-tone { color: #123456; }</style>
+    <defs color="#223344">
+      <linearGradient id="base" color="#ef0312" gradientTransform="skewX(12)">
+        <stop stop-color="currentColor"/>
+        <stop class="stop-tone" offset=".3" color="#007744" stop-color="CURRENTCOLOR"/>
+        <stop class="stop-tone" offset=".6" style="color: #a02040; stop-color: currentColor; stop-opacity: .5"/>
+        <stop offset="1" style="color: initial" stop-color="currentColor"/>
+      </linearGradient>
+      <linearGradient id="g" href="#base" color="#1166ff"/>
+    </defs>${rectangle('g', 'color="#ff00ff"')}
+  `, 'width="200" height="100" color="#7a8899"'))
+  const stops = shape(doc).fills[0].stops
+  expect(stops).toEqual([
+    { offset: 0, color: '#ef0312' },
+    { offset: .3, color: '#123456' },
+    { offset: .6, color: 'color(srgb 0.6274509803921569 0.12549019607843137 0.25098039215686274 / 0.5)' },
+    { offset: 1, color: '#000000' },
+  ])
+  const exported = svgSource(doc, doc.pages[0].id).source
+  expect(exported).not.toContain('currentColor')
+  expect(exported).toContain('stop-opacity="0.5"')
+})
+
+test('currentColor falls back to black without a coloring ancestor', () => {
+  const doc = imported(svg(`<defs><linearGradient id="g"><stop stop-color="currentColor"/><stop offset="1" stop-color="#317ab1"/></linearGradient></defs>${rectangle()}`))
+  expect(shape(doc).fills[0].stops[0]).toEqual({ offset: 0, color: '#000000' })
+})
+
 test('user-space percentages/defaults use the viewBox dimensions, not fractions or viewport pixels', () => {
   const doc = imported(svg(`<defs><linearGradient id="g" gradientUnits="userSpaceOnUse">${stops}</linearGradient></defs>${rectangle()}`, 'width="400" height="200" viewBox="10 20 200 100"'))
   expect(shape(doc).fills[0].transform).toEqual([2.5, 0, 0, 5, -.125, -.5])

@@ -146,6 +146,7 @@ const outputs = await packager({
     NSHighResolutionCapable: true,
     CFBundleDocumentTypes: [{ CFBundleTypeName: 'Futureox Design Document', CFBundleTypeRole: 'Editor',
       LSHandlerRank: 'Alternate', LSItemContentTypes: ['com.futureox.desgin.document'], CFBundleTypeExtensions: ['fd'] }],
+    CFBundleURLTypes: [{ CFBundleURLName: 'com.futureox.desgin.link', CFBundleURLSchemes: ['futureox-design'] }],
     UTExportedTypeDeclarations: [{ UTTypeIdentifier: 'com.futureox.desgin.document', UTTypeDescription: 'Futureox Design Document',
       UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': ['fd'], 'public.mime-type': ['application/vnd.futureox-desgin'] } }],
   },

@@ -9,7 +9,7 @@ export type WorkspaceToolGroup = {
 }
 
 export function WorkspaceTools({ title, groups, onClose }: {
-  title: ReactNode
+  title?: ReactNode
   groups: WorkspaceToolGroup[]
   onClose: () => void
 }) {

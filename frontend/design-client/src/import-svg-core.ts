@@ -265,7 +265,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     return parsed
   }
   const color = svgColorParser()
-  const gradient = svgGradientParser(xml, color, svgTransform)
+  const gradient = svgGradientParser(xml, color, svgTransform, classStyles)
   const ref = (value: string) => {
     const m = value.match(/^url\(#([^\s)]+)\)$/)
     const e = m && xml.getElementById(m[1])

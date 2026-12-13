@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub use futureox_design_foundation::{error_codes, memory, render_cancellation};
+pub use futureox_design_native_accel as native_accel;
 
 pub mod capacity;
 #[cfg(not(target_arch = "wasm32"))]

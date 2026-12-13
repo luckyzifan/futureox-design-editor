@@ -111,6 +111,7 @@ struct SemanticEntry {
     transfer_id: u32,
 }
 type StaticRequest = ((u64, bool, bool), String);
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn source_request_key(
     revision: (u64, bool, bool),
     fields: &serde_json::Value,
@@ -236,6 +237,7 @@ impl PacketPlan {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct EncodedFrame {
     flat_plan: Option<Box<FlatPlan>>,
     key: StaticRequest,
@@ -911,6 +913,7 @@ fn append_resource(bytes: &mut Vec<u8>, id: u32, kind: u8, data: &[u8]) -> Resul
     Ok(())
 }
 impl EncodedFrame {
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     fn discard_flat_plan(&mut self) {
         if let Some(plan) = self.flat_plan.take() {
             self.charge -= plan.charge;
@@ -1024,6 +1027,7 @@ pub(crate) struct FrameSceneContext {
     limit_override: Option<usize>,
 }
 impl FrameSceneContext {
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn clipped_pose_transport(&self) -> bool {
         self.clipped_pose_transport
     }
@@ -1035,6 +1039,7 @@ impl FrameSceneContext {
     }
     /// Optional cache handoff, never a wire-scope reset. Already emitted IDs
     /// remain immutable in receivers; evicted resources get fresh IDs on reuse.
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn limit_retention(&mut self, limit: Option<usize>) {
         self.retention_limit = limit;
         let limit = self.limit();
@@ -1076,10 +1081,12 @@ impl FrameSceneContext {
             self.source_history_bytes -= frame.charge;
         }
     }
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn clear_source_history(&mut self) {
         self.source_history.clear();
         self.source_history_bytes = 0;
     }
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn reuse_source(
         &mut self,
         revision: (u64, bool, bool),
@@ -1121,9 +1128,11 @@ impl FrameSceneContext {
         self.source_history_hits += 1;
         Ok(Some((bytes, compiled, authored, resolved)))
     }
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn cached_scene_nodes(&self) -> Option<usize> {
         self.cached.as_ref().map(|frame| frame.nodes)
     }
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn retain_source(
         &mut self,
         revision: (u64, bool, bool),

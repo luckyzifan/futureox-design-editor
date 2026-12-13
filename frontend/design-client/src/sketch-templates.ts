@@ -1,6 +1,7 @@
 import { duplicateGraph } from './duplicate-graph'
 import type { Editor } from './engine'
 import { framePlacementRight } from './frame-presets'
+import { apply, bounds, boxPoints } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
@@ -34,20 +35,49 @@ export function placeSketchTemplate(editor:Editor,templateId:string) {
       for(const child of graph[id].children) pending.push(child)
     }
     const right=section?0:framePlacementRight(draft,pageId)
+    let anchorY=0
+    if(!section && Number.isFinite(right)) {
+      const page=draft.pages.find(p=>p.id===pageId)
+      let maxRight=-Infinity
+      for(const rootId of page?.children ?? []) {
+        const root=draft.nodes[rootId]
+        if(!root) continue
+        const box=bounds(boxPoints({x:0,y:0,width:root.width,height:root.height}).map(pt=>apply(root.transform,pt)))
+        if(Number.isFinite(box.x) && Number.isFinite(box.y) && box.x+box.width>=maxRight) {
+          maxRight=box.x+box.width
+          anchorY=box.y
+        }
+      }
+    }
     const dup=duplicateGraph(draft,{nodes:graph,roots:[templateId],document:draft},{page:pageId})
     placedId=dup.roots[0]
+    const clearQueue=[placedId]
+    const cleared=new Set<string>()
+    while(clearQueue.length){
+      const id=clearQueue.pop()!
+      if(cleared.has(id)) continue
+      cleared.add(id)
+      const n=draft.nodes[id]
+      if(!n) continue
+      delete n.sketchTemplate
+      for(const child of n.children) clearQueue.push(child)
+    }
     const placed=draft.nodes[placedId]
-    delete placed.sketchTemplate
     placed.locked=false
     placed.visible=true
-    placed.transform=[1,0,0,1,Number.isFinite(right)?right+64:0,0]
+    const [a,b,c,d]=source.transform
     if(section){
       const page=draft.pages.find(p=>p.id===pageId)!
       page.children.splice(page.children.indexOf(placedId),1)
       draft.nodes[section].children.push(placedId)
-      placed.transform=[1,0,0,1,0,0]
+      placed.transform=[a,b,c,d,0,0]
       tileSketchSection(draft,section,[placedId])
-    } else if(Number.isFinite(right)) placed.transform[5]=source.transform[5]
+    } else {
+      const targetX=Number.isFinite(right)?right+64:0
+      const targetY=Number.isFinite(right)?anchorY:0
+      const box=bounds(boxPoints({x:0,y:0,width:placed.width,height:placed.height}).map(pt=>apply([a,b,c,d,0,0],pt)))
+      placed.transform=[a,b,c,d,targetX-box.x,targetY-box.y]
+    }
   })
   if(result.status!=='committed')return
   editor.select([placedId])

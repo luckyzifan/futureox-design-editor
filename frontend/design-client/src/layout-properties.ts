@@ -1,4 +1,4 @@
-import { defaultLayout, defaultSizing, type AutoLayout, type DesignNode } from './model'
+import { defaultLayout, defaultSizing, type AutoLayout, type DesignNode, type Sizing } from './model'
 
 export function safeAlignment<T extends string>(value: T) {
   return value === 'unsafe-center' ? 'center' : value === 'unsafe-end' ? 'end' : value
@@ -15,5 +15,13 @@ export function setLayoutProperties(node: DesignNode, patch: Partial<AutoLayout>
 }
 
 export function setAbsolutePositioning(node: DesignNode, absolute: boolean) {
-  node.sizing = { ...defaultSizing(), ...node.sizing, absolute, width: 'fixed', height: 'fixed' }
+  const current = { ...defaultSizing(), ...node.sizing }
+  const keepAxis = (mode: Sizing['width']): Sizing['width'] =>
+    absolute && (mode === 'fill' || mode === 'relative') ? 'fixed' : mode
+  const width = keepAxis(current.width)
+  const height = keepAxis(current.height)
+  const next: Sizing = { ...current, absolute, width, height }
+  if (width !== 'relative') delete next.widthRatio
+  if (height !== 'relative') delete next.heightRatio
+  node.sizing = next
 }

@@ -31,6 +31,7 @@ import { isVectorEditableNode } from './vector-editing-depth'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
 import { resetFigmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
+import type { DevSyntax } from './dev-handoff'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
 import { frameSizePresetGate } from './frame-presets'
@@ -108,9 +109,6 @@ import { resetSketchLayerStyle } from './sketch-layer-style'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { bindTypographyInspector } from './sketch-typography'
 import { canvasStatusLabel } from './canvas-status-label'
-import { attachDesktopAutomation } from './automation/bridge'
-import { createWorkspaceAutomationRenderer } from './automation/workspace-bridge'
-import { createAutomationSettingsAdapter } from './automation/settings-adapter'
 import { activateTool, cancelToolActivation } from './tool-activation'
 import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
@@ -241,6 +239,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const previewCanvas = source?.canvas ?? workspaceCanvas
   const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
+  const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
   const { Layers: WorkspaceLayers, FileMenu: WorkspaceFileMenu } = workspaceLayoutHosts[uiMode]
   const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => false)
@@ -1584,21 +1583,35 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     else void openLocalFiles()
   }
   useEffect(() => {
-    if (!ready || !desktop?.automation || source || largeDocument) return
-    const preferences = createAutomationSettingsAdapter(editor)
-    const host = createWorkspaceAutomationRenderer(editor, {
-      inspect: () => ({ storageRevision: desktopSession?.status.revision ?? null,
-        dirty: desktopSession?.dirty ?? true, busy: desktopSession?.status.busy ?? false }),
-      execute: (method, params, guard, signal) => {
-        if (method === 'settings.get') return preferences.get()
-        if (method === 'settings.update') return preferences.update(params, guard, signal)
-        if (!desktopSession) throw Object.assign(new Error('Local workspace session is unavailable'), { code: 'WORKSPACE_UNAVAILABLE' })
-        return desktopSession.automationWorkspace(method, params, guard, signal)
-      },
-    })
-    const detach = attachDesktopAutomation(editor, desktop.automation, { host })
-    return () => { detach(); preferences.dispose() }
-  }, [ready, desktop, editor, desktopSession, largeDocument])
+    const automation = desktop?.automation
+    if (!ready || !automation || source || largeDocument) return
+    let cancelled = false
+    let cleanup: (() => void) | undefined
+    void Promise.all([
+      import('./automation/bridge'),
+      import('./automation/workspace-bridge'),
+      import('./automation/settings-adapter'),
+    ]).then(([{ attachDesktopAutomation }, { createWorkspaceAutomationRenderer }, { createAutomationSettingsAdapter }]) => {
+      if (cancelled) return
+      const preferences = createAutomationSettingsAdapter(editor)
+      const host = createWorkspaceAutomationRenderer(editor, {
+        inspect: () => ({ storageRevision: desktopSession?.status.revision ?? null,
+          dirty: desktopSession?.dirty ?? true, busy: desktopSession?.status.busy ?? false }),
+        execute: (method, params, guard, signal) => {
+          if (method === 'settings.get') return preferences.get()
+          if (method === 'settings.update') return preferences.update(params, guard, signal)
+          if (!desktopSession) throw Object.assign(new Error('Local workspace session is unavailable'), { code: 'WORKSPACE_UNAVAILABLE' })
+          return desktopSession.automationWorkspace(method, params, guard, signal)
+        },
+      })
+      const detach = attachDesktopAutomation(editor, automation, { host })
+      cleanup = () => { detach(); preferences.dispose() }
+    }).catch(error => console.warn('Local automation bootstrap failed:', String(error)))
+    return () => {
+      cancelled = true
+      cleanup?.()
+    }
+  }, [ready, desktop, editor, desktopSession, source, largeDocument])
   useEffect(() => {
     if (ready && desktop?.rendererReady) void desktop.rendererReady().then(result => {
       if (result.status === 'error' || result.status === 'conflict') editor.notify(result.message)
@@ -2106,6 +2119,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       // Release the settings portal's focus/inert ownership before a dirty
       // document confirmation is rendered in the application root.
       flushSync(() => setShowSettings(false))
+      // Pause the host's 20s unresponsive-renderer watchdog while the user
+      // reads the save-confirmation dialog or waits for a large save to finish.
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
       void (ready && desktopSession ? desktopSession.requestClose() : Promise.resolve(false))
         .then(async (approved) => {
           const allow = approved && !!desktopSession?.closeReady
@@ -2118,12 +2134,48 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           editor.notify(`关闭请求失败，设计已保留：${detail}`, { key: 'closeFailedDocumentRetained', error: detail })
         })
     })
-    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
+    const offDeepLink = desktop?.onDeepLink?.(({ documentId, nodeId }) => {
+      if (largeDocument || source) return
+      void (async () => {
+        const currentLocale = interfacePreference.getSnapshot().locale
+        if (editor.state.doc.id !== documentId) {
+          if (!desktopSession?.supportsWorkspace) {
+            editor.notify(currentLocale === 'en' ? 'Could not find the linked design in the local library' : '未在本机文档库中找到该链接对应的设计')
+            return
+          }
+          const opened = await desktopSession.openWorkspace(documentId)
+          if (!opened) {
+            editor.notify(currentLocale === 'en' ? 'Could not find the linked design in the local library' : '未在本机文档库中找到该链接对应的设计')
+            return
+          }
+          resumeEditor()
+        } else if (showHome) {
+          resumeEditor()
+        }
+        if (nodeId && editor.state.doc.nodes[nodeId]) {
+          const parents = editor.parentMap()
+          let root = nodeId
+          while (parents.get(root) && editor.state.doc.nodes[parents.get(root)!]) root = parents.get(root)!
+          const targetPage = parents.get(root)
+          if (targetPage && editor.state.doc.pages.some(page => page.id === targetPage) && editor.state.page !== targetPage) {
+            editor.set({ page: targetPage })
+          }
+          await dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
+        }
+      })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
+    })
+    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true}))
+  }
+  function isMissingNativeFilePath(error: unknown, reason: string) {
+    return (
+      (!!error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'LOCAL_FILE_PATH_UNAVAILABLE') ||
+      /请选择本机|Choose a local \.fd file/i.test(reason)
+    )
   }
   async function openDroppedDesign(file: File) {
     if (/\.fd$/i.test(file.name) && desktopSession && desktop?.openPickedFile) {
@@ -2137,7 +2189,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        if (/请选择本机/.test(reason)) {
+        if (isMissingNativeFilePath(error, reason)) {
           await importDesignFile(file, 'open')
           return
         }
@@ -2283,16 +2335,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
   const vectorLatch = useRef(false)
-  if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => setLargeDocument(null)}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
-    onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
-    outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
-    renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
-    onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
-      const approved=!!desktopSession&&await desktopSession.requestClose()
-      const allow=approved&&!!desktopSession?.closeReady
-      const response=await desktop.respondToClose({allow,requestId})
-      if(!allow||!response.accepted)desktopSession?.cancelClose()
-    }}/></Suspense></ErrorBoundary>{openingOverlay}</>
   const saveStatusSource = source
     ? (source.error ? '自动保存或加载失败' : source.busy ? '处理中…' : source.dirty ? '自动保存中…' : '已自动保存到工作副本')
     : desktopSession
@@ -2341,12 +2383,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showDesignCheck = !!designCheck && checkAvailable && designCheck.session === editor.sessionGeneration &&
     designCheck.pageId === s.page
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
+  if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => setLargeDocument(null)}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
+    onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
+    outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
+    renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
+    onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
+      const approved=!!desktopSession&&await desktopSession.requestClose()
+      const allow=approved&&!!desktopSession?.closeReady
+      const response=await desktop.respondToClose({allow,requestId})
+      if(!allow||!response.accepted)desktopSession?.cancelClose()
+    }}/></Suspense></ErrorBoundary>{openingOverlay}</>
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const switchWorkspaceSection = (section: WorkspaceSection) => {
-    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
     setVariableWorkspace(null)
     setShowToolPanel(false)
     setWorkspaceSection(section); setShowLayers(true); setUiMinimized(false)
+    return true
   }
   const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
@@ -2367,6 +2421,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const figmaChromeHidden = uiMode === 'figma' && uiHidden
   const selectionShowsInspector = uiMinimized ? uiMode === 'figma' && s.selection.length > 0 : showInspector
   const figmaNameInSidebar = uiMode === 'figma' && !source && showLayers && !uiMinimized && !uiHidden && !showHome
+  function figmaFileButton(docked: boolean) {
+    return <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
+            <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
+            {!docked && <strong>Futureox Design</strong>}
+            <ChevronDown size={13} />
+          </button>
+  }
   const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockOpen
   const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
   vectorLatch.current = vectorChrome.latched
@@ -2433,6 +2494,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       label: item.label, icon: item.icon, shortcut: item.key, disabled: toolbarDisabled || figmaDev,
       activate: () => chooseTool(item.id),
     })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, activate: insertResource }]) },
+    { label: toolbarText.utilityTools, items: [
+      ...utilityTools.map(({ id, label, icon, key }) => ({
+        label, icon, shortcut: key, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool(id),
+      })),
+      { label: codeToolLabel, icon: Braces, shortcut: codeToolKey, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool('code-block') },
+    ] },
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
@@ -2450,7 +2517,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       : <div id="design-agent-dock" className="design-agent-dock" hidden />,
   }
   const inspectorContent = source && !source.showLayers ? <SourcePageInspector source={source} editor={editor} />
-    : figmaDev ? <Suspense fallback={null}><DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} /></Suspense>
+    : figmaDev ? <Suspense fallback={null}><DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} /></Suspense>
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
@@ -2512,6 +2579,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       resourcesLabel={resourcesLabel}
       handToolLabel={handToolLabel}
       codeToolLabel={codeToolLabel}
+      sidebarUtilities={figmaNameInSidebar && !figmaDraw}
       codeToolKey={codeToolKey}
       figmaZoom={figmaZoom}
       placeVideoInput={placeVideoInput}
@@ -2705,11 +2773,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
         </div>}
         {uiMode === 'figma' && <div className="document-title">
-          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
-            <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
-            <strong>Futureox Design</strong>
-            <ChevronDown size={13} />
-          </button>
+          {!figmaNameInSidebar && figmaFileButton(false)}
           <button type="button" className="document-location" title={desktopSession?.supportsWorkspace ? menuText.openLibrary : undefined}
             aria-haspopup={desktopSession?.supportsWorkspace ? 'dialog' : undefined} onClick={openPersistentLibrary}>{desktopSession ? menuText.localDesign : menuText.myDesigns}</button>
           <b>/</b>
@@ -2814,7 +2878,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onOpenNewTab={source ? undefined : openFigmaNewTab} />}
       {menu && <WorkspaceFileMenu anchor={fileMenuTrigger.current} close={() => setMenu(false)}>
             <button type="button" onClick={enterHome}><FolderOpen size={15} />{menuText.localHome}</button>
-            {uiMode === 'sketch' && <button type="button" className="compact-library-entry" onClick={() => { setMenu(false); openPersistentLibrary() }}>
+            {uiMode === 'sketch' && <button type="button" onClick={() => { setMenu(false); openPersistentLibrary() }}>
               {desktopSession ? menuText.localDesign : menuText.myDesigns}
             </button>}
             <button type="button" onClick={openSettings}><SettingsIcon size={15} />{panelText.settingsTitle}</button>
@@ -3003,7 +3067,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               }
             } catch (error) {
               const reason = error instanceof Error ? error.message : String(error)
-              if (/请选择本机/.test(reason)) {
+              if (isMissingNativeFilePath(error, reason)) {
                 await importDesignFile(f, 'open')
                 return
               }
@@ -3126,7 +3190,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
-          rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection}
+          heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{documentNameField}{uiCollapseButton}</div>}
+          rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection} dockedSections={figmaNameInSidebar && !showToolPanel}
             onFiles={libraryRailVisible(uiMode, libraryHostKind(desktopSession)) ? openPersistentLibrary : undefined}
             agents={agentLauncher} toolsTrigger={toolsRailTrigger} onTools={() => {
               if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
@@ -3145,18 +3210,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}
           resize={<PanelResizeHandle side="left" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />}>
           {uiMode === 'figma' && showToolPanel ? <WorkspaceTools
-            title={figmaNameInSidebar && <div className="layers-document-title">{documentNameField}{uiCollapseButton}</div>}
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
-            }} /> : (!source || source.showLayers) && <Layers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
+            }} /> : (!source || source.showLayers) && <Layers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
-            railNavigation={uiMode === 'figma' && !source}
-            onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
-            documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
+            railNavigation={uiMode === 'figma' && !source && !figmaNameInSidebar}
+            expandPages={uiMode === 'figma' && !source}
+            showDocumentTitle={!figmaNameInSidebar}
+            onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
@@ -3204,7 +3269,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
         <PropertiesWorkspace {...propertyHost} inactive={variablesExpanded}
           tab={uiMode === 'figma' ? propertiesTab : sketchPropertiesTab}
-          onTab={uiMode === 'figma' ? setPropertiesTab : switchSketchProperties}
+          onTab={uiMode === 'figma' ? setPropertiesTab : source ? undefined : switchSketchProperties}
           titles={panelText} inspect={uiMode === 'figma' && figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
           zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}

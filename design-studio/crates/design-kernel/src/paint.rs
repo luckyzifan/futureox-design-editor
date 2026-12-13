@@ -686,6 +686,7 @@ impl ImageCoordinates {
     }
     /// Source y changes along a device scanline. The two-line window then
     /// rereads a source row for every pixel. Pattern fills are not affine.
+    #[cfg(not(target_arch = "wasm32"))]
     fn device_x_moves_source_y(&self) -> bool {
         if self.projection.is_some() {
             return true;
@@ -707,6 +708,7 @@ impl ImageCoordinates {
     }
     /// Texel rows a bilinear or byte sample of `bounds` can touch. Corners of
     /// the closed pixel rectangle cover every sample offset in `[0, 1]`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn source_texel_rows(&self, bounds: Rect) -> Option<(u32, u32)> {
         let right = bounds.checked_right()?;
         let bottom = bounds.checked_bottom()?;
@@ -1702,15 +1704,19 @@ pub(crate) struct RotatedWindow {
     pub y0: u32,
     pub y1: u32,
 }
+#[cfg(not(target_arch = "wasm32"))]
 const ROTATION_SCRATCH_LIMIT: usize = 64 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 fn span_bytes(rows: (u32, u32), row_bytes: usize) -> Option<usize> {
     ((rows.1 - rows.0) as usize).checked_mul(row_bytes)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn rotated_window_fits(coords: &ImageCoordinates, rect: Rect, row_bytes: usize) -> Option<(u32, u32)> {
     let rows = coords.source_texel_rows(rect)?;
     let bytes = span_bytes(rows, row_bytes)?;
     (bytes <= ROTATION_SCRATCH_LIMIT).then_some(rows)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn max_rotated_extent(limit: u32, mut fits: impl FnMut(u32) -> bool) -> u32 {
     if limit == 0 || !fits(1) {
         return 0;
@@ -1734,6 +1740,7 @@ fn max_rotated_extent(limit: u32, mut fits: impl FnMut(u32) -> bool) -> u32 {
 /// Full footprint when it fits. Otherwise strips, or tiles when one device row
 /// already crosses more source rows than the scratch can hold. Tiles advance
 /// by their own height so the next strip does not reread the same rows per pixel.
+#[cfg(not(target_arch = "wasm32"))]
 fn partition_rotated(coords: &ImageCoordinates, bounds: Rect, row_bytes: usize) -> Option<Vec<RotatedWindow>> {
     let mut windows = Vec::new();
     let mut y = bounds.y;
@@ -2596,10 +2603,6 @@ impl PlainLinearImage {
             crate::blend::sample_from(x.center, y.center, |sx, sy| self.texel(sx, sy))
                 .opacity(self.opacity)
         }
-    }
-
-    pub(crate) fn color(&self, x: f64, y: f64) -> Pixel {
-        self.pixel(&self.x_sample(x), &self.y_sample(y))
     }
 
     #[inline(always)]

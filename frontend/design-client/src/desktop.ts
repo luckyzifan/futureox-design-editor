@@ -117,7 +117,7 @@ export interface SourceFileBridge {
   open(request: { handle: string }): Promise<DesktopResult<DesktopFile>>
   reveal(request: { handle: string }): Promise<DesktopResult>
 }
-export type DesktopClipboard = { forma?: string; text?: string; svg?: string; image?: string; pngScale?: 2 }
+export type DesktopClipboard = { forma?: string; figma?: string; figmaMeta?: string; text?: string; svg?: string; image?: string; pngScale?: 2 }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
 export type SketchSessionStatus = Readonly<{ owner: SketchSessionOwner; active: boolean; revision: number; savedRevision: number; saveUncertain: boolean; dirty: boolean; undoCount: number; redoCount: number; layers: { id: string; name: string; pageId: string; depth: number }[]; layersTruncated: boolean; persistence: 'memory-only-unsaved' | 'native-file-saved' }>
 export type SketchNativeFrame = { x: number; y: number; width: number; height: number }
@@ -171,7 +171,7 @@ export interface LargeDocumentBridge {
   apply(request:LargeDocumentRequest&{key:string;json:string;expectedHash:string}):Promise<DesktopResult<LargeDocumentStatus>>
   project(request:LargeDocumentRequest&{key:string}):Promise<DesktopResult<{key:string;json:string;warnings:string[]}>>
   scene(request:LargeDocumentRequest&{key:string;offset?:number;limit?:number}):Promise<DesktopResult<{key:string;json:string;warnings:string[];nodes:number;bytes:number;pageRange?:LargeDocumentPageRange|null}>>
-  sceneCommit(request:LargeDocumentRequest&{key:string;json:string}):Promise<DesktopResult<LargeDocumentStatus&{key:string}>>
+  sceneCommit(request:LargeDocumentRequest&{key:string;json:string}):Promise<DesktopResult<LargeDocumentStatus&{key:string;pageRange?:LargeDocumentPageRange}>>
   commitCanvas(request:LargeDocumentRequest&{key:string;json:string}):Promise<DesktopResult<LargeDocumentStatus&{key:string}>>
   undo(request:LargeDocumentRequest):Promise<DesktopResult<LargeDocumentStatus>>
   redo(request:LargeDocumentRequest):Promise<DesktopResult<LargeDocumentStatus>>
@@ -495,7 +495,7 @@ export interface DesktopBridge {
   /** Write, reload and reveal the disk file a document was opened from. The host resolves the path from the accepted native handle. */
   readonly source?: SourceFileBridge
   readonly cloud?: DesktopCloudBridge
-  readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: Omit<DesktopClipboard, 'pngScale'>): Promise<DesktopResult> }
+  readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: Omit<DesktopClipboard, 'pngScale' | 'figma' | 'figmaMeta'>): Promise<DesktopResult> }
   readonly version: 1
   readonly pluginUi?: {
     publish(request: { html: string }): Promise<DesktopResult<{ id: string; url: string }>>
@@ -602,7 +602,9 @@ export interface DesktopBridge {
   setDirty(dirty: boolean): Promise<void>
   onCommand(callback: (command: DesktopCommand) => void): () => void
   onCloseRequested(callback: (request: { requestId: string; intent?: 'tab' }) => void): () => void
+  acknowledgeClose?(notice: { requestId: string; state: 'awaiting-user' | 'saving' }): Promise<{ accepted: boolean }>
   respondToClose(response: { allow: boolean; requestId: string }): Promise<{ accepted: boolean }>
+  onDeepLink?(callback: (link: { documentId: string; nodeId?: string }) => void): () => void
 }
 declare global {
   interface Window {

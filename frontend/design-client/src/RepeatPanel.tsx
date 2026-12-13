@@ -8,16 +8,23 @@ import { defaultRepeat, type RepeatTransform } from './repeat-transforms'
 export function RepeatPanel({editor,node}:{editor:Editor;node:DesignNode}) {
  const { tr } = usePropertyText()
  const r=node.repeat
+ if ((node.mask || node.kind === 'slice') && !r) return null
  // The history label stays the operation identifier. Only the visible copy follows the locale.
  const replace=(next?:RepeatTransform)=>editor.change('重复变换',d=>{
   const n=d.nodes[node.id];if(!n)return
-  if(next){if(d.schemaVersion<15)d.schemaVersion=15;n.repeat=next}else delete n.repeat
+  if(next){
+   if(n.mask || n.kind === 'slice') return
+   const count = Math.max(1, Math.min(256, Math.round(next.count)))
+   if(!Number.isFinite(count)) return
+   if(d.schemaVersion<15)d.schemaVersion=15
+   n.repeat={...next,count}
+  }else delete n.repeat
  })
  const axis=(key:'translation'|'pivot'|'scale',axis:'x'|'y',value:number)=>r&&replace({...r,[key]:{...r[key],[axis]:value}})
  return <section className="repeat-panel" aria-label={tr('非破坏性重复变换')}>
   <h4>{tr('重复变换')}</h4>
   {!r?<button onClick={()=>replace(defaultRepeat(node))}>{tr('添加重复变换')}</button>:<>
-   <NumberField label={tr('总次数（包含源）')} value={r.count} min={1} max={256} step={1} onChange={v=>replace({...r,count:v})}/>
+   <NumberField label={tr('总次数（包含源）')} value={r.count} min={1} max={256} step={1} onChange={v=>{if(Number.isFinite(v))replace({...r,count:Math.max(1,Math.min(256,Math.round(v)))})}}/>
    <NumberField label={tr('每步 X 位移')} value={r.translation.x} onChange={v=>axis('translation','x',v)}/>
    <NumberField label={tr('每步 Y 位移')} value={r.translation.y} onChange={v=>axis('translation','y',v)}/>
    <NumberField label={tr('每步旋转（度）')} value={r.rotation*180/Math.PI} onChange={v=>replace({...r,rotation:v*Math.PI/180})}/>

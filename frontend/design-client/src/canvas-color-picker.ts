@@ -8,6 +8,25 @@ import { desktopBridge } from './desktop'
 import { clearWholeTextRunColor } from './text'
 import { eyedropperReadout, type ColorNotation } from './color-field'
 import { rememberedPaintChannel } from './eyedropper-target'
+import { interfacePreference } from './interface-preference'
+
+const pickerText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
+
+const EYEDROPPER_UI_CHROME_SELECTOR = [
+  'button', 'input', 'select', 'textarea', 'a',
+  '[role="button"]', '[role="menuitem"]', '[role="menu"]', '[role="dialog"]', '[role="alertdialog"]', '[role="toolbar"]',
+  '[contenteditable="true"]', '[data-property-preview]',
+  '.floating-toolbar', '.canvas-controls', '.canvas-scrollbars', '.canvas-overview',
+  '.pencil-controls', '.rich-text-editor', '.canvas-ruler', '.ruler-origin',
+  '.guide-properties', '.canvas-panel-toggles',
+].join(',')
+
+export function isCanvasColorSampleTarget(host: HTMLElement | null, target: EventTarget | null): boolean {
+  if (!host || !(target instanceof Node) || !host.contains(target)) return false
+  const element = target instanceof Element ? target : target.parentElement
+  if (!element) return true
+  return !element.closest(EYEDROPPER_UI_CHROME_SELECTOR)
+}
 
 export type SampleColorModel = 'HEX' | 'RGB' | 'HSL' | 'HSB'
 export const sampleColorModels: SampleColorModel[] = ['HEX','RGB','HSL','HSB']
@@ -31,7 +50,7 @@ const pending = new WeakMap<Editor, Request>()
 export const hasCanvasColorPicker = (editor: Editor) => pending.has(editor)
 export function cancelCanvasColorPicker(editor: Editor) { pending.get(editor)?.finish() }
 export function acceptCanvasColor(editor: Editor, color:string) {
-  if(!/^#[\da-f]{6}$/i.test(color))throw new Error('取样颜色无效')
+  if(!/^#[\da-f]{6}$/i.test(color))throw new Error(pickerText('取样颜色无效', 'Invalid sampled color'))
   const r=pending.get(editor)
   if(!r)return
   if((r.lease && !editor.isPropertyPreviewCurrent(r.lease))||r.session!==editor.sessionGeneration||r.page!==editor.state.page||r.version!==editor.state.version){r.finish();return}
@@ -41,7 +60,7 @@ export function acceptCanvasColor(editor: Editor, color:string) {
 /** A local picker reads the published canvas, not authored fill/stroke data.
  * Electron exposes EyeDropper in some builds without a working native chooser. */
 export function requestCanvasColor(editor: Editor, signal?: AbortSignal, lease?: PropertyPreviewLease): Promise<{sRGBHex:string}> {
-  if(editor.state.busy||(editor.interactionActive && (!lease || !editor.isPropertyPreviewCurrent(lease))))return Promise.reject(new Error('请结束当前操作后取色'))
+  if(editor.state.busy||(editor.interactionActive && (!lease || !editor.isPropertyPreviewCurrent(lease))))return Promise.reject(new Error(pickerText('请结束当前操作后取色', 'Finish the current operation before sampling a color')))
   cancelCanvasColorPicker(editor)
   if(signal?.aborted)return Promise.reject(new DOMException('Cancelled','AbortError'))
   return new Promise((resolve,reject)=>{
@@ -55,7 +74,7 @@ export function requestCanvasColor(editor: Editor, signal?: AbortSignal, lease?:
     }}
     const abort=()=>owner.finish()
     pending.set(editor,owner);signal?.addEventListener('abort',abort,{once:true})
-    editor.set({tool:'eyedropper',message:'点击画布取色 · Esc 取消'})
+    editor.set({tool:'eyedropper',message:pickerText('点击画布取色 · Esc 取消', 'Click canvas to sample color · Esc to cancel')})
   })
 }
 
@@ -81,13 +100,13 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal) {
   },'画布取色')
   else {
     const text=eyedropperReadout(sRGBHex,(models.get(editor)||'HSB') as ColorNotation), clipboard=desktopBridge()?.clipboard
-    if(clipboard){const result=await clipboard.write({text});if(result.status!=='ok')throw new Error(result.status==='cancelled'?'复制颜色已取消':result.message)}
+    if(clipboard){const result=await clipboard.write({text});if(result.status!=='ok')throw new Error(result.status==='cancelled'?pickerText('复制颜色已取消', 'Color copy cancelled'):result.message)}
     else if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(text)
-    else throw new Error('当前环境不能写入剪贴板')
-    if(session===editor.sessionGeneration&&page===editor.state.page)editor.notify(`已复制 ${text}`)
+    else throw new Error(pickerText('当前环境不能写入剪贴板', 'Clipboard write is unavailable in this environment'))
+    if(session===editor.sessionGeneration&&page===editor.state.page)editor.notify(pickerText(`已复制 ${text}`, `Copied ${text}`))
     return
   }
-  editor.notify(`已取样 ${sRGBHex.toUpperCase()}`)
+  editor.notify(pickerText(`已取样 ${sRGBHex.toUpperCase()}`, `Sampled ${sRGBHex.toUpperCase()}`))
 }
 
 function visible(element: HTMLElement) {
@@ -161,8 +180,8 @@ function readDeviceBlock(canvas: HTMLCanvasElement, x: number, y: number, width:
 /** Magnified published pixels around the pointer. The center cell is the sampled pixel. */
 export function canvasPixelGrid(host: HTMLElement, x: number, y: number, span = LOUPE_SPAN): string[] {
   const hit = locatePublished(host, x, y)
-  if (hit === null) throw new Error('请在画布内取色')
-  if (!hit) throw new Error('当前画面尚无可读取的 sRGB 像素；请等待绘制完成')
+  if (hit === null) throw new Error(pickerText('请在画布内取色', 'Sample a color inside the canvas'))
+  if (!hit) throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
   const radius = (span - 1) >> 1
   const pixels = readDeviceBlock(hit.canvas, hit.ix - radius, hit.iy - radius, span, span)
   const layers = backdropLayers(hit.canvas)
@@ -170,7 +189,7 @@ export function canvasPixelGrid(host: HTMLElement, x: number, y: number, span = 
 }
 export async function canvasContentPixelAt(host:HTMLElement,x:number,y:number):Promise<string> {
   const viewport=host.getBoundingClientRect()
-  if(x<viewport.left||y<viewport.top||x>=viewport.right||y>=viewport.bottom)throw Error('请在画布内取色')
+  if(x<viewport.left||y<viewport.top||x>=viewport.right||y>=viewport.bottom)throw Error(pickerText('请在画布内取色', 'Sample a color inside the canvas'))
   for(const canvas of [...host.querySelectorAll<HTMLCanvasElement>('canvas[data-frame-visible="true"]')].reverse()){
     const r=canvas.getBoundingClientRect()
     if(!visible(canvas)||!r.width||!r.height||x<r.left||y<r.top||x>=r.right||y>=r.bottom)continue
@@ -183,7 +202,7 @@ export async function canvasContentPixelAt(host:HTMLElement,x:number,y:number):P
 /** Read the already-published device pixel at a CSS pointer position. */
 export function canvasPixelAt(host: HTMLElement, x:number, y:number): string {
   const viewport=host.getBoundingClientRect()
-  if(x<viewport.left||y<viewport.top||x>=viewport.right||y>=viewport.bottom)throw new Error('请在画布内取色')
+  if(x<viewport.left||y<viewport.top||x>=viewport.right||y>=viewport.bottom)throw new Error(pickerText('请在画布内取色', 'Sample a color inside the canvas'))
   for(const canvas of [...host.querySelectorAll<HTMLCanvasElement>('canvas[data-frame-visible="true"]')].reverse()){
     const r=canvas.getBoundingClientRect()
     if(!canvas.width||!canvas.height||!r.width||!r.height||x<r.left||y<r.top||x>=r.right||y>=r.bottom||!visible(canvas))continue
@@ -203,7 +222,7 @@ export function canvasPixelAt(host: HTMLElement, x:number, y:number): string {
     }
     return pixelHex(pixel,canvas)
   }
-  throw new Error('当前画面尚无可读取的 sRGB 像素；请等待绘制完成')
+  throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
 }
 
 export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement|null>) {
@@ -238,19 +257,29 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     const sample=async(x:number,y:number)=>{
       if(!host.current||sampling)return
       sampling=true;queued=null
-      if(!pending.has(editor))void pickSelectionColor(editor).catch(e=>{if(e?.name!=='AbortError')editor.notify(String(e))})
+      if(!pending.has(editor))void pickSelectionColor(editor).catch(e=>{if(e?.name!=='AbortError')editor.notify(e instanceof Error ? e.message : String(e))})
       const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page
       try{const color=await canvasContentPixelAt(host.current,x,y)
         if(alive&&session===editor.sessionGeneration&&version===editor.state.version&&page===editor.state.page&&editor.state.tool==='eyedropper')acceptCanvasColor(editor,color)
-      }catch(e){if(alive)editor.notify(String(e))}finally{sampling=false;if(alive&&queued)void pumpPreview()}
+      }catch(e){if(alive)editor.notify(e instanceof Error ? e.message : String(e))}finally{sampling=false;if(alive&&queued)void pumpPreview()}
     }
     const move=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||!host.current)return
+      if(!isCanvasColorSampleTarget(host.current,event.target)){queued=null;setHover(null);return}
       preview(event.clientX,event.clientY)
     }
     const down=(event:PointerEvent)=>{
-      if(pending.get(editor)?.lease && (!host.current?.contains(event.target as Node) || (event.target as Element)?.closest?.('[data-property-preview]')))return
       if(editor.state.tool!=='eyedropper'||event.button!==0||!host.current)return
+      const target=event.target
+      if(pending.get(editor)?.lease && (!host.current.contains(target as Node) || (target as Element)?.closest?.('[data-property-preview]')))return
+      if(!isCanvasColorSampleTarget(host.current,target)){
+        // Clicking floating toolbars, sidebars, inspector controls, or dialogs
+        // exits eyedropper cleanly without intercepting the UI action or
+        // sampling canvas pixels behind the overlay.
+        cancelCanvasColorPicker(editor)
+        if(editor.state.tool==='eyedropper')editor.set({tool:'select'})
+        return
+      }
       event.preventDefault();event.stopImmediatePropagation()
       sample(event.clientX,event.clientY)
     }

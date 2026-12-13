@@ -6,6 +6,7 @@
 //! files may live outside the scanned font directories (issue #2005). The
 //! registry is trusted host configuration, never document or caller input.
 use crate::{BackendError, Result, font_collection, hash, storage};
+#[cfg(test)]
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -791,7 +792,7 @@ impl FontCatalog {
             source_index: grant.font.source_index,
             extracted: grant.collection,
             font: grant.font,
-            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            data: futureox_design_runtime::native_accel::base64_encode(&bytes),
         })
     }
 }

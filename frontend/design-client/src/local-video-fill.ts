@@ -1,3 +1,5 @@
+import { base64ToBytes } from './shared/encoding'
+
 const maxVideoBytes = 8 * 1024 * 1024
 const maxPosterLength = 12 * 1024 * 1024
 const webm = 'video/webm', mp4 = 'video/mp4'
@@ -37,7 +39,7 @@ export function isLocalVideoData(value: unknown): value is string {
   const decodedLen = canonicalBase64DecodedLen(payload)
   if (decodedLen === undefined || decodedLen > maxVideoBytes) return false
   try {
-    const header = Uint8Array.from(atob(payload.slice(0, 12)), char => char.charCodeAt(0))
+    const header = base64ToBytes(payload.slice(0, 12))
     return prefix === `data:${container(header)};base64,`
   } catch { return false }
 }
@@ -45,7 +47,7 @@ export function isLocalVideoData(value: unknown): value is string {
 export function localVideoObjectUrl(data: string) {
   if (!isLocalVideoData(data)) throw new Error('无效的本地视频填充')
   const comma = data.indexOf(',')
-  const bytes = Uint8Array.from(atob(data.slice(comma + 1)), char => char.charCodeAt(0))
+  const bytes = base64ToBytes(data.slice(comma + 1))
   if (bytes.length > maxVideoBytes) throw new Error('视频填充超过 8 MiB')
   return URL.createObjectURL(new Blob([bytes], { type: data.slice(5, comma - ';base64'.length) }))
 }

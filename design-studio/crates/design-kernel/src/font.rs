@@ -20,6 +20,7 @@ use unicode_segmentation::UnicodeSegmentation;
 mod pretty_wrap;
 pub mod sfnt;
 pub use sfnt::face_name_value;
+#[cfg(not(target_arch = "wasm32"))]
 use sfnt::checked_face_name;
 pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
@@ -314,6 +315,7 @@ fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct NameTableRecord {
     language: u16,
     name_id: u16,
@@ -329,6 +331,7 @@ fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
 /// Unicode names use the same platforms as ttf-parser 0.25 `Name::to_string`:
 /// Unicode, plus Windows symbol and BMP. An unpaired surrogate drops the
 /// whole record. An odd trailing byte is ignored.
+#[cfg(not(target_arch = "wasm32"))]
 fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
     let unicode = platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1));
     if !unicode {
@@ -343,6 +346,7 @@ fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<Strin
     String::from_utf16(&units).ok()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
     if platform != 1 || encoding != 0 || !raw.iter().all(|byte| matches!(*byte, b' '..=b'~')) {
         return None;
@@ -352,6 +356,7 @@ fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<Str
 
 /// Records ttf-parser would yield. The first record it cannot parse ends the
 /// list, matching `NamesIter`.
+#[cfg(not(target_arch = "wasm32"))]
 fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
     let version = read_be_u16(table, 0)?;
     let count = usize::from(read_be_u16(table, 2)?);
@@ -405,6 +410,7 @@ fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
     Some(records)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pick_name_table_value(
     records: &[NameTableRecord],
     ids: &[u16],
@@ -436,6 +442,7 @@ fn pick_name_table_value(
 /// Family, style and PostScript keys from a raw `name` table. Used when the
 /// file name does not contain the Sketch source name. Must agree with
 /// `face_name_keys` for every face ttf-parser can open.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
     let Some(records) = name_table_records(table) else {
         return BTreeSet::new();
@@ -463,6 +470,7 @@ pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
 /// fonts may report a named instance such as Thin/Medium while still serving
 /// regular text through their axes, so only bold/slanted styles are excluded
 /// from representing a bare family.
+#[cfg(not(target_arch = "wasm32"))]
 fn bold_or_italic_style(face: &ttf_parser::Face<'_>) -> bool {
     face_name_value(
         face,
@@ -482,6 +490,7 @@ fn bold_or_italic_style(face: &ttf_parser::Face<'_>) -> bool {
 /// Rank a face against a requested source name. PostScript is the most exact
 /// identity; a bare family name prefers Regular/Book/Normal over the first
 /// collection face or a bold sibling file.
+#[cfg(not(target_arch = "wasm32"))]
 fn source_face_rank(face: &ttf_parser::Face<'_>, wanted: &str) -> Option<u8> {
     let family = face_name_value(
         face,
@@ -1055,6 +1064,7 @@ pub struct Glyph {
 }
 
 impl Glyph {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_variations(&self) -> bool {
         !self.vars.is_empty()
             || self.width_scale != 1.
@@ -1918,6 +1928,7 @@ impl Fonts {
     pub fn glyph_origin_quantization(&self) -> bool {
         self.quantize_glyph_origins
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn owned_face_bytes(&self, font_id: &str) -> Option<(Arc<Vec<u8>>, u32, [u8; 32])> {
         if font_id.is_empty() || font_id == "default" {
             if self.data.is_empty() {
@@ -2735,13 +2746,6 @@ impl Fonts {
             );
         }
         installed
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn install_source_candidates(
-        &mut self,
-        candidates: Vec<(String, std::path::PathBuf)>,
-    ) -> usize {
-        self.install_source_candidates_mode(candidates, false)
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn install_source_candidates_mode(

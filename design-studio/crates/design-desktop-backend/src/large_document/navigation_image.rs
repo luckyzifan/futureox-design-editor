@@ -1,7 +1,6 @@
 //! The exact store owns the document until publication. Its disposable
 //! display copy can then seed otherwise empty regions of the source canvas.
 use super::*;
-use base64::Engine as _;
 use std::sync::{
     Arc, OnceLock, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -91,7 +90,7 @@ impl NavigationImage {
                     .ok()?;
                     Some(
                         json!({"bounds":bounds,"width":image.width,"height":image.height,"scale":image.scale,
-                    "png":base64::engine::general_purpose::STANDARD.encode(image.png)}),
+                    "png":futureox_design_runtime::native_accel::base64_encode(&image.png)}),
                     )
                 };
                 let _=completion.set(render());

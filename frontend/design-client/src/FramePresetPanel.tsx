@@ -8,10 +8,11 @@ import { modalKeyDown } from './modal-keyboard'
 import './frame-presets.css'
 
 export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor;onClose:()=>void;intent?:'create'|'apply'}) {
-  const { tr } = useProfessionalDialogText()
+  const { locale, tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
   const [query,setQuery] = useState(''), [category,setCategory] = useState<FrameCategory|'all'>('all')
-  const [width,setWidth] = useState('390'), [height,setHeight] = useState('844'), [name,setName] = useState('自定义画板')
+  const [width,setWidth] = useState('390'), [height,setHeight] = useState('844'), [customName,setCustomName] = useState<string | null>(null)
+  const name = customName ?? (locale === 'en' ? 'Custom frame' : '自定义画板')
   const [swap,setSwap] = useState(false), [error,setError] = useState('')
   const [session] = useState(() => ({generation:editor.sessionGeneration,page:editor.state.page,frame:intent==='apply'?editor.state.selection[0]:undefined}))
   const dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), search = useRef<HTMLInputElement>(null)
@@ -69,7 +70,7 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
           </div>
         </details>
         {intent === 'create' && <form className="frame-preset-custom" onSubmit={e=>{e.preventDefault();commit({name,width:Number(width),height:Number(height)})}}>
-          <label>{tr('名称')}<input aria-label={tr('自定义画板名称')} maxLength={200} value={name} onChange={e=>setName(e.target.value)}/></label>
+          <label>{tr('名称')}<input aria-label={tr('自定义画板名称')} maxLength={200} value={name} onChange={e=>setCustomName(e.target.value)}/></label>
           <label>{tr('宽')}<input aria-label={tr('自定义画板宽')} type="number" min="1" max="100000" step="1" value={width} onChange={e=>setWidth(e.target.value)}/></label>
           <label>{tr('高')}<input aria-label={tr('自定义画板高')} type="number" min="1" max="100000" step="1" value={height} onChange={e=>setHeight(e.target.value)}/></label>
           <button type="submit" className="dialog-btn primary" disabled={!validFrameSize(Number(width),Number(height))}>{tr('创建自定义画板')}</button>

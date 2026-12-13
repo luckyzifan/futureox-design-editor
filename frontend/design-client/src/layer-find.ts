@@ -4,6 +4,8 @@ import { displayedLayerChildren } from './layer-order'
 import { isEffectivelyLocked } from './layer-lock'
 import { replaceTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
+import { internalPageIds } from './fig-document'
+import { templateMap } from './components'
 
 /** Find classifications. Empty `types` means every classification. */
 export const layerFindTypes = ['text', 'frame', 'group', 'component', 'instance', 'shape', 'image', 'section', 'other'] as const
@@ -101,19 +103,107 @@ export function layerFindTextSpans(text: string, query: string, matchCase: boole
   return spans
 }
 
+function hiddenPageIds(doc: DesignDocument): Set<string> {
+  const hidden = new Set(internalPageIds(doc))
+  for (const library of Object.values(doc.designSystem?.libraries || {}))
+    if (library.pageId) hidden.add(library.pageId)
+  const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+  if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary))
+    for (const id of Object.keys(auxiliary)) hidden.add(id)
+  return hidden
+}
+
+function readOnlyLibraryNodes(doc: DesignDocument): Set<string> {
+  const ids = new Set<string>()
+  for (const library of Object.values(doc.designSystem?.libraries || {})) {
+    for (const id of Object.values(library.nodeMap)) ids.add(id)
+    for (const id of library.componentIds) ids.add(id)
+  }
+  if (!ids.size) return ids
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const node of Object.values(doc.nodes)) {
+      if (!ids.has(node.id) && node.instanceOrigin && ids.has(node.instanceOrigin.owner)) {
+        ids.add(node.id)
+        grew = true
+      }
+    }
+  }
+  return ids
+}
+
+function owningPageId(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): string | undefined {
+  let at: string | undefined = id
+  const seen = new Set<string>()
+  while (at && doc.nodes[at]) {
+    if (seen.has(at)) return undefined
+    seen.add(at)
+    at = parents.get(at)
+  }
+  return at && doc.pages.some(page => page.id === at) ? at : undefined
+}
+
+function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | undefined {
+  const origin = node.instanceOrigin
+  if (!origin) return undefined
+  const owner = doc.nodes[origin.owner]
+  if (!owner?.instance) return undefined
+  const key = origin.key
+  if (Object.hasOwn(owner.instance.overrides[key] ?? {}, 'text')) return undefined
+  const ownerProps = doc.nodes[owner.instance.componentId]?.component?.properties || {}
+  for (const [propId, prop] of Object.entries(ownerProps)) {
+    if (prop.kind === 'text' && (prop.targetKey === key || prop.alsoTargets?.includes(key)) &&
+        Object.hasOwn(owner.instance.propertyValues, propId))
+      return undefined
+  }
+  const segments = key.split('/')
+  let compId = owner.instance.componentId
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]
+    const mapped = templateMap(doc, compId).get(seg)
+    if (!mapped) return undefined
+    if (i === segments.length - 1) return mapped
+    const prefix = segments.slice(0, i + 1).join('/')
+    const rest = segments.slice(i + 1).join('/')
+    const swapped = owner.instance.overrides[prefix]?.swapComponent
+    if (typeof swapped === 'string') {
+      compId = swapped
+      continue
+    }
+    const mid = doc.nodes[mapped]
+    if (!mid?.instance) return undefined
+    const midProps = doc.nodes[mid.instance.componentId]?.component?.properties || {}
+    const midOverridesText = Object.hasOwn(mid.instance.overrides[rest] ?? {}, 'text') ||
+      Object.entries(midProps).some(([propId, prop]) =>
+        prop.kind === 'text' && (prop.targetKey === rest || prop.alsoTargets?.includes(rest)) &&
+        Object.hasOwn(mid.instance!.propertyValues, propId))
+    if (midOverridesText) {
+      return Object.values(doc.nodes).find(
+        candidate => candidate.instanceOrigin?.owner === mid.id && candidate.instanceOrigin.key === rest,
+      )?.id
+    }
+    compId = mid.instance.componentId
+  }
+  return undefined
+}
+
 /**
  * Results follow the layers panel: pages in document order, and within a page
  * the displayed child order, parent before descendants. Only the current page
- * is scanned for scope `page`. Hidden and locked layers are included. The
- * document is not copied.
+ * is scanned for scope `page`. Hidden and locked layers are included; hidden
+ * Figma internal canvases and read-only library pages/nodes are excluded.
+ * The document is not copied.
  */
 export function layerFindResults(doc: DesignDocument, options: LayerFindOptions): LayerFindResult[] {
   const query = options.query.trim()
   const match = matcher(query, options.matchCase, options.wholeWords)
   if (!match) return []
-  const pages = options.scope === 'page'
+  const hidden = hiddenPageIds(doc)
+  const libraryNodes = readOnlyLibraryNodes(doc)
+  const pages = (options.scope === 'page'
     ? doc.pages.filter(page => page.id === options.pageId)
-    : doc.pages
+    : doc.pages).filter(page => !hidden.has(page.id))
   const results: LayerFindResult[] = []
   for (const page of pages) {
     const frames: { ids: readonly string[]; index: number }[] = [{ ids: displayedLayerChildren(undefined, page.children), index: 0 }]
@@ -122,6 +212,7 @@ export function layerFindResults(doc: DesignDocument, options: LayerFindOptions)
       if (frame.index >= frame.ids.length) { frames.pop(); continue }
       const id = frame.ids[frame.index]
       frame.index += 1
+      if (libraryNodes.has(id)) continue
       const node = doc.nodes[id]
       if (!node) continue
       const type = layerFindType(node)
@@ -152,19 +243,25 @@ function resultOnPage(doc: DesignDocument, result: LayerFindResult) {
 }
 
 /**
- * Select the result and, when it lives on another page, show that page.
+ * Select the result and, when it lives on another page, show that page via
+ * switchPage so camera preservation and pending edit commits stay intact.
  * Publishes a reveal request. Does not call `change`, so it adds no history
- * of its own. Returns false when the editor is busy, the node is gone, or a
- * pending edit commit advanced the document while navigating.
+ * of its own. Returns false when the editor is busy, the node is gone or on a
+ * hidden/library page, or a pending edit commit advanced the document.
  */
 export function locateLayerFindResult(editor: Editor, result: LayerFindResult): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const before = editor.state.doc
   const version = editor.state.version
   const undo = editor.canUndo
-  if (!resultOnPage(before, result)) return false
+  if (!commitPendingEdits(editor)) return false
+  if (editor.state.doc !== before || editor.state.version !== version || editor.canUndo !== undo) return false
+  if (hiddenPageIds(before).has(result.pageId) || readOnlyLibraryNodes(before).has(result.id) || !resultOnPage(before, result))
+    return false
   if (editor.state.page !== result.pageId) {
-    editor.set({ page: result.pageId, selection: [result.id], editingVertex: null, editingVertices: [] })
+    if (!editor.switchPage(result.pageId)) return false
+    if (editor.state.doc !== before || editor.state.version !== version || editor.canUndo !== undo) return false
+    editor.select([result.id])
   } else if (editor.state.selection.length !== 1 || editor.state.selection[0] !== result.id) {
     editor.select([result.id])
   }
@@ -178,7 +275,10 @@ export function locateLayerFindResult(editor: Editor, result: LayerFindResult): 
 
 /**
  * Replace the first selected occurrence or every match in one undoable edit.
- * Locked layers are skipped. A grapheme-unsafe edit rejects the whole change.
+ * Locked, hidden-canvas, and read-only library layers are skipped. When
+ * replacing all matches, inheriting instance text layers whose source master
+ * is also replaced in the same batch rely on component resolution instead of
+ * recording redundant overrides that sever inheritance.
  * Returns how many layers changed.
  */
 export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all'): number {
@@ -187,19 +287,42 @@ export function replaceLayerFindText(editor: Editor, targets: readonly { id: str
   if (replacement.length > 100000) return 0
   const parents = editor.parentMap()
   const before = editor.state.doc
+  const hidden = hiddenPageIds(before)
+  const libraryNodes = readOnlyLibraryNodes(before)
   const replacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
   for (const id of new Set(targets.map(target => target.id))) {
     const node = before.nodes[id]
-    if (node?.kind === 'text' && !isEffectivelyLocked(before, id, parents)) {
-      const spans = layerFindTextSpans(node.text, needle, matchCase, wholeWords)
-      if (!spans.length) continue
-      replacements.set(id, mode === 'one' ? spans.slice(0, 1) : spans)
-      if (mode === 'one') break
-    }
+    if (node?.kind !== 'text' || libraryNodes.has(id)) continue
+    const ownerPage = owningPageId(before, id, parents)
+    if (!ownerPage || hidden.has(ownerPage) || isEffectivelyLocked(before, id, parents)) continue
+    const spans = layerFindTextSpans(node.text, needle, matchCase, wholeWords)
+    if (!spans.length) continue
+    replacements.set(id, mode === 'one' ? spans.slice(0, 1) : spans)
+    if (mode === 'one') break
   }
   if (!replacements.size) return 0
+  const directReplacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
+  for (const [id, spans] of replacements) {
+    let inheritedFromBatch = false
+    if (mode === 'all') {
+      const seen = new Set<string>([id])
+      let current = before.nodes[id]
+      while (current?.instanceOrigin) {
+        const sourceId = inheritedTextSource(before, current)
+        if (!sourceId || seen.has(sourceId)) break
+        seen.add(sourceId)
+        if (replacements.has(sourceId)) {
+          inheritedFromBatch = true
+          break
+        }
+        current = before.nodes[sourceId]
+      }
+    }
+    if (!inheritedFromBatch) directReplacements.set(id, spans)
+  }
+  if (!directReplacements.size) return 0
   const result = editor.change(mode === 'one' ? '替换文字' : '全部替换文字', draft => {
-    for (const [id, spans] of replacements) {
+    for (const [id, spans] of directReplacements) {
       const node = draft.nodes[id]
       for (let index = spans.length - 1; index >= 0; index--) {
         const [start, end] = spans[index]

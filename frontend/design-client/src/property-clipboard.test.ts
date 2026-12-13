@@ -28,9 +28,45 @@ test('cross-document variable/style collisions remap and single-property paste p
  expect(target.designSystem!.variables.brand.values.Dark).toBe('#00ff00');expect(target.nodes[a.id].bindings!['fills.0.color']).not.toBe('brand');expect(target.nodes[a.id].opacity).toBe(.5)
  const editor=new Editor(target);expect(editor.state.doc.nodes[a.id].fills[0].color).toBe('#0000ff');editor.dispose()
 })
-test('polygon corner properties are copied only to eligible polygon/star targets',()=>{
+test('polygon corner properties transfer to rectangle/frame radii without leaking cornerRadius',()=>{
  const d=blank(),a=node('polygon',0,0,50,50),b=node('rectangle',0,0,20,20);a.cornerRadius=8;d.schemaVersion=7;d.nodes[a.id]=a;d.nodes[b.id]=b;d.pages[0].children=[a.id,b.id]
- const packet=readProperties(copyProperties(d,a.id));pasteProperties(d,[b.id],packet);expect(d.nodes[b.id].cornerRadius).toBeUndefined();validateDocument(d)
+ const packet=readProperties(copyProperties(d,a.id));pasteProperties(d,[b.id],packet);expect(d.nodes[b.id].cornerRadius).toBeUndefined();expect(d.nodes[b.id].radii).toEqual([8,8,8,8]);validateDocument(d)
+})
+test('#2644 property clipboard bridges corner radius cleanly between rectangle/frame and polygon/star', () => {
+ const d = blank()
+ d.schemaVersion = 7
+ const poly = node('polygon', 0, 0, 60, 60); poly.cornerRadius = 16
+ const rect = node('rectangle', 0, 0, 80, 40); rect.radii = [12, 12, 12, 12]
+ const frame = node('frame', 0, 0, 120, 80); frame.radii = [18, 10, 0, 4]
+ const star = node('star', 0, 0, 60, 60); star.cornerRadius = 5
+ d.nodes = { [poly.id]: poly, [rect.id]: rect, [frame.id]: frame, [star.id]: star }
+ d.pages[0].children = [poly.id, rect.id, frame.id, star.id]
+
+ // polygon(cornerRadius: 16) -> rectangle(radii: [12,12,12,12]) applies 16 instead of wiping to [0,0,0,0]
+ pasteProperties(d, [rect.id], readProperties(copyProperties(d, poly.id)))
+ expect(d.nodes[rect.id].radii).toEqual([16, 16, 16, 16])
+ expect(d.nodes[rect.id].cornerRadius).toBeUndefined()
+
+ // rectangle(radii: [20,20,20,20]) -> star(cornerRadius: 5) applies cornerRadius=20 without leaking star.radii
+ d.nodes[rect.id].radii = [20, 20, 20, 20]
+ pasteProperties(d, [star.id], readProperties(copyProperties(d, rect.id)))
+ expect(d.nodes[star.id].cornerRadius).toBe(20)
+ expect(d.nodes[star.id].radii).toEqual([0, 0, 0, 0])
+
+ // frame(non-uniform radii) -> polygon transfers max radius cleanly and promotes low-schema target
+ const low = blank()
+ const lowPoly = node('polygon', 0, 0, 50, 50)
+ low.nodes[lowPoly.id] = lowPoly; low.pages[0].children = [lowPoly.id]
+ pasteProperties(low, [lowPoly.id], readProperties(copyProperties(d, frame.id)))
+ expect(low.nodes[lowPoly.id].cornerRadius).toBe(18)
+ expect(low.nodes[lowPoly.id].radii).toEqual([0, 0, 0, 0])
+ expect(low.schemaVersion).toBeGreaterThanOrEqual(7)
+ validateDocument(low)
+
+ // includeCorners: false preserves star.cornerRadius and rect.radii untouched
+ pasteProperties(d, [star.id], readProperties(copyProperties(d, frame.id)), { includeCorners: false })
+ expect(d.nodes[star.id].cornerRadius).toBe(20)
+ validateDocument(d)
 })
 test('pasting a video fill preserves original local media and promotes the destination schema', () => {
   const source = blank(), original = node('rectangle')

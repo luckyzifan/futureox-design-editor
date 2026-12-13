@@ -1,6 +1,7 @@
 import { strToU8, zipSync } from 'fflate'
 import { referenceHash } from './context'
 import type { exportRunnableApp } from './app-export'
+import { base64ToBytes } from '../shared/encoding'
 
 type AppBundle = ReturnType<typeof exportRunnableApp>
 
@@ -18,7 +19,7 @@ export function appExportZip(result: AppBundle): Uint8Array {
     if (!/^assets\/[A-Za-z0-9._-]+$/.test(asset.path)) throw new Error('Invalid app image path')
     const match = /^data:image\/(?:png|jpeg|webp|gif|avif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(asset.dataUrl)
     if (!match) throw new Error('Invalid app image data')
-    files[asset.path] = Uint8Array.from(atob(match[1].replace(/\s/g, '')), char => char.charCodeAt(0))
+    files[asset.path] = base64ToBytes(match[1].replace(/\s/g, ''))
   }
   return zipSync(files, { mtime: new Date('1980-01-01T00:00:00Z') })
 }

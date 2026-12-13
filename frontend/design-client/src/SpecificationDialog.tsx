@@ -7,7 +7,7 @@ import { MarkdownView } from './design-ai/MarkdownView'
 import { isSpecification, specificationText } from './specifications'
 import { interactivePath } from './selection-hierarchy'
 import { download } from './persistence'
-import { filename } from './export'
+import { filename } from './export-names'
 import './specification-dialog.css'
 
 export type SpecificationSession = {
