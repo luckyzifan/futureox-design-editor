@@ -1,6 +1,8 @@
 import { emptySystem } from './design-system'
 import type { DesignDocument, DesignNode } from './model'
 
+export const sketchExportPresetBindings = ['sketchExportFormatFields', 'sketchTrimTransparentPixels'] as const
+
 export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined

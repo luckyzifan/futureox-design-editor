@@ -6410,7 +6410,8 @@ pub use sketch_export::{export_fig, export_sketch, export_sketch_baked};
 #[cfg(not(target_arch = "wasm32"))]
 pub use sketch_export::{
     export_sketch_layer_edit, export_sketch_layer_fields,
-    validate_sketch_new_layer_for_source_save,
+    SKETCH_EXPORT_PRESET_BINDINGS, SketchImageLinks, export_sketch_source_layers,
+    validate_sketch_new_layer_for_source_save, validate_sketch_new_layer_in_source,
 };
 pub(crate) use sketch_export::text_layout_signature;
 #[allow(unused_imports)]

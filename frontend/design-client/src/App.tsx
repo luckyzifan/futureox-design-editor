@@ -2296,16 +2296,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
   const vectorLatch = useRef(false)
-  if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => setLargeDocument(null)}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
-    onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
-    outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
-    renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
-    onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
-      const approved=!!desktopSession&&await desktopSession.requestClose()
-      const allow=approved&&!!desktopSession?.closeReady
-      const response=await desktop.respondToClose({allow,requestId})
-      if(!allow||!response.accepted)desktopSession?.cancelClose()
-    }}/></Suspense></ErrorBoundary>{openingOverlay}</>
   const saveStatusSource = source
     ? (source.error ? '自动保存或加载失败' : source.busy ? '处理中…' : source.dirty ? '自动保存中…' : '已自动保存到工作副本')
     : desktopSession
@@ -2354,6 +2344,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showDesignCheck = !!designCheck && checkAvailable && designCheck.session === editor.sessionGeneration &&
     designCheck.pageId === s.page
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
+  if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => setLargeDocument(null)}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
+    onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
+    outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
+    renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
+    onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
+      const approved=!!desktopSession&&await desktopSession.requestClose()
+      const allow=approved&&!!desktopSession?.closeReady
+      const response=await desktop.respondToClose({allow,requestId})
+      if(!allow||!response.accepted)desktopSession?.cancelClose()
+    }}/></Suspense></ErrorBoundary>{openingOverlay}</>
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const switchWorkspaceSection = (section: WorkspaceSection) => {
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
