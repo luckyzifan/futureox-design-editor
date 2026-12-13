@@ -106,7 +106,7 @@ export function checkRepoContracts(repoRoot) {
         }
       }
       const hasCleanup =
-        /\b(?:createTestScratch|closeTestElectron|stopTestTree|ownedMkdtemp)\b/.test(content) ||
+        /\b(?:createTestScratch|closeTestElectron|closePackagedElectron|stopTestTree|ownedMkdtemp)\b/.test(content) ||
         (/\bfinally\s*\{/.test(content) && /\.close\s*\(\s*\)/.test(content))
       if (!hasCleanup) {
         add('electron-runner-cleanup', rel, 'Electron runner must isolate/clean up temp state and close Electron in finally')

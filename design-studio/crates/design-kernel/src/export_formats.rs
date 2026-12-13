@@ -519,7 +519,7 @@ fn pdf(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use image::ImageEncoder;
     #[test]
@@ -676,7 +676,7 @@ mod tests {
         samples
     }
 
-    fn png_samples_raw(png: &[u8]) -> Vec<u8> {
+    pub(crate) fn png_samples_raw(png: &[u8]) -> Vec<u8> {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
         decoder.set_transformations(png::Transformations::IDENTITY);
         let mut reader = decoder.read_info().unwrap();

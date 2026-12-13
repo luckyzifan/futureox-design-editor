@@ -45,11 +45,6 @@ if (process.argv[2] === 'stage') {
       await cp(join(binaries, file), join(host, 'dist', dest, file))
       stamp[source] = await sha(join(host, 'dist', dest, file))
     }
-    if (process.platform === 'darwin') {
-      const helper = join(out, 'futureox-sketch-font-outlines')
-      if (bit === '0') execFileSync('xcrun', ['swiftc', '-O', join(root, 'design-studio/crates/design-kernel/native/sketch_font_outline.swift'), '-o', helper])
-      await cp(helper, join(host, 'dist/bin/futureox-sketch-font-outlines'))
-    }
     await writeFile(join(host, 'staged.json'), JSON.stringify({ ...stamp, profile }))
   }
 } else {

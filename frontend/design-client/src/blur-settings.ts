@@ -2,6 +2,16 @@ import { MAX_BLUR_STOPS, type BlurStop, type Effect, type GradientBlur, type Ske
 
 export const progressiveBlurKinds = ['blur', 'background-blur'] as const
 
+export function radToDeg(radians: number): number {
+  const degrees = (radians * 180) / Math.PI
+  const rounded = Math.round(degrees * 100) / 100
+  return Object.is(rounded, -0) ? 0 : Math.max(-180, Math.min(180, rounded))
+}
+
+export function degToRad(degrees: number): number {
+  return (Math.max(-180, Math.min(180, degrees)) * Math.PI) / 180
+}
+
 export function isMotionZoomBlur(kind: Effect['kind']): kind is 'motion-blur' | 'zoom-blur' {
   return kind === 'motion-blur' || kind === 'zoom-blur'
 }

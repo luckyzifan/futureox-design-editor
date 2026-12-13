@@ -8,7 +8,7 @@ import { chmod, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { stopTestTree } from '../../../../scripts/lib/test-scratch.mjs'
+import { closePackagedElectron as closePackaged } from '../../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../../src/sidecar.mjs'
 import { hashReadonlyFile } from '../release-package-resources.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './high-zoom-contract.mjs'
@@ -27,21 +27,6 @@ function pngDimensions(bytes) {
     height: bytes.readUInt32BE(20),
     bytes: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex'),
-  }
-}
-
-async function closePackaged(app) {
-  if (!app) return
-  const child = app.process()
-  let timer
-  try {
-    await Promise.race([
-      app.close().catch(() => {}),
-      new Promise(resolve => { timer = setTimeout(resolve, 12000) }),
-    ])
-  } finally {
-    clearTimeout(timer)
-    await stopTestTree(child).catch(() => {})
   }
 }
 

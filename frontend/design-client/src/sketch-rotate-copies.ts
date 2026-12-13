@@ -2,6 +2,7 @@ import { apply, bounds, boxPoints, around, rotate, unionBounds, worldMatrix } fr
 import { prepareDuplication, type DuplicationPlan } from './commands/duplication-command'
 import { SelectionCommandError } from './commands/selection-command'
 import { duplicateGraph } from './duplicate-graph'
+import { sketchTargetIsCurrent } from './editor-preview-channel'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import type { DesignDocument, Point } from './model'
@@ -74,12 +75,7 @@ export function canRotateCopies(editor: Editor) {
 }
 
 export function rotateCopiesTargetIsCurrent(editor: Editor, target: SketchRotateCopiesTarget) {
-  const state = editor.state
-  return interfacePreference.getSnapshot().uiMode === 'sketch' && !state.busy && !editor.interactionActive &&
-    state.doc === target.document && state.version === target.revision &&
-    editor.sessionGeneration === target.session && state.page === target.page &&
-    state.selection.length === target.selection.length &&
-    state.selection.every((id, index) => id === target.selection[index])
+  return sketchTargetIsCurrent(editor, target)
 }
 
 /** One undoable edit. Each step copies the same admitted roots and applies a

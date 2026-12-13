@@ -37,7 +37,7 @@ test('preload passes only supported commands, including Settings, and unsubscrib
   listener({},'settings');listener({},'arbitrary-shell');assert.deepEqual(seen,['settings']);stop();assert.equal(listeners.size,0)
 })
 test('native menu Settings remains clickable and leaves German Figma comma available', () => {
-  const source=read('../src/main.mjs')
+  const source=read('../src/app-menu-template.mjs')
   const entry=source.match(/\{ label: 'Settings… \/ 设置', accelerator: nativeSettingsAccelerator\(interfaceMode, figmaKeyboardLayout\), click: \(\) => sendCommand\('settings'\) \}/)?.[0]
   assert.ok(entry)
   for (const [interfaceMode, figmaKeyboardLayout, accelerator] of [

@@ -135,6 +135,6 @@ test('a macOS-only menu chord carries its non-macOS form instead of dying on Win
   // The Figma-mode mask item is the only Command chord reachable off macOS, and
   // it must name a modifier Windows understands. The remaining Command chords
   // live in sketchMenu branches that only exist on macOS.
-  const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(main, /label: 'Use as Mask', accelerator: crossPlatformAccelerator\('Control\+Command\+M', 'CmdOrCtrl\+Alt\+M', process\.platform\)/)
+  const menuTemplate = await readFile(new URL('../src/app-menu-template.mjs', import.meta.url), 'utf8')
+  assert.match(menuTemplate, /label: 'Use as Mask', accelerator: crossPlatformAccelerator\('Control\+Command\+M', 'CmdOrCtrl\+Alt\+M', platform\)/)
 })
