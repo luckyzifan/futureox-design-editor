@@ -6873,6 +6873,9 @@ impl Engine {
                 .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        // The payload path uploads whole tile textures, so any partial band
+        // tile a display frame left unfinished is completed here.
+        renderer.set_viewport_band_paint(false);
         let status = renderer.update_with_instruction(self, options, &instruction, damage);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
@@ -6927,6 +6930,9 @@ impl Engine {
                 let Some(entry) = level.tile(&address) else {
                     continue;
                 };
+                if !level.tile_is_complete(&address) {
+                    continue;
+                }
                 tiles.push(crate::tiled_renderer::TiledTile {
                     level: level_index,
                     address,
@@ -7061,6 +7067,7 @@ impl Engine {
                 .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        renderer.set_viewport_band_paint(true);
         let status = renderer.update_with_instruction(self, options, &instruction, damage);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
@@ -7114,6 +7121,7 @@ impl Engine {
                 .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        renderer.set_viewport_band_paint(true);
         let status = renderer.update_with_instruction(self, options, instruction, damage);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
