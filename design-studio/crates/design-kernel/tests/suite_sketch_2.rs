@@ -73,3 +73,6 @@ mod sketch_uswds_colors_measure;
 
 #[path = "sketch_vector_edge_preview.rs"]
 mod sketch_vector_edge_preview;
+
+#[path = "sketch_fidelity_compat_2821_2824.rs"]
+mod sketch_fidelity_compat_2821_2824;

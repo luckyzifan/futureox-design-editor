@@ -63,26 +63,120 @@ pub(super) fn expanded_byte_limit(encoded_bytes: usize) -> usize {
     addressable_bytes(RATIO_FLOOR.max((encoded_bytes as u64).saturating_mul(MAX_RATIO)))
 }
 
+fn has_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 pub fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 1024
         && !path.starts_with('/')
-        && !path.contains(['\\', ':', '\0'])
+        && !path.contains(['\\', '\0'])
+        && !has_drive_prefix(path)
         && path
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
-fn has_zip64_trailer(bytes: &[u8]) -> bool {
-    let window_start = bytes.len().saturating_sub(22 + 20 + u16::MAX as usize);
-    let tail = &bytes[window_start..];
-    tail.windows(4)
+/// Normalize third-party ZIP entry paths (Windows `\` separators and leading `./`
+/// from tools like `zip -r out.sketch .`) into canonical POSIX archive paths.
+/// Returns `Ok(None)` only for benign root directory entries (`.` / `./`) when
+/// `is_dir` is true; returns `Err(())` for unsafe paths (drive letters, leading
+/// `/`, `..`, NUL, over-long paths, or empty segments).
+pub fn normalize_archive_path(raw: &str, is_dir: bool) -> std::result::Result<Option<String>, ()> {
+    if raw.len() > 1024 || raw.contains('\0') {
+        return Err(());
+    }
+    let replaced = raw.replace('\\', "/");
+    if replaced.starts_with('/') || has_drive_prefix(&replaced) {
+        return Err(());
+    }
+    let mut trimmed = replaced.as_str();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    let trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    if is_dir && (trimmed.is_empty() || trimmed == ".") {
+        return Ok(None);
+    }
+    if !safe_path(trimmed) {
+        return Err(());
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Locate the ZIP32 End of Central Directory record (`PK\x05\x06`) whose
+/// trailing comment extends exactly to the end of `bytes`. Never scans inside
+/// the ZIP32 archive comment.
+pub fn find_zip_eocd(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 22 {
+        return None;
+    }
+    let start = bytes.len().saturating_sub(22 + u16::MAX as usize);
+    let end_limit = bytes.len() - 22;
+    (start..=end_limit).rev().find(|&at| {
+        bytes.get(at..at + 4) == Some(b"PK\x05\x06")
+            && at + 22 + u16::from_le_bytes([bytes[at + 20], bytes[at + 21]]) as usize
+                == bytes.len()
+    })
+}
+
+fn has_zip64_pre_eocd(bytes: &[u8], eocd: Option<usize>) -> bool {
+    let limit = eocd.unwrap_or(bytes.len());
+    let window_start = limit.saturating_sub(4096);
+    bytes[window_start..limit]
+        .windows(4)
         .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
 }
 
-// zip 2.x indexes files by decoded name, hiding duplicate central records.
-// Count the bounded ZIP32 records before trusting that deduplicated index.
-fn central_record_count(bytes: &[u8], start: u64) -> Result<usize> {
+/// Verify a ZIP64 EOCD + locator trailer between the end of the central
+/// directory (`at`) and the ZIP32 EOCD (`eocd`). Returns `Ok(true)` when a
+/// structurally valid ZIP64 trailer matches `records`, `Ok(false)` when no
+/// ZIP64 signature is present at `at`, and `Err(())` when a malformed ZIP64
+/// trailer is present.
+pub fn verify_zip64_trailer(
+    bytes: &[u8],
+    at: usize,
+    eocd: usize,
+    records: usize,
+) -> std::result::Result<bool, ()> {
+    let sig = bytes.get(at..at.saturating_add(4));
+    if sig != Some(b"PK\x06\x06") {
+        if sig == Some(b"PK\x06\x07") {
+            return Err(());
+        }
+        return Ok(false);
+    }
+    if at.checked_add(56).is_none_or(|min_end| min_end > eocd) {
+        return Err(());
+    }
+    let record_size = u64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap());
+    if record_size < 44 {
+        return Err(());
+    }
+    let record_total = usize::try_from(record_size)
+        .ok()
+        .and_then(|sz| sz.checked_add(12))
+        .and_then(|total| at.checked_add(total))
+        .ok_or(())?;
+    let expected_locator = eocd.checked_sub(20).ok_or(())?;
+    if record_total != expected_locator
+        || bytes.get(expected_locator..expected_locator + 4) != Some(b"PK\x06\x07")
+    {
+        return Err(());
+    }
+    let total_entries = u64::from_le_bytes(bytes[at + 32..at + 40].try_into().unwrap());
+    if total_entries != records as u64 {
+        return Err(());
+    }
+    Ok(true)
+}
+
+// zip 2.x/9.x indexes files by decoded name, hiding duplicate central records.
+// Count the bounded central-directory records (ZIP32 or valid ZIP64) before
+// trusting that deduplicated index.
+fn central_record_count(bytes: &[u8], start: u64, eocd: usize) -> Result<usize> {
     let mut at = usize::try_from(start).map_err(|_| Error::Limit("directory offset"))?;
     let mut count = 0;
     while bytes.get(at..at.saturating_add(4)) == Some(b"PK\x01\x02") {
@@ -101,19 +195,33 @@ fn central_record_count(bytes: &[u8], start: u64) -> Result<usize> {
             return Err(Error::Limit("archive entries"));
         }
     }
-    if bytes.get(at..at.saturating_add(4)) == Some(b"PK\x06\x06")
-        || bytes.get(at..at.saturating_add(4)) == Some(b"PK\x06\x07")
-    {
-        return Err(Error::Unsupported(
-            "ZIP64 Sketch archives are not supported (ZIP32 required)".into(),
-        ));
+    if at == eocd && bytes.get(at..at.saturating_add(4)) == Some(b"PK\x05\x06") {
+        if count == 0 && eocd > 0 && has_zip64_pre_eocd(bytes, Some(eocd)) {
+            return Err(Error::Unsupported(
+                "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
+                    .into(),
+            ));
+        }
+        return Ok(count);
     }
-    if bytes.get(at..at.saturating_add(4)) != Some(b"PK\x05\x06") {
-        return Err(Error::Unsupported(
-            "non-ZIP32 or unsupported central directory trailer".into(),
-        ));
+    match verify_zip64_trailer(bytes, at, eocd, count) {
+        Ok(true) => Ok(count),
+        Err(()) => Err(Error::Unsupported(
+            "ZIP64 Sketch archives with malformed or unsupported trailers are not supported".into(),
+        )),
+        Ok(false) => {
+            if has_zip64_pre_eocd(bytes, Some(eocd)) {
+                Err(Error::Unsupported(
+                    "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
+                        .into(),
+                ))
+            } else {
+                Err(Error::Unsupported(
+                    "non-ZIP32 or unsupported central directory trailer".into(),
+                ))
+            }
+        }
     }
-    Ok(count)
 }
 
 pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
@@ -121,14 +229,33 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
         return crate::sketch::legacy_sqlite::read_sqlite_sketch(bytes);
     }
-    if has_zip64_trailer(bytes) {
-        return Err(Error::Unsupported(
-            "ZIP64 Sketch archives are not supported (ZIP32 required)".into(),
-        ));
-    }
-    let mut zip =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Archive(e.to_string()))?;
-    if central_record_count(bytes, zip.central_directory_start())? != zip.len() {
+    let eocd = find_zip_eocd(bytes);
+    let mut zip = match zip::ZipArchive::new(Cursor::new(bytes)) {
+        Ok(archive) => archive,
+        Err(e) => {
+            if has_zip64_pre_eocd(bytes, eocd) {
+                return Err(Error::Unsupported(
+                    "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
+                        .into(),
+                ));
+            }
+            return Err(Error::Archive(e.to_string()));
+        }
+    };
+    let eocd = match eocd {
+        Some(pos) => pos,
+        None => {
+            return Err(if has_zip64_pre_eocd(bytes, None) {
+                Error::Unsupported(
+                    "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
+                        .into(),
+                )
+            } else {
+                Error::Invalid("missing ZIP end record".into())
+            });
+        }
+    };
+    if central_record_count(bytes, zip.central_directory_start(), eocd)? != zip.len() {
         return Err(Error::Ambiguous(
             "duplicate central directory identity".into(),
         ));
@@ -143,20 +270,25 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         let mut file = zip
             .by_index(index)
             .map_err(|e| Error::Archive(e.to_string()))?;
-        let name = file
+        let raw_name = file
             .name()
             .map_err(|e| Error::Archive(e.to_string()))?
             .into_owned();
-        let path = name.strip_suffix('/').unwrap_or(&name);
-        if !safe_path(path) || !names.insert(path.to_owned()) {
-            return Err(Error::Invalid(format!(
-                "unsafe/duplicate archive path: {name}"
-            )));
-        }
+        let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
         if file.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
             return Err(Error::Invalid("archive symlink".into()));
         }
-        if file.is_dir() {
+        let Some(name) = normalize_archive_path(&raw_name, is_dir)
+            .map_err(|()| Error::Invalid(format!("unsafe/duplicate archive path: {raw_name}")))?
+        else {
+            continue;
+        };
+        if !names.insert(name.clone()) {
+            return Err(Error::Invalid(format!(
+                "unsafe/duplicate archive path: {raw_name}"
+            )));
+        }
+        if is_dir {
             continue;
         }
         let size = file.size();

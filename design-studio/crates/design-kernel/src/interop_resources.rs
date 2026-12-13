@@ -42,10 +42,19 @@ fn check_embedding(face: &ttf_parser::Face<'_>) -> Result<(), Error> {
 }
 
 fn valid_installed_reference(reference: &Value) -> bool {
-    reference["_class"] == "fontReference" && reference.get("fontData").is_none()
-        && reference["fontFamilyName"].as_str().is_some_and(|name| !name.is_empty())
-        && reference["postscriptNames"].as_array().is_some_and(|names| !names.is_empty()
-            && names.iter().all(|name| name.as_str().is_some_and(|s| !s.is_empty())))
+    reference["_class"] == "fontReference"
+        && reference.get("fontData").is_none_or(Value::is_null)
+        && reference["fontFamilyName"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+        && reference["postscriptNames"]
+            .as_array()
+            .is_some_and(|names| {
+                !names.is_empty()
+                    && names
+                        .iter()
+                        .all(|name| name.as_str().is_some_and(|s| !s.is_empty()))
+            })
 }
 
 pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Error> {
@@ -114,10 +123,17 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
         }
         identities.push(json!({"sha1":hex,"id":id,"index":font.index,"family":font.family,"postscript":font.postscript,"name":name}));
     }
-    if let Some(value) = doc.design_system.as_ref().and_then(|s| s.sketch_containers.get("nonEmbeddedFontReferences")) {
-        let installed = value.as_array().ok_or_else(|| invalid("Invalid Sketch installed font declarations"))?;
-        if installed.len().saturating_add(refs.len()) > crate::sketch::archive::MAX_ENTRIES ||
-            !installed.iter().all(valid_installed_reference) {
+    if let Some(value) = doc
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("nonEmbeddedFontReferences"))
+    {
+        let installed = value
+            .as_array()
+            .ok_or_else(|| invalid("Invalid Sketch installed font declarations"))?;
+        if installed.len().saturating_add(refs.len()) > crate::sketch::archive::MAX_ENTRIES
+            || !installed.iter().all(valid_installed_reference)
+        {
             return Err(invalid("Invalid Sketch installed font declarations"));
         }
         refs.extend(installed.iter().cloned());
@@ -137,9 +153,11 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
 }
 
 pub(crate) fn import_fonts(
-    source: &Value, files: &BTreeMap<String, Vec<u8>>, doc: &mut Document,
-) -> Result<BTreeMap<String,String>, Error> {
-    let Some(refs) = source.get("fontReferences") else {
+    source: &Value,
+    files: &BTreeMap<String, Vec<u8>>,
+    doc: &mut Document,
+) -> Result<BTreeMap<String, String>, Error> {
+    let Some(refs) = source.get("fontReferences").filter(|v| !v.is_null()) else {
         return Ok(BTreeMap::new());
     };
     let refs = refs
@@ -148,7 +166,13 @@ pub(crate) fn import_fonts(
     if refs.len() > crate::sketch::archive::MAX_ENTRIES {
         return Err(invalid("Sketch font declaration limit exceeded"));
     }
-    if refs.iter().filter(|r| r.get("fontData").is_some()).take(33).count() > 32 {
+    if refs
+        .iter()
+        .filter(|r| r.get("fontData").is_some_and(|v| !v.is_null()))
+        .take(33)
+        .count()
+        > 32
+    {
         return Err(invalid("Sketch import exceeds 32 embedded font resources"));
     }
     let identities = source
@@ -159,30 +183,50 @@ pub(crate) fn import_fonts(
     let mut installed_bytes = 0usize;
     let mut nonembedded = Vec::new();
     for (position, reference) in refs.iter().enumerate() {
-        // Installed-font declarations need no bytes. A present malformed
+        // Installed-font declarations need no bytes (including `"fontData": null`
+        // emitted by third-party exporters). A present non-null malformed
         // fontData must still fail rather than silently becoming a fallback.
-        if reference.get("fontData").is_none() && reference["_class"] == "fontReference" {
+        if reference.get("fontData").is_none_or(Value::is_null)
+            && reference["_class"] == "fontReference"
+        {
             if !valid_installed_reference(reference) {
                 return Err(invalid("Malformed Sketch non-embedded font declaration"));
             }
-            nonembedded.push(reference.clone());
+            let mut normalized = reference.clone();
+            if let Some(map) = normalized.as_object_mut()
+                && map.get("fontData").is_some_and(Value::is_null)
+            {
+                map.remove("fontData");
+            }
+            nonembedded.push(normalized);
             continue;
         }
         let data = &reference["fontData"];
         if reference["_class"] != "fontReference" || data["_ref_class"] != "MSFontData" {
-            return Err(invalid("Unsupported Sketch embedded font reference; keep original archive"));
+            return Err(invalid(
+                "Unsupported Sketch embedded font reference; keep original archive",
+            ));
         }
         let bytes: Cow<'_, [u8]> = match data["_class"].as_str() {
             Some("MSJSONOriginalDataReference") => Cow::Owned(decode(
-                data.pointer("/data/_data").and_then(Value::as_str)
+                data.pointer("/data/_data")
+                    .and_then(Value::as_str)
                     .ok_or_else(|| invalid("Sketch embedded font bytes are missing"))?,
             )?),
             Some("MSJSONFileReference") => {
-                let path = data["_ref"].as_str().filter(|path| path.strip_prefix("fonts/")
-                    .is_some_and(|name| !name.is_empty() && !matches!(name, "." | "..") &&
-                        !name.contains(['/', '\\', '\0'])))
+                let path = data["_ref"]
+                    .as_str()
+                    .filter(|path| {
+                        path.strip_prefix("fonts/").is_some_and(|name| {
+                            !name.is_empty()
+                                && !matches!(name, "." | "..")
+                                && !name.contains(['/', '\\', '\0'])
+                        })
+                    })
                     .ok_or_else(|| invalid("Invalid Sketch font archive reference"))?;
-                let file = files.get(path).ok_or_else(|| invalid("Sketch font archive entry is missing"))?;
+                let file = files
+                    .get(path)
+                    .ok_or_else(|| invalid("Sketch font archive entry is missing"))?;
                 if file.len() > FONT_LIMIT {
                     return Err(invalid("Sketch font exceeds 20 MiB"));
                 }
@@ -191,7 +235,11 @@ pub(crate) fn import_fonts(
                 }
                 Cow::Borrowed(file)
             }
-            _ => return Err(invalid("Unsupported Sketch embedded font reference; keep original archive")),
+            _ => {
+                return Err(invalid(
+                    "Unsupported Sketch embedded font reference; keep original archive",
+                ));
+            }
         };
         total += bytes.len();
         if total > TOTAL_LIMIT {
@@ -204,7 +252,8 @@ pub(crate) fn import_fonts(
             .and_then(Value::as_str)
             .and_then(|s| STANDARD.decode(s).ok());
         if (data["_class"] == "MSJSONOriginalDataReference" || data.get("sha1").is_some())
-            && digest.as_deref() != Some(&hash[..]) {
+            && digest.as_deref() != Some(&hash[..])
+        {
             return Err(invalid(
                 "Sketch embedded font SHA-1 does not match its bytes",
             ));
@@ -220,9 +269,7 @@ pub(crate) fn import_fonts(
                     list.iter().find(|v| {
                         v["sha1"] == hex
                             && v["name"].as_str().is_some_and(|n| {
-                                postscript_names
-                                    .iter()
-                                    .any(|ps| ps.as_str() == Some(n))
+                                postscript_names.iter().any(|ps| ps.as_str() == Some(n))
                             })
                     })
                 })
@@ -310,27 +357,61 @@ pub(crate) fn import_fonts(
         }
     }
     if !nonembedded.is_empty() {
-        doc.design_system.get_or_insert_with(Default::default).sketch_containers
-            .insert("nonEmbeddedFontReferences".into(), Value::Array(nonembedded));
+        doc.design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
+            .insert(
+                "nonEmbeddedFontReferences".into(),
+                Value::Array(nonembedded),
+            );
     }
     Ok(aliases)
 }
 
-pub(crate) fn replace_shared_text_style(value: &mut Value, style: crate::font::TextStyle) -> Result<(), Error> {
-    let size = value.get("fontSize").and_then(Value::as_f64)
+pub(crate) fn replace_shared_text_style(
+    value: &mut Value,
+    style: crate::font::TextStyle,
+) -> Result<(), Error> {
+    let size = value
+        .get("fontSize")
+        .and_then(Value::as_f64)
         .filter(|size| (1. ..=4096.).contains(size));
-    // A Sketch text style also supplies a layer size and text paint.
-    // Neither is part of the TextStyle struct normalized by the kernel.
+    // A Sketch text style also supplies a layer size, text paint, and
+    // run-level decoration flags. None are part of TextStyle itself.
     let color = value.get("color").filter(|v| v.is_string()).cloned();
-    *value = serde_json::to_value(style).map_err(|error| Error::MalformedJson(error.to_string()))?;
-    if let Some(color) = color { value["color"] = color; }
+    let underline = value
+        .get("underline")
+        .and_then(Value::as_bool)
+        .filter(|&v| v);
+    let strikethrough = value
+        .get("strikethrough")
+        .and_then(Value::as_bool)
+        .filter(|&v| v);
+    let explicit_line_height_auto = value.get("lineHeightAuto").and_then(Value::as_bool);
+    *value =
+        serde_json::to_value(style).map_err(|error| Error::MalformedJson(error.to_string()))?;
+    if let Some(color) = color {
+        value["color"] = color;
+    }
     if let Some(size) = size {
         value["fontSize"] = json!(size);
+    }
+    if underline == Some(true) {
+        value["underline"] = json!(true);
+    }
+    if strikethrough == Some(true) {
+        value["strikethrough"] = json!(true);
+    }
+    if explicit_line_height_auto == Some(false) {
+        value["lineHeightAuto"] = json!(false);
     }
     Ok(())
 }
 
-pub(crate) fn remap_fonts(aliases:&BTreeMap<String,String>,doc:&mut Document)->Result<(),Error>{
+pub(crate) fn remap_fonts(
+    aliases: &BTreeMap<String, String>,
+    doc: &mut Document,
+) -> Result<(), Error> {
     let remap = |id: &mut String| {
         if let Some(mapped) = aliases.get(id) {
             *id = mapped.clone();

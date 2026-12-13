@@ -35,7 +35,7 @@ pub(super) fn retain_sketch_asset_images(
     {
         if let Some(member) = sketch_asset_image_member(asset)
             && !retained.contains_key(member.as_ref())
-            && let Some(bytes) = files.get(member.as_ref())
+            && let Some((_, bytes)) = lookup_archive_image(files, member.as_ref())
         {
             let encoded_bytes = bytes.len().div_ceil(3).saturating_mul(4);
             remaining = remaining
@@ -131,7 +131,11 @@ pub(super) fn sketch_bool(value: Option<&Value>) -> Option<bool> {
     }
 }
 
-pub(super) fn sketch_archived_field(layer: &Value, key: &str, keep_zero: bool) -> Option<(String, Value)> {
+pub(super) fn sketch_archived_field(
+    layer: &Value,
+    key: &str,
+    keep_zero: bool,
+) -> Option<(String, Value)> {
     for prefix in ["__", "_", ""] {
         let spelling = format!("{prefix}{key}");
         let Some(value) = layer.get(&spelling).filter(|value| !value.is_null()) else {
@@ -216,7 +220,11 @@ pub(super) fn sketch_padding_selection(value: &Value) -> Option<u64> {
     value.as_u64().filter(|mode| *mode <= 2)
 }
 
-pub(super) fn store_sketch_container_options(layer: &Value, node: &Node, flags: &mut Map<String, Value>) {
+pub(super) fn store_sketch_container_options(
+    layer: &Value,
+    node: &Node,
+    flags: &mut Map<String, Value>,
+) {
     if !matches!(
         layer["_class"].as_str(),
         Some("group" | "artboard" | "canvasFrame" | "frame")
@@ -520,7 +528,11 @@ pub(super) fn apply_sketch_layer_flags(layer: &mut Map<String, Value>, node: &No
     }
 }
 
-pub(super) fn overlay_sketch_page_metadata(doc: &Document, page_id: &str, page: &mut Map<String, Value>) {
+pub(super) fn overlay_sketch_page_metadata(
+    doc: &Document,
+    page_id: &str,
+    page: &mut Map<String, Value>,
+) {
     let Some(fields) = doc
         .design_system
         .as_ref()
@@ -851,8 +863,15 @@ pub(super) fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<D
     import_sketch_file_roles(files, false)
 }
 
-pub(super) fn import_sketch_file_roles(files: &BTreeMap<String, Vec<u8>>, library: bool) -> Result<Document> {
-    let meta = json_part(files, "meta.json")?;
+pub(super) fn import_sketch_file_roles(
+    files: &BTreeMap<String, Vec<u8>>,
+    library: bool,
+) -> Result<Document> {
+    let meta = if files.contains_key("meta.json") {
+        json_part(files, "meta.json")?
+    } else {
+        Value::Object(Map::new())
+    };
     let document = json_part(files, "document.json")?;
     let mut page_index: BTreeMap<String, Value> = BTreeMap::new();
     for (name, data) in files {
@@ -961,8 +980,7 @@ pub(super) fn import_sketch_parts(
             }
             let id = object.get("do_objectID")?.as_str()?;
             let style = object.get("value").or_else(|| object.get("style"))?;
-            style.get("fills")?.as_array()?;
-            Some((id, style))
+            style.is_object().then_some((id, style))
         })
         .collect();
     let mut shared_text_fonts = BTreeMap::new();
@@ -972,7 +990,11 @@ pub(super) fn import_sketch_parts(
             object
                 .get("value")
                 .or_else(|| object.get("style"))
-                .and_then(|style| style.pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes")),
+                .and_then(|style| {
+                    style.pointer(
+                        "/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes",
+                    )
+                }),
         ) else {
             continue;
         };
@@ -984,6 +1006,7 @@ pub(super) fn import_sketch_parts(
     let mut importer = Importer {
         source_bitmaps,
         image_sources: Default::default(),
+        unsupported_image_assets: Default::default(),
         available_fonts: doc.fonts.keys().cloned().collect(),
         font_postscripts: doc
             .fonts
@@ -1026,28 +1049,44 @@ pub(super) fn import_sketch_parts(
     };
     // Native page order is authored data. Resolve archive identities directly;
     // originalId only renames the resulting kernel identity, never its file.
-    let mut ordered = Vec::new();
+    // Third-party archives may inline `_class: "page"` objects directly inside
+    // `document.pages` instead of `_ref` pointers.
+    let mut ordered_owned: Vec<(String, &Value)> = Vec::new();
     if let Some(refs) = page_references
         .or_else(|| document.get("pages"))
         .and_then(Value::as_array)
     {
-        for reference in refs {
-            let reference = reference
-                .get("_ref")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Error::MalformedJson("page reference requires _ref".into()))?;
-            let file_id = reference
-                .trim_start_matches("pages/")
-                .trim_end_matches(".json");
-            let page = page_index
-                .get(file_id)
-                .ok_or_else(|| Error::MissingPart(format!("pages/{file_id}.json")))?;
-            ordered.push((file_id, page));
+        for (page_idx, reference) in refs.iter().enumerate() {
+            if let Some(raw_ref) = reference.get("_ref").and_then(Value::as_str) {
+                let norm = raw_ref.replace('\\', "/");
+                let file_id = norm
+                    .trim_start_matches("./")
+                    .trim_start_matches("pages/")
+                    .trim_end_matches(".json");
+                let page = page_index
+                    .get(file_id)
+                    .ok_or_else(|| Error::MissingPart(format!("pages/{file_id}.json")))?;
+                ordered_owned.push((file_id.to_owned(), page));
+            } else if reference.get("_class").and_then(Value::as_str) == Some("page") {
+                let file_id = reference
+                    .get("do_objectID")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("page-{page_idx}"));
+                ordered_owned.push((file_id, reference));
+            } else {
+                return Err(Error::MalformedJson("page reference requires _ref".into()));
+            }
         }
     }
-    if ordered.is_empty() {
-        ordered.extend(page_index.iter().map(|(id, page)| (id.as_str(), page)));
+    if ordered_owned.is_empty() {
+        ordered_owned.extend(page_index.iter().map(|(id, page)| (id.clone(), page)));
     }
+    let ordered: Vec<(&str, &Value)> = ordered_owned
+        .iter()
+        .map(|(id, page)| (id.as_str(), *page))
+        .collect();
 
     importer.identities = SketchIdentities::new(&ordered)?;
     let ordered: Vec<_> = ordered
@@ -1202,21 +1241,26 @@ pub(super) fn import_sketch_parts(
             }
         }
         let value = match kind {
-                // paint styles archive their fills; convert them to kernel paints
-                "paint" => style_object
-                    .get("fills")
-                    .and_then(Value::as_array)
-                    .map(|fills| {
-                        Value::Array(
+                // paint styles archive their fills; stroke-only and shadow-only
+                // shared styles (fills omitted or empty) stay admitted as [] so
+                // layer/symbol references do not fail.
+                "paint" => if style_object.is_object() {
+                    let fills = style_object
+                        .get("fills")
+                        .and_then(Value::as_array)
+                        .map(|fills| {
                             fills
                                 .iter()
                                 .filter_map(|f| importer.paint_part(f, 1., "normal", [1., 1.], false))
                                 .filter_map(|p| serde_json::to_value(p).ok())
-                                .collect(),
-                        )
-                    })
-                    .unwrap_or(Value::Null),
-                // text styles keep their paragraph basics
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    Value::Array(fills)
+                } else {
+                    Value::Null
+                },
+                // text styles keep their paragraph basics, decorations, case, and alignment
                 _ => style_object.get("textStyle").unwrap_or(&style_object)
                     .get("encodedAttributes")
                     .map(|attrs| {
@@ -1252,14 +1296,45 @@ pub(super) fn import_sketch_parts(
                         if let Some(size) = font_size {
                             style["fontSize"] = json!(size);
                         }
-                        let line_px = para.get("minimumLineHeight").or_else(|| para.get("maximumLineHeight"))
-                            .and_then(Value::as_f64).filter(|n| (0.1 ..=40960.).contains(n));
+                        let line_px = para.get("minimumLineHeight")
+                            .and_then(Value::as_f64)
+                            .filter(|n| (0.1 ..= 40960.).contains(n))
+                            .or_else(|| para.get("maximumLineHeight")
+                                .and_then(Value::as_f64)
+                                .filter(|n| (0.1 ..= 40960.).contains(n)));
+                        let line_mult = para.get("lineHeightMultiple")
+                            .and_then(Value::as_f64)
+                            .filter(|m| m.is_finite() && *m > 0.);
                         if let Some(px) = line_px {
                             style["lineHeightPixels"] = json!(px);
                             style["lineHeight"] = json!((px / font_size.unwrap_or(16.)).clamp(0.1, 10.));
+                        } else if let Some(mult) = line_mult {
+                            style["lineHeight"] = json!(mult.clamp(0.1, 10.));
+                            style["lineHeightAuto"] = json!(false);
                         } else {
                             style["lineHeight"] = json!(1.35);
                             style["lineHeightAuto"] = json!(true);
+                        }
+                        if attrs.get("underlineStyle").and_then(Value::as_i64).unwrap_or(0) > 0 {
+                            style["underline"] = json!(true);
+                        }
+                        if attrs.get("strikethroughStyle").and_then(Value::as_i64).unwrap_or(0) > 0 {
+                            style["strikethrough"] = json!(true);
+                        }
+                        match attrs.get("MSAttributedStringTextTransformAttribute").and_then(Value::as_i64) {
+                            Some(1) => { style["textCase"] = json!("upper"); }
+                            Some(2) => { style["textCase"] = json!("lower"); }
+                            _ => {}
+                        }
+                        let vertical = style_object
+                            .get("textStyle")
+                            .and_then(|ts| ts.get("verticalAlignment"))
+                            .or_else(|| attrs.get("textStyleVerticalAlignmentKey"))
+                            .and_then(Value::as_i64);
+                        match vertical {
+                            Some(1) => { style["verticalAlign"] = json!("center"); }
+                            Some(2) => { style["verticalAlign"] = json!("bottom"); }
+                            _ => {}
                         }
                         if let Some(axes) = sketch_font_axes(
                             attrs.pointer("/MSAttributedStringFontAttribute/attributes/variation"), &mut style_lossy)
@@ -1417,6 +1492,18 @@ pub(super) fn import_sketch_parts(
     foreign_symbol_import(&mut importer, &document, &mut sketch_containers, true);
     if !importer.ruler_data.is_empty() {
         sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
+    }
+    let unsupported_images: Vec<Value> = importer
+        .unsupported_image_assets
+        .borrow()
+        .iter()
+        .map(|code| Value::String((*code).to_owned()))
+        .collect();
+    if !unsupported_images.is_empty() {
+        sketch_containers.insert(
+            "sketchUnsupportedImageAssets".into(),
+            Value::Array(unsupported_images),
+        );
     }
     if !page_metadata.is_empty() {
         sketch_containers.insert("sketchPageMetadata".into(), Value::Object(page_metadata));
@@ -1828,6 +1915,15 @@ pub(super) fn import_sketch_parts(
                 .is_some_and(|s| s.text_case != crate::font::TextCase::Original)
             || n.text_runs.iter().any(|r| r.text_case.is_some())
             || n.repeat.is_some()
+    }) || doc.design_system.as_ref().is_some_and(|s| {
+        s.styles.values().any(|st| {
+            st.kind == "text"
+                && st
+                    .value
+                    .get("textCase")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c != "original")
+        })
     }) {
         version = version.max(15);
     }
@@ -1930,9 +2026,11 @@ pub(super) fn import_sketch_parts(
         version = version.max(38);
     }
     doc.schema_version = version;
+    if promote_extended_srgb_color_management(&mut doc) {
+        doc.schema_version = doc.schema_version.max(3);
+    }
     if library {
         foreign_sets::remember_library_sources(&mut doc, page_index, &importer.identities)?;
     }
     Ok(doc)
 }
-

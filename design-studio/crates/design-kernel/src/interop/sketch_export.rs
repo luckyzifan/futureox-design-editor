@@ -29,14 +29,20 @@ impl ExportedImages {
             }
             #[cfg(not(target_arch = "wasm32"))]
             if crate::source_bitmap_pixels::is_source(uri) {
-                return Err(Error::Unsupported("The image is outside the current source working set".into()));
+                return Err(Error::Unsupported(
+                    "The image is outside the current source working set".into(),
+                ));
             }
             if data_uri_bytes(uri).is_some() {
-                return Err(Error::Unsupported("New Sketch image references require a source asset transaction".into()));
+                return Err(Error::Unsupported(
+                    "New Sketch image references require a source asset transaction".into(),
+                ));
             }
             return Ok(None);
         }
-        let Some((_, bytes)) = data_uri_bytes(uri) else { return Ok(None) };
+        let Some((_, bytes)) = data_uri_bytes(uri) else {
+            return Ok(None);
+        };
         let extent = bitmap_extent(&bytes);
         let name = sha1_hex(&bytes);
         let member = format!("images/{name}");
@@ -244,10 +250,8 @@ pub(super) fn export_source_paint(
             } else if matches!(paint.kind.as_str(), "angular" | "diamond") {
                 let (sin, cos) = paint.angle.to_radians().sin_cos();
                 let center = radial_matrix.point(crate::math::Point::new(0.5, 0.5));
-                let edge = radial_matrix.point(crate::math::Point::new(
-                    0.5 + 0.5 * cos,
-                    0.5 + 0.5 * sin,
-                ));
+                let edge =
+                    radial_matrix.point(crate::math::Point::new(0.5 + 0.5 * cos, 0.5 + 0.5 * sin));
                 ([center.x, center.y], [edge.x, edge.y])
             } else if let Some(matrix) = paint.transform {
                 let inverse = matrix
@@ -477,7 +481,10 @@ pub(super) fn attach_sketch_progressive_background(
     Some(false)
 }
 
-pub(super) fn sketch_blur_with_progressive(effect: &Effect, size: [f64; 2]) -> (Value, Option<bool>) {
+pub(super) fn sketch_blur_with_progressive(
+    effect: &Effect,
+    size: [f64; 2],
+) -> (Value, Option<bool>) {
     let mut blur = sketch_blur_value(effect);
     let progressive = if effect.kind == "background-blur"
         || effect
@@ -634,7 +641,7 @@ pub(super) fn export_style_parts(
             json!({"_class": class, "isEnabled": e.visible, "blurRadius": e.radius,
                 "offsetX": e.x, "offsetY": e.y, "spread": e.spread,
                 "color": hex_to_rgba(&e.color, e.opacity.clamp(0., 1.), settings)?,
-                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1., "isProgressive": false}}),
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": blend_code(e.effective_blend()), "opacity": 1., "isProgressive": false}}),
         )
     };
     let shadows: Vec<Value> = effects
@@ -1030,7 +1037,10 @@ pub(super) fn curve_mode_of(
 
 /// Kernel paint objects stored inside instance overrides (fig imports keep
 /// converted `fillPaints` there) become Sketch color override values.
-pub(super) fn override_object_to_sketch(value: &Value, settings: ColorSettings) -> Result<Option<Value>> {
+pub(super) fn override_object_to_sketch(
+    value: &Value,
+    settings: ColorSettings,
+) -> Result<Option<Value>> {
     if value.get("kind").and_then(Value::as_str) == Some("solid")
         && let Some(color) = value.get("color").and_then(Value::as_str)
     {
@@ -1067,10 +1077,9 @@ pub(super) fn sketch_override_value_from_native(
     {
         return Some(Value::String(uri.to_string()));
     }
-    files
-        .get(&format!("images/{reference}"))
-        .or_else(|| files.get(reference))
-        .map(|bytes| Value::String(image_data_uri(bytes)))
+    lookup_archive_image(files, reference)
+        .and_then(|(_, bytes)| sketch_image_data_uri(bytes).ok())
+        .map(Value::String)
 }
 
 /// 22 号字典 §5 export side: one object-typed override value → its native
@@ -1725,22 +1734,24 @@ pub(super) fn export_prepared_layer(
             && matches!(n.kind.as_str(), "rectangle" | "image")
             && n.children.is_empty()
             && n.radii.iter().all(|r| *r == 0.)
-            && n.fills.len() == 1
+            && let Some(p) = n.fills.first()
         {
-            let p = &n.fills[0];
             let extent = p.image.as_deref().and_then(|uri| images.image_extent(uri));
             let same_aspect = extent.is_some_and(|size| {
                 (n.width * size[1] - n.height * size[0]).abs()
                     <= 1e-10 * n.width.max(n.height) * size[0].max(size[1])
             });
+            let crop_ok = p
+                .transform
+                .and_then(sketch_bitmap_clipping_mask_from_transform)
+                .is_some();
             if p.kind == "image"
                 && p.visible
                 && p.opacity == 1.
                 && p.blend == "normal"
-                && p.transform.is_none()
                 && p.tile.is_none()
                 && p.adjust.is_none()
-                && (p.fit == "stretch" || same_aspect)
+                && ((p.transform.is_none() && (p.fit == "stretch" || same_aspect)) || crop_ok)
             {
                 class = "bitmap";
             }
@@ -2057,8 +2068,7 @@ pub(super) fn export_prepared_layer(
         {
             let align_code = match sizing.align_self {
                 Some(crate::layout::Align::Start) => 0,
-                Some(crate::layout::Align::Center)
-                | Some(crate::layout::Align::UnsafeCenter) => 1,
+                Some(crate::layout::Align::Center) | Some(crate::layout::Align::UnsafeCenter) => 1,
                 Some(crate::layout::Align::End) | Some(crate::layout::Align::UnsafeEnd) => 2,
                 Some(crate::layout::Align::Stretch) => 3,
                 Some(crate::layout::Align::Baseline) => 4,
@@ -2174,7 +2184,7 @@ pub(super) fn export_prepared_layer(
             .get("sketchSourceGradients")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let bitmap_paint = (class == "bitmap")
-            .then(|| n.fills.iter().rposition(|p| p.kind == "image"))
+            .then(|| n.fills.iter().position(|p| p.kind == "image"))
             .flatten();
         let fills: Vec<Value> = n
             .fills
@@ -2278,7 +2288,10 @@ pub(super) fn export_prepared_layer(
                 && tile.is_active()
                 && sketch_pattern_scale(
                     paint,
-                    paint.image.as_deref().and_then(|uri| images.image_extent(uri)),
+                    paint
+                        .image
+                        .as_deref()
+                        .and_then(|uri| images.image_extent(uri)),
                 )
                 .is_none()
             {
@@ -2548,7 +2561,9 @@ pub(super) fn export_prepared_layer(
         }
         // The native inspector and individual borders read the style list.
         // Keep the legacy point data below for the rectangle contour.
-        if (class == "rectangle" && n.radii != [0.; 4] && !crate::sketch_round::has_implicit_receipt(doc, n))
+        if (class == "rectangle"
+            && n.radii != [0.; 4]
+            && !crate::sketch_round::has_implicit_receipt(doc, n))
             || (class == "rectangle" && linked_corners.is_some_and(|s| s.enabled))
             || (class == "rectangle"
                 && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))
@@ -2719,19 +2734,24 @@ pub(super) fn export_prepared_layer(
                             .unwrap_or_else(|| {
                                 primary.tracks(extent).first().copied().unwrap_or(1.)
                             });
-                        let (draw_vertical, draw_horizontal, is_enabled, gutter_width, gutter_height) =
-                            match (col_grid, row_grid) {
-                                (Some(col), Some(row)) => (
-                                    col.visible,
-                                    row.visible,
-                                    col.visible || row.visible,
-                                    col.gutter,
-                                    row.gutter,
-                                ),
-                                (Some(col), None) => (true, false, col.visible, col.gutter, 20.),
-                                (None, Some(row)) => (false, true, row.visible, 0., row.gutter),
-                                (None, None) => unreachable!(),
-                            };
+                        let (
+                            draw_vertical,
+                            draw_horizontal,
+                            is_enabled,
+                            gutter_width,
+                            gutter_height,
+                        ) = match (col_grid, row_grid) {
+                            (Some(col), Some(row)) => (
+                                col.visible,
+                                row.visible,
+                                col.visible || row.visible,
+                                col.gutter,
+                                row.gutter,
+                            ),
+                            (Some(col), None) => (true, false, col.visible, col.gutter, 20.),
+                            (None, Some(row)) => (false, true, row.visible, 0., row.gutter),
+                            (None, None) => unreachable!(),
+                        };
                         layer.insert(
                             "layout".into(),
                             json!({"_class": "layoutGrid", "isEnabled": is_enabled,
@@ -3619,6 +3639,12 @@ pub(super) fn export_prepared_layer(
                         json!({"_class": "MSJSONFileReference",
                                         "_ref_class": "MSImageData", "_ref": member}),
                     );
+                    let mask = paint
+                        .transform
+                        .and_then(sketch_bitmap_clipping_mask_from_transform)
+                        .map(|[cx, cy, cw, ch]| format!("{{{{{cx}, {cy}}}, {{{cw}, {ch}}}}}"))
+                        .unwrap_or_else(|| "{{0, 0}, {1, 1}}".into());
+                    layer.insert("clippingMask".into(), json!(mask));
                 }
             }
             _ => {}
@@ -4515,8 +4541,7 @@ pub(super) fn sketch_layer_edit(
                                                 .then(|| extent.map(f64::from))
                                         })
                                         .or_else(|| {
-                                            data_uri_bytes(uri)
-                                                .and_then(|(_, b)| bitmap_extent(&b))
+                                            data_uri_bytes(uri).and_then(|(_, b)| bitmap_extent(&b))
                                         })
                                 }),
                             )
@@ -4591,7 +4616,8 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub const SKETCH_EXPORT_PRESET_BINDINGS: [&str; 2] = ["sketchExportFormatFields", SKETCH_TRIM_EXPORT];
+pub const SKETCH_EXPORT_PRESET_BINDINGS: [&str; 2] =
+    ["sketchExportFormatFields", SKETCH_TRIM_EXPORT];
 
 #[cfg(not(target_arch = "wasm32"))]
 pub const SKETCH_COPIED_NODE_BINDINGS: [&str; 4] = [
@@ -4665,7 +4691,8 @@ pub fn validate_sketch_new_layer_in_source_with_presets(
     let has_preset = !node.export_settings.is_empty() || metadata.iter().any(Option::is_some);
     let matches_baseline = baseline.nodes.values().any(|old| {
         same_export_settings(&old.export_settings, &node.export_settings)
-            && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key)) == metadata
+            && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key))
+                == metadata
     });
     let matches_retained = retained.iter().any(|preset| {
         same_export_settings(&preset.settings, &node.export_settings)
@@ -5089,7 +5116,10 @@ pub(super) fn baked_subtree(
             .sum::<usize>()
 }
 
-pub(super) fn baked_curves(curves: &mut [crate::vector_geometry::Curve], bake: &impl Fn(&mut [f64], usize)) {
+pub(super) fn baked_curves(
+    curves: &mut [crate::vector_geometry::Curve],
+    bake: &impl Fn(&mut [f64], usize),
+) {
     for curve in curves.iter_mut() {
         match curve {
             crate::vector_geometry::Curve::Move(p) | crate::vector_geometry::Curve::Line(p) => {
@@ -5208,7 +5238,9 @@ pub(super) fn sync_foreign_paint_styles(
 }
 
 /// Export the kernel document as a `.sketch` bundle Sketch can open.
-pub(super) fn foreign_shared_style_ids(system: &crate::design_system::DesignSystem) -> BTreeSet<String> {
+pub(super) fn foreign_shared_style_ids(
+    system: &crate::design_system::DesignSystem,
+) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for key in ["foreignLayerStyles", "foreignTextStyles"] {
         let Some(entries) = system.sketch_containers.get(key).and_then(Value::as_array) else {
@@ -5251,16 +5283,26 @@ pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> 
     let bytes = encode_sketch(doc, Some(links.clone()))?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|error| Error::NotAZip(error.to_string()))?;
-    let header: Value = serde_json::from_reader(archive.by_name("document.json")
-        .map_err(|_| Error::MissingPart("document.json".into()))?)
-        .map_err(|error| Error::MalformedJson(error.to_string()))?;
-    let reference = header.pointer("/pages/0/_ref").and_then(Value::as_str)
+    let header: Value = serde_json::from_reader(
+        archive
+            .by_name("document.json")
+            .map_err(|_| Error::MissingPart("document.json".into()))?,
+    )
+    .map_err(|error| Error::MalformedJson(error.to_string()))?;
+    let reference = header
+        .pointer("/pages/0/_ref")
+        .and_then(Value::as_str)
         .ok_or_else(|| Error::MissingPart("working page reference".into()))?;
     let path = format!("{}.json", reference.trim_end_matches(".json"));
-    let page: Value = serde_json::from_reader(archive.by_name(&path)
-        .map_err(|_| Error::MissingPart("working page".into()))?)
-        .map_err(|error| Error::MalformedJson(error.to_string()))?;
-    page.get("layers").and_then(Value::as_array).cloned()
+    let page: Value = serde_json::from_reader(
+        archive
+            .by_name(&path)
+            .map_err(|_| Error::MissingPart("working page".into()))?,
+    )
+    .map_err(|error| Error::MalformedJson(error.to_string()))?;
+    page.get("layers")
+        .and_then(Value::as_array)
+        .cloned()
         .ok_or_else(|| Error::MissingPart("working layers".into()))
 }
 
@@ -5542,6 +5584,26 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
                     ) {
                         text["encodedAttributes"]["MSAttributedStringColorAttribute"] =
                             hex_to_rgba(color, 1., images.color_settings.unwrap_or_default())?;
+                    }
+                    if let Some(text) = encoded.as_mut() {
+                        if shared.value.get("underline").and_then(Value::as_bool) == Some(true) {
+                            text["encodedAttributes"]["underlineStyle"] = json!(1);
+                        }
+                        if shared.value.get("strikethrough").and_then(Value::as_bool) == Some(true)
+                        {
+                            text["encodedAttributes"]["strikethroughStyle"] = json!(1);
+                        }
+                        match style.as_ref().map(|s| s.text_case) {
+                            Some(crate::font::TextCase::Upper) => {
+                                text["encodedAttributes"]["MSAttributedStringTextTransformAttribute"] =
+                                    json!(1);
+                            }
+                            Some(crate::font::TextCase::Lower) => {
+                                text["encodedAttributes"]["MSAttributedStringTextTransformAttribute"] =
+                                    json!(2);
+                            }
+                            _ => {}
+                        }
                     }
                     json!({"_class":"sharedStyle", "do_objectID": sketch_shared_style_id(style_id), "name": shared.name,
                            "value": {"_class":"style", "do_objectID": sketch_id(&format!("{style_id}-value")),

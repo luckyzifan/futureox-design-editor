@@ -522,28 +522,54 @@ pub(crate) fn gradient_paint(
             }
         }
         if dx * dx + dy * dy > 1e-12 {
-            paint.transform = Some(if kind == "radial" {
+            let transform = if kind == "radial" {
                 // Sketch `from` is the center, `to` is one radius endpoint.
                 // Paint's radial unit disk is centered at (.5,.5), with radius
                 // .5. Build the perpendicular in layer pixels before returning
                 // to normalized coordinates; otherwise non-square layers turn
                 // a native circle into an ellipse. elipseLength scales that
                 // perpendicular radius. Verified against native Sketch exports.
+                // Degenerate zero-width/zero-height layers fall back to a unit
+                // aspect ratio so the matrix stays finite and within ±1e7.
                 let ratio = gradient
                     .get("elipseLength")
                     .and_then(Value::as_f64)
-                    .filter(|value| *value > 0.)
+                    .filter(|value| value.is_finite() && *value > 0.)
                     .unwrap_or(1.);
-                let cross_x = -dy * size[1] / size[0].max(1e-8) * ratio;
-                let cross_y = dx * size[0] / size[1].max(1e-8) * ratio;
-                Transform([
+                let (aspect_yx, aspect_xy) = if size[0] > 1e-6 && size[1] > 1e-6 {
+                    (
+                        (size[1] / size[0]).clamp(1e-6, 1e6),
+                        (size[0] / size[1]).clamp(1e-6, 1e6),
+                    )
+                } else {
+                    (1., 1.)
+                };
+                let cross_x = -dy * aspect_yx * ratio;
+                let cross_y = dx * aspect_xy * ratio;
+                let candidate = Transform([
                     2. * dx,
                     2. * dy,
                     2. * cross_x,
                     2. * cross_y,
                     x - dx - cross_x,
                     y - dy - cross_y,
-                ])
+                ]);
+                if candidate.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                    && candidate.inverse().is_ok()
+                {
+                    candidate
+                } else {
+                    let iso_x = -dy * ratio.clamp(1e-4, 1e4);
+                    let iso_y = dx * ratio.clamp(1e-4, 1e4);
+                    Transform([
+                        2. * dx,
+                        2. * dy,
+                        2. * iso_x,
+                        2. * iso_y,
+                        x - dx - iso_x,
+                        y - dy - iso_y,
+                    ])
+                }
             } else if kind == "angular" {
                 // Sketch `from` is the sweep center, `to` lies on the 0-angle ray.
                 // Paint's angular sweep is centered at (0.5, 0.5) starting along +x.
@@ -557,13 +583,18 @@ pub(crate) fn gradient_paint(
                 ])
             } else {
                 Transform([dx, dy, -dy, dx, x + dy * 0.5, y - dx * 0.5])
-            });
+            };
+            if transform.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                && transform.inverse().is_ok()
+            {
+                paint.transform = Some(transform);
+            }
         }
     }
     if let Some(stops) = gradient.get("stops").and_then(Value::as_array) {
         for stop in stops {
             paint.stops.push(crate::scene::Stop {
-                offset: f64_at(stop, "position"),
+                offset: f64_at(stop, "position").clamp(0., 1.),
                 color: stop
                     .get("color")
                     .map(|color| gradient_stop_color(color, space))
@@ -572,6 +603,27 @@ pub(crate) fn gradient_paint(
         }
     }
     Some(paint)
+}
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(512)];
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    trimmed.starts_with("<svg")
+        || trimmed.starts_with("<SVG")
+        || ((trimmed.starts_with("<?xml") || trimmed.starts_with("<!DOCTYPE"))
+            && (trimmed.contains("<svg") || trimmed.contains("<SVG")))
+}
+
+fn looks_like_heic(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(
+            &bytes[8..12],
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1"
+        )
 }
 
 pub(crate) fn sniff_image_mime(bytes: &[u8]) -> &'static str {
@@ -585,9 +637,24 @@ pub(crate) fn sniff_image_mime(bytes: &[u8]) -> &'static str {
         "image/webp"
     } else if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
         "image/tiff"
+    } else if bytes.starts_with(b"%PDF-") {
+        "application/pdf"
+    } else if looks_like_svg(bytes) {
+        "image/svg+xml"
+    } else if bytes.starts_with(b"BM") && bytes.len() >= 26 {
+        "image/bmp"
+    } else if looks_like_heic(bytes) {
+        "image/heic"
     } else {
         "application/octet-stream"
     }
+}
+
+pub(crate) fn is_embedded_raster_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/tiff"
+    )
 }
 
 pub(crate) fn image_data_uri(bytes: &[u8]) -> String {

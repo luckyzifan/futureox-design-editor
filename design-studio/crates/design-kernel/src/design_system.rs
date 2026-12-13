@@ -45,7 +45,11 @@ pub struct FontSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
     /// Per-run SHA-1, keyed by the same index as `runs`.
-    #[serde(default, rename = "runDigests", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        rename = "runDigests",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub run_digests: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,8 +100,12 @@ pub struct Variable {
 pub struct SharedStyle {
     /// Native Sketch paint styles may include the receiving layer's corners.
     /// Disabled styles retain their values but leave the layer geometry alone.
-    #[serde(default, rename = "sketchCorners", skip_serializing_if = "Option::is_none",
-        deserialize_with = "SharedCorners::read")]
+    #[serde(
+        default,
+        rename = "sketchCorners",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "SharedCorners::read"
+    )]
     pub sketch_corners: Option<SharedCorners>,
     pub name: String,
     pub kind: String,
@@ -130,8 +138,12 @@ impl SharedCorners {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        self.style <= 4 && (0. ..=1.).contains(&self.smoothing)
-            && self.radii.iter().all(|r| (0. ..=crate::interop::MAX_SKETCH_RADIUS).contains(r))
+        self.style <= 4
+            && (0. ..=1.).contains(&self.smoothing)
+            && self
+                .radii
+                .iter()
+                .all(|r| (0. ..=crate::interop::MAX_SKETCH_RADIUS).contains(r))
     }
 
     pub(crate) fn apply(&self, node: &mut Node) {
@@ -212,7 +224,11 @@ pub fn value(
 ) -> Result<Value, String> {
     value_in(system, id, modes)
 }
-fn value_in<'a>(system: &'a DesignSystem, mut id: &'a str, modes: &impl ModeSelection) -> Result<Value, String> {
+fn value_in<'a>(
+    system: &'a DesignSystem,
+    mut id: &'a str,
+    modes: &impl ModeSelection,
+) -> Result<Value, String> {
     let mut seen = BTreeSet::new();
     loop {
         if seen.len() >= 64 || !seen.insert(id) {
@@ -226,7 +242,10 @@ fn value_in<'a>(system: &'a DesignSystem, mut id: &'a str, modes: &impl ModeSele
         let mode = modes.mode(&v.collection).unwrap_or(&c.default_mode);
         let x = v.values.get(mode).ok_or("Missing variable mode value")?;
         if let Some(alias) = x.get("alias").and_then(Value::as_str) {
-            let target = system.variables.get(alias).ok_or("Missing variable alias")?;
+            let target = system
+                .variables
+                .get(alias)
+                .ok_or("Missing variable alias")?;
             if target.kind != v.kind {
                 return Err("Variable alias type mismatch".into());
             }
@@ -311,7 +330,7 @@ pub fn valid_property(path: &str) -> bool {
             | "sizing.maxWidth"
             | "sizing.minHeight"
             | "sizing.maxHeight"
-    )         || indexed_field(path, "fills.", &["color", "opacity"], 16)
+    ) || indexed_field(path, "fills.", &["color", "opacity"], 16)
         || indexed_field(path, "strokes.", &["width"], 16)
         || stroke_color_path(path)
         || path
@@ -490,7 +509,9 @@ fn property_scopes(path: &str) -> Option<&'static [&'static str]> {
         return Some(STROKE_COLOR_SCOPES);
     }
     if path.starts_with("strokeWeights.")
-        || path.strip_prefix("strokes.").is_some_and(|rest| rest.ends_with(".width"))
+        || path
+            .strip_prefix("strokes.")
+            .is_some_and(|rest| rest.ends_with(".width"))
     {
         return Some(STROKE_FLOAT_SCOPES);
     }
@@ -596,7 +617,10 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
     Ok(())
 }
 fn valid_font_digest(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn is_sketch_layout_receipt_key(key: &str) -> bool {
@@ -612,7 +636,10 @@ fn is_sketch_layout_receipt_key(key: &str) -> bool {
 
 fn sketch_layout_receipt_only(node: &crate::scene::Node) -> bool {
     !node.bindings.is_empty()
-        && node.bindings.keys().all(|key| is_sketch_layout_receipt_key(key))
+        && node
+            .bindings
+            .keys()
+            .all(|key| is_sketch_layout_receipt_key(key))
         && node.style_refs.is_empty()
         && node.variable_modes.is_empty()
 }
@@ -661,9 +688,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         || (source.style.as_ref() != Some(name)
                             && !source.runs.values().any(|value| value == name))
                 })
-                || source.digest.as_ref().is_some_and(|digest| {
-                    !valid_font_digest(digest) || source.style.is_none()
-                })
+                || source
+                    .digest
+                    .as_ref()
+                    .is_some_and(|digest| !valid_font_digest(digest) || source.style.is_none())
                 || source.run_digests.len() > source.runs.len()
                 || source.run_digests.iter().any(|(index, digest)| {
                     !source.runs.contains_key(index) || !valid_font_digest(digest)
@@ -703,7 +731,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         if id.is_empty()
             || v.name.len() > 512
             || v.values.len() != c.modes.len()
-            || !matches!(v.kind.as_str(), "color" | "number" | "boolean" | "string" | "timing" | "easing")
+            || !matches!(
+                v.kind.as_str(),
+                "color" | "number" | "boolean" | "string" | "timing" | "easing"
+            )
             || !scopes_valid(&v.kind, v.scopes.as_deref())
             || !valid_variable_description(&v.description)
             || !valid_variable_code(&v.code_syntax.web)
@@ -722,7 +753,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     .is_some_and(|c| crate::color::pixel(doc.color_management, c, 1.).is_ok()),
                 "number" => x.as_f64().is_some_and(|v| v.is_finite() && v.abs() <= 1e7),
                 "timing" => x.as_f64().is_some_and(|v| (0. ..=1e7).contains(&v)),
-                "easing" => x.as_str().is_some_and(crate::prototype::valid_variable_easing),
+                "easing" => x
+                    .as_str()
+                    .is_some_and(crate::prototype::valid_variable_easing),
                 "boolean" => x.is_boolean(),
                 _ => x.as_str().is_some_and(|s| s.len() <= 100000),
             };
@@ -732,16 +765,19 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         }
     }
     for style in s.styles.values() {
-        if style.sketch_corners.as_ref().is_some_and(|corners|
-            doc.schema_version < 38 || style.kind != "paint" || !corners.valid())
-        {
+        if style.sketch_corners.as_ref().is_some_and(|corners| {
+            doc.schema_version < 38 || style.kind != "paint" || !corners.valid()
+        }) {
             return Err("Invalid Sketch corners on shared style".into());
         }
         match style.kind.as_str() {
             "paint" => {
                 let paints: Vec<crate::scene::Paint> =
                     serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
-                for paint in paints.iter().chain(style.strokes.iter().map(|stroke| &stroke.paint)) {
+                for paint in paints
+                    .iter()
+                    .chain(style.strokes.iter().map(|stroke| &stroke.paint))
+                {
                     paint.validate_video_fill(doc.schema_version)?;
                     crate::mesh_gradient::validate_paint_mesh(paint, doc.color_management)?;
                 }
@@ -873,9 +909,21 @@ pub(crate) fn resolve_node(
     // validation. Check them even when an explicit value masks their result.
     validate_node(s, n)?;
     if !n.sketch_layer_style_overridden
-        && !["fills", "radii", "smoothing", "autoCorners", "cornerStyle", "cornerStyles"].iter().any(|field| overridden(field))
-        && let Some(corners) = n.style_refs.get("fills")
-            .and_then(|id| s.styles.get(id)).and_then(|style| style.sketch_corners.as_ref())
+        && ![
+            "fills",
+            "radii",
+            "smoothing",
+            "autoCorners",
+            "cornerStyle",
+            "cornerStyles",
+        ]
+        .iter()
+        .any(|field| overridden(field))
+        && let Some(corners) = n
+            .style_refs
+            .get("fills")
+            .and_then(|id| s.styles.get(id))
+            .and_then(|style| style.sketch_corners.as_ref())
     {
         corners.apply(n);
     }
@@ -922,13 +970,14 @@ pub(crate) fn resolve_node(
             if field == "textStyle"
                 && let Some(local) = &n.text_style
             {
-                if shared
+                let exclude_alignment = shared
                     .value
                     .get("includeAlignment")
                     .and_then(Value::as_bool)
-                    == Some(false)
-                {
+                    == Some(false);
+                if exclude_alignment {
                     value["align"] = Value::String(local.align.clone());
+                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
                 }
                 if s.sketch_containers
                     .get("sharedStyleFidelity")
@@ -937,8 +986,18 @@ pub(crate) fn resolve_node(
                 {
                     value["wrap"] = Value::Bool(local.wrap);
                     value["lineBoxBaseline"] = Value::String(local.line_box_baseline.clone());
-                    value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
-                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
+                    if shared.value.get("lineHeightAuto").and_then(Value::as_bool) != Some(false) {
+                        value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
+                    }
+                    if exclude_alignment
+                        || shared
+                            .value
+                            .get("verticalAlign")
+                            .and_then(Value::as_str)
+                            .is_none_or(|v| v == "top")
+                    {
+                        value["verticalAlign"] = Value::String(local.vertical_align.clone());
+                    }
                 }
             }
             json[field] = value;
@@ -1135,7 +1194,9 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
 pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
     validate(doc)?;
     let contexts = node_mode_contexts(doc)?;
-    let sketch_metadata = doc.design_system.as_ref()
+    let sketch_metadata = doc
+        .design_system
+        .as_ref()
         .and_then(|system| system.sketch_containers.get("nodeMetadata"));
     let mut boolean_resizes = Vec::new();
     for n in doc
@@ -1178,7 +1239,9 @@ mod mode_scope_tests {
         assert!(valid_property("radii.0") && valid_property("radii.3"));
         assert!(!valid_property("radii.4") && !valid_property("strokes.16.width"));
         assert!(valid_property("strokes.0.width") && valid_property("strokes.15.width"));
-        assert!(valid_property("strokes.0.paint.color") && !valid_property("strokes.16.paint.color"));
+        assert!(
+            valid_property("strokes.0.paint.color") && !valid_property("strokes.16.paint.color")
+        );
         assert_eq!(binding_kind("strokes.0.paint.color"), Some("color"));
         assert!(binding_accepts("text", "number") && binding_accepts("text", "string"));
         assert!(!binding_accepts("width", "timing") && !binding_accepts("width", "easing"));
@@ -1253,8 +1316,17 @@ mod mode_scope_tests {
         .unwrap();
         validate(&doc).unwrap();
         let again = serde_json::to_value(&doc.design_system).unwrap();
-        assert_eq!(again["fontSources"]["text"]["digest"], "45dc28c425c3ee2237440bf9cb926753c5aa3b5c");
-        doc.design_system.as_mut().unwrap().font_sources.get_mut("text").unwrap().digest = Some("Poppins".into());
+        assert_eq!(
+            again["fontSources"]["text"]["digest"],
+            "45dc28c425c3ee2237440bf9cb926753c5aa3b5c"
+        );
+        doc.design_system
+            .as_mut()
+            .unwrap()
+            .font_sources
+            .get_mut("text")
+            .unwrap()
+            .digest = Some("Poppins".into());
         assert!(validate(&doc).is_err());
     }
     #[test]
@@ -1346,15 +1418,24 @@ mod mode_scope_tests {
         assert_eq!(doc.nodes["frame"].strokes[0].paint.color, "#112233");
         doc.nodes.get_mut("label").unwrap().variable_modes.clear();
         doc.nodes.get_mut("frame").unwrap().variable_modes.clear();
-        doc.design_system.as_mut().unwrap().active_modes.insert("theme".into(), "Mode 1".into());
+        doc.design_system
+            .as_mut()
+            .unwrap()
+            .active_modes
+            .insert("theme".into(), "Mode 1".into());
         resolve(&mut doc).unwrap();
         assert_eq!(doc.nodes["label"].text, "42.50");
         assert_eq!(doc.nodes["frame"].strokes[0].paint.color, "#ffffff");
         assert_eq!(doc.nodes["label"].bindings["text"], "gap");
-        assert_eq!(doc.nodes["frame"].bindings["strokes.0.paint.color"], "accent");
+        assert_eq!(
+            doc.nodes["frame"].bindings["strokes.0.paint.color"],
+            "accent"
+        );
         let opened = crate::binfmt::decode(&crate::binfmt::encode(&doc)).unwrap();
         assert_eq!(
-            opened.design_system.as_ref().unwrap().variables["accent"].scopes.as_deref(),
+            opened.design_system.as_ref().unwrap().variables["accent"]
+                .scopes
+                .as_deref(),
             Some(["STROKE_COLOR".to_string()].as_slice())
         );
         assert_eq!(opened.nodes["label"].bindings["text"], "gap");

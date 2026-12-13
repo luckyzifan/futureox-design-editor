@@ -27,11 +27,7 @@ pub fn legacy_archive(value: &Value) -> Option<Result<&str, &'static str>> {
     })
 }
 
-fn read_archive(encoded: &str) -> Result<Plist, &'static str> {
-    if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
-        return Err("archived Sketch attributed string exceeds its byte limit");
-    }
-    let bytes = STANDARD.decode(encoded).map_err(|_| INVALID)?;
+fn read_archive_bytes(bytes: &[u8]) -> Result<Plist, &'static str> {
     if bytes.len() > MAX_BYTES || !bytes.starts_with(b"bplist00") {
         return Err(INVALID);
     }
@@ -55,6 +51,14 @@ fn read_archive(encoded: &str) -> Result<Plist, &'static str> {
         events.push(Ok(event));
     }
     Plist::from_events(events).map_err(|_| INVALID)
+}
+
+fn read_archive(encoded: &str) -> Result<Plist, &'static str> {
+    if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
+        return Err("archived Sketch attributed string exceeds its byte limit");
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| INVALID)?;
+    read_archive_bytes(&bytes)
 }
 
 struct Archive<'a> {
@@ -88,8 +92,8 @@ impl<'a> Archive<'a> {
         if matches!(self.class(object)?, "NSString" | "NSMutableString") {
             if let Some(s) = object
                 .get("NS.string")
-                .and_then(|v| self.get(v))?
-                .as_string()
+                .and_then(|v| self.get(v))
+                .and_then(Plist::as_string)
             {
                 return Some(s);
             }
@@ -199,21 +203,37 @@ impl<'a> Archive<'a> {
         if self.class(color)? != "NSColor" {
             return None;
         }
-        let (components, gray, srgb) = if let Some(raw) = color.get("NSComponents") {
-            let space = self
-                .get(color.get("NSCustomColorSpace")?)?
-                .as_dictionary()?;
-            // AppKit's sRGB archive provides exact straight components and a
-            // second, converted NSRGB fallback for older readers.
-            if self.class(space)? != "NSColorSpace" || space.get("NSID")?.as_signed_integer()? != 7
-            {
-                return None;
+        #[derive(Clone, Copy)]
+        enum ColorMode {
+            Srgb,
+            DisplayP3,
+            Gray,
+            GenericRgb,
+            AutoComponents,
+        }
+        let (components, mode) = if let Some(raw) = color.get("NSComponents") {
+            let nsid = color
+                .get("NSCustomColorSpace")
+                .and_then(|v| self.get(v))
+                .and_then(Plist::as_dictionary)
+                .filter(|space| self.class(space) == Some("NSColorSpace"))
+                .and_then(|space| space.get("NSID"))
+                .and_then(|v| self.get(v))
+                .and_then(Plist::as_signed_integer);
+            match nsid {
+                Some(7 | 12) => (raw, ColorMode::Srgb),
+                Some(11) => (raw, ColorMode::DisplayP3),
+                Some(3 | 8 | 9) => (raw, ColorMode::Gray),
+                _ => match (color.get("NSRGB"), color.get("NSWhite")) {
+                    (Some(rgb), _) => (rgb, ColorMode::GenericRgb),
+                    (None, Some(white)) => (white, ColorMode::Gray),
+                    _ => (raw, ColorMode::AutoComponents),
+                },
             }
-            (raw, false, true)
         } else {
             match (color.get("NSRGB"), color.get("NSWhite")) {
-                (Some(rgb), _) => (rgb, false, false),
-                (None, Some(white)) => (white, true, false),
+                (Some(rgb), _) => (rgb, ColorMode::GenericRgb),
+                (None, Some(white)) => (white, ColorMode::Gray),
                 _ => return None,
             }
         };
@@ -222,38 +242,55 @@ impl<'a> Archive<'a> {
             return None;
         }
         let raw = std::str::from_utf8(raw).ok()?.trim_end_matches('\0');
-        let mut parts = raw.split_ascii_whitespace();
-        let channel = |s: &str| {
-            s.parse::<f64>().ok().filter(|v| {
-                if srgb {
-                    v.is_finite()
-                } else {
-                    (0. ..=1.).contains(v)
+        let nums: Vec<f64> = raw
+            .split_ascii_whitespace()
+            .map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect::<Option<Vec<_>>>()?;
+        let allow_extended = matches!(mode, ColorMode::Srgb | ColorMode::DisplayP3);
+        let bounded = |v: f64| allow_extended || (0. ..=1.).contains(&v);
+        let (red, green, blue, alpha) = match mode {
+            ColorMode::Gray => match nums.as_slice() {
+                [w] if bounded(*w) => (*w, *w, *w, 1.),
+                [w, a] if bounded(*w) && (0. ..=1.).contains(a) => (*w, *w, *w, *a),
+                _ => return None,
+            },
+            ColorMode::AutoComponents => match nums.as_slice() {
+                [w] if (0. ..=1.).contains(w) => (*w, *w, *w, 1.),
+                [w, a] if (0. ..=1.).contains(w) && (0. ..=1.).contains(a) => (*w, *w, *w, *a),
+                [r, g, b] if [r, g, b].iter().all(|v| v.abs() <= 65504.) => {
+                    (r.clamp(0., 1.), g.clamp(0., 1.), b.clamp(0., 1.), 1.)
                 }
-            })
+                [r, g, b, a]
+                    if [r, g, b].iter().all(|v| v.abs() <= 65504.) && (0. ..=1.).contains(a) =>
+                {
+                    (r.clamp(0., 1.), g.clamp(0., 1.), b.clamp(0., 1.), *a)
+                }
+                _ => return None,
+            },
+            ColorMode::Srgb | ColorMode::DisplayP3 | ColorMode::GenericRgb => match nums.as_slice()
+            {
+                [r, g, b] if bounded(*r) && bounded(*g) && bounded(*b) => (*r, *g, *b, 1.),
+                [r, g, b, a]
+                    if bounded(*r) && bounded(*g) && bounded(*b) && (0. ..=1.).contains(a) =>
+                {
+                    (*r, *g, *b, *a)
+                }
+                _ => return None,
+            },
         };
-        let red = channel(parts.next()?)?;
-        let (green, blue) = if gray {
-            (red, red)
-        } else {
-            (channel(parts.next()?)?, channel(parts.next()?)?)
-        };
-        // Older NSColor omits alpha when opaque.
-        let alpha = match parts.next() {
-            Some(value) => value
-                .parse::<f64>()
-                .ok()
-                .filter(|v| (0. ..=1.).contains(v))?,
-            None => 1.,
-        };
-        if parts.next().is_some() {
-            return None;
-        }
         let mut rgba = json!({"red":red,"green":green,"blue":blue,"alpha":alpha});
-        if srgb {
-            let value = format!("color(srgb {red} {green} {blue} / {alpha})");
-            crate::color::parse(&value, Default::default()).ok()?;
-            rgba["archiveSrgb"] = json!(value);
+        match mode {
+            ColorMode::Srgb => {
+                let value = format!("color(srgb {red} {green} {blue} / {alpha})");
+                crate::color::parse(&value, Default::default()).ok()?;
+                rgba["archiveSrgb"] = json!(value);
+            }
+            ColorMode::DisplayP3 => {
+                let value = format!("color(display-p3 {red} {green} {blue} / {alpha})");
+                crate::color::parse(&value, Default::default()).ok()?;
+                rgba["archiveColor"] = json!(value);
+            }
+            _ => {}
         }
         Some(rgba)
     }
@@ -278,6 +315,7 @@ impl<'a> Archive<'a> {
         for (source, target) in [
             ("NSMinLineHeight", "minimumLineHeight"),
             ("NSMaxLineHeight", "maximumLineHeight"),
+            ("NSLineHeightMultiple", "lineHeightMultiple"),
             ("NSParagraphSpacing", "paragraphSpacing"),
             ("NSFirstLineHeadIndent", "firstLineHeadIndent"),
         ] {
@@ -309,6 +347,14 @@ impl<'a> Archive<'a> {
                 "NSStrikethrough" => value
                     .as_signed_integer()
                     .map(|v| ("strikethroughStyle", json!(v))),
+                "MSAttributedStringTextTransformAttribute" => value
+                    .as_signed_integer()
+                    .or_else(|| {
+                        value
+                            .as_unsigned_integer()
+                            .and_then(|u| i64::try_from(u).ok())
+                    })
+                    .map(|v| ("MSAttributedStringTextTransformAttribute", json!(v))),
                 _ => None,
             };
             if let Some((key, value)) = converted {
@@ -343,21 +389,45 @@ impl<'a> Archive<'a> {
         }
         let mut cached = vec![None; sets.len()];
         let mut bytes = self.data(info)?;
-        let mut start = 0_usize;
+        let mut raw_start = 0_usize;
+        let mut prev_end = 0_usize;
         let mut ranges = Vec::new();
         let mut unsupported = false;
-        let mut boundaries = text.graphemes(true).scan(0, |offset, grapheme| {
-            *offset += grapheme.encode_utf16().count();
-            Some(*offset)
-        });
+        let mut char_boundaries = vec![0_usize];
+        let mut utf16 = 0_usize;
+        for ch in text.chars() {
+            utf16 += ch.len_utf16();
+            char_boundaries.push(utf16);
+        }
+        let mut grapheme_boundaries = vec![0_usize];
+        let mut g_utf16 = 0_usize;
+        for grapheme in text.graphemes(true) {
+            g_utf16 += grapheme.encode_utf16().count();
+            grapheme_boundaries.push(g_utf16);
+        }
+        let snap_start = |pos: usize| -> usize {
+            match grapheme_boundaries.binary_search(&pos) {
+                Ok(i) => grapheme_boundaries[i],
+                Err(i) => grapheme_boundaries[i.saturating_sub(1)],
+            }
+        };
+        let snap_end = |pos: usize| -> usize {
+            match grapheme_boundaries.binary_search(&pos) {
+                Ok(i) => grapheme_boundaries[i],
+                Err(i) => grapheme_boundaries[i.min(grapheme_boundaries.len() - 1)],
+            }
+        };
         while !bytes.is_empty() {
             if ranges.len() >= MAX_RUNS {
                 return None;
             }
             let length = archive_index(&mut bytes)?;
             let index = archive_index(&mut bytes)?;
-            let end = start.checked_add(length)?;
-            if length == 0 || boundaries.by_ref().find(|offset| *offset >= end) != Some(end) {
+            let raw_end = raw_start.checked_add(length)?;
+            // Reject bisecting UTF-16 surrogate pairs (invalid scalar boundary),
+            // while snapping valid scalar boundaries inside multi-codepoint
+            // grapheme clusters (such as CRLF `\r\n`) onto grapheme boundaries.
+            if length == 0 || char_boundaries.binary_search(&raw_end).is_err() {
                 return None;
             }
             let slot = cached.get_mut(index)?;
@@ -366,10 +436,15 @@ impl<'a> Archive<'a> {
             }
             let (attributes, partial) = slot.as_ref()?;
             unsupported |= partial;
-            ranges.push(json!({"location":start,"length":length,"attributes":attributes}));
-            start = end;
+            let s = snap_start(raw_start).max(prev_end);
+            let e = snap_end(raw_end);
+            if s < e {
+                ranges.push(json!({"location":s,"length":e - s,"attributes":attributes}));
+                prev_end = e;
+            }
+            raw_start = raw_end;
         }
-        boundaries.next().is_none().then_some((ranges, unsupported))
+        (raw_start == utf16).then_some((ranges, unsupported))
     }
 }
 
@@ -440,10 +515,15 @@ pub(crate) fn decode_style_attributes(
     archive.attributes(value).map(|(attrs, _)| attrs)
 }
 
-/// Return modern-shaped attributes for keyed text archives. Unknown layouts
-/// preserve the string and are diagnosed by callers.
-pub fn decode(encoded: &str) -> Result<Value, &'static str> {
-    let plist = read_archive(encoded)?;
+/// Decode raw `bplist00` `NSKeyedArchiver` attributed-string bytes (used by
+/// both base64-encoded Sketch 43–52 archives and nested `NSData` in Sketch `<43`
+/// SQLite documents).
+pub fn decode_bytes(bytes: &[u8]) -> Result<Value, &'static str> {
+    let plist = read_archive_bytes(bytes)?;
+    decode_plist(&plist)
+}
+
+fn decode_plist(plist: &Plist) -> Result<Value, &'static str> {
     let dictionary = plist.as_dictionary().ok_or(INVALID)?;
     if dictionary.get("$archiver").and_then(Plist::as_string) != Some("NSKeyedArchiver") {
         return Err(INVALID);
@@ -462,4 +542,11 @@ pub fn decode(encoded: &str) -> Result<Value, &'static str> {
         .and_then(Plist::as_dictionary)
         .ok_or(INVALID)?;
     decode_in_objects(objects, root).ok_or(INVALID)
+}
+
+/// Return modern-shaped attributes for keyed text archives. Unknown layouts
+/// preserve the string and are diagnosed by callers.
+pub fn decode(encoded: &str) -> Result<Value, &'static str> {
+    let plist = read_archive(encoded)?;
+    decode_plist(&plist)
 }
