@@ -16,6 +16,7 @@ import { SelectionCommandError, containerContentBounds, directChildInParent, low
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
 import type { SketchDistributionRequest } from './sketch-distribution'
+import { sketchLayerPreference } from './sketch-layer-preference'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
@@ -138,6 +139,7 @@ import {
   kernelHitWorld,
   kernelFillWorld,
   kernelLayout,
+  kernelPrepareVectorOffset,
   pageLimitedEditIds,
   booleanPoseUnchanged,
   invalidateGeometry,
@@ -4050,6 +4052,11 @@ export class Editor {
       }
       const pixels = plan.pixelPatches
       if (prompt && pixels) {
+        // Settings > Layers owns the distribution policy; a document or caller
+        // never supplies it. Only an explicit "Ask Every Time" opens the dialog.
+        const policy = sketchLayerPreference.getSnapshot().distributionPolicy
+        if (policy === 'subpixels') return commit(plan.patches)
+        if (policy === 'pixels') return commit(pixels)
         const ids = [...selection]
         const current = () => !this.disposed && ownsDocument() && !this.state.busy && !this.interactionActive &&
           this.state.page === page && this.state.selection.length === ids.length &&
@@ -4057,9 +4064,10 @@ export class Editor {
         let settled = false
         prompt({
           isCurrent: () => !settled && current(),
-          apply: choice => {
+          apply: (choice, remember) => {
             if (settled || !current()) return
             settled = true
+            if (remember) sketchLayerPreference.set({ distributionPolicy: choice })
             commit(choice === 'pixels' ? pixels : plan.patches, current)
           },
           cancel: () => { settled = true },
@@ -4491,6 +4499,73 @@ export class Editor {
       if (current()) this.set({ busy: false })
     }
   }
+
+  /** Save the same round offset geometry the kernel paints in a live preview. */
+  bakePathOffset(id: string, offset: number, createNewLayer: boolean): boolean {
+    const { doc, page, selection } = this.state
+    if (this.disposed || this.state.busy || this.interactionActive ||
+        selection.length !== 1 || selection[0] !== id) return false
+    if (!Number.isFinite(offset) || Math.abs(offset) > 10000) {
+      this.notify('路径偏移距离无效')
+      return false
+    }
+    const source = doc.nodes[id], parents = this.parentMap(doc)
+    const parent = parents.get(id)
+    if (!source || !parent || !interactivePath(doc, page, id, false, parents).length ||
+        source.instanceOrigin || source.instance || source.component || source.componentSet ||
+        !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(source.kind)) {
+      this.notify('请选择可偏移的矢量图层')
+      return false
+    }
+    const en = interfacePreference.getSnapshot().locale === 'en'
+    const label = en ? 'Bake path offset' : '烘焙路径偏移'
+    try {
+      if (!offset) {
+        const result = this.change(label, draft => { delete draft.nodes[id].pathOffset }, [id])
+        if (result.status !== 'committed' && result.status !== 'unchanged') return false
+        this.set({ tool: 'select' })
+        return true
+      }
+      if (source.repeat || source.strokeWeights || source.strokes.some(stroke => stroke.sideWeights) ||
+          createNewLayer && (source.mask || source.maskChain)) return false
+      const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, false)
+      const baked = cloneValue(source)
+      baked.kind = 'vector'
+      baked.width = box.width
+      baked.height = box.height
+      baked.transform = multiply(source.transform, translate(box.x, box.y))
+      baked.vectorGeometry = geometry
+      baked.radii = [0, 0, 0, 0]
+      baked.smoothing = 0
+      delete baked.arc
+      delete baked.cornerRadius
+      delete baked.cornerStyle
+      delete baked.cornerStyles
+      delete baked.autoCorners
+      delete baked.network
+      delete baked.pathOffset
+      if (createNewLayer) {
+        baked.id = uid()
+        baked.name = copyName(source.name, en ? ' / Offset' : ' / 偏移')
+      }
+      const result = this.change(label, draft => {
+        draft.nodes[baked.id] = baked
+        if (createNewLayer) {
+          delete draft.nodes[id].pathOffset
+          const children = draft.nodes[parent]?.children ?? draft.pages.find(item => item.id === parent)?.children
+          if (!children || !children.includes(id)) throw new Error('原图层已移动')
+          children.splice(children.indexOf(id) + 1, 0, baked.id)
+        }
+      }, [baked.id])
+      if (result.status !== 'committed') return false
+      this.set({ tool: 'select' })
+      return true
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
+
   private runGeometry(payload: unknown): Promise<Point[][][]> {
     if (this.disposed) return Promise.reject(new GeometryCancelled())
     // One resident worker per engine: consecutive successful jobs reuse the
