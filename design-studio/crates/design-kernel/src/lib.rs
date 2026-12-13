@@ -477,6 +477,153 @@ pub fn hit_test_device(
     Ok(false)
 }
 
+/// Zero-JSON resident hit-test against a node already loaded inside `engine`,
+/// handling curved `text_path` outlines as well as standard primitives/vectors.
+pub fn hit_test_resident_device(
+    engine: &Engine,
+    node_id: &str,
+    point: math::Point,
+    matrix: math::Transform,
+    tolerance: f64,
+) -> Result<bool, String> {
+    let doc = engine
+        .doc
+        .as_deref()
+        .or(engine.source_doc.as_deref())
+        .ok_or_else(|| "Load document before resident hit-test".to_string())?;
+    let node = doc
+        .nodes
+        .get(node_id)
+        .ok_or_else(|| "Unknown node id for resident hit-test".to_string())?;
+    if node.text_path.is_some() {
+        validate_hit_device(point, matrix)?;
+        if !tolerance.is_finite() || !(0. ..=1000.).contains(&tolerance) {
+            return Err("Invalid text hit tolerance".into());
+        }
+        let path = engine.fonts.node_path_shared(node)?;
+        let cs = path.flatten_for_point(matrix, HIT_DEVICE_ERROR, point)?;
+        return Ok(path::winding(point, &cs) != 0 || near_contours(point, &cs, tolerance));
+    }
+    hit_test_device(node, point, matrix, tolerance)
+}
+
+/// Incremental UTF-8 byte-range splice on a resident `"text"` node, shifting
+/// UTF-16 `text_runs` offsets atomically and applying a single-node patch
+/// without re-uploading the full document JSON across the WASM boundary.
+pub fn patch_text_node_utf8(
+    engine: &mut Engine,
+    node_id: &str,
+    start_byte: usize,
+    end_byte: usize,
+    inserted: &str,
+) -> Result<crate::dirty_region::PatchDamage, String> {
+    let source = engine
+        .source_doc
+        .as_deref()
+        .ok_or_else(|| "Load document before text patch".to_string())?;
+    let mut node = source
+        .nodes
+        .get(node_id)
+        .ok_or_else(|| "Unknown text node id".to_string())?
+        .clone();
+    if node.kind != "text" {
+        return Err("Target node is not a text node".into());
+    }
+    if start_byte > end_byte
+        || end_byte > node.text.len()
+        || !node.text.is_char_boundary(start_byte)
+        || !node.text.is_char_boundary(end_byte)
+    {
+        return Err("Invalid UTF-8 byte range for text patch".into());
+    }
+    if !node.text_runs.is_empty() {
+        let old_u16_start = node.text[..start_byte].encode_utf16().count();
+        let old_u16_removed = node.text[start_byte..end_byte].encode_utf16().count();
+        let old_u16_end = old_u16_start + old_u16_removed;
+        let ins_u16 = inserted.encode_utf16().count();
+        let mut adjusted = crate::scene::ColdNodeVec::new();
+        let run_count = node.text_runs.len();
+        for (idx, mut run) in node.text_runs.into_iter().enumerate() {
+            if run.end < old_u16_start {
+                adjusted.push(run);
+            } else if run.end == old_u16_start {
+                if old_u16_removed == 0 && (idx + 1 == run_count || run.start < run.end) {
+                    run.end += ins_u16;
+                }
+                if run.start < run.end {
+                    adjusted.push(run);
+                }
+            } else if run.start >= old_u16_end {
+                run.start = run.start - old_u16_removed + ins_u16;
+                run.end = run.end - old_u16_removed + ins_u16;
+                if run.start < run.end {
+                    adjusted.push(run);
+                }
+            } else {
+                let new_start = run.start.min(old_u16_start);
+                let tail_kept = run.end.saturating_sub(old_u16_end);
+                let new_end = old_u16_start + ins_u16 + tail_kept;
+                if new_start < new_end {
+                    run.start = new_start;
+                    run.end = new_end;
+                    adjusted.push(run);
+                }
+            }
+        }
+        node.text_runs = adjusted;
+    }
+    node.text.replace_range(start_byte..end_byte, inserted);
+    node.derived_path = None;
+    crate::text_model::validate_node(&node)?;
+    let mut patch = editing::DocumentPatch::default();
+    patch.nodes.insert(node_id.to_owned(), Some(node));
+    engine.apply_document_patch_with_damage(&patch)
+}
+
+/// Zero-JSON batch interaction pose update consuming newline-delimited node IDs
+/// and a flat `[a, b, c, d, tx, ty, ...]` `f64` matrix slice.
+pub fn apply_interaction_transforms_slice(
+    engine: &mut Engine,
+    node_ids_newline: &str,
+    matrices: &[f64],
+) -> Result<bool, String> {
+    if matrices.len() % 6 != 0 {
+        return Err("Interaction matrix buffer length must be a multiple of 6".into());
+    }
+    let count = matrices.len() / 6;
+    if count > 4096 {
+        return Err("Interaction transforms exceed budget".into());
+    }
+    let ids: Vec<&str> = if node_ids_newline.is_empty() {
+        Vec::new()
+    } else {
+        node_ids_newline.split('\n').collect()
+    };
+    if ids.len() != count {
+        return Err("Interaction node id count does not match matrix count".into());
+    }
+    let mut map = std::collections::BTreeMap::new();
+    for (idx, id) in ids.into_iter().enumerate() {
+        if id.is_empty() || id.len() > 256 {
+            return Err("Invalid interaction node id".into());
+        }
+        let base = idx * 6;
+        let m = [
+            matrices[base],
+            matrices[base + 1],
+            matrices[base + 2],
+            matrices[base + 3],
+            matrices[base + 4],
+            matrices[base + 5],
+        ];
+        if m.iter().any(|v| !v.is_finite()) {
+            return Err("Non-finite interaction transform value".into());
+        }
+        map.insert(id.to_owned(), math::Transform(m));
+    }
+    engine.apply_interaction_transforms(&map)
+}
+
 pub fn geometry(json: &str) -> Result<String, String> {
     #[derive(serde::Deserialize)]
     struct OperationPeek<'a> {
@@ -2592,6 +2739,79 @@ mod wasm {
                 .map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&serde_json::json!({"bounds":bounds,"hit":path::winding(point,&cs)!=0||near_contours(point,&cs,tolerance)})).map_err(|e|JsValue::from_str(&format!("{e}")))
         }
+        pub fn text_hit_device_f64(
+            &self,
+            node: &str,
+            m0: f64,
+            m1: f64,
+            m2: f64,
+            m3: f64,
+            m4: f64,
+            m5: f64,
+            x: f64,
+            y: f64,
+            tolerance: f64,
+        ) -> Result<bool, JsValue> {
+            let node: scene::Node =
+                serde_json::from_str(node).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+            let matrix = math::Transform([m0, m1, m2, m3, m4, m5]);
+            let point = math::Point::new(x, y);
+            validate_hit_device(point, matrix).map_err(|e| JsValue::from_str(&e))?;
+            if !tolerance.is_finite() || !(0. ..=1000.).contains(&tolerance) {
+                return Err(JsValue::from_str("Invalid text hit tolerance"));
+            }
+            let path = self
+                .inner
+                .fonts
+                .node_path_shared(&node)
+                .map_err(|e| JsValue::from_str(&e))?;
+            let cs = path
+                .flatten_for_point(matrix, HIT_DEVICE_ERROR, point)
+                .map_err(|e| JsValue::from_str(&e))?;
+            Ok(path::winding(point, &cs) != 0 || near_contours(point, &cs, tolerance))
+        }
+        pub fn hit_test_resident_f64(
+            &self,
+            node_id: &str,
+            m0: f64,
+            m1: f64,
+            m2: f64,
+            m3: f64,
+            m4: f64,
+            m5: f64,
+            x: f64,
+            y: f64,
+            tolerance: f64,
+        ) -> Result<bool, JsValue> {
+            hit_test_resident_device(
+                &self.inner,
+                node_id,
+                math::Point::new(x, y),
+                math::Transform([m0, m1, m2, m3, m4, m5]),
+                tolerance,
+            )
+            .map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn patch_node_text_utf8(
+            &mut self,
+            node_id: &str,
+            start_byte: usize,
+            end_byte: usize,
+            inserted: &str,
+        ) -> Result<String, JsValue> {
+            let damage =
+                patch_text_node_utf8(&mut self.inner, node_id, start_byte, end_byte, inserted)
+                    .map_err(|e| JsValue::from_str(&e))?;
+            serde_json::to_string(&damage).map_err(|e| JsValue::from_str(&format!("{e}")))
+        }
+        pub fn apply_interaction_transforms_f64(
+            &mut self,
+            node_ids_newline: &str,
+            matrices: &[f64],
+        ) -> Result<bool, JsValue> {
+            apply_interaction_transforms_slice(&mut self.inner, node_ids_newline, matrices)
+                .map_err(|e| JsValue::from_str(&e))
+        }
         pub fn text_layout(&self, node: &str) -> Result<String, JsValue> {
             let node: scene::Node =
                 serde_json::from_str(node).map_err(|e| JsValue::from_str(&format!("{e}")))?;
@@ -3170,6 +3390,48 @@ mod wasm {
             serde_json::from_str(matrix).map_err(|e| JsValue::from_str(&format!("{e}")))?;
         hit_test_fill_device(&node, math::Point::new(x, y), matrix)
             .map_err(|e| JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
+    pub fn hit_test_device_f64(
+        json: &str,
+        m0: f64,
+        m1: f64,
+        m2: f64,
+        m3: f64,
+        m4: f64,
+        m5: f64,
+        x: f64,
+        y: f64,
+        tolerance: f64,
+    ) -> Result<bool, JsValue> {
+        let node = serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        hit_test_device(
+            &node,
+            math::Point::new(x, y),
+            math::Transform([m0, m1, m2, m3, m4, m5]),
+            tolerance,
+        )
+        .map_err(|e| JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
+    pub fn hit_test_fill_device_f64(
+        json: &str,
+        m0: f64,
+        m1: f64,
+        m2: f64,
+        m3: f64,
+        m4: f64,
+        m5: f64,
+        x: f64,
+        y: f64,
+    ) -> Result<bool, JsValue> {
+        let node = serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        hit_test_fill_device(
+            &node,
+            math::Point::new(x, y),
+            math::Transform([m0, m1, m2, m3, m4, m5]),
+        )
+        .map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn hit_test_json(json: &str, x: f64, y: f64, tolerance: f64) -> Result<bool, JsValue> {
@@ -4445,5 +4707,75 @@ mod open_path_stroke_regression_2684 {
             assert!(((max_x - min_x) - 100.).abs() < 0.5, "{align} outline width={}", max_x - min_x);
             assert!(((max_y - min_y) - 10.).abs() < 0.5, "{align} outline height={}", max_y - min_y);
         }
+    }
+
+    #[test]
+    fn binary_hit_test_resident_and_incremental_text_patch_utf8_preserve_runs_and_fail_closed() {
+        let doc = json!({
+            "schemaVersion": 28,
+            "id": "phase1-abi",
+            "name": "phase1-abi",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["rect", "txt"]}],
+            "nodes": {
+                "rect": {
+                    "id": "rect",
+                    "kind": "rectangle",
+                    "width": 40,
+                    "height": 30,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 20.0],
+                    "fills": [{"kind": "solid", "color": "#3366ff"}]
+                },
+                "txt": {
+                    "id": "txt",
+                    "kind": "text",
+                    "width": 120,
+                    "height": 40,
+                    "text": "Hello 世界",
+                    "textRuns": [
+                        {"start": 0, "end": 6, "fontWeight": 700},
+                        {"start": 6, "end": 8, "italic": true}
+                    ],
+                    "fills": [{"kind": "solid", "color": "#111111"}]
+                }
+            }
+        });
+        let mut engine = Engine::new();
+        engine.load_font(include_bytes!("../tests/RobotoMono-Regular.ttf")).unwrap();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.resolve_layout().unwrap();
+
+        // Resident hit-test hits inside [10..50, 20..50] and misses outside without JSON node roundtrip.
+        let m = math::Transform([1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+        assert!(hit_test_resident_device(&engine, "rect", math::Point::new(25.0, 35.0), m, 2.0).unwrap());
+        assert!(!hit_test_resident_device(&engine, "rect", math::Point::new(80.0, 35.0), m, 2.0).unwrap());
+
+        // Batch f64 slice pose update moves "rect" to (100, 200) without JSON serialization.
+        assert!(
+            apply_interaction_transforms_slice(
+                &mut engine,
+                "rect",
+                &[1.0, 0.0, 0.0, 1.0, 100.0, 200.0],
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            engine.source_doc.as_ref().unwrap().nodes["rect"].transform.0[4],
+            100.0
+        );
+        assert!(apply_interaction_transforms_slice(&mut engine, "rect", &[1.0, 2.0]).is_err());
+
+        // Incremental UTF-8 text splice ("Hello " -> "Hi 🚀 ", 6 bytes replaced by "Hi 🚀 " = 8 UTF-8 bytes, 6 UTF-16 units -> 6 UTF-16 units).
+        // Let's also test changing UTF-16 length ("Hi 🚀✨ " = 7 UTF-16 code units, +1 UTF-16 shift on trailing CJK run!).
+        patch_text_node_utf8(&mut engine, "txt", 0, 6, "Hi 🚀✨ ").unwrap();
+        let updated = &engine.source_doc.as_ref().unwrap().nodes["txt"];
+        assert_eq!(updated.text, "Hi 🚀✨ 世界");
+        assert_eq!(updated.text_runs.len(), 2);
+        assert_eq!((updated.text_runs[0].start, updated.text_runs[0].end), (0, 7));
+        assert_eq!((updated.text_runs[1].start, updated.text_runs[1].end), (7, 9));
+
+        // Mid-codepoint invalid UTF-8 byte boundary fails closed without mutating text.
+        let emoji_mid = "Hi ".len() + 1;
+        assert!(patch_text_node_utf8(&mut engine, "txt", emoji_mid, emoji_mid + 1, "x").is_err());
+        assert_eq!(engine.source_doc.as_ref().unwrap().nodes["txt"].text, "Hi 🚀✨ 世界");
     }
 }

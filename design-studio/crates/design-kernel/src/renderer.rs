@@ -1041,7 +1041,7 @@ impl ExactViewportKey {
 }
 
 pub struct Engine {
-    source_doc: Option<SharedDocument>,
+    pub(crate) source_doc: Option<SharedDocument>,
     source_doc_bytes: Option<usize>,
     // Exact count from the last successful generic retained patch, for this
     // unchanged authored source only. This is NOT fast-lane eligibility:

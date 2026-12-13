@@ -479,6 +479,152 @@ extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
 #endif
 }
 
+extern "C" void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    size_t pixel_count,
+    float opacity
+) {
+    if (dst_f32x4 == nullptr || src_f32x4 == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t op_v = vdupq_n_f32(opacity);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4_t s = vmulq_f32(vld1q_f32(sp), op_v);
+        const float sa = vgetq_lane_f32(s, 3);
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (dp[3] <= 0.0f) {
+            vst1q_f32(dp, s);
+            continue;
+        }
+        const float32x4_t d = vld1q_f32(dp);
+        const float32x4_t inv = vdupq_n_f32(1.0f - sa);
+        vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    const __m128 op_v = _mm_set1_ps(opacity);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const __m128 s = _mm_mul_ps(_mm_loadu_ps(sp), op_v);
+        const float sa = sp[3] * opacity;
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (dp[3] <= 0.0f) {
+            _mm_storeu_ps(dp, s);
+            continue;
+        }
+        const __m128 d = _mm_loadu_ps(dp);
+        const __m128 inv = _mm_set1_ps(1.0f - sa);
+        _mm_storeu_ps(dp, _mm_add_ps(s, _mm_mul_ps(d, inv)));
+    }
+#else
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float s0 = sp[0] * opacity;
+        const float s1 = sp[1] * opacity;
+        const float s2 = sp[2] * opacity;
+        const float sa = sp[3] * opacity;
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (dp[3] <= 0.0f) {
+            dp[0] = s0;
+            dp[1] = s1;
+            dp[2] = s2;
+            dp[3] = sa;
+            continue;
+        }
+        const float inv = 1.0f - sa;
+        dp[0] = s0 + dp[0] * inv;
+        dp[1] = s1 + dp[1] * inv;
+        dp[2] = s2 + dp[2] * inv;
+        dp[3] = sa + dp[3] * inv;
+    }
+#endif
+}
+
+extern "C" void futureox_cpp_simd_composite_over_normal_masked_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    const float* masks_f32,
+    size_t pixel_count,
+    float opacity
+) {
+    if (dst_f32x4 == nullptr || src_f32x4 == nullptr || masks_f32 == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float alpha = opacity * masks_f32[i];
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4_t s = vmulq_n_f32(vld1q_f32(sp), alpha);
+        const float sa = vgetq_lane_f32(s, 3);
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (dp[3] <= 0.0f) {
+            vst1q_f32(dp, s);
+            continue;
+        }
+        const float32x4_t d = vld1q_f32(dp);
+        const float32x4_t inv = vdupq_n_f32(1.0f - sa);
+        vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float alpha = opacity * masks_f32[i];
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const __m128 s = _mm_mul_ps(_mm_loadu_ps(sp), _mm_set1_ps(alpha));
+        const float sa = sp[3] * alpha;
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (dp[3] <= 0.0f) {
+            _mm_storeu_ps(dp, s);
+            continue;
+        }
+        const __m128 d = _mm_loadu_ps(dp);
+        const __m128 inv = _mm_set1_ps(1.0f - sa);
+        _mm_storeu_ps(dp, _mm_add_ps(s, _mm_mul_ps(d, inv)));
+    }
+#else
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float alpha = opacity * masks_f32[i];
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float s0 = sp[0] * alpha;
+        const float s1 = sp[1] * alpha;
+        const float s2 = sp[2] * alpha;
+        const float sa = sp[3] * alpha;
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (dp[3] <= 0.0f) {
+            dp[0] = s0;
+            dp[1] = s1;
+            dp[2] = s2;
+            dp[3] = sa;
+            continue;
+        }
+        const float inv = 1.0f - sa;
+        dp[0] = s0 + dp[0] * inv;
+        dp[1] = s1 + dp[1] * inv;
+        dp[2] = s2 + dp[2] * inv;
+        dp[3] = sa + dp[3] * inv;
+    }
+#endif
+}
+
 extern "C" void futureox_cpp_simd_scale_f32x4(
     float* pixels_f32x4,
     size_t pixel_count,

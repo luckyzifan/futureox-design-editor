@@ -24,6 +24,19 @@ unsafe extern "C" {
         src_f32x4: *const f32,
         pixel_count: usize,
     );
+    fn futureox_cpp_simd_composite_over_normal_opacity_f32x4(
+        dst_f32x4: *mut f32,
+        src_f32x4: *const f32,
+        pixel_count: usize,
+        opacity: f32,
+    );
+    fn futureox_cpp_simd_composite_over_normal_masked_f32x4(
+        dst_f32x4: *mut f32,
+        src_f32x4: *const f32,
+        masks_f32: *const f32,
+        pixel_count: usize,
+        opacity: f32,
+    );
     fn futureox_cpp_simd_scale_f32x4(pixels_f32x4: *mut f32, pixel_count: usize, factor: f32);
     fn futureox_cpp_simd_color_matrix_3x3_f32x4(
         pixels_f32x4: *mut f32,
@@ -122,6 +135,60 @@ pub fn scalar_composite_over_normal_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]]
     }
 }
 
+/// Scalar reference for `composite_over_normal_opacity_f32x4`.
+pub fn scalar_composite_over_normal_opacity_f32x4(
+    dst: &mut [[f32; 4]],
+    src: &[[f32; 4]],
+    opacity: f32,
+) {
+    let count = dst.len().min(src.len());
+    for (d, s) in dst[..count].iter_mut().zip(&src[..count]) {
+        let sp = [s[0] * opacity, s[1] * opacity, s[2] * opacity, s[3] * opacity];
+        if sp[3] <= 0.0 {
+            continue;
+        }
+        if d[3] <= 0.0 {
+            *d = sp;
+            continue;
+        }
+        let inv = 1.0 - sp[3];
+        *d = [
+            sp[0] + d[0] * inv,
+            sp[1] + d[1] * inv,
+            sp[2] + d[2] * inv,
+            sp[3] + d[3] * inv,
+        ];
+    }
+}
+
+/// Scalar reference for `composite_over_normal_masked_f32x4`.
+pub fn scalar_composite_over_normal_masked_f32x4(
+    dst: &mut [[f32; 4]],
+    src: &[[f32; 4]],
+    masks: &[f32],
+    opacity: f32,
+) {
+    let count = dst.len().min(src.len()).min(masks.len());
+    for ((d, s), &m) in dst[..count].iter_mut().zip(&src[..count]).zip(&masks[..count]) {
+        let alpha = opacity * m;
+        let sp = [s[0] * alpha, s[1] * alpha, s[2] * alpha, s[3] * alpha];
+        if sp[3] <= 0.0 {
+            continue;
+        }
+        if d[3] <= 0.0 {
+            *d = sp;
+            continue;
+        }
+        let inv = 1.0 - sp[3];
+        *d = [
+            sp[0] + d[0] * inv,
+            sp[1] + d[1] * inv,
+            sp[2] + d[2] * inv,
+            sp[3] + d[3] * inv,
+        ];
+    }
+}
+
 /// Scalar reference for `scale_f32x4`.
 pub fn scalar_scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
     for px in pixels {
@@ -178,6 +245,59 @@ mod wasm_pixel_simd {
             // SAFETY: `s` and `d` are valid 16-byte `[f32; 4]` values.
             unsafe {
                 let sv = v128_load(s.as_ptr().cast());
+                let dv = v128_load(d.as_ptr().cast());
+                let out = f32x4_add(sv, f32x4_mul(dv, f32x4_splat(1.0 - sa)));
+                v128_store(d.as_mut_ptr().cast(), out);
+            }
+        }
+    }
+
+    pub fn composite_over_normal_opacity_f32x4(
+        dst: &mut [[f32; 4]],
+        src: &[[f32; 4]],
+        opacity: f32,
+    ) {
+        let count = dst.len().min(src.len());
+        let op_v = f32x4_splat(opacity);
+        for (d, s) in dst[..count].iter_mut().zip(&src[..count]) {
+            let sa = s[3] * opacity;
+            if sa <= 0.0 {
+                continue;
+            }
+            // SAFETY: `s` and `d` are valid 16-byte `[f32; 4]` values.
+            unsafe {
+                let sv = f32x4_mul(v128_load(s.as_ptr().cast()), op_v);
+                if d[3] <= 0.0 {
+                    v128_store(d.as_mut_ptr().cast(), sv);
+                    continue;
+                }
+                let dv = v128_load(d.as_ptr().cast());
+                let out = f32x4_add(sv, f32x4_mul(dv, f32x4_splat(1.0 - sa)));
+                v128_store(d.as_mut_ptr().cast(), out);
+            }
+        }
+    }
+
+    pub fn composite_over_normal_masked_f32x4(
+        dst: &mut [[f32; 4]],
+        src: &[[f32; 4]],
+        masks: &[f32],
+        opacity: f32,
+    ) {
+        let count = dst.len().min(src.len()).min(masks.len());
+        for ((d, s), &m) in dst[..count].iter_mut().zip(&src[..count]).zip(&masks[..count]) {
+            let alpha = opacity * m;
+            let sa = s[3] * alpha;
+            if sa <= 0.0 {
+                continue;
+            }
+            // SAFETY: `s` and `d` are valid 16-byte `[f32; 4]` values.
+            unsafe {
+                let sv = f32x4_mul(v128_load(s.as_ptr().cast()), f32x4_splat(alpha));
+                if d[3] <= 0.0 {
+                    v128_store(d.as_mut_ptr().cast(), sv);
+                    continue;
+                }
                 let dv = v128_load(d.as_ptr().cast());
                 let out = f32x4_add(sv, f32x4_mul(dv, f32x4_splat(1.0 - sa)));
                 v128_store(d.as_mut_ptr().cast(), out);
@@ -321,6 +441,94 @@ pub fn composite_over_normal_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
     scalar_composite_over_normal_f32x4(&mut dst[..count], &src[..count]);
 }
 
+/// Vectorized premultiplied Porter-Duff Source-Over scanline with uniform layer `opacity`.
+#[inline]
+pub fn composite_over_normal_opacity_f32x4(
+    dst: &mut [[f32; 4]],
+    src: &[[f32; 4]],
+    opacity: f32,
+) {
+    let count = dst.len().min(src.len());
+    if count == 0 {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if count >= 8 {
+            // SAFETY: `dst` and `src` are disjoint slices of at least `count` `[f32; 4]` elements.
+            unsafe {
+                futureox_cpp_simd_composite_over_normal_opacity_f32x4(
+                    dst.as_mut_ptr().cast(),
+                    src.as_ptr().cast(),
+                    count,
+                    opacity,
+                );
+            }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if count >= 4 {
+            wasm_pixel_simd::composite_over_normal_opacity_f32x4(
+                &mut dst[..count],
+                &src[..count],
+                opacity,
+            );
+            return;
+        }
+    }
+    scalar_composite_over_normal_opacity_f32x4(&mut dst[..count], &src[..count], opacity);
+}
+
+/// Vectorized premultiplied Porter-Duff Source-Over scanline with per-pixel `masks`.
+#[inline]
+pub fn composite_over_normal_masked_f32x4(
+    dst: &mut [[f32; 4]],
+    src: &[[f32; 4]],
+    masks: &[f32],
+    opacity: f32,
+) {
+    let count = dst.len().min(src.len()).min(masks.len());
+    if count == 0 {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if count >= 8 {
+            // SAFETY: `dst`, `src`, and `masks` are valid for `count` elements.
+            unsafe {
+                futureox_cpp_simd_composite_over_normal_masked_f32x4(
+                    dst.as_mut_ptr().cast(),
+                    src.as_ptr().cast(),
+                    masks.as_ptr(),
+                    count,
+                    opacity,
+                );
+            }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if count >= 4 {
+            wasm_pixel_simd::composite_over_normal_masked_f32x4(
+                &mut dst[..count],
+                &src[..count],
+                &masks[..count],
+                opacity,
+            );
+            return;
+        }
+    }
+    scalar_composite_over_normal_masked_f32x4(
+        &mut dst[..count],
+        &src[..count],
+        &masks[..count],
+        opacity,
+    );
+}
+
 /// Vectorized uniform factor multiplication across `[[f32; 4]]` scanlines.
 #[inline]
 pub fn scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
@@ -422,6 +630,28 @@ pub fn straight_rgba8_to_pixels(src: &[u8], dst: &mut [Pixel]) {
 #[inline]
 pub fn composite_pixels_over_normal(dst: &mut [Pixel], src: &[Pixel]) {
     composite_over_normal_f32x4(pixels_as_f32x4_mut(dst), pixels_as_f32x4(src));
+}
+
+/// Zero-copy `Pixel` slice wrapper around `composite_over_normal_opacity_f32x4`.
+#[inline]
+pub fn composite_pixels_over_normal_opacity(dst: &mut [Pixel], src: &[Pixel], opacity: f32) {
+    composite_over_normal_opacity_f32x4(pixels_as_f32x4_mut(dst), pixels_as_f32x4(src), opacity);
+}
+
+/// Zero-copy `Pixel` slice wrapper around `composite_over_normal_masked_f32x4`.
+#[inline]
+pub fn composite_pixels_over_normal_masked(
+    dst: &mut [Pixel],
+    src: &[Pixel],
+    masks: &[f32],
+    opacity: f32,
+) {
+    composite_over_normal_masked_f32x4(
+        pixels_as_f32x4_mut(dst),
+        pixels_as_f32x4(src),
+        masks,
+        opacity,
+    );
 }
 
 /// Zero-copy `Pixel` slice wrapper around `scale_f32x4`.
@@ -562,5 +792,42 @@ mod tests {
         color_matrix_3x3_f32x4(&mut dst_simd, &srgb_to_p3);
         scalar_color_matrix_3x3_f32x4(&mut dst_scalar, &srgb_to_p3);
         assert_f32x4_bits_eq(&dst_simd, &dst_scalar, "color_matrix_3x3_f32x4");
+
+        // Translucent & masked normal compositing must match `over_mode(*dst, src.opacity(alpha), Normal)` to 0 ULP.
+        let masks: Vec<f32> = (0..src.len())
+            .map(|i| match i % 6 {
+                0 => 0.0,
+                1 => 1.0,
+                5 => -0.0,
+                _ => ((i * 7 + 3) % 23) as f32 / 23.0,
+            })
+            .collect();
+        for opacity in [0.0_f32, 0.375, 0.8125, 1.0] {
+            let mut op_simd = dst_simd.clone();
+            let mut op_oracle = dst_simd.clone();
+            composite_over_normal_opacity_f32x4(&mut op_simd, &src, opacity);
+            for (d, s) in op_oracle.iter_mut().zip(&src) {
+                *d = futureox_design_foundation::pixel::over_mode(
+                    Pixel(*d),
+                    Pixel(*s).opacity(opacity),
+                    futureox_design_foundation::pixel::BlendMode::Normal,
+                )
+                .0;
+            }
+            assert_f32x4_bits_eq(&op_simd, &op_oracle, "composite_over_normal_opacity_f32x4");
+
+            let mut m_simd = dst_simd.clone();
+            let mut m_oracle = dst_simd.clone();
+            composite_over_normal_masked_f32x4(&mut m_simd, &src, &masks, opacity);
+            for ((d, s), &m) in m_oracle.iter_mut().zip(&src).zip(&masks) {
+                *d = futureox_design_foundation::pixel::over_mode(
+                    Pixel(*d),
+                    Pixel(*s).opacity(opacity * m),
+                    futureox_design_foundation::pixel::BlendMode::Normal,
+                )
+                .0;
+            }
+            assert_f32x4_bits_eq(&m_simd, &m_oracle, "composite_over_normal_masked_f32x4");
+        }
     }
 }

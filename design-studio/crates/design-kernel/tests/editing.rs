@@ -107,3 +107,79 @@ fn renderer_patches_apply_to_author_input_and_match_a_fresh_full_load() {
         fresh.render(&options).unwrap()
     );
 }
+
+#[test]
+fn binary_hit_test_batch_pose_and_incremental_utf8_text_patch_match_full_load() {
+    use futureox_design_kernel::{
+        apply_interaction_transforms_slice, hit_test_resident_device, math, patch_text_node_utf8,
+    };
+    let doc = json!({
+        "schemaVersion": 28,
+        "id": "phase1-abi",
+        "name": "phase1-abi",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["rect", "txt"]}],
+        "nodes": {
+            "rect": {
+                "id": "rect",
+                "kind": "rectangle",
+                "width": 40,
+                "height": 30,
+                "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 20.0],
+                "fills": [{"kind": "solid", "color": "#3366ff"}]
+            },
+            "txt": {
+                "id": "txt",
+                "kind": "text",
+                "width": 160,
+                "height": 48,
+                "text": "Hello 世界",
+                "textRuns": [
+                    {"start": 0, "end": 6, "fontWeight": 700},
+                    {"start": 6, "end": 8, "italic": true}
+                ],
+                "fills": [{"kind": "solid", "color": "#111111"}]
+            }
+        }
+    });
+    let font = include_bytes!("RobotoMono-Regular.ttf");
+    let mut engine = futureox_design_kernel::Engine::new();
+    engine.load_font(font).unwrap();
+    engine.load_document(&doc.to_string()).unwrap();
+    let opts = serde_json::from_value(
+        json!({"pageId":"p","width":220,"height":80,"view":{"x":0,"y":0,"zoom":1}}),
+    )
+    .unwrap();
+    engine.render(&opts).unwrap();
+
+    let m = math::Transform([1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(hit_test_resident_device(&engine, "rect", math::Point::new(25.0, 35.0), m, 2.0).unwrap());
+    assert!(!hit_test_resident_device(&engine, "rect", math::Point::new(90.0, 35.0), m, 2.0).unwrap());
+
+    assert!(
+        apply_interaction_transforms_slice(
+            &mut engine,
+            "rect",
+            &[1.0, 0.0, 0.0, 1.0, 50.0, 20.0],
+        )
+        .unwrap()
+    );
+    let moved = math::Transform([1.0, 0.0, 0.0, 1.0, 50.0, 20.0]);
+    assert!(hit_test_resident_device(&engine, "rect", math::Point::new(65.0, 35.0), moved, 2.0).unwrap());
+    assert!(apply_interaction_transforms_slice(&mut engine, "rect", &[1.0, 2.0]).is_err());
+
+    patch_text_node_utf8(&mut engine, "txt", 0, 6, "Hi 🚀✨ ").unwrap();
+    let emoji_mid = "Hi ".len() + 1;
+    assert!(patch_text_node_utf8(&mut engine, "txt", emoji_mid, emoji_mid + 1, "x").is_err());
+
+    let mut expected_doc = doc;
+    expected_doc["nodes"]["rect"]["transform"] = json!([1.0, 0.0, 0.0, 1.0, 50.0, 20.0]);
+    expected_doc["nodes"]["txt"]["text"] = json!("Hi 🚀✨ 世界");
+    expected_doc["nodes"]["txt"]["textRuns"] = json!([
+        {"start": 0, "end": 7, "fontWeight": 700},
+        {"start": 7, "end": 9, "italic": true}
+    ]);
+    let mut oracle = futureox_design_kernel::Engine::new();
+    oracle.load_font(font).unwrap();
+    oracle.load_document(&expected_doc.to_string()).unwrap();
+    assert_eq!(engine.render(&opts).unwrap(), oracle.render(&opts).unwrap());
+}

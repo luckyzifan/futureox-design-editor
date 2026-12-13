@@ -1415,6 +1415,77 @@ export function kernelHit(n: DesignNode, p: Point, tolerance: number): boolean {
   if (!ready) return false
   return hit_test_json(hitNodeJson(n), p.x, p.y, Math.min(1000, tolerance))
 }
+type BinaryHitExports = {
+  hit_test_device_f64?: (
+    json: string,
+    m0: number,
+    m1: number,
+    m2: number,
+    m3: number,
+    m4: number,
+    m5: number,
+    x: number,
+    y: number,
+    tolerance: number,
+  ) => boolean
+  hit_test_fill_device_f64?: (
+    json: string,
+    m0: number,
+    m1: number,
+    m2: number,
+    m3: number,
+    m4: number,
+    m5: number,
+    x: number,
+    y: number,
+  ) => boolean
+}
+
+type BinaryVectorEngine = VectorEngine & {
+  text_hit_device_f64?: (
+    node: string,
+    m0: number,
+    m1: number,
+    m2: number,
+    m3: number,
+    m4: number,
+    m5: number,
+    x: number,
+    y: number,
+    tolerance: number,
+  ) => boolean
+  patch_node_text_utf8?: (
+    nodeId: string,
+    startByte: number,
+    endByte: number,
+    inserted: string,
+  ) => string
+  apply_interaction_transforms_f64?: (
+    nodeIdsNewline: string,
+    matrices: Float64Array,
+  ) => boolean
+}
+
+function callHitDevice(
+  nodeJson: string,
+  point: Point,
+  matrix: Matrix,
+  zoom: number,
+  tolerance: number,
+): boolean {
+  const m0 = matrix[0] * zoom
+  const m1 = matrix[1] * zoom
+  const m2 = matrix[2] * zoom
+  const m3 = matrix[3] * zoom
+  const m4 = (matrix[4] - point.x) * zoom
+  const m5 = (matrix[5] - point.y) * zoom
+  const fast = (designKernel as unknown as BinaryHitExports).hit_test_device_f64
+  if (typeof fast === 'function') {
+    return fast(nodeJson, m0, m1, m2, m3, m4, m5, 0, 0, tolerance)
+  }
+  return hit_test_device_json(nodeJson, JSON.stringify([m0, m1, m2, m3, m4, m5]), 0, 0, tolerance)
+}
+
 /** CSS-pixel hit tolerance, using the complete node-to-world affine transform.
  * Rebase at the pointer before scaling to retain precision far from the origin.
  */
@@ -1427,13 +1498,32 @@ export function kernelHitWorld(
 ): boolean {
   if (!ready) return false
   try {
-    if(n.textPath&&layoutEngine)return JSON.parse(layoutEngine.text_geometry(JSON.stringify(n),deviceHitMatrix(point,matrix,zoom),0,0,tolerance)).hit
-    return hit_test_device_json(hitNodeJson(n), deviceHitMatrix(point, matrix, zoom), 0, 0, tolerance)
+    if (n.textPath && layoutEngine) {
+      const binEngine = layoutEngine as BinaryVectorEngine
+      if (typeof binEngine.text_hit_device_f64 === 'function') {
+        return binEngine.text_hit_device_f64(
+          JSON.stringify(n),
+          matrix[0] * zoom,
+          matrix[1] * zoom,
+          matrix[2] * zoom,
+          matrix[3] * zoom,
+          (matrix[4] - point.x) * zoom,
+          (matrix[5] - point.y) * zoom,
+          0,
+          0,
+          tolerance,
+        )
+      }
+      return JSON.parse(
+        layoutEngine.text_geometry(JSON.stringify(n), deviceHitMatrix(point, matrix, zoom), 0, 0, tolerance),
+      ).hit
+    }
+    return callHitDevice(hitNodeJson(n), point, matrix, zoom, tolerance)
   } catch {
     if (zoom > 16) {
       const clamped = 16
       try {
-        return hit_test_device_json(hitNodeJson(n), deviceHitMatrix(point, matrix, clamped), 0, 0, tolerance * (clamped / zoom))
+        return callHitDevice(hitNodeJson(n), point, matrix, clamped, tolerance * (clamped / zoom))
       } catch { return false }
     }
     return false
@@ -1457,7 +1547,58 @@ export function kernelFillWorld(
   zoom: number,
 ): boolean {
   if (!ready) return false
-  return hit_test_fill_device_json(hitNodeJson(n), deviceHitMatrix(point, matrix, zoom), 0, 0)
+  const m0 = matrix[0] * zoom
+  const m1 = matrix[1] * zoom
+  const m2 = matrix[2] * zoom
+  const m3 = matrix[3] * zoom
+  const m4 = (matrix[4] - point.x) * zoom
+  const m5 = (matrix[5] - point.y) * zoom
+  const fast = (designKernel as unknown as BinaryHitExports).hit_test_fill_device_f64
+  if (typeof fast === 'function') {
+    return fast(hitNodeJson(n), m0, m1, m2, m3, m4, m5, 0, 0)
+  }
+  return hit_test_fill_device_json(hitNodeJson(n), JSON.stringify([m0, m1, m2, m3, m4, m5]), 0, 0)
+}
+
+/** Incremental UTF-8 byte-range text patch on a resident `VectorEngine` without
+ * re-serializing the entire document JSON across the WASM boundary. */
+export function kernelPatchNodeTextUtf8(
+  engine: VectorEngine,
+  nodeId: string,
+  startByte: number,
+  endByte: number,
+  inserted: string,
+): unknown {
+  const fn = (engine as BinaryVectorEngine).patch_node_text_utf8
+  if (typeof fn !== 'function') {
+    throw new Error('patch_node_text_utf8 ABI unavailable on loaded WASM kernel')
+  }
+  return JSON.parse(fn.call(engine, nodeId, startByte, endByte, inserted))
+}
+
+/** Zero-JSON `Float64Array` batch interaction pose update (`6 * nodeIds.length` elements). */
+export function kernelApplyInteractionTransformsF64(
+  engine: VectorEngine,
+  nodeIds: readonly string[],
+  matricesF64: Float64Array,
+): boolean {
+  const fn = (engine as BinaryVectorEngine).apply_interaction_transforms_f64
+  if (typeof fn === 'function') {
+    return fn.call(engine, nodeIds.join('\n'), matricesF64)
+  }
+  const fallback: Record<string, [number, number, number, number, number, number]> = {}
+  for (let i = 0; i < nodeIds.length; i++) {
+    const o = i * 6
+    fallback[nodeIds[i]!] = [
+      matricesF64[o]!,
+      matricesF64[o + 1]!,
+      matricesF64[o + 2]!,
+      matricesF64[o + 3]!,
+      matricesF64[o + 4]!,
+      matricesF64[o + 5]!,
+    ]
+  }
+  return engine.apply_interaction_transforms(JSON.stringify(fallback))
 }
 
 export function kernelStrokeContours(n: DesignNode): Point[][][] {

@@ -51,6 +51,27 @@ void futureox_cpp_simd_composite_over_normal_f32x4(
     size_t pixel_count
 );
 
+// Premultiplied Porter-Duff Source-Over scanline with uniform layer `opacity`
+// (`over_mode(*dst, src.opacity(opacity), BlendMode::Normal)`), matching scalar
+// Rust to 0 ULP across all alpha and extended-range regimes.
+void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    size_t pixel_count,
+    float opacity
+);
+
+// Premultiplied Porter-Duff Source-Over scanline with per-pixel `masks_f32[i]`
+// multiplied by `opacity` (`over_mode(*dst, src.opacity(opacity * masks[i]), BlendMode::Normal)`),
+// matching scalar Rust to 0 ULP.
+void futureox_cpp_simd_composite_over_normal_masked_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    const float* masks_f32,
+    size_t pixel_count,
+    float opacity
+);
+
 // Multiply all 4 channels of `pixel_count` float32 RGBA pixels by `factor`.
 void futureox_cpp_simd_scale_f32x4(
     float* pixels_f32x4,

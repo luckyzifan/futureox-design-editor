@@ -365,18 +365,37 @@ impl Surface {
         }
         let mode = BlendMode::from_name(mode);
         let width = r.w as usize;
-        if mode == BlendMode::Normal && opacity == 1. {
+        if mode == BlendMode::Normal {
+            if opacity == 1. {
+                if self.paint_rows(source, r, |_y, dst, src| {
+                    futureox_design_native_accel::composite_pixels_over_normal(dst, src);
+                }) {
+                    return;
+                }
+                for y in r.y..r.bottom() {
+                    let dst = self.rect.index(r.x, y).expect("intersection");
+                    let src = source.rect.index(r.x, y).expect("intersection");
+                    futureox_design_native_accel::composite_pixels_over_normal(
+                        &mut self.pixels[dst..dst + width],
+                        &source.pixels[src..src + width],
+                    );
+                }
+                return;
+            }
             if self.paint_rows(source, r, |_y, dst, src| {
-                futureox_design_native_accel::composite_pixels_over_normal(dst, src);
+                futureox_design_native_accel::composite_pixels_over_normal_opacity(
+                    dst, src, opacity,
+                );
             }) {
                 return;
             }
             for y in r.y..r.bottom() {
                 let dst = self.rect.index(r.x, y).expect("intersection");
                 let src = source.rect.index(r.x, y).expect("intersection");
-                futureox_design_native_accel::composite_pixels_over_normal(
+                futureox_design_native_accel::composite_pixels_over_normal_opacity(
                     &mut self.pixels[dst..dst + width],
                     &source.pixels[src..src + width],
+                    opacity,
                 );
             }
             return;
@@ -473,13 +492,38 @@ impl Surface {
         {
             let base = out.len();
             out.resize(base + bytes, 0);
+            let row_bytes = width * 4;
+            let parallel = row_bytes > 0
+                && crate::scanline_parallel::worth((width * height) as u64, height as u32);
+            if parallel {
+                let band_rows = height.div_ceil(crate::scanline_parallel::workers().min(height));
+                let bands: Vec<(usize, &mut [u8])> = out[base..base + bytes]
+                    .chunks_mut(band_rows * row_bytes)
+                    .enumerate()
+                    .map(|(idx, slice)| (idx * band_rows, slice))
+                    .collect();
+                let pixels = &self.pixels;
+                let _ = crate::scanline_parallel::run_bands(
+                    bands,
+                    true,
+                    |_band_idx, (row_start, dst_band), _is_caller| {
+                        for (local_row, dst_row) in dst_band.chunks_exact_mut(row_bytes).enumerate()
+                        {
+                            let offset = start + (row_start + local_row) * stride;
+                            encode_straight_row(&pixels[offset..offset + width], dst_row);
+                        }
+                        Ok::<(), ()>(())
+                    },
+                );
+                return out;
+            }
             for row in 0..height {
                 // The checked last-row endpoint above bounds every row here.
                 let offset = start + row * stride;
-                let dest = base + row * width * 4;
+                let dest = base + row * row_bytes;
                 encode_straight_row(
                     &self.pixels[offset..offset + width],
-                    &mut out[dest..dest + width * 4],
+                    &mut out[dest..dest + row_bytes],
                 );
             }
             return out;
