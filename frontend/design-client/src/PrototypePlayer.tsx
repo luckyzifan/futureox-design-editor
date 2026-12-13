@@ -347,6 +347,7 @@ export function PrototypePlayer({
     }
   }, [sketch, native, inline, hideToolbar, showSidebar])
   const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
+    [flowStart, setFlowStart] = useState(openingStart),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
@@ -1073,7 +1074,10 @@ export function PrototypePlayer({
       setExporting(false)
     }
   }
-  const restartFrom = (id = startNode) => {
+  const restartFrom = (id = flowStart, keepFlow = false) => {
+    // Only named flow starts become the R-restart target. Jumping to an
+    // arbitrary frame keeps the current flow.
+    if (!keepFlow && pageFlows.some(flow => flow.startNode === id)) setFlowStart(id)
     const next = presentation ? presentationFrame(snapshot.current, startPage, id) ?? id : id
     setNestedOffsets({})
     setVideoAsset(null)
@@ -1090,7 +1094,10 @@ export function PrototypePlayer({
     // Arrow-key screen stepping is navigation, not a restart: variables,
     // modes and component states must survive the screen change.
     const base = stateRef.current
-    const fresh = initialPrototype(snapshot.current, target.id, startPage, sketch)
+    const next = presentation
+      ? presentationFrame(snapshot.current, startPage, target.id) ?? target.id
+      : target.id
+    const fresh = initialPrototype(snapshot.current, next, startPage, sketch)
     setNestedOffsets({})
     setVideoAsset(null)
     setState({
@@ -1461,7 +1468,7 @@ export function PrototypePlayer({
             <select
               aria-label={locale === 'en' ? 'Flow' : '流程'}
               data-testid="prototype-flow-switcher"
-              value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
+              value={pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode}
               onChange={event => restartFrom(event.currentTarget.value)}
             >
               {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
@@ -1481,7 +1488,7 @@ export function PrototypePlayer({
             <span>{locale === 'en' ? 'Flow' : '流程'}</span>
             <select
               aria-label={locale === 'en' ? 'Flow' : '流程'}
-              value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
+              value={pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode}
               onChange={event => restartFrom(event.currentTarget.value)}
             >
               {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
@@ -2048,7 +2055,7 @@ export function PrototypePlayer({
                   className="prototype-narrow-hide"
                   aria-label={locale === 'en' ? 'Flow' : '流程'}
                   data-testid="prototype-flow-switcher"
-                  value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
+                  value={pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode}
                   onChange={event => restartFrom(event.currentTarget.value)}
                 >
                   {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}

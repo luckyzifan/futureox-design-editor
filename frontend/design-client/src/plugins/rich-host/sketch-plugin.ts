@@ -1046,7 +1046,11 @@ export function buildSketchPluginBundle(
   }
   await __rt.waitUntilDone()
   figma.closePlugin()
-})();
+})().catch(function(error) {
+  const message = 'Sketch command failed: ' + (error && error.message ? error.message : String(error))
+  try { figma.closePlugin(message) } catch (_) {}
+  throw error
+});
 `
 
   const manifestCommands: PluginCommand[] =

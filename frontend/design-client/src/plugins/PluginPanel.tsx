@@ -300,7 +300,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const list = desktop?.plugins?.list
     if (!list) return
     let live = true
-    void list().then(result => {
+    const refresh = () => void list().then(result => {
       if (!live) return
       if (result.status === 'ok') setEnabled(acceptedDeclaredPlugins(result.plugins, PLUGIN_HOST_EDITOR_TYPES))
       else if (result.status === 'error' || result.status === 'conflict') { setEnabled([]); setError(result.message) }
@@ -308,7 +308,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }).catch(cause => {
       if (live) { setEnabled([]); setError(cause instanceof Error ? cause.message : String(cause)) }
     })
-    return () => { live = false }
+    refresh()
+    const off = desktop.plugins?.onChanged?.(refresh)
+    return () => { live = false; off?.() }
   }, [desktop, editorType, open])
 
   async function run(manifestText: string, mainSource: string, uiHtml: string, notes: string[], command?: string) {

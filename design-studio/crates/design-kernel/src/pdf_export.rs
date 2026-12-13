@@ -428,8 +428,14 @@ impl Engine {
         encode(
             doc,
             &options.page_id,
-            f64::from(options.width),
-            f64::from(options.height),
+            options
+                .pdf_media_width
+                .filter(|value| value.is_finite() && *value > 0.)
+                .unwrap_or_else(|| f64::from(options.width)),
+            options
+                .pdf_media_height
+                .filter(|value| value.is_finite() && *value > 0.)
+                .unwrap_or_else(|| f64::from(options.height)),
             background,
             Some(&self.fonts),
         )

@@ -100,6 +100,10 @@ export function createDesktopPluginHost({
       }
       if (changed) {
         rebuildApplicationMenu()
+        // Grants rotate on every catalog rescan. The renderer must drop its
+        // cached list or the native menu and PluginPanel disagree until restart.
+        const target = getWindow()
+        if (target && !target.isDestroyed()) target.webContents.send('design-desktop:plugins-changed', { changed: true })
         console.log(`LOCAL_PLUGINS_ENABLED ${localPlugins.length}${scanned.skipped ? ` skipped ${scanned.skipped}` : ''}${scanned.truncated ? ' truncated' : ''}`)
       }
     })().finally(() => { pluginScan = null })

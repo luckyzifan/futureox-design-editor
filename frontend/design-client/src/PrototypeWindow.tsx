@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ErrorBoundary } from './ErrorBoundary'
 import { interfacePreference } from './interface-preference'
@@ -6,6 +6,7 @@ import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kerne
 import type { DesignDocument } from './model'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { PrototypeWindowState, PrototypeWindowBridge } from './prototype-window-contract'
+import { useSketchAppearance } from './sketch-appearance'
 import './styles.css'
 import './chrome-polish.css'
 import './sketch-prototyping.css'
@@ -16,6 +17,15 @@ declare global {
 type Playback = Omit<PrototypeWindowState, 'snapshot'> & { doc: DesignDocument; initial: string; generation: number }
 
 export function Preview({ host }: { host: PrototypeWindowBridge }) {
+  // The standalone player owns its own document, so it must apply the Sketch
+  // appearance preference itself instead of inheriting the editor's root.
+  const { dark } = useSketchAppearance()
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    if (dark) root.setAttribute('data-sketch-appearance', 'dark')
+    else root.removeAttribute('data-sketch-appearance')
+    return () => { root.removeAttribute('data-sketch-appearance') }
+  }, [dark])
   // Browser-initiated key events may skip Electron's native accelerator
   // route. Cmd/Ctrl+W closes immediately; Escape closes overlays first via
   // PrototypePlayer and falls back to closing the window if unhandled.

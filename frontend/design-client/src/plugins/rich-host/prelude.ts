@@ -83,8 +83,11 @@ function pageProxy(id) {
       return doc.currentPageId === id ? doc.selection.map(wrap) : []
     },
     set selection(nodes) {
-      host('setPage', { id: id })
-      host('selection', { ids: nodes.map(function (node) { return node.id }) })
+      const ids = nodes.map(function (node) { return node.id })
+      // Selecting on another page must not steal figma.currentPage. Keep the
+      // selection scoped to that page until it becomes current.
+      if (readDocument().currentPageId === id) host('selection', { ids: ids })
+      else host('selection', { ids: ids, pageId: id })
     },
     appendChild: function (child) { host('move', { id: child.id, parentId: id }); return child },
     insertChild: function (index, child) { host('move', { id: child.id, parentId: id, index: index }); return child },
@@ -653,6 +656,11 @@ const figma = {
   createText: function () { return create('text') },
   createComponent: function () { return wrap(host('component', null).id) },
   createComponentFromNode: function (node) { return wrap(host('componentFromNode', { id: node.id }).id) },
+  combineAsVariants: function (nodes, parent) {
+    if (!nodes || typeof nodes.length !== 'number') throw new Error('invalid_value: combineAsVariants expects an array')
+    return wrap(host('combineVariants', { ids: nodes.map(function (node) { return node.id }), parentId: parent && parent.id }).id)
+  },
+  createComponentSet: function () { return wrap(host('component', null).id) },
   createPage: function (options) { return pageProxy(host('createPage', { name: options && options.name, makeCurrent: !!(options && options.makeCurrent) }).id) },
   group: function (nodes, parent, index) {
     const payload = { ids: nodes.map(function (node) { return node.id }), parentId: parent.id }
@@ -789,6 +797,7 @@ const figma = {
     set zoom(value) { host('viewportZoom', { zoom: value }) },
     get center() { return host('viewportRead', null).center },
     set center(value) { host('viewportCenter', { x: value && value.x, y: value && value.y }) },
+    get bounds() { return host('viewportRead', null).bounds },
     scrollAndZoomIntoView: function (nodes) {
       host('viewportReveal', { ids: (nodes || []).map(function (node) { return node.id }) })
     },

@@ -544,6 +544,21 @@ pub(crate) fn project_scene(
             if !face.bounds.overlaps(previous.bounds) {
                 continue;
             }
+            // Cutting a translucent face into the layer behind it punches an
+            // opaque hole instead of compositing (text, image and gradient
+            // faces carry no material paints). Only opaque authored faces may
+            // occlude geometry.
+            let opaque = previous.node.opacity >= 1.
+                && !previous.paints.is_empty()
+                && previous
+                    .node
+                    .fills
+                    .iter()
+                    .filter(|paint| paint.visible)
+                    .all(|paint| paint.opacity >= 1.);
+            if !opaque {
+                continue;
+            }
             let behind = above(previous, face, &mut remaining)?;
             if !behind.is_empty() {
                 inputs.push(behind);

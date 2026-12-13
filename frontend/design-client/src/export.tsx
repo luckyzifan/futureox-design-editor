@@ -11,7 +11,7 @@ import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
 import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
-import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
+import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, isIdentityImageAdjust, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
 import { KernelClient } from './kernel/client'
@@ -114,9 +114,10 @@ function spatialPngProfile(authored: DesignDocument, projected: DesignDocument, 
  * validation rejects that as an unreachable node. Drop those nodes from this
  * disposable snapshot, then drop metadata that named them. The authored
  * document, its history and its references are not modified. */
-function closeVectorExportSnapshot(shifted: DesignDocument, repeatedVisual: boolean) {
+function closeVectorExportSnapshot(shifted: DesignDocument, repeatedVisual: boolean, pageId = shifted.pages[0]?.id) {
   const reachable = new Set<string>()
-  const pending = [...shifted.pages[0].children]
+  const rootPage = shifted.pages.find((page) => page.id === pageId) ?? shifted.pages[0]
+  const pending = [...rootPage.children]
   while (pending.length) {
     const id = pending.pop()!
     if (reachable.has(id)) continue
@@ -177,6 +178,22 @@ function closeVectorExportSnapshot(shifted: DesignDocument, repeatedVisual: bool
     }
   }
   if (rewritten) shifted.nodes = next
+}
+/** A slice owns only the layers that intersect its explicit viewport. Page
+ * siblings outside the slice must not be serialized or veto vector export. */
+function sliceVectorSnapshot(doc: DesignDocument, pageId: string, slice: Bounds, repeatedVisual: boolean) {
+  const page = doc.pages.find((candidate) => candidate.id === pageId)
+  if (!page) throw new Error('导出页面不存在')
+  const entries = scene(doc, pageId)
+  const inside = new Set(entries.filter((entry) => intersectBounds(entry.bounds, slice)).map((entry) => entry.id))
+  const roots = entries.filter((entry) => inside.has(entry.id) && !entry.ancestors.some((id) => inside.has(id)))
+  const snapshot: DesignDocument = {
+    ...doc,
+    pages: doc.pages.map((candidate) => candidate.id === pageId ? { ...candidate, children: roots.map((entry) => entry.id) } : candidate),
+    nodes: { ...doc.nodes },
+  }
+  closeVectorExportSnapshot(snapshot, repeatedVisual, pageId)
+  return snapshot
 }
 function projectExportAxes(doc: DesignDocument, pageId: string, transform: Matrix): DesignDocument {
   const matrix=inverse(transform),page=doc.pages.find(p=>p.id===pageId)
@@ -627,6 +644,7 @@ function svgSourceFromAuthored(
   const axes = exportAxes(doc, pageId, target)
   if (axes?.transform) doc = projectExportAxes(doc, pageId, axes.transform)
   let b = axes?.transform && target.kind !== 'slice' ? axes.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  if (target.kind === 'slice') doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored))
   const clip = sketchSiblingClip(doc, target)
   if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
@@ -640,7 +658,7 @@ function svgSourceFromAuthored(
     for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
     // Subsequent spatial/path queries re-admit this as a complete document.
     // Prune unselected siblings and their dependencies, as for vector PDF.
-    closeVectorExportSnapshot(doc, hasRepeats(authored))
+    closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
     if (trim) {
       // The native vector viewport is expressed at logical 1x even when
       // the retained export preset uses 2x, a fixed width or a fixed height.
@@ -660,8 +678,8 @@ function svgSourceFromAuthored(
   }
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
-  const localOrigin = target.kind === 'selection' || trim || !!clip
-  const translateOrigin = trim || !!clip || target.kind === 'selection' && (b.x !== 0 || b.y !== 0)
+  const localOrigin = target.kind === 'selection' || target.kind === 'slice' || trim || !!clip
+  const translateOrigin = trim || !!clip || target.kind === 'slice' || target.kind === 'selection' && (b.x !== 0 || b.y !== 0)
   const dimension = (value: number) => target.kind === 'selection' ? Number(value.toPrecision(10)) : value
   const ramps=allowCompatibleRamps ? compatibleRamps(doc,doc.pages.find(page=>page.id===pageId)!.children) : undefined
   const issues=svgIssues(doc,pageId,ramps)
@@ -681,8 +699,13 @@ function svgSourceFromAuthored(
       <title>{doc.name}</title>
       {ramps && <desc>Perceptual gradients use an sRGB vector approximation. The stop interpolation error is bounded by 0.5/255 per RGB component before rendering.</desc>}
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
-      {translateOrigin ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/></g>
-        : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/>}
+      {target.kind === 'slice' && <defs><clipPath id="futureox-slice-clip"><rect width={dimension(b.width)} height={dimension(b.height)} /></clipPath></defs>}
+      {(() => {
+        const content = translateOrigin
+          ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/></g>
+          : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/>
+        return target.kind === 'slice' ? <g clipPath="url(#futureox-slice-clip)">{content}</g> : content
+      })()}
     </svg>,
   )
   return { source: roundSvgCoordinates(source, precision), box: b, issues }
@@ -917,7 +940,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // background is explicitly omitted. Trim that raster after scaling.
     const omittedFrameFill = layer?.kind === 'frame' && !isSketchFrameFillIncludedInExport(authored, layer)
       && layer.fills.some(paint => paint.visible)
-    const fitTrimmed = omittedFrameFill ? undefined : target.fitTrimmed
+    // A bitmap PDF derives its MediaBox from the retained pixel size and the
+    // requested scale. Refitting a trimmed raster to a fixed-width preset
+    // would keep the old scale and double the physical page, so the PDF path
+    // keeps the authored scale and trims the raster without refitting.
+    const fitTrimmed = omittedFrameFill || format === 'pdf' ? undefined : target.fitTrimmed
     const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground
     const requestedDepth = pngDepth ?? colorOutput?.bitDepth
     const wireColorOutput = colorOutput ? { space: colorOutput.space, toneMap: colorOutput.toneMap } : undefined
@@ -982,6 +1009,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
     const axes = exportAxes(doc, pageId, target)
     doc = cachedProjectAxes(doc, pageId, axes?.transform)
+    // Slices serialize only their intersecting subtree and are re-rooted at
+    // their own origin, exactly like the SVG path.
+    if (target.kind === 'slice') doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual)
     const issues = pdfVectorIssues(doc, pageId, target)
     if (issues.includes('扩展 sRGB 预览'))
       throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
@@ -1024,7 +1054,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ...shifted.nodes[entry.id],
         transform: multiply(translate(-box.x, -box.y), entry.matrix),
       }
-    closeVectorExportSnapshot(shifted, repeatedVisual)
+    closeVectorExportSnapshot(shifted, repeatedVisual, pageId)
     const bytes = kernelPdfVector(shifted, pageId, width, height, true)
     return {
       name: `${filename(targetName(doc, target))}.pdf`,

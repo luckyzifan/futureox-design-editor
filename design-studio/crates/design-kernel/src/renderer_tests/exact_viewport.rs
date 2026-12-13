@@ -6,6 +6,8 @@ fn analytic(x: f64, width: u32, height: u32) -> RenderOptions {
         page_id: "p".into(),
         width,
         height,
+        pdf_media_width: None,
+        pdf_media_height: None,
         view: View { x, y: 0., zoom: 1. },
         transparent: false,
         grid: false,

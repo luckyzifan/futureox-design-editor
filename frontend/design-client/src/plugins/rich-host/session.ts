@@ -49,7 +49,7 @@ type Command =
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
   | { type: 'move'; id: string; parentId: string; index?: number }
-  | { type: 'selection'; ids: string[] }
+  | { type: 'selection'; ids: string[]; pageId?: string }
   | { type: 'setPage'; id: string }
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
@@ -503,6 +503,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let commandVersion = 0
   let cachedStaged: { version: number; docVersion: number; page: string; selectionKey: string; document: DesignDocument; pageId: string; selection: string[] } | null = null
   const workingPreview = new Map<string, Working>()
+  const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
   const modeAliases = new Map<string, Map<string, string>>()
 
@@ -1268,8 +1269,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         parentById.set(command.id, command.parentId)
         ops.push({ method: 'node.move', params: { ids: [command.id], parentId: command.parentId, ...(command.index === undefined ? {} : { index: command.index }), preserveWorld: false } })
       }
-      else if (command.type === 'selection') ops.push({ method: 'selection.set', params: { ids: command.ids } })
-      else if (command.type === 'setPage') { ops.push({ method: 'page.setCurrent', params: { id: command.id } }); page = command.id }
+      else if (command.type === 'selection') {
+        if (command.pageId && command.pageId !== page) pageSelections.set(command.pageId, [...command.ids])
+        else ops.push({ method: 'selection.set', params: { ids: command.ids } })
+      }
+      else if (command.type === 'setPage') {
+        ops.push({ method: 'page.setCurrent', params: { id: command.id } })
+        page = command.id
+        const pending = pageSelections.get(command.id)
+        if (pending) {
+          pageSelections.delete(command.id)
+          ops.push({ method: 'selection.set', params: { ids: pending } })
+        }
+      }
       else if (command.type === 'createPage') {
         ops.push({ method: 'page.create', params: { id: command.id, ...(command.name ? { name: command.name } : {}), makeCurrent: command.makeCurrent } })
         if (command.makeCurrent) page = command.id
@@ -2139,7 +2151,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'postMessage') { options.hooks?.onPostMessage?.(unpackHostBinaryMessage(body.message)); return null }
       if (op === 'viewportRead') {
         const center = worldCenter()
-        return { zoom: camera().zoom, center }
+        const zoom = camera().zoom
+        const vp = viewportSize()
+        return {
+          zoom,
+          center,
+          bounds: {
+            x: center.x - vp.width / (2 * zoom),
+            y: center.y - vp.height / (2 * zoom),
+            width: vp.width / zoom,
+            height: vp.height / zoom,
+          },
+        }
       }
       if (op === 'viewportZoom') {
         const zoom = finite(body.zoom, 'zoom', 0.02, 256)
@@ -2451,7 +2474,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
-      if (op === 'selection') { ensureRoom(); commands.push({ type: 'selection', ids: ids(body.ids, 'selection') }); markCommandsDirty(); return null }
+      if (op === 'selection') {
+        ensureRoom()
+        commands.push({
+          type: 'selection',
+          ids: ids(body.ids, 'selection'),
+          ...(body.pageId === undefined ? {} : { pageId: shortText(body.pageId, 'pageId', 80) }),
+        })
+        markCommandsDirty()
+        return null
+      }
       if (op === 'setPage') { ensureRoom(); commands.push({ type: 'setPage', id: shortText(body.id, 'id', 80) }); markCommandsDirty(); return null }
       if (op === 'createPage') {
         ensureRoom()
@@ -2461,7 +2493,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return { id }
       }
       if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); markCommandsDirty(); return null }
-      if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'instance' || op === 'detach' || op === 'boolean') {
+      if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flush()
         if (op === 'clone') {
           const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)] } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
@@ -2508,6 +2540,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           return { id }
         }
         if (op === 'componentFromNode') return { id: resultId(batch([{ method: 'component.create', params: { nodeIds: [shortText(body.id, 'id', 80)] } }])) }
+        if (op === 'combineVariants') {
+          const componentIds = ids(body.ids, 'ids')
+          if (componentIds.length < 2) throw new PluginApiError('invalid_value', 'combineAsVariants needs at least two components')
+          return { id: resultId(batch([{ method: 'component.combineVariants', params: { componentIds, pageId: editor.state.page } }])) }
+        }
         if (op === 'instance') {
           const params: Record<string, unknown> = { componentId: shortText(body.componentId, 'componentId', 80), x: finite(body.x ?? 0, 'x', -1e7, 1e7), y: finite(body.y ?? 0, 'y', -1e7, 1e7) }
           if (body.parentId !== undefined) params.parentId = shortText(body.parentId, 'parentId', 80)

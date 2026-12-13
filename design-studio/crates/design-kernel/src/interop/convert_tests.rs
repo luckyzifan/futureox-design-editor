@@ -132,6 +132,8 @@ fn large_source_boolean_is_bounded_for_render_and_exports_original_hierarchy() {
             page_id: "p".into(),
             width: 620,
             height: 16,
+            pdf_media_width: None,
+            pdf_media_height: None,
             view: crate::View {
                 x: 0.,
                 y: 0.,

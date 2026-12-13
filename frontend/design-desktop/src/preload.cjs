@@ -191,6 +191,9 @@ contextBridge.exposeInMainWorld(
   'coreDesktop',
   Object.freeze({
     version: 1,
+    // Sync the native window chrome (and Electron's nativeTheme) with the
+    // renderer's Sketch appearance preference. The host validates the value.
+    setAppearance: value => invoke('appearance-set', value),
     prototypePreview: Object.freeze({
       open: value => invoke('prototype-open', value),
       update: value => invoke('prototype-update', value),
@@ -297,6 +300,8 @@ contextBridge.exposeInMainWorld(
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
           /^[0-9a-f-]{36}$/.test(value.grant) && Object.keys(value).length === 1),
+      onChanged: callback => subscribe('design-desktop:plugins-changed', callback,
+        value => value?.changed === true),
     }),
     petConfigure: mode => invoke('pet-configure', mode),
     petEvent: event => invoke('pet-event', event),

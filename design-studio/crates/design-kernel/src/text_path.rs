@@ -162,6 +162,50 @@ mod tests {
     }
 
     #[test]
+    fn caret_and_hit_test_follow_the_rendered_path_pose() {
+        let fonts = loaded_fonts();
+        let vertical = json!({
+            "vertices": [{"id": "a", "x": 10.0, "y": 10.0}, {"id": "b", "x": 10.0, "y": 210.0}],
+            "edges": [{"id": "e", "from": "a", "to": "b"}]
+        });
+        let n: Node = serde_json::from_value(json!({
+            "id": "p",
+            "kind": "text",
+            "text": "ABCDEFGH",
+            "width": 120.0,
+            "height": 220.0,
+            "fontSize": 18.0,
+            "textPath": { "offset": 0.0, "normal": 0.0, "reverse": false, "network": vertical }
+        }))
+        .unwrap();
+        let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
+        let glyph = layout.glyphs.iter().find(|g| g.cluster == 4).unwrap();
+        let pose = glyph.path_transform.expect("path glyph");
+        let caret = fonts.caret_at(&n, 4).unwrap();
+        assert!(caret.tilt);
+        assert!(
+            (caret.x - 10.0).abs() < 1.5,
+            "caret x follows the vertical path: {caret:?}"
+        );
+        assert!(
+            caret.y > 40.0 && caret.y < 90.0,
+            "caret y advances along the path: {caret:?}"
+        );
+        // Text-path carets are positioned on the path baseline, so the hit
+        // point is the caret origin rather than a half-line-box offset.
+        assert_eq!(fonts.hit_caret(&n, caret.x, caret.y).unwrap(), 4);
+        let centre = pose.point(Point::new(
+            glyph.x + glyph.advance / 2.0,
+            glyph.y - glyph.size / 2.0,
+        ));
+        let hit = fonts.hit_caret(&n, centre.x, centre.y).unwrap();
+        assert!(hit == 4 || hit == 5, "clicked glyph 4 boundary, got {hit}");
+        // The flat pre-fix baseline sits at y = 0; hitting there must not
+        // resolve to the middle of the rendered vertical run.
+        assert_ne!(fonts.hit_caret(&n, 60.0, 10.0).unwrap(), 5);
+    }
+
+    #[test]
     fn multiline_and_vertical_text_on_path_do_not_collapse_glyphs_onto_one_point() {
         let fonts = loaded_fonts();
         let line_net = json!({

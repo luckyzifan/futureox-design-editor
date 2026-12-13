@@ -17,6 +17,7 @@ pub(crate) fn reference_guid(value: &Value) -> String {
 pub(crate) struct FigCollectionModes {
     pub names: Vec<String>,
     pub mode_names: BTreeMap<String, String>,
+    pub default_mode: String,
     pub truncated: bool,
     pub duplicate_names: bool,
 }
@@ -28,6 +29,7 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
     let mut names = Vec::new();
     let mut mode_names = BTreeMap::new();
     let mut duplicate_names = false;
+    let mut explicit_default = None;
     if let Some(list) = record.get("variableSetModes").and_then(Value::as_array) {
         for mode in list {
             let name = str_of(mode, "name")
@@ -36,6 +38,11 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
                 .to_string();
             if let Some(mode_id) = mode.get("id") {
                 mode_names.insert(reference_guid(mode_id), name.clone());
+            }
+            if explicit_default.is_none()
+                && mode.get("isDefault").and_then(Value::as_bool) == Some(true)
+            {
+                explicit_default = Some(name.clone());
             }
             if names.iter().any(|existing| existing == &name) {
                 duplicate_names = true;
@@ -47,6 +54,23 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
     if names.is_empty() {
         names.push("Default".into());
     }
+    let default_id = record
+        .get("defaultModeID")
+        .or_else(|| record.get("defaultModeId"))
+        .or_else(|| record.get("defaultMode"))
+        .or_else(|| record.get("variableSetDefaultMode"))
+        .map(reference_guid)
+        .unwrap_or_default();
+    let default_mode = mode_names
+        .get(&default_id)
+        .cloned()
+        .or(explicit_default)
+        .unwrap_or_else(|| names[0].clone());
+    let default_mode = if names.iter().any(|name| name == &default_mode) {
+        default_mode
+    } else {
+        names[0].clone()
+    };
     let truncated = names.len() > 32;
     if truncated {
         names.truncate(32);
@@ -54,6 +78,7 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
     FigCollectionModes {
         names,
         mode_names,
+        default_mode,
         truncated,
         duplicate_names,
     }

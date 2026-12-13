@@ -686,7 +686,7 @@ export function CanvasTextEditor({
   const point = (offset: number) => {
     const l = lineAtOffset(layout?.lines ?? [], offset)
     const lineGlyphs = layout?.glyphs.filter((g) => !!draft.textPath || !l || (g.cluster >= l.start && g.cluster < l.end)) ?? []
-    type ClusterSpan = { cluster: number; clusterEnd: number; rtl: boolean; left: number; right: number; pathTransform?: Matrix }
+    type ClusterSpan = { cluster: number; clusterEnd: number; rtl: boolean; left: number; right: number; baselineY: number; pathTransform?: Matrix }
     const clusters: ClusterSpan[] = []
     for (const g of lineGlyphs) {
       const left = Math.min(g.x, g.x + g.advance), right = Math.max(g.x, g.x + g.advance)
@@ -695,12 +695,13 @@ export function CanvasTextEditor({
         prev.left = Math.min(prev.left, left)
         prev.right = Math.max(prev.right, right)
       } else {
-        clusters.push({ cluster: g.cluster, clusterEnd: g.clusterEnd, rtl: !!g.rtl, left, right, pathTransform: g.pathTransform })
+        clusters.push({ cluster: g.cluster, clusterEnd: g.clusterEnd, rtl: !!g.rtl, left, right, baselineY: g.y, pathTransform: g.pathTransform })
       }
     }
     const covering = clusters.find((c) => c.cluster <= offset && offset < c.clusterEnd)
     let x: number
-    let pose = covering?.pathTransform
+    let pose = covering?.pathTransform,
+      poseY = covering?.baselineY
     if (covering) {
       x = covering.rtl ? covering.right : covering.left
     } else {
@@ -711,13 +712,14 @@ export function CanvasTextEditor({
       if (prevCluster) {
         x = prevCluster.rtl ? prevCluster.left : prevCluster.right
         pose = prevCluster.pathTransform
+        poseY = prevCluster.baselineY
       } else {
         const rtl = draft.textStyle?.direction === 'rtl'
         const align = draft.textStyle?.align ?? 'start'
         x = align === 'center' ? draft.width / 2 : (align === 'end' && !rtl) || (align === 'start' && rtl) ? draft.width : 0
       }
     }
-    const flat = { x, y: l?.y || 0 }
+    const flat = { x, y: pose && poseY !== undefined ? poseY : l?.y || 0 }
     return { ...(pose ? apply(pose, flat) : flat), flat, height: l?.height || draft.fontSize * 1.35, pose }
   }
   const hit = (event: React.PointerEvent) => {

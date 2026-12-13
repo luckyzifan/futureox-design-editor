@@ -600,6 +600,8 @@ pub fn source(
         page_id: options.page_id.clone(),
         width,
         height,
+        pdf_media_width: None,
+        pdf_media_height: None,
         view: View {
             x: (options.view.x - f64::from(x)) * 2.,
             y: (options.view.y - f64::from(y)) * 2.,

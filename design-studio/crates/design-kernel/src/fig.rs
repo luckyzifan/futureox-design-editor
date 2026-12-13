@@ -1415,12 +1415,18 @@ impl FigImporter {
                 }
             }
             "STAR" | "REGULAR_POLYGON" => {
-                node.points = change.get("count").and_then(Value::as_u64).unwrap_or(5) as usize;
+                // Figma's default regular polygon has three sides; a star keeps
+                // its 0.382 inner ratio when the field is omitted.
+                let polygon = change.get("type").and_then(Value::as_str) == Some("REGULAR_POLYGON");
+                node.points = change
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(if polygon { 3 } else { 5 }) as usize;
                 // the native schema calls it starInnerScale
                 node.inner_radius = change
                     .get("starInnerScale")
                     .and_then(Value::as_f64)
-                    .unwrap_or_default();
+                    .unwrap_or(if polygon { 0. } else { 0.382 });
             }
             "BOOLEAN_OPERATION" => {
                 node.boolean_operation = match str_of(change, "booleanOperation") {

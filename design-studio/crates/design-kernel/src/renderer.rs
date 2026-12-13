@@ -796,6 +796,12 @@ pub struct RenderOptions {
     pub page_id: String,
     pub width: u32,
     pub height: u32,
+    /// True-vector PDF MediaBox points. Raster dimensions stay integral, but a
+    /// 100.4pt artboard must not round away its fractional MediaBox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_media_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_media_height: Option<f64>,
     pub view: View,
     #[serde(default)]
     pub transparent: bool,

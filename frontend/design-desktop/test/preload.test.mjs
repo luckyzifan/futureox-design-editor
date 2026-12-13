@@ -45,6 +45,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
     [
       'version',
       'plugins',
+      'setAppearance',
       'prototypePreview',
       'petConfigure',
       'petEvent',

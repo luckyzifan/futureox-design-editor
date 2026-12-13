@@ -46,6 +46,29 @@ describe('sticky scroll preview', () => {
     expect(released.nodes[header.id].transform[5]).toBeCloseTo(120 - 160)
   })
 
+  test('sticky world offsets are converted through a scaled parent transform (#2707)', () => {
+    const doc = blank('scaled sticky')
+    const frame = node('frame', 0, 0, 390, 400)
+    frame.prototypeOverflow = 'vertical'
+    const scaled = node('frame', 0, 0, 390, 400)
+    scaled.transform = [1, 0, 0, 2, 0, 0]
+    const header = node('rectangle', 0, 120, 390, 48)
+    header.fills = [paint('#112233')]
+    header.name = 'Sticky Header'
+    scaled.children = [header.id]
+    frame.children = [scaled.id]
+    doc.nodes = { [frame.id]: frame, [scaled.id]: scaled, [header.id]: header }
+    doc.pages[0].children = [frame.id]
+    assignPrototypeScrollBehavior(header, 'sticky')
+    doc.schemaVersion = 39
+    const split = prototypeStickySplit(doc, doc, frame.id)!
+    const layer = split.layers[0]
+    const before = split.sticky.nodes[header.id].transform[5]
+    const moved = offsetStickyDocument(split, 0, 100, { x: false, y: true })
+    const worldDelta = stickyCameraDelta(layer.naturalY, layer.maxY, 100)
+    expect(moved.nodes[header.id].transform[5] - before).toBeCloseTo(worldDelta / 2)
+  })
+
   test('a sticky child inside a default-clipped frame is not clipped by its scaffold ancestor', () => {
     const doc = blank('nested sticky')
     const frame = node('frame', 0, 0, 390, 400)

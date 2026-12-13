@@ -584,7 +584,33 @@ pub fn set_path(root: &mut Value, path: &str, value: Value) -> Result<(), String
         return Err("Binding property does not exist".into());
     }
     let mut target = root;
-    for part in &parts[..parts.len() - 1] {
+    for (position, part) in parts[..parts.len() - 1].iter().enumerate() {
+        let missing = if let Ok(index) = part.parse::<usize>() {
+            target.get_mut(index).is_none()
+        } else {
+            target.get_mut(*part).is_none()
+        };
+        if missing {
+            // Default-valued fields such as `sizing` are omitted from node JSON.
+            // Binding them must create the container instead of rejecting a
+            // valid property, including numeric children (`layout.padding.1`).
+            // Unknown containers stay rejected so a typo fails closed.
+            if !matches!(
+                *part,
+                "sizing" | "textStyle" | "padding" | "radii" | "strokeWeights"
+            ) {
+                return Err("Binding property does not exist".into());
+            }
+            let next = parts[position + 1];
+            let placeholder = match next.parse::<usize>() {
+                Ok(index) => Value::Array((0..=index).map(|_| Value::Null).collect()),
+                Err(_) => Value::Object(serde_json::Map::new()),
+            };
+            target
+                .as_object_mut()
+                .ok_or("Binding property does not exist")?
+                .insert(part.to_string(), placeholder);
+        }
         target = if let Ok(index) = part.parse::<usize>() {
             target.get_mut(index)
         } else {
@@ -1151,30 +1177,41 @@ pub(crate) fn resolve_node(
                 if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {
                     resolved = Value::String(number_variable_text(number));
                 }
-            } else if field == "textStyle.lineHeight"
-                && (json
-                    .get("textStyle")
-                    .and_then(|st| st.get("lineHeightPixels"))
-                    .is_some_and(Value::is_number)
-                    || s.variables
-                        .get(id)
-                        .and_then(|v| v.scopes.as_ref())
-                        .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
-                    || resolved.as_f64().is_some_and(|v| v > 10.))
-                && let Some(pixels) = resolved
-                    .as_f64()
-                    .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
-            {
-                let font_size = json
-                    .get("fontSize")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v >= 1.)
-                    .unwrap_or(16.);
-                if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
-                    style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
-                    style_obj.insert("lineHeightAuto".into(), Value::Bool(false));
+            } else if field == "textStyle.lineHeight" {
+                // Decide pixel vs multiplier semantics from the incoming value
+                // and variable scope, never from a previous mode's resolved
+                // `lineHeightPixels`: 24 (pixels) followed by 10 (multiplier)
+                // must not stay a 10px line.
+                let pixel_value = s
+                    .variables
+                    .get(id)
+                    .and_then(|v| v.scopes.as_ref())
+                    .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
+                    || resolved.as_f64().is_some_and(|v| v > 10.);
+                if pixel_value {
+                    if let Some(pixels) = resolved
+                        .as_f64()
+                        .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
+                    {
+                        let font_size = json
+                            .get("fontSize")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite() && *v >= 1.)
+                            .unwrap_or(16.);
+                        if let Some(style_obj) =
+                            json.get_mut("textStyle").and_then(Value::as_object_mut)
+                        {
+                            style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
+                            style_obj.insert("lineHeightAuto".into(), Value::Bool(false));
+                        }
+                        resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
+                    }
+                } else if let Some(style_obj) =
+                    json.get_mut("textStyle").and_then(Value::as_object_mut)
+                {
+                    // A multiplier mode replaces the pixel override entirely.
+                    style_obj.remove("lineHeightPixels");
                 }
-                resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
             }
             set_path(&mut json, field, resolved)?;
         }
@@ -1385,6 +1422,42 @@ mod mode_scope_tests {
         assert_eq!(value["cornerRadius"], json!(3.));
         assert!(set_path(&mut value, "radii.4", json!(1.)).is_err());
         assert!(set_path(&mut value, "layout.missing.0", json!(1.)).is_err());
+        // A default frame omits `sizing`; min-width must still bind.
+        let mut omitted = json!({"id": "n", "kind": "frame"});
+        set_path(&mut omitted, "sizing.minWidth", json!(120.)).unwrap();
+        assert_eq!(omitted["sizing"]["minWidth"], json!(120.));
+    }
+
+    #[test]
+    fn line_height_multiplier_is_not_frozen_by_a_previous_pixel_mode() {
+        let system: DesignSystem = serde_json::from_value(json!({
+            "collections": {"c": {"name": "Theme", "modes": ["Tight", "Loose"], "defaultMode": "Tight"}},
+            "variables": {"lh": {
+                "name": "Line height", "collection": "c", "kind": "number",
+                "values": {"Tight": 10., "Loose": 24.}
+            }},
+            "activeModes": {"c": "Tight"}, "styles": {}
+        }))
+        .unwrap();
+        let mut node: crate::scene::Node = serde_json::from_value(json!({
+            "id": "t", "kind": "text", "text": "Hello", "width": 200., "height": 40.,
+            "fontSize": 16., "textStyle": {"fontId": "default", "lineHeight": 1.35},
+            "bindings": {"textStyle.lineHeight": "lh"}
+        }))
+        .unwrap();
+        let tight = BTreeMap::from([("c".to_string(), "Tight".to_string())]);
+        resolve_node(Some(&system), &mut node, &Modes::default().with(&tight), |_| false)
+            .unwrap();
+        assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, None);
+        assert!((node.text_style.as_ref().unwrap().line_height - 10.).abs() < 1e-9);
+        let loose = BTreeMap::from([("c".to_string(), "Loose".to_string())]);
+        resolve_node(Some(&system), &mut node, &Modes::default().with(&loose), |_| false)
+            .unwrap();
+        assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, Some(24.));
+        resolve_node(Some(&system), &mut node, &Modes::default().with(&tight), |_| false)
+            .unwrap();
+        assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, None);
+        assert!((node.text_style.as_ref().unwrap().line_height - 10.).abs() < 1e-9);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import type { Bounds, CurveCommand, DesignDocument, DesignNode, Matrix, Point } from './model'
+import type { Bounds, CurveCommand, DesignDocument, DesignNode, Matrix, Paint, Point } from './model'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { numericExpression } from './numeric-expression'
@@ -86,8 +86,53 @@ function scaleNetwork(network: NonNullable<DesignNode['network']>, factor: numbe
  * stroke widths, effect distances and text metrics instead.
  * Dimensionless ratios stay untouched: `innerRadius` is a 0–1 star/ellipse
  * ratio and a width profile is a multiple of the base stroke width. */
+function scaleTile(tile: NonNullable<Paint['tile']>, factor: number): NonNullable<Paint['tile']> {
+  const pair = (value: [number, number] | undefined) =>
+    value ? value.map(entry => clamp(entry * factor, 0, 1e7)) as [number, number] : value
+  return {
+    ...tile,
+    size: tile.size.map(entry => clamp(entry * factor, 0, 1e7)) as [number, number],
+    offset: tile.offset.map(entry => clamp(entry * factor, -1e7, 1e7)) as [number, number],
+    ...(tile.spacing ? { spacing: pair(tile.spacing) } : {}),
+  }
+}
+function scaledPaints<T extends Paint>(paints: readonly T[], factor: number): T[] | undefined {
+  if (!paints.some(paint => paint.tile)) return undefined
+  return paints.map(paint => paint.tile ? { ...paint, tile: scaleTile(paint.tile, factor) } : paint)
+}
 function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
+  if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
+  if (n.textPath) patch.textPath = {
+    ...n.textPath,
+    network: scaleNetwork(n.textPath.network, factor),
+    offset: clamp(n.textPath.offset * factor, -1e7, 1e7),
+    normal: clamp(n.textPath.normal * factor, -1e7, 1e7),
+  }
+  if (n.vectorBrush) patch.vectorBrush = {
+    ...n.vectorBrush,
+    width: clamp(n.vectorBrush.width * factor, 0, 10000),
+    spacing: clamp(n.vectorBrush.spacing * factor, 0, 1e5),
+    scatter: clamp(n.vectorBrush.scatter * factor, 0, 1e5),
+    source: scaleNetwork(n.vectorBrush.source, factor),
+    ...(n.vectorBrush.sourceBounds ? {
+      sourceBounds: n.vectorBrush.sourceBounds.map(value => value * factor) as [number, number, number, number],
+    } : {}),
+    ...(n.vectorBrush.layers ? {
+      layers: n.vectorBrush.layers.map(layer => ({ ...layer, source: scaleNetwork(layer.source, factor) })),
+    } : {}),
+  }
+  if (n.spatial) patch.spatial = {
+    ...n.spatial,
+    ...(n.spatial.pose ? {
+      pose: { ...n.spatial.pose, depth: clamp(n.spatial.pose.depth * factor, -1e7, 1e7) },
+    } : {}),
+    ...(n.spatial.perspective ? {
+      perspective: { ...n.spatial.perspective, distance: clamp(n.spatial.perspective.distance * factor, 0.01, 1e7) },
+    } : {}),
+  }
+  const fills = scaledPaints(n.fills, factor)
+  if (fills) patch.fills = fills
   if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(value => value * factor) as DesignNode['radii']
   if (n.cornerRadius) patch.cornerRadius = n.cornerRadius * factor
   if (n.strokeWeights) patch.strokeWeights = n.strokeWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<DesignNode['strokeWeights']>
@@ -125,21 +170,43 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
     const sizing = n.sizing
     const minWidth = clamp(sizing.minWidth * factor, 0.01, 1e7)
     const minHeight = clamp(sizing.minHeight * factor, 0.01, 1e7)
+    // 1e7 is the "no maximum" sentinel, not an authored dimension.
+    const max = (value: number, floor: number) =>
+      value >= 1e7 ? 1e7 : clamp(value * factor, floor, 1e7)
     patch.sizing = {
       ...sizing,
       minWidth, minHeight,
-      maxWidth: clamp(sizing.maxWidth * factor, minWidth, 1e7),
-      maxHeight: clamp(sizing.maxHeight * factor, minHeight, 1e7),
+      maxWidth: max(sizing.maxWidth, minWidth),
+      maxHeight: max(sizing.maxHeight, minHeight),
     }
   }
   if (n.strokes.length) patch.strokes = n.strokes.map(stroke => ({
     ...stroke, width: clamp(stroke.width * factor, 0, 10000),
+    ...(stroke.paint.tile ? { paint: { ...stroke.paint, tile: scaleTile(stroke.paint.tile, factor) } } : {}),
     ...(stroke.sideWeights ? { sideWeights: stroke.sideWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<typeof stroke.sideWeights> } : {}),
     ...(stroke.dash ? { dash: scaleDash(stroke.dash, factor) } : {}),
     ...(stroke.dashOffset !== undefined ? { dashOffset: clamp(stroke.dashOffset * factor, -1e7, 1e7) } : {}),
   }))
   if (n.effects.length) patch.effects = n.effects.map(effect => ({
-    ...effect, radius: effect.radius * factor, x: effect.x * factor, y: effect.y * factor, spread: effect.spread * factor,
+    ...effect,
+    radius: clamp(effect.radius * factor, 0, 1000),
+    x: clamp(effect.x * factor, -1e7, 1e7),
+    y: clamp(effect.y * factor, -1e7, 1e7),
+    spread: clamp(effect.spread * factor, -1e7, 1e7),
+    ...(effect.zoomBlur ? { zoomBlur: { ...effect.zoomBlur, amount: clamp(effect.zoomBlur.amount * factor, 0, 1000) } } : {}),
+    ...(effect.glass ? {
+      glass: {
+        ...effect.glass,
+        depth: clamp(effect.glass.depth * factor, 0, 1e7),
+        ...(effect.glass.bevelSize !== undefined ? { bevelSize: clamp(effect.glass.bevelSize * factor, 0, 1e7) } : {}),
+      },
+    } : {}),
+    ...(effect.noise ? {
+      noise: { ...effect.noise, noiseSize: effect.noise.noiseSize.map(value => clamp(value * factor, 0.001, 10000)) as [number, number] },
+    } : {}),
+    ...(effect.texture ? {
+      texture: { ...effect.texture, noiseSize: effect.texture.noiseSize.map(value => clamp(value * factor, 0.001, 10000)) as [number, number] },
+    } : {}),
   }))
   if (n.kind === 'text') {
     patch.fontSize = n.fontSize * factor
@@ -157,6 +224,43 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
   }
   return patch
 }
+/** Component instance children are generated from the master, so K must scale
+ * them through overrides. The kernel only applies authored override fields,
+ * which also keeps unsupported derived fields out of the document. */
+const INSTANCE_SCALE_FIELDS = new Set([
+  'width', 'height', 'transform', 'fontSize', 'textStyle', 'textRuns',
+  'fills', 'strokes', 'strokeWeights', 'effects', 'radii', 'cornerRadius',
+  'layout', 'sizing', 'network', 'vectorGeometry', 'arc', 'points',
+  'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints',
+])
+function scaledInstanceSubtree(doc: DesignDocument, n: DesignNode, factor: number): DesignNode['instance'] | undefined {
+  if (!n.instance) return undefined
+  const template = doc.nodes[n.instance.componentId]
+  if (!template?.component) return undefined
+  const overrides: Record<string, Record<string, unknown>> = {}
+  const visit = (parent: string, prefix: string) => {
+    for (const childId of doc.nodes[parent]?.children ?? []) {
+      const child = doc.nodes[childId]
+      if (!child) continue
+      const key = prefix + (child.componentKey || child.id)
+      const t = child.transform
+      const fields: Record<string, unknown> = {}
+      for (const [field, value] of Object.entries(bakedStyle(child, factor)))
+        if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) fields[field] = value
+      fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
+      overrides[key] = { ...(n.instance!.overrides[key] ?? {}), ...fields }
+      if (!child.instance) visit(child.id, key + '/')
+    }
+  }
+  visit(template.id, '')
+  const root: Record<string, unknown> = { ...(n.instance.overrides.$root ?? {}), width: n.width * factor, height: n.height * factor }
+  const rootStyle = bakedStyle(n, factor)
+  if (n.sizing && rootStyle.sizing) root.sizing = rootStyle.sizing
+  return {
+    ...n.instance,
+    overrides: { ...n.instance.overrides, ...overrides, $root: root },
+  }
+}
 /** Bake a uniform factor into geometry for the selected roots and their
  * subtrees. Selected roots anchor about `anchorWorld`; child translations scale
  * by the factor because they live in the scaled local space. */
@@ -173,9 +277,14 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
       ...bakedStyle(n, factor),
       transform: [t[0], t[1], t[2], t[3], t[4] * translate + (shift?.x ?? 0), t[5] * translate + (shift?.y ?? 0)],
     }
-    // Instances render derived children; their own box scales, the source
-    // subtree is not authored here.
-    if (n.instance || n.instanceOrigin) return
+    // Instances render derived children; scale their authored overrides so
+    // labels and icons follow the instance box as well.
+    if (n.instance) {
+      const instance = scaledInstanceSubtree(doc, n, factor)
+      if (instance) patches[id] = { ...patches[id], instance }
+      return
+    }
+    if (n.instanceOrigin) return
     for (const child of n.children) visit(child, factor, false)
   }
   for (const id of ids) {

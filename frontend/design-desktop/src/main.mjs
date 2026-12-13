@@ -1128,6 +1128,17 @@ function getPetHost() {
 }
 register('pet-configure', mode => getPetHost().configure(mode), false)
 register('pet-event', event => petHost ? petHost.event(event) : { ok: true, accepted: false }, false)
+// Renderer appearance is presentation-only. The host validates it and owns
+// `nativeTheme.themeSource`; no renderer value can select another theme API.
+register('appearance-set', value => {
+  if (value !== 'light' && value !== 'dark' && value !== 'system')
+    return resultError({ code: 'INVALID' }, interfaceLocale)
+  nativeTheme.themeSource = value
+  for (const target of BrowserWindow.getAllWindows()) {
+    if (!target.isDestroyed()) target.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+  }
+  return { status: 'ok' }
+}, false)
 // Host-owned AC/battery state for render budgets. Only powerMonitor (trusted
 // main process) feeds it; the switch and the state never come from renderers.
 // Electron exposes powerMonitor only after `ready`, so the host is created on

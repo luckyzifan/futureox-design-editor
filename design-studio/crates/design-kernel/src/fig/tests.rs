@@ -2051,6 +2051,46 @@ mod conversion_tests {
         assert!((flows[0]["duration"].as_f64().unwrap() - 0.3).abs() < 1e-6);
     }
 
+    #[test]
+    fn maintained_hover_and_key_triggers_survive_export_import_export() {
+        let mut changes = canvas_only();
+        let mut target = base_change("FRAME", 1, 9);
+        target["size"] = json!({"x": 100, "y": 80});
+        changes.push(target);
+        let mut frame = base_change("FRAME", 1, 2);
+        frame["size"] = json!({"x": 100, "y": 80});
+        frame["prototypeInteractions"] = json!([
+            {"event": {"interactionType": "MOUSE_ENTER", "interactionMaintained": true},
+             "actions": [{"transitionNodeID": {"sessionID": 1, "localID": 9},
+                          "navigationType": "NAVIGATE", "transitionType": "DISSOLVE",
+                          "transitionDuration": 0.2}]},
+        ]);
+        changes.push(frame);
+        let mut doc = doc_with(changes).unwrap();
+        let event = doc
+            .prototype
+            .as_mut()
+            .and_then(|prototype| prototype.interactions.get_mut("fig-1-2"))
+            .and_then(|events| events.first_mut())
+            .expect("imported hover event");
+        event.trigger = "while-hovering".into();
+        event.end_actions = Some(vec![crate::prototype::Action {
+            kind: "back".into(),
+            ..Default::default()
+        }]);
+        doc.schema_version = 37;
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let events = reopened
+            .prototype
+            .as_ref()
+            .and_then(|prototype| prototype.interactions.get("fig-1-2"))
+            .expect("frame interactions");
+        assert_eq!(events[0].trigger, "while-hovering");
+        assert_eq!(events[0].end_actions.as_ref().unwrap()[0].kind, "back");
+        // The synthesized end action must not block a second export.
+        assert!(export_fig(&reopened).is_ok());
+    }
+
     // ---------------- transform ----------------
 
     #[test]

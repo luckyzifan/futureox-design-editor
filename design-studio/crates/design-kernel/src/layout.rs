@@ -695,6 +695,36 @@ fn enforce_node_layout_invariants(nodes: &crate::scene::DocumentNodes, frame: &s
     Ok(())
 }
 
+/// First text baseline in a layer's own coordinate space, including text
+/// nested in ordinary frames/groups (buttons). Non-text layers return None so
+/// a Fill-height divider cannot define the row baseline.
+fn first_text_baseline_local<F: TextMetrics>(
+    fonts: &F,
+    doc: &Document,
+    id: &str,
+    depth: usize,
+) -> Result<Option<f64>, String> {
+    let Some(node) = doc.nodes.get(id) else {
+        return Ok(None);
+    };
+    if let Some(baseline) = fonts.first_text_baseline(node)? {
+        return Ok(Some(baseline));
+    }
+    if depth >= 16
+        || node.instance.is_some()
+        || !matches!(node.kind.as_str(), "frame" | "group" | "section")
+    {
+        return Ok(None);
+    }
+    for child in &node.children {
+        if let Some(local) = first_text_baseline_local(fonts, doc, child, depth + 1)? {
+            let child = &doc.nodes[child];
+            return Ok(Some(child.transform.0[3] * local + child.transform.0[5]));
+        }
+    }
+    Ok(None)
+}
+
 fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&F>) -> Result<(), String> {
     let children_before = doc.nodes[id].children.clone();
     let n = &doc.nodes[id];
@@ -859,8 +889,10 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
                     continue;
                 }
                 let m = metrics(node, outset(child));
-                let distance = fonts.first_text_baseline(node)?
-                    .map_or(m[3], |local| node.transform.0[3] * local - m[1]);
+                let Some(local) = first_text_baseline_local(fonts, doc, child, 0)? else {
+                    continue;
+                };
+                let distance = node.transform.0[3] * local - m[1];
                 row_baselines[index] = row_baselines[index].max(distance);
                 descent = descent.max(m[3] - distance);
                 baselines.insert(child.as_str(), distance);
@@ -888,6 +920,21 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
     let sketch_lines = l.sketch_wrap_alignment.filter(|_| l.wrap && l.align_content.is_none());
     if lines.len() == 1 && sketch_lines.is_none() {
         line_cross[0] = cross_capacity;
+    } else if lines.len() > 1
+        && l.align_content.is_none()
+        && mode(&doc.nodes[id].sizing_value(), cross) != SizeMode::Hug
+        && !relative_axes[cross]
+        && cross_capacity > intrinsic_cross
+        && lines.iter().flatten().any(|child| {
+            mode(&doc.nodes[child].sizing_value(), cross) == SizeMode::Fill
+        })
+    {
+        // A fixed-height wrapped stack distributes its remaining cross space
+        // evenly so `height: fill` children can stretch across multiple lines.
+        let extra = (cross_capacity - intrinsic_cross) / lines.len() as f64;
+        for span in &mut line_cross {
+            *span += extra;
+        }
     }
     let free = cross_capacity - intrinsic_cross;
     let (line_offset, effective_line_gap) = if let Some(alignment) = sketch_lines {
@@ -1392,7 +1439,9 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
             fit_axis(n, 1, h, border);
         }
         let m = metrics(n, border);
-        let dx = align.offset(w - m[2]);
+        // Grid's inline axis follows `justify`; `align` positions the block
+        // axis. Using align for both made `justify:end` a no-op.
+        let dx = l.justify.offset(w - m[2]);
         let dy = align.offset(h - m[3]);
         place(
             n,
@@ -1588,7 +1637,7 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
         }
         let m = metrics(n, border);
         let align = s.align_self.unwrap_or(l.align);
-        let dx = align.offset(w - m[2]);
+        let dx = l.justify.offset(w - m[2]);
         let dy = align.offset(h - m[3]);
         place(
             n,

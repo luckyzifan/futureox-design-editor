@@ -14,16 +14,21 @@ import {
   type ColorSpace,
 } from './color'
 import { rewriteUntaggedHex, type PickerSpace } from './color-field'
+import { FontManagementPanel } from './FontManagementPanel'
 export function ColorPanel({
   editor,
   onClose,
   exports,
+  initialTab = 'color',
 }: {
   editor: Editor
   onClose: () => void
   exports: ExportOwner
+  /** Sketch's Document Settings opens on Fonts; the Color menu opens on Color. */
+  initialTab?: 'color' | 'fonts'
 }) {
   const { tr, locale } = useProfessionalDialogText()
+  const [tab, setTab] = useState<'color' | 'fonts'>(initialTab)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     settings = s.doc.colorManagement
   const selected = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : undefined
@@ -148,21 +153,37 @@ export function ColorPanel({
         ref={dialog}
         role="dialog"
         aria-modal="true"
-        aria-label={tr('色彩与 HDR')}
+        aria-label={tr('文档设置')}
         tabIndex={-1}
         className="remote-modal dialog-structured color-modal"
         onKeyDown={(e) => modalKeyDown(e, closePanel)}
       >
         <div className="dialog-header">
           <div className="dialog-header-title">
-            <h2>{tr('色彩与 HDR')}</h2>
+            <h2>{tr('文档设置')}</h2>
+            <div className="dialog-tabs" role="tablist" aria-label={tr('文档设置')}>
+              <button type="button" role="tab" id="document-settings-color-tab"
+                aria-selected={tab === 'color'} aria-controls="document-settings-color-panel"
+                className={tab === 'color' ? 'active' : undefined} onClick={() => setTab('color')}>
+                {tr('色彩与 HDR')}
+              </button>
+              <button type="button" role="tab" id="document-settings-fonts-tab"
+                aria-selected={tab === 'fonts'} aria-controls="document-settings-fonts-panel"
+                className={tab === 'fonts' ? 'active' : undefined} onClick={() => setTab('fonts')}>
+                {tr('字体')}
+              </button>
+            </div>
           </div>
-          <button type="button" className="dialog-close-btn" aria-label={tr('关闭色彩面板')} onClick={closePanel}>
+          <button type="button" className="dialog-close-btn" aria-label={tr('关闭文档设置')} onClick={closePanel}>
             ×
           </button>
         </div>
         <div className="dialog-body">
-          {!settings ? (
+          {tab === 'fonts' ? (
+            <div role="tabpanel" id="document-settings-fonts-panel" aria-labelledby="document-settings-fonts-tab">
+              <FontManagementPanel editor={editor} ids={[]} />
+            </div>
+          ) : !settings ? (
             <div className="dialog-card">
               <p className="dialog-status-note">
                 {tr('启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。')}

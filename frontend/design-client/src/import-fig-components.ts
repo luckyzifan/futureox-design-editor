@@ -335,7 +335,10 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       const kind=kinds[def.type as keyof typeof kinds]
       if(!kind){warnings?.add(`FIG 组件属性 ${def.type} 暂不能执行，组件已保留`);continue}
       const field={boolean:'VISIBLE',text:'TEXT_DATA','instance-swap':'OVERRIDDEN_SYMBOL_ID'}[kind],key=guid(def.id)
-      const matched = getPropRefIndex().get(`${key}\0${field}`)
+      // Figma 126 emits either `TEXT_DATA` (NodeChange.textData) or the
+      // variable-facing `CHARACTERS` spelling for the same text property ref.
+      const matched = getPropRefIndex().get(`${key}\0${field}`) ??
+        (kind === 'text' ? getPropRefIndex().get(`${key}\0CHARACTERS`) : undefined)
       let defaultValue: string | boolean
       try { defaultValue = literal(kind, def.initialValue, ids) }
       catch (error) { warnings?.add(error instanceof Error ? error.message : String(error)); continue }

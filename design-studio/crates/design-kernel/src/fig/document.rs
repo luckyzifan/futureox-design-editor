@@ -599,7 +599,7 @@ pub(super) fn import_variables(
             collection_id,
             Collection {
                 name: collection_name.to_string(),
-                default_mode: parsed.names[0].clone(),
+                default_mode: parsed.default_mode.clone(),
                 modes: parsed.names,
             },
         );
@@ -872,7 +872,7 @@ fn scaled_fig_opacity_variable(
             }
             values.insert(mode.clone(), serde_json::json!({ "alias": next }));
         } else if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
-            if number > 1. && number <= 100. {
+            if (0. ..=100.).contains(&number) {
                 scaled = true;
                 values.insert(mode.clone(), serde_json::json!(number / 100.));
             } else {
@@ -920,20 +920,22 @@ fn percent_number_variable(variable: &Variable) -> bool {
         && variable.values.values().any(|value| {
             value
                 .as_f64()
-                .is_some_and(|number| number.is_finite() && number > 1. && number <= 100.)
+                .is_some_and(|number| number.is_finite() && number > 0. && number <= 100.)
         })
-        && variable
-            .values
-            .values()
-            .all(|value| value.as_f64().is_some_and(|number| number.is_finite()))
+        && variable.values.values().all(|value| {
+            value
+                .as_f64()
+                .is_some_and(|number| number.is_finite() && (0. ..=100.).contains(&number))
+        })
 }
 
 fn scale_opacity_numbers(variable: &mut Variable) {
     for value in variable.values.values_mut() {
-        if let Some(number) = value.as_f64() {
-            if number > 1. && number <= 100. {
-                *value = serde_json::json!(number / 100.);
-            }
+        if let Some(number) = value.as_f64()
+            && (0. ..=100.).contains(&number)
+        {
+            // FIG stores opacity as percent: 1 is 1%, not 100%.
+            *value = serde_json::json!(number / 100.);
         }
     }
 }
@@ -1851,11 +1853,14 @@ fn variable_value(data: &Value, kind: &str) -> Option<Value> {
         "boolean" => value.get("boolValue").filter(|v| v.is_boolean()).cloned(),
         _ => value
             .get("textValue")
-            .and_then(|v| v.get("characters"))
-            .or_else(|| value.get("stringValue"))
-            .filter(|v| v.is_string())
-            .cloned()
-            .or_else(|| Some(Value::String(value.to_string()))),
+            .and_then(|v| {
+                // Kiwi `VariableAnyValue.textValue` is a plain string. Older
+                // wrappers may carry a TextData object.
+                v.as_str()
+                    .map(|text| Value::String(text.to_owned()))
+                    .or_else(|| v.get("characters").filter(|v| v.is_string()).cloned())
+            })
+            .or_else(|| value.get("stringValue").filter(|v| v.is_string()).cloned()),
     }
 }
 

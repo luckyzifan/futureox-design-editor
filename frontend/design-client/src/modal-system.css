@@ -322,6 +322,36 @@ body:has(:is(
   white-space: nowrap;
 }
 
+.dialog-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--workspace-field, #f1f1f3);
+}
+.dialog-tabs > button {
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted, #666);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dialog-tabs > button.active {
+  background: var(--workspace-panel, #fff);
+  color: var(--workspace-text, #1e1e1e);
+  box-shadow: 0 1px 2px #0002;
+}
+.dialog-tabs > button:focus-visible {
+  outline: 2px solid var(--workspace-accent, #4c6ef5);
+  outline-offset: 1px;
+}
+
 .dialog-subtitle {
   margin: 2px 0 0;
   font-size: 11px;

@@ -58,6 +58,18 @@ function localSelectionReference(source: string): string {
 function compareSvg(doc: DesignDocument, target: ExportTarget = { kind: 'page' }, scale = 1) {
   const before = JSON.stringify(doc)
   const current = capture(() => compatibility.svgSource(doc, doc.pages[0].id, target, scale))
+  if (target.kind === 'slice') {
+    // Slices deliberately changed from a page-wide absolute viewBox to an
+    // isolated local viewport. Keep every other target byte-identical to the
+    // frozen serializer and pin the new slice contract instead.
+    expect(current.error).toBeUndefined()
+    expect(current.value!.box).toEqual(target.bounds)
+    expect(current.value!.source).toContain('viewBox="0 0 ')
+    expect(current.value!.source).toContain('clip-path="url(#futureox-slice-clip)"')
+    expect(current.value!.source).toContain('<g transform="translate(')
+    expect(JSON.stringify(doc)).toBe(before)
+    return current
+  }
   const expected = capture(() => old.svgSource(doc, doc.pages[0].id, target, scale))
   if (expected.value) {
     expected.value.source = taggedSrgb(expected.value.source)
@@ -103,7 +115,7 @@ test.each(cases)('complete SVG bytes and metadata remain exact for %s', kind => 
   }
 })
 
-test('nested groups, escaped title text, outlines and fractional slice output preserve exact SVG bytes', () => {
+test('nested groups, escaped title text, outlines and fractional slices keep a local clipped viewport', () => {
   const doc = deepScene(12)
   doc.name = '设计 <SVG> & "names" 😀'
   const text = node('text', -1.125, 2.875, 180, 40)
@@ -112,6 +124,25 @@ test('nested groups, escaped title text, outlines and fractional slice output pr
   expect(compareSvg(doc).value).toBeDefined()
   expect(compareSvg(doc, { kind: 'slice', bounds: { x: -.125, y: .375, width: 53.25, height: 42.875 } }, 2.5).value).toBeDefined()
   for (const scale of [NaN, 0, 129]) expect(compareSvg(doc, { kind: 'page' }, scale).error).toBeDefined()
+})
+
+test('slices isolate intersecting layers and ignore unrelated page effects', () => {
+  const doc = blank(), local = node('rectangle', 200, 300, 64, 64), far = node('rectangle', 2000, 2000, 20, 20)
+  local.fills = [paint('#00ff00')]
+  far.fills = [paint('#ff00ff')]
+  far.effects = [effect('shadow')]
+  doc.nodes[local.id] = local; doc.nodes[far.id] = far
+  doc.pages[0].children = [local.id, far.id]
+  const target: ExportTarget = { kind: 'slice', bounds: { x: 200, y: 300, width: 64, height: 64 } }
+  const { source } = compatibility.svgSource(doc, doc.pages[0].id, target)
+  expect(source).toContain('viewBox="0 0 64 64"')
+  expect(source).toContain('#00ff00')
+  expect(source).not.toContain('#ff00ff')
+  expect(source).not.toContain('data-edit-node="' + far.id + '"')
+  // The far shadow must not force the clean slice onto a raster PDF path.
+  expect(pdfVectorIssues(doc, doc.pages[0].id, target)).toEqual([])
+  // The page target still sees both layers.
+  expect(compatibility.svgSource(doc, doc.pages[0].id).source).toContain('#ff00ff')
 })
 
 test('rotated, reflected, skewed, nested and singular slices retain floats and exact error behavior', () => {
