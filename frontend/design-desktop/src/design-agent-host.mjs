@@ -10,14 +10,24 @@ import { randomBytes } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { writeFileAtomic } from './atomic-replace.mjs'
-import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
+import { sanitizeChildEnvironment, windowsDocumentChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
 
-const fail = (error, code = error?.code || 'AGENT') => ({
-  status: 'error',
-  code: typeof code === 'string' && code ? code : 'AGENT',
-  message: String(error?.message || '设计助手不可用').slice(0, 500),
-})
+export const MAX_STREAM_CARRY_BYTES = 2 * 1024 * 1024
+export const MAX_STREAM_TEXT_BYTES = 8 * 1024 * 1024
+export const MAX_STREAM_ERROR_BYTES = 64 * 1024
+export const MAX_ACTIVE_STREAMS = 8
+
+const fail = (error, code = error?.code || 'AGENT') => {
+  const raw = typeof error?.message === 'string' ? error.message : ''
+  const message = !raw || hasHostPathOrOsError(raw) ? '设计助手不可用' : raw.slice(0, 500)
+  return {
+    status: 'error',
+    code: typeof code === 'string' && code ? code : 'AGENT',
+    message,
+  }
+}
 
 export function resolveDesignAgentBinary({ env = process.env, resourcesRoot, platform = process.platform } = {}) {
   if (env.DESIGN_AGENT_BIN) return env.DESIGN_AGENT_BIN
@@ -25,20 +35,54 @@ export function resolveDesignAgentBinary({ env = process.env, resourcesRoot, pla
   return path.join(resourcesRoot, 'bin', filename)
 }
 
-function classifySpawn(error, bin) {
+function classifySpawn(error) {
   if (error?.code === 'ENOENT') {
-    return Object.assign(new Error(`未找到设计助手程序（${bin}）。请重新构建桌面版。`), { code: 'AGENT_BIN' })
+    return Object.assign(new Error('未找到设计助手程序。请重新构建桌面版。'), { code: 'AGENT_BIN' })
   }
-  return Object.assign(new Error(`设计助手无法启动：${error?.message || '未知错误'}`), { code: 'AGENT_SPAWN' })
+  return Object.assign(new Error('设计助手无法启动。'), { code: 'AGENT_SPAWN' })
 }
 
 function classifyExit(info, stderr, port) {
   const text = String(stderr || '').trim()
   if (/AGENT_PORT|EADDRINUSE|address already in use|AddrInUse/i.test(text)) {
-    return Object.assign(new Error(`设计助手端口 ${port} 已被占用。${text}`.trim()), { code: 'AGENT_PORT' })
+    return Object.assign(new Error(`设计助手端口 ${port} 已被占用（AGENT_PORT）。`), { code: 'AGENT_PORT' })
   }
-  const why = text || `退出码 ${info?.code ?? info?.signal ?? 'unknown'}`
-  return Object.assign(new Error(`设计助手已退出。${why}`), { code: 'AGENT_EXIT' })
+  const exitTag = info?.code ?? info?.signal ?? 'unknown'
+  return Object.assign(new Error(`设计助手已退出（退出码 ${exitTag}）。`), { code: 'AGENT_EXIT' })
+}
+
+async function readBoundedText(response, maxBytes) {
+  if (response?.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let totalBytes = 0
+    let text = ''
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        totalBytes += value.byteLength
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw Object.assign(new Error('设计助手响应超过大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
+        }
+        text += decoder.decode(value, { stream: true })
+      }
+      text += decoder.decode()
+      return text
+    } finally {
+      reader.releaseLock?.()
+    }
+  }
+  if (typeof response?.text === 'function') {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw Object.assign(new Error('设计助手响应超过大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
+    }
+    return text
+  }
+  return ''
 }
 
 export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = windowsDocumentChildEnvironment(process.env), readyTimeoutMs = 8000, pollMs = 40, platform = process.platform, killTree = killProcessTree } = {}) {
@@ -163,7 +207,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     await new Promise(resolve => setImmediate(resolve))
     while (Date.now() < deadline) {
       const snap = read()
-      if (snap.spawnError) throw classifySpawn(snap.spawnError, bin)
+      if (snap.spawnError) throw classifySpawn(snap.spawnError)
       if (snap.closed) throw classifyExit(snap.closed, snap.stderr, port)
       const attempt = new AbortController()
       const attemptTimer = setTimeout(() => attempt.abort(), Math.min(400, Math.max(50, deadline - Date.now())))
@@ -188,17 +232,17 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       } catch (error) {
         if (error?.code === 'AGENT_HEALTH' || error?.code === 'AGENT_PORT') throw error
         const aborted = error?.name === 'AbortError' || error?.name === 'TimeoutError'
-        if (!aborted) last = error?.message || last
+        if (!aborted && !hasHostPathOrOsError(error?.message)) last = error?.message || last
       } finally {
         clearTimeout(attemptTimer)
       }
       const again = read()
-      if (again.spawnError) throw classifySpawn(again.spawnError, bin)
+      if (again.spawnError) throw classifySpawn(again.spawnError)
       if (again.closed) throw classifyExit(again.closed, again.stderr, port)
       await new Promise(resolve => setTimeout(resolve, pollMs))
     }
     const snap = read()
-    if (snap.spawnError) throw classifySpawn(snap.spawnError, bin)
+    if (snap.spawnError) throw classifySpawn(snap.spawnError)
     if (snap.closed) throw classifyExit(snap.closed, snap.stderr, port)
     const detail = last && last !== summary ? `${summary}。${last}` : summary
     throw Object.assign(new Error(detail), { code: 'AGENT_TIMEOUT' })
@@ -211,7 +255,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     // process environ). Keeping stdin open also delivers immediate EOF to
     // design-agent if Electron crashes or is killed via Task Manager.
     const launchToken = randomBytes(32).toString('hex')
-    const childEnv = { ...env, DESIGN_AGENT_WATCH_STDIN: '1', DESIGN_AGENT_AUTH_STDIN: '1' }
+    const childEnv = { ...sanitizeChildEnvironment(env), DESIGN_AGENT_WATCH_STDIN: '1', DESIGN_AGENT_AUTH_STDIN: '1' }
     delete childEnv.DESIGN_AGENT_AUTH_TOKEN
     const proc = spawn(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     child = proc
@@ -351,10 +395,13 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   }
 
   async function readSaved(file) {
-    const raw = await readFile(file, 'utf8').catch(error => {
-      if (error?.code === 'ENOENT') return ''
-      throw error
-    })
+    let raw
+    try {
+      raw = await readFile(file, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { providers: [], active: '' }
+      throw Object.assign(new Error('无法读取本机连接配置，没有继续更改。'), { code: 'AGENT_STORE' })
+    }
     if (!raw) return { providers: [], active: '' }
     let parsed
     try { parsed = JSON.parse(raw) }
@@ -366,6 +413,24 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       providers: Array.isArray(parsed.providers) ? parsed.providers : [],
       active: typeof parsed.active === 'string' ? parsed.active : '',
     }
+  }
+
+  async function readConfigSaved(file) {
+    let raw
+    try {
+      raw = await readFile(file, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return {}
+      throw Object.assign(new Error('无法读取本机隐私配置，没有继续更改。'), { code: 'AGENT_CONFIG_STORE' })
+    }
+    if (!raw.trim()) return {}
+    let parsed
+    try { parsed = JSON.parse(raw) }
+    catch { throw Object.assign(new Error('本机隐私配置已损坏，没有继续更改。'), { code: 'AGENT_CONFIG_CORRUPT' }) }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('本机隐私配置格式无效，没有继续更改。'), { code: 'AGENT_CONFIG_CORRUPT' })
+    }
+    return parsed
   }
 
   async function writeSaved(file, saved) {
@@ -402,13 +467,26 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     async upsert(value) {
       return enqueue(async () => {
         try {
-          await request('POST', '/v1/providers', value)
           const file = store()
+          const saved = file ? await readSaved(file) : null
+          await request('POST', '/v1/providers', value)
           if (file) {
-            const saved = await readSaved(file)
+            const existed = saved.providers.some(item => item?.id === value?.id)
             const providers = saved.providers.filter(item => item?.id !== value?.id)
             providers.push(value)
-            await writeSaved(file, { providers, active: value.id })
+            try {
+              await writeSaved(file, { providers, active: value.id })
+            } catch {
+              try {
+                if (!existed && typeof value?.id === 'string' && value.id) {
+                  await postDirect('/v1/providers/remove', { id: value.id }).catch(() => {})
+                }
+                await replay(saved)
+              } catch {
+                return fail(Object.assign(new Error('连接没有保存：本机配置写入失败，内存也未能恢复。'), { code: 'AGENT_STORE' }))
+              }
+              return fail(Object.assign(new Error('连接没有保存：本机配置写入失败。原配置已保留。'), { code: 'AGENT_STORE' }))
+            }
           }
           return { status: 'ok' }
         } catch (error) { return fail(error) }
@@ -417,17 +495,26 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     async activate(value) {
       return enqueue(async () => {
         try {
-          await request('POST', '/v1/providers/activate', value)
           const file = store()
+          const saved = file && value?.id ? await readSaved(file) : null
+          await request('POST', '/v1/providers/activate', value)
           if (file && value?.id) {
-            const saved = await readSaved(file)
-            const providers = saved.providers
+            const providers = saved.providers.map(item => (item && typeof item === 'object' ? { ...item } : item))
             if (value.profile_id) {
               const row = providers.find(item => item?.id === value.id)
               if (row) row.profile_id = value.profile_id
               else providers.push({ id: value.id, name: 'CC Switch', kind: 'ccswitch', base_url: 'http://127.0.0.1:15721/v1', model: '', secret: '', wire: 'openai_chat', profile_id: value.profile_id })
             }
-            await writeSaved(file, { providers, active: value.id })
+            try {
+              await writeSaved(file, { providers, active: value.id })
+            } catch {
+              try {
+                await replay(saved)
+              } catch {
+                return fail(Object.assign(new Error('连接切换未保存：本机配置写入失败，内存也未能恢复。'), { code: 'AGENT_STORE' }))
+              }
+              return fail(Object.assign(new Error('连接切换未保存：本机配置写入失败。原配置已保留。'), { code: 'AGENT_STORE' }))
+            }
           }
           return { status: 'ok' }
         } catch (error) { return fail(error) }
@@ -450,21 +537,21 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
           const providers = saved.providers.filter(item => item?.id !== id)
           try {
             await writeSaved(file, { providers, active })
-          } catch (writeError) {
+          } catch {
             const stored = saved.providers.some(item => item?.id === id)
             try {
               await replay(saved)
               if (stored) {
                 const listed = await request('GET', '/v1/providers')
                 if (!(listed.providers || []).some(item => item.id === id)) {
-                  return fail(Object.assign(new Error(`连接没有删除：本机配置写入失败（${writeError.message}），内存也未能恢复。`), { code: 'AGENT_STORE' }))
+                  return fail(Object.assign(new Error('连接没有删除：本机配置写入失败，内存也未能恢复。'), { code: 'AGENT_STORE' }))
                 }
               }
-            } catch (rollbackError) {
-              return fail(Object.assign(new Error(`连接没有删除：本机配置写入失败（${writeError.message}），内存也未能恢复（${rollbackError.message}）。`), { code: 'AGENT_STORE' }))
+            } catch {
+              return fail(Object.assign(new Error('连接没有删除：本机配置写入失败，内存也未能恢复。'), { code: 'AGENT_STORE' }))
             }
             const kept = stored ? '原连接仍在。' : '这条连接原先不在配置文件里，当前进程里的副本未能保留。'
-            return fail(Object.assign(new Error(`连接没有删除：本机配置写入失败（${writeError.message}）。${kept}`), { code: 'AGENT_STORE' }))
+            return fail(Object.assign(new Error(`连接没有删除：本机配置写入失败。${kept}`), { code: 'AGENT_STORE' }))
           }
           return { status: 'ok' }
         } catch (error) { return fail(error) }
@@ -493,31 +580,34 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     async setConfig(value) {
       return enqueue(async () => {
         try {
-          const view = await request('POST', '/v1/config', value)
           const cfile = cfgFile()
-          if (cfile) {
-            const prevRaw = await readFile(cfile, 'utf8').catch(() => '')
-            let prev = {}
-            try { prev = prevRaw ? JSON.parse(prevRaw) : {} } catch {}
-            const merged = {
-              ...prev,
-              ...value,
-              privacy: {
-                ...(prev.privacy || {}),
-                ...(value?.privacy || {}),
-                ...(Array.isArray(value?.privacy?.customSecrets)
-                  ? { customSecrets: value.privacy.customSecrets }
-                  : prev.privacy?.customSecrets
-                    ? { customSecrets: prev.privacy.customSecrets }
-                    : {}),
-                ...(Array.isArray(value?.privacy?.allowlist)
-                  ? { allowlist: value.privacy.allowlist }
-                  : prev.privacy?.allowlist
-                    ? { allowlist: prev.privacy.allowlist }
-                    : {}),
-              },
+          const prev = cfile ? await readConfigSaved(cfile) : null
+          const merged = prev ? {
+            ...prev,
+            ...value,
+            privacy: {
+              ...(prev.privacy || {}),
+              ...(value?.privacy || {}),
+              ...(Array.isArray(value?.privacy?.customSecrets)
+                ? { customSecrets: value.privacy.customSecrets }
+                : prev.privacy?.customSecrets
+                  ? { customSecrets: prev.privacy.customSecrets }
+                  : {}),
+              ...(Array.isArray(value?.privacy?.allowlist)
+                ? { allowlist: value.privacy.allowlist }
+                : prev.privacy?.allowlist
+                  ? { allowlist: prev.privacy.allowlist }
+                  : {}),
+            },
+          } : null
+          const view = await request('POST', '/v1/config', value)
+          if (cfile && merged) {
+            try {
+              await writeJsonAtomic(cfile, merged)
+            } catch {
+              await postDirect('/v1/config', prev).catch(() => {})
+              return fail(Object.assign(new Error('本机隐私配置写入失败，未修改现有配置。'), { code: 'AGENT_CONFIG_STORE' }))
             }
-            await writeJsonAtomic(cfile, merged)
           }
           return { status: 'ok', config: view }
         } catch (error) { return fail(error) }
@@ -552,7 +642,13 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       return { status: 'ok' }
     },
     async stream(value, onEvent) {
+      if (activeStreams.size >= MAX_ACTIVE_STREAMS) {
+        return fail(Object.assign(new Error('并发流式请求已达上限，请等待当前生成结束。'), { code: 'AGENT_STREAM_LIMIT' }))
+      }
       const streamId = typeof value?.streamId === 'string' && value.streamId ? value.streamId : `stream-${Date.now()}`
+      if (activeStreams.has(streamId)) {
+        return fail(Object.assign(new Error('重复的流式请求标识。'), { code: 'AGENT_STREAM_LIMIT' }))
+      }
       const payload = value && typeof value === 'object' ? { ...value } : {}
       delete payload.streamId
       const controller = new AbortController()
@@ -566,27 +662,47 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
           signal: controller.signal,
         })
         if (!response.ok) {
-          const errBody = await response.json().catch(() => ({}))
+          const errRaw = await readBoundedText(response, MAX_STREAM_ERROR_BYTES).catch(() => '')
+          let errBody = {}
+          try { errBody = errRaw ? JSON.parse(errRaw) : {} } catch {}
           throw Object.assign(new Error(errBody.error || `设计助手流式接口返回 ${response.status}`), { code: 'AGENT' })
         }
         if (!response.body || typeof response.body.getReader !== 'function') {
-          const text = await response.text()
+          const text = await readBoundedText(response, MAX_STREAM_TEXT_BYTES)
           emitSseChunk(text, onEvent)
           return { status: 'ok' }
         }
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let carry = ''
-        while (true) {
-          const { done, value: chunk } = await reader.read()
-          if (done) break
-          carry += decoder.decode(chunk, { stream: true })
-          const parts = carry.split(/\r?\n\r?\n/)
-          carry = parts.pop() || ''
-          for (const block of parts) emitSseBlock(block, onEvent)
+        let carryBytes = 0
+        try {
+          while (true) {
+            const { done, value: chunk } = await reader.read()
+            if (done) break
+            if (!chunk || chunk.byteLength === 0) continue
+            if (carryBytes + chunk.byteLength > MAX_STREAM_CARRY_BYTES) {
+              await reader.cancel().catch(() => {})
+              throw Object.assign(new Error('设计助手流式事件超过单条大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
+            }
+            carry += decoder.decode(chunk, { stream: true })
+            const parts = carry.split(/\r?\n\r?\n/)
+            carry = parts.pop() || ''
+            carryBytes = Buffer.byteLength(carry, 'utf8')
+            if (carryBytes > MAX_STREAM_CARRY_BYTES) {
+              await reader.cancel().catch(() => {})
+              throw Object.assign(new Error('设计助手流式事件超过单条大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
+            }
+            for (const block of parts) emitSseBlock(block, onEvent)
+          }
+          carry += decoder.decode()
+          if (Buffer.byteLength(carry, 'utf8') > MAX_STREAM_CARRY_BYTES) {
+            throw Object.assign(new Error('设计助手流式事件超过单条大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
+          }
+          if (carry.trim()) emitSseBlock(carry, onEvent)
+        } finally {
+          reader.releaseLock?.()
         }
-        carry += decoder.decode()
-        if (carry.trim()) emitSseBlock(carry, onEvent)
         return { status: 'ok' }
       } catch (error) {
         if (controller.signal.aborted) {

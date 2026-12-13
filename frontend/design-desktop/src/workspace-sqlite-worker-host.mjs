@@ -6,8 +6,9 @@ import { documentChildEnvironment } from './document-capacity.mjs'
 export const SQLITE_OFFTHREAD_BYTES = 32 * 1024
 
 class WorkspaceSqliteWorker {
-  constructor() {
-    this.worker = new Worker(new URL('./workspace-sqlite-worker.mjs', import.meta.url), { env: documentChildEnvironment(process.env) })
+  constructor({ timeoutMs = 60_000, workerUrl = new URL('./workspace-sqlite-worker.mjs', import.meta.url) } = {}) {
+    this.timeoutMs = timeoutMs
+    this.worker = new Worker(workerUrl, { env: documentChildEnvironment(process.env) })
     this.pending = new Map()
     this.closed = false
     this.worker.on('message', (message) => {
@@ -45,9 +46,11 @@ class WorkspaceSqliteWorker {
     const id = randomUUID()
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(Object.assign(new Error('SQLite payload worker timed out'), { code: 'BACKEND_TIMEOUT' }))
-      }, 60_000)
+        const error = Object.assign(new Error('SQLite payload worker timed out'), { code: 'BACKEND_TIMEOUT' })
+        // Terminate a wedged worker so the host spawns a fresh thread on the next request.
+        this.fail(error)
+        void this.worker.terminate().catch(() => {})
+      }, this.timeoutMs)
       this.pending.set(id, { resolve, reject, timer, op })
       try { this.worker.postMessage({ id, op, ...fields }, transfer) }
       catch (error) {
@@ -87,12 +90,12 @@ class WorkspaceSqliteWorker {
 }
 
 // The thread starts on the first large SQLite payload, not at process import.
-export function createWorkspaceSqliteCodec() {
+export function createWorkspaceSqliteCodec({ timeoutMs = 60_000, workerUrl } = {}) {
   let worker
   let explicitlyClosed = false
   const current = () => {
     if (explicitlyClosed) throw new Error('SQLite worker closed')
-    if (!worker || worker.closed) worker = new WorkspaceSqliteWorker()
+    if (!worker || worker.closed) worker = new WorkspaceSqliteWorker({ timeoutMs, ...(workerUrl ? { workerUrl } : {}) })
     return worker
   }
   return {

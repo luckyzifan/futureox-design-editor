@@ -170,6 +170,23 @@ const workspaceEnglish = {
   CLIPBOARD_TOO_LARGE: 'The clipboard is larger than the import limit. The current document was not changed.',
 }
 
+const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
+
+export function hasHostPathOrOsError(value) {
+  return typeof value === 'string' && HOST_PATH_OR_OS_ERROR_RE.test(value)
+}
+
+function safeLargeDocumentMessage(raw, locale) {
+  const fallback = locale === 'en'
+    ? 'Large document operation failed. The original file was not changed.'
+    : '大型文档操作失败，原文件保持不变。'
+  if (typeof raw !== 'string') return fallback
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
+  const bounded = cleaned.slice(0, 240)
+  return locale === 'en' ? `Large document: ${bounded}` : `大型文档：${bounded}`
+}
+
 export function resultError(error, locale = 'zh-CN') {
   const code = typeof error?.code === 'string' ? error.code : 'INVALID_REQUEST'
   const messages = {
@@ -225,8 +242,8 @@ export function resultError(error, locale = 'zh-CN') {
     code,
     message:
       (error?.outcomeUnknown ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.' : (locale === 'en' && workspaceEnglish[code]) || messages[code]) ||
-      (code === 'LARGE_DOCUMENT_ERROR' && typeof error?.message === 'string'
-        ? (locale === 'en' ? `Large document: ${error.message.slice(0, 512)}` : `大型文档：${error.message.slice(0, 512)}`)
+      (code === 'LARGE_DOCUMENT_ERROR'
+        ? safeLargeDocumentMessage(error?.message, locale)
         : 'The local file operation failed. The current canvas has been preserved.'),
   }
 }

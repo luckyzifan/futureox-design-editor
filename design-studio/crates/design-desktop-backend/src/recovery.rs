@@ -184,6 +184,11 @@ impl RecoveryStore {
                         record.entry.updated_at > existing.entry.updated_at
                     };
                     if !newer {
+                        // A superseded older/duplicate temp is already covered by the
+                        // validated newer published snapshot; remove it so stale temps
+                        // cannot leak and exhaust RECOVERY_DIRECTORY_ENTRIES.
+                        let _ = fs::remove_file(&path);
+                        let _ = storage::sync_directory(&self.root);
                         continue;
                     }
                 }
@@ -388,5 +393,51 @@ impl RecoveryStore {
         fs::remove_file(path)
             .map_err(|e| BackendError::io("Cannot remove selected recovery snapshot", e))?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn publish_synced_temps_removes_superseded_stale_temp_files() {
+        let root = std::env::temp_dir().join(format!(
+            "futureox-recovery-stale-cleanup-{}",
+            crate::unique_id()
+        ));
+        let store = RecoveryStore::new(&root).unwrap();
+        let doc_old = json!({
+            "schemaVersion": 1,
+            "id": "10000000-0000-4000-8000-000000000001",
+            "name": "Old",
+            "pages": [{"id": "10000000-0000-4000-8000-000000000002", "name": "P", "children": [], "background": "#ffffff"}],
+            "nodes": {}
+        });
+        let doc_new = json!({
+            "schemaVersion": 1,
+            "id": "10000000-0000-4000-8000-000000000001",
+            "name": "New",
+            "pages": [{"id": "10000000-0000-4000-8000-000000000002", "name": "P", "children": [], "background": "#ffffff"}],
+            "nodes": {}
+        });
+        store.write("session-clean", &doc_old, None, None).unwrap();
+        let old_bytes = fs::read(root.join("session-clean.recovery.json")).unwrap();
+        store.write("session-clean", &doc_new, None, None).unwrap();
+        for i in 0..5 {
+            fs::write(root.join(format!(".fd-write-stale-{i}.tmp")), &old_bytes).unwrap();
+        }
+        drop(store);
+
+        let reopened = RecoveryStore::new(&root).unwrap();
+        assert_eq!(reopened.read("session-clean").unwrap().document["name"], "New");
+        for i in 0..5 {
+            assert!(
+                !root.join(format!(".fd-write-stale-{i}.tmp")).exists(),
+                "stale temp {i} must be deleted instead of leaking"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

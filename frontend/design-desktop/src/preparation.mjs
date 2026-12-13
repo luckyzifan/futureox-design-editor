@@ -28,12 +28,14 @@ export class NativePreparation {
   sourceSnapshotRequests.add(request)
   return this.request(request)
  }
- constructor(binary,font,codecOnly=false,admission=sharedAdmission,utilityFork=null){
+ constructor(binary,font,codecOnly=false,admission=sharedAdmission,utilityFork=null,{isPackaged}={}){
   this.codecOnly=codecOnly
   this.pending=new Map();this.sequence=0;this.closed=false;this.admission=admission;this.reservations=new Set();this.sourceLanes=new Set()
+  const packaged=typeof isPackaged==='boolean'?isPackaged:(Boolean(process.versions?.electron)&&!process.defaultApp)
+  const diagnosticsEnabled=!packaged&&['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
   // Host has its own clock/session/sequence. Correlation uses preparationId and
   // requestId only; never subtract host timestamps from renderer performance.now.
-  this.diagnostics=createRenderDiagnostics({enabled:['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS),detail:process.env.CORE_RENDER_DIAGNOSTICS==='detail',source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
+  this.diagnostics=createRenderDiagnostics({enabled:diagnosticsEnabled,detail:!packaged&&process.env.CORE_RENDER_DIAGNOSTICS==='detail',source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
   const scriptUrl=new URL(codecOnly?'./document-codec-worker.mjs':'./preparation-worker.mjs',import.meta.url)
   const env=documentChildEnvironment(process.env)
   // The design-prepare host runs as a supervised Electron utilityProcess so its
@@ -304,7 +306,7 @@ export function bindCanvasCompilePort(port,worker,current,retire){
  port.start();movesBuffers=portMovesArrayBuffers(port,{canvasCompileReady:true})
 }
 
-export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess}){
+export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess,isPackaged}){
  const utilityFork=utilityProcess?.fork?(modulePath,args,options)=>utilityProcess.fork(modulePath,args,options):null
  const sessions=new Map(),owners=new Set(),retiring=new Set(),codecs=new Map()
  const close=worker=>{const done=worker.close();retiring.add(done);void done.finally(()=>retiring.delete(done));return done}
@@ -330,7 +332,7 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
    return reply.value
   }
   let codec=codecs.get(owner)
-  if(!codec||codec.closed){codec=new NativePreparation(undefined,undefined,true);codecs.set(owner,codec)}
+  if(!codec||codec.closed){codec=new NativePreparation(undefined,undefined,true,sharedAdmission,null,{isPackaged});codecs.set(owner,codec)}
   const reply=await codec.request({lane:'canvas',method,args:[value]})
   if(reply.error)throw Error(reply.error)
   return reply.value
@@ -338,7 +340,7 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
  ipcMain.handle('native-preparation:open',event=>{
   assertSender(event)
   if(sessions.size>=4)throw Error('Native preparation session limit exceeded')
-  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,sharedAdmission,utilityFork)
+  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,sharedAdmission,utilityFork,{isPackaged})
   const owner=observeOwner(event)
   sessions.set(id,{owner,worker})
   return id

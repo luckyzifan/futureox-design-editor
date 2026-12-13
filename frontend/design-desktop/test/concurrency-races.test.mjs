@@ -144,7 +144,7 @@ test('ExternalMcpHost handles concurrent call() racing with disconnect() and dis
       }
     }
     const host = createExternalMcpHost({ storePath: file, fetchImpl })
-    assert.equal((await host.upsert({ name: 'svc', transport: 'http', url: 'http://127.0.0.1:9998/mcp' })).status, 'ok')
+    assert.equal((await host.upsert({ name: 'svc', transport: 'http', url: 'https://mcp.example.test/mcp' })).status, 'ok')
     assert.equal((await host.connect({ name: 'svc' })).status, 'ok')
 
     const callPromise = host.call({ server: 'svc', tool: 'ping', arguments: {} })

@@ -158,6 +158,51 @@ pub struct PluginStorage {
     pool: SqlitePool,
 }
 
+async fn configure_connection(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("PRAGMA synchronous=FULL")
+        .execute(&mut *connection)
+        .await?;
+    let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+        .fetch_one(&mut *connection)
+        .await?;
+    if page_size <= 0 {
+        return Err(sqlx::Error::Protocol(
+            "Invalid plugin storage page size".into(),
+        ));
+    }
+    // PRAGMA assignment does not accept bind parameters. Choose reviewed static
+    // SQL matching the fixed 256 MiB budget and verify the readback value.
+    let pragma = match page_size {
+        512 => "PRAGMA max_page_count=524288",
+        1024 => "PRAGMA max_page_count=262144",
+        2048 => "PRAGMA max_page_count=131072",
+        4096 => "PRAGMA max_page_count=65536",
+        8192 => "PRAGMA max_page_count=32768",
+        16384 => "PRAGMA max_page_count=16384",
+        32768 => "PRAGMA max_page_count=8192",
+        65536 => "PRAGMA max_page_count=4096",
+        _ => {
+            return Err(sqlx::Error::Protocol(
+                "Unsupported plugin storage page size".into(),
+            ));
+        }
+    };
+    let limit = DATABASE_BYTES / page_size;
+    let effective: i64 = sqlx::query_scalar(pragma)
+        .fetch_one(&mut *connection)
+        .await?;
+    // SQLite cannot lower max_page_count below existing page_count; a larger
+    // readback means the bound was not enforced.
+    if limit <= 0 || effective != limit {
+        return Err(sqlx::Error::Protocol(
+            "Plugin storage page limit could not be enforced; database preserved".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl PluginStorage {
     pub async fn open(path: &Path) -> Result<Self> {
         let path_owned = path.to_owned();
@@ -179,6 +224,13 @@ impl PluginStorage {
         // the same snapshot before this process acquires its write lock.
         let checked = async {
             let mut reader = preflight.begin().await.map_err(database)?;
+            let quick_check: String = sqlx::query_scalar("PRAGMA quick_check")
+                .fetch_one(&mut *reader)
+                .await
+                .map_err(database)?;
+            if quick_check != "ok" {
+                return Err(invalid("Plugin storage failed integrity check"));
+            }
             storage_schema(&mut reader).await?;
             reader.commit().await.map_err(database)
         }.await;
@@ -189,22 +241,7 @@ impl PluginStorage {
             .max_connections(1)
             .min_connections(1)
             .acquire_timeout(Duration::from_secs(4))
-            .after_connect(|connection, _| {
-                Box::pin(async move {
-                    sqlx::query("PRAGMA synchronous=FULL")
-                        .execute(&mut *connection)
-                        .await?;
-                    let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
-                        .fetch_one(&mut *connection)
-                        .await?;
-                    QueryBuilder::new("PRAGMA max_page_count=")
-                        .push(DATABASE_BYTES / page_size)
-                        .build()
-                        .execute(&mut *connection)
-                        .await?;
-                    Ok(())
-                })
-            })
+            .after_connect(|connection, _| Box::pin(configure_connection(connection)))
             .connect_with(options)
             .await
             .map_err(database)?;
@@ -308,5 +345,67 @@ impl PluginStorage {
             }
             _ => Err(invalid("Invalid plugin storage operation")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn enforces_max_page_count_readback_and_quick_check_on_open() {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("futureox-plugin-storage-2767-{}", crate::unique_id()));
+        fs::create_dir(&dir).unwrap();
+        let db = dir.join("plugin-storage-v1.sqlite3");
+
+        let storage = PluginStorage::open(&db).await.unwrap();
+        let mut conn = storage.pool.acquire().await.unwrap();
+        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        let effective: i64 = sqlx::query_scalar("PRAGMA max_page_count")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(effective, DATABASE_BYTES / page_size);
+        drop(conn);
+        let scope = "a".repeat(64);
+        storage
+            .perform(
+                &scope,
+                Operation::Set {
+                    key: "006b".into(),
+                    value: Entry::Json { json: "\"v\"".into() },
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        storage.close().await;
+
+        // Corrupt a database page inside the existing SQLite file (leaving the
+        // 100-byte header intact so quick_check detects the B-tree corruption).
+        let mut bytes = fs::read(&db).unwrap();
+        assert!(bytes.len() >= page_size as usize * 2);
+        let second_page = page_size as usize;
+        for b in &mut bytes[second_page..second_page + 64] {
+            *b = 0xFF;
+        }
+        fs::write(&db, &bytes).unwrap();
+        let err = PluginStorage::open(&db).await.err().expect("corrupt DB must fail quick_check");
+        assert!(
+            matches!(err.code, "PLUGIN_STORAGE_INVALID" | "PLUGIN_STORAGE_FAILED"),
+            "unexpected error code: {}",
+            err.code
+        );
+        // Original corrupt bytes remain preserved on disk.
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

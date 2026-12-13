@@ -70,7 +70,7 @@ test('external-mcp-host imports mcp.json, connects to HTTP MCP, hides secrets, a
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
-  const host = createExternalMcpHost({ storePath: path.join(dir, 'mcp.json') })
+  const host = createExternalMcpHost({ storePath: path.join(dir, 'mcp.json'), allowLoopback: true })
   try {
     const parsed = parseMcpJsonImport(JSON.stringify({
       mcpServers: {
@@ -79,7 +79,7 @@ test('external-mcp-host imports mcp.json, connects to HTTP MCP, hides secrets, a
           headers: { Authorization: 'Bearer super-secret-mcp-token' },
         },
       },
-    }))
+    }), { allowLoopback: true })
     assert.equal(parsed.length, 1)
     const imp = await host.importJson({
       json: JSON.stringify({

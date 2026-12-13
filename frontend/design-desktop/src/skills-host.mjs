@@ -6,6 +6,7 @@
 import { lstat, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { writeFileAtomic } from './atomic-replace.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
 
 const MAX_SKILL_BYTES = 64 * 1024
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
@@ -33,11 +34,15 @@ function parseFrontmatterScalar(raw) {
   return trimmed
 }
 
-const fail = (error, code = error?.code || 'SKILLS') => ({
-  status: 'error',
-  code: typeof code === 'string' && code ? code : 'SKILLS',
-  message: String(error?.message || '技能操作失败').slice(0, 500),
-})
+const fail = (error, code = error?.code || 'SKILLS') => {
+  const raw = typeof error?.message === 'string' ? error.message : ''
+  const message = !raw || hasHostPathOrOsError(raw) ? '技能操作失败' : raw.slice(0, 500)
+  return {
+    status: 'error',
+    code: typeof code === 'string' && code ? code : 'SKILLS',
+    message,
+  }
+}
 
 export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   {
@@ -286,18 +291,26 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
             return fail(new Error('技能内容不能为空且含头部信息总大小不超过 64 KiB'), 'SKILL_INVALID')
           }
           await mkdir(dir, { recursive: true })
-          const targetDir = path.join(dir, slug)
-          const targetDirStat = await lstat(targetDir).catch(() => null)
-          if (targetDirStat && targetDirStat.isSymbolicLink()) {
-            return fail(new Error('技能目录不能为符号链接'), 'SKILL_INVALID')
+          const realRoot = await realpath(dir)
+          const targetDir = path.join(realRoot, slug)
+          const dirStat = await lstat(targetDir).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
+          if (dirStat) {
+            if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+              return fail(new Error('技能目录不安全，拒绝写入'), 'SKILL_UNSAFE_PATH')
+            }
+          } else {
+            await mkdir(targetDir)
           }
-          await mkdir(targetDir, { recursive: true })
-          const targetFile = path.join(targetDir, 'SKILL.md')
-          const targetFileStat = await lstat(targetFile).catch(() => null)
-          if (targetFileStat && targetFileStat.isSymbolicLink()) {
-            return fail(new Error('技能文件不能为符号链接'), 'SKILL_INVALID')
+          const realTargetDir = await realpath(targetDir)
+          if (!realTargetDir.startsWith(realRoot + path.sep)) {
+            return fail(new Error('技能目录超出允许范围，拒绝写入'), 'SKILL_UNSAFE_PATH')
           }
-          await writeFileAtomic(targetFile, content, { mode: 0o600 })
+          const skillFile = path.join(realTargetDir, 'SKILL.md')
+          const fileStat = await lstat(skillFile).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
+          if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
+            return fail(new Error('技能文件是符号链接或非普通文件，拒绝覆写'), 'SKILL_UNSAFE_PATH')
+          }
+          await writeFileAtomic(skillFile, content, { mode: 0o600 })
           return { status: 'ok', name: slug }
         } catch (err) {
           return fail(err)

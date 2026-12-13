@@ -132,6 +132,142 @@ fn hash_file(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
         cancel,
     )
 }
+fn open_source_no_symlink(path: &Path) -> Result<(PathBuf, File, fs::Metadata)> {
+    if !path.is_absolute()
+        || path.as_os_str().len() > crate::MAX_PATH_BYTES
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+    {
+        return Err(issue("Invalid large document identity/path"));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| issue("Invalid large document identity/path"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| issue("Invalid large document identity/path"))?;
+    // Reject symlinked ancestor directories (allowing only macOS root OS symlinks /var and /tmp).
+    for ancestor in parent.ancestors() {
+        #[cfg(target_os = "macos")]
+        if ancestor == Path::new("/var") || ancestor == Path::new("/tmp") {
+            continue;
+        }
+        let meta = fs::symlink_metadata(ancestor)
+            .map_err(|_| issue("Source directory is unreadable or invalid"))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(issue("Symbolic links and non-regular files are not supported"));
+        }
+    }
+    let leaf = fs::symlink_metadata(path)
+        .map_err(|_| issue("Source file cannot be inspected or does not exist"))?;
+    if leaf.file_type().is_symlink() || !leaf.is_file() {
+        return Err(issue("Symbolic links and non-regular files are not supported"));
+    }
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|_| issue("Source directory is unreadable or invalid"))?;
+    let canonical = canonical_parent.join(name);
+    let file = crate::storage::open_read_no_follow(&canonical)
+        .map_err(|_| issue("Source file could not be opened safely"))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| issue("Source file cannot be inspected"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(issue("Symbolic links and non-regular files are not supported"));
+    }
+    let post = crate::storage::checked_metadata(&canonical)
+        .map_err(|_| issue("Symbolic links and non-regular files are not supported"))?
+        .ok_or_else(|| issue("Source file disappeared during open"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if post.dev() != meta.dev() || post.ino() != meta.ino() {
+            return Err(issue("Source changed during import"));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if post.len() != meta.len() {
+            return Err(issue("Source changed during import"));
+        }
+    }
+    Ok((canonical, file, meta))
+}
+
+fn hash_opened_file(source: &mut File, len: u64, cancel: &AtomicBool) -> io::Result<String> {
+    source.seek(SeekFrom::Start(0))?;
+    let mut reader = io::Read::by_ref(source).take(len);
+    let mut hash = Sha256::new();
+    let mut bytes = [0u8; 64 * 1024];
+    loop {
+        check_cancel(cancel)?;
+        let n = reader.read(&mut bytes)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&bytes[..n]);
+    }
+    source.seek(SeekFrom::Start(0))?;
+    Ok(digest_hex(&hash.finalize()[..]))
+}
+
+fn first_non_ws_byte(file: &mut File, span: Span) -> Result<u8> {
+    if span.start >= span.end {
+        return Err(issue("JSON file is not a supported design document"));
+    }
+    file.seek(SeekFrom::Start(span.start)).map_err(issue)?;
+    let max_scan = (span.end - span.start).min(64) as usize;
+    let mut buf = vec![0u8; max_scan];
+    let n = file.read(&mut buf).map_err(issue)?;
+    buf[..n]
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .ok_or_else(|| issue("JSON file is not a supported design document"))
+}
+
+fn validate_design_json_root(index: &DiskIndex, original: &Path, directory: &Path) -> Result<()> {
+    let root = index
+        .entry(0, directory)
+        .map_err(|_| issue("JSON file is not a supported design document"))?;
+    if root.depth != 0 || root.parent.is_some() {
+        return Err(issue("JSON file is not a supported design document"));
+    }
+    let schema = root
+        .fields
+        .iter()
+        .find(|f| f.key == "schemaVersion")
+        .ok_or_else(|| issue("JSON file is not a supported design document"))?;
+    let pages = root
+        .fields
+        .iter()
+        .find(|f| f.key == "pages")
+        .ok_or_else(|| issue("JSON file is not a supported design document"))?;
+    let nodes = root
+        .fields
+        .iter()
+        .find(|f| f.key == "nodes")
+        .ok_or_else(|| issue("JSON file is not a supported design document"))?;
+    if schema.value.len() == 0 || schema.value.len() > 32 {
+        return Err(issue("JSON file is not a supported design document"));
+    }
+    let mut file = File::open(original).map_err(issue)?;
+    let schema_bytes = large_json::read_fragment(&mut file, schema.value).map_err(issue)?;
+    let schema_val: Value = serde_json::from_slice(&schema_bytes)
+        .map_err(|_| issue("JSON file is not a supported design document"))?;
+    if !schema_val.as_u64().is_some_and(|v| v >= 1) {
+        return Err(issue("JSON file is not a supported design document"));
+    }
+    if first_non_ws_byte(&mut file, pages.value)? != b'[' {
+        return Err(issue("JSON file is not a supported design document"));
+    }
+    if first_non_ws_byte(&mut file, nodes.value)? != b'{' {
+        return Err(issue("JSON file is not a supported design document"));
+    }
+    Ok(())
+}
+
 fn hash_range(path: &Path, span: Span, cancel: &AtomicBool) -> io::Result<String> {
     let mut source = File::open(path)?;
     source.seek(SeekFrom::Start(span.start))?;
@@ -409,12 +545,6 @@ impl Sessions {
             },
             "validate",
         );
-        let before = fs::symlink_metadata(&request.path).map_err(issue)?;
-        fs::create_dir_all(&self.root).map_err(issue)?;
-        let source_limit = capacity::source_limit(&self.root)?;
-        if !before.is_file() || before.len() > source_limit {
-            return Err(issue("Source exceeds the backing storage capacity or is not a regular file"));
-        }
         let extension = request
             .path
             .extension()
@@ -424,6 +554,12 @@ impl Sessions {
         if !["json", "sketch"].contains(&extension.as_str()) {
             return Err(issue("Choose a .json or .sketch source"));
         }
+        let (canonical_path, mut source_file, before) = open_source_no_symlink(&request.path)?;
+        fs::create_dir_all(&self.root).map_err(issue)?;
+        let source_limit = capacity::source_limit(&self.root)?;
+        if !before.is_file() || before.len() > source_limit {
+            return Err(issue("Source exceeds the backing storage capacity or is not a regular file"));
+        }
         fs::create_dir_all(&self.root).map_err(issue)?;
         // A crashed first copy has no journal. It is not a saved session, and
         // leaving it here can fill the volume before the next reopen.
@@ -432,7 +568,7 @@ impl Sessions {
             .root
             .join(format!("{}-{}", request.document_id, request.session_epoch));
         let previews = request.opening_preview && extension == "sketch";
-        if let Some(session) = self.reuse_checkpoint(&request, &directory, before.len(), before.modified().ok(), source_limit, previews, cancel)? {
+        if let Some(session) = self.reuse_checkpoint(&request, &canonical_path, &mut source_file, &directory, before.len(), before.modified().ok(), source_limit, previews, cancel)? {
             return self.install_session(&mut slot, session);
         }
         // Only a cache miss needs another full copy of the source.
@@ -441,8 +577,9 @@ impl Sessions {
         let result = (|| -> Result<Session> {
             self.progress.phase("copy", before.len());
             let original = directory.join("source");
+            source_file.seek(SeekFrom::Start(0)).map_err(issue)?;
             let mut source = CheckedReader {
-                inner: File::open(&request.path).map_err(issue)?,
+                inner: source_file,
                 cancel,
                 progress: Some(&self.progress),
             };
@@ -514,6 +651,7 @@ impl Sessions {
                     progress: Some(&self.progress),
                 };
                 let index = DiskIndex::build(reader, source_limit, &directory)?;
+                validate_design_json_root(&index, &original, &directory)?;
                 expanded_bytes = index.bytes;
                 parts.push(Part {
                     name: "document.json".into(),
@@ -675,6 +813,8 @@ impl Sessions {
     fn reuse_checkpoint(
         &self,
         request: &Open,
+        canonical_path: &Path,
+        source_file: &mut File,
         new_directory: &Path,
         source_len: u64,
         modified: Option<std::time::SystemTime>,
@@ -686,14 +826,15 @@ impl Sessions {
             return Ok(None);
         }
         self.progress.phase("validate", source_len);
-        let source_hash = hash_range(
-            &request.path,
-            Span { start: 0, end: source_len },
-            cancel,
-        )
-        .map_err(issue)?;
-        let after = fs::symlink_metadata(&request.path).map_err(issue)?;
-        if !after.is_file() || after.len() != source_len || after.modified().ok() != modified {
+        let source_hash = hash_opened_file(source_file, source_len, cancel).map_err(issue)?;
+        let after = source_file.metadata().map_err(issue)?;
+        let path_after = fs::symlink_metadata(canonical_path).map_err(issue)?;
+        if !after.is_file()
+            || path_after.file_type().is_symlink()
+            || !path_after.is_file()
+            || after.len() != source_len
+            || after.modified().ok() != modified
+        {
             return Err(issue("Source changed during import"));
         }
         check_cancel(cancel).map_err(issue)?;
@@ -2072,16 +2213,21 @@ mod tests {
     fn scalar_to_container_edits_publish_the_same_index_as_reopen() {
         let f = Fixture::new();
         let path = f.root.join("structure.json");
-        fs::write(&path, br#"{"extra":1}"#).unwrap();
+        fs::write(&path, br#"{"extra":1,"schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
         let status = f.open(path);
+        let before_count = status["indexedObjects"].as_u64().unwrap();
         let read = call(&f, &status, "large.read", json!({"key":"0:0"}));
+        let edited = read["json"]
+            .as_str()
+            .unwrap()
+            .replace("\"extra\":1", "\"extra\":{\"name\":\"new child\"}");
         let next = call(
             &f,
             &status,
             "large.apply",
-            json!({"key":"0:0","json":"{\"extra\":{\"name\":\"new child\"}}","expectedHash":read["hash"],"requestId":"new-container"}),
+            json!({"key":"0:0","json":edited,"expectedHash":read["hash"],"requestId":"new-container"}),
         );
-        assert_eq!(next["indexedObjects"], 2);
+        assert_eq!(next["indexedObjects"], before_count + 1);
         assert_eq!(
             call(&f, &next, "large.children", json!({"query":"new child"}))["total"],
             1
@@ -2091,9 +2237,9 @@ mod tests {
     fn navigation_and_fragment_cache_follow_source_revision() {
         let f = Fixture::new();
         let path = f.root.join("cache.json");
-        fs::write(&path, br#"{"layers":[{"id":"a","name":"child"}]}"#).unwrap();
+        fs::write(&path, br#"{"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":"child"}}}"#).unwrap();
         let status = f.open(path);
-        let listing = call(&f, &status, "large.children", json!({"key":"0:0"}));
+        let listing = call(&f, &status, "large.children", json!({"query":"child"}));
         assert_eq!(listing["total"], 1);
         let key = listing["items"][0]["key"].as_str().unwrap();
         let read = call(&f, &status, "large.read", json!({"key":key}));
@@ -2201,7 +2347,7 @@ mod tests {
     fn undo_rebuilds_a_part_whose_installed_index_left_the_pristine_extent() {
         let f = Fixture::new();
         let path = f.root.join("stale-index.json");
-        fs::write(&path, br#"{"layers":[{"id":"a","name":"child"}]}"#).unwrap();
+        fs::write(&path, br#"{"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":"child"}}}"#).unwrap();
         let status = f.open(path);
         // Undo to the state already installed: the skip needs a pristine index,
         // so a part whose index extent no longer matches its source is rebuilt.
@@ -2229,7 +2375,7 @@ mod tests {
         let f = Fixture::new();
         let path = f.root.join("long-names.json");
         let long = "İstanbul Çok Uzun Katman Adı 🙂 With Mixed Case";
-        fs::write(&path, json!({"layers":[{"id":"a","name":long}]}).to_string()).unwrap();
+        fs::write(&path, json!({"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":long}}}).to_string()).unwrap();
         let status = f.open(path);
         for (query, expected) in [
             // Rust lowercases İ to i plus a combining dot, so ASCII "istanbul"
@@ -2330,10 +2476,74 @@ mod tests {
             .value
     }
     #[test]
+    fn rejects_non_design_json_and_symlinks_on_open() {
+        let f = Fixture::new();
+        for (name, bytes) in [
+            ("design-agent-providers.json", br#"{"providers":[{"id":"openai","apiKey":"sk-DUMMY-EXFIL-TOKEN-999"}],"active":"openai"}"#.as_slice()),
+            ("mcp.json", br#"{"mcpServers":{"srv":{"command":"node"}}}"#.as_slice()),
+            ("docker-config.json", br#"{"auths":{"https://index.docker.io/v1/":{"auth":"secret"}}}"#.as_slice()),
+            ("bad-schema.json", br#"{"schemaVersion":"1","pages":[],"nodes":{}}"#.as_slice()),
+            ("bad-pages.json", br#"{"schemaVersion":1,"pages":{},"nodes":{}}"#.as_slice()),
+            ("bad-nodes.json", br#"{"schemaVersion":1,"pages":[],"nodes":[]}"#.as_slice()),
+        ] {
+            let path = f.root.join(name);
+            fs::write(&path, bytes).unwrap();
+            let err = f.sessions.open(
+                Open {
+                    opening_preview: false,
+                    path,
+                    document_id: format!("reject-{}", name.trim_end_matches(".json")),
+                    session_epoch: 1,
+                },
+                &AtomicBool::new(false),
+            ).unwrap_err();
+            assert_eq!(err.code, "LARGE_DOCUMENT_ERROR", "expected rejection for {name}");
+            assert!(err.message.contains("design document"), "unexpected error for {name}: {}", err.message);
+            assert!(f.sessions.current.lock().unwrap().is_none());
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let valid_dir = f.root.join("real-dir");
+            fs::create_dir(&valid_dir).unwrap();
+            let valid_json = valid_dir.join("design.json");
+            fs::write(&valid_json, br#"{"schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
+
+            // Leaf symlink must be rejected.
+            let leaf_link = f.root.join("leaf-link.json");
+            symlink(&valid_json, &leaf_link).unwrap();
+            let leaf_err = f.sessions.open(
+                Open {
+                    opening_preview: false,
+                    path: leaf_link,
+                    document_id: "leaf-symlink".into(),
+                    session_epoch: 2,
+                },
+                &AtomicBool::new(false),
+            ).unwrap_err();
+            assert_eq!(leaf_err.code, "LARGE_DOCUMENT_ERROR");
+
+            // Ancestor directory symlink must be rejected.
+            let dir_link = f.root.join("dir-link");
+            symlink(&valid_dir, &dir_link).unwrap();
+            let anc_err = f.sessions.open(
+                Open {
+                    opening_preview: false,
+                    path: dir_link.join("design.json"),
+                    document_id: "ancestor-symlink".into(),
+                    session_epoch: 3,
+                },
+                &AtomicBool::new(false),
+            ).unwrap_err();
+            assert_eq!(anc_err.code, "LARGE_DOCUMENT_ERROR");
+        }
+    }
+    #[test]
     fn property_edits_history_and_full_export_preserve_unloaded_bytes() {
         let f = Fixture::new();
         let path = f.root.join("source.json");
-        let source=br#"{"edit":{"name":"before","n":-0.0},"unknown":1844674407370955161600000,"payload":[1,{"untouched":true}]}"#;
+        let source=br#"{"edit":{"name":"before","n":-0.0},"unknown":1844674407370955161600000,"payload":[1,{"untouched":true}],"schemaVersion":1,"pages":[],"nodes":{}}"#;
         fs::write(&path, source).unwrap();
         let status = f.open(path.clone());
         let read = call(&f, &status, "large.read", json!({"key":"0:1"}));
@@ -2376,7 +2586,7 @@ mod tests {
     fn invalid_duplicate_keys_stale_revision_and_cancellation_are_atomic() {
         let f = Fixture::new();
         let path = f.root.join("source.json");
-        fs::write(&path, br#"{"name":"before"}"#).unwrap();
+        fs::write(&path, br#"{"name":"before","schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
         let status = f.open(path);
         let read = call(&f, &status, "large.read", json!({"key":"0:0"}));
         for data in [
@@ -2401,7 +2611,7 @@ mod tests {
     fn corrupted_retained_source_cannot_publish_export() {
         let f = Fixture::new();
         let path = f.root.join("source.json");
-        fs::write(&path, br#"{"name":"before"}"#).unwrap();
+        fs::write(&path, br#"{"name":"before","schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
         let status = f.open(path);
         let directory = f
             .sessions
@@ -2429,7 +2639,7 @@ mod tests {
     fn durable_edits_recover_after_backend_recreation() {
         let f = Fixture::new();
         let path = f.root.join("source.json");
-        fs::write(&path, br#"{"name":"before","unknown":-0.0}"#).unwrap();
+        fs::write(&path, br#"{"name":"before","unknown":-0.0,"schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
         let status = f.open(path.clone());
         let read = call(&f, &status, "large.read", json!({"key":"0:0"}));
         let status = call(

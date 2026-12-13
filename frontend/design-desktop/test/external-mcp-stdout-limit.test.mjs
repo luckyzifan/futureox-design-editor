@@ -272,7 +272,7 @@ test('HTTP external MCP enforces response byte cap and sends notifications/initi
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
-  const host = createExternalMcpHost({ storePath: path.join(dir, 'mcp.json'), maxHttpResponseBytes: 4096 })
+  const host = createExternalMcpHost({ storePath: path.join(dir, 'mcp.json'), maxHttpResponseBytes: 4096, allowLoopback: true })
   t.after(async () => {
     host.dispose()
     server.closeAllConnections?.()

@@ -225,6 +225,12 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
     listening = true
     pluginSession = session.fromPartition('futureox-plugin-ui', { cache: false })
     pluginSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    pluginSession.setPermissionCheckHandler?.(() => false)
+    pluginSession.setDevicePermissionHandler?.(() => false)
+    pluginSession.on?.('will-download', (event, item) => {
+      event?.preventDefault?.()
+      item?.cancel?.()
+    })
     pluginSession.webRequest.onBeforeRequest((details, callback) => {
       const url = typeof details?.url === 'string' ? details.url : ''
       const lower = url.toLowerCase()
@@ -255,7 +261,7 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
       callback({ responseHeaders: nextHeaders })
     })
     ipcMain.on('design-desktop:plugin-ui-message', (event, value) => {
-      if (!isTrustedSender(event, child, false)) return
+      if (!isTrustedSender(event, child, true)) return
       try { send('design-desktop:plugin-ui-message', { pluginMessage: jsonPluginMessage(value?.pluginMessage) }) } catch { /* Drop malformed UI messages. */ }
     })
     ipcMain.handle('design-desktop:plugin-ui-fetch', async (event, value) => {
@@ -290,6 +296,11 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
+          nodeIntegrationInWorker: false,
+          nodeIntegrationInSubFrames: false,
+          webviewTag: false,
+          navigateOnDragDrop: false,
+          allowRunningInsecureContent: false,
           preload: preloadPath,
           session: pluginSession,
         },
@@ -301,6 +312,7 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
       pendingPosts.set(opened, [])
       opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       opened.webContents.on('will-navigate', event => { event.preventDefault() })
+      opened.webContents.on('will-frame-navigate', event => { event.preventDefault() })
       opened.webContents.on('will-redirect', event => { event.preventDefault() })
       opened.webContents.on('will-attach-webview', event => { event.preventDefault() })
       opened.webContents.on('did-navigate', (_event, nextUrl) => {
