@@ -34,6 +34,7 @@ export function buildApplicationMenuTemplate({
   sendCommand,
   openFromFileMenu,
   reportWindowError,
+  onCloseTab,
   onCloseWindow,
 }) {
   return localizeNativeMenu([
@@ -103,9 +104,16 @@ export function buildApplicationMenuTemplate({
         ] : []),
         { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
         { type: 'separator' },
-        (figmaMenu || sketchMenu) ? { label: sketchMenu ? 'Close Document' : 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
-          onCloseWindow(focusedWindow)
-        } } : { role: 'close' },
+        // Figma/Sketch workspaces are tab hosts: ⌘W closes the active tab and
+        // only the last tab (or ⇧⌘W) reaches the window close handshake.
+        ...((figmaMenu || sketchMenu) ? [
+          { label: sketchMenu ? 'Close Document' : 'Close Tab', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
+            (onCloseTab ?? onCloseWindow)(focusedWindow)
+          } },
+          { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', click: (_item, focusedWindow) => {
+            onCloseWindow(focusedWindow)
+          } },
+        ] : [{ role: 'close' }]),
       ],
     },
     { label: 'Edit', submenu: [

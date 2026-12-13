@@ -129,6 +129,7 @@ describe('layer selection follows displayed tree order', () => {
     vi.stubGlobal('document', { querySelector: vi.fn(() => ({ focus: focusCanvas })) })
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
+    vi.stubGlobal('cancelAnimationFrame', () => {})
     try {
     const { editor, ids } = fixture(), third = editor.add('rectangle', { x: 400, y: 20, width: 80, height: 80 })
     const harness = componentHarness(), render = () => harness.render(() => Layers({ editor }))

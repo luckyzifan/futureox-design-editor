@@ -1,5 +1,6 @@
 import type { Editor } from './engine'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
 import { requestCommandSearch } from './command-search-session'
@@ -156,6 +157,14 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
   if (action === 'set-tool-marquee') return false
   if (action === 'keyboard-box-select' || binding.preserveFrameContents &&
       (!isDimensionNudgeCommand(action) || !canResizeKeepingContents(editor, action))) return false
+  if (isChromeCommand(action)) {
+    event.preventDefault()
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy) {
+      recordShortcutUse(binding)
+      runChromeCommand(action)
+    }
+    return true
+  }
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy) recordShortcutUse(binding)
   if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {

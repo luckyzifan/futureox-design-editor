@@ -149,7 +149,7 @@ test('a collapsed native-style tree reveals selected ancestors and remembers dis
   expect(tree!.compareDocumentPosition(search!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(pages!.compareDocumentPosition(tree!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(host.querySelector('.layer-heading')).toBeNull()
-  expect(pages!.querySelector('.page-list-body')?.getAttribute('style')).toContain('42px')
+  expect(pages!.querySelector('.page-list-body')?.getAttribute('style')).toContain('104px')
   const addPage = pages!.querySelector('[title="添加页面"]')
   const togglePages = pages!.querySelector('[data-testid="sketch-pages-toggle"]')
   expect(togglePages!.compareDocumentPosition(addPage!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

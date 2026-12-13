@@ -2654,8 +2654,12 @@ async function buildWindow() {
       sendCommand,
       openFromFileMenu,
       reportWindowError,
-      onCloseWindow: (focusedWindow) => {
+      onCloseTab: (focusedWindow) => {
         if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
+        else focusedWindow?.close()
+      },
+      onCloseWindow: (focusedWindow) => {
+        if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose()
         else focusedWindow?.close()
       },
     }))

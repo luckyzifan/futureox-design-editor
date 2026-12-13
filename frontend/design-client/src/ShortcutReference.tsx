@@ -32,6 +32,8 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-left-sidebar': ['显示或隐藏左侧图层栏', 'Toggle left sidebar'],
   'toggle-right-inspector': ['显示或隐藏右侧检查器', 'Toggle right inspector'],
   'toggle-rotation-origin': ['切换旋转原点', 'Toggle rotation origin'],
+  'minimize-ui': ['最小化界面', 'Minimize UI'],
+  'toggle-ui': ['显示/隐藏界面', 'Show/Hide UI'],
   'toggle-lock': ['锁定或解锁选区', 'Lock or unlock selection'],
   'toggle-visibility': ['显示或隐藏选区', 'Show or hide selection'],
   'toggle-sketch-borders': ['切换边框可见性', 'Toggle borders'],
@@ -133,6 +135,8 @@ const VIEW_COMMANDS = new Set<string>([
   'next-page',
   'previous-page',
   'eraser-or-prototype',
+  'minimize-ui',
+  'toggle-ui',
 ])
 
 export function shortcutReferenceGroup(command: string): Exclude<Tab, 'layout'> {

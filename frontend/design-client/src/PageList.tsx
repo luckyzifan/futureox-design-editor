@@ -66,6 +66,14 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   }
   const dragging = useRef<{ id: string; session: number; document: string } | null>(null)
   const valid = (value: { session: number; document: string }) => value.session === editor.sessionGeneration && value.document === editor.state.doc.id
+  // Pages support Shift+Click range and ⌘/Ctrl+Click additive selection for
+  // batch duplicate/delete/move. The active page remains the canvas page.
+  const [selectedPages, setSelectedPages] = useState<Set<string>>(() => new Set([editor.state.page]))
+  const anchorPage = useRef(editor.state.page)
+  useEffect(() => {
+    setSelectedPages(new Set([state.page]))
+    anchorPage.current = state.page
+  }, [state.page, state.doc.id, editor.sessionGeneration])
   useEffect(() => {
     if (!menu) return
     menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
@@ -122,11 +130,46 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const resize = (height: number) => setPaneHeight(old => ({
     ...old, [uiMode]: Math.max(minimum, Math.min(maximum(), height)),
   }))
+  const selectForMenu = (id: string) => {
+    if (selectedPages.has(id)) return
+    setSelectedPages(new Set([id]))
+    anchorPage.current = id
+  }
+  const selectPage = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    const all = userPages(editor.state.doc)
+    if (event.shiftKey) {
+      const from = all.findIndex(page => page.id === anchorPage.current), to = all.findIndex(page => page.id === id)
+      if (from >= 0 && to >= 0) {
+        const [start, end] = from < to ? [from, to] : [to, from]
+        setSelectedPages(new Set(all.slice(start, end + 1).map(page => page.id)))
+        return
+      }
+    }
+    if (event.metaKey || event.ctrlKey) {
+      setSelectedPages(current => {
+        const next = new Set(current)
+        if (next.has(id)) next.delete(id); else next.add(id)
+        return next
+      })
+      anchorPage.current = id
+      return
+    }
+    anchorPage.current = id
+    setSelectedPages(new Set([id]))
+    editor.switchPage(id)
+  }
+  /** Menu commands apply to the whole multi-selection when the pressed page is part of it. */
+  const batchTargets = (id: string) => {
+    const all = userPages(editor.state.doc)
+    const picked = selectedPages.has(id) ? all.filter(page => selectedPages.has(page.id)) : all.filter(page => page.id === id)
+    return picked.length ? picked : all.filter(page => page.id === id)
+  }
+  const menuTargets = menu ? batchTargets(menu.id) : []
   return <section ref={pane} className="layers-pages" data-pages-expanded={open} hidden={hidden}
     onKeyDown={event => {
-      // Native Sketch switches pages with Fn↑/Fn↓; browsers report PageUp/PageDown.
+      // Native Sketch and Figma both switch pages with Fn↑/Fn↓; browsers report PageUp/PageDown.
       // Handling unmodified PageUp/PageDown here keeps the page list usable when focus is outside the canvas.
-      if (uiMode !== 'sketch' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
           event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
           editableOwnsKeyboard(event.target) ||
           (event.key !== 'PageUp' && event.key !== 'PageDown')) return
@@ -163,13 +206,16 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
       }} /></label>}
     <nav ref={list} className="pages" aria-label={text.pageList}>
       {pages.map(page => {
-        return <div className="page-row" key={page.id} draggable data-layer-drop-page={page.id}
+        const selectedPage = selectedPages.has(page.id)
+        return <div className={`page-row${selectedPage ? ' selected' : ''}`} key={page.id} draggable data-layer-drop-page={page.id}
+          data-page-selected={selectedPage || undefined}
           data-layer-drop-target={layerDropPage === page.id || undefined}
           onMouseOver={() => setHoverPage(page.id)} onMouseLeave={() => setHoverPage(current => current === page.id ? null : current)}
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
             if (!commitPendingEdits(editor)) return
+            selectForMenu(page.id)
             const next = clampContextMenu({ x: event.clientX, y: event.clientY }, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
             openMenu(event.currentTarget.querySelector<HTMLButtonElement>('button.page') ?? event.currentTarget, { id: page.id, ...next })
           }}
@@ -188,7 +234,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
           <button type="button" className={state.page === page.id ? 'page active' : 'page'} aria-current={state.page === page.id ? 'page' : undefined}
-            onClick={() => editor.switchPage(page.id)} onDoubleClick={() => { if (!devLock) onRename(page.id) }}>
+            onClick={event => selectPage(page.id, event)} onDoubleClick={() => { if (!devLock) onRename(page.id) }}>
             <span className="page-name" title={page.name}>{page.name}</span>{state.page === page.id && <span className="page-dot" />}
           </button>
           <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={0} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
@@ -200,6 +246,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           }}>AI</button>
           <button type="button" className="page-options" aria-label={`${text.pageActions}${locale === 'en' ? ': ' : '：'}${page.name}`} onClick={event => {
             if (!commitPendingEdits(editor)) return
+            selectForMenu(page.id)
             const box = event.currentTarget.getBoundingClientRect()
             const next = clampAnchoredMenu(box, { width: 180, height: 180 }, { prefer: 'below' })
             openMenu(event.currentTarget, { id: page.id, x: next.left, y: next.top })
@@ -264,39 +311,55 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           if (command === 'copy-link') action(id => { void copyPageLink(id) })
           else if (command === 'rename') action(onRename)
           else if (command === 'duplicate') action(id => {
-            if (editor.duplicatePage(id, uiMode) && uiMode === 'figma') {
+            let duplicated = false
+            for (const item of batchTargets(id)) {
+              if (editor.duplicatePage(item.id, uiMode)) duplicated = true
+            }
+            if (duplicated && uiMode === 'figma') {
               const canvas = pane.current?.closest('.editor-shell')?.querySelector<HTMLElement>('[data-testid="canvas"]')
               canvas?.focus({ preventScroll: true })
               return !!canvas && canvas === document.activeElement
             }
           }, true)
           else if (command === 'move-up') action(id => {
-            const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === id)
-            if (index > 0) editor.reorderPage(id, pages[index - 1].id)
-          }, true)
-          else if (command === 'move-down') action(id => {
-            const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === id)
-            editor.reorderPage(id, pages[index + 2]?.id)
-          }, true)
-          else if (command === 'move-to-top') action(id => {
-            const pages = userPages(editor.state.doc)
-            if (pages[0] && pages[0].id !== id) editor.reorderPage(id, pages[0].id)
-          }, true)
-          else action(id => {
-            if (confirm(text.deletePageConfirm) && valid(menu) && canMutatePages()) {
-              editor.removePage(id)
-              requestAnimationFrame(() => {
-                const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
-                  ?? pane.current?.querySelector<HTMLButtonElement>('button.pages-current')
-                nextFocus?.focus({ preventScroll: true })
-              })
-              return true
+            for (const item of batchTargets(id)) {
+              const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === item.id)
+              if (index > 0) editor.reorderPage(item.id, pages[index - 1].id)
             }
           }, true)
+          else if (command === 'move-down') action(id => {
+            for (const item of [...batchTargets(id)].reverse()) {
+              const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === item.id)
+              if (index >= 0) editor.reorderPage(item.id, pages[index + 2]?.id)
+            }
+          }, true)
+          else if (command === 'move-to-top') action(id => {
+            for (const item of [...batchTargets(id)].reverse()) {
+              const pages = userPages(editor.state.doc)
+              if (pages[0] && pages[0].id !== item.id) editor.reorderPage(item.id, pages[0].id)
+            }
+          }, true)
+          else action(id => {
+            if (!valid(menu) || !canMutatePages()) return
+            for (const item of batchTargets(id)) {
+              if (userPages(editor.state.doc).length > 1) editor.removePage(item.id)
+            }
+            requestAnimationFrame(() => {
+              const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
+                ?? pane.current?.querySelector<HTMLButtonElement>('button.pages-current')
+              nextFocus?.focus({ preventScroll: true })
+            })
+            return true
+          }, true)
         }
-        return items.map(item => <button key={item} type="button" role="menuitem" data-page-menu-action={item}
-          disabled={item === 'move-up' && at === 0 || item === 'move-down' && at === visible.length - 1 ||
-            item === 'delete' && visible.length <= 1} onClick={() => run(item)}>{label(item)}</button>)
+        return items.map(item => <button key={item} type="button" role="menuitem"
+          data-page-menu-action={item} data-page-command={item}
+          disabled={
+            (item === 'rename' && menuTargets.length !== 1) ||
+            (item === 'move-up' && menuTargets.every(page => page.id === visible[0]?.id)) ||
+            (item === 'move-down' && menuTargets.every(page => page.id === visible.at(-1)?.id)) ||
+            (item === 'delete' && visible.length - menuTargets.length < 1)
+          } onClick={() => run(item)}>{label(item)}</button>)
       })()}
     </div>, document.body)}
   </section>

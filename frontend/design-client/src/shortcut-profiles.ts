@@ -58,6 +58,10 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
   // Figma's View menu offers 1× and 2× pixel preview on Control+P.
   { command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' },
+  // Figma UI3 hides chrome with ⌘\ and minimizes it with ⇧\ (one-handed) or ⇧⌘\.
+  { command: 'toggle-ui', combo: 'Mod+\\', physicalCode: 'Backslash' },
+  { command: 'minimize-ui', combo: 'Shift+\\', physicalCode: 'Backslash' },
+  { command: 'minimize-ui', combo: 'Mod+Shift+\\', physicalCode: 'Backslash' },
   { command: 'select-parent', combo: '\\' },
 ]
 

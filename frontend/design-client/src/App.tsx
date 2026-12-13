@@ -124,7 +124,8 @@ import { ReviewsPanel } from './ReviewsPanel'
 import { utilityToolNames } from './utility-tools'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
-import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
+import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditsChanged, registerPendingEdit, subscribePendingEdits } from './pending-edits'
+import { registerChromeCommands } from './chrome-commands'
 import { modalKeyDown, modalOwnsKeyboard, useModalOwnership } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
@@ -488,6 +489,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setUiHidden(value => !value)
     return true
   }, [editor])
+  // ⌘K and the canvas shortcut route chrome toggles through the mounted App.
+  useEffect(() => {
+    registerChromeCommands({
+      'toggle-ui': () => uiMode === 'figma' ? toggleFigmaChrome() : toggleUi(),
+      'minimize-ui': () => toggleUi(),
+    })
+    return () => registerChromeCommands(undefined)
+  }, [uiMode, toggleUi, toggleFigmaChrome])
   useEffect(() => {
     document.documentElement.lang = locale
     document.title = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'
@@ -1013,7 +1022,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'text')
       const sharedToggle = event.shiftKey && !sketchTextCenter &&
         (event.code === 'Backslash' || (germanFigmaKeyboard && event.code === 'Backquote'))
-      if (!primary || (!sketchToggle && !sharedToggle) || event.altKey || event.defaultPrevented ||
+      // Figma UI3 also minimizes with the one-handed ⇧\ chord (no primary modifier).
+      const oneHandedFigma = uiMode === 'figma' && sharedToggle && !event.metaKey && !event.ctrlKey
+      if ((!primary && !oneHandedFigma) || (!sketchToggle && !sharedToggle) || event.altKey || event.defaultPrevented ||
           event.repeat || event.keyCode === 229 || event.isComposing || shortcutTargetOwnsKeyboard(event.target)) return
       if (toggleUi()) event.preventDefault()
     }
@@ -2130,7 +2141,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
     const offClose = desktop?.onCloseRequested(({ requestId, intent }) => {
       if (largeDocument || source) return
-      if (intent === 'tab' && uiMode === 'sketch' && !showHome && desktopSession?.supportsWorkspace &&
+      // Tab-scoped close (⌘W) never closes the window while another workspace
+      // tab is open, in both Figma and Sketch layouts. The last tab falls
+      // through to the window close handshake with its dirty confirmation.
+      if (intent === 'tab' && desktopSession?.supportsWorkspace &&
           desktopSession.tabsSnapshot().length > 1) {
         const id = editor.state.doc.id, generation = editor.sessionGeneration
         void desktop.respondToClose({ allow: false, requestId }).then(result => {
@@ -2541,8 +2555,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (documentChooserActive) resumeEditor()
       setNewDocumentTab(null)
     } } : undefined}
-    onActivateDocument={documentChooserActive ? () => {
-      setNewDocumentTab('parked')
+    onActivateDocument={showHome ? () => {
+      setNewDocumentTab(value => value === 'selected' ? 'parked' : value)
       resumeEditor()
     } : undefined} />
   const sketchDocuments = uiMode === 'sketch' && desktopSession?.supportsWorkspace
@@ -2638,7 +2652,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   ]
   const propertyHost = {
     panelRef: rightPanel, label: menuText.propertiesWorkspace,
-    resize: <PanelResizeHandle side="right" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />,
+    resize: <PanelResizeHandle side="right" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)}
+      onCollapse={() => setShowInspector(false)} />,
     agent: agentDockMounted
       ? <ErrorBoundary variant="panel" label="设计助手"><DeferredPanel load={loadAgentDock} locale={locale} component="design-agent-dock"
           panelProps={{ editor, desktop, disabled: !ready || switching || s.busy, onImport: (file, mode) => void importDesignFile(file, mode) }}
@@ -3039,6 +3054,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </select>
           </label>
           {uiMode === 'sketch' && sketchComponentsVisible && agentLauncher}
+          {uiMode === 'figma' && uiMinimized && agentLauncher}
           {uiMode === 'figma' && !figmaViewsFloat && !figmaZoomDocked && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
           {uiMode === 'figma' && !figmaPreviewDocked && presentationChoices}
@@ -3400,7 +3416,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               }
             }} />}
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}
-          resize={<PanelResizeHandle side="left" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />}>
+          resize={<PanelResizeHandle side="left" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)}
+            onCollapse={() => setShowLayers(false)} />}>
           {uiMode === 'figma' && showToolPanel ? <WorkspaceTools
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
@@ -3416,7 +3433,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
-          {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
+          {!showHome&&!uiMinimized&&!figmaChromeHidden&&uiMode==='sketch'&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
             <button type="button" ref={leftPanelToggle} className="canvas-panel-toggle left"
               title={`${showLayers?panelText.collapse:panelText.expand} · ${panelText.left}`} aria-label={panelText.left}
               aria-expanded={showLayers} onClick={() => togglePanel('left')}>

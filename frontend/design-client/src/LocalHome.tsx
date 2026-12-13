@@ -229,6 +229,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  }
  const disabled=!ready||busy||working
  function onHomeKeyDown(event:KeyboardEvent<HTMLElement>) {
+  // Keep tab-strip chords alive: the workspace tabs own ⌃Tab and ⌘1..⌘9 even
+  // while a Home route has focus (new-design chooser or file browser).
+  const tabChord = !event.altKey && (
+   (event.ctrlKey && !event.metaKey && event.key === 'Tab') ||
+   ((event.metaKey || event.ctrlKey) && (event.code === 'BracketLeft' || event.code === 'BracketRight' || /^Digit[1-9]$/.test(event.code))))
+  if (tabChord) return
   event.stopPropagation()
   if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||renaming&&composing.current)return
   const primary=shortcutPlatform()==='mac'?event.metaKey&&!event.ctrlKey:event.ctrlKey&&!event.metaKey
@@ -417,7 +423,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       onBlur={()=>{shift.current=false}}
       onChange={()=>{const range=shift.current;shift.current=false;toggleSelected(entry.id,range)}}/>
     {editing ? <div className="local-home-file">{card}</div> :
-      <button type="button" className="local-home-file" aria-current={current||undefined} disabled={disabled||entry.deleted} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey){e.preventDefault();toggleSelected(entry.id,e.shiftKey);return}if(!entry.deleted)void run(()=>latest.current.open(entry.id))}}>{card}</button>}
+      <button type="button" className="local-home-file" aria-current={current||undefined} disabled={disabled||entry.deleted} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey){e.preventDefault();toggleSelected(entry.id,e.shiftKey);return}if(!entry.deleted)void run(()=>latest.current.open(entry.id))}}
+        onAuxClick={e=>{if(e.button!==1||disabled||entry.deleted)return;e.preventDefault();void run(()=>latest.current.open(entry.id))}}>{card}</button>}
     {!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menu?.id===entry.id}
       onClick={e=>{if(menu?.id===entry.id&&menu.anchor==='button')dismissEntryMenu(true);else openEntryMenu(entry.id,'button',0,0,e.currentTarget)}}><MoreVertical size={16}/></button>}
     {menu?.id===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" data-anchor={menu.anchor} style={menu.anchor==='cursor'?{position:'fixed',left:menu.x,top:menu.y,right:'auto',bottom:'auto'}:undefined} aria-label={`${text.designEntryActions} · ${entry.name}`}
@@ -425,6 +432,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
        if(e.relatedTarget instanceof Node&&e.relatedTarget!==entryMenuTrigger.current&&!e.currentTarget.contains(e.relatedTarget))dismissEntryMenu(false)
       }}>
      {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void run(()=>latest.current.open(entry.id))}}>{text.openDesignEntry}</button>}
+     {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} data-home-command="open-new-tab" onClick={()=>{setMenu(null);void run(()=>latest.current.open(entry.id))}}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>}
      {ops?.rename&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setRenaming({id:entry.id,name:entry.name});setMenu(null)}}>{text.renameDesignEntry}</button>}
      {ops?.duplicate&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.duplicate!(entry.id))}}>{text.duplicateDesignEntry}</button>}

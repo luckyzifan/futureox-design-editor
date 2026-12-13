@@ -8,6 +8,7 @@ import { prepareLayoutRemove } from './commands/layout-command'
 import { ActionSource } from './canvas-action-diagnostics'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { lastBatchRenameFormat } from './batch-rename-session'
+import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import type { Editor, Tool } from './engine'
 import { userPages } from './fig-document'
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
@@ -334,6 +335,8 @@ const catalog: readonly Spec[] = [
   { command: 'toggle-pixel-snapping', zh: '对齐像素网格', en: 'Snap to Pixel Grid', group: 'view', aliases: ['snap to pixel', '像素对齐', 'fit layers to pixel bounds', 'pixel fitting', '将图层对齐到像素边缘'] },
   { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['left sidebar', 'layers panel', '图层面板'] },
   { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['right sidebar', 'inspector', '检查器'] },
+  { command: 'minimize-ui', layout: 'figma', zh: '最小化界面', en: 'Minimize UI', group: 'view', aliases: ['minimize ui', '最小化界面', '最小化'] },
+  { command: 'toggle-ui', layout: 'figma', zh: '显示/隐藏界面', en: 'Show/Hide UI', group: 'view', aliases: ['show ui', 'hide ui', '显示/隐藏界面', '隐藏界面'] },
   { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
   { command: 'sketch-grid-settings', layout: 'sketch', zh: '网格设置…', en: 'Grid Settings…', group: 'view', aliases: ['grid settings', '网格设置'] },
   { command: 'sketch-layout-settings', layout: 'sketch', zh: '布局设置…', en: 'Layout Settings…', group: 'view', aliases: ['layout settings', '布局设置'] },
@@ -1102,9 +1105,15 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
     const shortcut = fold(entry.shortcut ?? '').replace(/ /g, '')
     const combo = fold(entry.combo ?? '').replace(/ /g, '')
     const shortcutHit = !!compact && (compact === shortcut || compact === combo)
+    // Unspaced queries match across word boundaries: `autolayout` finds
+    // "Add auto layout" without requiring the user to type the space.
+    const compactHit = !!compact && (label.replace(/ /g, '').includes(compact) ||
+      aliases.some(alias => alias.replace(/ /g, '').includes(compact)))
     const tokenHit = tokens.every(token => label.includes(token) || aliases.some(alias => alias.includes(token)))
-    if (!shortcutHit && !tokenHit) continue
-    const rank = shortcutHit || label.startsWith(normalized) ? 0 : label.includes(normalized) ? 1 : aliases.some(alias => alias.startsWith(normalized)) ? 2 : 3
+    if (!shortcutHit && !tokenHit && !compactHit) continue
+    const exactHit = shortcutHit || label === normalized || aliases.includes(normalized)
+    const rank = exactHit ? -1 : label.startsWith(normalized) ? 0 : label.includes(normalized) ? 1
+      : aliases.some(alias => alias.startsWith(normalized)) ? 2 : compactHit ? 3 : 4
     ranked.push({ entry, rank })
   }
   ranked.sort((a, b) => a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)
@@ -1216,6 +1225,8 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const { uiMode } = interfacePreference.getSnapshot()
     const layout = shortcutContextForLayout({ ...context, uiMode })
     if (!supportsCatalogCommand(entry.action.command, uiMode, layout.profile)) return
+    // Shell chrome commands are owned by the mounted App, not the document.
+    if (isChromeCommand(entry.action.command)) { runChromeCommand(entry.action.command); return }
     await dispatchEditorCommand(editor, entry.action.command, { shortcutProfile: layout.profile, actionSource: ActionSource.menu })
     return
   }
