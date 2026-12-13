@@ -28,9 +28,20 @@ export function readyForDevelopment(document: DesignDocument): DesignNode[] {
     order.set(id, index++)
     for (const child of node.children) visit(child)
   }
-  for (const page of document.pages) for (const id of page.children) visit(id)
+  for (const page of document.pages) {
+    // Figma's internal style canvas is not part of the handoff surface.
+    if (page.name === 'Internal Only Canvas') continue
+    for (const id of page.children) visit(id)
+  }
+  const parents = allParents(document)
+  const hiddenAncestor = (id: string) => {
+    for (let at = parents.get(id); at && document.nodes[at]; at = parents.get(at))
+      if (!document.nodes[at].visible) return true
+    return false
+  }
   return Object.values(document.nodes)
-    .filter(node => devStatusApplies(node) && (node.devStatus === 'ready' || node.devStatus === 'completed'))
+    .filter(node => devStatusApplies(node) && node.visible && !hiddenAncestor(node.id) &&
+      (node.devStatus === 'ready' || node.devStatus === 'completed'))
     .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id))
 }
 

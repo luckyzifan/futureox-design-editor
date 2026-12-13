@@ -911,14 +911,19 @@ impl<'a> Importer<'a> {
             Some(2) => "bevel",
             _ => "miter",
         };
-        let start_marker = options
-            .get("startMarkerType")
-            .and_then(Value::as_i64)
+        // Sketch 2026 writes markers at `style.{start,end}MarkerType`; older
+        // archives kept them inside borderOptions. Accept both, preferring the
+        // standard style field.
+        let marker_code = |key: &str| {
+            style
+                .get(key)
+                .and_then(Value::as_i64)
+                .or_else(|| options.get(key).and_then(Value::as_i64))
+        };
+        let start_marker = marker_code("startMarkerType")
             .map(|code| marker_of(code, lossy))
             .unwrap_or_default();
-        let end_marker = options
-            .get("endMarkerType")
-            .and_then(Value::as_i64)
+        let end_marker = marker_code("endMarkerType")
             .map(|code| marker_of(code, lossy))
             .unwrap_or_default();
         let miter_limit = sketch_style_miter_limit(style, lossy);

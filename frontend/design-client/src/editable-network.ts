@@ -8,6 +8,26 @@ import { cornerAnchorNetwork } from './vector-point-corners'
  * an approximation; the unedited authored ellipse must keep its native Arc. */
 export const ELLIPSE_EDIT_KAPPA = (4 / 3) * Math.tan(Math.PI / 8)
 
+/** A closed contour repeats its start coordinate. Keep one anchor there so a
+ * seam edge cannot leave a stationary twin when the visible anchor moves. */
+function weldContourSeams(network: Network): Network {
+  const key = (vertex: { x: number; y: number }) => `${vertex.x.toFixed(6)},${vertex.y.toFixed(6)}`
+  const canonical = new Map<string, string>()
+  for (const vertex of network.vertices) if (!canonical.has(key(vertex))) canonical.set(key(vertex), vertex.id)
+  const byId = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
+  const remap = (id: string) => {
+    const vertex = byId.get(id)
+    return vertex ? canonical.get(key(vertex)) ?? id : id
+  }
+  return {
+    ...network,
+    vertices: network.vertices.filter(vertex => canonical.get(key(vertex)) === vertex.id),
+    edges: network.edges.map(edge => ({ ...edge, from: remap(edge.from), to: remap(edge.to) }))
+      .filter(edge => edge.from !== edge.to),
+    ...(network.filledFaces ? { filledFaces: network.filledFaces.map(face => face.map(remap)) } : {}),
+  }
+}
+
 /** A detached editing overlay. Calling this never converts the document node.
  * Stable primitive vertex IDs keep pointer/handle ownership across rerenders. */
 export function editableNetwork(source: DesignNode, sketch = false): Network {
@@ -39,7 +59,7 @@ export function editableNetwork(source: DesignNode, sketch = false): Network {
   if (rounded && !paths) throw new Error('参数化图形需要已就绪的矢量内核')
   // An explicitly edited vector uses cubic control points. Until the first real
   // vector edit the retained native arc remains authoritative for every render.
-  const draft = paths ? pathNetwork(paths.stroke) : toNetwork(source)
+  const draft = paths ? weldContourSeams(pathNetwork(paths.stroke)) : toNetwork(source)
   const ids = new Map(draft.vertices.map((vertex, index) => [vertex.id, vertexId(index)]))
   const network: Network = {
     vertices: draft.vertices.map((vertex, index) => ({ ...vertex, id: vertexId(index) })),

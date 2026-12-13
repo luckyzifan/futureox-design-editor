@@ -298,12 +298,81 @@ fn expand_with_open_mode(
     double_open: bool,
 ) -> Result<Vec<Contour>, String> {
     validate(s)?;
-    let mut result = expand_body(cs, s, tolerance, dilation, double_open)?;
+    // Do not let the shaft pierce a filled marker tip. The marker itself still
+    // uses the authored endpoint; only the stroked body is retracted.
+    let body = retracted_contours(cs, s);
+    let mut result = expand_body(&body, s, tolerance, dilation, double_open)?;
     let mut count = result.iter().map(|c| c.points.len()).sum();
     result.extend(super::markers::expand(
         cs, s, tolerance, dilation, &mut count,
     )?);
     Ok(result)
+}
+
+fn marker_back(marker: crate::stroke::Marker, width: f64) -> f64 {
+    use crate::stroke::Marker;
+    match marker {
+        Marker::Triangle | Marker::Arrow | Marker::Diamond | Marker::Square => width * 3.,
+        Marker::Circle => width * 1.5,
+        Marker::Bar | Marker::None => 0.,
+    }
+}
+
+fn trim_front(points: &mut Vec<Point>, mut amount: f64) {
+    while points.len() > 1 && amount > 0. {
+        let a = points[0];
+        let b = points[1];
+        let length = (b - a).length();
+        if !length.is_finite() || length <= 1e-12 {
+            points.remove(0);
+            continue;
+        }
+        if length > amount {
+            let t = amount / length;
+            points[0] = a.lerp(b, t);
+            return;
+        }
+        amount -= length;
+        points.remove(0);
+    }
+}
+
+fn trim_back(points: &mut Vec<Point>, mut amount: f64) {
+    while points.len() > 1 && amount > 0. {
+        let a = *points.last().unwrap();
+        let b = points[points.len() - 2];
+        let length = (b - a).length();
+        if !length.is_finite() || length <= 1e-12 {
+            points.pop();
+            continue;
+        }
+        if length > amount {
+            let t = amount / length;
+            let at = points.len() - 1;
+            points[at] = a.lerp(b, t);
+            return;
+        }
+        amount -= length;
+        points.pop();
+    }
+}
+
+fn retracted_contours(cs: &[Contour], s: &Stroke) -> Vec<Contour> {
+    if s.start_marker.is_none() && s.end_marker.is_none() {
+        return cs.to_vec();
+    }
+    let mut out = Vec::with_capacity(cs.len());
+    for c in cs.iter().filter(|c| !c.closed && c.points.len() >= 2) {
+        let mut points = c.points.clone();
+        let start_width = s.width * s.width_profile.first().map_or(1., |p| p.left.max(p.right));
+        let end_width = s.width * s.width_profile.last().map_or(1., |p| p.left.max(p.right));
+        trim_front(&mut points, marker_back(s.start_marker, start_width));
+        trim_back(&mut points, marker_back(s.end_marker, end_width));
+        if points.len() >= 2 && (points[0] - *points.last().unwrap()).length() > 1e-12 {
+            out.push(Contour { points, closed: false });
+        }
+    }
+    out
 }
 fn expand_body(
     cs: &[Contour],

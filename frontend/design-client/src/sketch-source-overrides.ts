@@ -68,15 +68,46 @@ export function sketchSourceOverrideInventory(document: DesignDocument, source: 
         entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
       }
     }
+    // A freshly created symbol has no promoted Figma properties yet. Sketch
+    // still exposes every text/image/symbol slot as a Can Override checkbox.
+    if (!entries.length) {
+      const visit = (id: string, path: string[]) => {
+        const child = document.nodes[id]
+        if (!child || child.instanceOrigin) return
+        const address = [...path, id].join('/')
+        const native = (field: string) => {
+          const overrideName = `${address}_${field}`
+          if (seen.has(overrideName)) return
+          seen.add(overrideName)
+          entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
+        }
+        if (child.kind === 'text') native('stringValue')
+        if (child.instance) native('symbolID')
+        else if (child.fills.some(fill => fill.kind === 'image')) native('image')
+        for (const nested of child.children) visit(nested, [...path, id])
+      }
+      for (const child of source.children) visit(child, [])
+    }
+  }
+  const flags = readSketchNodeBinding(document, source, 'sketchLayerFlags')
+  if (flags !== undefined) {
+    try {
+      const parsed = JSON.parse(flags) as { allowsOverrides?: unknown }
+      if (parsed?.allowsOverrides === false)
+        for (const entry of entries) entry.canOverride = false
+    } catch { /* malformed metadata keeps the authored entries */ }
   }
   const rows = entries.flatMap((entry, at): OverrideRow[] => {
     const split = entry.overrideName.lastIndexOf('_')
     if (split <= 0) return []
-    const target = resolve(source, entry.overrideName.slice(0, split))
+    const path = entry.overrideName.slice(0, split)
+    const target = resolve(source, path)
     if (!target) return []
     const field = entry.overrideName.slice(split + 1)
     return [{ key: JSON.stringify([target.names, field]), name: target.names.join(' / '), field,
-      targetKey: target.node.componentKey ?? target.node.id, at, enabled: entry.canOverride }]
+      // Keep the authored path so a nested `LeftIcon/Glyph` filter matches the
+      // component property instead of collapsing to the leaf key.
+      targetKey: path, at, enabled: entry.canOverride }]
   })
   return { entries, rows }
 }

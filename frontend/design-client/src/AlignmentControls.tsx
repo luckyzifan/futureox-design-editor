@@ -114,7 +114,7 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
       <div>{buttons(positions.slice(6))}</div>
     </details>}
     {!compact && <FlipControls editor={editor}/>}
-    {compact && sketch && <button type="button" title={tidyLabel} aria-label={tidyLabel}
+    {compact && <button type="button" title={tidyLabel} aria-label={tidyLabel}
       disabled={!canTidySelection(editor)} onPointerEnter={() => previewTidy(editor)}
       onPointerLeave={clearPreview} onBlur={clearPreview}
       onClick={() => tidySelection(editor)}><Grid2X2 size={16} /></button>}

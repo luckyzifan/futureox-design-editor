@@ -178,23 +178,38 @@ export function applySampledColorToNode(
       const stops = target.stops.map((stop, at) => at === idx ? { ...stop, color: sampledColor } : stop)
       return { ...target, stops, color: stops[0]?.color ?? sampledColor }
     }
-    return { ...target, kind: 'solid', color: sampledColor, transform: undefined }
+    // A sampled solid replaces the entire material. Keeping image, tile,
+    // adjustment, mesh or video fields made validation reject the edit while
+    // the UI still announced success.
+    return {
+      id: target.id, kind: 'solid', color: sampledColor, opacity: target.opacity,
+      visible: target.visible, blend: target.blend, angle: 0, stops: [], fit: 'cover',
+    }
+  }
+  const detach = (prefix: string, styleKey: string) => {
+    if (n.bindings) for (const key of Object.keys(n.bindings))
+      if (key === `${prefix}.color` || key.startsWith(`${prefix}.`)) delete n.bindings[key]
+    if (n.styleRefs) delete n.styleRefs[styleKey]
   }
   if (channel === 'stroke') {
-    const strokeAt = n.strokes.findIndex(s => s.visible && s.paint.visible)
+    const strokeAt = n.strokes.map((s, index) => s.visible && s.paint.visible ? index : -1)
+      .filter(index => index >= 0).at(-1) ?? -1
     if (strokeAt >= 0) {
       const target = n.strokes[strokeAt].paint
       const matchingStop = !!stopContext && stopContext.channel === 'stroke'
       n.strokes[strokeAt].paint = updatePaint(target, matchingStop)
+      detach(`strokes.${strokeAt}.paint`, 'strokes')
       return
     }
   }
-  const at = n.fills.findIndex(p => p.visible)
+  // Paint order runs bottom to top; the visible colour is the last fill.
+  const at = n.fills.map((p, index) => p.visible ? index : -1).filter(index => index >= 0).at(-1) ?? -1
   if (at < 0) n.fills.push(paint(sampledColor))
   else {
     const matchingStop = !!stopContext && stopContext.channel === 'fill'
     n.fills[at] = updatePaint(n.fills[at], matchingStop)
   }
+  detach(`fills.${Math.max(0, at)}`, 'fills')
   clearWholeTextRunColor(n)
 }
 
@@ -226,7 +241,17 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal) {
   const picked = sampledColorValue(result)
   if(signal?.aborted||session!==editor.sessionGeneration||version!==editor.state.version||page!==editor.state.page||selection!==editor.state.selection.join(','))return
   if(ids.length) {
-    editor.updateProperties(ids, n => {
+    // Figma paints the group's leaves, not the group itself (a group fill is
+    // a Sketch Tint and would recolour every child as one material).
+    const paintTargets = new Set<string>()
+    const collect = (id: string) => {
+      const node = editor.state.doc.nodes[id]
+      if (!node) return
+      if (node.kind === 'group' && node.children.length) { for (const child of node.children) collect(child); return }
+      paintTargets.add(id)
+    }
+    for (const id of ids) collect(id)
+    if (paintTargets.size) editor.updateProperties([...paintTargets], n => {
       applySampledColorToNode(n, picked, channel, stopContext)
     }, '画布取色')
     recentColorsStore.record(picked)

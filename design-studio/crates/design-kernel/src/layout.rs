@@ -1631,8 +1631,9 @@ fn constrained_axis(
             Anchor::Center => position + (new - old + size - extent) / 2.,
             Anchor::End => position + new - old + size - extent,
             Anchor::Scale => constraint_projection::proportional_map(position + size / 2., old, new) - extent / 2.,
-            // Two explicit pins continue to define both margins.
-            Anchor::Stretch => return anchor(position, size, old, new, mode),
+            // An explicit Relative % owns the extent; Stretch must not pull it
+            // back to two-margin sizing. Keep the left/top pin.
+            Anchor::Stretch => position,
         };
         return (start, extent);
     }
@@ -1686,15 +1687,67 @@ fn resize_graphic_member(doc: &mut Document, id: &str, sx: f64, sy: f64, parent_
     let [a, b, c, d, _, _] = node.transform.0;
     node.transform.0[4] = center.x * sx - (a * width + c * height) * 0.5;
     node.transform.0[5] = center.y * sy - (b * width + d * height) * 0.5;
+    // Sketch Graphics scale the visible material too: corner radii, stroke
+    // widths, shadows, type and nested Stack metrics.
+    let style = (sx.abs() * sy.abs()).sqrt();
+    if style.is_finite() && style > 0. {
+        node.radii = node.radii.map(|radius| radius * style);
+        node.corner_radius *= style;
+        // A fixed text box follows the Graphic box without growing its type.
+        // Hug text has no independent box, so its type participates in the
+        // proportional scale.
+        let sizing = node.sizing_value();
+        // Non-uniform scaling cannot scale glyphs on two axes without
+        // distorting them. Uniform Graphic scaling (the 2× Athens manual case)
+        // scales Hug type; fixed text boxes keep their type at any ratio.
+        let uniform = (sx.abs() - sy.abs()).abs() <= 1e-9 * sx.abs().max(sy.abs()).max(1.);
+        if node.kind != "text" ||
+            (uniform && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug))
+        {
+            node.font_size *= style;
+            if let Some(text) = node.text_style.as_mut() {
+                text.letter_spacing *= style;
+                text.paragraph_spacing *= style;
+                text.paragraph_indent *= style;
+                if let Some(line) = text.line_height_pixels.as_mut() { *line *= style; }
+            }
+        }
+        for stroke in &mut node.strokes {
+            stroke.width *= style;
+            if let Some(weights) = stroke.side_weights.as_mut() {
+                for weight in weights.iter_mut() { *weight *= style; }
+            }
+        }
+        if let Some(weights) = node.stroke_weights.as_mut() {
+            for weight in weights.iter_mut() { *weight *= style; }
+        }
+        for effect in &mut node.effects {
+            effect.radius *= style;
+            effect.spread *= style;
+            effect.x *= sx;
+            effect.y *= sy;
+        }
+        if let Some(layout) = node.layout.as_mut() {
+            layout.padding = [
+                layout.padding[0] * sy,
+                layout.padding[1] * sx,
+                layout.padding[2] * sy,
+                layout.padding[3] * sx,
+            ];
+            let primary = if layout.mode == Flow::Vertical { sy } else { sx };
+            layout.gap *= primary;
+            layout.line_gap *= if layout.mode == Flow::Vertical { sx } else { sy };
+        }
+    }
     if let Some(c) = &mut node.constraints {
         c.reference_width = Some(parent_width);
         c.reference_height = Some(parent_height);
     }
-    if node.layout.as_ref().is_none_or(|layout| layout.mode == Flow::None) {
-        let children = node.children.clone();
-        for child in children {
-            resize_graphic_member(doc, &child, width / old_width, height / old_height, width, height);
-        }
+    let next_x = if old_width.abs() > 1e-9 { width / old_width } else { 1. };
+    let next_y = if old_height.abs() > 1e-9 { height / old_height } else { 1. };
+    let children = node.children.clone();
+    for child in children {
+        resize_graphic_member(doc, &child, next_x, next_y, width, height);
     }
 }
 
@@ -1771,6 +1824,11 @@ fn is_quarter_turn(t: Transform) -> bool {
 fn constrain(doc: &mut Document, parent: &str) {
     let p = &doc.nodes[parent];
     if p.children.is_empty() {
+        return;
+    }
+    // Figma Sections never move or scale their frames when the section is
+    // resized. Its children have no constraints to apply.
+    if p.kind == "section" {
         return;
     }
     let (w, h) = (p.width, p.height);

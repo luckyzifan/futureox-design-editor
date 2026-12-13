@@ -51,11 +51,9 @@ describe('batch rename pure plan and real Editor transaction', () => {
     editor.change('Rename', draft => applyBatchRename(draft, plan))
     expect(editor.state.doc.nodes[a.id]).toBe(before.nodes[a.id]); expect(editor.state.doc.nodes[b.id]).toBe(before.nodes[b.id])
   })
-  it.each(['selected-lock', 'ancestor-lock', 'inherited', 'instance-parent', 'wrong-page', 'missing', 'duplicate'])('atomically rejects %s before mutating any name', reason => {
+  it.each(['inherited', 'instance-parent', 'wrong-page', 'missing', 'duplicate'])('atomically rejects %s before mutating any name', reason => {
     const { editor, a, b, group } = fixture()
     const doc = JSON.parse(JSON.stringify(editor.state.doc)), ids = [a.id, b.id]
-    if (reason === 'selected-lock') doc.nodes[b.id].locked = true
-    if (reason === 'ancestor-lock') doc.nodes[group.id].locked = true
     if (reason === 'inherited') doc.nodes[b.id].instanceOrigin = { owner: group.id, key: 'child' }
     if (reason === 'instance-parent') doc.nodes[group.id].instance = { componentId: 'master' }
     if (reason === 'wrong-page') doc.pages[0].children = []
@@ -64,6 +62,19 @@ describe('batch rename pure plan and real Editor transaction', () => {
     const before = JSON.stringify(doc)
     expect(() => planBatchRename(doc, editor.state.page, ids, { prefix: 'New ' })).toThrow()
     expect(JSON.stringify(doc)).toBe(before)
+  })
+  it('renames locked layers and locked ancestors without touching the source document', () => {
+    const { editor, a, b, group } = fixture()
+    const doc = JSON.parse(JSON.stringify(editor.state.doc))
+    doc.nodes[b.id].locked = true
+    doc.nodes[group.id].locked = true
+    const before = JSON.stringify(doc)
+    const plan = planBatchRename(doc, editor.state.page, [a.id, b.id], { prefix: 'New ' })
+    expect(plan.entries.map(entry => entry.to)).toEqual(['New Item B', 'New Item A'])
+    expect(JSON.stringify(doc)).toBe(before)
+    editor.change('Rename', draft => applyBatchRename(draft, plan))
+    expect(editor.state.doc.nodes[a.id].name).toBe('New Item A')
+    expect(editor.state.doc.nodes[b.id].name).toBe('New Item B')
   })
   it('validates every final name and plan entry before editing a draft', () => {
     const { editor, a, b } = fixture(), before = editor.state.doc

@@ -339,7 +339,11 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // US/Generic, remapped to Mod+, for German QWERTZ. Mod+K stays.
   bindings.push({ command: 'open-command-search', combo: commandBar, ...(commandBar.includes('Alt+') ?
     { physicalCode: 'Key' + commandBar.at(-1) } : {}) })
-  if (profile === 'figma-like') bindings.push({ command: 'open-command-search', combo: 'Mod+/', physicalCode: 'Slash' })
+  if (profile === 'figma-like') bindings.push(
+    { command: 'open-command-search', combo: 'Mod+/', physicalCode: 'Slash' },
+    // Figma Quick actions also opens with ⌘P.
+    { command: 'open-command-search', combo: 'Mod+P', physicalCode: 'KeyP' },
+  )
   // Desktop Figma Find. Browsers keep Mod+F. Sketch desktop Mod+F remains frame-selection.
   if (profile === 'figma-like' && desktop) bindings.push({ command: 'open-layer-find', combo: 'Mod+F' })
   if (profile === 'figma-like' && platform === 'mac') bindings.push({ command: 'set-tool-eyedropper', combo: 'Ctrl+C' })

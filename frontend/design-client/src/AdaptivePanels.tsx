@@ -27,7 +27,7 @@ export function shellDensityFromWindow(win: Pick<Window, 'innerWidth' | 'matchMe
 }
 
 function measurePanelViewport() {
-  return { density: shellDensityFromWindow(window), canDockSketch: window.innerWidth >= 800 }
+  return { density: shellDensityFromWindow(window), canDockSketch: window.innerWidth >= 800, width: window.innerWidth }
 }
 
 /** Document-independent shell preferences: never change editor history or input drafts. */
@@ -41,13 +41,18 @@ export function useAdaptivePanels(macDesktop = false) {
     return () => { root.removeAttribute('data-sketch-appearance') }
   }, [dark])
   const [viewport, setViewport] = useState(measurePanelViewport)
-  const { density, canDockSketch } = viewport
+  const { density, canDockSketch, width } = viewport
   const dockedSketch = density === 'narrow' && macDesktop && canDockSketch && preferences.uiMode === 'sketch'
-  const narrow = density === 'narrow' && !dockedSketch
+  // Figma keeps both side panels docked at 900px when they still leave a
+  // usable canvas between them. Only fall back to compact drawers below that.
+  const sidePanelsFit = width >= preferences.leftWidths[preferences.uiMode] + preferences.rightWidth + 320
+  const dockedSidePanels = density === 'narrow' && !dockedSketch && sidePanelsFit
+  const narrow = density === 'narrow' && !dockedSketch && !dockedSidePanels
   useEffect(() => {
     const apply = () => {
       const next = measurePanelViewport()
-      setViewport(current => current.density === next.density && current.canDockSketch === next.canDockSketch ? current : next)
+      setViewport(current => current.density === next.density && current.canDockSketch === next.canDockSketch &&
+        current.width === next.width ? current : next)
     }
     apply()
     window.addEventListener('resize', apply)
@@ -80,7 +85,7 @@ export function useAdaptivePanels(macDesktop = false) {
     if (narrow) setCompact(old => ({ ...old, [mode]: { ...old[mode], [side]: next } }))
     else interfacePreference.set(side === 'left' ? { leftOpen: next } : { rightOpen: next })
   }
-  return { preferences, density, dockedSketch, leftOpen, rightOpen, setLeftOpen: (value: boolean | ((current: boolean) => boolean)) => setter('left', value), setRightOpen: (value: boolean | ((current: boolean) => boolean)) => setter('right', value),
+  return { preferences, density, dockedSketch, dockedSidePanels, leftOpen, rightOpen, setLeftOpen: (value: boolean | ((current: boolean) => boolean)) => setter('left', value), setRightOpen: (value: boolean | ((current: boolean) => boolean)) => setter('right', value),
     style: { '--workspace-layers-width': `min(${preferences.leftWidths[preferences.uiMode]}px, var(--workspace-panel-cap, max(260px, 26vw)))`, '--workspace-inspector-width': `min(${preferences.rightWidth}px, var(--workspace-panel-cap, max(260px, 26vw)))` } as CSSProperties }
 }
 export function PanelResizeHandle({ side, blocked = false, canResize = () => true, onCollapse }: { side: 'left' | 'right'; blocked?: boolean; canResize?: () => boolean; onCollapse?: () => void }) {

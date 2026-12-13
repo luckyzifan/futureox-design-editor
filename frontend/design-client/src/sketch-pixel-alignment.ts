@@ -1,6 +1,6 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
-import { inverse, multiply, worldMatrix } from './geometry'
+import { multiply } from './geometry'
 import type { DesignDocument, DesignNode, Matrix } from './model'
 import { interactivePath } from './selection-hierarchy'
 import { resizedNode } from './selection-properties'
@@ -21,10 +21,14 @@ function applyPixelTransform(editor: Editor, label: string,
       controlledByLayout = true
       continue
     }
-    const matrix = worldMatrix(doc, id, parents)
+    // Pixel alignment is authored in the parent's coordinate space. Using the
+    // world matrix here rounded a child of a half-pixel frame to its world
+    // edge and left the local coordinate at .5; it also introduced shear when
+    // the layer itself was rotated.
+    const matrix = layer.transform
     const result = transformLayer(doc, id, matrix)
     if (!result) continue
-    const transform = multiply(inverse(worldMatrix(doc, parent ?? page, parents)), result)
+    const transform = result
     const axes = (['width', 'height'] as const).filter((_, i) => {
       const at = i * 2
       return Math.abs(Math.hypot(transform[at], transform[at + 1]) /
@@ -53,6 +57,16 @@ export function fitSelectionToPixelBounds(editor: Editor) {
 
 export function roundSelectionToPixels(editor: Editor) {
   applyPixelTransform(editor, '四舍五入到像素', (doc, id, matrix) => {
+    const layer = doc.nodes[id]
+    // A group/frame must never gain a fractional scale just to round its
+    // bounds: that turns integer children into subpixels and makes Sketch
+    // export reject the container. Snap its origin and leave descendants.
+    if (layer && layer.children.length && ['group', 'frame', 'section', 'graphic'].includes(layer.kind)) {
+      const box = selectionParentBounds(doc, id, matrix)
+      const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
+      if (targetX === stableEdge(box.x) && targetY === stableEdge(box.y)) return
+      return multiply(matrix, [1, 0, 0, 1, targetX - box.x, targetY - box.y])
+    }
     const local = selectionLocalBounds(doc, id)
     const { x, y } = selectionParentBounds(doc, id, matrix)
     const width = stableEdge(local.width * Math.hypot(matrix[0], matrix[1]))

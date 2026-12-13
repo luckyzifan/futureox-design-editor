@@ -212,7 +212,7 @@ export function navigateSelection(document: DesignDocument, page: string, select
     const children = document.pages.find(item => item.id === page)?.children ?? []
     // Sketch starts at the storage edge; Figma starts at the first row the
     // layer list paints, which follows layout flow and front-to-back order.
-    const order = sketch ? children : displayedLayerChildren(undefined, children, true).filter(canvasEligible)
+    const order = (sketch ? children : displayedLayerChildren(undefined, children, true)).filter(canvasEligible)
     const edge = action === 'next' ? order[0] : order.at(-1)
     return edge && (sketch || document.nodes[edge]) ? [edge] : null
   }

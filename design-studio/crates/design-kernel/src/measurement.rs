@@ -48,8 +48,10 @@ pub fn calculate_measurements(
         let parent = &doc.nodes[parent_id];
 
         if parent.kind == "frame" || parent.kind == "page" {
-            let parent_x = parent.transform.0[4];
-            let parent_y = parent.transform.0[5];
+            // `target.transform` is expressed in the parent's local space, so
+            // the parent's own translation must not be subtracted again.
+            let parent_x = 0.;
+            let parent_y = 0.;
             let parent_w = parent.width;
             let parent_h = parent.height;
 
@@ -177,7 +179,9 @@ pub fn calculate_measurements(
         }
     }
 
-    measurements.sort_by(|a, b| a.distance.partial_cmp(&b.distance).unwrap());
+    // Non-finite distances come from malformed source geometry; keep the
+    // command deterministic instead of panicking on partial_cmp().unwrap().
+    measurements.sort_by(|a, b| a.distance.total_cmp(&b.distance));
     measurements.truncate(8);
     Ok(measurements)
 }

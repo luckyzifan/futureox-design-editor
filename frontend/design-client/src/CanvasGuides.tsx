@@ -1,6 +1,6 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import {segmentDistance,type SceneEntry} from './geometry'
+import {apply,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
@@ -78,6 +78,22 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       if(!selected||!shown||guidesHidden||guidesLocked||(e.target as Element)?.closest('input,textarea,[contenteditable],[role="menu"]'))return
       if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();cancel();setSelected(null)}
       if(['Delete','Backspace'].includes(e.key)&&!active.current){e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
+      if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&!active.current){
+        const guide=guideOwner(editor.state.doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
+        const axis=guide?.axis
+        if(guide&&axis){
+          const matches=axis==='x'?['ArrowLeft','ArrowRight'].includes(e.key):['ArrowUp','ArrowDown'].includes(e.key)
+          if(matches){
+            const forward=e.key==='ArrowRight'||e.key==='ArrowDown'
+            e.preventDefault();e.stopImmediatePropagation()
+            const delta=(e.shiftKey?10:1)*(forward?1:-1)
+            runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('微调参考线',d=>{
+              const target=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id)
+              if(target)target.position=Math.max(-1e7,Math.min(1e7,target.position+delta))
+            }))
+          }
+        }
+      }
     }
     const blur=()=>{cancel();setHoverGuide(null)}
     window.addEventListener('keydown',key,true);window.addEventListener('pointerdown',down,true);window.addEventListener('blur',blur)
@@ -100,8 +116,19 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     }
     return best
   }
+  /** Figma assigns a ruler drag to the topmost frame under the pointer, not
+   * to whatever happened to be selected before the drag. */
+  const frameOwnerAt=(point:Point):string=>{
+    for(let at=(entries?.length??0)-1;at>=0;at--){
+      const entry=entries![at],node=doc.nodes[entry.id]
+      if(!node||node.kind!=='frame'||node.instance||node.instanceOrigin||entry.locked)continue
+      const b=entry.bounds
+      if(point.x>=b.x&&point.y>=b.y&&point.x<=b.x+b.width&&point.y<=b.y+b.height)return entry.id
+    }
+    return page
+  }
   const measureHover=(e:React.PointerEvent,g:WorldGuide)=>{
-    if(active.current)return
+    if(active.current&&!e.altKey)return
     const screen=screenPoint(e)
     setHoverGuide(current=>current?.owner===g.owner&&current.id===g.guide.id&&
       Math.abs(current.screen.x-screen.x)<0.5&&Math.abs(current.screen.y-screen.y)<0.5
@@ -132,12 +159,31 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     a.action.sample({snapEnabled:!e.ctrlKey})
     a.moved ||= e.clientX!==a.start.x||e.clientY!==a.start.y
     if(!a.moved)return
-    const raw=guidePosition(editor.state.doc,a.owner,a.axis,location(e,a.view))
+    const world=location(e,a.view)
+    if(a.created){
+      const targetOwner=frameOwnerAt(world)
+      if(targetOwner!==a.owner){
+        const fromOwner=a.owner
+        editor.change('移动参考线',d=>{
+          const from=guideOwner(d,fromOwner)
+          if(from)from.guides=from.guides?.filter(g=>g.id!==a.id)
+          const target=guideOwner(d,targetOwner)
+          if(target)(target.guides??=[]).push({id:a.id,axis:a.axis,position:guidePosition(d,targetOwner,a.axis,world)})
+        })
+        a.owner=targetOwner
+      }
+    }
+    const raw=guidePosition(editor.state.doc,a.owner,a.axis,world)
     let position=raw
     if(!e.ctrlKey){
-      // Ruler guides snap to object edges and centres, then to whole units.
-      const snapped=snapGuidePosition(raw,a.axis,a.view.zoom)
-      position=snapped ?? Math.round(raw)
+      // Frame guides store local offsets, while snapping compares world edges.
+      // Project the candidate into world space before matching object bounds.
+      const matrix=worldMatrix(editor.state.doc,a.owner)
+      const anchor=apply(matrix,a.axis==='x'?{x:raw,y:0}:{x:0,y:raw})
+      const snapped=snapGuidePosition(a.axis==='x'?anchor.x:anchor.y,a.axis,a.view.zoom)
+      if(snapped===null)position=Math.round(raw)
+      else position=guidePosition(editor.state.doc,a.owner,a.axis,
+        a.axis==='x'?{x:snapped,y:anchor.y}:{x:anchor.x,y:snapped})
     }
     const proposed=position;a.action.sample({snapChanged:position!==raw,intentResolvedComparison:position===raw?1:2})
     if(!Number.isFinite(position)||Math.abs(position)>1e7)return
@@ -146,7 +192,13 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const end=(e:React.PointerEvent)=>{
     if(originDrag.current===e.pointerId){originDrag.current=null;return}
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null
-    const b=host.current!.getBoundingClientRect(),inside=e.clientX-b.left>=20&&e.clientY-b.top>=20&&e.clientX<b.right&&e.clientY<b.bottom
+    const b=host.current!.getBoundingClientRect()
+    // Sketch pushes its horizontal ruler below the 52px window toolbar. A
+    // guide dropped anywhere on either ruler must delete, not hide under it.
+    const inset=uiMode==='sketch'
+      ? Number.parseFloat(getComputedStyle(host.current!).getPropertyValue('--sketch-ruler-inset'))||52 : 0
+    const rulerBand=e.clientX-b.left<=22||(e.clientY-b.top>=inset&&e.clientY-b.top<=inset+22)||e.clientY-b.top<=22
+    const inside=!rulerBand&&e.clientX-b.left>=20&&e.clientY-b.top>=20&&e.clientX<b.right&&e.clientY<b.bottom
     if(!inside&&a.created){editor.cancel();a.action.cancel();setSelected(null);return}
     if(!inside)editor.change('移除参考线',d=>{const target=guideOwner(d,a.owner);if(target)target.guides=target.guides?.filter(g=>g.id!==a.id)} )
     const resolved=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;editor.commit();const committed=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===committed?1:2});if(!inside)setSelected(null)

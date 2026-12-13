@@ -187,7 +187,7 @@ test('#2618 flattening a subtract boolean keeps the group fill instead of the su
   expect(vector.strokes).toEqual([])
 })
 
-test('#2618 flattening one open stroked vector outlines its stroke instead of reporting no contours', async () => {
+test('#2618 flattening one open stroked vector keeps the editable open stroke', async () => {
   const line = node('vector', 10, 10, 100, 40)
   line.fills = []
   line.strokes = [{ ...stroke('#2563eb', 4), cap: 'round', join: 'round' }]
@@ -203,6 +203,8 @@ test('#2618 flattening one open stroked vector outlines its stroke instead of re
   const vector = editor.state.doc.nodes[editor.state.selection[0]]
   expect(vector.kind).toBe('vector')
   expect(vector.network!.vertices.length).toBeGreaterThan(2)
-  expect(vector.fills.map(fill => fill.color)).toEqual(['#2563eb'])
-  expect(vector.strokes).toEqual([])
+  // Flatten preserves open editable strokes; only Outline Stroke may convert
+  // them to a filled contour.
+  expect(vector.fills).toEqual([])
+  expect(vector.strokes.map(item => item.paint.color)).toEqual(['#2563eb'])
 })

@@ -489,12 +489,34 @@ fn encode_network_blob(net: &Network) -> Result<Vec<u8>, Error> {
         && !faces.is_empty()
     {
         for (face_key, _) in faces {
+            // `faces()` derives every bounded region. When the Paint Bucket
+            // cleared a face, only the authored `filled_faces` set may be
+            // written back; otherwise export resurrects the cleared region.
+            if let Some(selected) = net.filled_faces.as_ref() {
+                let mut key = face_key.clone();
+                key.sort();
+                key.dedup();
+                let included = selected.iter().any(|face| {
+                    let mut face = face.clone();
+                    face.sort();
+                    face.dedup();
+                    face == key
+                });
+                if !included {
+                    continue;
+                }
+            }
             if let Some(ordered) = order_edge_loop(net, &face_key, &e_index) {
                 region_loops.push(ordered);
             }
         }
     }
 
+    if net.filled_faces.as_ref().is_some_and(|faces| faces.is_empty()) && !net.edges.is_empty() {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve a vector network with every fill face cleared".into(),
+        ));
+    }
     let nr = u32::from(!region_loops.is_empty());
     let mut out = Vec::with_capacity(12 + net.vertices.len() * 12 + net.edges.len() * 28);
     let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
@@ -1043,10 +1065,12 @@ impl<'a> FigExporter<'a> {
                     if tile.size != [0., 0.]
                         || tile.offset != [0., 0.]
                         || p.transform.is_some()
-                        || p.fit != "cover"
                     {
                         return Err(Error::Unsupported("FIG export cannot preserve a custom tile size, offset or image placement".into()));
                     }
+                    // FIG stores tiling itself; the single-placement fit mode
+                    // is not part of TILE and must not reject a Fit→Tile paint
+                    // that still carries `fit: contain`.
                     let mode = match tile.mode.as_str() {
                         GRID => "RECTANGULAR",
                         STAGGER_HORIZONTAL => "HORIZONTAL_HEXAGONAL",
@@ -1074,12 +1098,9 @@ impl<'a> FigExporter<'a> {
                     );
                     "TILE"
                 } else if let Some(matrix) = p.transform {
-                    if !matches!(p.fit.as_str(), "stretch" | "fill") {
-                        return Err(Error::Unsupported(
-                            "FIG export cannot preserve this image fit and transform together"
-                                .into(),
-                        ));
-                    }
+                    // Interactive crop writes a node-to-image transform; the
+                    // fit field is irrelevant once STRETCH + transform owns
+                    // placement.
                     let inverse = matrix
                         .inverse()
                         .map_err(|_| Error::Unsupported("singular FIG crop transform".into()))?;
@@ -1095,18 +1116,27 @@ impl<'a> FigExporter<'a> {
                 };
                 m.insert("imageScaleMode".into(), json!(scale_mode));
                 if let Some(adj) = &p.adjust {
-                    m.insert(
-                        "paintFilter".into(),
-                        json!({
-                            "exposure": adj.exposure,
-                            "contrast": adj.contrast,
-                            "vibrance": adj.color,
-                            "temperature": adj.temperature,
-                            "tint": adj.tint,
-                            "highlights": adj.highlights,
-                            "shadows": adj.shadows,
-                        }),
-                    );
+                    let mut filter = json!({
+                        "exposure": adj.exposure,
+                        "contrast": adj.contrast,
+                        "vibrance": adj.color,
+                        "temperature": adj.temperature,
+                        "tint": adj.tint,
+                        "highlights": adj.highlights,
+                        "shadows": adj.shadows,
+                    });
+                    // Emit the newer fields only when authored; zero is the
+                    // identity and omitting it keeps existing archives byte-stable.
+                    for (key, value) in [
+                        ("detail", adj.detail),
+                        ("vignette", adj.vignette),
+                        ("brightness", adj.brightness),
+                    ] {
+                        if value != 0. {
+                            filter[key] = json!(value);
+                        }
+                    }
+                    m.insert("paintFilter".into(), filter);
                 }
             }
             _ => {
@@ -2003,6 +2033,11 @@ impl<'a> FigExporter<'a> {
         if n.component_set {
             m.insert("isStateGroup".into(), json!(true));
         }
+        if let Some(status) = n.dev_status.as_deref() {
+            // Preserve Figma's Ready for dev / Completed handoff flag across
+            // our native .fig round trip.
+            m.insert("devStatus".into(), json!(status.to_ascii_uppercase()));
+        }
         if n.mask {
             m.insert("mask".into(), json!(true));
             let mt = match n.mask_type.as_deref() {
@@ -2011,6 +2046,11 @@ impl<'a> FigExporter<'a> {
                 _ => "ALPHA",
             };
             m.insert("maskType".into(), json!(mt));
+            // Figma stores the "ignore underlying mask" chain break beside the
+            // mask flag. Preserve it through our round trip.
+            if n.mask_chain == Some(crate::scene::MaskChain::Break) {
+                m.insert("maskChain".into(), json!("BREAK"));
+            }
         }
         if let Some(overflow) = n.prototype_overflow {
             use crate::prototype::Overflow;
@@ -2206,8 +2246,10 @@ impl<'a> FigExporter<'a> {
                     || st.dash_offset != 0.
                     || st.center_dashes
                     || st.width_profile != first.width_profile
+                    // FIG has one strokeCap field: a start marker and a square
+                    // marker cannot round-trip (SQUARE means a line cap).
                     || !st.start_marker.is_none()
-                    || matches!(st.end_marker, crate::stroke::Marker::Bar)
+                    || matches!(st.end_marker, crate::stroke::Marker::Bar | crate::stroke::Marker::Square)
             }) {
                 return Err(Error::Unsupported(format!(
                     "FIG export cannot preserve stroke geometry on layer {}",

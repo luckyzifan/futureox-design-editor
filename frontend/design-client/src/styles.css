@@ -2837,6 +2837,30 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
   .editor-shell[data-ui-mode="figma"] .header-right .ui-mode-switch button { padding: 0 5px; font-size: 11px; }
   .editor-shell[data-ui-mode="figma"] .header-right > .avatar { display: none; }
 }
+/* Figma keeps the docked pages/layers and inspector at 900px while a usable
+   canvas remains. The compact overlay block above still owns narrower windows. */
+@media (min-width: 781px) and (max-width: 900px) {
+  .editor-shell[data-side-panels-docked] {
+    --workspace-panel-cap: calc((100vw - 280px) / 2);
+    grid-template-columns: 0px max-content minmax(0, 1fr) var(--workspace-inspector-width) !important;
+  }
+  .editor-shell[data-side-panels-docked].chrome-hide-layers { grid-template-columns: 0px 0 minmax(0, 1fr) var(--workspace-inspector-width) !important; }
+  .editor-shell[data-side-panels-docked].chrome-hide-inspector { grid-template-columns: 0px max-content minmax(0, 1fr) 0 !important; }
+  .editor-shell[data-side-panels-docked].chrome-hide-layers.chrome-hide-inspector { grid-template-columns: 0px 0 minmax(0, 1fr) 0 !important; }
+  .editor-shell[data-side-panels-docked] .adaptive-layers-shell {
+    grid-column: 2; grid-row: 3; align-self: stretch; justify-self: stretch;
+    width: var(--workspace-layers-width, 240px); height: auto; min-height: 0;
+    overflow: visible; border: 0; border-radius: 0; z-index: auto;
+  }
+  .editor-shell[data-side-panels-docked] .properties-workspace {
+    grid-column: 4; grid-row: 3; justify-self: stretch;
+    width: var(--workspace-inspector-width, 241px); height: auto; min-height: 0;
+    overflow: visible; padding-top: 0; border: 0; border-radius: 0; z-index: auto;
+  }
+  .editor-shell[data-side-panels-docked] .adaptive-layers-shell > .layers-panel { min-height: 0; }
+  .editor-shell[data-side-panels-docked] .properties-workspace > .properties-content { min-height: 0; }
+  .editor-shell[data-side-panels-docked] .panel-resize-handle { display: block; }
+}
 @media (max-width: 560px) {
   .editor-shell .floating-toolbar { bottom: 10px; height: auto; min-height: 44px; padding: 4px; border-radius: 12px; }
   .editor-shell .floating-toolbar .tool-group { gap: 0; flex-wrap: wrap; justify-content: center; }

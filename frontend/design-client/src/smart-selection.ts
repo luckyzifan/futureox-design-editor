@@ -199,11 +199,30 @@ export function smartReorder(doc:DesignDocument,model:SmartSelection,marked:stri
     for(const id of order){positions[id]=axis==='x'?{x:cursor-model.boxes[id].x,y:0}:{x:0,y:cursor-model.boxes[id].y};cursor+=model.boxes[id][length]+gap}
   }else{
     // The grid reflows as row-major slots. Command drag swaps exactly two slots.
-    const order=model.y.flatMap(row=>[...row.ids].sort((a,b)=>model.boxes[a].x-model.boxes[b].x)),slots=order.map(id=>model.boxes[id]),id=marked[0],from=order.indexOf(id),to=order.indexOf(target)
+    const rows=model.y.map(row=>[...row.ids].sort((a,b)=>model.boxes[a].x-model.boxes[b].x))
+    const order=rows.flat(),id=marked[0],from=order.indexOf(id),to=order.indexOf(target)
     if(from<0||to<0)return {}
     if(swap)[order[from],order[to]]=[order[to],order[from]]
     else {order.splice(from,1);order.splice(to,0,id)}
-    order.forEach((id,index)=>positions[id]={x:slots[index].x-model.boxes[id].x,y:slots[index].y-model.boxes[id].y})
+    // Recompute column positions with shared column widths. Reusing the old
+    // top-left slots let wider cells overlap a narrower neighbour by 30px.
+    const count=Math.max(...rows.map(row=>row.length))
+    const gap=model.gapX
+    const left=model.x[0]?.bounds.x??0
+    let offset=0
+    const chunks=rows.map(row=>{const chunk=order.slice(offset,offset+row.length);offset+=row.length;return chunk})
+    // Widths follow the reordered cells, so a wide layer moved into a narrow
+    // column gets a column wide enough to contain it.
+    const widths=Array.from({length:count},(_,column)=>Math.max(0,...chunks.map(row=>row[column]?model.boxes[row[column]].width:0)))
+    chunks.forEach((row,rowIndex)=>{
+      const rowHeight=model.y[rowIndex]?.bounds.height??Math.max(0,...row.map(cell=>model.boxes[cell].height))
+      let cursor=left
+      row.forEach((cell,column)=>{
+        const box=model.boxes[cell]
+        positions[cell]={x:cursor-box.x,y:(model.y[rowIndex]?.bounds.y??box.y)+(rowHeight-box.height)/2-box.y}
+        cursor+=widths[column]+gap
+      })
+    })
   }
   return patchesFor(doc,positions)
 }

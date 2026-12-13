@@ -168,6 +168,47 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
             let edge = &mut r.network.edges[i];
             edge.c1 = Some(c[1] + shift);
             edge.c2 = Some(c[2] + shift);
+            let edited = edge.clone();
+            let modes = r.network.curve_modes.clone().unwrap_or_default();
+            for (vertex, point) in [
+                (edited.from.as_str(), edited.c1),
+                (edited.to.as_str(), edited.c2),
+            ] {
+                let Some(mode) = modes.get(vertex) else { continue };
+                let mirrored_mode = matches!(mode, crate::scene::CurveMode::Mirrored | crate::scene::CurveMode::Asymmetric);
+                if !mirrored_mode { continue; }
+                let asymmetric = matches!(mode, crate::scene::CurveMode::Asymmetric);
+                let Some(at) = r
+                    .network
+                    .vertices
+                    .iter()
+                    .find(|v| v.id == vertex)
+                    .map(|v| Point::new(v.x, v.y))
+                else { continue };
+                let Some(point) = point else { continue };
+                let mirrored = Point::new(at.x * 2. - point.x, at.y * 2. - point.y);
+                let Some(other) = r.network.edges.iter().position(|candidate| {
+                    candidate.id != edited.id && (candidate.from == vertex || candidate.to == vertex)
+                }) else { continue };
+                let other_edge = &r.network.edges[other];
+                let other_control = if other_edge.from == vertex { "c1" } else { "c2" };
+                let existing = if other_control == "c1" { other_edge.c1 } else { other_edge.c2 };
+                let value = if asymmetric {
+                    let length = existing.map_or(0., |handle| (handle - at).length());
+                    let direction = mirrored - at;
+                    let span = direction.length();
+                    if span <= 1e-12 { existing } else { Some(at + direction * (length / span)) }
+                } else {
+                    Some(mirrored)
+                };
+                if let Some(value) = value {
+                    if other_control == "c1" {
+                        r.network.edges[other].c1 = Some(value);
+                    } else {
+                        r.network.edges[other].c2 = Some(value);
+                    }
+                }
+            }
         }
         "cut" => {
             if !(0.000001..0.999999).contains(&parameter) {
@@ -262,17 +303,39 @@ pub fn fill_region(
         .ok_or("Click a closed vector region")?;
     let mut selected = network.filled_faces.take().unwrap_or_else(|| {
         if initially_filled {
-            faces.into_iter().map(|f| f.0).collect()
+            faces.iter().map(|f| f.0.clone()).collect()
         } else {
             vec![]
         }
     });
-    if let Some(i) = selected.iter().position(|f| {
-        let mut f = f.clone();
-        f.sort();
-        f == key
-    }) {
-        selected.remove(i);
+    let same = |a: &Vec<String>, b: &Vec<String>| {
+        let mut a = a.clone();
+        let mut b = b.clone();
+        a.sort();
+        b.sort();
+        a == b
+    };
+    let clicked_selected = selected.iter().any(|face| same(face, &key));
+    if clicked_selected {
+        selected.retain(|face| !same(face, &key));
+        // Even-odd and non-zero rings nest a hole inside the clicked face.
+        // Clearing the outer ring must clear its hole too, or the hole turns
+        // into a filled island.
+        if let Some((_, path)) = faces.iter().find(|(face, _)| same(face, &key)) {
+            let contours = path.flatten(crate::math::Transform::default(), 0.01)?;
+            selected.retain(|face| {
+                let Some((_, nested)) = faces.iter().find(|(candidate, _)| same(candidate, face)) else {
+                    return true;
+                };
+                let Ok(points) = nested.flatten(crate::math::Transform::default(), 0.01) else {
+                    return true;
+                };
+                let Some(point) = points.first().and_then(|c| c.points.first()).copied() else {
+                    return true;
+                };
+                crate::path::winding(point, &contours) == 0
+            });
+        }
     } else {
         selected.push(key)
     }

@@ -599,7 +599,9 @@ export function PaintEditor({
                   const image = await imageData(f, maxImagePixels, editor?.state?.doc?.colorManagement)
                   if (!current()) return
                   setImageError('')
-                  onChange({ ...stillPaint(latestPaint.current), image: image.data })
+                  const base = stillPaint(latestPaint.current)
+                  const { transform: _transform, tile: _tile, adjust: _adjust, video: _video, ...clean } = base
+                  onChange({ ...clean, image: image.data, fit: 'cover' })
                 } catch (error) {
                   if (current()) {
                     const detail = error instanceof Error ? error.message : String(error)

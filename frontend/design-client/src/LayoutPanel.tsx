@@ -154,7 +154,12 @@ export function LayoutPanel({
     editor.updateProperties(
       ids,
       (n) => {
-        n.sizing = { ...defaultSizing(), ...n.sizing, ...patch }
+        const next = { ...defaultSizing(), ...n.sizing, ...patch }
+        // A fixed axis must not keep an orphan ratio that later locks the
+        // schema floor and overrides the authored width.
+        if (patch.width === 'fixed') delete next.widthRatio
+        if (patch.height === 'fixed') delete next.heightRatio
+        n.sizing = next
       },
       '修改响应式尺寸',
     )
@@ -221,7 +226,7 @@ export function LayoutPanel({
   const minMaxUnavailable = sketchMode && sizing.width === 'fixed' && sizing.height === 'fixed' &&
     sizing.minWidth === 0.01 && sizing.minHeight === 0.01 && sizing.maxWidth === 1e7 && sizing.maxHeight === 1e7
   const sizingControls = !parent?.graphic && <>
-      {(n.kind !== 'text' || (!!geometry && flow)) && <>
+      {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem)))) && <>
       {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
       <div className={uiMode === 'figma' ? 'field-grid figma-sizing-modes' : 'sketch-sizing-modes'}>
       {(['width', 'height'] as const).map(axis => {
@@ -230,7 +235,7 @@ export function LayoutPanel({
         const ratioLabel = axis === 'width' ? '相对宽度 %' : '相对高度 %'
         const frameRatio = n[axis] / (parent?.[axis] ?? 0)
         const relativeDisabled = !relativeItem || (frameRelativeItem && sizing[axis] !== 'relative'
-          && !(frameRatio >= 0 && frameRatio <= 1))
+          && !(frameRatio > 0 && frameRatio <= 1))
         return <Fragment key={axis}>
           <label className={uiMode === 'figma' ? 'labeled-select figma-sizing-mode-field' : 'labeled-select'} data-axis={axis}><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
             <select aria-label={tr(modeLabel)} value={sizing[axis]} onChange={e => {
