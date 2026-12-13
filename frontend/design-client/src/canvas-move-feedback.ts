@@ -46,8 +46,11 @@ export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], off
     const isInset = rotation && element.getAttribute('data-selection-resize-inset') !== null
     // Held outlines and handles still use the pointer-down geometry. Labels
     // and other live chrome use the authored pose's relative transform.
-    const matrix = rotation && (testId === 'canvas-selection-outline' || testId === 'canvas-selection-member' ||
-      testId?.startsWith('resize-') || isInset || testId?.startsWith('rotate-')) ? rotation : offset.matrix
+    const inScreenChrome = !!element.closest?.('.selection-screen-chrome')
+    const matrix = inScreenChrome && offset.screenMatrix
+      ? offset.screenMatrix
+      : rotation && (testId === 'canvas-selection-outline' || testId === 'canvas-selection-member' ||
+        testId?.startsWith('resize-') || isInset || testId?.startsWith('rotate-')) ? rotation : offset.matrix
     if (!originals.has(element)) originals.set(element, element.style.transform)
     element.style.transform = feedbackTransformForElement(element, offset, matrix)
   }

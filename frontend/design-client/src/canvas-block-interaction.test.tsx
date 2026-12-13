@@ -362,7 +362,7 @@ test('Sketch Ctrl+Cmd+R rotates from outside without selecting or moving the lay
  await act(async()=>editor.select([background.id]));expect(host().style.cursor).not.toContain('url(')
  expect(editor.state.doc).toEqual(before)
 })
-test.each(['figma', 'figmaSoftware'] as const)('rotation uses the document renderer during a %s drag', async rasterProfile => {
+test.each(['figma', 'figmaSoftware'] as const)('rotation uses live source preview during a %s drag and settles to exact committed transform on release', async rasterProfile => {
  const shape = node('rectangle', 100, 100, 100, 80)
  const before = await render([shape], [shape.id], [], rasterProfile)
  await act(async () => { editor.select([shape.id]); editor.set({ snap: false }) })
@@ -372,13 +372,15 @@ test.each(['figma', 'figmaSoftware'] as const)('rotation uses the document rende
  await act(async () => pointer('pointerdown', x, y, {}, handle))
  await act(async () => pointer('pointermove', 220, 140))
  await flushFrames()
- expect(mount.querySelector('[data-testid="rotation-source-paint"]')).toBeNull()
- const preview = editor.state.doc.nodes[shape.id].transform
- expect(preview).not.toEqual(before.nodes[shape.id].transform)
+ const sourcePaint = mount.querySelector<HTMLElement>('[data-testid="rotation-source-paint"]')
+ expect(sourcePaint).not.toBeNull()
+ expect(sourcePaint!.style.transform).toContain('matrix(')
+ expect(editor.state.doc).toBe(before)
  expect(editor.canUndo).toBe(false)
 
  await act(async () => pointer('pointerup', 220, 140))
- expect(editor.state.doc.nodes[shape.id].transform).toEqual(preview)
+ const committed = editor.state.doc.nodes[shape.id].transform
+ expect(committed).not.toEqual(before.nodes[shape.id].transform)
  expect(editor.canUndo).toBe(true)
  await act(async () => editor.undo())
  expect(editor.state.doc).toEqual(before)

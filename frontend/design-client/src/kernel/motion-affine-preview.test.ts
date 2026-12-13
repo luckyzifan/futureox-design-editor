@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, effect, node } from '../model'
-import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible, type MotionAffineAdmission } from './motion-affine-preview'
+import { affineContentRoot, affineContentRoots, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible, type MotionAffineAdmission } from './motion-affine-preview'
 
 afterEach(() => vi.useRealTimers())
 
@@ -110,4 +110,32 @@ test('cancelling the quiet window prevents an exact re-queue', () => {
   quiet.cancel({ slot: 7 })
   vi.advanceTimersByTime(200)
   expect(fire).toHaveBeenCalledTimes(1)
+})
+
+test('multi-select of all visible page roots is admitted for GPU motion affine reprojection', () => {
+  const doc = blank(), page = doc.pages[0]
+  const a = node('ellipse', 20, 20, 80, 60)
+  const b = node('text', 140, 40, 120, 32)
+  const hidden = node('rectangle', 300, 20, 40, 40)
+  hidden.visible = false
+  doc.nodes = { [a.id]: a, [b.id]: b, [hidden.id]: hidden }
+  page.children = [a.id, b.id, hidden.id]
+
+  expect(affineContentRoots(doc, page.id, [a.id, b.id])).toEqual([a.id, b.id])
+  // Unselected visible sibling blocks whole-viewport reprojection.
+  expect(affineContentRoots(doc, page.id, [a.id])).toBeUndefined()
+  // Glass or background-blur inside any selected root blocks reprojection.
+  b.effects = [effect('background-blur')]
+  expect(affineContentRoots(doc, page.id, [a.id, b.id])).toBeUndefined()
+  b.effects = []
+  expect(motionAffineEligible(admission({
+    transforms: { [a.id]: [0, 1, -1, 0, 50, 20], [b.id]: [0, 1, -1, 0, 50, 20] },
+    session: { native: true, affine: true, fixedWindow: true, stopped: false, affineContentRoots: [a.id, b.id] },
+  }))).toBe(true)
+  // Terminal release still renders exact immediately.
+  expect(motionAffineEligible(admission({
+    terminal: true,
+    transforms: { [a.id]: [0, 1, -1, 0, 50, 20], [b.id]: [0, 1, -1, 0, 50, 20] },
+    session: { native: true, affine: true, fixedWindow: true, stopped: false, affineContentRoots: [a.id, b.id] },
+  }))).toBe(false)
 })

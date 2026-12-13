@@ -10,6 +10,7 @@ import type { PresentedFrame } from './kernel/Surface'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Network, Point } from './model'
 import type { PenDraft } from './pen-geometry'
 import type { retainedBoardPlan } from './retained-board-preview'
+import type { RotationCompositePlan } from './rotation-source-preview'
 import type { ArcDragState } from './shape-control-handles'
 import type { ShapeCreationSeed } from './shape-creation'
 import type { FadeHandle } from './sketch-fade-geometry'
@@ -146,7 +147,9 @@ export type Drag = {
   groupFollow?: GroupDragPreviewPlan | null
   /** This gesture's own-paint image failed to load or static preconditions rejected it. */
   rotationSourceRejected?: boolean
-  rotationSourceOthers?: Float64Array
+  /** Captured-layer composite rotation plan. Null means this drag cannot use one. */
+  rotationCompositePlan?: RotationCompositePlan | null
+  rotationSourceOthers?: Float64Array | Bounds[]
   rotationSourceAncestors?: { node: DesignNode; matrix: Matrix }[]
   renderRotationRaster?: boolean
   rotationCenter?: Point
