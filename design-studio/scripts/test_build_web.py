@@ -38,7 +38,11 @@ class BuildWebTests(unittest.TestCase):
                              'frontend/design-desktop/assets/branding/futureox-desgin-32.png',
                              'design-studio/crates/design-gpu-packet/Cargo.toml',
                              'design-studio/crates/design-gpu-packet/src/frame_wire.rs',
-                             'design-studio/crates/design-gpu-packet/shaders/vector.wgsl'):
+                             'design-studio/crates/design-gpu-packet/shaders/vector.wgsl',
+                             'design-studio/crates/design-text/Cargo.toml',
+                             'design-studio/crates/design-text/src/lib.rs',
+                             'design-studio/crates/design-model/Cargo.toml',
+                             'design-studio/crates/design-model/src/lib.rs'):
                 with self.subTest(relative=relative):
                     path = root / relative
                     path.parent.mkdir(parents=True, exist_ok=True)

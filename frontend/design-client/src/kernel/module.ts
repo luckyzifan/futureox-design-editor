@@ -30,8 +30,14 @@ export async function kernelResourceSha256(bytes: Uint8Array): Promise<string | 
 }
 export function kernelModuleReady() { return ready }
 export function compiledKernelModule(): WebAssembly.Module | undefined { return ready ? installedModule : undefined }
-export const isCompiledWasmModule = (value: unknown): boolean =>
-  typeof WebAssembly !== 'undefined' && typeof WebAssembly.Module === 'function' && value instanceof WebAssembly.Module
+export const isCompiledWasmModule = (value: unknown): boolean => {
+  if (typeof WebAssembly === 'undefined' || !value || typeof value !== 'object') return false
+  if (typeof WebAssembly.Module === 'function' && value instanceof WebAssembly.Module) return true
+  if (typeof WebAssembly.Module?.exports === 'function') {
+    try { return Array.isArray(WebAssembly.Module.exports(value as WebAssembly.Module)) } catch { return false }
+  }
+  return false
+}
 /** The committed module plus its identity for worker adoption. Absent until this
  * realm owns certified bytes, and absent again when installation is uncertain. */
 export function kernelModuleShareDescriptor(): SharedKernelModule | undefined {

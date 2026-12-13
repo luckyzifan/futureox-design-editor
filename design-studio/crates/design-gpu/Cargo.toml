@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
 
 [features]
 default = []
@@ -50,3 +51,43 @@ harness = false
 [[bin]]
 name = "design-render"
 path = "src/main.rs"
+
+[[test]]
+name = "area"
+path = "tests/area.rs"
+
+[[test]]
+name = "arithmetic"
+path = "tests/arithmetic.rs"
+
+[[test]]
+name = "coverage64"
+path = "tests/coverage64.rs"
+
+[[test]]
+name = "instanced_area_fills"
+path = "tests/instanced_area_fills.rs"
+
+[[test]]
+name = "native"
+path = "tests/native.rs"
+
+[[test]]
+name = "point_sampling"
+path = "tests/point_sampling.rs"
+
+[[test]]
+name = "rational_filter"
+path = "tests/rational_filter.rs"
+
+[[test]]
+name = "sampling"
+path = "tests/sampling.rs"
+
+[[test]]
+name = "texture_clip"
+path = "tests/texture_clip.rs"
+
+[[test]]
+name = "suite_gpu_shaders"
+path = "tests/suite_gpu_shaders.rs"

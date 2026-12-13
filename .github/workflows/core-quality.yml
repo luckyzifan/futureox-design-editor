@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -46,6 +50,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: rui314/setup-mold@v1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -77,6 +82,7 @@ jobs:
             echo "$RUNNER_TEMP/codec-bin" >> "$GITHUB_PATH"
           fi
           command -v heif-convert
+      - uses: rui314/setup-mold@v1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -88,9 +94,9 @@ jobs:
       - name: Run the native workspace test suites
         run: cargo test --locked --manifest-path design-studio/Cargo.toml --workspace --no-fail-fast
 
-  frontend-typecheck:
+  wasm-kernel:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,6 +104,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -105,23 +114,62 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: design-studio
+          shared-key: wasm32-kernel
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.130
+      - name: Build the production kernel bindings once
+        run: bun run --cwd frontend/design-client build:kernel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-kernel-bindings
+          path: |
+            frontend/design-client/src/generated/design-kernel/
+            frontend/design-client/public/kernel/
+          if-no-files-found: error
+          retention-days: 1
+
+  frontend-typecheck:
+    needs: wasm-kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - uses: actions/download-artifact@v4
+        with:
+          name: wasm-kernel-bindings
+          path: frontend/design-client
+      - name: Verify prebuilt kernel bindings
+        run: |
+          test -f frontend/design-client/src/generated/design-kernel/design_kernel.js
+          test -f frontend/design-client/src/generated/design-kernel/design_kernel.d.ts
+          test -f frontend/design-client/public/kernel/design_kernel_bg.wasm
       - name: Install the locked client dependencies
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
-      - name: Build the production kernel bindings
-        run: npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client build:kernel
+        run: bun install --cwd frontend/design-client --frozen-lockfile
       - name: Type-check the renderer
-        run: npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client typecheck
+        run: bun run --cwd frontend/design-client typecheck
 
   frontend-tests:
+    needs: wasm-kernel
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,33 +179,41 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: testing/font-fixtures-requirements.txt
       - name: Install the font fixture generator and PNG reference decoder
         run: python -m pip install -r testing/font-fixtures-requirements.txt Pillow==12.3.0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: dtolnay/rust-toolchain@master
+      - uses: oven-sh/setup-bun@v2
         with:
-          toolchain: 1.99.1
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+          bun-version: '1.4.0'
+      - uses: actions/cache@v4
         with:
-          workspaces: design-studio
-      - uses: taiki-e/install-action@v2
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - uses: actions/download-artifact@v4
         with:
-          tool: wasm-bindgen@0.2.130
+          name: wasm-kernel-bindings
+          path: frontend/design-client
+      - name: Verify prebuilt kernel bindings
+        run: |
+          test -f frontend/design-client/src/generated/design-kernel/design_kernel.js
+          test -f frontend/design-client/public/kernel/design_kernel_bg.wasm
       - name: Install the locked client dependencies
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
-      - name: Build the production kernel bindings
-        run: npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client build:kernel
+        run: bun install --cwd frontend/design-client --frozen-lockfile
       - name: Run the render and renderer contract suites
         if: matrix.shard == 1
         run: |
-          npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client test:render-contracts
-          npm exec --yes --package=bun@1.4.0 -- bun run --cwd frontend/design-client test:renderer-contracts
-      - name: Run the renderer suites (shard ${{ matrix.shard }} of 2)
+          bun run --cwd frontend/design-client test:render-contracts
+          bun run --cwd frontend/design-client test:renderer-contracts
+      - name: Run the renderer suites (shard ${{ matrix.shard }} of 4)
         working-directory: frontend/design-client
-        run: npm exec --yes --package=bun@1.4.0 -- bunx vitest run --shard=${{ matrix.shard }}/2
+        env:
+          VITEST_FS_CACHE: '1'
+        run: bunx vitest run --shard=${{ matrix.shard }}/4
 
   desktop-linux:
     # Linux previously ran no desktop-host suites. These are the shared host
@@ -172,8 +228,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-desktop/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Install the locked desktop dependencies
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+        run: bun install --cwd frontend/design-desktop --frozen-lockfile
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host
@@ -206,8 +270,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-desktop/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Install the locked desktop dependencies
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+        run: bun install --cwd frontend/design-desktop --frozen-lockfile
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host

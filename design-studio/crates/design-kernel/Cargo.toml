@@ -177,46 +177,6 @@ tiff = "0.11.3"
 # the suite_* runners consolidate the remaining domain tests into one binary each.
 
 [[test]]
-name = "animation"
-path = "tests/animation.rs"
-
-[[test]]
-name = "arithmetic"
-path = "tests/arithmetic.rs"
-
-[[test]]
-name = "authoring"
-path = "tests/authoring.rs"
-
-[[test]]
-name = "blur"
-path = "tests/blur.rs"
-
-[[test]]
-name = "canvas"
-path = "tests/canvas.rs"
-
-[[test]]
-name = "color"
-path = "tests/color.rs"
-
-[[test]]
-name = "components"
-path = "tests/components.rs"
-
-[[test]]
-name = "coverage64"
-path = "tests/coverage64.rs"
-
-[[test]]
-name = "editing"
-path = "tests/editing.rs"
-
-[[test]]
-name = "fidelity"
-path = "tests/fidelity.rs"
-
-[[test]]
 name = "fig_interop_contract"
 path = "tests/fig_interop_contract.rs"
 
@@ -225,60 +185,28 @@ name = "figma_partial_gradient"
 path = "tests/figma_partial_gradient.rs"
 
 [[test]]
-name = "freehand"
-path = "tests/freehand.rs"
-
-[[test]]
-name = "glass"
-path = "tests/glass.rs"
-
-[[test]]
-name = "image_metadata"
-path = "tests/image_metadata.rs"
-
-[[test]]
-name = "kernel"
-path = "tests/kernel.rs"
-
-[[test]]
 name = "layer_blur_threshold"
 path = "tests/layer_blur_threshold.rs"
-
-[[test]]
-name = "layout"
-path = "tests/layout.rs"
-
-[[test]]
-name = "material"
-path = "tests/material.rs"
-
-[[test]]
-name = "optics"
-path = "tests/optics.rs"
-
-[[test]]
-name = "passthrough"
-path = "tests/passthrough.rs"
-
-[[test]]
-name = "pixels"
-path = "tests/pixels.rs"
-
-[[test]]
-name = "rational_filter"
-path = "tests/rational_filter.rs"
-
-[[test]]
-name = "sampling"
-path = "tests/sampling.rs"
 
 [[test]]
 name = "sketch_override_admission"
 path = "tests/sketch_override_admission.rs"
 
 [[test]]
-name = "text"
-path = "tests/text.rs"
+name = "sketch_archive_admission"
+path = "tests/sketch_archive_admission.rs"
+
+[[test]]
+name = "sketch_import_admission"
+path = "tests/sketch_import_admission.rs"
+
+[[test]]
+name = "suite_domains_1"
+path = "tests/suite_domains_1.rs"
+
+[[test]]
+name = "suite_domains_2"
+path = "tests/suite_domains_2.rs"
 
 [[test]]
 name = "suite_core_1"
@@ -323,19 +251,3 @@ path = "tests/suite_sketch_2.rs"
 [[test]]
 name = "suite_text"
 path = "tests/suite_text.rs"
-
-[[test]]
-name = "sketch_archive_admission"
-path = "tests/sketch_archive_admission.rs"
-
-[[test]]
-name = "sketch_import_admission"
-path = "tests/sketch_import_admission.rs"
-
-[[test]]
-name = "sketch_library_gain_measure"
-path = "tests/sketch_library_gain_measure.rs"
-
-[[test]]
-name = "wave_b3_regressions"
-path = "tests/wave_b3_regressions.rs"

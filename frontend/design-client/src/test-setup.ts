@@ -14,15 +14,43 @@ Object.defineProperties = function <T>(target: T, properties: PropertyDescriptor
     properties = { ...properties, constructor: { ...constructor, value: (target as { constructor?: unknown }).constructor } }
   return defineProperties(target, properties)
 }
+type CachedTestKernel = Readonly<{
+  module: WebAssembly.Module
+  wasmSha256: string
+  font: Uint8Array
+}>
+
+const KERNEL_CACHE_SYMBOL = Symbol.for('futureox.vitest.kernelFixtureCache')
+
+function loadCachedTestKernel(): Promise<CachedTestKernel> {
+  const store = process as unknown as Record<symbol, Promise<CachedTestKernel> | undefined>
+  let pending = store[KERNEL_CACHE_SYMBOL]
+  if (!pending) {
+    pending = (async () => {
+      const [wasmBuf, fontBuf] = await Promise.all([
+        readFile(new FileURL('../public/kernel/design_kernel_bg.wasm', import.meta.url)),
+        readFile(new FileURL('../public/fonts/NotoSansSC.ttf', import.meta.url)),
+      ])
+      const wasm = new Uint8Array(wasmBuf)
+      const wasmSha256 = createHash('sha256').update(wasm).digest('hex')
+      const module = await WebAssembly.compile(wasm)
+      return Object.freeze({ module, wasmSha256, font: new Uint8Array(fontBuf) })
+    })().catch((error) => {
+      delete store[KERNEL_CACHE_SYMBOL]
+      throw error
+    })
+    store[KERNEL_CACHE_SYMBOL] = pending
+  }
+  return pending
+}
+
 beforeAll(async () => {
-  const wasm = new Uint8Array(await readFile(new FileURL('../public/kernel/design_kernel_bg.wasm', import.meta.url)))
+  const cached = await loadCachedTestKernel()
   const expected = process.env.FUTUREOX_EXPECT_KERNEL_SHA256
-  if (expected && createHash('sha256').update(wasm).digest('hex') !== expected)
+  if (expected && cached.wasmSha256 !== expected)
     throw new Error('Test kernel bytes do not match FUTUREOX_EXPECT_KERNEL_SHA256')
   await initializePicking({
-    wasm,
-    font: new Uint8Array(
-      await readFile(new FileURL('../public/fonts/NotoSansSC.ttf', import.meta.url)),
-    ),
+    wasm: cached.module as unknown as Uint8Array,
+    font: cached.font,
   })
 })

@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -52,6 +56,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
       - name: Install the pinned Rust toolchain
         shell: pwsh
         run: |
@@ -76,12 +83,12 @@ jobs:
         run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
       - name: Install the locked desktop dependencies
         shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+        run: bun install --cwd frontend/design-desktop --frozen-lockfile
       # release-source-maps.test.mjs imports vite through design-client's
       # package.json, so the client lockfile must be installed too.
       - name: Install the locked client dependencies
         shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+        run: bun install --cwd frontend/design-client --frozen-lockfile
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host
@@ -139,16 +146,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-desktop/bun.lock', 'frontend/design-client/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
       - name: Run repository contract and script hygiene tests
         run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
       - name: Install the locked desktop dependencies
         shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+        run: bun install --cwd frontend/design-desktop --frozen-lockfile
       - name: Install the locked client dependencies
         shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+        run: bun install --cwd frontend/design-client --frozen-lockfile
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host
@@ -183,6 +198,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
       - name: Install the pinned Rust toolchain and WASM target
         shell: pwsh
         run: |
@@ -201,17 +219,15 @@ jobs:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
-      - name: Install the pinned wasm-bindgen CLI
-        shell: pwsh
-        run: |
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
       - name: Install the locked client dependencies
         shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+        run: bun install --cwd frontend/design-client --frozen-lockfile
       - name: Build the production kernel bindings
         working-directory: frontend/design-client
-        run: npm exec --yes --package=bun@1.4.0 -- bun run build:kernel
+        run: bun run build:kernel
 
   repo-contracts-macos:
     # macOS-specific host contracts, Swift outline compilation, and app-identity suites.
@@ -226,6 +242,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -233,8 +252,8 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - name: Install locked desktop and client dependencies
         run: |
-          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
-          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+          bun install --cwd frontend/design-desktop --frozen-lockfile
+          bun install --cwd frontend/design-client --frozen-lockfile
       - name: Check Electron host sources and Swift font outline helper
         run: |
           npm --prefix frontend/design-desktop run build:host

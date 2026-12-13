@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
 
 [features]
 # Forward the kernel's native performance defaults so the desktop sidecar is
@@ -50,3 +51,15 @@ fs2 = "=0.4.3"
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "workspace"
+path = "tests/workspace.rs"
+
+[[test]]
+name = "autosave_failure_recovery"
+path = "tests/autosave_failure_recovery.rs"
+
+[[test]]
+name = "suite_desktop_backend"
+path = "tests/suite_desktop_backend.rs"

@@ -597,11 +597,11 @@ export function ensureKernelLayoutEngine(resources?: { wasm: Uint8Array; font: U
       async () => resources?.font?.slice() || await readKernelAsset('/fonts/NotoSansSC.ttf', limit, lease.signal),
     )
     lease.assertCurrent()
+    const wasmIdentity = kernelModuleResourceIdentity()
     // Do not hold an engine while awaiting an uninterruptible digest: a timed
     // out/late hash must not publish or retain a new layout/font environment.
-    const fontSha256 = await kernelResourceSha256(fontBytes)
+    const fontSha256 = wasmIdentity ? await kernelResourceSha256(fontBytes) : undefined
     lease.assertCurrent()
-    const wasmIdentity = kernelModuleResourceIdentity()
     const engine = new VectorEngine()
     try {
       engine.load_font(fontBytes)
