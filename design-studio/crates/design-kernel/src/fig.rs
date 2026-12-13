@@ -208,10 +208,22 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
     ("ROUND", "round", Marker::None),
     ("SQUARE", "square", Marker::None),
     ("ARROW_LINES", "butt", Marker::Arrow),
+    ("LINE_ARROW", "butt", Marker::Arrow),
     ("ARROW_EQUILATERAL", "butt", Marker::Arrow),
     ("TRIANGLE_FILLED", "butt", Marker::Triangle),
+    ("TRIANGLE_ARROW", "butt", Marker::Triangle),
+    ("TRIANGLE_OPEN", "butt", Marker::Triangle),
+    ("REVERSED_TRIANGLE", "butt", Marker::Triangle),
     ("DIAMOND_FILLED", "butt", Marker::Diamond),
+    ("DIAMOND_OPEN", "butt", Marker::Diamond),
+    ("DIAMOND_EMPTY", "butt", Marker::Diamond),
     ("CIRCLE_FILLED", "butt", Marker::Circle),
+    ("CIRCLE_OPEN", "butt", Marker::Circle),
+    ("CIRCLE_EMPTY", "butt", Marker::Circle),
+    ("SQUARE_FILLED", "butt", Marker::Square),
+    ("SQUARE_OPEN", "butt", Marker::Square),
+    ("BAR", "butt", Marker::Bar),
+    ("LINE_BAR", "butt", Marker::Bar),
 ];
 
 impl FigImporter {

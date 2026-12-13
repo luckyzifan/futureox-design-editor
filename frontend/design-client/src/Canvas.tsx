@@ -104,7 +104,7 @@ import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamer
 import { desktopBridge } from './desktop'
 import { kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
-import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
 import type { AnimationSample } from './animation'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
@@ -182,7 +182,7 @@ import { CanvasMaterialAndShapeHandlesSvg } from './CanvasMaterialAndShapeHandle
 import { CanvasSceneAnnotationsSvg } from './CanvasSceneAnnotationsSvg'
 import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
+export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
@@ -6927,4 +6927,4 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         <MemoizedViewControls editor={editor} size={size} fit={fitView} compact={compactChrome} outlineAvailable={outlineAvailable} />}
     </div>
   )
-}
+})

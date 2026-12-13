@@ -23,9 +23,9 @@ import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import './settings-dialog.css'
 
-type SettingsSection = 'input' | 'canvas' | 'layers' | 'exports' | 'saving' | 'companion' | 'agent' | 'diagnostics'
+type SettingsSection = 'input' | 'canvas' | 'layers' | 'exports' | 'saving' | 'agent' | 'diagnostics'
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
-  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'companion', label: 'companionTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
+  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
 const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: InterfaceMessageKey }[] = [
   { key: 'snap', label: 'snap', detail: 'snapHelp' },
@@ -57,7 +57,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const memoryPersistence = useSyncExternalStore(pageMemoryPreference.subscribe, pageMemoryPreference.getPersistenceSnapshot)
   const interfacePersistence = useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getPersistenceSnapshot)
   const sketchPersistence = useSyncExternalStore(sketchLayerPreference.subscribe, sketchLayerPreference.getPersistenceSnapshot)
-  const petMode = useSyncExternalStore(desktopPet.subscribe, desktopPet.snapshot)
   const nudgePersistence = useSyncExternalStore(nudgePreference.subscribe, nudgePreference.getPersistenceSnapshot)
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
@@ -333,18 +332,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   <p className="settings-help">{text.resetScope}</p>
                 </div>
               </details>
-            </div>
-          </section>
-          <section role="tabpanel" id={`${id}-panel-companion`} aria-labelledby={`${id}-tab-companion`} hidden={section !== 'companion'}>
-            <div className="settings-card">
-              <h3>{text.companionTitle}</h3>
-              {desktop ? <>
-                <p role="status">{text.companionUnavailable}</p>
-                <p className="settings-help">{text.companionHelp}</p>
-                {petMode !== 'off' && <div className="settings-btn-row"><button type="button" onClick={() => {
-                  const saved = desktopPet.configure('off'); setMessage(saved ? 'companionDisabled' : 'companionTemporary')
-                }}>{text.disableCompanion}</button></div>}
-              </> : <p>{text.companionDesktopOnly}</p>}
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-agent`} aria-labelledby={`${id}-tab-agent`} hidden={section !== 'agent'}>

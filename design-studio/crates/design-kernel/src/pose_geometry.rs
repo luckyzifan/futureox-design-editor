@@ -16,27 +16,43 @@ use crate::{
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
+
+// Default-on Rust kernel flags (negative-control kill switch `=0`), mirrored in
+// `frontend/design-client/src/kernel/render-flag-policy.ts`. Read once per
+// process via `OnceLock` so hot-path geometry calls avoid repeated syscalls.
+static POSE_GEOMETRY_ENV: OnceLock<bool> = OnceLock::new();
+static LINE_BASIS_ENV: OnceLock<bool> = OnceLock::new();
+static LINE_BASIS_STRICT_ENV: OnceLock<bool> = OnceLock::new();
 
 thread_local! {
     static REUSE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
     static LINE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-fn flag(name: &str, slot: &Cell<Option<bool>>) -> bool {
+fn cached_default_on_env(name: &str, cell: &OnceLock<bool>) -> bool {
+    *cell.get_or_init(|| std::env::var(name).ok().as_deref() != Some("0"))
+}
+
+fn flag(name: &str, cell: &OnceLock<bool>, slot: &Cell<Option<bool>>) -> bool {
     if let Some(value) = slot.get() {
         return value;
     }
-    std::env::var(name).ok().as_deref() != Some("0")
+    cached_default_on_env(name, cell)
 }
 
 pub(crate) fn reuse_enabled() -> bool {
-    REUSE_OVERRIDE.with(|slot| flag("FUTUREOX_POSE_GEOMETRY", slot))
+    REUSE_OVERRIDE.with(|slot| flag("FUTUREOX_POSE_GEOMETRY", &POSE_GEOMETRY_ENV, slot))
 }
 
 pub(crate) fn line_basis_enabled() -> bool {
-    LINE_OVERRIDE.with(|slot| flag("FUTUREOX_LINE_BASIS", slot))
+    LINE_OVERRIDE.with(|slot| flag("FUTUREOX_LINE_BASIS", &LINE_BASIS_ENV, slot))
+}
+
+fn line_basis_strict_enabled() -> bool {
+    *LINE_BASIS_STRICT_ENV
+        .get_or_init(|| std::env::var("FUTUREOX_LINE_BASIS_STRICT").ok().as_deref() == Some("1"))
 }
 
 #[cfg(test)]
@@ -130,7 +146,7 @@ impl LineBasisCache {
         if contours_bits_eq(&realized, fill) {
             self.insert(id, paths.clone(), Kind::Lines { linear: linear_bits(matrix), contours });
         } else {
-            if std::env::var("FUTUREOX_LINE_BASIS_STRICT").ok().as_deref() == Some("1") {
+            if line_basis_strict_enabled() {
                 panic!("straight fill basis diverged from flatten_for_fill");
             }
             self.insert(id, paths.clone(), Kind::NotLines);
@@ -416,5 +432,24 @@ mod tests {
         let mut cubic = path.clone();
         cubic.commands.insert(2, Command::Cubic(Point::new(1., 2.), Point::new(3., 4.), Point::new(5., 6.)));
         assert!(line_contours(&cubic, Transform::default()).is_none());
+    }
+
+    #[test]
+    fn env_flags_use_once_lock_and_honor_thread_local_overrides() {
+        let cell = OnceLock::new();
+        assert!(cached_default_on_env("FUTUREOX_NONEXISTENT_TEST_FLAG_2170", &cell));
+        assert_eq!(cell.get(), Some(&true));
+
+        set_reuse_enabled(Some(false));
+        assert!(!reuse_enabled());
+        set_reuse_enabled(Some(true));
+        assert!(reuse_enabled());
+        set_reuse_enabled(None);
+
+        set_line_basis_enabled(Some(false));
+        assert!(!line_basis_enabled());
+        set_line_basis_enabled(Some(true));
+        assert!(line_basis_enabled());
+        set_line_basis_enabled(None);
     }
 }

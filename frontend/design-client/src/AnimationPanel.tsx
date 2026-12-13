@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
 import { MotionPathControls } from './MotionPathControls'
@@ -1331,34 +1332,12 @@ export function AnimationPreview({
         onClose()
       }}
       onKeyUpCapture={(e) => e.stopPropagation()}
-      onKeyDownCapture={(e) => {
-        e.stopPropagation()
-        if (e.key === 'Escape') {
-          e.preventDefault()
+      onKeyDownCapture={(e) =>
+        modalKeyDown(e, () => {
           stopSession()
           onClose()
-        }
-        if (e.key === 'Tab') {
-          const items = [
-            ...(modal.current?.querySelectorAll<HTMLElement>(
-              'button:not(:disabled),input,select,a[href]',
-            ) || []),
-          ]
-          const first = items[0],
-            last = items.at(-1)
-          if (
-            e.shiftKey &&
-            (window.document.activeElement === first ||
-              window.document.activeElement === modal.current)
-          ) {
-            e.preventDefault()
-            last?.focus()
-          } else if (!e.shiftKey && window.document.activeElement === last) {
-            e.preventDefault()
-            first?.focus()
-          }
-        }
-      }}
+        })
+      }
     >
       <div className="animation-player">
         <div className="animation-heading">

@@ -1477,6 +1477,27 @@ register('workspace-restore', async (value) => {
   workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.revision); workspaceRevision(r.expectedRevision)
   return workspacePublic(await backend.request('workspace.restore', { ...r, sessionId: localSessionId }))
 }, 'workspace')
+register('workspace-label-revision', async (value) => {
+  const r = record(value, ['id', 'revision', 'title', 'note'])
+  workspaceIdentity(r.id); workspaceRevision(r.revision)
+  if (typeof r.title !== 'string' || r.title.length > 200) throw new Error('Invalid milestone title')
+  if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
+  return { status: 'ok', ...await backend.request('workspace.labelRevision', r) }
+}, 'workspace')
+register('workspace-create-milestone', async (value) => {
+  const r = record(value, ['documentJson', 'expectedRevision', 'mutationId', 'title', 'note'])
+  if (typeof r.documentJson !== 'string') throw new Error('Invalid milestone document')
+  workspaceRevision(r.expectedRevision, true); mutationIdentity(r.mutationId)
+  if (typeof r.title !== 'string' || !r.title.trim() || r.title.length > 200) throw new Error('Invalid milestone title')
+  if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
+  return workspacePublic(await backend.request('workspace.createMilestone', r))
+}, 'workspace')
+register('workspace-duplicate-revision', async (value) => {
+  const r = record(value, ['sourceId', 'revision', 'newId', 'newName', 'mutationId'])
+  workspaceIdentity(r.sourceId); workspaceRevision(r.revision); workspaceIdentity(r.newId); mutationIdentity(r.mutationId)
+  if (typeof r.newName !== 'string' || !r.newName.trim() || r.newName.length > 200) throw new Error('Invalid duplicate name')
+  return workspacePublic(await backend.request('workspace.duplicateRevision', r))
+}, 'workspace')
 register('workspace-reveal', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const root = workspaceRoots.current

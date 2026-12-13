@@ -894,7 +894,7 @@ function figStrokeJoin(join: unknown): Stroke['join'] {
   }
 }
 /** Kiwi StrokeCap. NONE is the native butt cap. Decorative caps become end markers. */
-function figStrokeCap(cap: unknown, warnings: { add(message: string): unknown }): { cap: Stroke['cap']; endMarker?: Stroke['endMarker'] } {
+export function figStrokeCap(cap: unknown, warnings: { add(message: string): unknown }): { cap: Stroke['cap']; endMarker?: Stroke['endMarker'] } {
   switch (cap ?? 'NONE') {
     case 'NONE':
     case 'BUTT':
@@ -904,16 +904,30 @@ function figStrokeCap(cap: unknown, warnings: { add(message: string): unknown })
     case 'SQUARE':
       return { cap: 'square' }
     case 'ARROW_LINES':
+    case 'LINE_ARROW':
       return { cap: 'butt', endMarker: 'arrow' }
     // Figma's equilateral arrow is the filled triangle, not the open chevron.
     case 'ARROW_EQUILATERAL':
       return { cap: 'butt', endMarker: 'triangle' }
     case 'TRIANGLE_FILLED':
+    case 'TRIANGLE_ARROW':
+    case 'TRIANGLE_OPEN':
+    case 'REVERSED_TRIANGLE':
       return { cap: 'butt', endMarker: 'triangle' }
     case 'DIAMOND_FILLED':
+    case 'DIAMOND_OPEN':
+    case 'DIAMOND_EMPTY':
       return { cap: 'butt', endMarker: 'diamond' }
     case 'CIRCLE_FILLED':
+    case 'CIRCLE_OPEN':
+    case 'CIRCLE_EMPTY':
       return { cap: 'butt', endMarker: 'circle' }
+    case 'SQUARE_FILLED':
+    case 'SQUARE_OPEN':
+      return { cap: 'butt', endMarker: 'square' }
+    case 'BAR':
+    case 'LINE_BAR':
+      return { cap: 'butt', endMarker: 'bar' }
     default:
       warnings.add(`FIG strokeCap=${String(cap)} 尚不能无损表达，已按平头保留`)
       return { cap: 'butt' }

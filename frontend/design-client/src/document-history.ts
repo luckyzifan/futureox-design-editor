@@ -1,7 +1,10 @@
 import type { DesignDocument } from './model'
 import type { DesktopSession } from './desktop-session'
 import {
+  createMilestoneRevision,
+  duplicateLocalRevision,
   getRevision,
+  labelLocalRevision,
   listRevisions,
   restoreRevision,
   type LocalRevisionEntry,
@@ -16,7 +19,14 @@ import {
  * rewrites existing history.
  */
 export type HistoryRoute = 'desktop' | 'local'
-export type HistoryEntry = { revision: number; summary?: string; createdAt: number }
+export type HistoryEntry = {
+  revision: number
+  summary?: string
+  milestoneTitle?: string
+  milestoneNote?: string
+  isMilestone?: boolean
+  createdAt: number
+}
 export type HistoryPage = {
   entries: HistoryEntry[]
   hasMore: boolean
@@ -32,12 +42,21 @@ export type HistoryRestore =
 export type HistorySession = Pick<
   DesktopSession,
   'supportsWorkspace' | 'listRevisions' | 'restoreWorkspace' | 'readWorkspaceRevision'
->
+> &
+  Partial<
+    Pick<
+      DesktopSession,
+      'labelWorkspaceRevision' | 'createWorkspaceMilestone' | 'duplicateWorkspaceRevision'
+    >
+  >
 export interface DocumentHistoryApi {
   readonly route: HistoryRoute
   list(documentId: string, beforeRevision?: number): Promise<HistoryPage>
   load(documentId: string, revision: number): Promise<HistorySnapshot | null>
   restore(documentId: string, revision: number, expectedRevision?: number): Promise<HistoryRestore>
+  createMilestone?(document: DesignDocument, expectedRevision: number | undefined, title: string, note?: string): Promise<{ revision: number; updatedAt: number }>
+  labelRevision?(documentId: string, revision: number, title: string, note?: string): Promise<void>
+  duplicateRevision?(documentId: string, revision: number, newName?: string): Promise<{ document: DesignDocument; revision: number; updatedAt: number }>
 }
 
 /** Pure routing decision so panels never branch on the transport themselves. */
@@ -67,6 +86,9 @@ export function createDocumentHistory(session?: HistorySession | null): Document
         return {
           entries: page.revisions.map((entry) => ({
             revision: entry.revision,
+            ...(entry.milestoneTitle ? { milestoneTitle: entry.milestoneTitle } : {}),
+            ...(entry.milestoneNote ? { milestoneNote: entry.milestoneNote } : {}),
+            ...(entry.isMilestone ? { isMilestone: entry.isMilestone } : {}),
             createdAt: entry.updatedAt,
           })),
           hasMore: !!page.hasMore,
@@ -83,6 +105,30 @@ export function createDocumentHistory(session?: HistorySession | null): Document
         // the failure itself); the caller only needs the outcome.
         return restored && { restored: true, ...restored, adopted: true }
       },
+      ...(desktop.createWorkspaceMilestone
+        ? {
+            async createMilestone(document, expectedRevision, title, note) {
+              const saved = await desktop.createWorkspaceMilestone!(document, expectedRevision ?? null, title, note)
+              return { revision: saved.revision, updatedAt: saved.updatedAt }
+            },
+          }
+        : {}),
+      ...(desktop.labelWorkspaceRevision
+        ? {
+            async labelRevision(documentId, revision, title, note) {
+              await desktop.labelWorkspaceRevision!(documentId, revision, title, note)
+            },
+          }
+        : {}),
+      ...(desktop.duplicateWorkspaceRevision
+        ? {
+            async duplicateRevision(documentId, revision, newName) {
+              const snapshot = await desktop.readWorkspaceRevision(documentId, revision)
+              const fallbackName = snapshot ? `${snapshot.document.name} (r${revision} 副本)`.slice(0, 200) : `设计副本 r${revision}`
+              return desktop.duplicateWorkspaceRevision!(documentId, revision, (newName?.trim() || fallbackName).slice(0, 200))
+            },
+          }
+        : {}),
     }
   }
   return {
@@ -90,7 +136,14 @@ export function createDocumentHistory(session?: HistorySession | null): Document
     async list(documentId) {
       const records: LocalRevisionEntry[] = await listRevisions(documentId)
       return {
-        entries: records.map(({ revision, summary, createdAt }) => ({ revision, summary, createdAt })),
+        entries: records.map(({ revision, summary, milestoneTitle, milestoneNote, isMilestone, createdAt }) => ({
+          revision,
+          summary,
+          ...(milestoneTitle ? { milestoneTitle } : {}),
+          ...(milestoneNote ? { milestoneNote } : {}),
+          ...(isMilestone ? { isMilestone } : {}),
+          createdAt,
+        })),
         hasMore: false,
       }
     },
@@ -102,6 +155,16 @@ export function createDocumentHistory(session?: HistorySession | null): Document
       // Compare the viewed head inside the same transaction as the new snapshot.
       const record = await restoreRevision(documentId, revision, expectedRevision)
       return { restored: true, document: record.document, revision: record.revision, adopted: false }
+    },
+    async createMilestone(document, expectedRevision, title, note) {
+      const saved = await createMilestoneRevision(document, expectedRevision, title, note)
+      return { revision: saved.revision, updatedAt: saved.updatedAt }
+    },
+    async labelRevision(documentId, revision, title, note) {
+      await labelLocalRevision(documentId, revision, title, note)
+    },
+    async duplicateRevision(documentId, revision, newName) {
+      return duplicateLocalRevision(documentId, revision, newName)
     },
   }
 }

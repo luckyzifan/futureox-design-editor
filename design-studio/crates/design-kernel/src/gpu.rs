@@ -1299,6 +1299,8 @@ pub struct GpuScene {
     pub roots: Vec<String>,
     pub nodes: BTreeMap<String, GpuNode>,
     pub vertices: Vec<f32>,
+    #[serde(skip)]
+    pub(crate) cached_plan: std::sync::OnceLock<std::sync::Arc<scene_plan::ScenePlan>>,
 }
 use futureox_design_gpu_packet::frame_wire;
 mod analytic_regions;
@@ -4481,6 +4483,7 @@ impl Engine {
             roots: pose_leaf_plan.map_or_else(|| page.children.clone(), |(id, _, _)| vec![id]),
             nodes,
             vertices: compiler.vertices,
+            cached_plan: std::sync::OnceLock::new(),
         })
     }
 }

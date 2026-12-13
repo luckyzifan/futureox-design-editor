@@ -219,7 +219,7 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, expandPages = railNavigation, onOpenLibraries, checkHighlight }: {
+export const Layers = memo(function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, expandPages = railNavigation, onOpenLibraries, checkHighlight }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void | boolean
   showPages?: boolean; showDocumentTitle?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
   railNavigation?: boolean; expandPages?: boolean; onOpenLibraries?: () => void
@@ -1443,7 +1443,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         onCollapseLayers={collapseAllLayers} />}
     </aside>
   )
-}
+})
 
 function ReadyForDevelopment({ editor, document, page, locale }: {
   editor: Editor; document: DesignDocument; page: string; locale: string

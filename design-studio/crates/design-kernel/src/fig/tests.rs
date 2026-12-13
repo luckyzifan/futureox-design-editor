@@ -332,6 +332,13 @@ mod kiwi_write {
                     ("SQUARE", 0, false, 2),
                     ("ARROW_LINES", 0, false, 3),
                     ("WASHI_TAPE_1", 0, false, 8),
+                    ("LINE_ARROW", 0, false, 9),
+                    ("TRIANGLE_ARROW", 0, false, 10),
+                    ("TRIANGLE_OPEN", 0, false, 11),
+                    ("DIAMOND_OPEN", 0, false, 12),
+                    ("CIRCLE_OPEN", 0, false, 13),
+                    ("SQUARE_FILLED", 0, false, 14),
+                    ("BAR", 0, false, 15),
                 ],
             ), // 11
             (
@@ -683,6 +690,7 @@ mod kiwi_write {
                     ("TRIANGLE_DOWN", 0, false, 4),
                     ("ROUNDED_RECTANGLE", 0, false, 5),
                     ("PARALLELOGRAM_RIGHT", 0, false, 6),
+                    ("STAR_UNKNOWN_FUTURE_SHAPE", 0, false, 7),
                 ],
             ), // 45
             (
@@ -1426,6 +1434,46 @@ mod conversion_tests {
         );
         let note = source_note(&doc, node_of(&doc, 1, 3), "figUntranslated").unwrap();
         assert!(note.contains("WASHI_TAPE_1"), "{note}");
+    }
+
+    #[test]
+    fn extended_fig_arrow_caps_map_cleanly_without_butt_fallback() {
+        let cases = [
+            ("LINE_ARROW", crate::stroke::Marker::Arrow),
+            ("TRIANGLE_ARROW", crate::stroke::Marker::Triangle),
+            ("TRIANGLE_OPEN", crate::stroke::Marker::Triangle),
+            ("DIAMOND_OPEN", crate::stroke::Marker::Diamond),
+            ("CIRCLE_OPEN", crate::stroke::Marker::Circle),
+            ("SQUARE_FILLED", crate::stroke::Marker::Square),
+            ("BAR", crate::stroke::Marker::Bar),
+        ];
+        let mut changes = canvas_only();
+        for (idx, (cap, _)) in cases.iter().enumerate() {
+            let mut line = base_change("VECTOR", 1, (idx + 2) as u64);
+            line["strokePaints"] =
+                json!([{"type": "SOLID", "color": {"r": 0., "g": 0., "b": 0., "a": 1.}}]);
+            line["strokeCap"] = json!(cap);
+            changes.push(line);
+        }
+        let doc = doc_with(changes).unwrap();
+        for (idx, (cap, expected)) in cases.iter().enumerate() {
+            let node = node_of(&doc, 1, (idx + 2) as u64);
+            assert_eq!(node.strokes[0].end_marker, *expected, "cap {cap}");
+            assert!(
+                source_note(&doc, node, "figUntranslated").is_none(),
+                "cap {cap} should not emit untranslated fallback warning"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_shape_with_text_type_returns_structured_error_without_panic() {
+        let mut changes = canvas_only();
+        let mut shape = base_change("SHAPE_WITH_TEXT", 1, 2);
+        shape["shapeWithTextType"] = json!("STAR_UNKNOWN_FUTURE_SHAPE");
+        changes.push(shape);
+        let err = doc_with(changes).expect_err("unknown shapeWithTextType must fail closed");
+        assert!(matches!(err, Error::Unsupported(_)), "unexpected error: {err:?}");
     }
 
     // ---------------- corners ----------------

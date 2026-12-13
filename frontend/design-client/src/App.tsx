@@ -349,11 +349,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [sketchPropertiesTab, setSketchPropertiesTab] = useState<'design' | 'prototype'>('design')
   const [showPrototype, setShowPrototype] = useState<{ kind: 'inline' | 'present' | 'presentation'; startNode?: string } | false>(false)
   const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number; from?: string }>()
-  const requestSketchPreview = (from?: string) => {
-    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-    const session = editor.sessionGeneration
-    setSketchPreview(current => ({ session, from, request: (current?.request ?? 0) + 1 }))
-  }
   useEffect(() => { if (uiMode !== 'figma') setShowPrototype(false) }, [uiMode])
   const [showCommands, setShowCommands] = useState(false)
   const [showShapeBuilder, setShowShapeBuilder] = useState(false)
@@ -410,6 +405,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (editor.state.sketchFadeEdit) editor.set({ sketchFadeEdit: undefined })
     }
   }, [uiMode, editor])
+  const requestSketchPreview = useCallback((from?: string) => {
+    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    const session = editor.sessionGeneration
+    setSketchPreview(current => ({ session, from, request: (current?.request ?? 0) + 1 }))
+  }, [editor])
   const {
     activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
     settle: settleOpening, cancelReading: cancelOpeningRead,
@@ -590,12 +590,26 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     exports.activate(editor)
     return () => exports.dispose()
   }, [editor, exports])
-  function openExportPanel(entry: 'merged' | 'assets' | 'selection-presets' = 'merged') {
+  const openExportPanel = useCallback((entry: 'merged' | 'assets' | 'selection-presets' = 'merged') => {
     setExportEntry(entry)
-    if(source)source.prepareExport(()=>setShowExport(true))
+    if (source) source.prepareExport(() => setShowExport(true))
     else setShowExport(true)
-  }
-  useEffect(() => bindExportSelectedRequest(editor, () => openExportPanel('selection-presets')), [editor, source])
+  }, [source])
+  const handleOpenDocumentColors = useCallback(() => {
+    if (commitPendingEdits(editor)) setShowColor(true)
+  }, [editor])
+  const handleOpenPageStyles = useCallback(() => {
+    setShowTools('styles')
+  }, [])
+  const handleOpenPageExport = useCallback(() => {
+    openExportPanel()
+  }, [openExportPanel])
+  const handleRelaunchPlugin = useCallback(({ pluginId, command }: { pluginId: string; command?: string }) => {
+    pluginLaunchToken.current += 1
+    setPluginLaunch({ pluginId, command, token: pluginLaunchToken.current })
+    setPluginPanelView('plugins')
+  }, [])
+  useEffect(() => bindExportSelectedRequest(editor, () => openExportPanel('selection-presets')), [editor, openExportPanel])
   useEffect(() => bindPrintDialogRequest(editor, mode => {
     setMenu(false)
     setPrintDialogMode(mode)
@@ -2726,18 +2740,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
         onPresent={startNode => setShowPrototype({ kind: 'presentation', startNode })} />
-    : <PendingEditContext.Provider value={editor} key={`${editor.sessionGeneration}:${s.selection.join(',')}`}>
+    : <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}>
         <Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
-              onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
-              onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? () => setShowTools('styles') : undefined}
-              onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? () => openExportPanel() : undefined}
-              onRelaunchPlugin={({ pluginId, command }) => {
-                pluginLaunchToken.current += 1
-                setPluginLaunch({ pluginId, command, token: pluginLaunchToken.current })
-                setPluginPanelView('plugins')
-              }} />
+              onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
+              onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
+              onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
+              onRelaunchPlugin={handleRelaunchPlugin} />
       </PendingEditContext.Provider>
   const exitVectorEdit = () => {
     void activateTool(editor, 'select').then(() => {
@@ -3441,6 +3451,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           session={desktopSession}
           documentId={s.doc.id}
           documentName={s.doc.name}
+          currentDocument={s.doc}
           unsaved={desktopSession ? desktopStatus.dirty : saver.dirty}
           beforeLocalRestore={() => {
             if (hasPendingEdits(editor) || editor.interactionActive || editor.state.busy || switchGate.current)
@@ -3453,6 +3464,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             if (desktopSession) return false
             const opened = await switchDocument(record.document, { ...record, updatedAt: Date.now() }, false)
             if (!opened) editor.notify('历史版本已恢复到本机存储；当前画布已保留，可重新打开查看')
+            return opened
+          }}
+          onOpenCopy={async (record) => {
+            if (desktopSession) {
+              const opened = await desktopSession.openWorkspace(record.document.id)
+              if (opened) setShowHistory(false)
+              return opened
+            }
+            const opened = await switchDocument(record.document, record, false)
+            if (opened) setShowHistory(false)
             return opened
           }}
           onClose={() => setShowHistory(false)}

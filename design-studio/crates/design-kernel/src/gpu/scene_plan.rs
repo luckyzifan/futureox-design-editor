@@ -3,8 +3,9 @@
 use super::GpuScene;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScenePlan {
     pub version: u32,
@@ -461,7 +462,7 @@ impl<'a> FlatScene<'a> {
 }
 
 impl GpuScene {
-    pub fn scene_plan(&self) -> ScenePlan {
+    fn build_scene_plan(&self) -> ScenePlan {
         build(
             &self.roots,
             self.nodes
@@ -545,6 +546,15 @@ impl GpuScene {
                 })
                 .collect(),
         )
+    }
+
+    /// Return a cached immutable `ScenePlan` built once per compiled `GpuScene`.
+    pub fn cached_scene_plan(&self) -> Arc<ScenePlan> {
+        Arc::clone(self.cached_plan.get_or_init(|| Arc::new(self.build_scene_plan())))
+    }
+
+    pub fn scene_plan(&self) -> ScenePlan {
+        (*self.cached_scene_plan()).clone()
     }
 }
 /// Uncompiled synthetic/adapter scenes use the same core planner. Production
@@ -841,5 +851,49 @@ mod sample_plan_tests {
         let plan = make(&cyclic);
         assert_eq!(plan.source_order.unwrap_err(), "Cyclic compiled scene");
         assert!(plan.sample_independent_nodes.is_empty());
+    }
+
+    #[test]
+    fn cached_scene_plan_reuses_exact_allocation_and_matches_fresh_build() {
+        let mut engine = crate::Engine::new();
+        engine
+            .load_document(
+                &json!({
+                    "schemaVersion": 38,
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "name": "plan-cache-test",
+                    "pages": [{ "id": "p1", "name": "Page 1", "children": ["r1"], "background": "#ffffff" }],
+                    "nodes": {
+                        "r1": {
+                            "id": "r1",
+                            "kind": "rectangle",
+                            "name": "Rect",
+                            "width": 120,
+                            "height": 80,
+                            "transform": [1, 0, 0, 1, 10, 10],
+                            "fills": [{ "kind": "solid", "color": "#2b74ff" }]
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let scene = engine
+            .compile_gpu_request(
+                &serde_json::json!({
+                    "pageId": "p1",
+                    "width": 200,
+                    "height": 200,
+                    "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+                    "rasterProfile": "analytic"
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let first = scene.cached_scene_plan();
+        let second = scene.cached_scene_plan();
+        assert!(Arc::ptr_eq(&first, &second), "second cached_scene_plan must reuse the OnceLock Arc");
+        assert_eq!(*first, scene.build_scene_plan(), "cached ScenePlan must match uncached build bit-for-bit");
+        assert_eq!(scene.scene_plan(), *first);
     }
 }

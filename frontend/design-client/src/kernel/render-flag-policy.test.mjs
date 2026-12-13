@@ -7,6 +7,8 @@ import {
   EXPERIMENTAL_OPT_IN_FLAGS,
   PROMOTED_DEFAULT_ON_FLAGS,
   RENDER_INVARIANT_BOUNDS,
+  RUST_KERNEL_DEFAULT_ON_FLAGS,
+  RUST_KERNEL_OPT_IN_FLAGS,
   assertExactRenderInvariantDefaults,
   evaluateRenderGeneration,
   isDefaultOnFlagEnabled,
@@ -35,6 +37,9 @@ test('opt-in and promoted default-on flag registries are disjoint and sorted', (
   assert.equal(optIn.size, EXPERIMENTAL_OPT_IN_FLAGS.length)
   assert.equal(defaultOn.size, PROMOTED_DEFAULT_ON_FLAGS.length)
   for (const flag of optIn) assert.equal(defaultOn.has(flag), false, `${flag} cannot be in both registries`)
+  assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_POSE_GEOMETRY'))
+  assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_LINE_BASIS'))
+  assert.ok(RUST_KERNEL_OPT_IN_FLAGS.includes('FUTUREOX_LINE_BASIS_STRICT'))
 })
 
 test('opt-in flags require exact string "1" and promoted flags disable only on exact "0"', () => {

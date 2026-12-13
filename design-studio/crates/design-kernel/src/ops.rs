@@ -93,9 +93,11 @@ impl EditSource {
 
 /// Transaction options one op batch carries through the edit-scope
 /// primitive. `ignore_undo_redo` mirrors `openIgnoreUndoRedoScope` (edits
-/// apply without entering the undo stack). `write_in_readonly` is the
-/// explicit authorization that may commit while the host has marked the
-/// document read-only. The flag is host state, not a document field.
+/// apply without entering the undo stack); `write_in_readonly` mirrors
+/// `openWriteInReadonlyScope` and is the explicit authorization that may
+/// commit while the host has marked the document read-only (failing closed
+/// with `Error::ReadOnly` unless explicitly authorized). The flag is host
+/// state, not a document field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EditScope {

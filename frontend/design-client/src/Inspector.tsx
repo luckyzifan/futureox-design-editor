@@ -206,7 +206,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editTargets(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   const [paintRow, setPaintRow] = useState<{ field: StyleField; id: string } | null>(null)
-  useEffect(() => { setPaintRow(null) }, [n?.id])
+  const selectionKey = ids.join(',')
+  useEffect(() => {
+    setPaintRow(null)
+    setContext(null)
+    setPresetFrameId(null)
+    setBlurToOpen(null)
+    setSpatialOpen(null)
+    setGlassToOpen(null)
+  }, [selectionKey])
   const relaunchActions = useMemo(
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
