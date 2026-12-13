@@ -158,6 +158,43 @@ test('Figma Shift+Command+J closes a straight path and restores the endpoints on
   } finally { editor.dispose() }
 })
 
+test.each(['menu', 'shortcut'])('#2486 Join Selection adds a straight endpoint bridge through %s without losing selection', async mode => {
+  const input: Network = {
+    vertices: [{ id: 'a', x: 0, y: 52 }, { id: 'b', x: 49, y: 0 }, { id: 'c', x: 98, y: 52 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }],
+    fillRule: 'nonzero',
+  }
+  const { editor, vector } = openPathEditor(input)
+  try {
+    editor.set({ editingVertex: null, editingVertices: ['a', 'c'] })
+    const before = editor.authoredDocument
+    const execute = async () => {
+      if (mode === 'menu') return dispatchEditorCommand(editor, 'join-paths')
+      return dispatchEditorShortcut(editor, {
+        key: 'j', code: 'KeyJ', ctrlKey: false, metaKey: true, altKey: false, shiftKey: false,
+        repeat: false, isComposing: false, defaultPrevented: false, target: null, preventDefault() {},
+      }, { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true })
+    }
+    const result = await execute()
+    if (mode === 'shortcut') expect(result).toBe(true)
+    const after = editor.authoredDocument
+    const network = after.nodes[vector.id].network!
+    expect(network.vertices).toEqual(input.vertices)
+    expect(network.edges).toHaveLength(3)
+    expect(network.edges.slice(0, 2)).toEqual(input.edges)
+    expect(network.edges[2]).toEqual({ id: expect.any(String), from: 'c', to: 'a' })
+    expect(editor.state.selection).toEqual([vector.id])
+    expect(editor.state.editingVertices).toEqual(['a', 'c'])
+    await execute()
+    expect(editor.authoredDocument).toBe(after)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+    editor.redo()
+    expect(editor.authoredDocument).toEqual(after)
+  } finally { editor.dispose() }
+})
+
 test('Delete and Heal Selection reconnects the path and restores point selections through undo and redo', () => {
   const { editor, vector } = openPathEditor()
   try {
