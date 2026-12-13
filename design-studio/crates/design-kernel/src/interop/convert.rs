@@ -36,7 +36,7 @@ mod swatches;
 #[path = "text_features.rs"]
 mod text_features;
 #[cfg(not(target_arch = "wasm32"))]
-pub use sections::sketch_variant_source_changes;
+pub use sections::{sketch_variant_source_changes, sketch_variant_source_changes_with_links};
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "source_size.rs"]
 mod source_size;
@@ -6434,9 +6434,12 @@ mod sketch_export;
 pub use sketch_export::{export_fig, export_sketch, export_sketch_baked};
 #[cfg(not(target_arch = "wasm32"))]
 pub use sketch_export::{
-    export_sketch_layer_edit, export_sketch_layer_fields,
-    SKETCH_EXPORT_PRESET_BINDINGS, SketchImageLinks, export_sketch_source_layers,
+    SKETCH_COPIED_NODE_BINDINGS, SKETCH_EXPORT_PRESET_BINDINGS, SketchExportPreset,
+    SketchImageLinks, bitmap_extent_u32, data_uri_bytes_public, export_sketch_layer_edit,
+    export_sketch_layer_edit_with_links, export_sketch_layer_fields,
+    export_sketch_layer_fields_with_links, export_sketch_source_layers, sketch_export_presets,
     validate_sketch_new_layer_for_source_save, validate_sketch_new_layer_in_source,
+    validate_sketch_new_layer_in_source_with_presets,
 };
 pub(crate) use sketch_export::text_layout_signature;
 #[allow(unused_imports)]

@@ -112,7 +112,7 @@ fn local_bounds(n:&Node,fonts:&Fonts,output_only:bool)->Bounds {
     // geometry and descendants. This mode proves output only; a separate
     // demand planner MUST supply painter/backdrop inputs. Ordinary geometry
     // culling keeps its existing, stricter semantics.
-    if (n.mask&&!output_only)||n.effects.iter().any(|e|e.visible&&(!(matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"gaussian-blur"|"motion-blur")||output_only&&matches!(e.kind.as_str(),"background-blur"|"color-controls"))||e.gradient_blur.is_some()||e.glass.is_some()||e.texture.is_some()))||n.vector_brush.is_some()||n.dynamic_stroke.is_some()||n.path_offset!=0. {return Bounds::Unknown}
+    if (n.mask&&!output_only)||n.spatial.is_some()||n.effects.iter().any(|e|e.visible&&(!(matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"gaussian-blur"|"motion-blur")||output_only&&matches!(e.kind.as_str(),"background-blur"|"color-controls"))||e.gradient_blur.is_some()||e.glass.is_some()||e.texture.is_some()))||n.vector_brush.is_some()||n.dynamic_stroke.is_some()||n.path_offset!=0. {return Bounds::Unknown}
     if n.kind=="text" {return fonts.node_path_shared(n).map_or(Bounds::Unknown,|p|path_bounds(&p))}
     if let Some(p)=&n.derived_path{return path_bounds(p)}
     if let Some(r)=crate::geometry_support::leaf_control_bounds(n,Transform::default()) {
@@ -837,6 +837,180 @@ mod tests {
             assert_eq!((a.depth, a.max_depth, a.own_fixed, a.fixed_path), (b.depth, b.max_depth, b.own_fixed, b.fixed_path));
             assert_eq!((a.own_halo.to_bits(), a.path_halo.to_bits()), (b.own_halo.to_bits(), b.path_halo.to_bits()));
         }
+    }
+
+    #[test]
+    fn marker_arrow_under_nonuniform_scale_is_never_culled_by_world_support_or_early_bounds() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 8,
+            "id": "arrow-cull",
+            "name": "arrow-cull",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["seg"]}],
+            "nodes": {
+                "seg": {
+                    "id": "seg",
+                    "kind": "vector",
+                    "width": 10,
+                    "height": 10,
+                    "transform": [0.01, 0, 0, 1, 100, 500],
+                    "network": {
+                        "vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 10, "y": 10}],
+                        "edges": [{"id": "e", "from": "a", "to": "b"}],
+                        "fillRule": "nonzero"
+                    },
+                    "strokes": [{
+                        "width": 100,
+                        "endMarker": "arrow",
+                        "paint": {"kind": "solid", "color": "#ff0000"}
+                    }]
+                }
+            }
+        })).unwrap();
+        let support = WorldSupport::build(&doc, &doc.pages[0].children, &Fonts::new(), LIMIT)
+            .unwrap()
+            .unwrap();
+        // Arrow tip wing reaches y ~ 85 under [0.01, 0, 0, 1, 100, 500].
+        assert!(
+            !support.culls("seg", Transform::default(), Rect::new(0, 80, 200, 16)),
+            "WorldSupport must not cull visible Marker::Arrow wing pixels"
+        );
+        let doc_json = serde_json::to_string(&doc).unwrap();
+        let mut actual = crate::Engine::new();
+        actual.load_document(&doc_json).unwrap();
+        let mut reference = crate::Engine::new();
+        reference.load_document(&doc_json).unwrap();
+        reference.resolve_layout().unwrap();
+        reference.world_support = Some(Cache {
+            revision: reference.geo_revision,
+            page: "p".into(),
+            quantized: false,
+            index: std::sync::Arc::new(WorldSupport::disabled()),
+            margin: None,
+            properties: crate::gpu::PageProperties::build(&doc, &doc.pages[0].children),
+        });
+        let crop_opts: crate::RenderOptions = serde_json::from_value(json!({
+            "pageId": "p",
+            "width": 200,
+            "height": 16,
+            "view": {"x": 0, "y": -80, "zoom": 1},
+            "rasterProfile": "figmaSubpixel"
+        })).unwrap();
+        let actual_rgba = actual.render(&crop_opts).unwrap();
+        let ref_rgba = reference.render(&crop_opts).unwrap();
+        assert_eq!(actual_rgba, ref_rgba);
+        let non_white = actual_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] != 255 || px[1] != 255 || px[2] != 255)
+            .count();
+        assert!(non_white > 0, "expected visible arrow wing pixels in y=[80..96]");
+        let gpu_actual = actual.compile_gpu(&crop_opts).unwrap();
+        let gpu_ref = reference.compile_gpu(&crop_opts).unwrap();
+        assert_eq!(
+            serde_json::to_value(&gpu_actual).unwrap(),
+            serde_json::to_value(&gpu_ref).unwrap()
+        );
+        assert!(!gpu_actual.nodes.is_empty(), "GPU compile must emit the arrow node");
+    }
+
+    #[test]
+    fn sharp_shadow_spread_miter_tip_is_never_culled_by_world_support_or_early_bounds() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 20,
+            "id": "shadow-miter-cull",
+            "name": "shadow-miter-cull",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["tri"]}],
+            "nodes": {
+                "tri": {
+                    "id": "tri",
+                    "kind": "vector",
+                    "width": 100,
+                    "height": 24,
+                    "transform": [1, 0, 0, 1, 10, 100],
+                    "network": {
+                        "vertices": [
+                            {"id": "a", "x": 0, "y": 0},
+                            {"id": "b", "x": 100, "y": 12},
+                            {"id": "c", "x": 0, "y": 24}
+                        ],
+                        "edges": [
+                            {"id": "e1", "from": "a", "to": "b"},
+                            {"id": "e2", "from": "b", "to": "c"},
+                            {"id": "e3", "from": "c", "to": "a"}
+                        ],
+                        "fillRule": "nonzero"
+                    },
+                    "fills": [{"kind": "solid", "color": "#ff0000"}],
+                    "effects": [{
+                        "kind": "shadow",
+                        "radius": 0,
+                        "spread": 40,
+                        "x": 0,
+                        "y": 0,
+                        "color": "#0000ff",
+                        "opacity": 1.0,
+                        "shadowKnockout": true
+                    }]
+                }
+            }
+        })).unwrap();
+        let support = WorldSupport::build(&doc, &doc.pages[0].children, &Fonts::new(), LIMIT)
+            .unwrap()
+            .unwrap();
+        // Mitered spread extends out to x ~ 445.
+        assert!(
+            !support.culls("tri", Transform::default(), Rect::new(380, 90, 80, 44)),
+            "WorldSupport must include rotated_spread_extra_outset for sharp shadow spread miters"
+        );
+        let doc_json = serde_json::to_string(&doc).unwrap();
+        let mut actual = crate::Engine::new();
+        actual.load_document(&doc_json).unwrap();
+        let mut reference = crate::Engine::new();
+        reference.load_document(&doc_json).unwrap();
+        reference.resolve_layout().unwrap();
+        reference.world_support = Some(Cache {
+            revision: reference.geo_revision,
+            page: "p".into(),
+            quantized: false,
+            index: std::sync::Arc::new(WorldSupport::disabled()),
+            margin: None,
+            properties: crate::gpu::PageProperties::build(&doc, &doc.pages[0].children),
+        });
+        let tip_opts: crate::RenderOptions = serde_json::from_value(json!({
+            "pageId": "p",
+            "width": 80,
+            "height": 44,
+            "view": {"x": -380, "y": -90, "zoom": 1},
+            "rasterProfile": "figmaSubpixel"
+        })).unwrap();
+        let actual_rgba = actual.render(&tip_opts).unwrap();
+        let ref_rgba = reference.render(&tip_opts).unwrap();
+        assert_eq!(actual_rgba, ref_rgba);
+        let blue_pixels = actual_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] == 0 && px[1] == 0 && px[2] == 255)
+            .count();
+        assert!(blue_pixels > 0, "expected visible blue shadow miter tip in x=[380..460]");
+    }
+
+    #[test]
+    fn spatial_3d_nodes_yield_unknown_world_support_bounds() {
+        let mut d = document();
+        d.schema_version = 24;
+        d.nodes.get_mut("leaf").unwrap().spatial = Some(Box::new(
+            serde_json::from_value(json!({
+                "pose": {
+                    "rotateX": 45, "rotateY": 30, "rotateZ": 0, "depth": 0,
+                    "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                }
+            })).unwrap()
+        ));
+        let support = WorldSupport::build(&d, &d.pages[0].children, &Fonts::new(), LIMIT)
+            .unwrap()
+            .unwrap();
+        assert!(!support.known_output("leaf"));
+        assert!(!support.known_output("root"));
+        assert!(!support.culls("leaf", Transform::default(), Rect::new(0, 0, 64, 64)));
+        assert!(!support.culls("root", Transform::default(), Rect::new(0, 0, 64, 64)));
     }
 
 }

@@ -467,9 +467,11 @@ fn independent(n: &Node) -> bool {
         && n.vector_brush.is_none()
         && n.boolean_operation.is_none()
         && n.board.is_none()
+        && n.spatial.is_none()
 }
 fn cold(n: &Node) -> bool {
     independent(n)
+        && n.spatial.is_none()
         && n.effects.is_empty()
         && !n.mask
         && matches!(n.blend.as_str(), "normal" | "pass-through")
@@ -713,4 +715,35 @@ pub(super) fn append(
         footer_hash: sha(&footer),
         ..base
     })
+}
+
+#[cfg(test)]
+mod spatial_cold_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn spatial_3d_node_is_never_cold_or_independent() {
+        let mut node: Node = serde_json::from_value(json!({
+            "id": "box3d",
+            "kind": "rectangle",
+            "width": 100,
+            "height": 100,
+            "fills": [{"kind": "solid", "color": "#2244cc"}]
+        }))
+        .unwrap();
+        assert!(independent(&node));
+        assert!(cold(&node));
+        node.spatial = Some(Box::new(
+            serde_json::from_value(json!({
+                "pose": {
+                    "rotateX": 45, "rotateY": 30, "rotateZ": 0, "depth": 0,
+                    "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                }
+            }))
+            .unwrap(),
+        ));
+        assert!(!independent(&node), "3D spatial node must not be independent");
+        assert!(!cold(&node), "3D spatial node must not be cold-omitted");
+    }
 }

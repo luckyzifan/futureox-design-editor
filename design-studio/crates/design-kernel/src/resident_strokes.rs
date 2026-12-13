@@ -46,7 +46,7 @@ impl ResidentStrokes {
     pub(crate) fn clear(&mut self){self.entries.clear();self.order.clear();self.bytes=0;}
     #[cfg(test)]
     pub(crate) fn get(&mut self,paths:&crate::path::SharedPaths,stroke:&Stroke,flat:f64,expansion:f64)->Result<Arc<Vec<Contour>>,String>{
-        self.get_with_network(paths,None,stroke,flat,expansion)
+        self.get_with_network(paths, None, stroke, flat, expansion)
     }
     pub(crate) fn get_with_network(&mut self,paths:&crate::path::SharedPaths,network:Option<&crate::scene::Network>,stroke:&Stroke,flat:f64,expansion:f64)->Result<Arc<Vec<Contour>>,String>{
         let zero_seam = network.is_some_and(crate::stroke::has_zero_seam_edge);

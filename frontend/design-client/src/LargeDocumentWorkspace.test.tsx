@@ -848,3 +848,63 @@ test('native-dialog Sketch opens prepare source display immediately and honor ou
   bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
  expect(binding.source!.openingOverlayActive).toBe(false)
 })
+
+test('segmented pager recomputes nextOffset after saving structural additions and deletions',async()=>{
+ const makeDoc=(ids:string[])=>{
+  const d=blank('Paged')
+  for(const id of ids){const n=node('rectangle',0,0,20,20);n.id=id;d.nodes[id]=n}
+  d.pages[0].children=[...ids]
+  return d
+ }
+ const r1='10000000-0000-4000-8000-000000000001',r2='10000000-0000-4000-8000-000000000002'
+ const r3='10000000-0000-4000-8000-000000000003',r4='10000000-0000-4000-8000-000000000004'
+ let roots=[r1,r2,r3,r4],rev=0
+ const baseStatus={owner:{documentId:'source-pager',sessionEpoch:1},name:'paged.sketch',format:'sketch' as const,
+  expandedBytes:100,maxExpandedBytes:1e12,indexedObjects:4,dirty:false,undoCount:0,redoCount:0}
+ const row={key:'1:0',id:'page',name:'Paged',kind:'page',bytes:100,part:'p',hasChildren:false}
+ let currentWindow={offset:0,end:2}
+ const scene=vi.fn(async({offset=0,limit=2}:{offset?:number;limit?:number})=>{
+  if(offset>=roots.length&&!(roots.length===0&&offset===0))throw Error('Invalid page working-set offset')
+  const end=Math.min(roots.length,offset+limit)
+  currentWindow={offset,end}
+  return {status:'ok' as const,json:JSON.stringify(makeDoc(roots.slice(offset,end))),warnings:[],nodes:end-offset,bytes:100,
+   pageRange:{offset,end,totalRoots:roots.length,nextOffset:end<roots.length?end:null}}
+ })
+ const sceneCommit=vi.fn(async({json}:{json:string})=>{
+  const wire=JSON.parse(json) as {pageRoots?:string[]}
+  if(wire.pageRoots){
+   roots=[...roots.slice(0,currentWindow.offset),...wire.pageRoots,...roots.slice(currentWindow.end)]
+   currentWindow={offset:currentWindow.offset,end:currentWindow.offset+wire.pageRoots.length}
+  }
+  rev++
+  return {status:'ok' as const,...baseStatus,revision:rev,key:row.key,
+   pageRange:{offset:currentWindow.offset,end:currentWindow.end,totalRoots:roots.length,
+    nextOffset:currentWindow.end<roots.length?currentWindow.end:null}}
+ })
+ const bridge={open:async()=>({status:'ok' as const,...baseStatus,revision:rev}),
+  children:async()=>({status:'ok' as const,items:[row],total:1,hasMore:false}),scene,sceneCommit} as unknown as LargeDocumentBridge
+ await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
+ expect(document.querySelector('[aria-label="页面分段"]')!.textContent).toContain('1–2 / 4')
+ // Insert a new root without manually saving, then click "下一部分":
+ // save() grows the window to [0..3) / 5, so nextOffset must be 3 (not stale 2!).
+ await act(async()=>{binding.editor!.add('rectangle',{x:50,y:50,width:20,height:20})})
+ await act(async()=>button('下一部分').click())
+ expect(sceneCommit).toHaveBeenCalledTimes(1)
+ expect(scene.mock.calls.at(-1)![0].offset).toBe(3)
+ expect(binding.editor!.authoredDocument.pages[0].children).toEqual([r3,r4])
+ expect(document.querySelector('[role=alert]')).toBeNull()
+ // Go back to segment 1 ([0..3)), delete all 3 roots, then click "下一部分":
+ // save() updates pageRange to {offset:0,end:0,totalRoots:2,nextOffset:0}, so offset must be 0 (not stale 3!).
+ await act(async()=>button('上一部分').click())
+ expect(scene.mock.calls.at(-1)![0].offset??0).toBe(0)
+ expect(scene.mock.calls.at(-1)![0].limit).toBe(3)
+ await act(async()=>{
+  binding.editor!.select([...binding.editor!.authoredDocument.pages[0].children])
+  binding.editor!.remove()
+ })
+ await act(async()=>button('下一部分').click())
+ expect(sceneCommit).toHaveBeenCalledTimes(2)
+ expect(scene.mock.calls.at(-1)![0].offset).toBeUndefined()
+ expect(binding.editor!.authoredDocument.pages[0].children).toEqual([r3,r4])
+ expect(document.querySelector('[role=alert]')).toBeNull()
+})

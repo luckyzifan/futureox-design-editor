@@ -5,32 +5,166 @@ use super::*;
 use std::sync::atomic::AtomicUsize;
 
 /// Bind references from the native baseline to the original archive's
-/// members. Resolve the member name through the ZIP directory so duplication
-/// does not need the bitmap's pixels or a new archive entry.
+/// members. Resolve both file-backed (`design-app://app/source-image/...`) and
+/// inline (`data:...`) images against the ZIP directory so duplication and
+/// property edits preserve exact existing member `_ref` names without inventing
+/// dangling `images/<sha1>` references.
 pub(super) fn existing_links(
     session: &Session,
     document: &futureox_design_kernel::scene::Document,
     cancel: &AtomicBool,
 ) -> Result<futureox_design_kernel::interop::SketchImageLinks> {
-    let owner = session.directory.file_name().and_then(|name| name.to_str())
+    let owner = session
+        .directory
+        .file_name()
+        .and_then(|name| name.to_str())
         .ok_or_else(|| issue("Missing source image owner"))?;
-    let mut keys = BTreeMap::<&str, BTreeMap<&str, [u32; 2]>>::new();
+    let mut source_keys = BTreeMap::<String, BTreeMap<String, [u32; 2]>>::new();
+    let mut inline_keys = BTreeMap::<u64, BTreeMap<String, Vec<(String, [u32; 2])>>>::new();
+    let mut register_uri = |uri: &str| -> Result<()> {
+        if let Some((key, extent)) =
+            futureox_design_kernel::source_bitmap_pixels::archive_key(uri, owner).map_err(issue)?
+        {
+            source_keys
+                .entry(key.to_owned())
+                .or_default()
+                .insert(uri.to_owned(), extent);
+        } else if uri.starts_with("data:")
+            && let Some(bytes) = futureox_design_kernel::interop::data_uri_bytes_public(uri)
+        {
+            let size = bytes.len() as u64;
+            let hash = digest(&bytes);
+            let extent =
+                futureox_design_kernel::interop::bitmap_extent_u32(&bytes).unwrap_or([0, 0]);
+            let bucket = inline_keys.entry(size).or_default().entry(hash).or_default();
+            if !bucket.iter().any(|(existing, _)| existing == uri) {
+                bucket.push((uri.to_owned(), extent));
+            }
+        }
+        Ok(())
+    };
+    fn collect_override_uris(
+        value: &Value,
+        register: &mut impl FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        match value {
+            Value::String(s) if s.starts_with("data:") || s.starts_with("design-app://") => {
+                register(s)?;
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_override_uris(item, register)?;
+                }
+            }
+            Value::Object(map) => {
+                for val in map.values() {
+                    collect_override_uris(val, register)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     for node in document.nodes.values() {
         check_cancel(cancel).map_err(issue)?;
-        for paint in node.fills.iter().chain(node.strokes.iter().map(|stroke| &stroke.paint)) {
-            if let Some(uri) = paint.image.as_deref()
-                && let Some((key, extent)) = futureox_design_kernel::source_bitmap_pixels::archive_key(uri, owner).map_err(issue)?
-            {
-                keys.entry(key).or_default().insert(uri, extent);
+        for paint in node
+            .fills
+            .iter()
+            .chain(node.strokes.iter().map(|stroke| &stroke.paint))
+        {
+            if let Some(uri) = paint.image.as_deref() {
+                register_uri(uri)?;
+            }
+        }
+        if let Some(instance) = node.instance.as_deref() {
+            for fields in instance.overrides.values() {
+                for val in fields.values() {
+                    collect_override_uris(val, &mut register_uri)?;
+                }
             }
         }
     }
     let mut links = BTreeMap::new();
-    if keys.is_empty() {
+    if source_keys.is_empty() && inline_keys.is_empty() {
         return Ok(links);
     }
-    let mut archive = zip::ZipArchive::new(File::open(session.directory.join("source")).map_err(issue)?)
-        .map_err(issue)?;
+    let mut archive =
+        zip::ZipArchive::new(File::open(session.directory.join("source")).map_err(issue)?)
+            .map_err(issue)?;
+    for i in 0..archive.len() {
+        check_cancel(cancel).map_err(issue)?;
+        let (member_name, raw_digest, entry_size, check_inline) = {
+            let entry = archive.by_index_raw(i).map_err(issue)?;
+            let raw = entry.name_raw();
+            if !raw.starts_with(b"images/") || entry.is_dir() {
+                continue;
+            }
+            let size = entry.size();
+            let raw_digest = (!source_keys.is_empty()).then(|| digest(raw));
+            let matched_source = raw_digest
+                .as_deref()
+                .is_some_and(|key| source_keys.contains_key(key));
+            let matched_inline = inline_keys.contains_key(&size);
+            if !matched_source && !matched_inline {
+                continue;
+            }
+            let member = std::str::from_utf8(raw).map_err(issue)?.to_owned();
+            (member, raw_digest, size, matched_inline)
+        };
+        if let Some(key) = raw_digest.as_deref()
+            && let Some(uris) = source_keys.remove(key)
+        {
+            for (uri, extent) in uris {
+                links.insert(uri, (member_name.clone(), extent));
+            }
+        }
+        if check_inline {
+            let mut entry = archive.by_index(i).map_err(issue)?;
+            let mut bytes = Vec::new();
+            let cap = entry_size.saturating_add(1);
+            entry
+                .by_ref()
+                .take(cap)
+                .read_to_end(&mut bytes)
+                .map_err(issue)?;
+            if bytes.len() as u64 == entry_size {
+                let sha = digest(&bytes);
+                let remove_size = if let Some(by_hash) = inline_keys.get_mut(&entry_size) {
+                    if let Some(uris) = by_hash.remove(&sha) {
+                        for (uri, extent) in uris {
+                            links.insert(uri, (member_name.clone(), extent));
+                        }
+                    }
+                    by_hash.is_empty()
+                } else {
+                    false
+                };
+                if remove_size {
+                    inline_keys.remove(&entry_size);
+                }
+            }
+        }
+        if source_keys.is_empty() && inline_keys.is_empty() {
+            break;
+        }
+    }
+    if !source_keys.is_empty() || !inline_keys.is_empty() {
+        return Err(issue("A source image is missing from its working archive"));
+    }
+    Ok(links)
+}
+
+/// Enumerate real `images/...` member names in the immutable source ZIP archive
+/// without decompressing payloads. Used as a fail-closed gate before writing
+/// Sketch layer image references back into the archive.
+pub(super) fn archive_image_members(
+    session: &Session,
+    cancel: &AtomicBool,
+) -> Result<HashSet<String>> {
+    let mut archive =
+        zip::ZipArchive::new(File::open(session.directory.join("source")).map_err(issue)?)
+            .map_err(issue)?;
+    let mut members = HashSet::new();
     for i in 0..archive.len() {
         check_cancel(cancel).map_err(issue)?;
         let entry = archive.by_index_raw(i).map_err(issue)?;
@@ -38,20 +172,11 @@ pub(super) fn existing_links(
         if !raw.starts_with(b"images/") || entry.is_dir() {
             continue;
         }
-        if let Some(uris) = keys.remove(digest(raw).as_str()) {
-            let member = std::str::from_utf8(raw).map_err(issue)?.to_owned();
-            for (uri, extent) in uris {
-                links.insert(uri.to_owned(), (member.clone(), extent));
-            }
-        }
-        if keys.is_empty() {
-            break;
+        if let Ok(name) = std::str::from_utf8(raw) {
+            members.insert(name.to_owned());
         }
     }
-    if !keys.is_empty() {
-        return Err(issue("A source image is missing from its working archive"));
-    }
-    Ok(links)
+    Ok(members)
 }
 
 

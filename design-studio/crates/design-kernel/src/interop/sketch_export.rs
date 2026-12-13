@@ -16,7 +16,7 @@ pub(super) struct ExportedImages {
 impl ExportedImages {
     fn image_extent(&self, uri: &str) -> Option<[f64; 2]> {
         if let Some((_, extent)) = self.source_links.as_ref().and_then(|links| links.get(uri)) {
-            return Some(extent.map(f64::from));
+            return (extent[0] > 0 && extent[1] > 0).then(|| extent.map(f64::from));
         }
         data_uri_bytes(uri).and_then(|(_, bytes)| bitmap_extent(&bytes))
     }
@@ -24,12 +24,17 @@ impl ExportedImages {
     fn image_reference(&mut self, uri: &str) -> Result<Option<(String, Option<[f64; 2]>)>> {
         if let Some(links) = self.source_links.as_ref() {
             if let Some((member, extent)) = links.get(uri) {
-                return Ok(Some((member.clone(), Some(extent.map(f64::from)))));
+                let extent = (extent[0] > 0 && extent[1] > 0).then(|| extent.map(f64::from));
+                return Ok(Some((member.clone(), extent)));
             }
             #[cfg(not(target_arch = "wasm32"))]
             if crate::source_bitmap_pixels::is_source(uri) {
                 return Err(Error::Unsupported("The image is outside the current source working set".into()));
             }
+            if data_uri_bytes(uri).is_some() {
+                return Err(Error::Unsupported("New Sketch image references require a source asset transaction".into()));
+            }
+            return Ok(None);
         }
         let Some((_, bytes)) = data_uri_bytes(uri) else { return Ok(None) };
         let extent = bitmap_extent(&bytes);
@@ -104,10 +109,29 @@ pub(super) fn data_uri_bytes(uri: &str) -> Option<(String, Vec<u8>)> {
     Some((mime, bytes))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn data_uri_bytes_public(uri: &str) -> Option<Vec<u8>> {
+    data_uri_bytes(uri).map(|(_, bytes)| bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn bitmap_extent_u32(bytes: &[u8]) -> Option<[u32; 2]> {
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    (w > 0 && h > 0).then_some([w, h])
+}
+
 pub(super) fn externalize_userinfo_data_images(value: &mut Value, images: &mut ExportedImages) {
     match value {
         Value::String(s) if s.starts_with("data:image/") => {
-            if let Some((_, bytes)) = data_uri_bytes(s) {
+            if let Some(links) = images.source_links.as_ref() {
+                if let Some((member, _)) = links.get(s.as_str()) {
+                    *s = format!("sketch-archive://{member}");
+                }
+            } else if let Some((_, bytes)) = data_uri_bytes(s) {
                 let name = sha1_hex(&bytes);
                 if images.seen.insert(name.clone()) {
                     images.entries.push((format!("images/{name}"), bytes));
@@ -315,6 +339,11 @@ pub(super) fn export_source_paint(
                 192,
             )
             .map_err(Error::Unsupported)?;
+            if images.source_links.is_some() {
+                return Err(Error::Unsupported(
+                    "New Sketch image references require a source asset transaction".into(),
+                ));
+            }
             let (_, bytes) = data_uri_bytes(&uri)
                 .ok_or_else(|| Error::Unsupported("Invalid baked mesh PNG".into()))?;
             let name = sha1_hex(&bytes);
@@ -1064,14 +1093,10 @@ pub(super) fn sketch_override_value_to_native(
     }
     if value.get("kind").and_then(Value::as_str) == Some("image")
         && let Some(uri) = value.get("image").and_then(Value::as_str)
-        && let Some((_, bytes)) = data_uri_bytes(uri)
+        && let Some((member, _)) = images.image_reference(uri)?
     {
-        let name = sha1_hex(&bytes);
-        if images.seen.insert(name.clone()) {
-            images.entries.push((format!("images/{name}"), bytes));
-        }
         return Ok(Some(
-            json!({"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": format!("images/{name}")}),
+            json!({"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": member}),
         ));
     }
     Ok(None)
@@ -2253,11 +2278,7 @@ pub(super) fn export_prepared_layer(
                 && tile.is_active()
                 && sketch_pattern_scale(
                     paint,
-                    paint
-                        .image
-                        .as_deref()
-                        .and_then(data_uri_bytes)
-                        .and_then(|(_, bytes)| bitmap_extent(&bytes)),
+                    paint.image.as_deref().and_then(|uri| images.image_extent(uri)),
                 )
                 .is_none()
             {
@@ -2895,15 +2916,11 @@ pub(super) fn export_prepared_layer(
                                     // under an `*_image` field archives as an
                                     // images/ blob plus a file reference.
                                     if field.ends_with("_image")
-                                        && let Some((_, bytes)) = data_uri_bytes(s)
+                                        && let Some((member, _)) = images.image_reference(s)?
                                     {
-                                        let name = sha1_hex(&bytes);
-                                        if images.seen.insert(name.clone()) {
-                                            images.entries.push((format!("images/{name}"), bytes));
-                                        }
                                         Some(json!({"_class": "MSJSONFileReference",
                                                     "_ref_class": "MSImageData",
-                                                    "_ref": format!("images/{name}")}))
+                                                    "_ref": member}))
                                     } else {
                                         Some(json!(s))
                                     }
@@ -2991,19 +3008,15 @@ pub(super) fn export_prepared_layer(
                                 .iter()
                                 .find(|p| p.kind == "image")
                                 .and_then(|p| p.image.as_deref())
-                            && let Some((_, bytes)) = data_uri_bytes(img_uri)
+                            && let Some((member, _)) = images.image_reference(img_uri)?
                         {
-                            let name = sha1_hex(&bytes);
-                            if images.seen.insert(name.clone()) {
-                                images.entries.push((format!("images/{name}"), bytes));
-                            }
                             values.push(json!({
                                 "_class": "overrideValue",
                                 "overrideName": format!("{native_path}_image"),
                                 "value": {
                                     "_class": "MSJSONFileReference",
                                     "_ref_class": "MSImageData",
-                                    "_ref": format!("images/{name}"),
+                                    "_ref": member,
                                 },
                             }));
                             continue;
@@ -3091,16 +3104,12 @@ pub(super) fn export_prepared_layer(
                             };
                             let exported_val = if ov_name.ends_with("_image")
                                 && let Some(uri) = raw_val.as_str()
-                                && let Some((_, bytes)) = data_uri_bytes(uri)
+                                && let Some((member, _)) = images.image_reference(uri)?
                             {
-                                let name = sha1_hex(&bytes);
-                                if images.seen.insert(name.clone()) {
-                                    images.entries.push((format!("images/{name}"), bytes));
-                                }
                                 json!({
                                     "_class": "MSJSONFileReference",
                                     "_ref_class": "MSImageData",
-                                    "_ref": format!("images/{name}"),
+                                    "_ref": member,
                                 })
                             } else {
                                 raw_val.clone()
@@ -4397,6 +4406,15 @@ pub(super) fn foreign_symbol_export(
 /// Source-backed property commits use the same codec, excluding cold children.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
+    export_sketch_layer_fields_with_links(doc, id, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_sketch_layer_fields_with_links(
+    doc: &Document,
+    id: &str,
+    source_links: Option<&SketchImageLinks>,
+) -> Result<Value> {
     let node = doc
         .nodes
         .get(id)
@@ -4417,7 +4435,7 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
         ));
     }
     let mut images = ExportedImages {
-        source_links: None,
+        source_links: source_links.cloned(),
         flow_homes: start_points::ids(doc),
         // Field diffs must not migrate an existing source archive.
         archive_version: 0,
@@ -4440,7 +4458,17 @@ pub fn export_sketch_layer_edit(
     after: &Document,
     id: &str,
 ) -> Result<(Value, Value)> {
-    sketch_layer_edit(before, after, id, false)
+    sketch_layer_edit(before, after, id, false, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_sketch_layer_edit_with_links(
+    before: &Document,
+    after: &Document,
+    id: &str,
+    source_links: Option<&SketchImageLinks>,
+) -> Result<(Value, Value)> {
+    sketch_layer_edit(before, after, id, false, source_links)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -4449,6 +4477,7 @@ pub(super) fn sketch_layer_edit(
     after: &Document,
     id: &str,
     whole_variant_set: bool,
+    source_links: Option<&SketchImageLinks>,
 ) -> Result<(Value, Value)> {
     let old = before
         .nodes
@@ -4478,10 +4507,18 @@ pub(super) fn sketch_layer_edit(
                         || p.tile.as_ref().is_some_and(|t| t.is_active())
                             && sketch_pattern_scale(
                                 p,
-                                p.image
-                                    .as_deref()
-                                    .and_then(data_uri_bytes)
-                                    .and_then(|(_, b)| bitmap_extent(&b)),
+                                p.image.as_deref().and_then(|uri| {
+                                    source_links
+                                        .and_then(|links| links.get(uri))
+                                        .and_then(|(_, extent)| {
+                                            (extent[0] > 0 && extent[1] > 0)
+                                                .then(|| extent.map(f64::from))
+                                        })
+                                        .or_else(|| {
+                                            data_uri_bytes(uri)
+                                                .and_then(|(_, b)| bitmap_extent(&b))
+                                        })
+                                }),
                             )
                             .is_none())
             });
@@ -4539,8 +4576,8 @@ pub(super) fn sketch_layer_edit(
         )));
     }
     Ok((
-        export_sketch_layer_fields(before, id)?,
-        export_sketch_layer_fields(after, id)?,
+        export_sketch_layer_fields_with_links(before, id, source_links)?,
+        export_sketch_layer_fields_with_links(after, id, source_links)?,
     ))
 }
 
@@ -4556,6 +4593,56 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 pub const SKETCH_EXPORT_PRESET_BINDINGS: [&str; 2] = ["sketchExportFormatFields", SKETCH_TRIM_EXPORT];
 
+#[cfg(not(target_arch = "wasm32"))]
+pub const SKETCH_COPIED_NODE_BINDINGS: [&str; 4] = [
+    "sketchExportFormatFields",
+    SKETCH_TRIM_EXPORT,
+    "sketchSourceBitmap",
+    "sketchSourceHotspot",
+];
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct SketchExportPreset {
+    pub settings: Vec<crate::scene::ExportSetting>,
+    pub bindings: [Option<String>; 2],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn same_export_settings(
+    a: &[crate::scene::ExportSetting],
+    b: &[crate::scene::ExportSetting],
+) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(old, new)| {
+            old.format == new.format
+                && old.scale.to_bits() == new.scale.to_bits()
+                && old.suffix == new.suffix
+        })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sketch_export_presets(doc: &Document) -> Vec<SketchExportPreset> {
+    let mut out = Vec::new();
+    for node in doc.nodes.values() {
+        let bindings = SKETCH_EXPORT_PRESET_BINDINGS
+            .map(|key| sketch_binding(doc, node, key).map(str::to_owned));
+        if node.export_settings.is_empty() && bindings.iter().all(Option::is_none) {
+            continue;
+        }
+        if !out.iter().any(|existing: &SketchExportPreset| {
+            same_export_settings(&existing.settings, &node.export_settings)
+                && existing.bindings == bindings
+        }) {
+            out.push(SketchExportPreset {
+                settings: node.export_settings.to_vec(),
+                bindings,
+            });
+        }
+    }
+    out
+}
+
 /// A duplication can carry an existing export preset, including its retained
 /// native format fields. The baseline is the host's selected source graph.
 #[cfg(not(target_arch = "wasm32"))]
@@ -4564,17 +4651,27 @@ pub fn validate_sketch_new_layer_in_source(
     baseline: &Document,
     edited: &Document,
 ) -> Result<()> {
+    validate_sketch_new_layer_in_source_with_presets(node, baseline, edited, &[])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_sketch_new_layer_in_source_with_presets(
+    node: &Node,
+    baseline: &Document,
+    edited: &Document,
+    retained: &[SketchExportPreset],
+) -> Result<()> {
     let metadata = SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(edited, node, key));
     let has_preset = !node.export_settings.is_empty() || metadata.iter().any(Option::is_some);
-    let unsupported_preset = has_preset && !baseline.nodes.values().any(|old| {
-        old.export_settings.len() == node.export_settings.len()
-            && old.export_settings.iter().zip(node.export_settings.iter()).all(|(old, new)| {
-                old.format == new.format
-                    && old.scale.to_bits() == new.scale.to_bits()
-                    && old.suffix == new.suffix
-            })
+    let matches_baseline = baseline.nodes.values().any(|old| {
+        same_export_settings(&old.export_settings, &node.export_settings)
             && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key)) == metadata
     });
+    let matches_retained = retained.iter().any(|preset| {
+        same_export_settings(&preset.settings, &node.export_settings)
+            && [preset.bindings[0].as_deref(), preset.bindings[1].as_deref()] == metadata
+    });
+    let unsupported_preset = has_preset && !matches_baseline && !matches_retained;
     validate_sketch_new_source_layer(node, unsupported_preset)
 }
 

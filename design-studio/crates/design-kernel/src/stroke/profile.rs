@@ -119,12 +119,21 @@ pub fn is_default_miter_limit(value: &f64) -> bool {
 
 /// Scale applied to [`maximum_width`] for bounds padding. Values at or below
 /// the historical cap of 4 keep that exact factor so existing culling stays
-/// bit-identical. A sharper authored miter needs the extra reach.
+/// bit-identical. A sharper authored miter or an open arrow marker needs extra
+/// reach (45° arrow arms extend `3 * sqrt(2) * w` plus half-width butt-cap
+/// corners, ~4.272 * w, safely enclosed by 4.75 * w).
 pub fn allowance_scale(s: &Stroke) -> f64 {
-    if s.join == "miter" && s.miter_limit > 4. {
+    let miter = if s.join == "miter" && s.miter_limit > 4. {
         s.miter_limit
     } else {
         4.
+    };
+    if matches!(s.start_marker, super::Marker::Arrow)
+        || matches!(s.end_marker, super::Marker::Arrow)
+    {
+        miter.max(4.75)
+    } else {
+        miter
     }
 }
 

@@ -849,13 +849,17 @@ impl Sessions {
                     redo.pop();
                     undo.push(s.state.clone());
                 }
-                let value = commit(s, next, undo, redo, None, cancel)?;
-                for (part, index) in s.parts.iter_mut().zip(indices) {
-                    if let Some(index) = index {
-                        part.index = index;
-                    }
-                }
-                Ok(value)
+                commit(
+                    s,
+                    next,
+                    undo,
+                    redo,
+                    indices
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(p, index)| index.map(|index| (p, index))),
+                    cancel,
+                )
             }
 
             "large.close" => {
@@ -1148,7 +1152,7 @@ fn commit(
     mut next: State,
     undo: Vec<State>,
     redo: Vec<State>,
-    index: Option<(usize, DiskIndex)>,
+    indices: impl IntoIterator<Item = (usize, DiskIndex)>,
     cancel: &AtomicBool,
 ) -> Result<Value> {
     working_groups::validate(&next.group_placements,s.parts.len())?;
@@ -1232,7 +1236,7 @@ fn commit(
         snapshot.navigation.take();
     }
     s.recent_materials.clear();
-    if let Some((p, index)) = index {
+    for (p, index) in indices {
         s.parts[p].index = index;
     }
     let mut value = status(s);
