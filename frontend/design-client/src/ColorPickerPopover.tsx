@@ -908,7 +908,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     if (!active || active.index !== index || active.pointer !== pointer) return
     stopDrag.current = null
     if (editor && (editor.sessionGeneration !== gestureOwner.current || !editor.interactionActive)) return
-    if (sketch && !active.moved && (clientX === undefined || Math.abs(clientX - active.origin) < 1)) {
+    if (!active.moved && (clientX === undefined || Math.abs(clientX - active.origin) < 1)) {
       finishGesture('commit')
       return
     }
@@ -993,7 +993,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           }}
           onPointerMove={event => { if (event.isPrimary && stopDrag.current?.index === index && stopDrag.current.pointer === event.pointerId) {
             if (editor && (editor.sessionGeneration !== gestureOwner.current || !editor.interactionActive)) return
-            if (sketch && !stopDrag.current.moved && Math.abs(event.clientX - stopDrag.current.origin) < 1) return
+            if (!stopDrag.current.moved && Math.abs(event.clientX - stopDrag.current.origin) < 1) return
             stopDrag.current.moved = true
             const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
             write({ ...paintRef.current, stops })
@@ -1034,8 +1034,10 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         disabled={spread && source.stops.length < 3} onClick={() => {
         if (spread) { distribute(selected); return }
         const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
-        const colors = ordered.map(item => item.color).reverse()
-        const stops = ordered.map((item, index) => ({ ...item, color: colors[index] }))
+        const stops = ordered
+          .map(item => ({ ...item, offset: Math.max(0, Math.min(1, Number((1 - item.offset).toFixed(6)))) }))
+          .reverse()
+        setStopAt(Math.max(0, stops.length - 1 - selected))
         setDraft({})
         write({ ...source, stops, color: stops[0]?.color ?? source.color })
       }}>{spread ? '↔' : '⇄'}</button>

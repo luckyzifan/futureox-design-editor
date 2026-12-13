@@ -5,7 +5,7 @@ import { identity, supportsIndividualStrokes, type Bounds, type DesignDocument, 
 import { hasSketchSmartLayout } from '../page-edit-scope'
 import { maximumStrokeWidth } from '../stroke-profile'
 import { pageBackdropPadding } from './interaction-layers'
-import { kernelBounds } from './picking'
+import { kernelBounds, kernelTextInkBounds } from './picking'
 import { effectsAreKnown } from './render-dependency'
 import type { RasterTile } from './tile-cache'
 
@@ -135,7 +135,10 @@ function nodeLocalHalo(node: DesignNode): number | null {
     }
     const width = Math.max(individualMax, maximumStrokeWidth(stroke))
     if (!Number.isFinite(width) || width < 0) return null
-    const miterFactor = stroke.join === 'miter' && (stroke.miterLimit ?? 4) > 4 ? (stroke.miterLimit ?? 4) / 2 : 2
+    const limit = stroke.miterLimit ?? 4
+    const miterFactor = stroke.align === 'outside'
+      ? (stroke.join === 'miter' ? Math.max(4, limit) : 2)
+      : (stroke.join === 'miter' ? Math.max(2, limit / 2) : 2)
     strokeHalo = Math.max(strokeHalo, width * miterFactor)
   }
 
@@ -219,6 +222,35 @@ function scanPageGraph(
     stack.push({ id: page.children[i], parent: page.id })
   }
 
+  const componentBackdropMemo = new Map<string, boolean>()
+  const componentHasBackdropOrSpecial = (componentId: string, active = new Set<string>()): boolean => {
+    const cached = componentBackdropMemo.get(componentId)
+    if (cached !== undefined) return cached
+    if (active.has(componentId)) return true
+    const master = doc.nodes[componentId]
+    if (!master) return true
+    active.add(componentId)
+    const stack = [componentId]
+    const seen = new Set<string>()
+    let found = false
+    while (stack.length) {
+      const cid = stack.pop()!
+      if (seen.has(cid)) continue
+      seen.add(cid)
+      const cn = doc.nodes[cid]
+      if (!cn) { found = true; break }
+      if (hasVisibleBackdropEffect(cn) || cn.spatial || cn.repeat ||
+          (cn.instance && componentHasBackdropOrSpecial(cn.instance.componentId, active))) {
+        found = true
+        break
+      }
+      for (const ch of cn.children) stack.push(ch)
+    }
+    active.delete(componentId)
+    componentBackdropMemo.set(componentId, found)
+    return found
+  }
+
   while (stack.length) {
     const { id, parent } = stack.pop()!
     if (visited.has(id) || visited.size > nodeLimit) return null
@@ -228,6 +260,7 @@ function scanPageGraph(
     parentById.set(id, parent)
 
     if (node.repeat || node.spatial) return null
+    if (node.instance && componentHasBackdropOrSpecial(node.instance.componentId)) return null
     if (node.connector) {
       if (changedIds.has(id)) return null
       if (node.connector.from.nodeId) connectorTargets.add(node.connector.from.nodeId)
@@ -274,6 +307,7 @@ function scanPageGraph(
       node.booleanOperation != null ||
       node.component != null ||
       node.componentSet != null ||
+      node.instance != null ||
       node.connector != null ||
       node.textPath != null ||
       hasVisibleBackdropEffect(node) ||
@@ -294,6 +328,7 @@ function scanPageGraph(
         anc.booleanOperation != null ||
         anc.component != null ||
         anc.componentSet != null ||
+        anc.instance != null ||
         anc.connector != null ||
         anc.textPath != null ||
         hasVisibleBackdropEffect(anc) ||
@@ -348,6 +383,7 @@ function scanPageGraph(
         (id === rootId && n.booleanOperation != null) ||
         n.component != null ||
         n.componentSet != null ||
+        n.instance != null ||
         n.connector != null ||
         n.textPath != null ||
         hasUnboundedOrDynamicEffect(n)
@@ -436,6 +472,13 @@ function collectRelevantSceneEntries(
         ? [...n.network.vertices, ...n.network.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
         : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
       b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(p => apply(wm, p)))
+    }
+    if (n.kind === 'text' && n.text) {
+      const ink = kernelTextInkBounds(n, wm)
+      if (!ink) return null
+      if ('bounds' in ink) {
+        b = unionBounds([b, ink.bounds])
+      }
     }
     if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return null
     return b

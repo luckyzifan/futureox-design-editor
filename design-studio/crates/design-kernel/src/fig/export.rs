@@ -1746,11 +1746,11 @@ impl<'a> FigExporter<'a> {
         if let Some(wrap) = fig_wrap_style(&style.wrap_style) {
             node.insert("textWrapStyle".into(), json!(wrap));
         }
-        if style.truncation == "ending" || style.max_lines.is_some() {
+        if style.truncation == "ending" {
             node.insert("textTruncation".into(), json!("ENDING"));
-        }
-        if let Some(max_lines) = style.max_lines {
-            node.insert("maxLines".into(), json!(max_lines as i64));
+            if let Some(max_lines) = style.max_lines {
+                node.insert("maxLines".into(), json!(max_lines as i64));
+            }
         }
         if let Some(spacing) = style.list_spacing {
             node.insert("listSpacing".into(), json!(spacing));
@@ -2544,6 +2544,11 @@ impl<'a> FigExporter<'a> {
             }
         }
 
+        let annotations = encode_fig_annotations(self.doc, None, Some(node_id));
+        if !annotations.is_empty() {
+            m.insert("annotations".into(), Value::Array(annotations));
+        }
+
         out.push(Value::Object(m));
 
         // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
@@ -2715,11 +2720,11 @@ impl<'a> FigExporter<'a> {
                 m.insert("textCase".into(), json!(fcase));
             }
         }
-        if let Some(max_lines) = style.max_lines {
-            m.insert("maxLines".into(), json!(max_lines as i64));
-        }
         // Ending truncation also applies to a fixed height without a cap.
-        if style.truncation == "ending" || style.max_lines.is_some() {
+        if style.truncation == "ending" {
+            if let Some(max_lines) = style.max_lines {
+                m.insert("maxLines".into(), json!(max_lines as i64));
+            }
             m.insert("textTruncation".into(), json!("ENDING"));
         }
         if let Some(wrap) = fig_wrap_style(&style.wrap_style) {
@@ -3703,6 +3708,85 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
+fn encode_fig_annotations(
+    doc: &Document,
+    page_id: Option<&str>,
+    node_id: Option<&str>,
+) -> Vec<Value> {
+    doc.reviews
+        .iter()
+        .filter(|review| {
+            review.kind == "annotation"
+                && match (page_id, node_id) {
+                    (_, Some(nid)) => review.node_id.as_deref() == Some(nid),
+                    (Some(pid), None) => review.node_id.is_none() && review.page_id == pid,
+                    (None, None) => false,
+                }
+        })
+        .filter_map(|review| {
+            let text = review
+                .messages
+                .iter()
+                .map(|m| m.text.trim())
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if text.is_empty() {
+                return None;
+            }
+            let mut obj = Map::new();
+            obj.insert("label".into(), json!(text));
+            obj.insert("labelMarkdown".into(), json!(text));
+            if let Some(category) = &review.category {
+                obj.insert("categoryId".into(), json!(category.id));
+            }
+            if !review.properties.is_empty() {
+                obj.insert(
+                    "properties".into(),
+                    Value::Array(
+                        review
+                            .properties
+                            .iter()
+                            .map(|prop| json!({ "type": prop }))
+                            .collect(),
+                    ),
+                );
+            }
+            if review.resolved {
+                obj.insert("resolved".into(), json!(true));
+            }
+            Some(Value::Object(obj))
+        })
+        .collect()
+}
+
+fn collect_fig_annotation_categories(doc: &Document) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |cat: &crate::reviews::AnnotationCategory| {
+        if seen.insert(cat.id.clone()) {
+            out.push(json!({
+                "id": cat.id,
+                "label": cat.label,
+                "color": cat.color,
+            }));
+        }
+    };
+    if let Some(system) = &doc.design_system {
+        for cat in &system.annotation_categories {
+            push(cat);
+        }
+    }
+    for review in &doc.reviews {
+        if review.kind == "annotation"
+            && let Some(cat) = &review.category
+        {
+            push(cat);
+        }
+    }
+    out
+}
+
 /// Export one page from an owned worker snapshot. Keep authored references:
 /// if a dependency lives on another page, validate the scope and report it.
 pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
@@ -3826,7 +3910,7 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     let mut exporter = FigExporter::new(doc);
     exporter.prepare_styles()?;
     let mut node_changes: Vec<Value> = Vec::new();
-    node_changes.push(json!({
+    let mut document_node = json!({
         "guid": guid_json((0, 0)),
         "phase": "CREATED",
         "type": "DOCUMENT",
@@ -3838,7 +3922,14 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         "strokeJoin": "BEVEL",
         "documentColorProfile": if doc.color_management.is_some_and(|c| c.document_space == crate::color::ColorSpace::DisplayP3) { "DISPLAY_P3" } else { "SRGB" },
         "name": if doc.name.trim().is_empty() { "Untitled" } else { &doc.name },
-    }));
+    });
+    let categories = collect_fig_annotation_categories(doc);
+    if !categories.is_empty()
+        && let Some(obj) = document_node.as_object_mut()
+    {
+        obj.insert("annotationCategories".into(), Value::Array(categories));
+    }
+    node_changes.push(document_node);
 
     // Both FIG readers keep the mapped page IDs. These canvases can own
     // component masters or other dependencies, so never omit their nodes.
@@ -3918,6 +4009,10 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             if !flows.is_empty() {
                 canvas.insert("flowStartingPoints".into(), Value::Array(flows));
             }
+        }
+        let page_annotations = encode_fig_annotations(doc, Some(&page.id), None);
+        if !page_annotations.is_empty() {
+            canvas.insert("annotations".into(), Value::Array(page_annotations));
         }
         node_changes.push(Value::Object(canvas));
         page_trees.push((canvas_gid, page));

@@ -62,7 +62,6 @@ export const TOOL_COMMANDS: ToolCommand[] = [
   { id: 'set-tool-bend', tool: 'bend', label: '弯折', category: 'vector' },
   { id: 'set-tool-text-path', tool:'text-path', label: '路径文本', category: 'vector' },
   { id: 'set-tool-sites-responsive-set', tool:'sites-responsive-set', label: '响应式套件', category: 'utility' },
-  { id: 'set-tool-annotate', tool: 'annotate', label: '标注 (FigJam)', category: 'figjam' },
 ]
 
 /** Commands with a mapped native tool. */

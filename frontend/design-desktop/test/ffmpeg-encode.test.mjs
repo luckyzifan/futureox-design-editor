@@ -99,3 +99,28 @@ test('status hides the filesystem path and a second encode is busy', async () =>
   assert.equal(done.status, 'ok')
   assert.equal(Object.hasOwn(done, 'path'), false)
 })
+
+test('#2680: decodeAudio accepts ID3v2-tagged ADTS .aac header and rejects non-ADTS after ID3', async () => {
+  // Valid ID3v2 header (10 bytes + 4 bytes tag body) followed by ADTS sync word 0xFF 0xF1.
+  const validId3Aac = new Uint8Array([
+    0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x00,
+    0xff, 0xf1, 0x50, 0x80, 0x00, 0x1f, 0xfc,
+  ])
+  const invalidId3NonAdts = new Uint8Array([
+    0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x12, 0x34,
+  ])
+  const encoder = createVideoEncoder({
+    getSidecar: () => null,
+    resolvePath: () => ({ path: null, source: 'missing' }),
+  })
+  // Valid ID3v2+ADTS passes header validation and fails only on missing ffmpeg binary.
+  const accepted = await encoder.decodeAudio({ format: 'aac', bytes: validId3Aac })
+  assert.equal(accepted.code, 'FFMPEG_UNAVAILABLE')
+
+  // Non-ADTS payload after ID3v2 header is rejected as INVALID_REQUEST before spawning ffmpeg.
+  const rejected = await encoder.decodeAudio({ format: 'aac', bytes: invalidId3NonAdts })
+  assert.equal(rejected.code, 'INVALID_REQUEST')
+})

@@ -1760,6 +1760,14 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     if doc.pages.iter().any(|page| !page.guides.is_empty()) {
         *version = (*version).max(11);
     }
+    if !doc.reviews.is_empty()
+        || doc
+            .design_system
+            .as_ref()
+            .is_some_and(|system| !system.annotation_categories.is_empty())
+    {
+        *version = (*version).max(10);
+    }
     if doc.design_system.as_ref().is_some_and(|system| {
         system
             .styles
@@ -1797,6 +1805,13 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     }
     if doc.requires_schema20() {
         *version = (*version).max(20);
+    }
+    if doc
+        .nodes
+        .values()
+        .any(|node| node.layout.as_ref().is_some_and(|l| l.borders_affect_layout))
+    {
+        *version = (*version).max(30);
     }
     if doc.requires_schema33() {
         *version = (*version).max(33);

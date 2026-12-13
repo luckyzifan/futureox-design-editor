@@ -436,7 +436,7 @@ export function TextStylePanel({
               onChange={(event) => {
                 const ending = event.target.checked
                 editor.updateProperties(ids, (n) => {
-                  applyWholeTextStyle(n, { truncation: ending ? 'ending' : undefined })
+                  applyWholeTextStyle(n, ending ? { truncation: 'ending' } : { truncation: undefined, maxLines: undefined })
                   if (!ending) return
                   applyWholeTextStyle(n, { wrap: true })
                   n.sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
@@ -474,7 +474,7 @@ export function TextStylePanel({
           </label>}
           <div className="field-grid">
             <UnitNumberField unitDescription={styleDescription} historyLabel="段落间距" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("段落间距")} caption={uiMode === 'figma' ? '¶' : undefined} value={style.paragraphSpacing||0} min={0} max={10000} onChange={paragraphSpacing=>update({paragraphSpacing})}/>
-            <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="number" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
+            <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
           </div>
           <>
             <label className="labeled-select">{tr('列表样式')}<select data-layer-list-type aria-label={tr('列表样式')} value={style.list ?? ''}

@@ -122,10 +122,41 @@ fn parsed_modes_preserve_all_original_float_words() {
         let parsed=BlendMode::from_name(mode);
         for _ in 0..3000 {
             let mut value=||{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);(seed>>8) as f32/(1_u32<<24) as f32};
-            let a=Pixel::rgba(value()*2.,value()*2.,value()*2.,value());let b=Pixel::rgba(value()*2.,value()*2.,value()*2.,value());
+            // Verify SDR [0, 1] inputs keep exact bit-for-bit W3C float parity.
+            let a=Pixel::rgba(value(),value(),value(),value());let b=Pixel::rgba(value(),value(),value(),value());
             assert_eq!(over_mode(a,b,parsed).0.map(f32::to_bits),legacy_over(a,b,mode).0.map(f32::to_bits));
             assert_eq!(over_mode(a,Pixel::default(),parsed).0.map(f32::to_bits),legacy_over(a,Pixel::default(),mode).0.map(f32::to_bits));
         }
+    }
+}
+
+#[test]
+fn extended_linear_hdr_and_display_p3_blends_preserve_hue_gamut_and_highlights() {
+    // Issue #2685: HDR self-blend with `color` must not invert red to cyan.
+    let hdr_red = Pixel::rgba(3.0, 1.5, 1.5, 1.0);
+    let self_color = over(hdr_red, hdr_red, "color");
+    assert!((self_color.0[0] - 3.0).abs() < 1e-5 && (self_color.0[1] - 1.5).abs() < 1e-5 && (self_color.0[2] - 1.5).abs() < 1e-5, "{self_color:?}");
+
+    // Display P3 primary red in extended srgb-linear must not crush back to sRGB on `color` self-blend.
+    let p3_red = Pixel::rgba(1.2249402, -0.042057, -0.0196376, 1.0);
+    let p3_self = over(p3_red, p3_red, "color");
+    for i in 0..3 {
+        assert!((p3_self.0[i] - p3_red.0[i]).abs() < 1e-5, "channel {i}: {p3_self:?}");
+    }
+
+    // SoftLight must not blow up negative Display P3 channels via the [0, 0.25] cubic polynomial.
+    let p3_green = Pixel::rgba(-0.22897, 1.0173, -0.0729, 1.0);
+    let white = Pixel::rgba(1.0, 1.0, 1.0, 1.0);
+    let soft = over(p3_green, white, "soft-light");
+    assert!(soft.0[0] > -0.3 && soft.0[2] > -0.1, "SoftLight blew up negative P3 channels: {soft:?}");
+    assert!((soft.0[0] - p3_green.0[0]).abs() < 1e-5, "{soft:?}");
+
+    // Additive and dodge blends must not hard-clamp HDR > 1.0 when combined with black.
+    let hdr = Pixel::rgba(2.0, 0.5, 0.5, 1.0);
+    let black = Pixel::rgba(0.0, 0.0, 0.0, 1.0);
+    for mode in ["plus-lighter", "linear-dodge", "color-dodge"] {
+        let out = over(hdr, black, mode);
+        assert!((out.0[0] - 2.0).abs() < 1e-5 && (out.0[1] - 0.5).abs() < 1e-5 && (out.0[2] - 0.5).abs() < 1e-5, "{mode}: {out:?}");
     }
 }
 #[test]

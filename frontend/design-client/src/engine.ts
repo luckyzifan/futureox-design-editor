@@ -57,6 +57,7 @@ import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
 import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
+import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
@@ -1305,11 +1306,21 @@ export class Editor {
           }
         }
         if(draft.reviews && !skipDeletedScan) {
+          if (draft.reviews.some(r => r.nodeId && draft.nodes[r.nodeId])) {
+            const ownerParents = allParents(draft as DesignDocument)
+            const pageIds = new Set(draft.pages.map(p => p.id))
+            for (const r of draft.reviews) {
+              if (!r.nodeId || !draft.nodes[r.nodeId]) continue
+              let cur: string | undefined = ownerParents.get(r.nodeId)
+              while (cur && draft.nodes[cur]) cur = ownerParents.get(cur)
+              if (cur && pageIds.has(cur) && r.pageId !== cur) r.pageId = cur
+            }
+          }
           draft.reviews=draft.reviews.filter(r=>draft.pages.some(p=>p.id===r.pageId))
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(before.doc.nodes[r.nodeId])r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
         if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored)) || hasLayerExports(featureDocOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
-        if (!skipDeletedScan) pruneAnimations(draft as DesignDocument)
+        if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument)
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout
@@ -2887,7 +2898,7 @@ export class Editor {
     const target = layout === 'figma' ? page.id : copied.id
     const result = this.change('复制页面', d => {
       d.pages.splice(d.pages.findIndex(value => value.id === id) + 1, 0, copied)
-      duplicateGraph(d, content, { page: copied.id })
+      duplicateGraph(d, content, { page: copied.id, sourcePageId: page.id })
     }, [])
     if (result.status !== 'committed') return false
     if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === copied.id) ||
@@ -3114,6 +3125,22 @@ export class Editor {
       for (const id of roots) {
         next.nodes[id].transform = multiply(pm, transforms.get(id)!)
         if (next.nodes[id].constraints) next.nodes[id].constraints = { ...next.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
+      }
+      if (next.reviews?.length) {
+        let targetPage: string | undefined = parent
+        while (targetPage && next.nodes[targetPage]) targetPage = parents.get(targetPage)
+        if (targetPage && next.pages.some(p => p.id === targetPage)) {
+          const moved = new Set<string>()
+          const collect = (id: string) => {
+            if (moved.has(id)) return
+            moved.add(id)
+            for (const child of next.nodes[id]?.children || []) collect(child)
+          }
+          for (const id of roots) collect(id)
+          for (const review of next.reviews) {
+            if (review.nodeId && moved.has(review.nodeId)) review.pageId = targetPage
+          }
+        }
       }
     }, roots)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }

@@ -36,9 +36,8 @@ import { desktopBridge } from './desktop'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import {
   encodeDesktopFrames,
+  motionClipExportPlan,
   motionFileName,
-  motionPreviewTimes,
-  MOTION_PREVIEW_FPS,
   useVideoEncodeAvailable,
 } from './motion-video'
 import './animation.css'
@@ -554,9 +553,9 @@ export function AnimationPreview({
     exportClient.current = client
     setExporting(true)
     try {
-      const times = motionPreviewTimes(clip.delayMs + clip.durationMs)
+      const plan = motionClipExportPlan(clip)
       const frames: Uint8Array[] = []
-      for (const timeMs of times) {
+      for (const timeMs of plan.times) {
         if (exportClient.current !== client) return
         const frame = await client.render(document, {
           ...size,
@@ -570,9 +569,9 @@ export function AnimationPreview({
         frames.push(frame.bytes)
       }
       if (exportClient.current !== client) return
-      const audio = await mixMotionAudio(clip, frames.length * 1000 / MOTION_PREVIEW_FPS)
+      const audio = await mixMotionAudio(clip, plan.durationMs)
       if (exportClient.current !== client) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames, ...(audio ? { audio } : {}) })
+      const encoded = await encodeDesktopFrames(bridge, { format, fps: plan.fps, frames, ...(audio ? { audio } : {}) })
       if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime })),

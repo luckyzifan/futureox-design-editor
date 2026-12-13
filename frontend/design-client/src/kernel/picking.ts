@@ -329,6 +329,7 @@ export function kernelScaleGeometry(geometry: NonNullable<DesignNode['vectorGeom
 const initialization = new InitializationGate()
 const cache = new WeakMap<DesignNode, string>()
 const boundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
+const textInkBoundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
 const geometryCache = new WeakMap<DesignNode, string>()
 const svgCache = new WeakMap<DesignNode, { fill: string; stroke: string }>()
 /** JSON already handed to the layout kernel for this exact object. Admission
@@ -337,6 +338,7 @@ const layoutWire = new WeakMap<DesignDocument, string>()
 export function invalidateGeometry(n: DesignNode) {
   cache.delete(n)
   boundsCache.delete(n)
+  textInkBoundsCache.delete(n)
   geometryCache.delete(n)
   svgCache.delete(n)
 }
@@ -1449,6 +1451,37 @@ export type StrokeHandle = { index: number; contour: number; point: Point; norma
 export function kernelStrokeHandles(n: DesignNode, index: number): StrokeHandle[] {
   if (!ready) return []
   return JSON.parse(stroke_handles_json(JSON.stringify(n), index))
+}
+
+/** Exact glyph ink bounds for a text node, returning `{ empty: true }` for
+ * whitespace-only text and `null` when the WASM layout engine is unavailable. */
+export function kernelTextInkBounds(
+  n: DesignNode,
+  matrix: Matrix = [1, 0, 0, 1, 0, 0],
+): { bounds: Bounds } | { empty: true } | null {
+  if (n.kind !== 'text') return null
+  if (!n.text) return { empty: true }
+  if (!ready || !layoutEngine) return null
+  const reusable = matrix.every(Number.isFinite)
+  const basis: Matrix = reusable ? [matrix[0], matrix[1], matrix[2], matrix[3], 0, 0] : matrix
+  const key = basis.join(',')
+  const cached = textInkBoundsCache.get(n)
+  const positioned = (value: Bounds | null) => {
+    if (!value) return { empty: true as const }
+    return {
+      bounds: reusable ? { ...value, x: value.x + matrix[4], y: value.y + matrix[5] } : value,
+    }
+  }
+  if (cached?.key === key) return positioned(cached.value)
+  try {
+    const value = JSON.parse(
+      layoutEngine.text_geometry(JSON.stringify(n), JSON.stringify(basis), 0, 0, 0),
+    ).bounds as Bounds | null
+    textInkBoundsCache.set(n, { key, value })
+    return positioned(value)
+  } catch {
+    return null
+  }
 }
 
 export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0]): Bounds | null {

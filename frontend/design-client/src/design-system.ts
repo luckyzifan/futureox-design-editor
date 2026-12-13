@@ -20,6 +20,7 @@ export type VariableKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' 
 export const isMotionVariable = (kind: unknown) => kind === 'timing' || kind === 'easing'
 export type DesignSystem = {
   motionTextStyles?: Record<string, import('./motion-tracks').TextMotionStyle>
+  annotationCategories?: import('./model').AnnotationCategory[]
   sketchDatasets?: Record<string, import('./sketch-data').SketchDataset>
   fontSources?: Record<string, { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }>
   /** Format metadata is preserved separately from executable variable bindings. */

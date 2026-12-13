@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { desktopBridge } from './desktop'
 export {
   encodeDesktopFrames,
+  motionClipExportPlan,
   motionFileName,
   motionPreviewTimes,
   MOTION_PREVIEW_FPS,

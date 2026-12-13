@@ -651,7 +651,7 @@ pub(crate) fn resolved_leaf_pose_damage(
     let mut translation = true;
     for (id, transform) in transforms {
         let node = doc.nodes.get(id)?;
-        if node.mask {
+        if node.mask || node.component.is_some() || node.component_set || node.spatial.is_some() {
             return None;
         }
         // A container pose stays local when this node itself does not filter.
@@ -842,7 +842,7 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
     let mut translation = true;
     for (id, transform) in transforms {
         let node = doc.nodes.get(id)?;
-        if node.mask {
+        if node.mask || node.component.is_some() || node.component_set || node.spatial.is_some() {
             return None;
         }
         if batch
@@ -891,7 +891,13 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
         let mut matrix = Transform::default();
         for anc in ancestors.into_iter().rev() {
             let n = doc.nodes.get(anc)?;
-            if n.mask || n.effects.iter().any(|e| e.visible) || n.boolean_operation.is_some() {
+            if n.mask
+                || n.effects.iter().any(|e| e.visible)
+                || n.boolean_operation.is_some()
+                || n.component.is_some()
+                || n.component_set
+                || n.spatial.is_some()
+            {
                 return None;
             }
             if (has_blurs || batch)
@@ -1297,14 +1303,10 @@ fn patch_damage_impl(
         }
         false
     };
-    // Component definitions are mirrored into every instance, so editing
-    // one repaints wherever instances live. Instance edits apply inside the
-    // instance's own subtree and stay bounded by its before/after bounds.
-    let component_definition = |doc: &Document, id: &str| {
-        doc.nodes
-            .get(id)
-            .is_some_and(|n| n.component.is_some() || n.component_set)
-    };
+    // Component definitions (and any descendants inside them) are mirrored into
+    // every instance, so editing one repaints wherever instances live. Instance
+    // edits apply inside the instance's own subtree and stay bounded by its
+    // before/after bounds.
     // Connectors redraw outside the edited subtree when an attached endpoint
     // moves. Ordinary backdrop blur has finite read support in the
     // propagation below; glass/refraction keeps the full fallback until its
@@ -1383,8 +1385,15 @@ fn patch_damage_impl(
         &probe == new
     };
     for id in &edited {
-        if component_definition(before, id) || component_definition(after, id) {
+        if is_in_component_definition(before, &parents_before, id)
+            || is_in_component_definition(after, &parents_after, id)
+        {
             return full("component-definition");
+        }
+        if has_spatial_chain(before, &parents_before, id)
+            || has_spatial_chain(after, &parents_after, id)
+        {
+            return full("spatial-3d");
         }
         if !resolved_material
             && !pure_child_order(id)
@@ -1757,6 +1766,9 @@ fn subtree_bounds_node_observed<F: FnMut(&str, Option<([f64; 4], Transform)>) ->
     let Some(node) = override_node.or_else(|| doc.nodes.get(id)) else {
         return None;
     };
+    if node.spatial.is_some() {
+        return None;
+    }
     let m = matrix.concat(node.transform);
     if !m.0.iter().all(|v| v.is_finite())
         || ![node.width, node.height].iter().all(|v| v.is_finite())
@@ -2734,6 +2746,53 @@ fn dirty_region_with_fonts(
         None,
     )
 }
+fn is_in_component_definition(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> bool {
+    let mut current = Some(id);
+    for _ in 0..doc.nodes.len().saturating_add(1) {
+        let Some(node_id) = current else {
+            break;
+        };
+        if doc
+            .nodes
+            .get(node_id)
+            .is_some_and(|n| n.component.is_some() || n.component_set)
+        {
+            return true;
+        }
+        current = parents.get(node_id).copied();
+    }
+    false
+}
+
+fn has_spatial_chain(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> bool {
+    let mut current = Some(id);
+    for _ in 0..doc.nodes.len().saturating_add(1) {
+        let Some(node_id) = current else {
+            break;
+        };
+        if doc.nodes.get(node_id).is_some_and(|n| n.spatial.is_some()) {
+            return true;
+        }
+        current = parents.get(node_id).copied();
+    }
+    let mut stack = vec![id];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(node_id) = stack.pop() {
+        if !seen.insert(node_id) {
+            continue;
+        }
+        if let Some(node) = doc.nodes.get(node_id) {
+            if node.spatial.is_some() {
+                return true;
+            }
+            for child in &node.children {
+                stack.push(child.as_str());
+            }
+        }
+    }
+    false
+}
+
 fn dirty_region_prepared<'a>(
     before: &'a Document,
     after: &'a Document,
@@ -2761,6 +2820,16 @@ fn dirty_region_prepared<'a>(
             if !in_before && !in_after {
                 missing = true;
                 continue;
+            }
+            if is_in_component_definition(before, before_parents, id)
+                || is_in_component_definition(after, after_parents, id)
+            {
+                return DirtyRegion::everything("component-definition");
+            }
+            if has_spatial_chain(before, before_parents, id)
+                || has_spatial_chain(after, after_parents, id)
+            {
+                return DirtyRegion::everything("spatial-3d");
             }
             if in_before
                 && !accumulate(

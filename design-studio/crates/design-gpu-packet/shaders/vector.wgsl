@@ -126,11 +126,12 @@ fn setSatRN(c:vec3<f32>,amount:f32)->vec3<f32>{
  }
  return result;
 }
-fn setLumRN(initialColor:vec3<f32>,desiredLum:f32)->vec3<f32>{
+fn setLumRN(initialColor:vec3<f32>,desiredLum:f32,minBound:f32,maxBound:f32)->vec3<f32>{
  let shift:f32=addRN(desiredLum,-lumRN(initialColor));var c:vec3<f32>=vec3<f32>(addRN(initialColor.x,shift),addRN(initialColor.y,shift),addRN(initialColor.z,shift));
- let l:f32=lumRN(c);let low:f32=min(min(c.x,c.y),c.z);let high:f32=max(max(c.x,c.y),c.z);
- if(low<0.){for(var i:u32=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),l),max(addRN(l,-low),1e-10)));}}
- if(high>1.){for(var i:u32=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),addRN(1.,-l)),max(addRN(high,-l),1e-10)));}}
+ let l:f32=lumRN(c);let lo:f32=min(minBound,l);let hi:f32=max(maxBound,l);
+ let low:f32=min(min(c.x,c.y),c.z);let high:f32=max(max(c.x,c.y),c.z);
+ if(low<lo){let spanLow:f32=addRN(l,-lo);for(var i:u32=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),spanLow),max(addRN(l,-low),1e-10)));}}
+ if(high>hi){let spanHigh:f32=addRN(hi,-l);for(var i:u32=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),spanHigh),max(addRN(high,-l),1e-10)));}}
  return c;
 }
 fn maskLumRN(c:vec3<f32>)->f32{return clamp(addRN(addRN(mulRN(c.x,0.2126),mulRN(c.y,0.7152)),mulRN(c.z,0.0722)),0.,1.);}
@@ -139,21 +140,23 @@ fn channelRN(b:f32,s:f32,mode:i32)->f32{
  if(mode==1){return mulRN(b,s);}if(mode==2){return addRN(addRN(b,s),-mulRN(b,s));}
  if(mode==3||mode==8){if(select(b,s,mode==8)<=0.5){return mulRN(mulRN(2.,b),s);}return addRN(1.,-mulRN(mulRN(2.,addRN(1.,-b)),addRN(1.,-s)));}
  if(mode==4){return min(b,s);}if(mode==5){return max(b,s);}
- if(mode==6){if(b<=0.){return 0.;}if(s>=1.){return 1.;}return min(1.,divideRN(b,addRN(1.,-s)));}
- if(mode==7){if(b>=1.){return 1.;}if(s<=0.){return 0.;}return addRN(1.,-min(1.,divideRN(addRN(1.,-b),s)));}
- if(mode==9){if(s<=0.5){return addRN(b,-mulRN(mulRN(addRN(1.,-mulRN(2.,s)),b),addRN(1.,-b)));}
+ if(mode==6){if(b<=0.){return b;}if(s>=1.){return max(b,s);}if(b>1.){return divideRN(b,addRN(1.,-s));}return min(1.,divideRN(b,addRN(1.,-s)));}
+ if(mode==7){if(b>=1.){return b;}if(s<=0.){return min(b,0.);}if(b<0.){return addRN(1.,-min(addRN(1.,-b),divideRN(addRN(1.,-b),s)));}return addRN(1.,-min(1.,divideRN(addRN(1.,-b),s)));}
+ if(mode==9){if(b<=0.||b>=1.){return b;}if(s<=0.5){return addRN(b,-mulRN(mulRN(addRN(1.,-mulRN(2.,s)),b),addRN(1.,-b)));}
   var d=0.;if(b<=0.25){d=mulRN(addRN(mulRN(addRN(mulRN(16.,b),-12.),b),4.),b);}else{d=sqrtRN(b);}
   return addRN(b,mulRN(addRN(mulRN(2.,s),-1.),addRN(d,-b)));}
- if(mode==16){return max(0.,addRN(addRN(b,s),-1.));}if(mode==17){return min(1.,addRN(b,s));}
+ if(mode==16){return max(min(min(b,s),0.),addRN(addRN(b,s),-1.));}if(mode==17){if(b>1.||s>1.){return addRN(b,s);}return min(1.,addRN(b,s));}
  if(mode==10){return abs(addRN(b,-s));}if(mode==11){return addRN(addRN(b,s),-mulRN(mulRN(2.,b),s));}return s;
 }
 fn blendRN(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{
  let cb=straightRN(b);let cs=straightRN(s);
  var components=vec3<f32>(channelRN(cb.x,cs.x,mode),channelRN(cb.y,cs.y,mode),channelRN(cb.z,cs.z,mode));
- if(mode==12){components=setLumRN(setSatRN(cs,satRN(cb)),lumRN(cb));}
- if(mode==13){components=setLumRN(setSatRN(cb,satRN(cs)),lumRN(cb));}
- if(mode==14){components=setLumRN(cs,lumRN(cb));}
- if(mode==15){components=setLumRN(cb,lumRN(cs));}
+ let minBound:f32=min(0.,min(min(min(cb.x,cb.y),cb.z),min(min(cs.x,cs.y),cs.z)));
+ let maxBound:f32=max(1.,max(max(max(cb.x,cb.y),cb.z),max(max(cs.x,cs.y),cs.z)));
+ if(mode==12){components=setLumRN(setSatRN(cs,satRN(cb)),lumRN(cb),minBound,maxBound);}
+ if(mode==13){components=setLumRN(setSatRN(cb,satRN(cs)),lumRN(cb),minBound,maxBound);}
+ if(mode==14){components=setLumRN(cs,lumRN(cb),minBound,maxBound);}
+ if(mode==15){components=setLumRN(cb,lumRN(cs),minBound,maxBound);}
  let m=vec4<f32>(components,0.);
  let left=mulRN4(s,vec4<f32>(addRN(1.,-b.a)));let middle=mulRN4(m,vec4<f32>(mulRN(s.a,b.a)));
  let right=mulRN4(b,vec4<f32>(addRN(1.,-s.a)));let rgb=addRN4(addRN4(left,middle),right);
@@ -541,10 +544,10 @@ fn smpBytesIndex(tex:texture_2d<f32>,q:vec2<f32>,r:vec4<f32>)->vec4<f32>{let k=f
 fn smpBytes(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{let q=p-r.xy-0.5;let k=fract(q);let base=floor(q)+r.xy+0.5;if(SMP_POINT_FAST&&BYTE_SURFACE&&k.x==0.&&k.y==0.){return round(at(tex,base,r)*255.);}if(SMP_POINT_INSTRUMENT==1){return vec4<f32>(1.);}if(SMP_POINT_INSTRUMENT==2&&(k.x!=0.||k.y!=0.)){return vec4<f32>(0.,1.,0.,1.);}return mix(mix(round(at(tex,base,r)*255.),round(at(tex,base+vec2<f32>(1,0),r)*255.),k.x),mix(round(at(tex,base+vec2<f32>(0,1),r)*255.),round(at(tex,base+vec2<f32>(1,1),r)*255.),k.x),k.y);}
 fn lum(c:vec3<f32>)->f32{return dot(c,vec3<f32>(0.3,0.59,0.11));}
 fn sat(c:vec3<f32>)->f32{return max(max(c.r,c.g),c.b)-min(min(c.r,c.g),c.b);}
-fn setLum(input:vec3<f32>,l:f32)->vec3<f32>{var c=input+vec3<f32>(l-lum(input));let n=min(min(c.r,c.g),c.b);let x=max(max(c.r,c.g),c.b);let ll=lum(c);if(n<0.){c=vec3<f32>(ll)+(c-ll)*ll/max(ll-n,1e-10);}if(x>1.){c=vec3<f32>(ll)+(c-ll)*(1.-ll)/max(x-ll,1e-10);}return c;}
+fn setLum(input:vec3<f32>,l:f32,minBound:f32,maxBound:f32)->vec3<f32>{var c=input+vec3<f32>(l-lum(input));let ll=lum(c);let lo=min(minBound,ll);let hi=max(maxBound,ll);let n=min(min(c.r,c.g),c.b);let x=max(max(c.r,c.g),c.b);if(n<lo){c=vec3<f32>(ll)+(c-ll)*(ll-lo)/max(ll-n,1e-10);}if(x>hi){c=vec3<f32>(ll)+(c-ll)*(hi-ll)/max(x-ll,1e-10);}return c;}
 fn setSat(c:vec3<f32>,s:f32)->vec3<f32>{let lo=min(min(c.r,c.g),c.b);let hi=max(max(c.r,c.g),c.b);if(hi>lo){return (c-lo)*s/(hi-lo);}return vec3<f32>(0);}
 fn channel(b:f32,s:f32,mode:i32)->f32{switch mode{
-case 1:{return b*s;}case 2:{return b+s-b*s;}case 3:{if(b<=0.5){return 2.*b*s;}return 1.-2.*(1.-b)*(1.-s);}case 4:{return min(b,s);}case 5:{return max(b,s);}case 6:{if(b<=0.){return 0.;}if(s>=1.){return 1.;}return min(1.,b/(1.-s));}case 7:{if(b>=1.){return 1.;}if(s<=0.){return 0.;}return 1.-min(1.,(1.-b)/s);}case 8:{if(s<=0.5){return 2.*b*s;}return 1.-2.*(1.-b)*(1.-s);}case 9:{var d=sqrt(b);if(b<=0.25){d=((16.*b-12.)*b+4.)*b;}if(s<=0.5){return b-(1.-2.*s)*b*(1.-b);}return b+(2.*s-1.)*(d-b);}case 10:{return abs(b-s);}case 11:{return b+s-2.*b*s;}case 16:{return max(0.,b+s-1.);}case 17:{return min(1.,b+s);}default:{return s;}}}
+case 1:{return b*s;}case 2:{return b+s-b*s;}case 3:{if(b<=0.5){return 2.*b*s;}return 1.-2.*(1.-b)*(1.-s);}case 4:{return min(b,s);}case 5:{return max(b,s);}case 6:{if(b<=0.){return b;}if(s>=1.){return max(b,s);}if(b>1.){return b/(1.-s);}return min(1.,b/(1.-s));}case 7:{if(b>=1.){return b;}if(s<=0.){return min(b,0.);}if(b<0.){return 1.-min(1.-b,(1.-b)/s);}return 1.-min(1.,(1.-b)/s);}case 8:{if(s<=0.5){return 2.*b*s;}return 1.-2.*(1.-b)*(1.-s);}case 9:{if(b<=0.||b>=1.){return b;}var d=sqrt(b);if(b<=0.25){d=((16.*b-12.)*b+4.)*b;}if(s<=0.5){return b-(1.-2.*s)*b*(1.-b);}return b+(2.*s-1.)*(d-b);}case 10:{return abs(b-s);}case 11:{return b+s-2.*b*s;}case 16:{return max(min(min(b,s),0.),b+s-1.);}case 17:{if(b>1.||s>1.){return b+s;}return min(1.,b+s);}default:{return s;}}}
 // RGBA8 attachment math for the admitted legacy Sketch gradient pass only.
 fn sketchGradientOver(b:vec4<f32>,s:vec4<f32>)->vec4<f32>{
  if(s.a<=0.){return b;}
@@ -552,7 +555,7 @@ fn sketchGradientOver(b:vec4<f32>,s:vec4<f32>)->vec4<f32>{
  let src=vec4<u32>(round(clamp(s,vec4<f32>(0.),vec4<f32>(1.))*255.));
  return vec4<f32>(src+(dst*(255u-src.a)+vec4<u32>(127u))/255u)/255.;
 }
-fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(mode==19){return sketchGradientOver(b,s);}if(mode==18){return min(vec4<f32>(1.),addRN4(b,s));}if(s.a<=0.){return b;}if(b.a<=0.){return s;}if(mode==0){if(u(60).x>0.5){return addRN4(s,mulRN4(b,vec4<f32>(addRN(1.,-s.a))));}return s+b*(1.-s.a);}if(u(60).x>0.5){return blendRN(b,s,mode);}let cb=b.rgb/b.a;let cs=s.rgb/s.a;var m=vec3<f32>(channel(cb.r,cs.r,mode),channel(cb.g,cs.g,mode),channel(cb.b,cs.b,mode));if(mode==12){m=setLum(setSat(cs,sat(cb)),lum(cb));}if(mode==13){m=setLum(setSat(cb,sat(cs)),lum(cb));}if(mode==14){m=setLum(cs,lum(cb));}if(mode==15){m=setLum(cb,lum(cs));}return vec4<f32>(s.rgb*(1.-b.a)+s.a*b.a*m+b.rgb*(1.-s.a),s.a+b.a*(1.-s.a));}
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(mode==19){return sketchGradientOver(b,s);}if(mode==18){let sum=addRN4(b,s);return vec4<f32>(select(min(1.,sum.x),sum.x,b.x>1.||s.x>1.),select(min(1.,sum.y),sum.y,b.y>1.||s.y>1.),select(min(1.,sum.z),sum.z,b.z>1.||s.z>1.),min(1.,sum.w));}if(s.a<=0.){return b;}if(b.a<=0.){return s;}if(mode==0){if(u(60).x>0.5){return addRN4(s,mulRN4(b,vec4<f32>(addRN(1.,-s.a))));}return s+b*(1.-s.a);}if(u(60).x>0.5){return blendRN(b,s,mode);}let cb=b.rgb/b.a;let cs=s.rgb/s.a;var m=vec3<f32>(channel(cb.r,cs.r,mode),channel(cb.g,cs.g,mode),channel(cb.b,cs.b,mode));let lo=min(0.,min(min(min(cb.r,cb.g),cb.b),min(min(cs.r,cs.g),cs.b)));let hi=max(1.,max(max(max(cb.r,cb.g),cb.b),max(max(cs.r,cs.g),cs.b)));if(mode==12){m=setLum(setSat(cs,sat(cb)),lum(cb),lo,hi);}if(mode==13){m=setLum(setSat(cb,sat(cs)),lum(cb),lo,hi);}if(mode==14){m=setLum(cs,lum(cb),lo,hi);}if(mode==15){m=setLum(cb,lum(cs),lo,hi);}return vec4<f32>(s.rgb*(1.-b.a)+s.a*b.a*m+b.rgb*(1.-s.a),s.a+b.a*(1.-s.a));}
 fn noise(p:vec2<i32>,seed:u32)->f32{var h=(bitcast<u32>(p.x)*0x9e3779b1u)^(bitcast<u32>(p.y)*0x85ebca77u)^seed;h=h^(h>>16u);h=h*0x7feb352du;h=h^(h>>15u);h=h*0x846ca68bu;h=h^(h>>16u);return divideRN(f32(h&0x00ffffffu),16777215.);}
 fn local(p:vec2<f32>)->vec2<f32>{return vec2<f32>(u(5).x*p.x+u(5).z*p.y+u(6).x,u(5).y*p.x+u(5).w*p.y+u(6).y);}
 fn encodePoint(p:vec2<f32>)->vec4<f32>{if(p.x<0.){return vec4<f32>(1);}let q=vec2<u32>(round(p));return vec4<f32>(f32(q.x&255u),f32(q.x>>8u),f32(q.y&255u),f32(q.y>>8u))/255.;}

@@ -4791,6 +4791,150 @@ fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
     Ok(())
 }
 
+fn import_fig_annotations(doc: &mut Document, records: &BTreeMap<String, Value>) {
+    let mut categories = Vec::new();
+    let mut category_by_id: BTreeMap<String, crate::reviews::AnnotationCategory> = BTreeMap::new();
+    for record in records.values() {
+        if str_of(record, "type") != Some("DOCUMENT") {
+            continue;
+        }
+        if let Some(items) = record.get("annotationCategories").and_then(Value::as_array) {
+            for item in items {
+                let Some(id) = str_of(item, "id").filter(|s| !s.is_empty() && s.len() <= 128)
+                else {
+                    continue;
+                };
+                let Some(label) =
+                    str_of(item, "label").filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 200)
+                else {
+                    continue;
+                };
+                let color = str_of(item, "color")
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 64)
+                    .unwrap_or("#9747ff");
+                let cat = crate::reviews::AnnotationCategory {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    color: color.to_string(),
+                };
+                if !category_by_id.contains_key(&cat.id) && categories.len() < 200 {
+                    category_by_id.insert(cat.id.clone(), cat.clone());
+                    categories.push(cat);
+                }
+            }
+        }
+    }
+    if !categories.is_empty() {
+        doc.design_system
+            .get_or_insert_with(Default::default)
+            .annotation_categories = categories;
+    }
+
+    let mut node_to_page: BTreeMap<String, String> = BTreeMap::new();
+    for page in &doc.pages {
+        let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
+        while let Some(nid) = stack.pop() {
+            if node_to_page.insert(nid.to_string(), page.id.clone()).is_none()
+                && let Some(node) = doc.nodes.get(nid)
+            {
+                for child in &node.children {
+                    stack.push(child.as_str());
+                }
+            }
+        }
+    }
+    let page_ids: std::collections::HashSet<&str> =
+        doc.pages.iter().map(|p| p.id.as_str()).collect();
+
+    let mut serial = 0usize;
+    for (id, record) in records {
+        let target: Option<(String, Option<String>)> = if let Some(pid) = node_to_page.get(id) {
+            Some((pid.clone(), Some(id.clone())))
+        } else if page_ids.contains(id.as_str()) {
+            Some((id.clone(), None))
+        } else {
+            None
+        };
+        let Some((page_id, node_id)) = target else {
+            continue;
+        };
+        let mut raw_entries: Vec<&Value> = Vec::new();
+        if let Some(arr) = record.get("annotations").and_then(Value::as_array) {
+            raw_entries.extend(arr.iter());
+        }
+        if let Some(single) = record.get("annotation")
+            && !single.is_null()
+        {
+            raw_entries.push(single);
+        }
+        for entry in raw_entries {
+            if doc.reviews.len() >= 2000 {
+                return;
+            }
+            let text_raw = entry
+                .as_str()
+                .or_else(|| str_of(entry, "labelMarkdown"))
+                .or_else(|| str_of(entry, "label"))
+                .or_else(|| str_of(entry, "text"))
+                .or_else(|| str_of(entry, "characters"));
+            let Some(text) = text_raw.map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let text: String = text.chars().take(10000).collect();
+            let category = str_of(entry, "categoryId")
+                .and_then(|cid| category_by_id.get(cid).cloned())
+                .or_else(|| {
+                    let obj = entry.get("category")?;
+                    let cid = str_of(obj, "id").unwrap_or("imported");
+                    let label = str_of(obj, "label")?;
+                    let color = str_of(obj, "color").unwrap_or("#9747ff");
+                    let cat = crate::reviews::AnnotationCategory {
+                        id: cid.to_string(),
+                        label: label.to_string(),
+                        color: color.to_string(),
+                    };
+                    crate::reviews::valid_category(&cat).then_some(cat)
+                });
+            let properties: Vec<String> = entry
+                .get("properties")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            p.as_str()
+                                .or_else(|| str_of(p, "type"))
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty() && s.len() <= 128)
+                                .map(ToString::to_string)
+                        })
+                        .take(64)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let resolved = bool_of(entry, "resolved").unwrap_or(false);
+            serial += 1;
+            let review_id = format!("fig-ann-{serial}");
+            let msg_id = format!("fig-ann-msg-{serial}");
+            doc.reviews.push(crate::reviews::Review {
+                id: review_id,
+                page_id: page_id.clone(),
+                position: crate::math::Point { x: 0., y: 0. },
+                node_id: node_id.clone(),
+                kind: "annotation".into(),
+                resolved,
+                messages: vec![crate::reviews::Message {
+                    id: msg_id,
+                    author: "Imported".into(),
+                    text,
+                    created_at: 0,
+                }],
+                category,
+                properties,
+            });
+        }
+    }
+}
+
 pub fn document_from_canvas(
     tree: &Value,
     images: BTreeMap<String, Vec<u8>>,
@@ -5242,6 +5386,7 @@ pub fn document_from_canvas(
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
     normalize_mask_runs(&mut doc)?;
     document::apply_component_sets(&mut doc, &records, &mut document_notes)?;
+    import_fig_annotations(&mut doc, &records);
     // honest serialization version: bindings/booleans/text styles need 4,
     // stroke markers 8, slices 10 (scene.rs validate gates)
     let mut version = if display_p3 { 3 } else { 1 };
@@ -5280,7 +5425,13 @@ pub fn document_from_canvas(
     {
         version = version.max(12);
     }
-    if doc.nodes.values().any(|n| n.kind == "slice") {
+    if doc.nodes.values().any(|n| n.kind == "slice")
+        || !doc.reviews.is_empty()
+        || doc
+            .design_system
+            .as_ref()
+            .is_some_and(|s| !s.annotation_categories.is_empty())
+    {
         version = version.max(10);
     }
     // board content (stickies/code blocks/tables/whiteboard shapes) and
@@ -5355,6 +5506,13 @@ pub fn document_from_canvas(
     // Source receipts are inert metadata, never executable variable bindings.
     let mut metadata = serde_json::Map::new();
     for node in doc.nodes.values_mut() {
+        if node
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.borders_affect_layout)
+        {
+            version = version.max(30);
+        }
         if node
             .layout
             .as_ref()

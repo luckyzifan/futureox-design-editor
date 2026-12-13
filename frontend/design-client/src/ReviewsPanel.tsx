@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties }
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
-import { uid, type LocalReview, type Point } from './model'
+import { uid, type AnnotationCategory, type LocalReview, type Point } from './model'
+import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
 import { apply, inverse, worldMatrix } from './geometry'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import { commitPendingEdits, registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -12,7 +13,7 @@ export function reviewPoint(editor: Editor, review: LocalReview): Point {
     : review.position
 }
 
-function saveLocalReview(editor: Editor, text: string): boolean {
+function saveLocalReview(editor: Editor, text: string, options?: { category?: AnnotationCategory; properties?: string[] }): boolean {
   const trimmed = text.trim()
   if (!trimmed || trimmed.length > 10000) return false
   const state = editor.state
@@ -32,6 +33,8 @@ function saveLocalReview(editor: Editor, text: string): boolean {
         kind: draft.kind,
         resolved: false,
         messages: [message],
+        ...(draft.kind === 'annotation' && options?.category ? { category: options.category } : {}),
+        ...(draft.kind === 'annotation' && options?.properties?.length ? { properties: options.properties.slice(0, 64) } : {}),
       })
     })
     if (result.status === 'rejected') return false
@@ -39,7 +42,7 @@ function saveLocalReview(editor: Editor, text: string): boolean {
     return true
   }
   if (!current) return false
-  const result = editor.change('回复本地评论', (doc) => {
+  const result = editor.change(current.kind === 'annotation' ? '回复标注' : '回复本地评论', (doc) => {
     doc.reviews!.find((review) => review.id === current.id)!.messages.push(message)
   })
   return result.status !== 'rejected'
@@ -74,6 +77,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   )
   const current = s.doc.reviews?.find((r) => r.id === s.commentSelection),
     draft = s.commentDraft
+  const isAnnotation = draft ? draft.kind === 'annotation' : current ? current.kind === 'annotation' : s.tool === 'annotate'
   useEffect(() => setText(''), [s.commentSelection, draft, editor.sessionGeneration])
   const close = () => {
     if (!commitPendingEdits(editor)) return
@@ -126,8 +130,8 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       }}
     >
       <header className="panel-title">
-        <strong>{tr(draft?.kind === 'annotation' ? '标注' : '评论')}</strong>
-        <button aria-label={tr('关闭评论')} onClick={close}>
+        <strong>{tr(isAnnotation ? '标注' : '评论')}</strong>
+        <button aria-label={tr(isAnnotation ? '关闭标注' : '关闭评论')} onClick={close}>
           ×
         </button>
       </header>
@@ -136,7 +140,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
         <input type="checkbox" checked={resolved} onChange={(e) => setResolved(e.target.checked)} />
         {tr('显示已解决')}
       </label>
-      {!draft && !current && <p>{tr('点击画布放置评论，或选择已有评论。')}</p>}
+      {!draft && !current && <p>{tr(isAnnotation ? '点击画布放置标注，或选择已有标注。' : '点击画布放置评论，或选择已有评论。')}</p>}
       {(s.doc.reviews || [])
         .filter((r) => r.pageId === s.page && (resolved || !r.resolved))
         .map((r) => (
@@ -145,18 +149,33 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             className="review-thread"
             aria-pressed={r.id === current?.id}
             onClick={() => {
-              if (commitPendingEdits(editor)) editor.set({ commentSelection: r.id, commentDraft: undefined })
+              if (commitPendingEdits(editor)) editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined })
             }}
           >
             <span>
-              {tr(r.kind === 'annotation' ? '标注' : '评论')} {r.resolved ? tr('· 已解决') : ''}
+              {tr(r.kind === 'annotation' ? '标注' : '评论')}
+              {r.category ? ` · ${r.category.label}` : ''}
+              {r.resolved ? tr('· 已解决') : ''}
             </span>
             <span>{r.messages[0]?.text}</span>
             <small>{tr(`${r.messages.length} 条消息`)}</small>
           </button>
         ))}
       {current && (
-        <section aria-label={tr('评论内容')}>
+        <section aria-label={tr(current.kind === 'annotation' ? '标注内容' : '评论内容')}>
+          {current.category && (
+            <div className="annotation-category-badge" data-testid="annotation-category-badge" style={{ borderColor: current.category.color }}>
+              <i style={{ background: current.category.color }} aria-hidden="true" />
+              {current.category.label}
+            </div>
+          )}
+          {current.properties && current.properties.length > 0 && (
+            <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
+              {current.properties.map((prop) => (
+                <span key={prop} className="annotation-property-chip">{prop}</span>
+              ))}
+            </div>
+          )}
           {current.messages.map((m) => (
             <article key={m.id}>
               <strong>{m.author}</strong>
@@ -165,22 +184,27 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           ))}
           <button
             onClick={() =>
-              editor.change(current.resolved ? '重新打开评论' : '解决评论', (d) => {
-                d.reviews!.find((r) => r.id === current.id)!.resolved = !current.resolved
-              })
+              editor.change(
+                current.kind === 'annotation'
+                  ? (current.resolved ? '重新打开标注' : '解决标注')
+                  : (current.resolved ? '重新打开评论' : '解决评论'),
+                (d) => {
+                  d.reviews!.find((r) => r.id === current.id)!.resolved = !current.resolved
+                },
+              )
             }
           >
             {tr(current.resolved ? '重新打开' : '标为已解决')}
           </button>
           <button
             onClick={() => {
-              editor.change('删除本地评论', (d) => {
+              editor.change(current.kind === 'annotation' ? '删除标注' : '删除本地评论', (d) => {
                 d.reviews = d.reviews!.filter((r) => r.id !== current.id)
               })
               editor.set({ commentSelection: undefined })
             }}
           >
-            {tr('删除评论')}
+            {tr(current.kind === 'annotation' ? '删除标注' : '删除评论')}
           </button>
         </section>
       )}
@@ -234,12 +258,19 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
   const { tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
   const [text, setText] = useState('')
+  const [categoryId, setCategoryId] = useState('')
+  const [pinnedProps, setPinnedProps] = useState<string[]>([])
+  const customCategories = editor.state.doc.designSystem?.annotationCategories ?? []
+  const categories = [
+    ...customCategories,
+    ...DEFAULT_ANNOTATION_CATEGORIES.filter((c) => !customCategories.some((item) => item.id === c.id)),
+  ]
   const dirty = useRef(''),
     submitting = useRef(false),
     composing = useRef(false),
     input = useRef<HTMLTextAreaElement>(null)
   dirty.current = text
-  useEffect(() => setText(''), [draft, editor.sessionGeneration])
+  useEffect(() => { setText(''); setCategoryId(''); setPinnedProps([]) }, [draft, editor.sessionGeneration])
   useEffect(
     () =>
       registerPendingEdit(editor, {
@@ -263,7 +294,10 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
     submitting.current = true
     const ready = commitPendingEdits(editor)
     submitting.current = false
-    if (!ready || !saveLocalReview(editor, text)) return
+    if (!ready || !saveLocalReview(editor, text, draft.kind === 'annotation' ? {
+      category: categories.find((c) => c.id === categoryId),
+      properties: pinnedProps,
+    } : undefined)) return
     dirty.current = ''
     setText('')
     pendingEditsChanged(editor)
@@ -313,6 +347,25 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
           pendingEditsChanged(editor)
         }}
       >
+        {draft.kind === 'annotation' && (
+          <div className="annotation-draft-options">
+            <select aria-label={tr('标注分类')} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+              <option value="">{tr('无分类')}</option>
+              {categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.label}</option>)}
+            </select>
+            {draft.nodeId && (
+              <div className="annotation-pin-selector" role="group" aria-label={tr('钉选属性')}>
+                {PINNABLE_ANNOTATION_PROPERTIES.slice(0, 4).map((prop) => (
+                  <label key={prop}>
+                    <input type="checkbox" checked={pinnedProps.includes(prop)}
+                      onChange={(e) => setPinnedProps((prev) => e.target.checked ? [...prev, prop] : prev.filter((p) => p !== prop))} />
+                    {prop}
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <textarea
           ref={input}
           onCompositionStart={() => {
@@ -323,8 +376,8 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
             composing.current = false
             pendingEditsChanged(editor)
           }}
-          aria-label={tr('评论正文')}
-          placeholder={tr('添加评论…')}
+          aria-label={tr(draft.kind === 'annotation' ? '标注正文' : '评论正文')}
+          placeholder={tr(draft.kind === 'annotation' ? '添加标注…' : '添加评论…')}
           maxLength={10000}
           value={text}
           autoFocus

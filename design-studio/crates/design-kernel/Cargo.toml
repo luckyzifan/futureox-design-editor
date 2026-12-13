@@ -334,3 +334,7 @@ path = "tests/sketch_import_admission.rs"
 [[test]]
 name = "sketch_library_gain_measure"
 path = "tests/sketch_library_gain_measure.rs"
+
+[[test]]
+name = "wave_b3_regressions"
+path = "tests/wave_b3_regressions.rs"

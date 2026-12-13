@@ -84,8 +84,8 @@ export function formatPercent(value: number) {
 
 export function propertyUnit(label: string): NumericUnit {
   if (label.includes('%')) return 'percent'
-  if (/°|角度|旋转/.test(label)) return 'angle'
-  if (/ms|毫秒|时长/.test(label)) return 'time'
-  if (/^[XYWH]$|宽|高|尺寸|圆角|半径|字号|大小|间距|边距|位移|左上|右上|右下|左下|描边/.test(label)) return 'length'
+  if (/°|角度|旋转|\b(?:angle|rotation|rotate|deg|degree|degrees)\b/i.test(label)) return 'angle'
+  if (/\b(?:ms|sec|second|seconds|duration|delay)\b|毫秒|时长/i.test(label)) return 'time'
+  if (/^[XYWH]$|宽|高|尺寸|圆角|半径|字号|大小|间距|边距|位移|缩进|左上|右上|右下|左下|描边|粗细|模糊|\b(?:width|height|size|radius|corner|offset|spacing|gap|padding|margin|indent|blur|spread|stroke|weight|pivot|step\s+[xy]|[xy]\s+offset|position|distance)\b/i.test(label)) return 'length'
   return 'number'
 }

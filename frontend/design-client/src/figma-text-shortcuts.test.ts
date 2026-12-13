@@ -54,10 +54,10 @@ test('US keyboard-layout chords change font size, weight, tracking, line height 
   editor.undo(); editor.undo(); editor.undo()
   expect(editor.state.doc).toEqual(before)
 
-  expect(await press(editor, ',', 'Comma', { metaKey: true })).toBe(true)
+  expect(await press(editor, '≤', 'Comma', { altKey: true })).toBe(true)
   expect(editor.state.doc.nodes[layer.id].textStyle?.letterSpacing).toBeCloseTo(-0.16)
-  expect(await press(editor, '.', 'Period', { metaKey: true })).toBe(true)
-  expect(await press(editor, '.', 'Period', { metaKey: true })).toBe(true)
+  expect(await press(editor, '≥', 'Period', { altKey: true })).toBe(true)
+  expect(await press(editor, '.', 'Period', { altKey: true })).toBe(true)
   expect(editor.state.doc.nodes[layer.id].textStyle?.letterSpacing).toBeCloseTo(0.16)
   editor.undo(); editor.undo(); editor.undo()
   expect(editor.state.doc).toEqual(before)
@@ -79,10 +79,10 @@ test('US keyboard-layout chords change font size, weight, tracking, line height 
   expect(editor.canUndo).toBe(false)
 })
 
-test('Option+comma is not letter spacing, and the bounds do not write history', async () => {
+test('Command+comma does not steal Settings for letter spacing, and the bounds do not write history', async () => {
   const { editor } = textDoc()
   const before = editor.state.doc
-  expect(await press(editor, ',', 'Comma', { altKey: true })).toBe(false)
+  expect(await press(editor, ',', 'Comma', { metaKey: true })).toBe(false)
   expect(editor.state.doc).toBe(before)
   const minimum = textDoc('Hello', 1)
   const atMinimum = minimum.editor.state.doc
@@ -100,7 +100,7 @@ test('Windows uses Ctrl for the same US chords and Ctrl+U for underline', async 
   expect(editor.state.doc.nodes[layer.id].fontSize).toBe(15)
   expect(await press(editor, '.', 'Period', { ctrlKey: true, altKey: true }, windows)).toBe(true)
   expect(editor.state.doc.nodes[layer.id].textStyle?.weight).toBe(500)
-  expect(await press(editor, '.', 'Period', { ctrlKey: true }, windows)).toBe(true)
+  expect(await press(editor, '.', 'Period', { ctrlKey: true, shiftKey: true, altKey: true }, windows)).toBe(true)
   expect(editor.state.doc.nodes[layer.id].fontSize).toBe(15)
   expect(editor.state.doc.nodes[layer.id].textStyle?.letterSpacing).toBeCloseTo(0.15)
   expect(await press(editor, '.', 'Period', { altKey: true, shiftKey: true }, windows)).toBe(true)

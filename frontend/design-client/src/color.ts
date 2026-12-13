@@ -36,7 +36,7 @@ export type ColorSettings = {
   peakLuminanceNits: number
   compositingSpace?: 'display-p3' | null
 }
-export type ColorOutput = { space: ColorSpace; toneMap: 'clip' | 'reinhard' | 'none' }
+export type ColorOutput = { space: ColorSpace; toneMap: 'clip' | 'reinhard' | 'none'; bitDepth?: 8 | 16 }
 export const defaultColorSettings = (): ColorSettings => ({
   documentSpace: 'srgb',
   referenceWhiteNits: 203,

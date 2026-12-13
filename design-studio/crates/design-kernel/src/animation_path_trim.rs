@@ -33,13 +33,30 @@ pub struct PathTrimTrack {
 }
 
 impl PathTrimTrack {
-    pub(crate) fn validate(&self, node: &Node, duration_ms: f64) -> Result<usize, String> {
+    pub(crate) fn validate(
+        &self,
+        node: &Node,
+        track: Option<&crate::animation::Track>,
+        duration_ms: f64,
+    ) -> Result<usize, String> {
+        let valid_stroke = !has_non_centered_visible_stroke(&node.strokes)
+            && track.is_none_or(|t| {
+                t.keyframes
+                    .iter()
+                    .all(|key| !has_non_centered_visible_stroke(&key.value.strokes))
+            })
+            && (centered_stroke(node)
+                || track.is_some_and(|t| {
+                    t.keyframes
+                        .iter()
+                        .any(|key| centered_stroke_strokes(&key.value.strokes))
+                }));
         if !matches!(node.kind.as_str(), "vector" | "line")
             || node.boolean_operation.is_some()
             || node.vector_brush.is_some()
             || node.dynamic_stroke.is_some()
             || node.path_offset != 0.
-            || !centered_stroke(node)
+            || !valid_stroke
             || self.start.is_empty() && self.end.is_empty()
         {
             return Err("Path trim requires a vector path with a centered stroke".into());
@@ -90,10 +107,20 @@ impl PathTrimTrack {
     }
 }
 
-pub(crate) fn centered_stroke(node: &Node) -> bool {
-    let mut visible = node.strokes.iter().filter(|stroke| stroke.visible && stroke.width > 0.);
+pub(crate) fn centered_stroke_strokes(strokes: &[crate::scene::Stroke]) -> bool {
+    let mut visible = strokes.iter().filter(|stroke| stroke.visible && stroke.width > 0.);
     visible.next().is_some_and(|stroke| stroke.align == "center")
         && visible.all(|stroke| stroke.align == "center")
+}
+
+pub(crate) fn has_non_centered_visible_stroke(strokes: &[crate::scene::Stroke]) -> bool {
+    strokes
+        .iter()
+        .any(|stroke| stroke.visible && stroke.width > 0. && stroke.align != "center")
+}
+
+pub(crate) fn centered_stroke(node: &Node) -> bool {
+    centered_stroke_strokes(&node.strokes)
 }
 
 #[derive(Clone, Copy)]

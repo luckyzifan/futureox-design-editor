@@ -22,13 +22,13 @@ import { createSvgArtifact } from './svg-artifact'
 import { KernelClient } from './kernel/client'
 import {
   encodeDesktopFrames,
+  motionClipExportPlan,
   motionFileName,
-  motionPreviewTimes,
-  MOTION_PREVIEW_FPS,
   MOTION_PREVIEW_HEIGHT,
   MOTION_PREVIEW_WIDTH,
   useVideoEncodeAvailable,
 } from './motion-video'
+import { mixMotionAudio } from './motion-audio'
 
 const AllAssetsExport = lazy(() => import('./AllAssetsExport').then(module => ({ default: module.AllAssetsExport })))
 type Asset = { name: string; url: string; width: number; height: number; scale: number; pdf: boolean; pdfVector: boolean }
@@ -388,9 +388,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const { exportRasterBatch, rasterExportBounds, MAX_RASTER_BATCH_PIXELS } = exportModule
       const colorOutput = gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined
       const reference = format === 'png' && !document.colorManagement && figmaTarget !== 'document' ? figmaTarget : undefined
-      const depth = format === 'png' && !reference ? pngDepth : undefined
+      const depth = format === 'png' && !reference && typeof pngDepth === 'number' ? pngDepth : undefined
       const sortedScales = [...scales].sort((a, b) => a - b)
-      const separateArtboards = exportArtboards && uiMode === 'sketch' && format === 'png'
+      const separateArtboards = typeof exportArtboards === 'boolean' && exportArtboards && uiMode === 'sketch' && format === 'png'
       const artboardIds = separateArtboards
         ? (chosenArtboards ?? sketchExportArtboards(document, page).map(board => board.id)).filter(id => document.nodes[id])
         : []
@@ -492,9 +492,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const bounds = unionBounds(scene(doc, clip.pageId).map(entry => entry.bounds))
       const size = { width: MOTION_PREVIEW_WIDTH, height: MOTION_PREVIEW_HEIGHT }
       const view = fitBounds(bounds, size, { padding: 24, maxZoom: 2 })
-      const times = motionPreviewTimes(clip.delayMs + clip.durationMs)
+      const plan = motionClipExportPlan(clip)
       const frames: Uint8Array[] = []
-      for (const timeMs of times) {
+      for (const timeMs of plan.times) {
         if (controller.signal.aborted || request.current !== controller) return
         const frame = await client.render(doc, {
           ...size,
@@ -508,7 +508,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         frames.push(frame.bytes)
       }
       if (controller.signal.aborted || request.current !== controller) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames })
+      const audio = await mixMotionAudio(clip, plan.durationMs)
+      if (controller.signal.aborted || request.current !== controller) return
+      const encoded = await encodeDesktopFrames(bridge, { format, fps: plan.fps, frames, ...(audio ? { audio } : {}) })
       if (controller.signal.aborted || request.current !== controller) return
       const url = URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime }))
       urls.current.push(url)

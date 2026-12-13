@@ -25,6 +25,22 @@ const audioDemuxers = new Map([['aac', 'aac'], ['mpa', 'mp3'], ['mp3', 'mp3'], [
 const maxAudioSourceBytes = 6 * 1024 * 1024
 const maxDecodedWaveBytes = 600 * 48000 * 4 + 1024
 
+function isAdtsSync(bytes, offset) {
+  return offset + 1 < bytes.length && bytes[offset] === 0xff && (bytes[offset + 1] & 0xf6) === 0xf0
+}
+
+function isAacWithOptionalId3(bytes) {
+  if (isAdtsSync(bytes, 0)) return true
+  if (bytes.length < 12 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return false
+  if (bytes[3] === 0xff || bytes[4] === 0xff) return false
+  if ((bytes[6] | bytes[7] | bytes[8] | bytes[9]) & 0x80) return false
+  const tagSize = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f)
+  const footer = (bytes[5] & 0x10) ? 10 : 0
+  let offset = 10 + tagSize + footer
+  while (offset < bytes.length && bytes[offset] === 0) offset++
+  return isAdtsSync(bytes, offset)
+}
+
 function motionAudioSource(value) {
   if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['format', 'bytes'].includes(key)) ||
       !audioDemuxers.has(value.format) || !(value.bytes instanceof Uint8Array) ||
@@ -33,7 +49,7 @@ function motionAudioSource(value) {
   const bytes = Buffer.from(value.bytes)
   const head = bytes.subarray(0, 12)
   const matches = value.format === 'wav' ? head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WAVE'
-    : value.format === 'aac' ? head[0] === 0xff && (head[1] & 0xf6) === 0xf0
+    : value.format === 'aac' ? isAacWithOptionalId3(bytes)
     : head.toString('ascii', 0, 3) === 'ID3' || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)
   if (!matches) throw fail('INVALID_REQUEST', 'Motion audio format does not match its header')
   return bytes

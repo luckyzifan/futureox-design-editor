@@ -11,11 +11,12 @@ fn setSatRN(c:vec3<f32>,amount:f32)->vec3<f32>{
  return vec3<f32>(result[0],result[1],result[2]);
 }
 // DX12 function
-fn setLumRN(initialColor:vec3<f32>,desiredLum:f32)->vec3<f32>{
+fn setLumRN(initialColor:vec3<f32>,desiredLum:f32,minBound:f32,maxBound:f32)->vec3<f32>{
  let shift:f32=addRN(desiredLum,-lumRN(initialColor));var c:vec3<f32>=vec3<f32>(addRN(initialColor.x,shift),addRN(initialColor.y,shift),addRN(initialColor.z,shift));
- let l:f32=lumRN(c);let low:f32=min(min(c.x,c.y),c.z);let high:f32=max(max(c.x,c.y),c.z);
- if(low<0.){let d=max(addRN(l,-low),1e-10);c=vec3<f32>(addRN(l,divideRN(mulRN(addRN(c.x,-l),l),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),l),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),l),d)));}
- if(high>1.){let d=max(addRN(high,-l),1e-10);let k=addRN(1.,-l);c=vec3<f32>(addRN(l,divideRN(mulRN(addRN(c.x,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),k),d)));}
+ let l:f32=lumRN(c);let lo:f32=min(minBound,l);let hi:f32=max(maxBound,l);
+ let low:f32=min(min(c.x,c.y),c.z);let high:f32=max(max(c.x,c.y),c.z);
+ if(low<lo){let d=max(addRN(l,-low),1e-10);let k=addRN(l,-lo);c=vec3<f32>(addRN(l,divideRN(mulRN(addRN(c.x,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),k),d)));}
+ if(high>hi){let d=max(addRN(high,-l),1e-10);let k=addRN(hi,-l);c=vec3<f32>(addRN(l,divideRN(mulRN(addRN(c.x,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),k),d)));}
  return c;
 }
 // DX12 function

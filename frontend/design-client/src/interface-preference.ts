@@ -39,9 +39,24 @@ function readVisibility(value: Record<string, unknown>, active: UiMode): PanelVi
 }
 
 export const DEFAULT_SKETCH_COMMAND_BAR = 'Mod+K'
+export const RESERVED_SKETCH_COMMAND_BAR_KEYS: ReadonlySet<string> = new Set(['Q', 'W', 'H', 'M', 'N', 'O', 'S', 'T'])
+export const RESERVED_SKETCH_COMMAND_BAR_COMBOS: ReadonlySet<string> = new Set([
+  'Mod+A', 'Mod+B', 'Mod+C', 'Mod+D', 'Mod+E', 'Mod+F', 'Mod+G', 'Mod+I', 'Mod+J', 'Mod+L', 'Mod+P', 'Mod+R', 'Mod+U', 'Mod+V', 'Mod+X', 'Mod+Y', 'Mod+Z',
+  'Mod+Shift+A', 'Mod+Shift+C', 'Mod+Shift+D', 'Mod+Shift+F', 'Mod+Shift+G', 'Mod+Shift+H', 'Mod+Shift+I', 'Mod+Shift+J', 'Mod+Shift+K', 'Mod+Shift+L', 'Mod+Shift+M', 'Mod+Shift+N', 'Mod+Shift+O', 'Mod+Shift+P', 'Mod+Shift+R', 'Mod+Shift+V', 'Mod+Shift+X', 'Mod+Shift+Y', 'Mod+Shift+Z',
+  'Mod+Alt+A', 'Mod+Alt+B', 'Mod+Alt+C', 'Mod+Alt+F', 'Mod+Alt+G', 'Mod+Alt+J', 'Mod+Alt+K', 'Mod+Alt+L', 'Mod+Alt+O', 'Mod+Alt+P', 'Mod+Alt+R', 'Mod+Alt+T', 'Mod+Alt+V', 'Mod+Alt+Y',
+  'Mod+Alt+Shift+F', 'Mod+Alt+Shift+Y',
+  'Mod+Ctrl+A', 'Mod+Ctrl+C', 'Mod+Ctrl+F', 'Mod+Ctrl+G', 'Mod+Ctrl+H', 'Mod+Ctrl+L', 'Mod+Ctrl+R', 'Mod+Ctrl+V', 'Mod+Ctrl+X',
+  'Mod+Ctrl+Alt+V',
+])
+export function isReservedSketchCommandBarCombo(combo: string): boolean {
+  if (combo === DEFAULT_SKETCH_COMMAND_BAR) return false
+  const key = combo.slice(combo.lastIndexOf('+') + 1)
+  return RESERVED_SKETCH_COMMAND_BAR_KEYS.has(key) || RESERVED_SKETCH_COMMAND_BAR_COMBOS.has(combo)
+}
 export function sketchCommandBarCombo(value: unknown) {
-  return typeof value === 'string' && /^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value)
-    ? value : DEFAULT_SKETCH_COMMAND_BAR
+  if (typeof value !== 'string' || !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value))
+    return DEFAULT_SKETCH_COMMAND_BAR
+  return isReservedSketchCommandBarCombo(value) ? DEFAULT_SKETCH_COMMAND_BAR : value
 }
 export type SketchAppearance = 'system' | 'light' | 'dark'
 const appearanceValue = (value: unknown): SketchAppearance => value === 'light' || value === 'dark' ? value : 'system'

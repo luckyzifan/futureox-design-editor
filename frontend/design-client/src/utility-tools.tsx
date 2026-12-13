@@ -529,12 +529,12 @@ export function useUtilityTools(
               tabIndex={0}
               onPointerDown={(e) => {
                 e.stopPropagation()
-                runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
+                runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined }), true)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.stopPropagation()
-                  runUtilityAction(editor, CanvasAction.review, ActionSource.keyboard, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
+                  runUtilityAction(editor, CanvasAction.review, ActionSource.keyboard, () => editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined }), true)
                 }
               }}
             >

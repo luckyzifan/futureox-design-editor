@@ -317,8 +317,8 @@ export function commitPaintReadout(text: string, previous: string, documentSpace
   const hexRgb = entry ? parseHex(entry.color) : null
   const prior = documentPickerColor(previous, documentSpace)
   if (hexRgb) {
-    if (prior?.space === 'srgb' && /^color\(/i.test(previous.trim())) {
-      return formatPickerColor('srgb', [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255], 8, prior.alpha, documentSpace)
+    if (prior && /^color\(/i.test(previous.trim()) && (prior.space === 'srgb' || prior.alpha !== undefined)) {
+      return formatPickerColor(prior.space, [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255], 8, prior.alpha, documentSpace)
     }
     return entry!.color
   }

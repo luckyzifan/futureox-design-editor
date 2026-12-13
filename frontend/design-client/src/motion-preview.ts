@@ -24,6 +24,32 @@ export function motionPreviewTimes(durationMs: number, fps = MOTION_PREVIEW_FPS)
   return times
 }
 
+/**
+ * Exact frame-cadence export plan for animated clips (with optional audio).
+ * Each frame `i` is sampled at `i * (1000 / fps)` so video presentation time
+ * matches audio playback time with zero cumulative drift, and repeating clips
+ * (`loop` / `alternate`) export two cycles within the preview budget.
+ */
+export function motionClipExportPlan(
+  clip: { delayMs: number; durationMs: number; repeat?: 'once' | 'loop' | 'alternate' },
+  fps = MOTION_PREVIEW_FPS,
+): { fps: number; times: number[]; durationMs: number } {
+  if (!Number.isFinite(clip.delayMs) || clip.delayMs < 0 || !Number.isFinite(clip.durationMs) || clip.durationMs <= 0) {
+    throw new Error('Invalid motion duration')
+  }
+  if (!Number.isInteger(fps) || fps < 1 || fps > 60) throw new Error('Invalid motion frame rate')
+  const cycles = clip.repeat === 'loop' || clip.repeat === 'alternate' ? 2 : 1
+  const totalMs = clip.delayMs + clip.durationMs * cycles
+  const span = Math.min(MOTION_PREVIEW_MAX_MS, Math.max(1, totalMs))
+  const count = Math.min(MOTION_PREVIEW_MAX_FRAMES, Math.max(2, Math.ceil((span * fps) / 1000)))
+  const times: number[] = []
+  for (let index = 0; index < count; index += 1) {
+    times.push(Math.min(span, (index * 1000) / fps))
+  }
+  const durationMs = (count * 1000) / fps
+  return { fps, times, durationMs }
+}
+
 export function motionFileName(name: string, format: MotionVideoFormat) {
   const base = name.replace(/[\u0000-\u001f/\\]+/g, ' ').trim().slice(0, 80) || 'motion'
   return `${base}.${format}`

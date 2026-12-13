@@ -187,7 +187,7 @@ export function applyFigFacet(
   if (LOSSY_STAND_IN.has(record.type)) {
     figPreserveRaw(receipts, node.id, 'figSourceType', String(record.type))
     const rawExtras: Record<string, unknown> = {}
-    for (const field of ['embedData', 'mediaData', 'linkPreviewData', 'annotation', 'stampData', 'washiTapeData', 'highlightData', 'codeSandboxData']) {
+    for (const field of ['embedData', 'mediaData', 'linkPreviewData', 'stampData', 'washiTapeData', 'highlightData', 'codeSandboxData']) {
       if (record[field] !== undefined) rawExtras[field] = record[field]
     }
     if (Object.keys(rawExtras).length) figPreserveRaw(receipts, node.id, 'figRawPayload', rawExtras)

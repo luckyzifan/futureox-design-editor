@@ -8,8 +8,8 @@ import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscrib
 import { localizedToolCommands } from './tool-registry'
 import { useFigmaDrawMode } from './figma-toolbelt'
 
-const tabs = ['tools', 'edit', 'view', 'layout'] as const
-type Tab = typeof tabs[number]
+const allTabs = ['tools', 'edit', 'view', 'layout'] as const
+type Tab = typeof allTabs[number]
 const copy = {
   'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', used: '已使用' },
   en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', used: 'Used' },
@@ -18,26 +18,130 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
   'open-command-search': ['快速操作', 'Quick actions'],
   'open-quick-insert': ['快速插入组件', 'Quick insert'],
+  'open-sketch-components': ['组件视图', 'Components view'],
   'open-layer-find': ['搜索图层', 'Find layers'],
+  'open-agent-entry': ['打开智能助手', 'Open assistant'],
   'toggle-layout-guides': ['布局参考线', 'Layout guides'],
   'toggle-pixel-grid': ['像素网格', 'Pixel grid'],
+  'toggle-pixel-preview': ['像素预览', 'Pixel preview'],
   'toggle-pixel-snapping': ['吸附到像素网格', 'Snap to pixel grid'],
   'toggle-outlines': ['显示轮廓', 'Show outlines'],
+  'toggle-rulers': ['显示或隐藏标尺', 'Toggle rulers'],
+  'toggle-grid': ['显示或隐藏网格', 'Toggle grid'],
+  'toggle-overview': ['显示或隐藏小地图', 'Toggle minimap'],
+  'toggle-left-sidebar': ['显示或隐藏左侧图层栏', 'Toggle left sidebar'],
+  'toggle-right-inspector': ['显示或隐藏右侧检查器', 'Toggle right inspector'],
+  'toggle-rotation-origin': ['切换旋转原点', 'Toggle rotation origin'],
   'toggle-lock': ['锁定或解锁选区', 'Lock or unlock selection'],
   'toggle-visibility': ['显示或隐藏选区', 'Show or hide selection'],
+  'toggle-sketch-borders': ['切换边框可见性', 'Toggle borders'],
+  'toggle-sketch-fills': ['切换填充可见性', 'Toggle fills'],
+  'toggle-text-bold': ['加粗文本', 'Toggle bold'],
+  'toggle-text-italic': ['斜体文本', 'Toggle italic'],
+  'toggle-text-underline': ['下划线文本', 'Toggle underline'],
+  'toggle-text-strikethrough': ['删除线文本', 'Toggle strikethrough'],
   'opacity-digit': ['用数字键设置不透明度', 'Set opacity with number keys'],
   'select-parent': ['选择父图层', 'Select parent'],
+  'select-all-force': ['强制全选', 'Select all (including locked)'],
+  'select-all-top-level': ['选择全部顶层图层', 'Select all top-level layers'],
+  'select-containing-symbol': ['选择所属组件', 'Select containing symbol'],
   'keyboard-box-select': ['键盘框选', 'Keyboard box selection'],
   'remove-fill': ['去掉填充', 'Remove fill'],
   'remove-stroke': ['去掉描边', 'Remove stroke'],
+  'align-left': ['左对齐', 'Align left'],
+  'align-right': ['右对齐', 'Align right'],
+  'align-top': ['顶部对齐', 'Align top'],
+  'align-bottom': ['底部对齐', 'Align bottom'],
+  'align-horizontal-center': ['水平居中对齐', 'Align horizontal centers'],
+  'align-vertical-center': ['垂直居中对齐', 'Align vertical centers'],
+  'distribute-horizontal': ['水平均匀分布', 'Distribute horizontal spacing'],
+  'distribute-vertical': ['垂直均匀分布', 'Distribute vertical spacing'],
+  'tidy-selection': ['自动整理选区', 'Tidy up selection'],
+  'boolean-union': ['布尔并集', 'Boolean union'],
+  'boolean-add': ['布尔合并', 'Boolean add'],
+  'boolean-subtract': ['布尔减去', 'Boolean subtract'],
+  'boolean-intersect': ['布尔交集', 'Boolean intersect'],
+  'boolean-exclude': ['布尔差集', 'Boolean exclude'],
+  'delete-and-heal': ['删除并修复路径', 'Delete and heal'],
+  'smooth-join': ['平滑连接锚点', 'Smooth join'],
+  'duplicate-behind': ['在后方复制', 'Duplicate behind'],
+  'paste-properties-no-corners': ['粘贴样式（不含圆角）', 'Paste properties without corners'],
+  'go-to-main-component': ['跳转到主组件', 'Go to main component'],
+  'auto-pin-selection': ['自动固定选区约束', 'Auto-pin selection'],
+  'auto-pin-contents': ['自动固定内容约束', 'Auto-pin contents'],
+  'decrease-font-size': ['减小字号', 'Decrease font size'],
+  'increase-font-size': ['增大字号', 'Increase font size'],
+  'decrease-font-weight': ['减小字重', 'Decrease font weight'],
+  'increase-font-weight': ['增大字重', 'Increase font weight'],
+  'decrease-letter-spacing': ['收紧字距', 'Decrease letter spacing'],
+  'increase-letter-spacing': ['放宽字距', 'Increase letter spacing'],
+  'decrease-line-height': ['减小行高', 'Decrease line height'],
+  'increase-line-height': ['增大行高', 'Increase line height'],
+  'text-align-left': ['文本左对齐', 'Align text left'],
+  'text-align-center': ['文本居中对齐', 'Align text center'],
+  'text-align-right': ['文本右对齐', 'Align text right'],
+  'text-align-justify': ['文本两端对齐', 'Justify text'],
+  'text-bullet-list': ['项目符号列表', 'Bulleted list'],
+  'text-numbered-list': ['编号列表', 'Numbered list'],
+  'text-change-typeface': ['切换字体', 'Change typeface'],
+  'zoom-top-level-frame': ['缩放至顶层画板', 'Zoom to top-level frame'],
+  'center-selection': ['居中显示选区', 'Center selection'],
+  'figma-show-comments': ['显示或隐藏评论', 'Show or hide comments'],
+  'sketch-design-tab': ['切换到设计面板', 'Switch to Design tab'],
+  'sketch-prototype-tab': ['切换到原型面板', 'Switch to Prototype tab'],
+  'sketch-ignore-stack': ['忽略堆栈布局', 'Ignore stack layout'],
+  'sketch-show-prototyping': ['显示或隐藏原型连线', 'Show or hide prototyping'],
+  'sketch-grid-settings': ['网格设置', 'Grid settings'],
+  'sketch-layout-settings': ['布局设置', 'Layout settings'],
+  'sketch-detach-all-contents': ['分离所有组件内容', 'Detach all contents from symbol'],
+  'sketch-create-interaction': ['创建原型交互', 'Add prototype link'],
+  'sketch-toggle-agents': ['显示或隐藏智能助手', 'Toggle Agents panel'],
+  'sketch-start-agent-session': ['开始智能助手会话', 'Start Agent session'],
+  'edit-selection': ['编辑所选图层', 'Edit selection'],
+  'fit-frame-content': ['调整画板以适应内容', 'Resize frame to fit'],
+  'fit-pixel-bounds': ['对齐到像素边界', 'Fit to pixel bounds'],
+  'round-to-pixel': ['取整到像素', 'Round to pixel'],
+  'swap-fills-and-strokes': ['交换填充与描边', 'Swap fill and stroke'],
+  'section-selection': ['用分区包裹选区', 'Wrap in section'],
+  'new-page': ['新建页面', 'New page'],
+  'next-page': ['下一页', 'Next page'],
+  'previous-page': ['上一页', 'Previous page'],
+  'eraser-or-prototype': ['切换原型或橡皮擦', 'Toggle Prototype / Eraser'],
+  'auto-layout': ['添加自动布局', 'Add auto layout'],
+  'remove-auto-layout': ['移除自动布局', 'Remove auto layout'],
 }
-function group(command: string): Exclude<Tab, 'layout'> {
+
+const VIEW_COMMANDS = new Set<string>([
+  'toggle-rulers',
+  'toggle-grid',
+  'toggle-overview',
+  'toggle-pixel-grid',
+  'toggle-pixel-preview',
+  'toggle-pixel-snapping',
+  'toggle-left-sidebar',
+  'toggle-right-inspector',
+  'toggle-layout-guides',
+  'toggle-outlines',
+  'figma-show-comments',
+  'sketch-show-prototyping',
+  'sketch-grid-settings',
+  'sketch-layout-settings',
+  'sketch-design-tab',
+  'sketch-prototype-tab',
+  'center-selection',
+  'next-page',
+  'previous-page',
+  'eraser-or-prototype',
+])
+
+export function shortcutReferenceGroup(command: string): Exclude<Tab, 'layout'> {
   if (command.startsWith('set-tool-')) return 'tools'
   if (command.startsWith('zoom-') || command.startsWith('open-') || command.startsWith('toggle-pixel-') ||
-      ['toggle-layout-guides', 'toggle-outlines', 'next-page', 'previous-page', 'eraser-or-prototype'].includes(command)) return 'view'
+      VIEW_COMMANDS.has(command)) return 'view'
   return 'edit'
 }
-function title(command: ShortcutAction, locale: InterfaceLocale, tools: ReadonlyMap<string, string>) {
+
+export function shortcutReferenceTitle(command: ShortcutAction, locale: InterfaceLocale, tools: ReadonlyMap<string, string>) {
   if (titles[command]) return titles[command]![locale === 'en' ? 1 : 0]
   if (command.startsWith('resize-')) {
     const [, axis, direction, large] = command.split('-')
@@ -56,7 +160,9 @@ function ShortcutDock() {
   const { locale, figmaKeyboardLayout, uiMode } = useInterfacePreferences()
   const figmaDraw = useFigmaDrawMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
+  const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view'] : allTabs
   const [tab, setTab] = useState<Tab>('tools')
+  const activeTab: Tab = visibleTabs.includes(tab) ? tab : 'tools'
   const id = useId(), text = copy[locale], platform = shortcutPlatform()
   const tools = useMemo(() => {
     const map = new Map<string, string>()
@@ -68,15 +174,18 @@ function ShortcutDock() {
   const bindings = shortcutBindings({ profile: shortcutProfileForUiMode(uiMode), uiMode, platform,
     desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw })
   const rows = useMemo(() => {
-    const result = new Map<ShortcutAction, ShortcutBinding[]>()
+    const result = new Map<ShortcutAction, { label: string; bindings: ShortcutBinding[] }[]>()
     for (const binding of bindings) {
-      if (group(binding.command) !== tab) continue
+      if (shortcutReferenceGroup(binding.command) !== activeTab) continue
       const keys = result.get(binding.command) ?? []
-      if (!keys.some(key => key.combo === binding.combo)) keys.push(binding)
+      const formatted = formatShortcutCombo(binding.combo, platform)
+      const existing = keys.find(item => item.label === formatted)
+      if (existing) existing.bindings.push(binding)
+      else keys.push({ label: formatted, bindings: [binding] })
       result.set(binding.command, keys)
     }
     return [...result]
-  }, [bindings, tab])
+  }, [bindings, activeTab, platform])
 
   return <section className="shortcut-reference" aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
@@ -90,25 +199,25 @@ function ShortcutDock() {
     <div role="tablist" aria-label={text.title} onKeyDown={event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
-      const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1)! :
-        tabs[(tabs.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]
+      const next = event.key === 'Home' ? visibleTabs[0] : event.key === 'End' ? visibleTabs.at(-1)! :
+        visibleTabs[(visibleTabs.indexOf(activeTab) + (event.key === 'ArrowRight' ? 1 : visibleTabs.length - 1)) % visibleTabs.length]
       setTab(next)
       document.getElementById(`${id}-${next}`)?.focus()
     }}>
-      {tabs.map(value => <button key={value} type="button" role="tab" id={`${id}-${value}`} tabIndex={tab === value ? 0 : -1}
-        aria-controls={`${id}-panel`} aria-selected={tab === value} onClick={() => setTab(value)}>{text[value]}</button>)}
+      {visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${id}-${value}`} tabIndex={activeTab === value ? 0 : -1}
+        aria-controls={`${id}-panel`} aria-selected={activeTab === value} onClick={() => setTab(value)}>{text[value]}</button>)}
     </div>
-    <div className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${tab}`}>
-      {tab === 'layout' ? <label>{text.keyboard}<select value={figmaKeyboardLayout}
+    <div className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
+      {activeTab === 'layout' ? <label>{text.keyboard}<select value={figmaKeyboardLayout}
         onChange={event => interfacePreference.set({ figmaKeyboardLayout: event.currentTarget.value as FigmaKeyboardLayout })}>
         <option value="us-qwerty">US QWERTY</option>
         <option value="de-qwertz">Deutsch (QWERTZ)</option>
       </select></label> : <dl>
         {rows.map(([command, keys]) => <div key={command} data-shortcut-command={command}>
-          <dt>{title(command, locale, tools)}</dt>
-          <dd>{keys.map(binding => {
-            const label = formatShortcutCombo(binding.combo, platform), seen = used.has(shortcutUseKey(binding))
-            return <kbd key={binding.combo} data-used={seen} aria-label={seen ? `${label}, ${text.used}` : label}>{label}</kbd>
+          <dt>{shortcutReferenceTitle(command, locale, tools)}</dt>
+          <dd>{keys.map(({ label, bindings: groupBindings }) => {
+            const seen = groupBindings.some(binding => used.has(shortcutUseKey(binding)))
+            return <kbd key={label} data-used={seen} aria-label={seen ? `${label}, ${text.used}` : label}>{label}</kbd>
           })}</dd>
         </div>)}
       </dl>}

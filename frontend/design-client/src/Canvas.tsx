@@ -3179,7 +3179,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     // displayed camera; selection uses the displayed snapshot and live IDs.
     // A different page/session is a separate loading boundary, never a target.
     if (!displayedSnapshot && editor.state.tool !== 'hand' && !space.current && e.button !== 1) return
-    if (devInspect && !navigation) {
+    const devReviewTool = ['annotate', 'comments', 'measure'].includes(editor.state.tool)
+    if (devInspect && !navigation && !devReviewTool) {
       if (!kind && displayedSnapshot && e.button === 0) {
         const hit = displayedHoverHit(screenToWorld(displayViewRef.current, screenPoint(e)), true)
         const ids = editor.state.selection

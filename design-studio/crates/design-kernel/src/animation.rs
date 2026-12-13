@@ -551,6 +551,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let mut vertices = 0usize;
     let mut audio_chars = 0usize;
     for clip in &doc.animations {
+        let has_motion = clip.motion.as_ref().is_some_and(|motion| {
+            !motion.path_trims.is_empty()
+                || !motion.text_animations.is_empty()
+                || !motion.audio.is_empty()
+        });
         if clip.id.is_empty()
             || clip.id.len() > 128
             || !ids.insert(&clip.id)
@@ -559,7 +564,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             || !(1. ..=600000.).contains(&clip.duration_ms)
             || !clip.delay_ms.is_finite()
             || !(0. ..=600000.).contains(&clip.delay_ms)
-            || clip.tracks.is_empty()
+            || (clip.tracks.is_empty() && !has_motion)
             || clip.tracks.len() > 1024
         {
             return Err("Invalid animation clip or work budget".into());
@@ -590,7 +595,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 if !descendants.contains(&track.node_id) || !trimmed.insert(&track.node_id) {
                     return Err("Invalid or duplicate path trim target".into());
                 }
-                total += track.validate(&doc.nodes[&track.node_id], clip.duration_ms)?;
+                total += track.validate(
+                    &doc.nodes[&track.node_id],
+                    clip.tracks.iter().find(|candidate| candidate.node_id == track.node_id),
+                    clip.duration_ms,
+                )?;
                 if total > 16384 {
                     return Err("Animation keyframe budget exceeded".into());
                 }
@@ -943,10 +952,14 @@ pub(crate) fn sample_validated(
         for track in &motion.path_trims {
             let node = result.nodes.get_mut(&track.node_id).ok_or("Path trim target disappeared")?;
             let interval = track.sample(local_ms);
-            if interval.is_some() && !crate::animation_path_trim::centered_stroke(node) {
+            if interval.is_some()
+                && crate::animation_path_trim::has_non_centered_visible_stroke(&node.strokes)
+            {
                 return Err("An animated path trim needs a centered stroke in the sampled pose".into());
             }
-            node.motion_sample = interval.map(|value| Box::new(MotionNodeSample::PathTrim(value)));
+            node.motion_sample = interval
+                .filter(|_| crate::animation_path_trim::centered_stroke(node))
+                .map(|value| Box::new(MotionNodeSample::PathTrim(value)));
         }
         for track in &motion.text_animations {
             let node = result.nodes.get_mut(&track.node_id).ok_or("Text animation target disappeared")?;

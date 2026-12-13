@@ -1113,7 +1113,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
 
           {n.strokes.map((st, i) => {
             const weightField = (
-              <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="number" unitScale={units.style}
+              <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="length" unitScale={units.style}
                 label={tr("粗细")}
                 caption={uiMode === 'figma' ? '≡' : undefined}
                 value={st.width}
@@ -1216,7 +1216,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 {tr("在拐角居中")}
               </label>
               <StrokeProfilePanel n={n} index={i} editor={editor} update={update} />
-              <UnitNumberField unitDescription={styleDescription} historyLabel="虚线偏移" diagnosticFamily={2} unit="number" unitScale={units.style}
+              <UnitNumberField unitDescription={styleDescription} historyLabel="虚线偏移" diagnosticFamily={2} unit="length" unitScale={units.style}
                 label={tr("虚线偏移")}
                 caption={uiMode === 'figma' ? (locale === 'en' ? 'Offset' : '偏移') : undefined}
                 value={st.dashOffset || 0}
@@ -1408,7 +1408,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                                 ? '颗粒密度'
                                 : '纹理幅度',
                         }[key]
-                      } unit={key === 'opacity' ? 'percent' : key === 'radius' && fx.texture ? 'length' : 'number'} diagnosticFamily={2} unitScale={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? units.style : 1}
+                      } unit={key === 'opacity' ? 'percent' : ['radius', 'x', 'y', 'spread'].includes(key) ? 'length' : 'number'} diagnosticFamily={2} unitScale={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? units.style : 1}
                       key={key}
                       label={
                         tr({
@@ -1462,7 +1462,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <NumberField label={tr('缩放模糊强度')} historyLabel="缩放模糊强度" unit="number" diagnosticFamily={2} min={0} max={1000} value={fx.zoomBlur.amount} onChange={v=>update(n=>{n.effects[i].zoomBlur!.amount=v})}/>
                 {([0,1] as const).map(axis=><NumberField key={axis} label={tr(axis===0?'焦点 X %':'焦点 Y %')} historyLabel="缩放模糊焦点" unit="number" diagnosticFamily={2} min={-1e8} max={1e8} value={(blurReadout?.effectId === fx.id && blurReadout.zoomCenter ? blurReadout.zoomCenter : fx.zoomBlur!.center)[axis]*100} onChange={v=>update(n=>{n.effects[i].zoomBlur!.center[axis]=v/100})}/>)}
               </div>}
-              {fx.kind === 'motion-blur' && <NumberField label={tr('方向 °')} historyLabel="运动模糊方向" unit="number" diagnosticFamily={2} min={-1e7} max={1e7} value={fx.motionAngle??0} onChange={v=>update(n=>{n.effects[i].motionAngle=v})}/>}
+              {fx.kind === 'motion-blur' && <NumberField label={tr('方向 °')} historyLabel="运动模糊方向" unit="angle" diagnosticFamily={2} min={-1e7} max={1e7} value={fx.motionAngle??0} onChange={v=>update(n=>{n.effects[i].motionAngle=v})}/>}
               {(fx.kind === 'blur' || fx.kind === 'background-blur') && <>
                 <label className="check-row"><input aria-label={tr("渐变模糊")} type="checkbox" checked={!!fx.gradientBlur} onChange={e=>update(n=>{
                   setProgressiveMode(n.effects[i], e.target.checked, n.width, n.height)
@@ -1470,7 +1470,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 {fx.gradientBlur && <div className="field-grid effect-fields">
                   {(['start','end'] as const).flatMap(anchor=>([0,1] as const).map(axis=>{
                     const gradient = blurReadout?.effectId === fx.id && blurReadout.gradient ? blurReadout.gradient : fx.gradientBlur!
-                    return <UnitNumberField historyLabel={`${anchor==='start'?'起点':'终点'} ${axis?'Y':'X'}`} unit="number" diagnosticFamily={2} key={`${anchor}:${axis}`} unitScale={axis?units.y:units.x} label={`${tr(anchor==='start'?'起点':'终点')} ${axis?'Y':'X'}`} value={gradient[anchor][axis]} onChange={v=>update(n=>{n.effects[i].gradientBlur![anchor][axis]=v})}/>
+                    return <UnitNumberField historyLabel={`${anchor==='start'?'起点':'终点'} ${axis?'Y':'X'}`} unit="length" diagnosticFamily={2} key={`${anchor}:${axis}`} unitScale={axis?units.y:units.x} label={`${tr(anchor==='start'?'起点':'终点')} ${axis?'Y':'X'}`} value={gradient[anchor][axis]} onChange={v=>update(n=>{n.effects[i].gradientBlur![anchor][axis]=v})}/>
                   }))}
                   {(['startCount','endCount'] as const).map(key=><NumberField historyLabel={key==='startCount'?'起点强度':'终点强度'} unit="number" diagnosticFamily={2} key={key} label={tr(key==='startCount'?'起点强度':'终点强度')} min={0} max={64} step={.1} value={fx.gradientBlur![key]} onChange={v=>update(n=>{n.effects[i].gradientBlur![key]=v})}/>)}
                   <label><input aria-label={tr("平滑渐变模糊")} type="checkbox" checked={fx.gradientBlur.smooth} onChange={e=>update(n=>{n.effects[i].gradientBlur!.smooth=e.target.checked})}/>{tr("平滑权重")}</label>

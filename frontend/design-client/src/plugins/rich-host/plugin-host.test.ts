@@ -1782,7 +1782,7 @@ describe('Figma Plugin API surface', () => {
     const codes = JSON.parse(run.logs.slice(marker + 1).join(''))
     expect(codes).toEqual({
       gridStyle: 'grid_style_unavailable', importStyle: 'library_unavailable', importComponent: 'library_unavailable',
-      annotate: 'annotations_unavailable', teamLibrary: 'permission_denied',
+      annotate: 'resolved', teamLibrary: 'permission_denied',
     })
     run.close()
   })

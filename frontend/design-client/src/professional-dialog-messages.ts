@@ -107,7 +107,16 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "色彩与 HDR 说明": "Color and HDR notes",
   "文档色彩空间": "Document color space",
   "点击": "On click",
-  "拖动": "On drag"
+  "拖动": "On drag",
+  "关闭标注": "Close annotations",
+  "点击画布放置标注，或选择已有标注。": "Click the canvas to place an annotation, or select an existing one.",
+  "标注内容": "Annotation content",
+  "删除标注": "Delete annotation",
+  "标注分类": "Annotation category",
+  "无分类": "No category",
+  "钉选属性": "Pinned properties",
+  "标注正文": "Annotation text",
+  "添加标注…": "Add annotation…"
 })
 function catalogValue(source: string): string | undefined {
   if (Object.prototype.hasOwnProperty.call(english, source)) return english[source]
