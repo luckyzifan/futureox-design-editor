@@ -55,7 +55,7 @@ export function sceneEffectScan(scene: GpuScene, checkMaskedBitmap: boolean): Sc
       }
       if (effect.gradientBlur) {
         if (effect.gradientBlur.sketch) hasVariableGradientBlurSketch = true
-        if (effect.kind === 'background-blur') hasVariableGradientBlurBackdrop = true
+        if (effect.kind === 'background-blur' || effect.kind === 'blur') hasVariableGradientBlurBackdrop = true
       }
       if (effect.kind === 'gaussian-blur') {
         visibleGaussian = true

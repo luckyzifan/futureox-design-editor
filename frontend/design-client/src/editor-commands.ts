@@ -703,9 +703,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           if (!mime) throw new Error('剪贴板图片格式不支持')
           const image = new Image(); image.src = content.image; await image.decode()
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-          if (image.naturalWidth * image.naturalHeight > 16_777_216) throw new Error('剪贴板图片像素过大')
+          let width = image.naturalWidth, height = image.naturalHeight
+          const { hasKnownStillRasterMagic, admitRasterDataUrl } = await import('./image-import')
+          if (hasKnownStillRasterMagic(content.image)) {
+            const admitted = await admitRasterDataUrl(content.image, editor.state.doc.colorManagement)
+            if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+            width = admitted.width
+            height = admitted.height
+          }
+          if (width * height > 16_777_216) throw new Error('剪贴板图片像素过大')
           const scale = mime === 'png' && content.pngScale === 2 ? 2 : 1
-          const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, image.naturalWidth / scale, image.naturalHeight / scale)
+          const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, width / scale, height / scale)
           n.fills = [{ ...paint(), kind:'image', image:content.image, fit:'cover' }]
           doc.nodes[n.id] = n; doc.pages[0].children.push(n.id); normalized = packet(doc)
         } else if (content.text) {

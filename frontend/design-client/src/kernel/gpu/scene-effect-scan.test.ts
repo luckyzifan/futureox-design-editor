@@ -49,7 +49,7 @@ function baselineScan(scene: GpuScene, device: Device) {
     hasSoftEffects ||= n.effects.some(effect => effect.visible && effect.radius > 0)
     hasSourceFilters ||= !!n.sourceFilterField
     hasVariableFilter ||= n.effects.some(effect => effect.visible && effect.gradientBlur &&
-      (effect.gradientBlur.sketch || !device.managed && effect.kind === 'background-blur'))
+      (effect.gradientBlur.sketch || !device.managed && (effect.kind === 'background-blur' || effect.kind === 'blur')))
     if ((n.gaussianRegion && !n.gaussianRegion.factor || n.analyticRegion &&
         n.effects.some(effect => effect.visible && effect.kind === 'gaussian-blur')) &&
         (scene.colorManagement?.documentSpace === 'srgb' || scene.colorManagement == null) &&
@@ -117,6 +117,7 @@ function matrixScenes(): GpuScene[] {
     scene({ a: node({ gaussianRegion: { source: { x: 0, y: 0, w: 1, h: 1 }, output: { x: 0, y: 0, w: 2, h: 2 }, radii: [8, 8, 8], factor: 4 } }) }),
     scene({ a: node({ rect: { x: 0, y: 0, w: 128, h: 128 }, effects: [effect({ kind: 'gaussian-blur', radius: 40 })] }) }),
     scene({ a: node({ effects: [effect({ kind: 'background-blur', radius: 8, gradientBlur: { start: [0, 0], end: [1, 1], startCount: 2, endCount: 2, smooth: true } })] }) }),
+    scene({ a: node({ effects: [effect({ kind: 'blur', radius: 1, gradientBlur: { start: [0, 0], end: [0, 100], startCount: 4, endCount: 24, smooth: true } })] }) }),
     scene({ a: node({ effects: [effect({ kind: 'background-blur', radius: 8, gradientBlur: { start: [0, 0], end: [1, 1], startCount: 2, endCount: 2, smooth: true, sketch: { shape: 'linear', ellipse: 1, stops: [] } } })] }) }),
     scene({ a: node({ effects: [effect({ kind: 'texture', radius: 0, texture: { noiseSize: [2, 2], clipToShape: true } })] }) }),
     scene({ a: node({ effects: [effect({ kind: 'texture', radius: 0, texture: { noiseSize: [2, 2], clipToShape: true, noise: 'figma' } })] }) }),

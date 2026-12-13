@@ -134,42 +134,40 @@ impl Fade {
         let mut paint = self.paint(content);
         mask.width = content.width;
         mask.height = content.height;
-        // A second rectangle on the same slanted edge would multiply
-        // the shape's fractional coverage by itself. Extend the opacity
-        // surface to the conservative render bounds and keep its original
-        // endpoints. The shape and sibling silhouette still own clipping.
-        if slanted_interval || content.transform.0[1] != 0. || content.transform.0[2] != 0.
-            || content.effects.iter().any(|e| e.visible)
-            || content
-                .strokes
-                .iter()
-                .any(|s| s.visible && s.align != "inside")
-            || !content.clip && !content.render_children().is_empty()
-            || matches!(content.kind.as_str(), "text" | "path" | "vector")
-            || content.network.is_some()
-            || content.vector_geometry.is_some()
-        {
-            let [left, top, right, bottom] =
-                crate::dirty_region::local_render_bounds(doc, content, fonts)?;
-            let (width, height) = (right - left, bottom - top);
-            if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
-                return Err("Unable to bound Sketch Fade".into());
-            }
-            let rebase = Transform([
-                content.width / width,
-                0.,
-                0.,
-                content.height / height,
-                -left / width,
-                -top / height,
-            ]);
-            let transform = rebase.concat(paint.transform.ok_or("Missing Sketch Fade geometry")?);
-            transform.inverse()?;
-            paint.transform = Some(transform);
-            mask.transform = Transform([1., 0., 0., 1., left, top]);
-            mask.width = width;
-            mask.height = height;
+        // A second rectangle on the exact same edge (including unrotated
+        // subpixel or scaled shapes) would multiply fractional edge coverage by
+        // itself. Always expand the private opacity surface beyond the layer
+        // bounds while keeping its original gradient endpoints; the shape and
+        // sibling silhouette still own clipping.
+        let [mut left, mut top, mut right, mut bottom] =
+            crate::dirty_region::local_render_bounds(doc, content, fonts)?;
+        let sx = content.transform.0[0].hypot(content.transform.0[1]);
+        let sy = content.transform.0[2].hypot(content.transform.0[3]);
+        let pad_x = if sx > 1e-6 { (2. / sx).clamp(2., 4096.) } else { 2. };
+        let pad_y = if sy > 1e-6 { (2. / sy).clamp(2., 4096.) } else { 2. };
+        left = left.min(-pad_x);
+        top = top.min(-pad_y);
+        right = right.max(content.width + pad_x);
+        bottom = bottom.max(content.height + pad_y);
+        let _ = slanted_interval;
+        let (width, height) = (right - left, bottom - top);
+        if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+            return Err("Unable to bound Sketch Fade".into());
         }
+        let rebase = Transform([
+            content.width / width,
+            0.,
+            0.,
+            content.height / height,
+            -left / width,
+            -top / height,
+        ]);
+        let transform = rebase.concat(paint.transform.ok_or("Missing Sketch Fade geometry")?);
+        transform.inverse()?;
+        paint.transform = Some(transform);
+        mask.transform = Transform([1., 0., 0., 1., left, top]);
+        mask.width = width;
+        mask.height = height;
         mask.fills.push(paint);
         Ok(())
     }

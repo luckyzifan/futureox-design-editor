@@ -514,15 +514,49 @@ fn visit_node(
     {
         return fade::write_isolated(pdf, settings, fonts, doc, node, layer_opacity);
     }
+    let node_blend = node.composite_blend();
+    if !pdf.in_mask && node_blend != "normal" {
+        let visible_fills = node
+            .fills
+            .iter()
+            .filter(|p| p.visible && p.opacity > 0.)
+            .count();
+        let visible_strokes = node
+            .strokes
+            .iter()
+            .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
+            .count();
+        let paint_blends = node
+            .fills
+            .iter()
+            .filter(|p| p.visible && p.opacity > 0.)
+            .any(|p| p.blend != "normal")
+            || node
+                .strokes
+                .iter()
+                .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
+                .any(|s| s.paint.blend != "normal");
+        if !node.children.is_empty() || visible_fills + visible_strokes > 1 || paint_blends {
+            return fade::write_isolated_blend(
+                pdf,
+                settings,
+                fonts,
+                doc,
+                node,
+                layer_opacity,
+                node_blend,
+            );
+        }
+    }
     pdf.content.push_str("q\n");
     write_transform(&mut pdf.content, node.transform)?;
-    visit_body(pdf, settings, fonts, doc, node, layer_opacity)?;
+    visit_body(pdf, settings, fonts, doc, node, layer_opacity, node_blend)?;
     pdf.content.push_str("Q\n");
     Ok(())
 }
 
 fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fonts>,
-    doc: &Document, node: &Node, layer_opacity: f64) -> Result<(), String> {
+    doc: &Document, node: &Node, layer_opacity: f64, node_blend: &str) -> Result<(), String> {
     if pdf.in_mask {
         if settings.is_some_and(|s| !s.uses_encoded_p3()) {
             return Err("Use an explicitly color-managed raster export for Sketch mask compositing".into());
@@ -564,7 +598,7 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
         && let Some(fonts) = fonts
         && text_operators_apply(node)
     {
-        text = write_text_operators(pdf, settings, node, fonts, layer_opacity)?;
+        text = write_text_operators(pdf, settings, node, fonts, layer_opacity, node_blend)?;
     }
     let (fill, stroke) = if text {
         (Path::default(), Path::default())
@@ -581,16 +615,35 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
     if !fill.commands.is_empty() {
         for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
             if matches!(paint.kind.as_str(), "linear" | "radial")
-                && (paint.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3)
                 && !paint.stops.is_empty()
+                && gradient_solid(settings, paint)?.is_none()
+                && (paint.color_interpolation.is_some()
+                    || pdf.in_mask
+                    || pdf.encoded_p3
+                    || paint_has_varying_alpha(settings, paint)?)
             {
-                fade::write_gradient(pdf, doc, fonts, node, paint, layer_opacity,
-                    fade::GradientClip::Fill(&fill, evenodd))?;
+                fade::write_gradient(
+                    pdf,
+                    doc,
+                    fonts,
+                    node,
+                    paint,
+                    layer_opacity,
+                    effective_blend(node_blend, paint),
+                    fade::GradientClip::Fill(&fill, evenodd),
+                )?;
                 continue;
             }
-            write_fill(pdf, settings, node, paint, layer_opacity, evenodd, |ops| {
-                write_path(ops, &fill)
-            })?;
+            write_fill(
+                pdf,
+                settings,
+                node,
+                paint,
+                layer_opacity,
+                node_blend,
+                evenodd,
+                |ops| write_path(ops, &fill),
+            )?;
         }
     }
     let clipped = node.clip && !node.children.is_empty() && !fill.commands.is_empty();
@@ -605,15 +658,23 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
         pdf.content.push_str("Q\n");
     }
     if let Some((s, band)) = border {
-        fade::write_gradient(pdf, doc, fonts, node, &s.paint, layer_opacity,
-            fade::GradientClip::Border(&band, s.width))?;
+        fade::write_gradient(
+            pdf,
+            doc,
+            fonts,
+            node,
+            &s.paint,
+            layer_opacity,
+            effective_blend(node_blend, &s.paint),
+            fade::GradientClip::Border(&band, s.width),
+        )?;
     } else if !stroke.commands.is_empty() {
         for s in node
             .strokes
             .iter()
             .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
         {
-            write_stroke(pdf, settings, node, s, &stroke, layer_opacity)?;
+            write_stroke(pdf, settings, fonts, doc, node, s, &stroke, layer_opacity, node_blend)?;
         }
     }
     Ok(())
@@ -661,6 +722,7 @@ fn write_text_operators(
     node: &Node,
     fonts: &Fonts,
     layer_opacity: f64,
+    node_blend: &str,
 ) -> Result<bool, String> {
     // Text operators embed whole font files. Host faces are runtime substitutes
     // and must not become embedded commercial fonts. Outline fallback still
@@ -709,7 +771,11 @@ fn write_text_operators(
     for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
         let (rgb, _) = color(settings, &paint.color, 1.)?;
         let alpha = coverage_alpha(settings, layer_opacity, paint)?;
-        let gs = pdf.gstate(alpha, effective_blend(node, paint))?;
+        let gs = pdf.gstate(alpha, effective_blend(node_blend, paint))?;
+        let isolated = !gs.is_empty();
+        if isolated {
+            pdf.content.push_str("q\n");
+        }
         emit_gs(&mut pdf.content, &gs);
         let _ = writeln!(
             pdf.content,
@@ -735,8 +801,33 @@ fn write_text_operators(
             );
         }
         pdf.content.push_str("ET\n");
+        if isolated {
+            pdf.content.push_str("Q\n");
+        }
     }
     Ok(true)
+}
+
+fn paint_has_varying_alpha(
+    settings: Option<ColorSettings>,
+    paint: &Paint,
+) -> Result<bool, String> {
+    if paint.stops.len() < 2 {
+        return Ok(false);
+    }
+    let mut first: Option<f32> = None;
+    for stop in &paint.stops {
+        let alpha = if settings.is_none() {
+            crate::color::unmanaged_straight(&stop.color)?[3]
+        } else {
+            color(settings, &stop.color, 1.)?.1
+        };
+        if first.is_some_and(|previous| (previous - alpha).abs() > 1e-5) {
+            return Ok(true);
+        }
+        first = Some(alpha);
+    }
+    Ok(false)
 }
 
 /// Layer opacity × paint opacity × color alpha. Gradient stops that do not
@@ -768,11 +859,21 @@ fn coverage_alpha(
     Ok((layer_opacity * paint.opacity * f64::from(paint_color_alpha(settings, paint)?)).clamp(0., 1.))
 }
 
-fn effective_blend<'a>(node: &'a Node, paint: &'a Paint) -> &'a str {
+fn effective_blend<'a>(node_blend: &'a str, paint: &'a Paint) -> &'a str {
     if paint.blend != "normal" {
         &paint.blend
     } else {
-        node.composite_blend()
+        node_blend
+    }
+}
+
+pub(super) fn pdf_blend_mode(blend: &str) -> Option<&'static str> {
+    match blend {
+        "normal" | "pass-through" => Some("Normal"),
+        "color-dodge" => Some("ColorDodge"),
+        "color-burn" => Some("ColorBurn"),
+        "soft-light" => Some("SoftLight"),
+        other => crate::sketch_masks::interval_blend(other),
     }
 }
 
@@ -785,11 +886,12 @@ fn write_fill(
     node: &Node,
     paint: &Paint,
     layer_opacity: f64,
+    node_blend: &str,
     evenodd: bool,
     ops: impl FnOnce(&mut String) -> Result<(), String>,
 ) -> Result<(), String> {
     let alpha = coverage_alpha(settings, layer_opacity, paint)?;
-    let gs = pdf.gstate(alpha, effective_blend(node, paint))?;
+    let gs = pdf.gstate(alpha, effective_blend(node_blend, paint))?;
     let clip = if evenodd { "W* n " } else { "W n " };
     match paint.kind.as_str() {
         "solid" => {
@@ -799,28 +901,20 @@ fn write_fill(
         "linear" | "radial" => match gradient_solid(settings, paint)? {
             Some(rgb) => solid(pdf, &gs, rgb, evenodd, ops),
             None => {
-                let name = pdf.shading(settings, paint, node)?;
-                emit_gs(&mut pdf.content, &gs);
+                let (name, matrix) = pdf.shading(settings, paint, node)?;
                 pdf.content.push_str("q\n");
+                emit_gs(&mut pdf.content, &gs);
                 ops(&mut pdf.content)?;
-                let _ = write!(pdf.content, "{clip}{name} sh\nQ\n");
+                let _ = write!(pdf.content, "{clip}");
+                write_transform(&mut pdf.content, matrix)?;
+                let _ = write!(pdf.content, "{name} sh\nQ\n");
                 Ok(())
             }
         },
-        "angular" | "diamond" => {
-            // No PDF shading exists for these; the first stop color is the
-            // documented v1 fallback.
-            let (rgb, _) = color(
-                settings,
-                paint
-                    .stops
-                    .first()
-                    .map(|s| s.color.as_str())
-                    .unwrap_or(paint.color.as_str()),
-                1.,
-            )?;
-            solid(pdf, &gs, rgb, evenodd, ops)
-        }
+        "angular" | "diamond" => match gradient_solid(settings, paint)? {
+            Some(rgb) => solid(pdf, &gs, rgb, evenodd, ops),
+            None => Err("Use a raster PDF to preserve angular or diamond gradients".into()),
+        },
         "mesh" => {
             let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, settings, 192, 192)?;
             let mut baked = paint.clone();
@@ -832,8 +926,8 @@ fn write_fill(
             let (name, width, height) = pdf.image(baked.image.as_deref().unwrap())?;
             let place = image_placement(&baked, node.width, node.height, width, height)
                 .concat(Transform([1., 0., 0., -1., 0., 1.]));
-            emit_gs(&mut pdf.content, &gs);
             pdf.content.push_str("q\n");
+            emit_gs(&mut pdf.content, &gs);
             ops(&mut pdf.content)?;
             let _ = write!(pdf.content, "{clip}");
             write_transform(&mut pdf.content, place)?;
@@ -849,8 +943,8 @@ fn write_fill(
             // the top lands on the smaller design-space y.
             let place = image_placement(paint, node.width, node.height, width, height)
                 .concat(Transform([1., 0., 0., -1., 0., 1.]));
-            emit_gs(&mut pdf.content, &gs);
             pdf.content.push_str("q\n");
+            emit_gs(&mut pdf.content, &gs);
             ops(&mut pdf.content)?;
             let _ = write!(pdf.content, "{clip}");
             write_transform(&mut pdf.content, place)?;
@@ -868,6 +962,10 @@ fn solid(
     evenodd: bool,
     ops: impl FnOnce(&mut String) -> Result<(), String>,
 ) -> Result<(), String> {
+    let isolated = !gs.is_empty();
+    if isolated {
+        pdf.content.push_str("q\n");
+    }
     emit_gs(&mut pdf.content, gs);
     let _ = writeln!(
         pdf.content,
@@ -878,27 +976,53 @@ fn solid(
     );
     ops(&mut pdf.content)?;
     pdf.content.push_str(if evenodd { "f*\n" } else { "f\n" });
+    if isolated {
+        pdf.content.push_str("Q\n");
+    }
     Ok(())
 }
 
 /// Center-aligned solid strokes stay true vector strokes; everything else
 /// (alignment, width profiles, markers, gradient/image paint) exports the
 /// kernel's own expanded outline geometry as a fill.
+#[allow(clippy::too_many_arguments)]
 fn write_stroke(
     pdf: &mut Pdf,
     settings: Option<ColorSettings>,
+    fonts: Option<&Fonts>,
+    doc: &Document,
     node: &Node,
     s: &Stroke,
     path: &Path,
     layer_opacity: f64,
+    node_blend: &str,
 ) -> Result<(), String> {
-    if let Some(outlines) = crate::individual_stroke::expand_node_stroke(node, s, 0.01, 0.)? {
+    let fill_outlines = |pdf: &mut Pdf, outlines: &[crate::path::Contour]| -> Result<(), String> {
         if outlines.is_empty() {
             return Ok(());
         }
-        return write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
-            write_contours(ops, &outlines)
-        });
+        if matches!(s.paint.kind.as_str(), "linear" | "radial")
+            && !s.paint.stops.is_empty()
+            && gradient_solid(settings, &s.paint)?.is_none()
+            && paint_has_varying_alpha(settings, &s.paint)?
+        {
+            return fade::write_gradient(
+                pdf,
+                doc,
+                fonts,
+                node,
+                &s.paint,
+                layer_opacity,
+                effective_blend(node_blend, &s.paint),
+                fade::GradientClip::Contours(outlines),
+            );
+        }
+        write_fill(pdf, settings, node, &s.paint, layer_opacity, node_blend, false, |ops| {
+            write_contours(ops, outlines)
+        })
+    };
+    if let Some(outlines) = crate::individual_stroke::expand_node_stroke(node, s, 0.01, 0.)? {
+        return fill_outlines(pdf, &outlines);
     }
     let solid = if s.paint.kind == "solid" {
         Some(color(settings, &s.paint.color, 1.)?.0)
@@ -912,7 +1036,12 @@ fn write_stroke(
         && let Some(rgb) = solid
     {
         let alpha = coverage_alpha(settings, layer_opacity, &s.paint)?;
-        let gs = pdf.gstate(alpha, effective_blend(node, &s.paint))?;
+        let gs = pdf.gstate(alpha, effective_blend(node_blend, &s.paint))?;
+        let dash_pattern = dash(s)?;
+        let isolated = !gs.is_empty() || dash_pattern.is_some() || (s.join == "miter" && s.miter_limit != 4.);
+        if isolated {
+            pdf.content.push_str("q\n");
+        }
         emit_gs(&mut pdf.content, &gs);
         let _ = write!(
             pdf.content,
@@ -940,7 +1069,7 @@ fn write_stroke(
             pdf.content
                 .push_str(&format!("{} M\n", num(s.miter_limit)?));
         }
-        if let Some((values, phase)) = dash(s)? {
+        if let Some((values, phase)) = dash_pattern {
             let pattern = values
                 .iter()
                 .map(|v| num(*v))
@@ -950,17 +1079,15 @@ fn write_stroke(
         }
         write_path(&mut pdf.content, path)?;
         pdf.content.push_str("S\n");
+        if isolated {
+            pdf.content.push_str("Q\n");
+        }
         return Ok(());
     }
     let lines = path.flatten(Transform::default(), 0.01)?;
     let outlines = crate::stroke::expand(&lines, s, 0.01, 0.)?;
-    if outlines.is_empty() {
-        return Ok(());
-    }
     // Expanded stroke outlines carry positive winding, so they fill nonzero.
-    write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
-        write_contours(ops, &outlines)
-    })
+    fill_outlines(pdf, &outlines)
 }
 
 /// Kernel dash strings are validated comma/space lists at document admission;
@@ -1323,22 +1450,21 @@ impl Pdf {
     /// Empty when the state is the default (opaque normal), so ordinary
     /// opaque content never allocates an ExtGState object.
     fn gstate(&mut self, alpha: f64, blend: &str) -> Result<String, String> {
-        if alpha == 1. && blend == "normal" {
+        let pdf_mode = pdf_blend_mode(blend)
+            .ok_or_else(|| format!("Use a raster PDF for unsupported PDF blend mode {blend}"))?;
+        if alpha == 1. && pdf_mode == "Normal" {
             return Ok(String::new());
         }
-        let key = (alpha.to_bits(), blend.to_owned());
+        self.blend_in_document_space = true;
+        let key = (alpha.to_bits(), pdf_mode.to_owned());
         if let Some(name) = self.gstates.get(&key) {
             return Ok(name.clone());
         }
         let name = format!("/GS{}", self.gstate_list.len());
-        // Kernel blend identifiers pass through verbatim in lower case; PDF
-        // spells its standard modes capitalized, so strict viewers read an
-        // unknown name as Normal instead of rejecting the file.
         let body = format!(
-            "<< /Type /ExtGState /ca {} /CA {} /BM /{} >>",
+            "<< /Type /ExtGState /ca {} /CA {} /BM /{pdf_mode} >>",
             num(alpha)?,
             num(alpha)?,
-            blend
         );
         let number = self.add_object(body.into_bytes());
         self.gstates.insert(key, name.clone());
@@ -1347,41 +1473,27 @@ impl Pdf {
     }
 
     /// Axial/radial shading object for one paint, deduplicated by parameters.
-    /// The shading space is the paint's unit square; /Matrix carries it into
-    /// node-local design space, which reproduces the CPU sampler's normalized
-    /// gradient parameter exactly.
+    /// Per ISO 32000-1 Table 78, `/Shading` dictionaries invoked with `sh` do
+    /// not carry `/Matrix`; the returned transform is applied via `cm` right
+    /// before `{name} sh` inside a `q ... Q` pair.
     fn shading(
         &mut self,
         settings: Option<ColorSettings>,
         paint: &Paint,
         node: &Node,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Transform), String> {
         let angle = paint.angle.to_radians();
-        let key = format!(
-            "{}|{angle:?}|{:?}|{}|{}|{}",
-            paint.kind,
-            paint.transform,
-            node.width,
-            node.height,
-            paint
-                .stops
-                .iter()
-                .map(|s| format!("{}:{:?}", s.offset, s.color))
-                .collect::<String>()
-        );
-        if let Some(name) = self.shadings.get(&key) {
-            return Ok(name.clone());
-        }
-        let stops = unique_stops(settings, paint)?;
         let scale = Transform([node.width, 0., 0., node.height, 0., 0.]);
         let (shading_type, coords, matrix) = if paint.kind == "linear" {
             match paint.transform {
                 None => {
                     // The authored angle axis passes through the normalized
-                    // center; projecting onto it is the sampler's t.
+                    // center; multiplying by `length = |cos| + |sin|` ensures
+                    // PDF's projection `dot(p - p0, u) / |u|^2` equals
+                    // `((u - 0.5) * cos + (v - 0.5) * sin) / length + 0.5`.
                     let (s, c) = angle.sin_cos();
                     let length = (c.abs() + s.abs()).max(1e-12);
-                    let (ux, uy) = (c / length, s / length);
+                    let (ux, uy) = (c * length, s * length);
                     (
                         2,
                         format!(
@@ -1405,6 +1517,21 @@ impl Pdf {
                     .map_or(scale, |transform| scale.concat(transform)),
             )
         };
+        matrix.inverse()?;
+        let key = format!(
+            "{}|{coords}|{}|{}",
+            paint.kind,
+            self.encoded_p3,
+            paint
+                .stops
+                .iter()
+                .map(|s| format!("{}:{:?}", s.offset, s.color))
+                .collect::<String>()
+        );
+        if let Some(name) = self.shadings.get(&key) {
+            return Ok((name.clone(), matrix));
+        }
+        let stops = unique_stops(settings, paint)?;
         let component = |c: f32| num(f64::from(c));
         let first = &stops[0];
         let last = &stops[stops.len() - 1];
@@ -1449,21 +1576,15 @@ impl Pdf {
                 encode.trim_end()
             )
         };
-        let matrix = matrix
-            .0
-            .iter()
-            .map(|v| num(*v))
-            .collect::<Result<Vec<_>, _>>()?
-            .join(" ");
         let space = self.working_color_space()?;
         let body = format!(
-            "<< /ShadingType {shading_type} /ColorSpace {space} /Coords [{coords}] /Function {function} /Extend [true true] /Matrix [{matrix}] >>"
+            "<< /ShadingType {shading_type} /ColorSpace {space} /Coords [{coords}] /Function {function} /Extend [true true] >>"
         );
         let number = self.add_object(body.into_bytes());
         let name = format!("/Sh{}", self.shading_list.len());
         self.shadings.insert(key, name.clone());
         self.shading_list.push((name.clone(), number));
-        Ok(name)
+        Ok((name, matrix))
     }
 
     fn image(&mut self, uri: &str) -> Result<(String, u32, u32), String> {
@@ -1775,25 +1896,35 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
         object
     };
     if bytes.starts_with(&[0xFF, 0xD8]) {
-        // JPEG bytes pass through untouched; DCTDecode is the PDF-native
-        // representation and re-encoding would be lossy.
-        let (width, height, components) = jpeg_geometry(&bytes)?;
-        let colorspace = match components {
-            1 => "/DeviceGray".to_string(),
-            3 => {
-                let profile = jpeg_icc(&bytes)?.unwrap_or(crate::export::srgb_icc_profile()?);
-                pdf.icc_color_space(&profile)?
-            }
-            4 => "/DeviceCMYK".to_string(),
-            _ => return Err("Unsupported JPEG component count".into()),
-        };
-        let body = stream(
-            format!(
-                "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {colorspace} /BitsPerComponent 8 /Filter /DCTDecode"
-            ),
-            bytes,
-        );
-        return Ok((pdf.add_object(body), width, height));
+        // JPEG bytes pass through untouched when EXIF orientation is identity;
+        // DCTDecode is PDF-native and avoids lossy re-encoding. Oriented JPEGs
+        // fall through to the orientation-normalized pixel decoder below so
+        // viewers that ignore EXIF inside DCTDecode match the CPU renderer.
+        let info = jpeg_header_info(&bytes)?;
+        if info.orientation == image::metadata::Orientation::NoTransforms {
+            let (width, height, components) = (info.width, info.height, info.components);
+            let colorspace = match components {
+                1 => "/DeviceGray".to_string(),
+                3 => {
+                    let profile = jpeg_icc(&bytes)?.unwrap_or(crate::export::srgb_icc_profile()?);
+                    pdf.icc_color_space(&profile)?
+                }
+                4 => "/DeviceCMYK".to_string(),
+                _ => return Err("Unsupported JPEG component count".into()),
+            };
+            let decode = if components == 4 && info.adobe_app14 {
+                " /Decode [1 0 1 0 1 0 1 0]"
+            } else {
+                ""
+            };
+            let body = stream(
+                format!(
+                    "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {colorspace} /BitsPerComponent 8{decode} /Filter /DCTDecode"
+                ),
+                bytes,
+            );
+            return Ok((pdf.add_object(body), width, height));
+        }
     }
     let rgba = decode_image_srgb(&bytes)?;
     let (width, height) = rgba.dimensions();
@@ -1943,14 +2074,29 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     Ok(out)
 }
 
-fn jpeg_geometry(bytes: &[u8]) -> Result<(u32, u32, u8), String> {
+struct JpegHeaderInfo {
+    width: u32,
+    height: u32,
+    components: u8,
+    orientation: image::metadata::Orientation,
+    adobe_app14: bool,
+}
+
+fn jpeg_header_info(bytes: &[u8]) -> Result<JpegHeaderInfo, String> {
+    use image::metadata::Orientation;
     let mut at = 2;
+    let mut sof: Option<(u32, u32, u8)> = None;
+    let mut orientation = Orientation::NoTransforms;
+    let mut adobe_app14 = false;
     while at + 4 <= bytes.len() {
         if bytes[at] != 0xFF {
             return Err("Malformed JPEG marker stream".into());
         }
         let marker = bytes[at + 1];
-        if marker == 0xD9 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
             at += 2;
             continue;
         }
@@ -1960,16 +2106,37 @@ fn jpeg_geometry(bytes: &[u8]) -> Result<(u32, u32, u8), String> {
             continue;
         }
         let length = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
-        let frame = (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
-        if frame && at + 10 <= bytes.len() {
-            let height = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]);
-            let width = u16::from_be_bytes([bytes[at + 7], bytes[at + 8]]);
-            let components = bytes[at + 9];
-            return Ok((u32::from(width), u32::from(height), components));
+        if length < 2 || at + 2 + length > bytes.len() {
+            return Err("Truncated JPEG marker".into());
         }
-        at += 2 + length.max(2);
+        let payload = &bytes[at + 4..at + 2 + length];
+        if marker == 0xE1 && payload.starts_with(b"Exif\0\0") {
+            let parsed = crate::image_color::exif_orientation(payload)?;
+            if parsed != Orientation::NoTransforms {
+                orientation = parsed;
+            }
+        } else if marker == 0xEE && payload.len() >= 12 && payload.starts_with(b"Adobe") {
+            adobe_app14 = true;
+        } else if sof.is_none()
+            && (0xC0..=0xCF).contains(&marker)
+            && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
+            && payload.len() >= 6
+        {
+            let height = u16::from_be_bytes([payload[1], payload[2]]);
+            let width = u16::from_be_bytes([payload[3], payload[4]]);
+            let components = payload[5];
+            sof = Some((u32::from(width), u32::from(height), components));
+        }
+        at += 2 + length;
     }
-    Err("JPEG SOF marker not found".into())
+    let (width, height, components) = sof.ok_or("JPEG SOF marker not found")?;
+    Ok(JpegHeaderInfo {
+        width,
+        height,
+        components,
+        orientation,
+        adobe_app14,
+    })
 }
 
 #[cfg(test)]
@@ -2087,8 +2254,10 @@ mod tests {
             content.contains(" c "),
             "rounded corners keep curve operators"
         );
-        // Plain shapes fill even-odd, so the gradient clips with W*.
-        assert!(content.contains("W* n /Sh0 sh"));
+        // Plain shapes fill even-odd, so the gradient clips with W* and applies
+        // its box matrix via cm before sh (never illegal /Matrix in /Shading).
+        assert!(content.contains("W* n 200 0 0 140 0 0 cm\n/Sh0 sh"), "{content}");
+        assert!(!text.contains("/Matrix ["), "ISO 32000-1 forbids /Matrix on /Shading");
         assert!(content.contains("/Sh0 sh"));
         assert!(content.contains("0.0627 0.0627 0.0627 RG"), "{content}");
         assert!(content.contains("2 w"));
@@ -2148,26 +2317,32 @@ mod tests {
     }
 
     #[test]
-    fn radial_shades_while_angular_and_diamond_fall_back_to_solid() {
+    fn radial_shades_while_angular_and_diamond_fail_closed() {
         let stops = json!([{"offset":0.,"color":"#ff0000"},{"offset":1.,"color":"#0000ff"}]);
-        let doc = document(
+        let radial = document(
             json!({
                 "r": {"id":"r","kind":"ellipse","width":90.,"height":70.,
-                      "fills":[{"kind":"radial","color":"#000000","stops":stops}]},
-                "a": {"id":"a","kind":"rectangle","width":40.,"height":30.,
-                      "transform":[1.,0.,0.,1.,0.,80.],
-                      "fills":[{"kind":"angular","color":"#000000","stops":stops}]},
-                "d": {"id":"d","kind":"rectangle","width":40.,"height":30.,
-                      "transform":[1.,0.,0.,1.,0.,120.],
-                      "fills":[{"kind":"diamond","color":"#000000","stops":stops}]}
+                      "fills":[{"kind":"radial","color":"#000000","stops":stops}]}
             }),
-            &["r", "a", "d"],
+            &["r"],
         );
-        let pdf = encode_pdf_vector(&doc, "p", 200., 200., None).unwrap();
+        let pdf = encode_pdf_vector(&radial, "p", 200., 200., None).unwrap();
         assert!(String::from_utf8_lossy(&pdf).contains("/ShadingType 3"));
+        assert!(!String::from_utf8_lossy(&pdf).contains("/Matrix ["));
         let content = content_stream(&pdf);
         assert_eq!(content.matches(" sh\n").count(), 1);
-        assert_eq!(content.matches("1 0 0 rg").count(), 2);
+        assert!(content.contains("90 0 0 70 0 0 cm\n/Sh0 sh\n"), "{content}");
+        for kind in ["angular", "diamond"] {
+            let doc = document(
+                json!({
+                    "g": {"id":"g","kind":"rectangle","width":40.,"height":30.,
+                          "fills":[{"kind":kind,"color":"#000000","stops":stops}]}
+                }),
+                &["g"],
+            );
+            let err = encode_pdf_vector(&doc, "p", 200., 200., None).unwrap_err();
+            assert!(err.contains("angular") || err.contains("diamond"), "{err}");
+        }
     }
 
     #[test]
@@ -2595,5 +2770,200 @@ mod tests {
         assert!((red.height - 100.0).abs() < 1e-3, "height={}", red.height);
         assert!(red.transform.0[4].abs() < 1e-3, "tx={}", red.transform.0[4]);
         assert!(red.transform.0[5].abs() < 1e-3, "ty={}", red.transform.0[5]);
+    }
+
+    #[test]
+    fn angle_45_linear_gradient_avoids_compression_and_matrix_in_shading() {
+        let doc = document(
+            json!({
+                "r": {"id":"r","kind":"rectangle","width":200.,"height":100.,
+                      "fills":[{"kind":"linear","color":"#000000","angle":45.,
+                                "stops":[{"offset":0.,"color":"#ff0000"},{"offset":1.,"color":"#0000ff"}]}]}
+            }),
+            &["r"],
+        );
+        let pdf = encode_pdf_vector(&doc, "p", 200., 100., None).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Coords [0 0 1 1]"), "{text}");
+        assert!(!text.contains("/Coords [0.25 0.25 0.75 0.75]"), "{text}");
+        assert!(!text.contains("/Matrix ["), "ISO 32000-1 forbids /Matrix on /Shading");
+        let content = content_stream(&pdf);
+        assert!(content.contains("200 0 0 100 0 0 cm\n/Sh0 sh\n"), "{content}");
+    }
+
+    #[test]
+    fn varying_alpha_srgb_gradient_uses_smask_and_mixed_premultiplied_fails_closed() {
+        let fade = document(
+            json!({
+                "r": {"id":"r","kind":"rectangle","width":100.,"height":50.,
+                      "fills":[{"kind":"linear","color":"#000000","angle":0.,
+                                "stops":[
+                                    {"offset":0.,"color":"#ff0000"},
+                                    {"offset":1.,"color":"color(srgb 0 0 1 / 0)"}
+                                ]}]}
+            }),
+            &["r"],
+        );
+        let pdf = encode_pdf_vector(&fade, "p", 100., 50., None).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/SMask << /S /Luminosity"), "{text}");
+        // Zero-alpha endpoint must retain red color instead of darkening to black [0 0 0].
+        assert!(text.contains("/C0 [1 0 0] /C1 [1 0 0]"), "{text}");
+        assert!(!text.contains("/C1 [0 0 0]"), "{text}");
+
+        let mixed = document(
+            json!({
+                "r": {"id":"r","kind":"rectangle","width":100.,"height":50.,
+                      "fills":[{"kind":"linear","color":"#000000","angle":0.,
+                                "stops":[
+                                    {"offset":0.,"color":"#ff0000"},
+                                    {"offset":1.,"color":"color(srgb 0 0 1 / 0.5)"}
+                                ]}]}
+            }),
+            &["r"],
+        );
+        let err = encode_pdf_vector(&mixed, "p", 100., 50., None).unwrap_err();
+        assert!(err.contains("premultiplied") || err.contains("raster PDF"), "{err}");
+    }
+
+    #[test]
+    fn opacity_and_blend_state_do_not_leak_and_emit_iso_blend_modes() {
+        let doc = document(
+            json!({
+                "frame": {
+                    "id":"frame","kind":"frame","width":100.,"height":100.,
+                    "fills":[{"kind":"solid","color":"#ff0000","opacity":0.25}],
+                    "children":["child"]
+                },
+                "child": {
+                    "id":"child","kind":"rectangle","width":50.,"height":50.,
+                    "fills":[{"kind":"solid","color":"#0000ff"}]
+                },
+                "b1": {
+                    "id":"b1","kind":"rectangle","width":40.,"height":40.,"blend":"multiply",
+                    "fills":[{"kind":"solid","color":"#00ff00","blend":"screen"}]
+                },
+                "b2": {
+                    "id":"b2","kind":"rectangle","width":40.,"height":40.,"blend":"color-dodge",
+                    "fills":[{"kind":"solid","color":"#ff00ff"}]
+                }
+            }),
+            &["frame", "b1", "b2"],
+        );
+        let pdf = encode_pdf_vector(&doc, "p", 120., 120., None).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        let content = content_stream(&pdf);
+        // Frame's /GS0 (/ca 0.25) must be closed by Q before child's opaque blue fill.
+        let gs_at = content.find("/GS0 gs").expect(&content);
+        let close_at = content[gs_at..].find("Q\n").expect(&content) + gs_at;
+        let blue_at = content.find("0 0 1 rg").expect(&content);
+        assert!(blue_at > close_at, "parent fill /ca leaked to child:\n{content}");
+        // ISO 32000-1 PascalCase blend names + page transparency group + dual node/fill blend.
+        assert!(text.contains("/BM /Multiply"), "{text}");
+        assert!(text.contains("/BM /Screen"), "{text}");
+        assert!(text.contains("/BM /ColorDodge"), "{text}");
+        assert!(!text.contains("/BM /multiply") && !text.contains("/BM /color-dodge"), "{text}");
+        assert!(text.contains("/Group << /S /Transparency"), "{text}");
+        assert_eq!(content.matches('q').count(), content.matches('Q').count());
+
+        let unsupported = document(
+            json!({
+                "u": {"id":"u","kind":"rectangle","width":20.,"height":20.,"blend":"linear-burn",
+                      "fills":[{"kind":"solid","color":"#ff0000"}]}
+            }),
+            &["u"],
+        );
+        assert!(encode_pdf_vector(&unsupported, "p", 40., 40., None).is_err());
+    }
+
+    #[test]
+    fn oriented_jpeg_normalizes_pixels_and_adobe_cmyk_jpeg_emits_inverted_decode() {
+        use base64::Engine as _;
+        // Encode a 40x20 JPEG (left half red, right half blue) and splice an APP1 EXIF Orientation=6 tag.
+        let mut rgb = vec![0u8; 40 * 20 * 3];
+        for y in 0..20 {
+            for x in 0..40 {
+                let i = (y * 40 + x) * 3;
+                if x < 20 {
+                    rgb[i] = 255;
+                } else {
+                    rgb[i + 2] = 255;
+                }
+            }
+        }
+        let mut base_jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut base_jpeg, 95)
+            .encode(&rgb, 40, 20, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        // Minimal little-endian EXIF with 1 IFD entry: tag 0x0112 (Orientation), type 3 (SHORT), count 1, value 6.
+        let exif: [u8; 32] = [
+            b'E', b'x', b'i', b'f', 0, 0, // header
+            b'I', b'I', 0x2a, 0x00, 8, 0, 0, 0, // TIFF header, IFD0 at offset 8
+            1, 0, // 1 entry
+            0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, // Orientation = 6
+            0, 0, 0, 0, // next IFD = 0
+        ];
+        let mut oriented = Vec::new();
+        oriented.extend_from_slice(&base_jpeg[..2]); // SOI
+        oriented.extend_from_slice(&[0xFF, 0xE1]);
+        oriented.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        oriented.extend_from_slice(&exif);
+        oriented.extend_from_slice(&base_jpeg[2..]);
+
+        let info = jpeg_header_info(&oriented).unwrap();
+        assert_eq!((info.width, info.height, info.components), (40, 20, 3));
+        assert_eq!(info.orientation, image::metadata::Orientation::Rotate90);
+
+        let uri = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&oriented)
+        );
+        let doc = document(
+            json!({
+                "img": {"id":"img","kind":"rectangle","width":20.,"height":40.,
+                        "fills":[{"kind":"image","color":"#000000","fit":"stretch","image":uri}]}
+            }),
+            &["img"],
+        );
+        let pdf = encode_pdf_vector(&doc, "p", 40., 40., None).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        // Orientation=6 swaps 40x20 -> 20x40 and decodes via FlateDecode instead of raw rotated DCTDecode.
+        assert!(text.contains("/Width 20 /Height 40"), "{text}");
+        assert!(text.contains("/Filter /FlateDecode"), "{text}");
+        assert!(!text.contains("/Filter /DCTDecode"), "{text}");
+
+        // Synthetic 4-component SOF0 + Adobe APP14 CMYK/YCCK marker check.
+        let mut cmyk_jpeg: Vec<u8> = vec![0xFF, 0xD8];
+        // APP14 "Adobe" (12 payload bytes + 2 length = 14)
+        cmyk_jpeg.extend_from_slice(&[
+            0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, 2,
+        ]);
+        // SOF0: 8-bit, height=2, width=3, 4 components
+        cmyk_jpeg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x14, 8, 0, 2, 0, 3, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0,
+        ]);
+        cmyk_jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        let cmyk_info = jpeg_header_info(&cmyk_jpeg).unwrap();
+        assert_eq!((cmyk_info.width, cmyk_info.height, cmyk_info.components), (3, 2, 4));
+        assert!(cmyk_info.adobe_app14);
+        let cmyk_uri = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&cmyk_jpeg)
+        );
+        let cmyk_doc = document(
+            json!({
+                "img": {"id":"img","kind":"rectangle","width":30.,"height":20.,
+                        "fills":[{"kind":"image","color":"#000000","fit":"stretch","image":cmyk_uri}]}
+            }),
+            &["img"],
+        );
+        let cmyk_pdf = encode_pdf_vector(&cmyk_doc, "p", 40., 40., None).unwrap();
+        let cmyk_text = String::from_utf8_lossy(&cmyk_pdf);
+        assert!(cmyk_text.contains("/ColorSpace /DeviceCMYK"), "{cmyk_text}");
+        assert!(cmyk_text.contains("/Decode [1 0 1 0 1 0 1 0]"), "{cmyk_text}");
     }
 }

@@ -8,9 +8,13 @@ import { screenToWorld, type CanvasSize } from './canvas-camera'
 export type DecodedImportImage = { uri: string; width: number; height: number }
 export class StaleImageImport extends Error { constructor() { super('图片导入期间画布已变化，请重新导入'); this.name = 'StaleImageImport' } }
 export type DecodeImportImage = (file: File) => Promise<DecodedImportImage>
-export async function readImportImage(file: File, diagnostic?: ImportDiagnostic): Promise<DecodedImportImage> {
+export async function readImportImage(
+  file: File,
+  diagnostic?: ImportDiagnostic,
+  colorManagement?: Editor['state']['doc']['colorManagement'],
+): Promise<DecodedImportImage> {
   diagnostic?.stage(ImportStage.read)
-  const image = await imageData(file)
+  const image = await imageData(file, undefined, colorManagement)
   diagnostic?.stage(ImportStage.decode)
   return { uri: image.data, width: image.width, height: image.height }
 }
@@ -52,7 +56,7 @@ export async function appendImageFiles(editor: Editor, files: File[], anchor: Po
     activeIndex = index
     const file = files[index], diagnostic = diagnostics[index]
     diagnostic?.stage(ImportStage.decode)
-    const { uri, width, height } = await (decode === readImportImage ? readImportImage(file, diagnostic) : decode(file))
+    const { uri, width, height } = await (decode === readImportImage ? readImportImage(file, diagnostic, document.colorManagement) : decode(file))
     assertCurrent()
     images.push({ uri, width, height })
   }

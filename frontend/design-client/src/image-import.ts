@@ -31,15 +31,24 @@ export function rasterMimeFromName(name: string): string | null {
   return extension ? EXTENSION_MIME[extension] ?? null : null
 }
 
+export type RasterAdmissionColorSettings = {
+  readonly documentSpace: string
+  readonly compositingSpace?: string | null
+  readonly referenceWhiteNits?: number
+  readonly peakLuminanceNits?: number
+}
+
 /** Preserve the original encoded asset. Import admission must never silently
  * resize, canvas-reencode, remove color metadata or introduce a lossy format.
- * PNG, JPEG and WebP dimensions use the browser decoder. GIF and TIFF
- * dimensions use the Rust/WASM decoder: an animated GIF contributes only its
- * first frame, and a TIFF must be one classic page. The original data URI is
- * retained byte-for-byte. Resource limits are explicit errors, not quality modes. */
+ * Real PNG, JPEG, WebP, GIF and TIFF containers are validated through the
+ * Rust/WASM kernel decoder so unsupported ICC profiles, bit depths, or EXIF
+ * headers fail closed before committing to the document. The original data URI
+ * is retained byte-for-byte. Resource limits are explicit errors, not quality
+ * modes. */
 export async function imageData(
   file: File,
   maxPixels = 16_777_216,
+  colorManagement?: RasterAdmissionColorSettings | null,
 ): Promise<{ data: string; width: number; height: number; resized?: boolean; animation?: 'first-frame' }> {
   if (!Number.isSafeInteger(maxPixels) || maxPixels < 1 || maxPixels > 16_777_216)
     throw new Error('无效的图片像素预算')
@@ -52,7 +61,15 @@ export async function imageData(
   if (raw.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
   const data = canonicalDataUrl(raw, mime)
   if (data.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
-  const size = TRUSTED_MIME.has(mime) ? await trustedRasterSize(data) : await browserSize(data)
+  let size: { width: number; height: number }
+  if (TRUSTED_MIME.has(mime)) {
+    size = await trustedRasterSize(data, colorManagement)
+  } else {
+    size = await browserSize(data)
+    if (hasKnownStillRasterMagic(data)) {
+      size = await trustedRasterSize(data, colorManagement)
+    }
+  }
   const { width, height } = size
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
     throw new Error('图片尺寸无效')
@@ -61,6 +78,49 @@ export async function imageData(
   return mime === 'image/gif'
     ? { data, width, height, animation: 'first-frame' }
     : { data, width, height }
+}
+
+/** True when the base64 payload begins with a real PNG, JPEG, or WebP file signature. */
+export function hasKnownStillRasterMagic(data: string): boolean {
+  const comma = data.indexOf(',')
+  if (comma < 0) return false
+  const head = data.slice(comma + 1, comma + 25).replace(/\s+/g, '')
+  const usable = head.length - (head.length % 4)
+  if (usable < 4) return false
+  try {
+    const raw = atob(head.slice(0, usable))
+    if (raw.length >= 2 && raw.charCodeAt(0) === 0xff && raw.charCodeAt(1) === 0xd8) return true
+    if (
+      raw.length >= 8 &&
+      raw.charCodeAt(0) === 0x89 &&
+      raw.charCodeAt(1) === 0x50 &&
+      raw.charCodeAt(2) === 0x4e &&
+      raw.charCodeAt(3) === 0x47 &&
+      raw.charCodeAt(4) === 0x0d &&
+      raw.charCodeAt(5) === 0x0a &&
+      raw.charCodeAt(6) === 0x1a &&
+      raw.charCodeAt(7) === 0x0a
+    ) {
+      return true
+    }
+    if (
+      raw.length >= 12 &&
+      raw.slice(0, 4) === 'RIFF' &&
+      raw.slice(8, 12) === 'WEBP'
+    ) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export async function admitRasterDataUrl(
+  data: string,
+  colorManagement?: RasterAdmissionColorSettings | null,
+): Promise<{ width: number; height: number }> {
+  return trustedRasterSize(data, colorManagement)
 }
 
 function declaredMime(file: File): string | null {
@@ -101,10 +161,25 @@ async function browserSize(data: string): Promise<{ width: number; height: numbe
   return { width: image.naturalWidth, height: image.naturalHeight }
 }
 
-async function trustedRasterSize(data: string): Promise<{ width: number; height: number }> {
+async function trustedRasterSize(
+  data: string,
+  colorManagement?: RasterAdmissionColorSettings | null,
+): Promise<{ width: number; height: number }> {
   const { VectorEngine } = await import('./generated/design-kernel/design_kernel.js')
   const engine = new VectorEngine()
   try {
+    if (colorManagement) {
+      engine.load_document(
+        JSON.stringify({
+          schemaVersion: 4,
+          id: 'raster-admission',
+          name: 'raster-admission',
+          colorManagement,
+          pages: [{ id: 'p', name: 'p', background: '#ffffff', children: [] }],
+          nodes: {},
+        }),
+      )
+    }
     const info = JSON.parse(engine.image_info(data)) as unknown
     if (!Array.isArray(info) || info.length < 2) throw new Error('图片尺寸无效')
     const width = info[0], height = info[1]

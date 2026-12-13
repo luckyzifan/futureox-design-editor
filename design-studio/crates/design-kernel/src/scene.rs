@@ -1267,7 +1267,25 @@ impl Node {
                 .filter_map(|e| e.zoom_blur)
                 .map(|z| {
                     if z.amount > 0. {
-                        3. * z.amount * scale + 2.
+                        let near = 0.98_f64
+                            .powf(z.amount)
+                            .min((-z.amount / 50.).exp())
+                            .max(1e-6);
+                        let factor = (1. / near - 1.).min(16.);
+                        let cx = z.center[0] * self.width;
+                        let cy = z.center[1] * self.height;
+                        let max_dist = [
+                            (0. - cx).hypot(0. - cy),
+                            (self.width - cx).hypot(0. - cy),
+                            (0. - cx).hypot(self.height - cy),
+                            (self.width - cx).hypot(self.height - cy),
+                        ]
+                        .into_iter()
+                        .filter(|v| v.is_finite())
+                        .fold(0_f64, f64::max);
+                        let geometric = (max_dist * factor * scale).min(2048.);
+                        let legacy = 3. * z.amount * scale;
+                        geometric.max(legacy) + 2.
                     } else {
                         0.
                     }
@@ -1333,9 +1351,7 @@ impl Node {
             return false;
         }
         effect.shadow_knockout
-            || (!self.clip
-                && effect.show_shadow_behind_node == Some(false)
-                && self.has_visible_fill())
+            || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
 
     pub(crate) fn has_blended_outer_shadow(&self) -> bool {

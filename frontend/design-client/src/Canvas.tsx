@@ -5150,7 +5150,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       }
       for (const file of e.dataTransfer.files) {
         if (!current()) return
-        const image = await imageData(file, maxPixels)
+        const image = await imageData(file, maxPixels, editor.state?.doc?.colorManagement)
         if (!current()) return
         if (image.resized)
           editor.notify(`图片超过 ${Math.floor(maxPixels / 1e4)} 万像素预算，已降采样至 ${image.width}×${image.height}`)

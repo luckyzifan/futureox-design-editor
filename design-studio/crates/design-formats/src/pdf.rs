@@ -6,6 +6,7 @@ use std::rc::Rc;
 pub const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 pub const SCENE_LIMIT: f64 = 1e7;
 const MAX_XREF_ENTRIES: u64 = 1 << 20;
+const MAX_PARSE_DEPTH: usize = 128;
 
 fn header_offset(bytes: &[u8]) -> Option<usize> {
     let scan = &bytes[..bytes.len().min(1024)];
@@ -265,6 +266,12 @@ impl<'a> Parser<'a> {
         Ok(digits.chunks(2).map(|p| p[0] * 16 + p[1]).collect())
     }
     fn parse_object(&mut self) -> Result<Obj, String> {
+        self.parse_object_depth(0)
+    }
+    fn parse_object_depth(&mut self, depth: usize) -> Result<Obj, String> {
+        if depth > MAX_PARSE_DEPTH {
+            return Err("pdf nesting too deep".into());
+        }
         self.skip_ws();
         match self.byte() {
             None => Err("unexpected end of pdf data".into()),
@@ -280,7 +287,7 @@ impl<'a> Parser<'a> {
                     if self.eof() {
                         return Err("unterminated pdf array".into());
                     }
-                    items.push(self.parse_value()?);
+                    items.push(self.parse_value_depth(depth + 1)?);
                 }
                 Ok(Obj::Array(items))
             }
@@ -300,7 +307,7 @@ impl<'a> Parser<'a> {
                         return Err("pdf dictionary keys must be names".into());
                     }
                     let key = self.name()?;
-                    let value = self.parse_value()?;
+                    let value = self.parse_value_depth(depth + 1)?;
                     pairs.push((key, value));
                 }
                 Ok(Obj::Dict(pairs))
@@ -321,14 +328,14 @@ impl<'a> Parser<'a> {
         }
     }
     /// Dictionary/array value: a direct object, or `num gen R` indirect ref.
-    fn parse_value(&mut self) -> Result<Obj, String> {
-        let first = self.parse_object()?;
+    fn parse_value_depth(&mut self, depth: usize) -> Result<Obj, String> {
+        let first = self.parse_object_depth(depth)?;
         if let Obj::Num(n) = first
             && (0.0..=u32::MAX as f64).contains(&n)
             && n.fract() == 0.
         {
             let save = self.p;
-            if let Ok(Obj::Num(g)) = self.parse_object()
+            if let Ok(Obj::Num(g)) = self.parse_object_depth(depth)
                 && (0.0..=u32::MAX as f64).contains(&g)
                 && g.fract() == 0.
                 && {
@@ -414,7 +421,15 @@ impl<'a> PdfFile<'a> {
         let mut parser = Parser::new(bytes);
         parser.p = marker + 9;
         parser.skip_ws();
-        let start = parser.number()? as u64;
+        let start_num = parser.number()?;
+        if !start_num.is_finite()
+            || start_num < 0.
+            || start_num.fract() != 0.
+            || start_num > usize::MAX as f64
+        {
+            return Err("pdf xref offset out of range".into());
+        }
+        let start = start_num as u64;
 
         let mut file = PdfFile {
             bytes,
@@ -454,12 +469,13 @@ impl<'a> PdfFile<'a> {
     }
 
     fn load_xref(&mut self, offset: u64) -> Result<Obj, String> {
-        if offset as usize >= self.bytes.len() {
-            return Err("pdf xref offset out of range".into());
-        }
+        let off = usize::try_from(offset)
+            .ok()
+            .filter(|&o| o < self.bytes.len())
+            .ok_or("pdf xref offset out of range")?;
         let bytes = self.bytes;
         let mut parser = Parser::new(bytes);
-        parser.p = offset as usize;
+        parser.p = off;
         parser.skip_ws();
         match parser.byte() {
             Some(b'x') => {
@@ -494,8 +510,17 @@ impl<'a> PdfFile<'a> {
                     let first = parser.number()?;
                     parser.skip_ws();
                     let count = parser.number()?;
-                    if first < 0. || count < 0. {
+                    if !first.is_finite()
+                        || !count.is_finite()
+                        || first < 0.
+                        || count < 0.
+                        || first.fract() != 0.
+                        || count.fract() != 0.
+                    {
                         return Err("malformed pdf xref subsection".into());
+                    }
+                    if count > MAX_XREF_ENTRIES as f64 {
+                        return Err("pdf xref entry budget exceeded".into());
                     }
                     for i in 0..count as u64 {
                         parser.skip_ws();
@@ -510,8 +535,12 @@ impl<'a> PdfFile<'a> {
                         match parser.byte() {
                             Some(b'n') => {
                                 parser.p += 1;
-                                let key = first as u64 + i;
-                                if off >= 0. && key <= u32::MAX as u64 {
+                                if let Some(key) = (first as u64).checked_add(i)
+                                    && off.is_finite()
+                                    && off >= 0.
+                                    && off.fract() == 0.
+                                    && key <= u32::MAX as u64
+                                {
                                     self.entries
                                         .entry(key as u32)
                                         .or_insert(Entry::Offset(off as u64));
@@ -541,7 +570,10 @@ impl<'a> PdfFile<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        let row: usize = widths.iter().sum();
+        let row: usize = widths
+            .iter()
+            .try_fold(0usize, |acc, &w| acc.checked_add(w))
+            .ok_or("malformed pdf xref stream widths")?;
         if widths.len() != 3 || widths.iter().any(|w| *w > 8) || row == 0 {
             return Err("malformed pdf xref stream widths".into());
         }
@@ -569,14 +601,17 @@ impl<'a> PdfFile<'a> {
             }
             let first = chunk[0].max(0) as u64;
             for i in 0..chunk[1].max(0) as u64 {
-                if pos + row > decoded.len() {
+                let Some(next_pos) = pos.checked_add(row) else {
+                    return Err("truncated pdf xref stream".into());
+                };
+                if next_pos > decoded.len() {
                     return Err("truncated pdf xref stream".into());
                 }
                 seen += 1;
                 if seen > MAX_XREF_ENTRIES {
                     return Err("pdf xref entry budget exceeded".into());
                 }
-                let entry = &decoded[pos..pos + row];
+                let entry = &decoded[pos..next_pos];
                 let kind = if widths[0] > 0 {
                     read_field(entry, 0, widths[0])
                 } else {
@@ -584,8 +619,9 @@ impl<'a> PdfFile<'a> {
                 };
                 let field1 = read_field(entry, widths[0], widths[1]);
                 let field2 = read_field(entry, widths[0] + widths[1], widths[2]);
-                let key = first + i;
-                if key <= u32::MAX as u64 {
+                if let Some(key) = first.checked_add(i)
+                    && key <= u32::MAX as u64
+                {
                     match kind {
                         1 => {
                             self.entries
@@ -601,7 +637,7 @@ impl<'a> PdfFile<'a> {
                         _ => {}
                     }
                 }
-                pos += row;
+                pos = next_pos;
             }
         }
         Ok(dict)
@@ -610,11 +646,12 @@ impl<'a> PdfFile<'a> {
     /// Read `num gen obj` at a byte offset; stream payloads are kept raw.
     fn parse_indirect(&mut self, offset: u64) -> Result<(u32, PdfObject), String> {
         let bytes = self.bytes;
-        if offset as usize >= bytes.len() {
-            return Err("pdf object offset out of range".into());
-        }
+        let off = usize::try_from(offset)
+            .ok()
+            .filter(|&o| o < bytes.len())
+            .ok_or("pdf object offset out of range")?;
         let mut parser = Parser::new(bytes);
-        parser.p = offset as usize;
+        parser.p = off;
         parser.skip_ws();
         let num = parser.number()?;
         parser.skip_ws();
@@ -642,22 +679,29 @@ impl<'a> PdfFile<'a> {
                 Some(v) => Some(self.resolve_length(v)?),
                 None => None,
             };
-            let end = match length {
-                Some(len) if start + len <= bytes.len() && stream_ends_at(bytes, start + len) => {
-                    start + len
+            let (mut data_end, exact_length) =
+                match length.and_then(|len| start.checked_add(len)) {
+                    Some(end) if end <= bytes.len() && stream_ends_at(bytes, end) => (end, true),
+                    _ => {
+                        let end = bytes[start..]
+                            .windows(9)
+                            .position(|w| w == b"endstream")
+                            .map(|i| start + i)
+                            .ok_or("pdf stream missing endstream")?;
+                        (end, false)
+                    }
+                };
+            // Only trim the EOL immediately before `endstream` when falling
+            // back to scanning; an exact `/Length` match defines the exact
+            // byte payload (ISO 32000-1 §7.3.8.1), which may legitimately end
+            // in 0x0A or 0x0D (e.g., zlib Adler-32 checksum bytes).
+            if !exact_length {
+                if data_end > start && bytes[data_end - 1] == b'\n' {
+                    data_end -= 1;
                 }
-                _ => bytes[start..]
-                    .windows(9)
-                    .position(|w| w == b"endstream")
-                    .map(|i| start + i)
-                    .ok_or("pdf stream missing endstream")?,
-            };
-            let mut data_end = end;
-            if data_end > start && bytes[data_end - 1] == b'\n' {
-                data_end -= 1;
-            }
-            if data_end > start && bytes[data_end - 1] == b'\r' {
-                data_end -= 1;
+                if data_end > start && bytes[data_end - 1] == b'\r' {
+                    data_end -= 1;
+                }
             }
             PdfObject::Stream {
                 dict: body,
@@ -673,8 +717,7 @@ impl<'a> PdfFile<'a> {
         let resolved = self.resolve(value)?;
         resolved
             .integer()
-            .filter(|v| *v >= 0)
-            .map(|v| v as usize)
+            .and_then(|v| usize::try_from(v).ok())
             .ok_or_else(|| "malformed pdf stream length".into())
     }
 
@@ -710,28 +753,41 @@ impl<'a> PdfFile<'a> {
         let count = dict
             .get("N")
             .and_then(Obj::integer)
-            .filter(|v| *v >= 0)
-            .ok_or("pdf object stream missing /N")? as usize;
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or("pdf object stream missing /N")?;
+        if count as u64 > MAX_XREF_ENTRIES {
+            return Err("pdf object stream entry budget exceeded".into());
+        }
         let first = dict
             .get("First")
             .and_then(Obj::integer)
-            .filter(|v| *v >= 0)
-            .ok_or("pdf object stream missing /First")? as usize;
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or("pdf object stream missing /First")?;
         let mut parser = Parser::new(data);
         let mut found = None;
         for member in 0..count {
+            parser.skip_ws();
             let num = parser.number()?;
             parser.skip_ws();
             let off = parser.number()?;
-            if member as u32 == index && num.fract() == 0. && num >= 0. {
+            if member as u32 == index
+                && num.is_finite()
+                && num.fract() == 0.
+                && num >= 0.
+                && off.is_finite()
+                && off.fract() == 0.
+                && off >= 0.
+                && off <= usize::MAX as f64
+            {
                 found = Some(off as usize);
             }
         }
         let off = found.ok_or("pdf object stream index out of range")?;
-        if first + off > data.len() {
-            return Err("pdf object stream member out of range".into());
-        }
-        parser.p = first + off;
+        let pos = first
+            .checked_add(off)
+            .filter(|&pos| pos <= data.len())
+            .ok_or("pdf object stream member out of range")?;
+        parser.p = pos;
         let object = parser.parse_object()?;
         Ok(Rc::new(PdfObject::Plain(object)))
     }
@@ -940,12 +996,19 @@ fn png_unpredict(
     bpc: usize,
     columns: usize,
 ) -> Result<Vec<u8>, String> {
-    let bpp = (colors * bpc).div_ceil(8);
-    let row_len = 1 + columns * bpp;
+    let bpp = colors
+        .checked_mul(bpc)
+        .ok_or("malformed predicted pdf stream")?
+        .div_ceil(8);
+    let width = columns
+        .checked_mul(bpp)
+        .ok_or("malformed predicted pdf stream")?;
+    let row_len = width
+        .checked_add(1)
+        .ok_or("malformed predicted pdf stream")?;
     if bpp == 0 || data.is_empty() || !data.len().is_multiple_of(row_len) {
         return Err("malformed predicted pdf stream".into());
     }
-    let width = columns * bpp;
     let mut out = Vec::with_capacity(data.len() - data.len() / row_len);
     for row in data.chunks_exact(row_len) {
         let filter = row[0];
@@ -1028,5 +1091,104 @@ impl PdfFile<'_> {
             return Err("pdf has no pages".into());
         }
         Ok(specs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_single_stream_pdf(stream_dict: &str, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(out.len());
+            let id = offsets.len() - 1;
+            out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        };
+        push_obj(b"<< /Type /Catalog /Pages 2 0 R >>");
+        push_obj(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        push_obj(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+        let mut stream = Vec::new();
+        stream.extend_from_slice(
+            format!("<< /Length {} {stream_dict} >>\nstream\n", payload.len()).as_bytes(),
+        );
+        stream.extend_from_slice(payload);
+        stream.extend_from_slice(b"\nendstream");
+        push_obj(&stream);
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len())
+                .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn exact_length_flate_stream_ending_in_lf_or_cr_is_not_truncated() {
+        for target_tail in [b'\n', b'\r'] {
+            // Adding '!' (0x21, odd -> coprime to 256) steps Adler-32's final byte through all 256 values.
+            let mut found = None;
+            let mut text = String::from("0 0 10 10 re f % ");
+            for _ in 0..512 {
+                let compressed = miniz_oxide::deflate::compress_to_vec_zlib(text.as_bytes(), 6);
+                if compressed.last() == Some(&target_tail) {
+                    found = Some((text.clone(), compressed));
+                    break;
+                }
+                text.push('!');
+            }
+            let (expected, compressed) = found.expect("zlib stream ending in target byte");
+            let pdf = build_single_stream_pdf("/Filter /FlateDecode", &compressed);
+            let mut file = PdfFile::new(&pdf).unwrap();
+            let decoded = file.decoded_stream(4).unwrap();
+            assert_eq!(decoded.1.as_slice(), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn deeply_nested_arrays_fail_closed_without_stack_overflow() {
+        let mut nested = vec![b'['; 10_000];
+        nested.extend(std::iter::repeat_n(b']', 10_000));
+        let mut parser = Parser::new(&nested);
+        let err = parser.next_token().unwrap_err();
+        assert!(err.contains("nesting too deep"), "{err}");
+    }
+
+    #[test]
+    fn overflowed_stream_length_and_object_stream_offsets_fail_closed() {
+        // An object stream with huge First + offset must fail cleanly without panicking.
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.5\n");
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(out.len());
+            let id = offsets.len() - 1;
+            out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        };
+        push_obj(b"<< /Type /Catalog /Pages 2 0 R >>");
+        push_obj(b"<< /Type /Pages /Kids [] /Count 0 >>");
+        let objstm = b"<< /Type /ObjStm /N 1 /First 9007199254740990 /Length 4 >>\nstream\n4 99\nendstream";
+        push_obj(objstm);
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len())
+                .as_bytes(),
+        );
+        let mut file = PdfFile::new(&out).unwrap();
+        assert!(file.object_in_stream(3, 0).is_err());
     }
 }

@@ -411,8 +411,8 @@ fn apply_noise_surface(
     if let Some(np) = &fx.noise {
         let primary = crate::color::pixel(color_management, &fx.color, fx.opacity as f32)?;
         let secondary = match np.secondary_color.as_deref() {
-            Some(sc) => crate::color::pixel(color_management, sc, 1.)?,
-            None => Pixel::rgba(1., 1., 1., 1.),
+            Some(sc) => crate::color::pixel(color_management, sc, fx.opacity as f32)?,
+            None => Pixel::rgba(1., 1., 1., (fx.opacity as f32).clamp(0., 1.)),
         };
         let seed = np.seed.unwrap_or(7);
         let sx = np.noise_size[0].max(0.001);
@@ -7889,10 +7889,18 @@ impl Painter<'_> {
         }
         drop(fill);
         let inverse = prepared.matrix.inverse_composed(rect)?;
-        let blurred = self.blur_filter(radius).apply(&sharp)?;
-        effects::gradient_blur_composite(&mut sharp, &blurred, &inverse, gradient);
-        sharp.quantize_rgba8();
-        drop(blurred);
+        let mut sharp = self.mix_background_endpoints(
+            &sharp,
+            effect.radius,
+            gradient,
+            prepared.matrix.max_scale(),
+            inverse,
+            Point::default(),
+            false,
+        )?;
+        if self.compatible {
+            sharp.quantize_rgba8();
+        }
         for (sample, target) in targets.iter_mut().enumerate() {
             let region = rect.intersect(target.rect);
             for y in region.y..region.bottom() {
@@ -9843,6 +9851,7 @@ impl Painter<'_> {
         // Later drop shadows sample the content from before any shadow in this
         // chain. They stack underneath; they do not blur the previous shadow.
         let mut shadow_basis = planes.clone();
+        let mut silhouette_blurred = false;
         let separate_outer_shadows = n.has_blended_outer_shadow();
         let mut under_shadows: Vec<([Arc<Surface>; 4], String)> = Vec::new();
         for fx in n
@@ -9969,49 +9978,65 @@ impl Painter<'_> {
                 let out = Arc::new(filter(&resolved, false)?);
                 planes = std::array::from_fn(|_| out.clone());
                 shadow_basis = planes.clone();
+                silhouette_blurred = true;
                 if let Some(mask) = coverage {
                     let value = Arc::new(filter(&self.resolve_effect_planes(mask)?, true)?);
                     *mask = std::array::from_fn(|_| value.clone());
                 }
             } else if fx.kind == "blur" {
                 let resolved = self.resolve_effect_planes(&planes)?;
-                let authored_radius = fx.blur_radius() * scale;
-                let device_blur = effects::DeviceLayerBlur::for_node(
-                    n, self.profile, self.compatible && fx.gradient_blur.is_none()
-                        && self.doc.color_management.is_none(),
-                );
-                let tent_radius = device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
-                let blur_filter = self.blur_filter(tent_radius);
-                let compatible = self.compatible;
-                let filter = |mut source: Surface, is_mask: bool,
-                              fixes: &mut Vec<crate::fidelity::FalseHalfFix>| -> Result<Surface, String> {
-                    if let Some(g) = &fx.gradient_blur {
-                        let blurred = blur_filter.apply(&source)?;
-                        let inverse = m.inverse_composed(source.rect)?;
-                        effects::gradient_blur_composite(&mut source, &blurred, &inverse, g);
-                        if compatible {
-                            source.quantize_rgba8();
-                        }
-                        Ok(source)
-                    } else if is_mask {
-                        blur_filter.apply(&source)
-                    } else if let Some(plan) = device_blur {
-                        plan.apply(source, authored_radius, fixes)
-                    } else {
-                        blur_filter.apply(&source)
-                    }
-                };
                 // This blur replaces all four source planes and the shadow
                 // basis. Release them before allocating the filter's buffers.
                 drop(planes);
                 drop(shadow_basis);
-                let output = Arc::new(filter(resolved, false, &mut self.false_half_fixes)?);
+                silhouette_blurred = true;
+                let output = if let Some(g) = &fx.gradient_blur {
+                    let inverse = m.inverse_composed(resolved.rect)?;
+                    Arc::new(self.mix_background_endpoints(
+                        &resolved,
+                        fx.radius,
+                        g,
+                        scale,
+                        inverse,
+                        Point::default(),
+                        false,
+                    )?)
+                } else {
+                    let authored_radius = fx.blur_radius() * scale;
+                    let device_blur = effects::DeviceLayerBlur::for_node(
+                        n, self.profile, self.compatible && self.doc.color_management.is_none(),
+                    );
+                    let tent_radius = device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
+                    let blur_filter = self.blur_filter(tent_radius);
+                    Arc::new(if let Some(plan) = device_blur {
+                        plan.apply(resolved, authored_radius, &mut self.false_half_fixes)?
+                    } else {
+                        blur_filter.apply(&resolved)?
+                    })
+                };
                 planes = std::array::from_fn(|_| output.clone());
                 shadow_basis = planes.clone();
                 if let Some(mask) = coverage {
                     let resolved_mask = self.resolve_effect_planes(mask)?;
-                    let filtered = Arc::new(filter(resolved_mask, true, &mut self.false_half_fixes)?);
-
+                    let filtered = if let Some(g) = &fx.gradient_blur {
+                        let inverse = m.inverse_composed(resolved_mask.rect)?;
+                        Arc::new(self.mix_background_endpoints(
+                            &resolved_mask,
+                            fx.radius,
+                            g,
+                            scale,
+                            inverse,
+                            Point::default(),
+                            false,
+                        )?)
+                    } else {
+                        let authored_radius = fx.blur_radius() * scale;
+                        let device_blur = effects::DeviceLayerBlur::for_node(
+                            n, self.profile, self.compatible && self.doc.color_management.is_none(),
+                        );
+                        let tent_radius = device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
+                        Arc::new(self.blur_filter(tent_radius).apply(&resolved_mask)?)
+                    };
                     *mask = std::array::from_fn(|_| filtered.clone());
                 }
             } else if shadow_effect {
@@ -10023,6 +10048,40 @@ impl Painter<'_> {
                 } else {
                     1.
                 };
+                let geometric_knockout = knock_out
+                    && !inner
+                    && !silhouette_blurred
+                    && paint_alpha == 1.
+                    && fx.show_shadow_behind_node == Some(false)
+                    && n.has_visible_fill();
+                let fill_samples = if geometric_knockout {
+                    let fill_contours = self.prepared[id].fill.clone();
+                    Some(self.rasterize_bundle(
+                        &fill_contours,
+                        resolved.rect,
+                        n.fill_even_odd() && n.kind != "text",
+                    )?)
+                } else {
+                    None
+                };
+                let cast_resolved = if let Some(samples) = fill_samples.as_ref() {
+                    let mut surface = self.allocate(resolved.rect)?;
+                    for y in resolved.rect.y..resolved.rect.bottom() {
+                        for x in resolved.rect.x..resolved.rect.right() {
+                            let idx = resolved.rect.index(x, y).expect("cast shadow index");
+                            let cov = (0..4)
+                                .map(|s| samples.at(s, x, y))
+                                .sum::<f32>()
+                                * 0.25;
+                            let a = resolved.pixels[idx].0[3].max(cov).clamp(0., 1.);
+                            surface.pixels[idx] = Pixel([a; 4]);
+                        }
+                    }
+                    Some(surface)
+                } else {
+                    None
+                };
+                let cast_source = cast_resolved.as_ref().unwrap_or(&resolved);
                 let shadow_radius = if !self.compatible && self.doc.color_management.is_none() {
                     n.text_shadow_radius(fx, scale)
                 } else {
@@ -10041,7 +10100,7 @@ impl Painter<'_> {
                         n,
                         fx,
                         m,
-                        &resolved,
+                        cast_source,
                         self.blur_filter(shadow_radius),
                         self.coverage_compatible,
                         self.compatible,
@@ -10049,10 +10108,11 @@ impl Painter<'_> {
                 {
                     alpha
                 } else {
-                    self.shadow_mask(&resolved, shadow_radius, fx.spread * scale, inner)?
+                    self.shadow_mask(cast_source, shadow_radius, fx.spread * scale, inner)?
                 };
                 let offset = m.point(Point::new(fx.x, fx.y)) - m.point(Point::default());
-                let pointwise = paint_alpha == 1.
+                let pointwise = !geometric_knockout
+                    && paint_alpha == 1.
                     && fx.radius == 0.
                     && fx.spread == 0.
                     && offset.x.fract() == 0.
@@ -10066,8 +10126,8 @@ impl Painter<'_> {
                 let mut outputs: Vec<Arc<Surface>> = Vec::with_capacity(4);
                 for (i, source) in planes.iter().enumerate() {
                     let silhouette = &shadow_basis[i];
-                    if let Some(previous) =
-                        planes[..i]
+                    if !geometric_knockout
+                        && let Some(previous) = planes[..i]
                             .iter()
                             .zip(&shadow_basis)
                             .position(|(p, basis)| {
@@ -10100,7 +10160,11 @@ impl Painter<'_> {
                             inner,
                         )?
                     };
-                    if knock_out {
+                    if let Some(samples) = fill_samples.as_ref() {
+                        effects::knock_out_shadow_with_coverage(&mut shadow, silhouette, |x, y| {
+                            samples.at(i, x, y)
+                        });
+                    } else if knock_out {
                         effects::knock_out_shadow(&mut shadow, silhouette, paint_alpha);
                     }
                     if self.compatible {
@@ -11387,6 +11451,7 @@ impl Painter<'_> {
             );
         }
         let mut shadow_basis: Option<Surface> = None;
+        let mut silhouette_blurred = false;
         let separate_outer_shadows = apply_effects && n.has_blended_outer_shadow();
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
@@ -11408,6 +11473,7 @@ impl Painter<'_> {
             match fx.kind.as_str() {
                 "zoom-blur" => {
                     shadow_basis = None;
+                    silhouette_blurred = true;
                     layer = crate::zoom_blur::apply_sampled(
                         &layer,
                         fx.zoom_blur.ok_or("Missing zoom parameters")?,
@@ -11418,6 +11484,7 @@ impl Painter<'_> {
                 }
                 "gaussian-blur" => {
                     shadow_basis = None;
+                    silhouette_blurred = true;
                     let sketch_gaussian = (!self.compatible)
                         .then(|| {
                             crate::sketch_layer_gaussian::SketchLayerGaussian::for_effect(
@@ -11456,6 +11523,7 @@ impl Painter<'_> {
                 }
                 "motion-blur" => {
                     shadow_basis = None;
+                    silhouette_blurred = true;
                     layer = crate::spatial_blur::MotionFilter::for_effect(
                         self.doc,
                         n,
@@ -11497,6 +11565,26 @@ impl Painter<'_> {
                     } else {
                         1.
                     };
+                    let geometric_knockout = knock_out
+                        && fx.kind == "shadow"
+                        && !silhouette_blurred
+                        && paint_alpha == 1.
+                        && fx.show_shadow_behind_node == Some(false)
+                        && n.has_visible_fill();
+                    let cast_surface = if geometric_knockout {
+                        let mut surface = self.allocate(basis.rect)?;
+                        for y in basis.rect.y..basis.rect.bottom() {
+                            for x in basis.rect.x..basis.rect.right() {
+                                let idx = basis.rect.index(x, y).expect("cast shadow index");
+                                let a = basis.pixels[idx].0[3].max(fill.at(x, y)).clamp(0., 1.);
+                                surface.pixels[idx] = Pixel([a; 4]);
+                            }
+                        }
+                        Some(surface)
+                    } else {
+                        None
+                    };
+                    let shadow_source = cast_surface.as_ref().unwrap_or(basis);
                     let mut shadow = if paint_alpha < 1. {
                         let alpha = effects::sketch_shadow_alpha(
                             basis,
@@ -11524,15 +11612,19 @@ impl Painter<'_> {
                         }
                     } else if self.compatible {
                         let inner = fx.kind == "inner-shadow";
-                        let alpha =
-                            self.shadow_mask(basis, fx.radius * scale, fx.spread * scale, inner)?;
+                        let alpha = self.shadow_mask(
+                            shadow_source,
+                            fx.radius * scale,
+                            fx.spread * scale,
+                            inner,
+                        )?;
                         let painted = crate::color::pixel(
                             self.doc.color_management,
                             &fx.color,
                             fx.opacity as f32,
                         )?;
                         effects::color_shadow_rgba8(
-                            basis,
+                            shadow_source,
                             &alpha,
                             painted.rgb(),
                             painted.0[3],
@@ -11546,7 +11638,7 @@ impl Painter<'_> {
                             n,
                             fx,
                             m,
-                            basis,
+                            shadow_source,
                             crate::color::pixel(
                                 self.doc.color_management,
                                 &fx.color,
@@ -11564,7 +11656,7 @@ impl Painter<'_> {
                         shadow
                     } else {
                         effects::shadow_with_filter_for_composite(
-                            basis,
+                            shadow_source,
                             crate::color::pixel(
                                 self.doc.color_management,
                                 &fx.color,
@@ -11581,7 +11673,11 @@ impl Painter<'_> {
                             fx.kind == "inner-shadow",
                         )?
                     };
-                    if knock_out {
+                    if geometric_knockout {
+                        effects::knock_out_shadow_with_coverage(&mut shadow, basis, |x, y| {
+                            fill.at(x, y)
+                        });
+                    } else if knock_out {
                         effects::knock_out_shadow(&mut shadow, basis, paint_alpha);
                     }
                     if self.compatible {
@@ -11601,17 +11697,18 @@ impl Painter<'_> {
                 }
                 "blur" => {
                     shadow_basis = None;
+                    silhouette_blurred = true;
                     if let Some(gb) = &fx.gradient_blur {
-                        // Gradient-modulated blur: render the fully blurred
-                        // layer at the peak strength, then blend it against
-                        // the sharp layer through the tier weight curves.
-                        let peak = fx.blur_radius() * scale;
-                        let blurred = self.blur_filter(peak).apply(&layer)?;
                         let inverse = m.inverse_composed(r)?;
-                        effects::gradient_blur_composite(&mut layer, &blurred, &inverse, gb);
-                        if self.compatible {
-                            layer.quantize_rgba8();
-                        }
+                        layer = self.mix_background_endpoints(
+                            &layer,
+                            fx.radius,
+                            gb,
+                            scale,
+                            inverse,
+                            Point::default(),
+                            false,
+                        )?;
                     } else if crate::fidelity::layer_blur_active(
                         fx.radius * scale,
                         self.profile,
@@ -11813,5 +11910,274 @@ mod source_load_measurement_tests {
             .is_err()
         );
         assert_eq!(native.source_doc.as_deref(), Some(&document));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod r10_effects_rendering_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn render_doc(doc: serde_json::Value, width: u32, height: u32, profile: &str) -> Vec<u8> {
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p",
+            "width": width,
+            "height": height,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+            "transparent": true,
+            "grid": false,
+            "rasterProfile": profile
+        }))
+        .unwrap();
+        engine.render(&options).unwrap()
+    }
+
+    fn px(buf: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * width + x) * 4) as usize;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    }
+
+    #[test]
+    fn r10_progressive_layer_blur_varies_smoothly_and_supports_normalized_counts() {
+        let make_frame = |blur_fx: serde_json::Value| {
+            json!({
+                "schemaVersion": 38,
+                "id": "prog",
+                "name": "prog",
+                "pages": [{"id": "p", "name": "p", "children": ["f"], "background": "#ffffff"}],
+                "nodes": {
+                    "f": {
+                        "id": "f", "kind": "frame", "width": 100.0, "height": 100.0, "clip": true,
+                        "fills": [{"kind": "solid", "color": "#000000"}],
+                        "children": ["l"],
+                        "effects": [blur_fx]
+                    },
+                    "l": {
+                        "id": "l", "kind": "rectangle", "width": 50.0, "height": 100.0,
+                        "fills": [{"kind": "solid", "color": "#ffffff"}]
+                    }
+                }
+            })
+        };
+        for profile in ["figma", "analytic"] {
+            let uniform4 = render_doc(
+                make_frame(json!({"kind": "blur", "radius": 4.0, "color": "#000000", "visible": true})),
+                100,
+                100,
+                profile,
+            );
+            let uniform24 = render_doc(
+                make_frame(json!({"kind": "blur", "radius": 24.0, "color": "#000000", "visible": true})),
+                100,
+                100,
+                profile,
+            );
+            // Figma encoding: radius=1, startCount=4, endCount=24
+            let prog = render_doc(
+                make_frame(json!({
+                    "kind": "blur", "radius": 1.0, "color": "#000000", "visible": true,
+                    "gradientBlur": {"start": [50.0, 0.0], "end": [50.0, 100.0], "startCount": 4.0, "endCount": 24.0, "smooth": true}
+                })),
+                100,
+                100,
+                profile,
+            );
+            // At y=10 (near start), x=48 (2px left of white/black step) must be close to 4px blur, NOT saturated to 24px!
+            let u4_top = px(&uniform4, 100, 48, 10)[0] as i32;
+            let u24_top = px(&uniform24, 100, 48, 10)[0] as i32;
+            let p_top = px(&prog, 100, 48, 10)[0] as i32;
+            let p_bot = px(&prog, 100, 48, 90)[0] as i32;
+            assert!(
+                (p_top - u4_top).abs() < 35 && p_top > u24_top + 25,
+                "[{profile}] top saturated: p_top={p_top} u4={u4_top} u24={u24_top}"
+            );
+            assert!(
+                p_top > p_bot + 20,
+                "[{profile}] blur did not increase from top to bottom: p_top={p_top} p_bot={p_bot}"
+            );
+
+            // Normalized encoding: radius=24, startCount=0, endCount=1 must blur near bottom (not 0% blur).
+            let norm = render_doc(
+                make_frame(json!({
+                    "kind": "blur", "radius": 24.0, "color": "#000000", "visible": true,
+                    "gradientBlur": {"start": [50.0, 0.0], "end": [50.0, 100.0], "startCount": 0.0, "endCount": 1.0, "smooth": true}
+                })),
+                100,
+                100,
+                profile,
+            );
+            let n_top = px(&norm, 100, 48, 5)[0];
+            let n_bot = px(&norm, 100, 48, 90)[0];
+            assert!(
+                n_top >= 230 && n_bot < 200,
+                "[{profile}] normalized 0..1 progressive blur failed: n_top={n_top} n_bot={n_bot}"
+            );
+        }
+    }
+
+    #[test]
+    fn r10_shadow_knockout_applies_to_clipped_frames_containers_and_gradients() {
+        let shadow = json!({
+            "kind": "shadow", "visible": true, "x": 0.0, "y": 0.0, "radius": 0.0, "spread": 10.0,
+            "color": "#ff0000", "opacity": 1.0, "showShadowBehindNode": false
+        });
+        let cases = [
+            (
+                "clipped-frame",
+                json!({
+                    "n": {
+                        "id": "n", "kind": "frame", "width": 60.0, "height": 60.0, "clip": true,
+                        "transform": [1.0, 0.0, 0.0, 1.0, 20.0, 20.0],
+                        "fills": [{"kind": "solid", "color": "#0000ff", "opacity": 0.5}],
+                        "effects": [shadow]
+                    }
+                }),
+            ),
+            (
+                "frame-with-child",
+                json!({
+                    "n": {
+                        "id": "n", "kind": "frame", "width": 60.0, "height": 60.0, "clip": true,
+                        "transform": [1.0, 0.0, 0.0, 1.0, 20.0, 20.0],
+                        "fills": [{"kind": "solid", "color": "#0000ff", "opacity": 0.5}],
+                        "children": ["c"],
+                        "effects": [shadow]
+                    },
+                    "c": {
+                        "id": "c", "kind": "rectangle", "width": 10.0, "height": 10.0,
+                        "fills": [{"kind": "solid", "color": "#00ff00"}]
+                    }
+                }),
+            ),
+            (
+                "gradient-rect",
+                json!({
+                    "n": {
+                        "id": "n", "kind": "rectangle", "width": 60.0, "height": 60.0,
+                        "transform": [1.0, 0.0, 0.0, 1.0, 20.0, 20.0],
+                        "fills": [{
+                            "kind": "linear", "color": "#0000ff", "opacity": 0.5, "angle": 0.0,
+                            "stops": [{"offset": 0.0, "color": "#0000ff"}, {"offset": 1.0, "color": "#0000ff"}]
+                        }],
+                        "effects": [shadow]
+                    }
+                }),
+            ),
+        ];
+        for (label, nodes) in cases {
+            let doc = json!({
+                "schemaVersion": 4, "id": label, "name": label,
+                "pages": [{"id": "p", "name": "p", "children": ["n"], "background": "#ffffff"}],
+                "nodes": nodes
+            });
+            let rgba = render_doc(doc, 100, 100, "figma");
+            // Interior (50, 50) must have NO red shadow bleeding behind translucent blue fill!
+            let inside = px(&rgba, 100, 50, 50);
+            assert!(
+                inside[0] == 0 && inside[2] >= 250 && (inside[3] as i32 - 128).abs() <= 2,
+                "[{label}] red shadow leaked behind translucent fill: inside={inside:?}"
+            );
+            // Outer spread ring (15, 50) must have full-opacity red shadow (not halved to 128)!
+            let outside = px(&rgba, 100, 15, 50);
+            assert_eq!(
+                outside,
+                [255, 0, 0, 255],
+                "[{label}] outer shadow was attenuated: outside={outside:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn r10_zoom_blur_outset_keeps_off_center_rays_continuous_and_bounded() {
+        let doc = json!({
+            "schemaVersion": 38, "id": "zoom", "name": "zoom",
+            "pages": [{"id": "p", "name": "p", "children": ["r"], "background": "#ffffff"}],
+            "nodes": {
+                "r": {
+                    "id": "r", "kind": "rectangle", "width": 400.0, "height": 100.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 20.0, 50.0],
+                    "fills": [{"kind": "solid", "color": "#ff0000"}],
+                    "effects": [{
+                        "kind": "zoom-blur", "color": "#000000", "visible": true,
+                        "zoomBlur": {"center": [0.0, 0.5], "amount": 40.0}
+                    }]
+                }
+            }
+        });
+        let rgba = render_doc(doc, 720, 200, "analytic");
+        // Previously clipped at x=420+122=542 (alpha dropped from ~147 to 0 at x=545).
+        let before = px(&rgba, 720, 540, 100);
+        let after = px(&rgba, 720, 560, 100);
+        assert!(
+            before[3] > 50 && after[3] > 50 && (before[3] as i32 - after[3] as i32).abs() < 40,
+            "zoom blur ray hard-clipped: before(540)={before:?} after(560)={after:?}"
+        );
+        // Host safety budget: extreme zoom blur stays capped cleanly.
+        let extreme: Node = serde_json::from_value(json!({
+            "id": "x", "kind": "rectangle", "width": 400.0, "height": 100.0,
+            "effects": [{"kind": "zoom-blur", "color": "#000000", "visible": true, "zoomBlur": {"center": [-100.0, 0.5], "amount": 1000.0}}]
+        }))
+        .unwrap();
+        let outset = extreme.effect_outset(1.0);
+        assert!(outset.is_finite() && outset <= 3005.0, "unbounded outset={outset}");
+    }
+
+    #[test]
+    fn r10_duotone_noise_opacity_zero_emits_zero_secondary_noise() {
+        let doc = json!({
+            "schemaVersion": 4, "id": "duo", "name": "duo",
+            "pages": [{"id": "p", "name": "p", "children": ["r"], "background": "#ffffff"}],
+            "nodes": {
+                "r": {
+                    "id": "r", "kind": "rectangle", "width": 64.0, "height": 64.0,
+                    "fills": [{"kind": "solid", "color": "#000000"}],
+                    "effects": [{
+                        "kind": "noise", "visible": true,
+                        "color": "#ff0000", "opacity": 0.0,
+                        "noise": {
+                            "mode": "duotone", "density": 1.0,
+                            "noiseSize": [2.0, 2.0], "secondaryColor": "#00ff00"
+                        }
+                    }]
+                }
+            }
+        });
+        let rgba = render_doc(doc, 64, 64, "figma");
+        let max_g = rgba.chunks_exact(4).map(|p| p[1]).max().unwrap_or(0);
+        let max_r = rgba.chunks_exact(4).map(|p| p[0]).max().unwrap_or(0);
+        assert_eq!((max_r, max_g), (0, 0), "duotone noise leaked with opacity=0");
+    }
+
+    #[test]
+    fn r10_sketch_fade_subpixel_unrotated_edge_preserves_coverage() {
+        let make = |with_fade: bool| {
+            let mut node = json!({
+                "id": "r", "kind": "rectangle", "width": 20.0, "height": 20.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 10.5, 10.0],
+                "fills": [{"kind": "solid", "color": "#ff0000"}]
+            });
+            if with_fade {
+                node["sketchFade"] = json!({
+                    "enabled": true, "radial": false,
+                    "from": [0.0, 0.5], "to": [1.0, 0.5], "ellipse": 0.0,
+                    "stops": [{"position": 0.0, "alpha": 1.0}, {"position": 1.0, "alpha": 1.0}]
+                });
+            }
+            json!({
+                "schemaVersion": 38, "id": "fade", "name": "fade",
+                "pages": [{"id": "p", "name": "p", "children": ["r"], "background": "#ffffff"}],
+                "nodes": { "r": node }
+            })
+        };
+        let plain = render_doc(make(false), 48, 48, "analytic");
+        let faded = render_doc(make(true), 48, 48, "analytic");
+        let plain_edge = px(&plain, 48, 10, 20)[3];
+        let faded_edge = px(&faded, 48, 10, 20)[3];
+        assert!(
+            plain_edge >= 120 && (faded_edge as i32 - plain_edge as i32).abs() <= 2,
+            "SketchFade halved unrotated subpixel edge coverage: plain={plain_edge} faded={faded_edge}"
+        );
     }
 }

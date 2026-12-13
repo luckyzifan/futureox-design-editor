@@ -148,13 +148,18 @@ function svgP3Node(node: DesignNode): DesignNode {
     textRuns:node.textRuns?.map(run=>run.color ? {...run,color:color(run.color)} : run),
   }
 }
-const color = (p: Paint, id: string) => (p.kind === 'solid' ? svgColor(p.color) : `url(#${id})`)
+const hasSvgPaintDef = (p: Paint) => p.kind === 'linear' || p.kind === 'radial' || p.kind === 'image'
+const paintFallbackColor = (p: Paint) =>
+  svgColor(p.stops[0]?.color || p.mesh?.points?.[0]?.color || p.color || '#000000')
+const color = (p: Paint, id: string) =>
+  p.kind === 'solid' ? svgColor(p.color) : hasSvgPaintDef(p) ? `url(#${id})` : paintFallbackColor(p)
 function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
   const m = color_controls_matrix(JSON.stringify(controls))
   return [m[0],m[1],m[2],0,m[3],m[4],m[5],m[6],0,m[7],m[8],m[9],m[10],0,m[11],0,0,0,1,0].join(' ')
 }
 function Filter({ id, effects }: { id: string; effects: Effect[] }) {
   let input = 'SourceGraphic'
+  let shadowBasis = 'SourceGraphic'
   const children: React.ReactNode[] = []
   for (const [i, e] of effects
     .filter((e) => e.visible && !['background-blur', 'glass'].includes(e.kind))
@@ -163,15 +168,19 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
       alpha = `a${i}`
     if (e.kind === 'color-controls' && e.colorControls)
       children.push(<feColorMatrix key={i} in={input} type="matrix" colorInterpolationFilters="sRGB" values={colorControlValues(e.colorControls)} result={out} />)
-    else if (e.kind === 'blur' || e.kind === 'gaussian-blur')
+    else if (e.kind === 'blur' || e.kind === 'gaussian-blur') {
+      const effectiveRadius =
+        e.gradientBlur && !e.gradientBlur.sketch
+          ? e.radius * ((e.gradientBlur.startCount + e.gradientBlur.endCount) / 2)
+          : e.radius
       children.push(
-        <feGaussianBlur key={i} in={input} stdDeviation={Math.max(0, e.radius) / (e.kind==='gaussian-blur'?1:2)} result={out} />,
+        <feGaussianBlur key={i} in={input} stdDeviation={Math.max(0, effectiveRadius) / (e.kind==='gaussian-blur'?1:2)} result={out} />,
       )
-    else if (e.kind === 'shadow' || e.kind === 'inner-shadow') {
+    } else if (e.kind === 'shadow' || e.kind === 'inner-shadow') {
       children.push(
         <feColorMatrix
           key={`${i}a`}
-          in={input}
+          in={shadowBasis}
           type="matrix"
           values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"
           result={alpha}
@@ -179,11 +188,12 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
       )
       let shadow = alpha
       if (e.spread !== 0) {
+        const dilate = e.kind === 'inner-shadow' ? e.spread < 0 : e.spread > 0
         children.push(
           <feMorphology
             key={`${i}m`}
             in={alpha}
-            operator={e.spread > 0 ? 'dilate' : 'erode'}
+            operator={dilate ? 'dilate' : 'erode'}
             radius={Math.abs(e.spread)}
             result={`${out}spread`}
           />,
@@ -224,15 +234,34 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
           result={`${out}shadow`}
         />,
       )
-      children.push(
-        <feMerge key={i} result={out}>
-          {(e.kind === 'inner-shadow' ? [input, `${out}shadow`] : [`${out}shadow`, input]).map(
-            (v) => (
-              <feMergeNode key={v} in={v} />
-            ),
-          )}
-        </feMerge>,
-      )
+      let shadowLayer = `${out}shadow`
+      if (e.kind === 'shadow' && (e.showShadowBehindNode === false || e.shadowKnockout)) {
+        children.push(
+          <feComposite
+            key={`${i}ko`}
+            in={shadowLayer}
+            in2={alpha}
+            operator="out"
+            result={`${out}knockout`}
+          />,
+        )
+        shadowLayer = `${out}knockout`
+      }
+      if (e.kind === 'inner-shadow' && e.blend && e.blend !== 'normal') {
+        children.push(
+          <feBlend key={i} in={shadowLayer} in2={input} mode={cssBlend(e.blend)} result={out} />,
+        )
+      } else {
+        children.push(
+          <feMerge key={i} result={out}>
+            {(e.kind === 'inner-shadow' ? [input, shadowLayer] : [shadowLayer, input]).map(
+              (v) => (
+                <feMergeNode key={v} in={v} />
+              ),
+            )}
+          </feMerge>,
+        )
+      }
     } else if (e.kind === 'noise')
       children.push(
         <feTurbulence
@@ -283,6 +312,9 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
         />,
       )
     input = out
+    if (e.kind !== 'shadow' && e.kind !== 'inner-shadow') {
+      shadowBasis = out
+    }
   }
   return (
     <filter id={id} x="-100%" y="-100%" width="300%" height="300%" colorInterpolationFilters="sRGB">

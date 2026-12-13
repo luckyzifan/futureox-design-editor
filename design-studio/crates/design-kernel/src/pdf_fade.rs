@@ -115,7 +115,7 @@ pub(super) fn write(
         if interval {
             visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
         } else {
-            visit_body(pdf, settings, fonts, doc, content, 1.)
+            visit_body(pdf, settings, fonts, doc, content, 1., content.composite_blend())
         }
     })?;
     write_masked(
@@ -126,6 +126,7 @@ pub(super) fn write(
         source,
         alpha,
         "Luminosity",
+        true,
     )
 }
 
@@ -162,12 +163,14 @@ fn shaded_form(
 pub(super) enum GradientClip<'a> {
     Fill(&'a super::Path, bool),
     Border(&'a super::Path, f64),
+    Contours(&'a [crate::path::Contour]),
 }
 
 /// Sketch Classic interpolates all four straight channels. Even a fully
 /// transparent stop contributes color. Keep RGB in a vector shading and
 /// evaluate alpha independently, rather than baking a bitmap or discarding
 /// the RGB value by premultiplying it by zero.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn write_gradient(
     pdf: &mut Pdf,
     doc: &Document,
@@ -175,17 +178,19 @@ pub(super) fn write_gradient(
     node: &Node,
     paint: &Paint,
     opacity: f64,
+    blend: &str,
     geometry: GradientClip<'_>,
 ) -> Result<(), String> {
     use crate::scene::GradientInterpolation;
-    if paint.blend != "normal"
-        || !matches!(node.blend.as_str(), "normal" | "pass-through")
-        || doc.color_management.is_some_and(|s| !s.uses_encoded_p3())
+    let strict_sketch = paint.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3;
+    if doc.color_management.is_some_and(|s| !s.uses_encoded_p3())
+        || (strict_sketch
+            && (paint.blend != "normal"
+                || !matches!(node.blend.as_str(), "normal" | "pass-through")))
     {
         return Err("Use a color-managed raster export for this gradient blend".into());
     }
-    let mut colors = Vec::with_capacity(paint.stops.len());
-    let mut alphas = Vec::with_capacity(paint.stops.len());
+    let mut stop_list = Vec::with_capacity(paint.stops.len());
     for stop in &paint.stops {
         let (rgb, alpha) = if doc.color_management.is_none() {
             let [r, g, b, a] = crate::color::unmanaged_straight(&stop.color)?;
@@ -193,15 +198,11 @@ pub(super) fn write_gradient(
         } else {
             super::color(doc.color_management, &stop.color, 1.)?
         };
-        colors.push((stop.offset, rgb.map(f64::from)));
-        alphas.push((stop.offset, [f64::from(alpha)]));
+        stop_list.push((stop.offset, (rgb.map(f64::from), f64::from(alpha))));
     }
-    if paint.color_interpolation.is_none()
-        && colors.windows(2).any(|pair| pair[0].1 != pair[1].1)
-        && alphas.windows(2).any(|pair| pair[0].1 != pair[1].1)
-    {
-        return Err("Use a raster PDF for premultiplied transparent gradients".into());
-    }
+    stop_list.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let colors: Vec<(f64, [f64; 3])> = stop_list.iter().map(|(o, (rgb, _))| (*o, *rgb)).collect();
+    let alphas: Vec<(f64, [f64; 1])> = stop_list.iter().map(|(o, (_, a))| (*o, [*a])).collect();
     let unit = paint.transform.unwrap_or_else(|| {
         if paint.kind == "radial" {
             return Transform::default();
@@ -215,8 +216,13 @@ pub(super) fn write_gradient(
     matrix.inverse()?;
     let mut placement = Transform::default();
     let mut prefix = String::new();
-    let (path, evenodd, area) = match geometry {
-        GradientClip::Fill(path, evenodd) => (path, evenodd, local_box(doc, node, fonts)?),
+    let mut clip = String::new();
+    let area = match geometry {
+        GradientClip::Fill(path, evenodd) => {
+            super::write_path(&mut clip, path)?;
+            clip.push_str(if evenodd { "W* n\n" } else { "W n\n" });
+            local_box(doc, node, fonts)?
+        }
         GradientClip::Border(path, width) => {
             // Quartz can drop samples at negative form coordinates in a
             // luminosity mask. Shift *both* shadings and the clip by the
@@ -224,19 +230,79 @@ pub(super) fn write_gradient(
             let margin = width.ceil();
             write_transform(&mut prefix, Transform([1.,0.,0.,1.,margin,margin]))?;
             placement = Transform([1.,0.,0.,1.,-margin,-margin]);
-            (path, true, [0.,0.,node.width + 2.*margin, node.height + 2.*margin])
+            clip.push_str(&prefix);
+            super::write_path(&mut clip, path)?;
+            clip.push_str("W* n\n");
+            [0.,0.,node.width + 2.*margin, node.height + 2.*margin]
+        }
+        GradientClip::Contours(contours) => {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for contour in contours {
+                for p in &contour.points {
+                    min_x = min_x.min(p.x);
+                    min_y = min_y.min(p.y);
+                    max_x = max_x.max(p.x);
+                    max_y = max_y.max(p.y);
+                }
+            }
+            let box_area = if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+                [min_x, min_y, max_x, max_y]
+            } else {
+                local_box(doc, node, fonts)?
+            };
+            let shift_x = (-box_area[0]).max(0.).ceil();
+            let shift_y = (-box_area[1]).max(0.).ceil();
+            if shift_x != 0. || shift_y != 0. {
+                write_transform(&mut prefix, Transform([1., 0., 0., 1., shift_x, shift_y]))?;
+                placement = Transform([1., 0., 0., 1., -shift_x, -shift_y]);
+            }
+            clip.push_str(&prefix);
+            super::write_contours(&mut clip, contours)?;
+            clip.push_str("W n\n");
+            [
+                box_area[0] + shift_x,
+                box_area[1] + shift_y,
+                box_area[2] + shift_x,
+                box_area[3] + shift_y,
+            ]
         }
     };
     let bounds = transformed_box(Transform::default(), area)?;
-    let mut clip = prefix.clone();
-    super::write_path(&mut clip, path)?;
-    clip.push_str(if evenodd { "W* n\n" } else { "W n\n" });
     let space = pdf.working_color_space()?;
     let ramp = if matches!(
         paint.color_interpolation,
         Some(GradientInterpolation::Oklab | GradientInterpolation::Oklch)
     ) {
         super::gradient::function(pdf, doc.color_management, paint)?
+    } else if paint.color_interpolation.is_none() {
+        // Premultiplied interpolation agrees with straight RGB + Luminosity
+        // SMask when either alpha or color is constant on a segment, or when
+        // one endpoint has zero alpha (so the premultiplied ratio keeps the
+        // non-zero endpoint's straight color). Reject curved mixed-alpha ramps.
+        segmented(stop_list, |(c0, a0), (c1, a1)| {
+            let (lo, hi) = if a0 == 0. && a1 == 0. {
+                ([0., 0., 0.], [0., 0., 0.])
+            } else if a0 > 0. && a1 == 0. {
+                (c0, c0)
+            } else if a0 == 0. && a1 > 0. {
+                (c1, c1)
+            } else if (a0 - a1).abs() <= 1e-5 || c0 == c1 {
+                (c0, c1)
+            } else {
+                return Err("Use a raster PDF for premultiplied transparent gradients".into());
+            };
+            if !lo.into_iter().chain(hi).all(|v| (0. ..=1.).contains(&v)) {
+                return Err("Invalid PDF gradient stops".into());
+            }
+            let lo = lo.map(|v| v.to_string()).join(" ");
+            let hi = hi.map(|v| v.to_string()).join(" ");
+            Ok(format!(
+                "<< /FunctionType 2 /Domain [0 1] /C0 [{lo}] /C1 [{hi}] /N 1 >>"
+            ))
+        })?
     } else {
         function(colors)?
     };
@@ -254,11 +320,12 @@ pub(super) fn write_gradient(
     write_masked(
         pdf,
         placement,
-        "normal",
+        if strict_sketch { "normal" } else { blend },
         opacity * paint.opacity,
         source,
         alpha,
         "Luminosity",
+        false,
     )
 }
 
@@ -326,6 +393,7 @@ pub(super) fn write_chain(
         source,
         alpha,
         "Alpha",
+        true,
     )
 }
 
@@ -352,9 +420,29 @@ pub(super) fn write_isolated(
 ) -> Result<(), String> {
     let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
     let source = capture(pdf, &bounds, |pdf| {
-        visit_body(pdf, settings, fonts, doc, node, 1.)
+        visit_body(pdf, settings, fonts, doc, node, 1., "normal")
     })?;
     let state = pdf.gstate(opacity, "normal")?;
+    draw_form(pdf, node.transform, source, &state)
+}
+
+/// Isolate a blended node in a transparency group Form XObject so its own
+/// fills, strokes, and children composite with their own blend modes first,
+/// and the completed layer then blends onto the parent with `blend`.
+pub(super) fn write_isolated_blend(
+    pdf: &mut Pdf,
+    settings: Option<ColorSettings>,
+    fonts: Option<&Fonts>,
+    doc: &Document,
+    node: &Node,
+    opacity: f64,
+    blend: &str,
+) -> Result<(), String> {
+    let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
+    let source = capture_form(pdf, &bounds, false, |pdf| {
+        visit_body(pdf, settings, fonts, doc, node, 1., "normal")
+    })?;
+    let state = pdf.gstate(opacity, blend)?;
     draw_form(pdf, node.transform, source, &state)
 }
 
@@ -363,8 +451,17 @@ fn capture(
     bounds: &str,
     paint: impl FnOnce(&mut Pdf) -> Result<(), String>,
 ) -> Result<usize, String> {
+    capture_form(pdf, bounds, true, paint)
+}
+
+fn capture_form(
+    pdf: &mut Pdf,
+    bounds: &str,
+    in_mask: bool,
+    paint: impl FnOnce(&mut Pdf) -> Result<(), String>,
+) -> Result<usize, String> {
     let outer = std::mem::take(&mut pdf.content);
-    let was_masked = std::mem::replace(&mut pdf.in_mask, true);
+    let was_masked = std::mem::replace(&mut pdf.in_mask, in_mask);
     paint(pdf)?;
     pdf.in_mask = was_masked;
     let body = std::mem::replace(&mut pdf.content, outer);
@@ -377,6 +474,7 @@ fn capture(
     Ok(form(pdf, bounds, &space, &resources, &body))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_masked(
     pdf: &mut Pdf,
     placement: Transform,
@@ -385,16 +483,23 @@ fn write_masked(
     source: usize,
     alpha: usize,
     mode: &str,
+    sketch_interval: bool,
 ) -> Result<(), String> {
     let blend = match blend {
         "normal" | "pass-through" => String::new(),
         blend => {
-            let mode = crate::sketch_masks::interval_blend(blend)
-                .ok_or("Unsupported PDF blend on Sketch mask")?;
+            let mode = if sketch_interval {
+                crate::sketch_masks::interval_blend(blend)
+                    .ok_or("Unsupported PDF blend on Sketch mask")?
+            } else {
+                super::pdf_blend_mode(blend)
+                    .ok_or_else(|| format!("Use a raster PDF for unsupported PDF blend mode {blend}"))?
+            };
             pdf.blend_in_document_space = true;
             format!("/BM /{mode} ")
         }
     };
+    pdf.blend_in_document_space = true;
     let gs = pdf.add_object(
         format!(
             "<< /Type /ExtGState /ca {} {blend}/SMask << /S /{mode} /G {alpha} 0 R >> >>",

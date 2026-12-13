@@ -747,9 +747,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setImporting(true)
       const canvas = document.querySelector<HTMLElement>('[data-testid=canvas]')
       const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 })
-      const maxPixels = editor.state?.doc?.colorManagement ? 8_388_608 : 16_777_216
+      const colorManagement = editor.state?.doc?.colorManagement
+      const maxPixels = colorManagement ? 8_388_608 : 16_777_216
       const result = await appendImageFiles(editor, files, anchor, async file => {
-        const image = await imageData(file, maxPixels)
+        const image = await imageData(file, maxPixels, colorManagement)
         return { uri: image.data, width: image.width, height: image.height }
       }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic })
       trace.result(result.status === 'committed' ? ActionOutcome.committed : result.status === 'rejected' ? ActionOutcome.rejected : ActionOutcome.unchanged, result.status === 'rejected' ? ActionReason.validation : ActionReason.none)
@@ -768,9 +769,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!ready || editor.interactionActive) { trace.result(ActionOutcome.blocked, ActionReason.notReady); editor.notify('请结束当前操作后导入图片', { key: 'imageImportBlockedActiveOperation' }); return }
       if (!commitPendingEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
       setImporting(true)
-      const maxPixels = editor.state?.doc?.colorManagement ? 8_388_608 : 16_777_216
+      const colorManagement = editor.state?.doc?.colorManagement
+      const maxPixels = colorManagement ? 8_388_608 : 16_777_216
       const result = await appendDroppedFiles(editor, files, point, async file => {
-        const image = await imageData(file, maxPixels)
+        const image = await imageData(file, maxPixels, colorManagement)
         return { uri: image.data, width: image.width, height: image.height }
       }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic })
       trace.result(result.status === 'committed' ? ActionOutcome.committed : result.status === 'rejected' ? ActionOutcome.rejected : ActionOutcome.unchanged, result.status === 'rejected' ? ActionReason.validation : ActionReason.none)
@@ -804,7 +806,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!files.length || !ready || placingImageFiles.current || editor.interactionActive) return
     if (!commitPendingEdits(editor)) return
     const session = editor.sessionGeneration, docId = editor.state.doc.id, pageId = editor.state.page
-    const maxPixels = editor.state?.doc?.colorManagement ? 8_388_608 : 16_777_216
+    const colorManagement = editor.state?.doc?.colorManagement
+    const maxPixels = colorManagement ? 8_388_608 : 16_777_216
     placingImageFiles.current = true
     setImporting(true)
     try {
@@ -812,7 +815,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const decoded: PlaceImageItem[] = []
       for (const file of files) {
         assertImportInputBytes(file.size)
-        const image = await imageData(file, maxPixels)
+        const image = await imageData(file, maxPixels, colorManagement)
         if (editor.sessionGeneration !== session || editor.state.doc.id !== docId || editor.state.page !== pageId) return
         decoded.push({ uri: image.data, width: image.width, height: image.height, name: file.name })
       }

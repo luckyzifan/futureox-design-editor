@@ -10,6 +10,7 @@ import {
   identity,
   uid,
   defaultTextStyle,
+  type Blend,
   type DesignDocument,
   type DesignNode,
   type Effect,
@@ -28,6 +29,25 @@ import { assignSvgProfile, svgColorParser, svgStopOpacity } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
 export { pathNetwork } from './path-network'
 export type ImportedDesign = { document: DesignDocument; warnings: string[]; droppedOccurrences?: number }
+
+const SVG_BLEND_MODES = new Set<Blend>([
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+])
 
 const GENERIC_FONT_FAMILIES = new Set([
   'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
@@ -606,17 +626,31 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     doc.nodes[mask.id] = mask
     doc.nodes[wrapper.id] = wrapper
     wrapper.children.unshift(mask.id)
+    const defPres = svgPresentation(definition, {}, classStyles)
+    const defClipRule = defPres.style['clip-rule']
     for (const source of definition.children) {
       const child = source.cloneNode(true) as Element
-      if (clipValue)
-        for (const shape of [child, ...child.getElementsByTagName('*')]) {
-          shape.setAttribute('fill', '#ffffff')
-          shape.setAttribute('stroke', 'none')
-          shape.removeAttribute('style')
-          const rule = shape.getAttribute('clip-rule')
-          if (rule) shape.setAttribute('fill-rule', rule)
+      if (clipValue) {
+        const normalizeClip = (el: Element, inheritedRule: string | undefined) => {
+          const pres = svgPresentation(el, inheritedRule ? { 'clip-rule': inheritedRule } : {}, classStyles)
+          const rule = (pres.style['clip-rule'] || '').trim().toLowerCase()
+          el.removeAttribute('class')
+          el.removeAttribute('style')
+          el.setAttribute('fill', '#ffffff')
+          el.setAttribute('fill-opacity', '1')
+          el.setAttribute('stroke', 'none')
+          el.setAttribute('opacity', '1')
+          if (rule === 'evenodd' || rule === 'nonzero') el.setAttribute('fill-rule', rule)
+          for (const sub of Array.from(el.children)) normalizeClip(sub, rule || inheritedRule)
         }
-      visit(child, mask.children, style, depth + 1)
+        normalizeClip(child, defClipRule)
+      }
+      visit(
+        child,
+        mask.children,
+        clipValue ? { fill: '#ffffff', stroke: 'none' } : style,
+        depth + 1,
+      )
     }
     const at = parent.indexOf(n.id)
     parent.splice(at, 1, wrapper.id)
@@ -646,7 +680,14 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       throw new Error(`SVG ${tag} 尚不能转换为可编辑图层`)
     if (Array.from(el.attributes).some((a) => /^on/i.test(a.name)))
       throw new Error('SVG 事件脚本不能导入')
-    const { style, inline, opacity, display } = svgPresentation(el, inherited, classStyles)
+    const resolveBlend = (raw: string): Blend => {
+      if (!raw || raw === 'normal' || raw === 'inherit' || raw === 'initial' || raw === 'unset') return 'normal'
+      if (SVG_BLEND_MODES.has(raw as Blend)) return raw as Blend
+      warnings.add(`不支持的 SVG 混合模式 ${raw}，已回退为 normal`)
+      return 'normal'
+    }
+    const { style, inline, opacity, display, mixBlendMode } = svgPresentation(el, inherited, classStyles)
+    const nodeBlend = resolveBlend(mixBlendMode)
     if ((inline.transform && inline.transform !== 'none') || inline['transform-origin'] || el.hasAttribute('transform-origin'))
       throw new Error('SVG CSS transform/transform-origin 暂不能无损导入，请转换为 transform 属性；原文件未修改')
     const transformValue = inline.transform === 'none' ? '' : el.getAttribute('transform') || ''
@@ -665,6 +706,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       if (useId) g.name = useId
       g.fills = []
       g.opacity = opacity
+      if (nodeBlend !== 'normal') g.blend = nodeBlend
       if (filterEffects.length) g.effects = filterEffects
       g.visible = display !== 'none'
       g.transform = multiply(
@@ -709,13 +751,15 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             childMatrix[5] === 0
           const symFilterVal = (symPres.inline.filter || target.getAttribute('filter') || '').trim()
           const symFilterEffects = symFilterVal && symFilterVal !== 'none' ? resolveSvgFilterEffects(symFilterVal) : []
-          const symContainer = symPres.opacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0
+          const symBlend = resolveBlend(symPres.mixBlendMode)
+          const symContainer = symPres.opacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0 || symBlend !== 'normal'
           let childParent = g.children
           if (symContainer) {
             const sg = node('group')
             sg.name = target.getAttribute('id') || 'symbol'
             sg.fills = []
             sg.opacity = symPres.opacity
+            if (symBlend !== 'normal') sg.blend = symBlend
             if (symFilterEffects.length) sg.effects = symFilterEffects
             sg.visible = symPres.display !== 'none'
             sg.transform = childMatrix
@@ -756,6 +800,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     n.strokes = []
     n.transform = svgTransform(transformValue)
     n.opacity = opacity
+    if (nodeBlend !== 'normal') n.blend = nodeBlend
     if (filterEffects.length) n.effects = filterEffects
     // visibility inherits but may be overridden below a hidden container;
     // display:none suppresses the entire subtree and cannot be overridden.

@@ -4,12 +4,12 @@ type SvgAttributes = { getAttribute(name: string): string | null }
 export type SvgStyle = Record<string, string>
 
 const inheritedProperties = [
-  'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity',
+  'fill', 'fill-opacity', 'fill-rule', 'clip-rule', 'stroke', 'stroke-width', 'stroke-opacity',
   'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
   'font-size', 'font-family', 'font-weight', 'font-style', 'letter-spacing', 'text-anchor', 'text-decoration',
   'visibility', 'color',
 ]
-const allowedClassProperties = new Set([...inheritedProperties, 'opacity', 'display'])
+const allowedClassProperties = new Set([...inheritedProperties, 'opacity', 'display', 'mix-blend-mode'])
 const MAX_SVG_STYLE_BYTES = 256 * 1024
 const MAX_SVG_STYLE_RULES = 2048
 
@@ -104,6 +104,7 @@ export function svgPresentation(
     inline,
     opacity: svgFraction(inline.opacity || fromClass.opacity || element.getAttribute('opacity') || '1', 'opacity'),
     display: inline.display || fromClass.display || element.getAttribute('display') || '',
+    mixBlendMode: (inline['mix-blend-mode'] || fromClass['mix-blend-mode'] || element.getAttribute('mix-blend-mode') || '').trim().toLowerCase(),
   }
 }
 
