@@ -45,10 +45,10 @@ import {
   type AnnotationCategory,
   type LocalReview,
 } from './model'
-import type { ImportedDesign } from './import-svg'
+import type { ImportedDesign, UnsupportedFeatureDiagnostic } from './import-svg'
 import { emptySystem } from './design-system'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
-import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
+import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
 import { figImageAdjust, figImageTile, validateFigImageBytes } from './import-fig-image'
 import { importFigComponents } from './import-fig-components'
@@ -1401,6 +1401,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       } else {
         throw new Error(`FIG 渐变插值色彩空间 ${p.interpolationColorSpace} 暂不能无损导入；原文件未修改`)
       }
+    }
+    if (isFigShaderPaint(p)) {
+      note?.('unsupported_feature:figma_shader_fill')
+      return undefined
     }
     if (p.type === 'PATTERN' || p.type === 'VIDEO' || p.type === 'EMOJI' || p.type === 'NOISE' || p.type === 'CUSTOM') {
       if (nodeIdForRetain) {
@@ -2915,7 +2919,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     doc.schemaVersion = Math.max(shared ? 25 : 24, doc.schemaVersion) as typeof doc.schemaVersion
   }
   retainFigTextBoxes(doc)
-  return { document: doc, backend: 'typescript-fig', instanceTextLayouts, ...warnings.result() }
+  const diagnostics = (doc.designSystem?.sketchContainers?.figDocument as { diagnostics?: UnsupportedFeatureDiagnostic[] } | undefined)?.diagnostics
+  return {
+    document: doc,
+    backend: 'typescript-fig',
+    instanceTextLayouts,
+    ...warnings.result(),
+    ...(diagnostics?.length ? { diagnostics } : {}),
+  }
 }
 
 function importFigAnnotations(doc: DesignDocument, records: Map<string, any>, ids: Map<string, string>) {

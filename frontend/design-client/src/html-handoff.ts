@@ -1,0 +1,129 @@
+import { zipSync, strToU8 } from 'fflate'
+import { desktopBridge } from './desktop'
+import { saveSingleExport } from './export-delivery'
+import { exportDesignCode, type CodeExportOptions } from './automation/export'
+import type { DesignDocument } from './model'
+
+export type DesignCodeResult = ReturnType<typeof exportDesignCode>
+
+export const APPROXIMATE_HTML_NOTICE_ZH =
+  'HTML/CSS 为可编辑语义布局近似交付（Flex/Grid），非像素级栅格导出；像素保真请使用 PNG/SVG/PDF 导出。'
+export const APPROXIMATE_HTML_NOTICE_EN =
+  'HTML/CSS is an editable approximate handoff (Flex/Grid), not a pixel-exact raster export; use PNG/SVG/PDF for pixel fidelity.'
+
+export function codeExportZip(result: DesignCodeResult): Uint8Array {
+  const files: Record<string, Uint8Array> = {
+    'index.html': strToU8(result.html),
+    'styles.css': strToU8(result.css),
+    'design-manifest.json': strToU8(
+      JSON.stringify(
+        {
+          ...result,
+          html: undefined,
+          css: undefined,
+          assets: result.assets.map(a => ({ ...a, dataUrl: undefined })),
+        },
+        null,
+        2,
+      ),
+    ),
+  }
+  for (const asset of result.assets) {
+    if (!asset.emitted || !asset.dataUrl) continue
+    if (!/^assets\/[a-zA-Z0-9._-]+$/.test(asset.path)) throw new Error('Invalid asset output path')
+    const base64 = asset.dataUrl.split(',')[1]
+    if (!base64) throw new Error('Invalid embedded asset')
+    files[asset.path] = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+  }
+  return zipSync(files)
+}
+
+export function sandboxedCodePreview(result: DesignCodeResult): string {
+  let css = result.css
+  for (const asset of result.assets) {
+    if (
+      asset.emitted &&
+      asset.dataUrl &&
+      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl)
+    ) {
+      css = css.split(asset.path).join(asset.dataUrl)
+    }
+  }
+  // Inline only our generated stylesheet; CSS '<' must never close the HTML style element.
+  css = css.replace(/</g, '\\3c ')
+  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">`
+  return result.html
+    .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/gi, '')
+    .replace('<link rel="stylesheet" href="styles.css">', () => `<style>${css}</style>`)
+    .replace('<head>', () => `<head>${policy}`)
+}
+
+/** Extract a self-contained HTML + <style> snippet suitable for clipboard handoff or code inspection. */
+export function formatHtmlCssSnippet(result: DesignCodeResult): string {
+  const match = /<main class="design-scene">([\s\S]*?)<\/main>/i.exec(result.html)
+  const sceneBody = match ? match[1] : result.html
+  const safeCss = result.css.trimEnd().replace(/<\/style/gi, '<\\/style')
+  return [
+    '<!-- Futureox Design approximate handoff HTML/CSS (Flex/Grid semantic layout, not pixel-exact raster export) -->',
+    '<style>',
+    safeCss,
+    '</style>',
+    `<main class="design-scene">\n${sceneBody}\n</main>`,
+  ].join('\n')
+}
+
+export function sanitizeHtmlZipName(base: string): string {
+  const cleaned = base
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+  return `${cleaned || 'design'}-html.zip`
+}
+
+export async function writeClipboardPlainText(text: string): Promise<void> {
+  const bridge = desktopBridge()?.clipboard
+  if (bridge) {
+    await bridge.write({ text })
+    return
+  }
+  if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+  await navigator.clipboard.writeText(text)
+}
+
+export async function copyDesignHtml(
+  doc: DesignDocument,
+  options: CodeExportOptions = {},
+): Promise<{ snippet: string; result: DesignCodeResult }> {
+  const result = exportDesignCode(doc, { maxNodes: 500, ...options })
+  const snippet = formatHtmlCssSnippet(result)
+  await writeClipboardPlainText(snippet)
+  return { snippet, result }
+}
+
+export async function exportDesignHtmlZip(
+  doc: DesignDocument,
+  filenameBase: string,
+  options: CodeExportOptions = {},
+): Promise<{
+  status: 'ok' | 'cancelled'
+  result: DesignCodeResult
+  displayName?: string
+  revealToken?: string
+}> {
+  const result = exportDesignCode(doc, { maxNodes: 500, ...options })
+  const filename = sanitizeHtmlZipName(filenameBase)
+  const bytes = codeExportZip(result)
+  const desktop = desktopBridge()
+  if (desktop?.exportProductFile) {
+    const saved = await desktop.exportProductFile({ kind: 'html-zip', filename, bytes })
+    if (saved.status === 'cancelled') return { status: 'cancelled', result }
+    if (saved.status !== 'ok') throw new Error(saved.message)
+    return { status: 'ok', result, displayName: filename }
+  }
+  const saved = await saveSingleExport(filename, new Blob([bytes as BlobPart], { type: 'application/zip' }), {
+    title: '导出 HTML/CSS 组件包',
+  })
+  if (saved.status === 'cancelled') return { status: 'cancelled', result }
+  if (saved.status !== 'ok') throw new Error(saved.message)
+  return { status: 'ok', result, displayName: saved.displayName, revealToken: saved.revealToken }
+}

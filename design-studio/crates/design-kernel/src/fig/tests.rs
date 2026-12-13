@@ -3350,4 +3350,100 @@ mod conversion_tests {
         let err = crate::fig::export_fig(&conn_doc).expect_err("export_fig must reject connectors");
         assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
     }
+
+    #[test]
+    fn issue_2238_code_layer_and_shader_fill_emit_structured_content_free_diagnostics() {
+        let mut plain_changes = canvas_only();
+        let mut plain_rect = base_change("RECTANGLE", 1, 2);
+        plain_rect["size"] = json!({"x": 100.0, "y": 50.0});
+        plain_rect["fillPaints"] = json!([
+            {"type": "SOLID", "visible": true, "opacity": 1.0, "color": {"r": 0.2, "g": 0.4, "b": 0.8, "a": 1.0}}
+        ]);
+        plain_changes.push(plain_rect);
+        let plain_doc = document_from_canvas(
+            &json!({"nodeChanges": plain_changes}),
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        plain_doc.validate().unwrap();
+        let plain_receipt = plain_doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.sketch_containers.get("figDocument"))
+            .unwrap();
+        assert!(
+            plain_receipt.get("diagnostics").is_none(),
+            "regular .fig import must emit zero unsupported_feature diagnostics"
+        );
+
+        let mut changes = canvas_only();
+        let mut code_layer = base_change("CODE_LAYER", 1, 10);
+        code_layer["name"] = json!("SECRET_CODE_COMPONENT_NAME");
+        code_layer["size"] = json!({"x": 240.0, "y": 120.0});
+        code_layer["codeLayerSource"] =
+            json!("export default function SecretComponent() { return 'DO_NOT_LEAK_PAYLOAD'; }");
+        changes.push(code_layer);
+
+        let mut frame_with_code_meta = base_change("FRAME", 1, 11);
+        frame_with_code_meta["size"] = json!({"x": 200.0, "y": 100.0});
+        frame_with_code_meta["codeLayer"] = json!({"entry": "/private/secret/component.tsx"});
+        frame_with_code_meta["fillPaints"] = json!([
+            {"type": "SHADER", "visible": true, "opacity": 1.0, "shaderCode": "fn fs_main() -> vec4<f32> { /* SECRET_WGSL */ }"},
+            {"type": "SHADER_FILL", "visible": true, "opacity": 0.8},
+            {"type": "SOLID", "visible": true, "opacity": 1.0, "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}
+        ]);
+        changes.push(frame_with_code_meta);
+
+        let doc = document_from_canvas(
+            &json!({"nodeChanges": changes}),
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        doc.validate().unwrap();
+
+        let receipt = doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.sketch_containers.get("figDocument"))
+            .unwrap();
+        let diagnostics = receipt
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .expect("expected structured diagnostics array");
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(
+            diagnostics[0],
+            json!({"code": "unsupported_feature", "feature": "figma_code_layer", "count": 2})
+        );
+        assert_eq!(
+            diagnostics[1],
+            json!({"code": "unsupported_feature", "feature": "figma_shader_fill", "count": 2})
+        );
+        let serialized = serde_json::to_string(diagnostics).unwrap();
+        assert!(!serialized.contains("SECRET_CODE_COMPONENT_NAME"));
+        assert!(!serialized.contains("DO_NOT_LEAK_PAYLOAD"));
+        assert!(!serialized.contains("SECRET_WGSL"));
+        assert!(!serialized.contains("/private/secret"));
+
+        let frame_node = node_of(&doc, 1, 11);
+        assert_eq!(
+            frame_node.fills.len(),
+            1,
+            "shader paints must be dropped without silent solid fallback"
+        );
+        assert_eq!(frame_node.fills[0].kind, "solid");
+        assert!(
+            source_note(&doc, frame_node, "figUntranslated")
+                .unwrap_or_default()
+                .contains("unsupported_feature:figma_shader_fill")
+        );
+        let code_node = node_of(&doc, 1, 10);
+        assert!(
+            source_note(&doc, code_node, "figUntranslated")
+                .unwrap_or_default()
+                .contains("unsupported_feature:figma_code_layer")
+        );
+    }
 }

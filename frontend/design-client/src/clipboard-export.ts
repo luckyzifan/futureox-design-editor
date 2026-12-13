@@ -7,7 +7,6 @@ import { desktopBridge } from './desktop'
 import { commitExportEdits, ExportOwner } from './export-ownership'
 import { sketchCssAttributes } from './automation/export'
 const active = new WeakMap<Editor, ExportOwner>()
-
 function allowsSdrClipboard(doc: DesignDocument, selected: readonly string[]) {
   if (!doc.colorManagement) return true
   if (doc.colorManagement.documentSpace !== 'srgb' && doc.colorManagement.documentSpace !== 'display-p3') return false
@@ -25,7 +24,7 @@ function allowsSdrClipboard(doc: DesignDocument, selected: readonly string[]) {
   return true
 }
 
-export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css') {
+export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'html') {
   if (!commitExportEdits(editor)) return
   if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
   const { locale, uiMode } = interfacePreference.getSnapshot()
@@ -38,6 +37,30 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
   const request=owner.begin(editor,`clipboard:${format}`)
   if (!request) { owner.dispose(); active.delete(editor); return }
   try {
+    if (format === 'html') {
+      const [{ exportDesignCode }, { formatHtmlCssSnippet }] = await Promise.all([
+        import('./automation/export'),
+        import('./html-handoff'),
+      ])
+      const en = interfacePreference.getSnapshot().locale === 'en'
+      if (!request.isCurrent()) return
+      const result = exportDesignCode(request.document, { pageId: request.page, nodeIds: [...request.selection], maxNodes: 500 })
+      const text = formatHtmlCssSnippet(result)
+      assertClipboardSize(text)
+      if (!request.isCurrent()) return
+      const native = desktopBridge()?.clipboard
+      if (native) {
+        const res = await native.write({ text })
+        if (res.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
+      } else {
+        if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
+        await navigator.clipboard.writeText(text)
+      }
+      if (request.isCurrent()) {
+        editor.notify(en ? 'Copied HTML + CSS (approximate Flex/Grid handoff).' : '已复制 HTML + CSS（Flex/Grid 近似语义交付）。')
+      }
+      return
+    }
     if (format === 'css') {
       const current = () => request.isCurrent() && interfacePreference.getSnapshot().uiMode === uiMode
       if (!current()) return

@@ -38,7 +38,17 @@ import { svgAbsoluteLength, svgLength, svgNumber, svgNumberList, svgFraction, sv
 import { assignSvgProfile, svgColorWithAlphaParser, svgStopOpacity } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
 export { pathNetwork } from './path-network'
-export type ImportedDesign = { document: DesignDocument; warnings: string[]; droppedOccurrences?: number }
+export type UnsupportedFeatureDiagnostic = {
+  code: 'unsupported_feature'
+  feature: 'figma_code_layer' | 'figma_shader_fill'
+  count: number
+}
+export type ImportedDesign = {
+  document: DesignDocument
+  warnings: string[]
+  droppedOccurrences?: number
+  diagnostics?: UnsupportedFeatureDiagnostic[]
+}
 
 const SVG_BLEND_MODES = new Set<Blend>([
   'normal',

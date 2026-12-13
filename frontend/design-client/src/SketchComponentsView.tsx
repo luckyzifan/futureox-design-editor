@@ -21,6 +21,20 @@ import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
+import { copyDesignHtml } from './html-handoff'
+
+function pageContainingNode(doc: DesignDocument, nodeId: string): string | undefined {
+  for (const page of doc.pages) {
+    const stack = [...page.children]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (id === nodeId) return page.id
+      const node = doc.nodes[id]
+      if (node) for (const child of node.children) stack.push(child)
+    }
+  }
+  return doc.pages[0]?.id
+}
 
 function SwatchIcon({ size }: {size:number}) {
   return <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -173,6 +187,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const [colorValue, setColorValue] = useState('#007aff')
   const colorFormRef = useRef<HTMLFormElement>(null)
   const newColorButtonRef = useRef<HTMLButtonElement>(null)
+  const [handoffNotice, setHandoffNotice] = useState('')
 
   useEffect(() => {
     if (!creatingColor) return
@@ -439,6 +454,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         <button type="submit" disabled={!colorName.trim() || !validColor(colorValue.trim(),!!document.colorManagement)}>{en ? 'Save' : '保存'}</button>
       </form>
     )}
+    {handoffNotice && <p className="muted" role="status" style={{ padding: '4px 12px', margin: 0 }}>{handoffNotice}</p>}
     <SketchAssetBrowser key={document.id+':'+category} id={id} doc={document} items={items}
       editor={activeEditor ?? undefined} commandRef={commandRef} category={category} en={en}
       initialAssetId={initialAssetId}
@@ -446,6 +462,15 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
       returnToCanvas={returnToCanvas} insert={insert} actions={item=>
         <span className="sketch-component-actions">
+          {category === 'symbols' && <button type="button" aria-label={(en ? 'Copy HTML ' : '复制 HTML ') + item.name}
+            onClick={() => void (async () => {
+              try {
+                await copyDesignHtml(document, { pageId: pageContainingNode(document, item.id), nodeIds: [item.id] })
+                setHandoffNotice(en ? `Copied HTML for ${item.name}` : `已复制组件「${item.name}」的 HTML + CSS`)
+              } catch (error) {
+                setHandoffNotice(error instanceof Error ? error.message : String(error))
+              }
+            })()}>HTML</button>}
           {apply && <button type="button" aria-label={applyLabel+' '+item.name}
             onClick={()=>apply(item)}>{applyLabel}</button>}
           {(activeEditor || category==='symbols') && <button type="button" aria-label={insertLabel+' '+item.name}

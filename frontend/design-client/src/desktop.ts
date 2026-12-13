@@ -31,7 +31,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; manifestPath?: string }
 export type PluginStorageOrigin = { folderGrant: string } | { sample: true }
 export interface PluginBridge {
@@ -654,6 +654,19 @@ export interface DesktopBridge {
   }): Promise<DesktopResult<{ displayName: string }>>
   /** Save a validated asset bundle to a host-selected location. */
   exportAssetFolder?(request: { filename: string; bytes: Uint8Array }): Promise<DesktopResult<{ displayName: string }>>
+  /** Single-file native Save dialog with host validation and atomic write. */
+  saveExportFile?(request: {
+    defaultName: string
+    bytes: Uint8Array
+    filters?: Array<{ name: string; extensions: string[] }>
+  }): Promise<DesktopResult<{ saved: true; displayName: string; revealToken: string }>>
+  /** Multi-asset native Folder export with strict filename validation and atomic writes. */
+  saveExportFolder?(request: {
+    files: Array<{ relativeName: string; bytes: Uint8Array }>
+    title?: string
+  }): Promise<DesktopResult<{ saved: true; count: number; directoryName: string; files: string[]; revealToken: string }>>
+  /** Reveals a recently exported file in Finder/Explorer using an opaque host token. */
+  revealExport?(request: { token: string }): Promise<DesktopResult>
   readRecovery(): Promise<DesktopResult<{ documentJson: string; displayName: string; recoveryHandle: string }>>
   acceptRecovery(request: { recoveryHandle: string }): Promise<DesktopResult>
   writeRecovery(request: {

@@ -1,7 +1,7 @@
 import { DOMParser as WorkerXmlParser } from '@xmldom/xmldom'
 import type { DesignDocument } from './model'
 import { importSvg as importSvgCore, type ImportedDesign } from './import-svg-core'
-export { pathNetwork, svgTransform, type ImportedDesign, type SvgXmlParser } from './import-svg-core'
+export { pathNetwork, svgTransform, type ImportedDesign, type SvgXmlParser, type UnsupportedFeatureDiagnostic } from './import-svg-core'
 
 function parseWithWorkerXml(source: string): { xml: Document; xmlError: boolean } {
   let xmlError = false

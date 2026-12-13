@@ -42,7 +42,7 @@ export type CanvasContextMenuProps = {
 
 const sketchBranches = {
   layers: ['select-all', 'select-matching', 'select-children', 'select-parent', 'select-containing-symbol'],
-  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-svg', 'copy-as-png'],
+  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-svg', 'copy-as-png'],
   paste: [
     'paste-over-selection', 'paste-as-rich-text', 'paste-in-place',
     'paste-properties', 'paste-properties-with-corners',

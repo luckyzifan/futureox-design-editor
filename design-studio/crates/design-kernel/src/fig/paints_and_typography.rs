@@ -287,6 +287,8 @@ pub(super) const KNOWN_KINDS: &[(&str, &str)] = &[
     ("STAMP", "group"),
     ("SHAPE_WITH_NODES", "group"),
     ("CODE_SANDBOX", "frame"),
+    ("CODE_LAYER", "frame"),
+    ("INTERACTIVE_CODE_LAYER", "frame"),
     ("COMPONENT_SET", "frame"),
     ("MINI_MAP", "frame"),
     ("TRANSFORM", "group"),

@@ -493,7 +493,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   const commands = items.map(item => item.command)
   expect(commands).toEqual([
     'copy', 'paste', 'paste-to-replace',
-    'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-link', 'copy-properties', 'paste-properties',
+    'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-link', 'copy-properties', 'paste-properties',
     'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
     'group', 'frame-selection', 'rename',
     'auto-layout',

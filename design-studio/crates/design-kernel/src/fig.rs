@@ -320,7 +320,9 @@ impl FigImporter {
                         .flatten()
                     {
                         let kind = str_of(paint, "type").unwrap_or("SOLID");
-                        if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI" | "NOISE" | "CUSTOM") {
+                        if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI" | "NOISE" | "CUSTOM")
+                            || document::has_shader_paint_metadata(paint)
+                        {
                             continue;
                         }
                         if !matches!(
@@ -543,6 +545,12 @@ impl FigImporter {
             .map(blend_name)
             .unwrap_or_else(|| "normal".into());
         let kind = p.get("type").and_then(Value::as_str).unwrap_or("SOLID");
+        if document::has_shader_paint_metadata(p) {
+            // Figma 2026 Shader Fills are not executed; drop fail-closed and emit a
+            // content-free unsupported_feature diagnostic instead of silently flattening.
+            untranslated.push("unsupported_feature:figma_shader_fill".into());
+            return None;
+        }
         let mut paint = match kind {
             "SOLID" => {
                 let mut paint = blank_paint("solid");
@@ -849,6 +857,9 @@ impl FigImporter {
         } else {
             kind_of(fig_type).unwrap_or("group")
         };
+        if document::is_code_layer_record(change) {
+            untranslated.push("unsupported_feature:figma_code_layer".into());
+        }
         let id = guid_string(change.get("guid").unwrap_or(&Value::Null));
         let mut node = crate::facet::sample_node(&id, kind);
         node.name = str_of(change, "name").unwrap_or_default().into();

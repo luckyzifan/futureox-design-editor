@@ -335,8 +335,8 @@ describe('CSS export of paint, stroke, flow, text, and blur', () => {
     expect(cardRule).toContain('background-color:#e11d48')
     expect(cardRule).not.toContain('background-image:linear-gradient(#e11d48,#e11d48)')
     expect(cardRule).toContain('border-width:1px 2px 3px 4px')
-    expect(gridRule).toContain('grid-template-columns:50px 2fr')
-    expect(gridRule).toContain('grid-template-rows:auto')
+    expect(gridRule).toContain('grid-template-columns:50px minmax(0,2fr)')
+    expect(gridRule).toContain('grid-template-rows:max-content')
   })
 
   it('places inside, center, and outside strokes on different sides of the box', () => {
