@@ -172,6 +172,7 @@ export function PaintEditor({
   const hex = paintReadout(p.color)
   const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
   const gradientTrigger = useRef<HTMLButtonElement>(null)
+  const gradientOpacityTrigger = useRef<HTMLButtonElement>(null)
   const { kind, angle, stops, transform } = p
   const gradientKind = isEditableGradient(kind) ? kind : undefined
   const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, transform, stops }),
@@ -275,7 +276,7 @@ export function PaintEditor({
     if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
   }
   return (
-    <div className="paint-editor" onPointerDownCapture={() => {
+    <div className="paint-editor" data-non-solid={p.kind !== 'solid' ? 'true' : undefined} onPointerDownCapture={() => {
       if (!nodeId || !editor) return
       if (p.kind === 'linear' || p.kind === 'radial' || p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh')
         beginGradientCanvasEdit(editor, nodeId, p.id)
@@ -295,7 +296,7 @@ export function PaintEditor({
             aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
             onClick={() => setGradientPicker(current => current && !current.focusOpacity ? null : { focusOpacity: false })} />
           <span className="paint-hex paint-gradient-name">{tr(gradientKindText[gradientKind])}</span>
-          <button type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
+          <button ref={gradientOpacityTrigger} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker?.focusOpacity}
             onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
         </> : target ? <>
@@ -379,7 +380,7 @@ export function PaintEditor({
             }} />
         })()}
       </div>
-      {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
+      {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientPicker.focusOpacity ? gradientOpacityTrigger : gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
         nodeSize={nodeSize}
         blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
         onCreateStyle={editor ? name => {

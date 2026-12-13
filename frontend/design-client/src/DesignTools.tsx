@@ -584,7 +584,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           }
                         />
                       )}
-                      <PrototypeLogicBuilder doc={doc} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
+                      <PrototypeLogicBuilder doc={doc} pageId={page} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
                       {e.actions.map((a, j) => a.kind === 'if' || a.expression ? null : (
                         <div className="feature-row" key={j}>
                           <select

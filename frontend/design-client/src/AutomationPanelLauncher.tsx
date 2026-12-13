@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ComponentType } from 'react'
 import type { Editor } from './engine'
 import type { DesktopBridge } from './desktop'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { useInterfacePreferences } from './interface-preference'
 import { automationText } from './automation-interface-messages'
 
@@ -19,7 +19,9 @@ function Launcher({ onDismiss, ...props }: PanelProps & { onDismiss?: () => void
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const trigger = useRef<HTMLButtonElement>(null)
+  const loadingDialog = useRef<HTMLElement>(null)
   const loadingClose = useRef<HTMLButtonElement>(null)
+  useModalOwnership(loadingDialog, loadingClose, trigger.current, open && !Dialog)
   const text = automationText[useInterfacePreferences().locale]
   useEffect(() => {
     if (!open || Dialog) return
@@ -41,7 +43,7 @@ function Launcher({ onDismiss, ...props }: PanelProps & { onDismiss?: () => void
     {!onDismiss && <button ref={trigger} type="button" onClick={() => { if (!open) { setError(''); setOpen(true) } }}>{text.open}</button>}
     {open && (Dialog ? <Dialog {...props} onClose={close} /> :
       <div className="modal-backdrop">
-        <section className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title}
+        <section ref={loadingDialog} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title}
           onKeyDown={event => modalKeyDown(event, close)}>
           <div className="dialog-header">
             <div className="dialog-header-title"><h2>{text.title}</h2></div>

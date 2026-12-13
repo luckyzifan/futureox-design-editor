@@ -294,7 +294,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       if(event.code==='Space'||event.key===' '){spaceDown=true;queued=null;setHover(null);return}
       const lease=pending.get(editor)?.lease
       if(lease && (event.target as Element)?.closest?.('[data-property-preview]'))return
-      if(lease && event.key==='Escape') {event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);editor.cancelProperty(lease);return}
+      if(lease && event.key==='Escape') {event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);return}
       if(editor.state.tool==='eyedropper'&&host.current&&(event.key.startsWith('Arrow')||event.key==='Enter')){
         event.preventDefault();event.stopImmediatePropagation()
         const r=host.current.getBoundingClientRect(),p=pointer.current||{x:r.left+r.width/2,y:r.top+r.height/2}

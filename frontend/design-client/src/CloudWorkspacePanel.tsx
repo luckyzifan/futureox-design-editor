@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { modalKeyDown } from './modal-keyboard'
+import { translateProfessional } from './professional-dialog-messages'
 import type { RemoteDocument } from './persistence'
 import type { CloudWorkspace, CloudWorkspaceStatus } from './cloud-workspace'
 
@@ -77,7 +78,7 @@ export function CloudWorkspacePanel({ workspace, status, documentId, canSync, lo
             </div>)}
           </div> : <div className="library-empty"><p>{english ? 'No server designs' : '服务器暂无设计'}</p></div>}
         </>}
-        {(error || current?.error) && <p role="alert">{error || current?.error}</p>}
+        {(error || current?.error) && <p role="alert">{translateProfessional(error || current?.error || '', locale)}</p>}
       </div>
     </section>
   </div>

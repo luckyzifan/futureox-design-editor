@@ -69,7 +69,13 @@ export function ConfirmAssetRemoval({
             ? 'Layers using this style will be detached and the style deleted.'
             : '应用了此样式的图层将被分离，' + label + '将被删除。'
   return createPortal(
-    <div className="modal-backdrop sketch-library-backdrop">
+    <div
+      className="modal-backdrop sketch-library-backdrop"
+      onPointerDown={e => {
+        e.stopPropagation()
+        if (e.target === e.currentTarget) close()
+      }}
+    >
       <section
         className="remote-modal sketch-library-preview"
         ref={modal}

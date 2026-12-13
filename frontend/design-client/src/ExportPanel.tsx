@@ -1,4 +1,5 @@
 import { ExportLivePreview } from './ExportLivePreview'
+import { modalKeyDown, modalTabStops, useModalOwnership } from './modal-keyboard'
 import { ExportRegionPicker } from './ExportRegionPicker'
 import { exportPixelSize, sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
@@ -147,6 +148,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const request = useRef<AbortController | null>(null)
   const urls = useRef<string[]>([])
   const dialog = useRef<HTMLElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialog, closeButton, null, !pickCanvas)
   const videoReady = useVideoEncodeAvailable()
   const pageClips = (s.doc.animations || []).filter(clip => clip.pageId === s.page)
   const [selectedClipId, setSelectedClipId] = useState('')
@@ -227,32 +230,32 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     }
   }, [s.doc, s.page, kind, s.selection, region])
   useEffect(() => {
-    const previous = document.activeElement
-    dialog.current?.focus()
     const keydown = (event: KeyboardEvent) => {
-      if(picking.current)return
+      if (picking.current) return
+      const root = dialog.current
+      if (!root) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        close.current()
+        if (!event.repeat) close.current()
+        return
       }
       if (event.key === 'Tab') {
-        const controls = [
-          ...(dialog.current?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]',
-          ) || []),
-        ]
-        const first = controls[0],
-          last = controls.at(-1)
-        if (
-          event.shiftKey &&
-          (document.activeElement === first || document.activeElement === dialog.current)
-        ) {
+        const controls = modalTabStops(root)
+        const first = controls[0]
+        const last = controls.at(-1)
+        if (!first) {
+          event.preventDefault()
+          root.focus()
+          return
+        }
+        const active = document.activeElement
+        if (event.shiftKey && (active === first || !controls.includes(active as HTMLElement))) {
           event.preventDefault()
           last?.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && (active === last || !controls.includes(active as HTMLElement))) {
           event.preventDefault()
-          first?.focus()
+          first.focus()
         }
       }
     }
@@ -262,7 +265,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       request.current = null
       release()
       window.removeEventListener('keydown', keydown, true)
-      if (previous instanceof HTMLElement) previous.focus()
     }
   }, [release])
   async function generate() {
@@ -637,7 +639,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         aria-label={tx('导出图像', 'Export')}
         tabIndex={-1}
         ref={dialog}
-        onKeyDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => modalKeyDown(event, onClose)}
       >
         <header>
           <strong>{tx('导出图像', 'Export')}</strong>
@@ -655,7 +657,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 {tx('将画框导出为 PDF…', 'Export frames to PDF…')}
               </button>
             )}
-            <button type="button" className="dialog-close-btn" onClick={onClose} aria-label={tx('关闭切图', 'Close export')}>
+            <button ref={closeButton} type="button" className="dialog-close-btn" onClick={onClose} aria-label={tx('关闭切图', 'Close export')}>
               {tx('关闭', 'Close')}
             </button>
           </div>

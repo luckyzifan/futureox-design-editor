@@ -1262,6 +1262,17 @@ export function PrototypePlayer({
     window.addEventListener('keydown', onWindowKeyDown, true)
     return () => window.removeEventListener('keydown', onWindowKeyDown, true)
   }, [inline, native, presentMode])
+  useEffect(() => {
+    const dismissOptions = (event: globalThis.PointerEvent) => {
+      const details = optionsRef.current
+      if (!details?.open) return
+      const target = event.target as Node | null
+      if (target && details.contains(target)) return
+      details.open = false
+    }
+    document.addEventListener('pointerdown', dismissOptions, true)
+    return () => document.removeEventListener('pointerdown', dismissOptions, true)
+  }, [])
 
   const beginInlineDrag = (kind: 'move' | 'resize', event: PointerEvent<HTMLElement>) => {
     if (!inline || event.button !== 0) return
@@ -1435,6 +1446,43 @@ export function PrototypePlayer({
             {locale === 'en' ? 'Reset aspect ratio' : '重置宽高比'}
           </button>
         </div>}
+        {presentMode && pageFlows.length > 1 && (
+          <label className="prototype-option-field prototype-narrow-only">
+            <span>{locale === 'en' ? 'Flow' : '流程'}</span>
+            <select
+              aria-label={locale === 'en' ? 'Flow' : '流程'}
+              value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
+              onChange={event => restartFrom(event.currentTarget.value)}
+            >
+              {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
+            </select>
+          </label>
+        )}
+        {presentMode && (
+          <div className="prototype-option-actions prototype-narrow-only">
+            {onTogglePresent && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (optionsRef.current) optionsRef.current.open = false
+                  onTogglePresent()
+                }}
+              >
+                {locale === 'en' ? 'Inline preview' : '迷你预览'}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-pressed={isFullscreen}
+              onClick={() => {
+                if (optionsRef.current) optionsRef.current.open = false
+                toggleFullscreen()
+              }}
+            >
+              {isFullscreen ? (locale === 'en' ? 'Exit full screen' : '退出全屏') : (locale === 'en' ? 'Full screen' : '全屏')}
+            </button>
+          </div>
+        )}
         <div className="prototype-option-actions">
           <button
             type="button"
@@ -1887,7 +1935,7 @@ export function PrototypePlayer({
                 <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
               </select>
             </>}
-            {nativePreview && <details className="prototype-window-settings">
+            {nativePreview && <details ref={optionsRef} className="prototype-window-settings">
               <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17} /></summary>
               <div>
                 <label><input type="checkbox" checked={nativePreview.follow} data-testid="prototype-follow"
@@ -1938,6 +1986,7 @@ export function PrototypePlayer({
               <strong title={prototypeTitle(n.name, locale)}>{prototypeTitle(n.name, locale)}</strong>
               {pageFlows.length > 1 && (
                 <select
+                  className="prototype-narrow-hide"
                   aria-label={locale === 'en' ? 'Flow' : '流程'}
                   data-testid="prototype-flow-switcher"
                   value={pageFlows.some(flow => flow.startNode === current) ? current : pageFlows[0].startNode}
@@ -1948,8 +1997,8 @@ export function PrototypePlayer({
               )}
             </div>
             <div className="prototype-header-group prototype-header-right">
-              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-fit" aria-pressed={figmaScaleMode === 'fit'} onClick={() => setFigmaScaleMode('fit')}>{locale === 'en' ? 'Fit' : '适应'}</button>
-              <button type="button" className="prototype-icon-btn" data-testid="prototype-zoom-actual" aria-pressed={figmaScaleMode === 'actual'} onClick={() => setFigmaScaleMode('actual')}>100%</button>
+              <button type="button" className="prototype-icon-btn prototype-text-btn prototype-narrow-hide" data-testid="prototype-zoom-fit" aria-pressed={figmaScaleMode === 'fit'} onClick={() => setFigmaScaleMode('fit')}>{locale === 'en' ? 'Fit' : '适应'}</button>
+              <button type="button" className="prototype-icon-btn prototype-text-btn prototype-narrow-hide" data-testid="prototype-zoom-actual" aria-pressed={figmaScaleMode === 'actual'} onClick={() => setFigmaScaleMode('actual')}>100%</button>
               {figmaOptionsPopover}
               <button
                 type="button"
@@ -1975,7 +2024,7 @@ export function PrototypePlayer({
               {onTogglePresent && (
                 <button
                   type="button"
-                  className="prototype-icon-btn"
+                  className="prototype-icon-btn prototype-narrow-hide"
                   data-testid="prototype-toggle-present"
                   aria-label={locale === 'en' ? 'Inline preview' : '迷你预览'}
                   title={locale === 'en' ? 'Switch to inline preview' : '切换到迷你预览'}
@@ -1986,7 +2035,7 @@ export function PrototypePlayer({
               )}
               <button
                 type="button"
-                className="prototype-icon-btn"
+                className="prototype-icon-btn prototype-narrow-hide"
                 data-testid="prototype-fullscreen"
                 aria-pressed={isFullscreen}
                 aria-label={isFullscreen ? (locale === 'en' ? 'Exit full screen' : '退出全屏') : (locale === 'en' ? 'Full screen' : '全屏')}
@@ -1997,10 +2046,10 @@ export function PrototypePlayer({
               </button>
               {videoReady && (
                 <>
-                  <button type="button" className="prototype-chip-btn" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('mp4')}>
+                  <button type="button" className="prototype-chip-btn prototype-narrow-hide" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('mp4')}>
                     MP4
                   </button>
-                  <button type="button" className="prototype-chip-btn" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('webm')}>
+                  <button type="button" className="prototype-chip-btn prototype-narrow-hide" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('webm')}>
                     WebM
                   </button>
                 </>
@@ -2027,7 +2076,7 @@ export function PrototypePlayer({
             onPointerUp={endInlineDrag}
             onPointerCancel={endInlineDrag}
           >
-            <strong title={prototypeTitle(n.name, locale)}>{prototypeTitle(n.name, locale)}</strong>
+            <strong title={prototypeTitle(n.name, locale)}>{n.name || tr('交互原型预览')}</strong>
             {steppableFrames.length > 1 && (
               <div className="prototype-inline-pager">
                 <button

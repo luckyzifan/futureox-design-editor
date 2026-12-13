@@ -21,9 +21,10 @@
   .asset-style-align button { flex: 1; }
   .asset-style-align button[aria-checked=true] { color: white; background: var(--workspace-accent); }
   .asset-style-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+  .asset-style-pair > .asset-style-wide { grid-column: 1 / -1; }
   label { min-width: 0; display: flex; align-items: center; gap: 3px; background: var(--workspace-field); border-radius: 6px; }
   label > span { padding-left: 7px; color: var(--workspace-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  label input { flex: 1; min-width: 41px; text-align: right; }
+  label input { flex: 1; min-width: 34px; text-align: right; }
   .color-input { display: flex; min-width: 0; gap: 6px; align-items: center; }
   .color-input input[type=color],
   .color-input .color-swatch-trigger { width: 22px; height: 22px; padding: 0; overflow: hidden; border-radius: 6px; border: 1px solid var(--workspace-border, #d7d7d7); cursor: pointer; }

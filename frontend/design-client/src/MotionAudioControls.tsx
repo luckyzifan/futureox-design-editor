@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { AnimationClip } from './animation'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
@@ -10,7 +11,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
   const [selected, setSelected] = useState<string>()
-  const [menu, setMenu] = useState<string>()
+  const [menu, setMenu] = useState<{ trackId: string; x: number; y: number }>()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
@@ -134,7 +135,17 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       {tracks.map(track => <div key={track.id} className="motion-audio-lane">
         <button type="button" draggable data-motion-audio-track={track.id} aria-pressed={selected === track.id}
           onClick={() => { setSelected(track.id); setMenu(undefined) }}
-          onContextMenu={event => { event.preventDefault(); setSelected(track.id); setMenu(track.id) }}
+          onContextMenu={event => {
+            event.preventDefault()
+            const rect = event.currentTarget.getBoundingClientRect()
+            const hasPointer = event.clientX !== 0 || event.clientY !== 0
+            setSelected(track.id)
+            setMenu({
+              trackId: track.id,
+              x: hasPointer ? event.clientX : rect.left,
+              y: hasPointer ? event.clientY : rect.top,
+            })
+          }}
           onDragStart={event => { dragging.current = track.id; event.dataTransfer.setData('text/plain', track.name) }}
           onDragEnd={() => { dragging.current = undefined }}
           style={{ marginInlineStart: `${track.startMs / clip.durationMs * 100}%`, width: `${track.durationMs / clip.durationMs * 100}%` }}>
@@ -182,7 +193,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         })
         setSelected(undefined); setMenu(undefined)
       }}>{en ? 'Remove audio' : '移除音频'}</button>
-      {menu === active.id && <MotionAudioMenu active={active} en={en} canSplit={canSplit(active)}
+      {menu?.trackId === active.id && <MotionAudioMenu active={active} anchor={{ x: menu.x, y: menu.y }} en={en} canSplit={canSplit(active)}
         onMute={() => { mute(active); setMenu(undefined) }}
         onSplit={() => { split(active); setMenu(undefined) }}
         onClose={() => setMenu(undefined)} />}
@@ -191,8 +202,30 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
   </fieldset>
 }
 
-function MotionAudioMenu({ active, en, canSplit, onMute, onSplit, onClose }: {
+export function clampMotionAudioMenuPosition(input: {
+  anchorX: number
+  anchorY: number
+  menuWidth: number
+  menuHeight: number
+  viewportWidth: number
+  viewportHeight: number
+}) {
+  const margin = 8
+  const gap = 6
+  const maxLeft = Math.max(margin, input.viewportWidth - input.menuWidth - margin)
+  const left = Math.max(margin, Math.min(input.anchorX, maxLeft))
+  const fitsBelow = input.anchorY + gap + input.menuHeight <= input.viewportHeight - margin
+  const preferredTop = fitsBelow
+    ? input.anchorY + gap
+    : input.anchorY - input.menuHeight - gap
+  const maxTop = Math.max(margin, input.viewportHeight - input.menuHeight - margin)
+  const top = Math.max(margin, Math.min(preferredTop, maxTop))
+  return { left: Math.round(left), top: Math.round(top) }
+}
+
+function MotionAudioMenu({ active, anchor, en, canSplit, onMute, onSplit, onClose }: {
   active: { muted?: boolean }
+  anchor: { x: number; y: number }
   en: boolean
   canSplit: boolean
   onMute: () => void
@@ -200,6 +233,31 @@ function MotionAudioMenu({ active, en, canSplit, onMute, onSplit, onClose }: {
   onClose: () => void
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const [coords, setCoords] = useState(() => clampMotionAudioMenuPosition({
+    anchorX: anchor.x,
+    anchorY: anchor.y,
+    menuWidth: 220,
+    menuHeight: 44,
+    viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }))
+  useLayoutEffect(() => {
+    const place = () => {
+      const rect = menuRef.current?.getBoundingClientRect()
+      const next = clampMotionAudioMenuPosition({
+        anchorX: anchor.x,
+        anchorY: anchor.y,
+        menuWidth: rect && rect.width > 0 ? rect.width : 220,
+        menuHeight: rect && rect.height > 0 ? rect.height : 44,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+      })
+      setCoords(prev => (prev.left === next.left && prev.top === next.top ? prev : next))
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [anchor.x, anchor.y])
   useEffect(() => {
     menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
     const onPointerDown = (event: PointerEvent) => {
@@ -212,22 +270,38 @@ function MotionAudioMenu({ active, en, canSplit, onMute, onSplit, onClose }: {
       event.stopPropagation()
       onClose()
     }
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && menuRef.current?.contains(target)) return
+      onClose()
+    }
     const onBlur = () => onClose()
     document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('scroll', onScroll, true)
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('blur', onBlur)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('blur', onBlur)
     }
   }, [onClose])
-  return <div ref={menuRef} role="menu" aria-label={en ? 'Audio actions' : '音频操作'} className="motion-audio-menu">
-    <button type="button" role="menuitem" onClick={onMute}>
-      {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}
-    </button>
-    <button type="button" role="menuitem" disabled={!canSplit} onClick={onSplit}>
-      {en ? 'Split audio at playhead' : '在播放头切分音频'}
-    </button>
-  </div>
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={en ? 'Audio actions' : '音频操作'}
+      className="motion-audio-menu"
+      style={{ left: coords.left, top: coords.top }}
+    >
+      <button type="button" role="menuitem" onClick={onMute}>
+        {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}
+      </button>
+      <button type="button" role="menuitem" disabled={!canSplit} onClick={onSplit}>
+        {en ? 'Split audio at playhead' : '在播放头切分音频'}
+      </button>
+    </div>,
+    document.body,
+  )
 }

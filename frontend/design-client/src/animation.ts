@@ -99,10 +99,11 @@ export function createClip(
   pageId: string,
   selection: string[],
   descendants = true,
+  locale?: 'zh-CN' | 'en',
 ): AnimationClip {
   return {
     id: uid(),
-    name: `动画 ${(doc.animations?.length || 0) + 1}`,
+    name: `${locale === 'en' ? 'Animation' : '动画'} ${(doc.animations?.length || 0) + 1}`,
     pageId,
     durationMs: 1000,
     delayMs: 0,

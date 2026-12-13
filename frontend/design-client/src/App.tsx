@@ -121,7 +121,7 @@ import { utilityToolNames } from './utility-tools'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
-import { modalOwnsKeyboard } from './modal-keyboard'
+import { modalKeyDown, modalOwnsKeyboard, useModalOwnership } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
@@ -3557,33 +3557,68 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>}
       </footer>
       {exportAsset && (
-        <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) exports.close() }}>
-          <section className="remote-modal">
-            <h2>
-              {translateProfessional('导出预览', locale)}<button type="button" onClick={() => exports.close()}>×</button>
-            </h2>
-            <div className="dialog-card" style={{ padding: 8, marginBottom: 12, background: 'repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px' }}>
-              <img
-                src={exportAsset.url}
-                alt={translateProfessional('设计导出预览', locale)}
-                style={{ width: '100%', maxHeight: '46vh', objectFit: 'contain', display: 'block' }}
-              />
-            </div>
-            <div className="dialog-footer-end">
-              <a
-                className="primary dialog-btn"
-                style={{ textDecoration: 'none' }}
-                href={exportAsset.url}
-                download={exportAsset.name}
-              >
-                {translateProfessional('下载', locale)} {exportAsset.name}
-              </a>
-            </div>
-          </section>
-        </div>
+        <ExportAssetPreviewModal asset={exportAsset} locale={locale} onClose={() => exports.close()} />
       )}
 
     </div>
     {openingOverlay}
   </>)
+}
+
+export function ExportAssetPreviewModal({
+  asset,
+  locale,
+  onClose,
+}: {
+  asset: { url: string; name: string }
+  locale: 'zh-CN' | 'en'
+  onClose: () => void
+}) {
+  const modalRef = useRef<HTMLElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  useModalOwnership(modalRef, closeRef)
+  const title = translateProfessional('导出预览', locale)
+  return (
+    <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <section
+        ref={modalRef}
+        className="remote-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        onKeyDown={e => modalKeyDown(e, onClose)}
+      >
+        <h2>
+          {title}
+          <button
+            ref={closeRef}
+            type="button"
+            className="dialog-close-btn"
+            aria-label={translateProfessional('关闭导出预览', locale)}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </h2>
+        <div className="dialog-card" style={{ padding: 8, marginBottom: 12, background: 'repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px' }}>
+          <img
+            src={asset.url}
+            alt={translateProfessional('设计导出预览', locale)}
+            style={{ width: '100%', maxHeight: '46vh', objectFit: 'contain', display: 'block' }}
+          />
+        </div>
+        <div className="dialog-footer-end">
+          <a
+            className="primary dialog-btn"
+            style={{ textDecoration: 'none' }}
+            href={asset.url}
+            download={asset.name}
+          >
+            {translateProfessional('下载', locale)} {asset.name}
+          </a>
+        </div>
+      </section>
+    </div>
+  )
 }

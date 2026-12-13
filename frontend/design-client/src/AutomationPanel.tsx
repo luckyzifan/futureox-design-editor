@@ -9,6 +9,7 @@ import { createEditorDesignAutomation } from './automation'
 import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDesignSvg } from './automation/export'
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 
 function download(name: string, bytes: BlobPart, type: string) {
   const url = URL.createObjectURL(new Blob([bytes], { type }))
@@ -55,7 +56,8 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
   const [filter,setFilter]=useState(''),[result,setResult]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('')
   const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null),[htmlSize,setHtmlSize]=useState<{width:number;height:number}|null>(null)
   const [htmlScope,setHtmlScope]=useState<'selection'|'page'>(editor.state.selection.length?'selection':'page')
-  const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null)
+  const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null), closeRef=useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialogRef, closeRef)
   const bridge=desktop?.automation
   const methods=api.methods().filter(m=>m.name.includes(filter)||m.description.toLowerCase().includes(filter.toLowerCase()))
   useEffect(()=>{
@@ -113,10 +115,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
     else await publishProduct('html-zip','design-html.zip',codeExportZip(data))
   }
   return <div className="modal-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget&&!busy)onClose()}}>
-    <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onKeyDown={e=>{
-      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();onClose()}
-      if(e.key==='Tab'){const items=[...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),summary,iframe')];const first=items[0],last=items.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}}
-    }}>
+    <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onKeyDown={e=>modalKeyDown(e, onClose)}>
       <header className="dialog-header">
         <div className="dialog-header-title">
           <h2>{text.title}</h2>
@@ -125,7 +124,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
             {status?.enabled ? (status.scope === 'write' ? text.documentReadWrite : text.documentReadOnly) : text.disabled}
           </span>}
         </div>
-        <button autoFocus type="button" className="dialog-close-btn" aria-label={text.closeLabel} onClick={onClose}>{text.close}</button>
+        <button ref={closeRef} autoFocus type="button" className="dialog-close-btn" aria-label={text.closeLabel} onClick={onClose}>{text.close}</button>
       </header>
 
       <div className="dialog-body">

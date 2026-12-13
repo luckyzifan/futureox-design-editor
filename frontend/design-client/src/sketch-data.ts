@@ -187,13 +187,72 @@ const BUILTIN_DATASETS: SketchDataset[] = [
   },
 ]
 
-export function listSketchDatasets(doc: DesignDocument): SketchDataset[] {
-  return [...BUILTIN_DATASETS, ...Object.values(doc.designSystem?.sketchDatasets ?? {})]
+const BUILTIN_TEAM_RECORDS_EN: Record<string, string>[] = [
+  { name: 'Alex Morgan', role: 'Staff Product Designer', city: 'San Francisco', email: 'alex.morgan@futureox.local', avatar: BUILTIN_AVATARS[0] },
+  { name: 'Maya Lin', role: 'Design Engineer', city: 'New York', email: 'maya.lin@futureox.local', avatar: BUILTIN_AVATARS[1] },
+  { name: 'Liam Chen', role: 'Design Systems Architect', city: 'Seattle', email: 'liam.chen@futureox.local', avatar: BUILTIN_AVATARS[2] },
+  { name: 'Sofia Patel', role: 'Motion Designer', city: 'London', email: 'sofia.patel@futureox.local', avatar: BUILTIN_AVATARS[3] },
+  { name: 'Noah Kim', role: 'Frontend Rendering Engineer', city: 'Toronto', email: 'noah.kim@futureox.local', avatar: BUILTIN_AVATARS[4] },
+  { name: 'Emma Sato', role: 'UX Researcher', city: 'Tokyo', email: 'emma.sato@futureox.local', avatar: BUILTIN_AVATARS[5] },
+]
+
+const BUILTIN_DATASETS_EN: SketchDataset[] = [
+  {
+    id: 'builtin-names',
+    name: 'Names',
+    kind: 'text',
+    builtin: true,
+    items: [
+      'Alex Morgan', 'Maya Lin', 'Liam Chen', 'Sofia Patel', 'Noah Kim', 'Emma Sato',
+      'Lucas Brooks', 'Hannah Lee', 'Oliver Reed', 'Chloe Park', 'Ethan Ward', 'Aria Brooks',
+    ],
+  },
+  {
+    id: 'builtin-roles',
+    name: 'Roles',
+    kind: 'text',
+    builtin: true,
+    items: [
+      'Staff Product Designer', 'Design Systems Architect', 'Frontend Rendering Engineer', 'Motion Designer',
+      'UX Researcher', 'Brand Director', 'Design Engineer', 'Principal Product Designer',
+    ],
+  },
+  {
+    id: 'builtin-cities',
+    name: 'Cities',
+    kind: 'text',
+    builtin: true,
+    items: ['San Francisco', 'New York', 'London', 'Seattle', 'Toronto', 'Tokyo', 'Berlin', 'Singapore'],
+  },
+  {
+    id: 'builtin-avatars',
+    name: 'Local Avatars',
+    kind: 'images',
+    builtin: true,
+    items: BUILTIN_AVATARS,
+  },
+  {
+    id: 'builtin-team-json',
+    name: 'Team Member Cards (JSON)',
+    kind: 'json',
+    builtin: true,
+    items: BUILTIN_TEAM_RECORDS_EN.map(r => r.name),
+    records: BUILTIN_TEAM_RECORDS_EN,
+    fields: ['name', 'role', 'city', 'email', 'avatar'],
+  },
+]
+
+function builtinDatasetsForLocale(locale?: 'zh-CN' | 'en'): SketchDataset[] {
+  return locale === 'en' ? BUILTIN_DATASETS_EN : BUILTIN_DATASETS
 }
 
-function getSketchDataset(doc: DesignDocument, id: string): SketchDataset | undefined {
+export function listSketchDatasets(doc: DesignDocument, locale?: 'zh-CN' | 'en'): SketchDataset[] {
+  return [...builtinDatasetsForLocale(locale), ...Object.values(doc.designSystem?.sketchDatasets ?? {})]
+}
+
+function getSketchDataset(doc: DesignDocument, id: string, locale?: 'zh-CN' | 'en'): SketchDataset | undefined {
   const catalog = doc.designSystem?.sketchDatasets
-  return BUILTIN_DATASETS.find(dataset => dataset.id === id) ?? (catalog && Object.hasOwn(catalog, id) ? catalog[id] : undefined)
+  return builtinDatasetsForLocale(locale).find(dataset => dataset.id === id) ?? (catalog && Object.hasOwn(catalog, id) ? catalog[id] : undefined)
 }
 
 function changeDataset(editor: Editor, label: string, edit: (draft: DesignDocument) => void) {
@@ -622,9 +681,10 @@ export function populateSketchData(
     order?: SketchDataOrder
     field?: string
     seed?: number
+    locale?: 'zh-CN' | 'en'
   },
 ): { populated: number; dataset: SketchDataset } {
-  const dataset = getSketchDataset(editor.state.doc, options.datasetId)
+  const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
   if (!dataset) throw new Error('未找到指定的本地数据集')
   const pageId = editor.state.page
   const requestedIds = options.targetIds?.length ? options.targetIds : editor.state.selection
@@ -689,6 +749,7 @@ export function refreshSketchData(
   editor: Editor,
   targetIds?: string[],
   seed = Date.now(),
+  locale?: 'zh-CN' | 'en',
 ): { refreshed: number } {
   const ordered = sketchDataTargets(editor, targetIds)
   if (!ordered.length) throw new Error('当前没有已绑定 Sketch Data 的图层可刷新')
@@ -708,7 +769,7 @@ export function refreshSketchData(
     let groupIdx = 0
     for (const [, ids] of groups) {
       const firstBinding = draft.nodes[ids[0]].sketchData!
-      const dataset = getSketchDataset(draft, firstBinding.datasetId)
+      const dataset = getSketchDataset(draft, firstBinding.datasetId, locale)
       if (!dataset) throw new Error('缺少绑定的数据集')
       const poolSize = dataset.records?.length || dataset.items.length
       const startCursor = firstBinding.cursor

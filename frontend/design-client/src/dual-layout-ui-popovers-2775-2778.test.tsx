@@ -864,9 +864,9 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     )
     const audioTrack = mount.querySelector<HTMLButtonElement>('button[data-motion-audio-track="a1"]')!
     await act(async () => audioTrack.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
-    expect(mount.querySelector('[role="menu"]')).not.toBeNull()
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
     await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
-    expect(mount.querySelector('[role="menu"]')).toBeNull()
+    expect(document.querySelector('[role="menu"]')).toBeNull()
 
     // 8. CommandSearch filter menu closes on outside pointerdown.
     await renderNode(

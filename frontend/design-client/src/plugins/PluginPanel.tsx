@@ -35,6 +35,13 @@ const copy = {
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
     matrix: 'API 覆盖',
+    coverageSummary: (supported: number, partial: number, unsupported: number) =>
+      `API 覆盖：${supported} 项已支持、${partial} 项部分支持、${unsupported} 项未支持`,
+    coverageStatus: {
+      supported: '已支持',
+      partial: '部分支持',
+      unsupported: '未支持',
+    },
     path: '示例文件夹：frontend/design-client/plugins/labeled-rectangles',
     enabled: '本机插件',
     run: '运行',
@@ -56,6 +63,13 @@ const copy = {
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
     matrix: 'API coverage',
+    coverageSummary: (supported: number, partial: number, unsupported: number) =>
+      `API coverage: ${supported} supported, ${partial} partial, ${unsupported} unsupported`,
+    coverageStatus: {
+      supported: 'supported',
+      partial: 'partial',
+      unsupported: 'unsupported',
+    },
     path: 'Sample folder: frontend/design-client/plugins/labeled-rectangles',
     enabled: 'Local plugins',
     run: 'Run',
@@ -577,13 +591,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             {codegen.every(output => !output.error && !output.sections.length) ? <p>{text.codegenEmpty}</p> : null}
           </section> : null}
           <details className="dialog-details">
-            <summary>{text.matrix}: {counts.supported} supported, {counts.partial} partial, {counts.unsupported} unsupported</summary>
+            <summary>{text.coverageSummary(counts.supported, counts.partial, counts.unsupported)}</summary>
             <div className="dialog-details-body">
               <p>{text.intro}</p>
               <div style={{ maxHeight: 180, overflow: 'auto' }}>
                 <table>
                   <tbody>
-                    {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}><td><code>{entry.api}</code></td><td>{entry.status}</td><td>{entry.notes}</td></tr>)}
+                    {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}><td><code>{entry.api}</code></td><td>{text.coverageStatus[entry.status]}</td><td>{entry.notes}</td></tr>)}
                   </tbody>
                 </table>
               </div>

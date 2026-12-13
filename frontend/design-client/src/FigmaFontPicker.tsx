@@ -449,9 +449,10 @@ export function FigmaFontPicker({
     if (!btn || typeof window === 'undefined') return
     const rect = btn.getBoundingClientRect()
     const popoverWidth = 300
-    const popoverHeight = 420
     const vw = window.innerWidth || 1280
     const vh = window.innerHeight || 800
+    const measuredHeight = popoverRef.current?.getBoundingClientRect().height || 0
+    const popoverHeight = Math.min(Math.max(430, Math.ceil(measuredHeight)), Math.max(160, vh - 16))
 
     let left = rect.left
     let top = rect.bottom + 6
@@ -600,6 +601,11 @@ export function FigmaFontPicker({
       event.preventDefault()
       moveHighlight(highlightIndex - 8)
     } else if (event.key === 'Enter') {
+      const targetEl = event.target as HTMLElement | null
+      const nonTabButton = targetEl?.closest('button:not([role="tab"])')
+      if (nonTabButton) return
+      const unselectedTab = targetEl?.closest('button[role="tab"][aria-selected="false"]')
+      if (unselectedTab) return
       const target = filtered[highlightIndex]
       if (target) {
         event.preventDefault()
@@ -653,7 +659,10 @@ export function FigmaFontPicker({
       className={`figma-font-popover${draggingFiles ? ' is-dragging-files' : ''}`}
       style={{ left: popoverCoords.left, top: popoverCoords.top }}
       onPointerDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        handleListKeyDown(e)
+      }}
       onDragOver={(e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -680,7 +689,6 @@ export function FigmaFontPicker({
               setHighlightIndex(0)
               setVisibleLimit(INITIAL_RENDER_COUNT)
             }}
-            onKeyDown={handleListKeyDown}
           />
           {query && (
             <button
@@ -724,6 +732,7 @@ export function FigmaFontPicker({
             disabled={busy}
             className={`figma-font-tab${tab === key ? ' is-active' : ''}`}
             onClick={() => {
+              searchInputRef.current?.focus({ preventScroll: true })
               if (tab === key) return
               cancelCatalog()
               setTab(key)
