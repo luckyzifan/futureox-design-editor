@@ -19,7 +19,7 @@ import { clampAnchoredMenu } from './anchored-menu'
 import { selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
 import { selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
-import { figmaRotationDegrees, nodeDegreesForFigmaAngle } from './rotation-field'
+import { nodeDegreesForPanelAngle, panelRotationDegrees } from './rotation-field'
 import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
 import { useInterfacePreferences } from './interface-preference'
@@ -78,10 +78,31 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     }
   }, [booleanOpen])
   const live = useSyncExternalStore(editor.subscribeLiveRotation, () => editor.liveRotation)
+  const liveGeometry = useSyncExternalStore(editor.subscribeLiveGeometry, () => {
+    const geometry = editor.liveGeometry
+    return geometry && editor.interactionActive && geometry.session === editor.sessionGeneration &&
+      geometry.page === editor.state.page && geometry.documentId === editor.state.doc.id
+      ? geometry : null
+  })
   const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
   const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
   const ids = nodes.map((node) => node.id)
-  const readUnits = propertyUnitReader(editor.state.doc)
+  const liveNodes = liveGeometry
+    ? nodes.map(node => {
+      const patch = liveGeometry.patches[node.id]
+      return patch ? {
+        ...node,
+        ...(patch.transform ? { transform: patch.transform } : {}),
+        ...(patch.width !== undefined ? { width: patch.width } : {}),
+        ...(patch.height !== undefined ? { height: patch.height } : {}),
+      } : node
+    })
+    : nodes
+  const geometryDocument = liveNodes === nodes ? editor.state.doc : {
+    ...editor.state.doc,
+    nodes: { ...editor.state.doc.nodes, ...Object.fromEntries(liveNodes.map(node => [node.id, node])) },
+  }
+  const readUnits = propertyUnitReader(geometryDocument)
   const styleDescription = styleUnitDescription(editor.state.doc, nodes.filter(n => n.kind === 'text' || n.strokes.length || n.effects.length).map(n => n.id), editor.parentMap())
   const update = (label: string, change: (node: DesignNode, units: PropertyUnitReader) => void, targets = ids) => {
     // Read the current published snapshot when an edit commits, rather than
@@ -91,11 +112,14 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   }
   const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
-    const value = typeof input === 'string' ? propertyExpression(input, selectionMetric(node, field, editor.state.doc, resolved), field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input
+    const base = field === 'rotation'
+      ? panelRotationDegrees(node.transform, uiMode)
+      : selectionMetric(node, field, editor.state.doc, resolved)
+    const value = typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input
     if (field === 'x' || field === 'y') setNodePosition(node, field, value, editor.state.doc, resolved)
     else if (field === 'rotation') anglePivot
-      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForFigmaAngle(value), anglePivot, editor.parentMap())
-      : rotateNode(node, nodeDegreesForFigmaAngle(value), selectionLocalBounds(editor.state.doc, node.id))
+      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode), anglePivot, editor.parentMap())
+      : rotateNode(node, nodeDegreesForPanelAngle(value, uiMode), selectionLocalBounds(editor.state.doc, node.id))
     else if (field === 'opacity') node.opacity = Math.max(0, Math.min(1, value / 100))
     else {
       const doc = editor.state.doc
@@ -141,10 +165,11 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     const dimension = field === 'width' || field === 'height'
     const liveOn = rotation && live && editor.interactionActive && live.session === editor.sessionGeneration &&
       live.page === editor.state.page && live.documentId === editor.state.doc.id
-    const values = nodes.map(node => {
+    const values = liveNodes.map(node => {
       const liveValue = liveOn ? live.textById[node.id] : undefined
       if (liveValue !== undefined) return Number(liveValue)
-      return selectionMetric(node, field, editor.state.doc, rotation || opacity ? undefined : readUnits(node.id))
+      if (rotation) return panelRotationDegrees(node.transform, uiMode)
+      return selectionMetric(node, field, geometryDocument, opacity ? undefined : readUnits(node.id))
     })
     const shared = rotation ? commonValue(values.map(value => Number(formatAngleDegrees(value)))) : commonValue(values)
     const shortCaption = rotation ? '∠' : opacity && !sketch ? '◐' : undefined

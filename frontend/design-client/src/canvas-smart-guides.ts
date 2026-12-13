@@ -13,6 +13,7 @@ export type SmartGuideSegment = {
   end: number
 }
 export type SnapGapLine = { start: number; end: number; cross: number }
+export type SnapDistanceLine = { axis: 'horizontal' | 'vertical'; start: number; end: number; cross: number }
 type SnapGapPair = [SnapGapLine, SnapGapLine]
 export type SmartSnapResult = {
   dx: number
@@ -127,7 +128,12 @@ export function decodeSmartSnapPacket(packet: ArrayLike<number>): SmartSnapResul
 
 /** Draw the solver's chosen targets against the final constrained rectangle.
  * This changes chrome extents only; Rust remains the alignment authority. */
-export function placedSmartGuides(result: SmartSnapResult | undefined, moving: Bounds, axes: {x:boolean;y:boolean}) {
+export function placedSmartGuides(
+  result: SmartSnapResult | undefined,
+  moving: Bounds,
+  axes: { x: boolean; y: boolean },
+  includeTargetGaps = false,
+) {
   const project = (slot: 0 | 1): SmartGuideSegment | undefined => {
     const guide = result?.guides[slot]
     if (!guide || !(slot === 0 ? axes.x : axes.y)) return
@@ -135,11 +141,32 @@ export function placedSmartGuides(result: SmartSnapResult | undefined, moving: B
     const start = slot === 0 ? moving.y : moving.x, end = start + (slot === 0 ? moving.height : moving.width)
     return { ...guide, start:Math.min(span?.[0] ?? guide.start,start), end:Math.max(span?.[1] ?? guide.end,end) }
   }
+  const x = project(0), y = project(1)
   const xGap = axes.x ? result?.gaps?.[0] ?? null : null
   const yGap = axes.y ? result?.gaps?.[1] ?? null : null
+  const distances: SnapDistanceLine[] = []
+  if (includeTargetGaps) {
+    // Sketch shows the gap along an active alignment guide to its matched
+    // disjoint target (horizontal distance along a Y guide, vertical along X).
+    if (y && !xGap) {
+      const span = result?.targetSpans?.[1]
+      if (span && span[1] > span[0]) {
+        if (span[1] < moving.x - 1e-6) distances.push({ axis: 'horizontal', start: span[1], end: moving.x, cross: y.position })
+        else if (moving.x + moving.width < span[0] - 1e-6) distances.push({ axis: 'horizontal', start: moving.x + moving.width, end: span[0], cross: y.position })
+      }
+    }
+    if (x && !yGap) {
+      const span = result?.targetSpans?.[0]
+      if (span && span[1] > span[0]) {
+        if (span[1] < moving.y - 1e-6) distances.push({ axis: 'vertical', start: span[1], end: moving.y, cross: x.position })
+        else if (moving.y + moving.height < span[0] - 1e-6) distances.push({ axis: 'vertical', start: moving.y + moving.height, end: span[0], cross: x.position })
+      }
+    }
+  }
   return {
-    x: project(0), y: project(1),
+    x, y,
     ...(xGap || yGap ? { gaps: [xGap, yGap] as SmartSnapResult['gaps'] } : {}),
+    ...(distances.length ? { distances } : {}),
   }
 }
 
@@ -148,20 +175,31 @@ const NO_SNAP: SmartSnapResult = { dx: 0, dy: 0, guides: [null, null] }
 /** Collect alignment and equal-spacing targets in the scene's paint order.
  * The immediate parent is already on every row, including the page for a
  * root. Reading the lazy ancestor arrays here would materialize whole paths
- * for stationary layers just to ask whether two layers are siblings. */
+ * for stationary layers just to ask whether two layers are siblings.
+ * When `peerOnly` is true (Sketch), external layers snap to same-parent peers
+ * and their immediate container, not descendants inside sibling groups. */
 export function smartGuideTargets(
   entries: readonly Pick<SceneEntry, 'id' | 'parent' | 'depth' | 'bounds'>[],
   ids: readonly string[],
   originalIds: readonly string[] | undefined,
   spacing: boolean,
+  peerOnly = false,
 ) {
   const moving = new Set(ids)
   const excluded = movingSubtreeIds(entries, moving)
   const sourceIds = originalIds?.length ? originalIds : ids
-  const first = entries.find(entry => entry.id === sourceIds[0])
+  const sourceSet = new Set(sourceIds)
+  let first: Pick<SceneEntry, 'id' | 'parent' | 'depth' | 'bounds'> | undefined
+  let sharedSourceParent = true
+  for (const entry of entries) {
+    if (!sourceSet.has(entry.id)) continue
+    if (!first) first = entry
+    else if (entry.parent !== first.parent) sharedSourceParent = false
+  }
   const parentId = ids.length === 1 && first?.depth ? first.parent : undefined
-  const sources = spacing && first ? new Set(sourceIds) : undefined
+  const sources = spacing && first ? sourceSet : undefined
   const spacingTargets: Bounds[] | undefined = sources ? [] : undefined
+  const filterPeers = peerOnly && !!first && sharedSourceParent
   const siblings: Bounds[] = []
   let parent: Bounds | undefined
   let matched = 0
@@ -171,7 +209,7 @@ export function smartGuideTargets(
     if (sameParent && sources?.has(entry.id)) matched++
     if (moving.has(entry.id)) excluded.add(entry.id)
     if (excluded.has(entry.id)) continue
-    siblings.push(entry.bounds)
+    if (!filterPeers || sameParent) siblings.push(entry.bounds)
     if (sameParent) spacingTargets?.push(entry.bounds)
   }
   return { parent, siblings, spacingTargets: matched === sources?.size ? spacingTargets : undefined, excluded }

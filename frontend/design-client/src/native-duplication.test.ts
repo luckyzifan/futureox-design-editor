@@ -206,12 +206,15 @@ test('Figma layout ⌘D places top-level frames and sections to the right by the
   const sectionCopy = place(section.id)
   expect(sectionCopy.after).toEqual([1, 0, 0, 1, 20 + 80 + 40, 30])
   editor.undo()
-  for (const id of [group.id, pageShape.id]) {
-    const stepped = place(id)
-    expect(stepped.after[4] - stepped.before[4]).toBeCloseTo(10, 8)
-    expect(stepped.after[5] - stepped.before[5]).toBeCloseTo(10, 8)
-    editor.undo()
-  }
+  const grouped = place(group.id)
+  expect(grouped.after[4] - grouped.before[4]).toBeCloseTo(10, 8)
+  expect(grouped.after[5] - grouped.before[5]).toBeCloseTo(10, 8)
+  editor.undo()
+  // Top-level plain shapes duplicate in place on the first ⌘D (#2791).
+  const rootPlain = place(pageShape.id)
+  expect(rootPlain.after[4] - rootPlain.before[4]).toBeCloseTo(0, 8)
+  expect(rootPlain.after[5] - rootPlain.before[5]).toBeCloseTo(0, 8)
+  editor.undo()
   const first = place(frame.id)
   expect(first.after).toEqual([1, 0, 0, 1, 100 + 300 + 40, 50])
   expect(editor.state.doc.nodes[frame.id].transform).toEqual(first.before)
@@ -451,7 +454,7 @@ test('Ctrl+D and Command+D select only the copy of a top-level frame and park it
   expect(worldMatrix(editor.state.doc, editor.state.selection[0])).toEqual([1, 0, 0, 1, 40 + 120 + 40, 70])
 })
 
-test('Sketch ⌘D keeps +10,+10 for top-level frames and ordinary layers while Figma also steps ordinary layers by +10,+10', async () => {
+test('Sketch ⌘D keeps +10,+10 for top-level frames while first ⌘D on top-level plain rectangles duplicates in place in both layouts', async () => {
   const doc = blank('layout shortcut'), frame = node('frame', 40, 70, 120, 90), shape = node('rectangle', 10, 20, 30, 40)
   doc.nodes[frame.id] = frame; doc.nodes[shape.id] = shape
   doc.pages[0].children = [frame.id, shape.id]
@@ -467,12 +470,12 @@ test('Sketch ⌘D keeps +10,+10 for top-level frames and ordinary layers while F
   editor.undo()
   editor.select([shape.id])
   expect(await press('sketch')).toBe(true)
-  expect(worldMatrix(editor.state.doc, editor.state.selection[0])).toEqual([1, 0, 0, 1, 10 + 10, 20 + 10])
+  expect(worldMatrix(editor.state.doc, editor.state.selection[0])).toEqual([1, 0, 0, 1, 10, 20])
   editor.undo()
   interfacePreference.set({ uiMode: 'figma' })
   editor.select([shape.id])
   expect(await press('figma')).toBe(true)
-  expect(worldMatrix(editor.state.doc, editor.state.selection[0])).toEqual([1, 0, 0, 1, 10 + 10, 20 + 10])
+  expect(worldMatrix(editor.state.doc, editor.state.selection[0])).toEqual([1, 0, 0, 1, 10, 20])
   editor.undo()
   expect(editor.state.doc).toEqual(doc)
 })

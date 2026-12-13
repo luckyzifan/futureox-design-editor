@@ -265,7 +265,7 @@ test.each([
   }
   // Every consecutive frame advances both the layer transform and live angle pill (never frozen on frame 1).
   expect(new Set(observedTransforms).size).toBe(5)
-  expect(observedAngles).toEqual(['12', '24', '36', '48', '60'])
+  expect(observedAngles).toEqual(uiMode === 'figma' ? ['-12', '-24', '-36', '-48', '-60'] : ['12', '24', '36', '48', '60'])
   expect(editor.state.doc).toBe(before)
 
   const endPt = turn(start, center, 60)
@@ -421,7 +421,7 @@ test('gpuMove rotation with feedbackPending=true tracks selection chrome and ang
   expect(outline.getAttribute('opacity')).toBe('1')
   expect(outline.style.transform).toContain('matrix(')
   const transformAt20 = outline.style.transform
-  expect(mount.querySelector('[data-testid="rotation-feedback"]')?.textContent?.trim()).toBe('20')
+  expect(mount.querySelector('[data-testid="rotation-feedback"]')?.textContent?.trim()).toBe('-20')
 
   const pt2 = turn(start, center, 55)
   await act(async () => pointer('pointermove', pt2.x, pt2.y))
@@ -429,7 +429,7 @@ test('gpuMove rotation with feedbackPending=true tracks selection chrome and ang
   const transformAt55 = outline.style.transform
   expect(transformAt55).toContain('matrix(')
   expect(transformAt55).not.toBe(transformAt20)
-  expect(mount.querySelector('[data-testid="rotation-feedback"]')?.textContent?.trim()).toBe('55')
+  expect(mount.querySelector('[data-testid="rotation-feedback"]')?.textContent?.trim()).toBe('-55')
 
   // A stale older GPU pose ACK (sequence 1 while live input is at sequence 2) MUST NOT snap chrome backwards!
   await act(async () => {

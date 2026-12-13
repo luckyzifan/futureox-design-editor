@@ -1,7 +1,8 @@
 import type { CanvasCamera } from '../../canvas-camera'
 import type { Point, Matrix } from '../../model'
 import type { UiMode } from '../../interface-preference'
-import { apply, multiply } from '../../geometry'
+import { apply, bounds, multiply } from '../../geometry'
+import { selectionSizePillLayout } from '../../selection-size-label'
 import { measurementTicks, SPACING_RED, type MeasurementAxis } from '../../canvas-measurements'
 import { SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from '../../page-frame-chrome'
@@ -33,13 +34,29 @@ export function translateOverlay(overlay: CanvasOverlay, offsets: Map<string, Po
 export function transformOverlay(overlay: CanvasOverlay, matrices: ReadonlyMap<string, Matrix>): CanvasOverlay {
   const matrix = (owners?: string[]) => owners?.map(id => matrices.get(id)).find(Boolean)
   const selection = matrix(overlay.selection?.owners)
-  return { ...overlay, selection: overlay.selection && selection ? { ...overlay.selection,
-    corners: overlay.selection.corners.map(point => apply(selection, point)),
-    ...(overlay.selection.members ? { members: overlay.selection.members.map(m => ({ ...m, corners: m.corners.map(point => apply(selection, point)) })) } : {}),
+  const nextCorners = overlay.selection && selection
+    ? overlay.selection.corners.map(point => apply(selection, point))
+    : undefined
+  const figmaSizePill = nextCorners && overlay.selection?.uiMode !== 'sketch'
+    ? selectionSizePillLayout(nextCorners, bounds(nextCorners))
+    : undefined
+  return { ...overlay, selection: overlay.selection && nextCorners ? { ...overlay.selection,
+    corners: nextCorners,
+    ...(overlay.selection.members ? { members: overlay.selection.members.map(m => ({ ...m, corners: m.corners.map(point => apply(selection!, point)) })) } : {}),
   } : overlay.selection,
     labels: overlay.labels?.map(label => {
       const pose = matrix(label.owners)
-      return !pose ? label : { ...label, anchor: apply(pose, label.anchor),
+      if (!pose) return label
+      if (label.kind === 'selection-size' && figmaSizePill) {
+        const { basis: _oldBasis, ...rest } = label
+        return {
+          ...rest,
+          anchor: figmaSizePill.anchor,
+          offset: { x: 0, y: figmaSizePill.offsetY },
+          ...(figmaSizePill.angle !== 0 ? { basis: figmaSizePill.basis } : {}),
+        }
+      }
+      return { ...label, anchor: apply(pose, label.anchor),
         ...(label.basis ? { basis: multiply(pose, [...label.basis, 0, 0]).slice(0, 4) as [number, number, number, number] } : {}) }
     }) }
 }

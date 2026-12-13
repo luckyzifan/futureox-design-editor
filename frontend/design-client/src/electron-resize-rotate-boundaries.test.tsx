@@ -433,11 +433,11 @@ test('Sketch Command resize refuses an instance and does not commit an earlier o
 for(const keyName of ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']) for(const large of [false,true]) {
  test(`R04 sketch keyboard ${keyName} large=${large}: multi-selection skips locked/hidden and only fixes target axis`,async()=>{
   const {n,child}=autoFrame(),locked=node('rectangle',350,100,70,60),hidden=node('rectangle',450,100,70,60);locked.locked=true;hidden.visible=false
-  await render([n,child,locked,hidden],[n.id,locked.id,hidden.id]);await act(async()=>editor.select([n.id,locked.id,hidden.id]));const before=editor.state.doc
+  await render([n,child,locked,hidden],[n.id,locked.id,hidden.id]);await act(async()=>editor.select([locked.id,hidden.id]));const before=editor.state.doc
   await act(async()=>key(keyName,{metaKey:true,shiftKey:large}));await act(async()=>key(keyName,{},'keyup'))
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
-  await act(async()=>editor.select([n.id,hidden.id]))
+  await act(async()=>editor.select([n.id,locked.id,hidden.id]))
   await act(async()=>key(keyName,{metaKey:true,shiftKey:large}));await act(async()=>key(keyName,{},'keyup'))
   const width=keyName==='ArrowLeft'||keyName==='ArrowRight',delta=(keyName==='ArrowLeft'||keyName==='ArrowUp'?-1:1)*(large?10:1),next=editor.state.doc.nodes[n.id]
   expect(selectionMetric(next,width?'width':'height',editor.state.doc)).toBeCloseTo((width?100:80)+delta,8)
@@ -475,7 +475,7 @@ for(const zoom of [.5,2]) {
   expect(editor.state.doc.nodes[a.id]).toEqual(before.nodes[a.id]);expect(editor.state.doc.nodes[b.id]).toEqual(before.nodes[b.id]);await history(before)
  })
 }
-test('T02 right-hand angle is clockwise-positive and keeps one trimmed text before pointerup', async () => {
+test('T02 right-hand angle matches Figma negative-CW readout and keeps one trimmed text before pointerup', async () => {
   const n = node('rectangle', 80, 60, 105.126, 21.204)
   await render([n], [n.id])
   await act(async () => editor.select([n.id]))
@@ -491,8 +491,9 @@ test('T02 right-hand angle is clockwise-positive and keeps one trimmed text befo
   await at('pointerdown', start, handle)
   await at('pointermove', end)
   const field = mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!
-  expect(field.value).toBe(formatAngleDegrees(30))
-  expect(field.value).toBe('30')
+  // Figma Desktop 126.13.5 displays clockwise rotation as negative degrees (#2773).
+  expect(field.value).toBe(formatAngleDegrees(-30))
+  expect(field.value).toBe('-30')
   expect(mount.querySelector('[data-testid="rotation-source-preview"]')).toBeTruthy()
   const hints = mount.querySelectorAll('[data-testid="rotation-feedback"]')
   expect(hints).toHaveLength(1)
@@ -503,7 +504,7 @@ test('T02 right-hand angle is clockwise-positive and keeps one trimmed text befo
   const chip = [...mount.querySelectorAll('text')].map(node => node.textContent).find(text => text?.includes('×'))
   expect(chip).toBe('105.13 × 21.2')
   await at('pointerup', end)
-  expect(mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!.value).toBe('30')
+  expect(mount.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!.value).toBe('-30')
   expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(30, 6)
 })
 
@@ -559,9 +560,9 @@ test('R05 a dragged rotation origin snaps to a corner and the typed angle turns 
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await act(async () => key('Enter', {}, 'keydown', input))
-  // The typed angle turns around the custom origin, not the geometry center.
+  // The typed Figma angle (+90 CCW, #2773) turns around the custom origin, not the geometry center.
   expect(editor.state.doc.nodes[n.id].transform)
-    .toEqual(multiply(around({ x: 50, y: 50 }, rotate(90)), [1, 0, 0, 1, 50, 50]))
+    .toEqual(multiply(around({ x: 50, y: 50 }, rotate(-90)), [1, 0, 0, 1, 50, 50]))
   // The marker stays on the snapped corner it was dragged onto.
   const marker = mount.querySelector('[data-testid="rotation-origin"]')!
   const translate = /translate\(([-\d.e+]+) ([-\d.e+]+)\)/.exec((marker.firstElementChild as SVGElement).getAttribute('transform')!)

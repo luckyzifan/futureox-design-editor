@@ -190,7 +190,8 @@ for(const [label,value] of [['W','150'],['H','120'],['旋转 °','30']]) {
   await fieldLifecycle(label,value,async input=>{
    await act(async()=>key('Enter',{},'keydown',input));const afterEnter=editor.state.doc,version=editor.state.version
    expect(afterEnter).not.toEqual(before)
-   for(const id of [a.id,b.id])expect(selectionMetric(afterEnter.nodes[id],label==='W'?'width':label==='H'?'height':'rotation',afterEnter)).toBeCloseTo(Number(value),8)
+   const expected = label === '旋转 °' ? -Number(value) : Number(value)
+   for(const id of [a.id,b.id])expect(selectionMetric(afterEnter.nodes[id],label==='W'?'width':label==='H'?'height':'rotation',afterEnter)).toBeCloseTo(expected,8)
    await act(async()=>{input.blur();input.dispatchEvent(new FocusEvent('focusout',{bubbles:true}))})
    expect(editor.state.doc).toEqual(afterEnter);expect(editor.state.version).toBe(version)
   });await history(before)

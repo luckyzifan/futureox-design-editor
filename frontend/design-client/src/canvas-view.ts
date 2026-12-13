@@ -221,6 +221,7 @@ export function resizeInBasis(
 }
 
 export type ResizeSnapGuide = { axis: 'x' | 'y'; position: number; start: number; end: number }
+export type ResizeDimensionMatch = { axis: 'width' | 'height'; value: number; target: Bounds }
 export type ResizeSnapQuery = (moving: Bounds, threshold: number) => {
   dx: number
   dy: number
@@ -232,6 +233,7 @@ export type ResizeSnapEnd = {
   guides: [ResizeSnapGuide | null, ResizeSnapGuide | null]
   targetSpans: [readonly [number, number] | null, readonly [number, number] | null]
   snapped: { x: boolean; y: boolean }
+  dimensions?: readonly ResizeDimensionMatch[]
 }
 
 export function resizeBasisIsAxisAligned(basis: Matrix): boolean {
@@ -292,7 +294,7 @@ function rotatedResizeSnapEnd(
       gradient: Point; fraction: number; pointer: Point; pose: Bounds; distance: number; limit: number
     }
     let best: Hit | undefined
-    for (const fraction of [0, 1, 0.5]) {
+    for (const fraction of [0, 1]) {
       const gradient = { x: 0, y: 0 }
       for (const { x, y, before, after } of probes) {
         const slope = (coordinate(after, axis, fraction) - coordinate(before, axis, fraction)) / (2 * step)
@@ -419,6 +421,7 @@ export function resizeSnapEnd(
   center: boolean,
   threshold: number,
   query: ResizeSnapQuery,
+  dimensionTargets?: readonly Bounds[],
 ): ResizeSnapEnd {
   const none = (): ResizeSnapEnd => ({
     end, guides: [null, null], targetSpans: [null, null], snapped: { x: false, y: false },
@@ -450,9 +453,10 @@ export function resizeSnapEnd(
   const mode = (active: boolean): 'move' | 'both' | 'none' => !active ? 'none' : center ? 'both' : 'move'
   type Pick = {
     pointerDelta: number
-    guide: ResizeSnapGuide
+    guide: ResizeSnapGuide | null
     span: readonly [number, number] | null
-    align: 'handle' | 'center' | 'opposite'
+    align: 'handle' | 'opposite' | 'dimension'
+    dimension?: ResizeDimensionMatch
   }
   const choose = (axis: 'x' | 'y', kind: 'move' | 'both' | 'none'): Pick | null => {
     if (kind === 'none') return null
@@ -461,7 +465,7 @@ export function resizeSnapEnd(
     const high = low + size
     const handle = axis === 'x' ? worldHandle.x : worldHandle.y
     const picks: (Pick & { feature: number; rank: number })[] = []
-    const push = (position: number, scale: number, rank: number, align: Pick['align']) => {
+    const push = (position: number, scale: number, rank: number, align: 'handle' | 'opposite') => {
       const hit = queryResizeLine(query, axis, position, proposed, threshold)
       if (!hit || !Number.isFinite(hit.delta * scale)) return
       picks.push({
@@ -475,7 +479,34 @@ export function resizeSnapEnd(
       push(pointerLow ? high : low, -1, 1, 'opposite')
     } else {
       push(handle, 1, 0, 'handle')
-      push(low + size / 2, 2, 1, 'center')
+    }
+    if (dimensionTargets?.length) {
+      const dimAxis = axis === 'x' ? 'width' : 'height'
+      const outward = handle >= low + size / 2 ? 1 : -1
+      const scale = kind === 'both' ? 0.5 : 1
+      const proposedCx = proposed.x + proposed.width / 2, proposedCy = proposed.y + proposed.height / 2
+      let best: { diff: number; absDiff: number; distance: number; target: Bounds; value: number } | undefined
+      for (const target of dimensionTargets) {
+        const value = dimAxis === 'width' ? target.width : target.height
+        if (!Number.isFinite(value) || value <= 0) continue
+        const diff = value - size
+        const absDiff = Math.abs(diff)
+        if (!(absDiff < threshold)) continue
+        const distance = Math.hypot(target.x + target.width / 2 - proposedCx, target.y + target.height / 2 - proposedCy)
+        if (!best || absDiff < best.absDiff - 1e-9 || (Math.abs(absDiff - best.absDiff) <= 1e-9 && distance < best.distance)) {
+          best = { diff, absDiff, distance, target, value }
+        }
+      }
+      if (best) {
+        const pointerDelta = outward * best.diff * scale
+        if (Number.isFinite(pointerDelta)) {
+          picks.push({
+            pointerDelta, guide: null, span: null, align: 'dimension',
+            dimension: { axis: dimAxis, value: best.value, target: best.target },
+            feature: best.absDiff, rank: 2,
+          })
+        }
+      }
     }
     picks.sort((a, b) => Math.abs(a.pointerDelta) - Math.abs(b.pointerDelta) || a.feature - b.feature || a.rank - b.rank)
     return picks[0] ?? null
@@ -506,21 +537,26 @@ export function resizeSnapEnd(
       const rect = outerBounds(matrix)
       const low = axis === 'x' ? rect.x : rect.y
       const size = axis === 'x' ? rect.width : rect.height
+      if (pick.align === 'dimension') return !!pick.dimension && Math.abs(size - pick.dimension.value) <= 1e-4
+      if (!pick.guide) return false
       const high = low + size
       const handleCoord = axis === 'x' ? handle.x : handle.y
       const value = pick.align === 'handle' ? handleCoord
-        : pick.align === 'center' ? low + size / 2
         : Math.abs(handleCoord - low) <= Math.abs(handleCoord - high) ? high : low
       return Math.abs(value - pick.guide.position) <= 1e-4
     } catch { return false }
   }
   const from = (dx: number, dy: number): Point => ({ x: end.x + dx, y: end.y + dy })
-  const pack = (next: Point, x: Pick | null, y: Pick | null): ResizeSnapEnd => ({
-    end: next,
-    guides: [x?.guide ?? null, y?.guide ?? null],
-    targetSpans: [x?.span ?? null, y?.span ?? null],
-    snapped: { x: !!x, y: !!y },
-  })
+  const pack = (next: Point, x: Pick | null, y: Pick | null): ResizeSnapEnd => {
+    const dimensions = [x?.dimension, y?.dimension].filter((item): item is ResizeDimensionMatch => !!item)
+    return {
+      end: next,
+      guides: [x?.guide ?? null, y?.guide ?? null],
+      targetSpans: [x?.span ?? null, y?.span ?? null],
+      snapped: { x: !!x, y: !!y },
+      ...(dimensions.length ? { dimensions } : {}),
+    }
+  }
   const passiveSnap = (): ResizeSnapEnd | null => {
     if (!passive) return null
     const next = from(horizontal ? passive.pointerDelta : 0, horizontal ? 0 : passive.pointerDelta)

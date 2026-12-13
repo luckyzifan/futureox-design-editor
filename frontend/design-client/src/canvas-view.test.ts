@@ -126,10 +126,11 @@ test('resize snap moves the free edge, center, and anchored-center edge onto ano
   expect(boundary.guides[0]).toBeNull()
   edge.index.free()
 
+  // Edge resize snaps only the dragged edge, never the moving box midpoint (#2790).
   const centered = query([{ x: 40, y: -100, width: 200, height: 20 }])
   const centerHit = centered.ask({ x: 70, y: 20 })
-  expect(centerHit.end.x).toBeCloseTo(80, 6)
-  expect(centerHit.guides[0]?.position).toBe(40)
+  expect(centerHit.end.x).toBeCloseTo(70, 6)
+  expect(centerHit.guides[0]).toBeNull()
   centered.index.free()
 
   const alt = query([{ x: 100, y: 0, width: 40, height: 40 }])
@@ -289,7 +290,7 @@ test('an ordinary edge resize does not query stationary edges', () => {
       { x: 50, y: 20 }, { x: 96, y: 20 }, 5, false, false, 6,
       (moving, threshold) => { calls += 1; return index.snap(moving, threshold) })
     expect(hit.end.x).toBeCloseTo(100, 6)
-    expect(calls).toBe(2)
+    expect(calls).toBe(1)
   } finally { index.free() }
 })
 

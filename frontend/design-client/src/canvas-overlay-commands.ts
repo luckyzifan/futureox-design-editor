@@ -1,7 +1,7 @@
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { apply, type SceneEntry } from './geometry'
 import { DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_TEXT, spacingDiagram, type Measurement, type SpacingPill } from './canvas-measurements'
-import { selectionSizeLabel } from './selection-size-label'
+import { selectionSizeLabel, selectionSizePillLayout } from './selection-size-label'
 import { selectionOutlineMembers } from './selection-outline'
 import { SELECTION_BLUE, SIZE_PILL_TEXT, SKETCH_SELECTION } from './selection-blue'
 import type { CanvasLabel } from './kernel/gpu/canvas-labels'
@@ -26,6 +26,7 @@ export type CanvasOverlayInputs = {
   document: DesignDocument; pageId: string; epoch: number
   tool: string; pixelGrid: boolean; canTransform: boolean
   activeGesture?: boolean
+  gestureKind?: string
   selected: readonly SceneEntry[]; owners: string[]; frameTitles: readonly SceneEntry[]
   localSelection: Bounds | null; selectionCorners: Point[]; selectionBox: Bounds
   /** Multi-selection whose layers share one rotation. Size uses this box. */
@@ -81,8 +82,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   const sizeBasis = input.orientedFrame?.basis ?? selected[0]?.matrix
   const restingSketchBox = uiMode === 'sketch' && !input.activeGesture && input.tool === 'select' &&
     (single?.kind === 'rectangle' || single?.kind === 'frame' || single?.kind === 'section') && !single.instance && !single.instanceOrigin && !single.component && !single.mask
+  const sketchGestureHidesSize = uiMode === 'sketch' && (input.gestureKind === 'move' || input.gestureKind === 'rotate')
   const rawSizeText = showSelection ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
-  const sizeText = restingSketchBox ? '' : rawSizeText
+  const sizeText = restingSketchBox || sketchGestureHidesSize ? '' : rawSizeText
   // Tenths of a degree. A frozen overlay identity kept the W×H chip on the
   // pre-rotation box while the glyphs turned. Prefix 4 also retires labels
   // from before the warm pill frame.
@@ -105,9 +107,19 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
-  if(sizeText) labels.push({anchor:{x:selectionBox.x+selectionBox.width/2,y:selectionBox.y+selectionBox.height},offset:{x:0,y:21},
-    text:sizeText,size:10,color:SIZE_PILL_TEXT,centered:true,kind:'selection-size',frame:'accent',
-    accent:selectionChrome==='component-set'?COMPONENT_SET_PURPLE:selectionChrome==='mask'?MASK_OUTLINE_GREEN:uiMode==='sketch'?SKETCH_SELECTION:SELECTION_BLUE,owners})
+  if (sizeText) {
+    const pill = uiMode === 'figma'
+      ? selectionSizePillLayout(selectionCorners, selectionBox)
+      : { anchor: { x: selectionBox.x + selectionBox.width / 2, y: selectionBox.y + selectionBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
+    labels.push({
+      anchor: pill.anchor,
+      offset: { x: 0, y: pill.offsetY },
+      ...(pill.angle !== 0 ? { basis: pill.basis } : {}),
+      text: sizeText, size: 10, color: SIZE_PILL_TEXT, centered: true, kind: 'selection-size', frame: 'accent',
+      accent: selectionChrome === 'component-set' ? COMPONENT_SET_PURPLE : selectionChrome === 'mask' ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE,
+      owners,
+    })
+  }
   for (const pill of diagram.pills) {
     labels.push({ anchor: pill.anchor, offset: pill.offset, text: pill.text,
       size: DISTANCE_PILL_FONT_SIZE, color: DISTANCE_PILL_TEXT, centered: true, kind: 'measurement', frame: 'measure' })
