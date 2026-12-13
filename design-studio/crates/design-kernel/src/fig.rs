@@ -3211,9 +3211,62 @@ impl FigImporter {
             Some("BOTTOM") => style.vertical_align = "bottom".into(),
             Some(other) => untranslated.push(format!("textAlignVertical={other}")),
         }
-        // 21 号/23 号 C1 font_features: toggled OpenType features map
-        // directly onto the kernel's harfbuzz-syntax toggle list ("liga" on,
-        // "-liga" off); the fig enum carries plain uppercase tags.
+        // 21 号/23 号 C1 font_features: native fontVariant* fields and toggled
+        // OpenType features map directly onto the kernel's harfbuzz-syntax list.
+        let push_feature = |features: &mut Vec<String>, tag: &str, on: bool| {
+            let off = format!("-{tag}");
+            features.retain(|f| f != tag && f != &off);
+            features.push(if on { tag.into() } else { off });
+        };
+        for (field, tags) in [
+            ("fontVariantCommonLigatures", &["liga", "clig"][..]),
+            ("fontVariantContextualLigatures", &["calt"][..]),
+            ("fontVariantDiscretionaryLigatures", &["dlig"][..]),
+            ("fontVariantHistoricalLigatures", &["hlig"][..]),
+            ("fontVariantOrdinal", &["ordn"][..]),
+            ("fontVariantSlashedZero", &["zero"][..]),
+        ] {
+            if let Some(enabled) = change.get(field).and_then(Value::as_bool) {
+                for &tag in tags {
+                    push_feature(&mut style.features, tag, enabled);
+                }
+            }
+        }
+        match str_of(change, "fontVariantNumericFigure") {
+            Some("LINING") => push_feature(&mut style.features, "lnum", true),
+            Some("OLDSTYLE") => push_feature(&mut style.features, "onum", true),
+            _ => {}
+        }
+        match str_of(change, "fontVariantNumericSpacing") {
+            Some("PROPORTIONAL") => push_feature(&mut style.features, "pnum", true),
+            Some("TABULAR") => push_feature(&mut style.features, "tnum", true),
+            _ => {}
+        }
+        match str_of(change, "fontVariantNumericFraction") {
+            Some("DIAGONAL") => push_feature(&mut style.features, "frac", true),
+            Some("STACKED") => push_feature(&mut style.features, "afrc", true),
+            _ => {}
+        }
+        match str_of(change, "fontVariantCaps") {
+            Some("SMALL") => push_feature(&mut style.features, "smcp", true),
+            Some("ALL_SMALL") => {
+                push_feature(&mut style.features, "smcp", true);
+                push_feature(&mut style.features, "c2sc", true);
+            }
+            Some("PETITE") => push_feature(&mut style.features, "pcap", true),
+            Some("ALL_PETITE") => {
+                push_feature(&mut style.features, "pcap", true);
+                push_feature(&mut style.features, "c2pc", true);
+            }
+            Some("UNICASE") => push_feature(&mut style.features, "unic", true),
+            Some("TITLING") => push_feature(&mut style.features, "titl", true),
+            _ => {}
+        }
+        match str_of(change, "fontVariantPosition") {
+            Some("SUB") => push_feature(&mut style.features, "subs", true),
+            Some("SUPER") => push_feature(&mut style.features, "sups", true),
+            _ => {}
+        }
         for (field, on) in [
             ("toggledOnOTFeatures", true),
             ("toggledOffOTFeatures", false),
@@ -3222,9 +3275,7 @@ impl FigImporter {
                 for tag in tags {
                     if let Some(tag) = tag.as_str() {
                         let tag = tag.to_ascii_lowercase();
-                        style
-                            .features
-                            .push(if on { tag } else { format!("-{tag}") });
+                        push_feature(&mut style.features, &tag, on);
                     }
                 }
             }
@@ -3495,14 +3546,100 @@ pub(crate) fn styled_text_runs(
         if let Some(case) = str_of(entry, "textCase").filter(|c| !TEXT_CASES.contains(c)) {
             dropped.push(format!("textCase={case}"));
         }
-        if entry.get("toggledOnOTFeatures").is_some() || entry.get("toggledOffOTFeatures").is_some()
-        {
+        let has_run_ot = entry.get("toggledOnOTFeatures").is_some()
+            || entry.get("toggledOffOTFeatures").is_some()
+            || entry.get("fontVariantCommonLigatures").is_some()
+            || entry.get("fontVariantContextualLigatures").is_some()
+            || entry.get("fontVariantDiscretionaryLigatures").is_some()
+            || entry.get("fontVariantHistoricalLigatures").is_some()
+            || entry.get("fontVariantOrdinal").is_some()
+            || entry.get("fontVariantSlashedZero").is_some()
+            || entry.get("fontVariantNumericFigure").is_some()
+            || entry.get("fontVariantNumericSpacing").is_some()
+            || entry.get("fontVariantNumericFraction").is_some()
+            || entry.get("fontVariantCaps").is_some()
+            || entry.get("fontVariantPosition").is_some();
+        if has_run_ot {
             if style_ids
                 .get(start..end)
                 .is_some_and(|ids| ids.iter().all(|v| v == &ids[0]))
             {
-                let mut run_features = Vec::new();
+                let mut run_features: Vec<String> = Vec::new();
+                let mut explicit_clear = false;
                 let mut valid_ot = true;
+                let mut add_run_feat = |tag: &str, on: bool, valid: &mut bool| {
+                    let off = format!("-{tag}");
+                    run_features.retain(|f| f != tag && f != &off);
+                    let feat = if on { tag.to_owned() } else { off };
+                    if feat.parse::<rustybuzz::Feature>().is_ok() {
+                        run_features.push(feat);
+                    } else {
+                        *valid = false;
+                    }
+                };
+                for (field, tags) in [
+                    ("fontVariantCommonLigatures", &["liga", "clig"][..]),
+                    ("fontVariantContextualLigatures", &["calt"][..]),
+                    ("fontVariantDiscretionaryLigatures", &["dlig"][..]),
+                    ("fontVariantHistoricalLigatures", &["hlig"][..]),
+                    ("fontVariantOrdinal", &["ordn"][..]),
+                    ("fontVariantSlashedZero", &["zero"][..]),
+                ] {
+                    if let Some(v) = entry.get(field) {
+                        if let Some(enabled) = v.as_bool() {
+                            for &tag in tags {
+                                add_run_feat(tag, enabled, &mut valid_ot);
+                            }
+                        } else if !v.is_null() {
+                            valid_ot = false;
+                        }
+                    }
+                }
+                match str_of(entry, "fontVariantNumericFigure") {
+                    Some("NORMAL") => explicit_clear = true,
+                    Some("LINING") => add_run_feat("lnum", true, &mut valid_ot),
+                    Some("OLDSTYLE") => add_run_feat("onum", true, &mut valid_ot),
+                    Some(_) => valid_ot = false,
+                    None => {}
+                }
+                match str_of(entry, "fontVariantNumericSpacing") {
+                    Some("NORMAL") => explicit_clear = true,
+                    Some("PROPORTIONAL") => add_run_feat("pnum", true, &mut valid_ot),
+                    Some("TABULAR") => add_run_feat("tnum", true, &mut valid_ot),
+                    Some(_) => valid_ot = false,
+                    None => {}
+                }
+                match str_of(entry, "fontVariantNumericFraction") {
+                    Some("NORMAL") => explicit_clear = true,
+                    Some("DIAGONAL") => add_run_feat("frac", true, &mut valid_ot),
+                    Some("STACKED") => add_run_feat("afrc", true, &mut valid_ot),
+                    Some(_) => valid_ot = false,
+                    None => {}
+                }
+                match str_of(entry, "fontVariantCaps") {
+                    Some("NORMAL") => explicit_clear = true,
+                    Some("SMALL") => add_run_feat("smcp", true, &mut valid_ot),
+                    Some("ALL_SMALL") => {
+                        add_run_feat("smcp", true, &mut valid_ot);
+                        add_run_feat("c2sc", true, &mut valid_ot);
+                    }
+                    Some("PETITE") => add_run_feat("pcap", true, &mut valid_ot),
+                    Some("ALL_PETITE") => {
+                        add_run_feat("pcap", true, &mut valid_ot);
+                        add_run_feat("c2pc", true, &mut valid_ot);
+                    }
+                    Some("UNICASE") => add_run_feat("unic", true, &mut valid_ot),
+                    Some("TITLING") => add_run_feat("titl", true, &mut valid_ot),
+                    Some(_) => valid_ot = false,
+                    None => {}
+                }
+                match str_of(entry, "fontVariantPosition") {
+                    Some("NORMAL") => explicit_clear = true,
+                    Some("SUB") => add_run_feat("subs", true, &mut valid_ot),
+                    Some("SUPER") => add_run_feat("sups", true, &mut valid_ot),
+                    Some(_) => valid_ot = false,
+                    None => {}
+                }
                 for (field, on) in [
                     ("toggledOnOTFeatures", true),
                     ("toggledOffOTFeatures", false),
@@ -3512,12 +3649,7 @@ pub(crate) fn styled_text_runs(
                             for tag in arr {
                                 if let Some(s) = tag.as_str() {
                                     let low = s.to_ascii_lowercase();
-                                    let feat = if on { low } else { format!("-{low}") };
-                                    if feat.parse::<rustybuzz::Feature>().is_ok() {
-                                        run_features.push(feat);
-                                    } else {
-                                        valid_ot = false;
-                                    }
+                                    add_run_feat(&low, on, &mut valid_ot);
                                 } else {
                                     valid_ot = false;
                                 }
@@ -3528,7 +3660,7 @@ pub(crate) fn styled_text_runs(
                     }
                 }
                 if valid_ot && run_features.len() <= 16 {
-                    if !run_features.is_empty() {
+                    if !run_features.is_empty() || explicit_clear {
                         run.features = Some(run_features);
                     }
                 } else {

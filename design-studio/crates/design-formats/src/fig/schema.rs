@@ -1314,6 +1314,39 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
     }
     if open_type {
         raw.push((
+            "FontVariantNumericFigure",
+            0,
+            vec![("NORMAL", "", false), ("LINING", "", false), ("OLDSTYLE", "", false)],
+        ));
+        raw.push((
+            "FontVariantNumericSpacing",
+            0,
+            vec![("NORMAL", "", false), ("PROPORTIONAL", "", false), ("TABULAR", "", false)],
+        ));
+        raw.push((
+            "FontVariantNumericFraction",
+            0,
+            vec![("NORMAL", "", false), ("DIAGONAL", "", false), ("STACKED", "", false)],
+        ));
+        raw.push((
+            "FontVariantCaps",
+            0,
+            vec![
+                ("NORMAL", "", false),
+                ("SMALL", "", false),
+                ("ALL_SMALL", "", false),
+                ("PETITE", "", false),
+                ("ALL_PETITE", "", false),
+                ("UNICASE", "", false),
+                ("TITLING", "", false),
+            ],
+        ));
+        raw.push((
+            "FontVariantPosition",
+            0,
+            vec![("NORMAL", "", false), ("SUB", "", false), ("SUPER", "", false)],
+        ));
+        raw.push((
             "OpenTypeFeature",
             0,
             OPEN_TYPE_FEATURES
@@ -1326,6 +1359,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .find(|t| t.0 == "NodeChange")
             .expect("NodeChange schema");
         fields.extend([
+            ("fontVariantNumericFigure", "FontVariantNumericFigure", false),
+            ("fontVariantNumericSpacing", "FontVariantNumericSpacing", false),
+            ("fontVariantNumericFraction", "FontVariantNumericFraction", false),
+            ("fontVariantCaps", "FontVariantCaps", false),
+            ("fontVariantPosition", "FontVariantPosition", false),
             ("toggledOnOTFeatures", "OpenTypeFeature", true),
             ("toggledOffOTFeatures", "OpenTypeFeature", true),
         ]);
@@ -1609,6 +1647,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("ExportSettings", "useAbsoluteBounds") => 9,
                         ("NodeChange", "backgroundEnabled") => 116,
                         ("NodeChange", "backgroundOpacity") => 117,
+                        ("NodeChange", "fontVariantNumericFigure") => 133,
+                        ("NodeChange", "fontVariantNumericSpacing") => 134,
+                        ("NodeChange", "fontVariantNumericFraction") => 135,
+                        ("NodeChange", "fontVariantCaps") => 136,
+                        ("NodeChange", "fontVariantPosition") => 137,
                         ("NodeChange", "internalOnly") => 142,
                         ("NodeChange", "isFillStyle") => 157,
                         ("NodeChange", "inheritFillStyleID") => 158,
@@ -1625,6 +1668,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "toggledOffOTFeatures") => 206,
                         ("NodeChange", "fontVariations") => 260,
                         ("NodeChange", "listSpacing") => 264,
+                        ("NodeChange", "bordersTakeSpace") => 294,
                         ("NodeChange", "variableConsumptionMap") => 307,
                         ("NodeChange", "variableSetModes") => 312,
                         ("NodeChange", "variableSetID") => 313,
@@ -1730,17 +1774,20 @@ pub fn encode_snapshot(
                 .as_array()
                 .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some()))
     });
+    let has_open_type_fields = |entry: &Value| {
+        entry.get("toggledOnOTFeatures").is_some()
+            || entry.get("toggledOffOTFeatures").is_some()
+            || entry.get("fontVariantNumericFigure").is_some()
+            || entry.get("fontVariantNumericSpacing").is_some()
+            || entry.get("fontVariantNumericFraction").is_some()
+            || entry.get("fontVariantCaps").is_some()
+            || entry.get("fontVariantPosition").is_some()
+    };
     let open_type = node_changes.iter().any(|n| {
-        n.get("toggledOnOTFeatures").is_some()
-            || n.get("toggledOffOTFeatures").is_some()
+        has_open_type_fields(n)
             || n["textData"]["styleOverrideTable"]
                 .as_array()
-                .is_some_and(|rows| {
-                    rows.iter().any(|r| {
-                        r.get("toggledOnOTFeatures").is_some()
-                            || r.get("toggledOffOTFeatures").is_some()
-                    })
-                })
+                .is_some_and(|rows| rows.iter().any(has_open_type_fields))
     });
     let spatial_3d = node_changes.iter().any(|n| {
         n.get("scene3d").is_some()

@@ -1726,3 +1726,71 @@ fn fig_non_linear_gradients_auto_grid_pdf_vector_and_frame_guides_roundtrip() {
     assert_eq!((card.guides[0].axis.as_str(), card.guides[0].position), ("x", 24.0));
     assert_eq!((card.guides[1].axis.as_str(), card.guides[1].position), ("y", 64.0));
 }
+
+#[test]
+fn issue_2657_fig_round_trips_all_opentype_variant_and_toggled_features() {
+    let cases: &[(&str, &[&str])] = &[
+        ("tabular_oldstyle_frac", &["tnum", "onum", "zero", "frac", "ss01", "-liga"]),
+        ("proportional_lining_caps", &["pnum", "lnum", "smcp", "c2sc", "sups", "dlig", "clig", "-kern"]),
+        ("subscript_sets", &["subs", "ss02", "ss03", "ss04"]),
+    ];
+    for (name, expected) in cases {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 21, "id": "d", "name": name,
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+            "nodes": {"t": {
+                "id": "t", "kind": "text", "name": name, "width": 240, "height": 40,
+                "text": "01234 56789", "fontSize": 24,
+                "textStyle": {
+                    "fontId": "default", "weight": 400, "align": "start", "direction": "auto",
+                    "lineHeight": 1.2, "letterSpacing": 0, "wrap": false,
+                    "features": expected
+                }
+            }}
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let bytes = fig::export_fig(&doc).unwrap();
+        let reopened = fig::import_fig_native(&bytes).unwrap();
+        reopened.validate().unwrap();
+        let node = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+        let actual = &node.text_style.as_ref().unwrap().features;
+        for &tag in *expected {
+            assert!(
+                actual.iter().any(|f| f == tag),
+                "{name}: expected OpenType feature '{tag}' to round-trip in .fig, got {actual:?}"
+            );
+        }
+    }
+
+    // Explicit empty run.features=[] clears inherited layer fontVariant* features across .fig round-trip.
+    let clear_doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 21, "id": "d", "name": "clear_run_tnum",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+        "nodes": {"t": {
+            "id": "t", "kind": "text", "name": "clear_run_tnum", "width": 240, "height": 40,
+            "text": "11111 11111", "fontSize": 24,
+            "textStyle": {
+                "fontId": "default", "weight": 400, "align": "start", "direction": "auto",
+                "lineHeight": 1.2, "letterSpacing": 0, "wrap": false,
+                "features": ["tnum"]
+            },
+            "textRuns": [
+                {"start": 6, "end": 11, "features": []}
+            ]
+        }}
+    }))
+    .unwrap();
+    clear_doc.validate().unwrap();
+    let bytes = fig::export_fig(&clear_doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let node = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+    assert_eq!(node.text_style.as_ref().unwrap().features, vec!["tnum"]);
+    let cleared_run = node
+        .text_runs
+        .iter()
+        .find(|r| r.start == 6 && r.end == 11)
+        .expect("per-run clear override should survive .fig round-trip");
+    assert_eq!(cleared_run.features.as_deref(), Some(&[][..]));
+}

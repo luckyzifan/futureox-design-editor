@@ -1,11 +1,35 @@
 use super::greedy_wrap_ranges;
 use std::collections::BTreeSet;
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
+
+fn is_breakable_space(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{00a0}' | '\u{2007}' | '\u{202f}')
+}
+
+/// Contiguous non-whitespace tokens in `slice`, preserving hyphenated compounds
+/// (e.g. "well-known"), NBSP-joined terms, and standalone emoji/symbols.
+fn break_tokens(slice: &str, base: usize) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (byte, ch) in slice.char_indices() {
+        if is_breakable_space(ch) {
+            if let Some(s) = start.take() {
+                out.push((base + s)..(base + byte));
+            }
+        } else if start.is_none() {
+            start = Some(byte);
+        }
+    }
+    if let Some(s) = start {
+        out.push((base + s)..(base + slice.len()));
+    }
+    out
+}
 
 /// Keep the greedy prefix and try the same line breaker on at most the last
-/// four lines, treating the final pair of words as inseparable. Accept only
-/// legal cluster breaks that preserve the line count and fit both words.
+/// four lines, treating the final pair of whole tokens as inseparable. Accept
+/// only legal cluster breaks that preserve the line count and keep both whole
+/// tokens (including hyphenated words and trailing emoji) intact on the last line.
 pub(super) fn avoid_orphan(
     text: &str,
     entries: &[(usize, f64)],
@@ -16,19 +40,22 @@ pub(super) fn avoid_orphan(
     breaks: &BTreeSet<usize>,
 ) {
     let Some(last) = lines.last() else { return };
-    if lines.len() < 2 || text[last.clone()].unicode_words().take(2).count() != 1 {
+    if lines.len() < 2 || break_tokens(&text[last.clone()], last.start).len() != 1 {
         return;
     }
     let first_line = lines.len().saturating_sub(4);
     let start = lines[first_line].start;
     let end = last.end;
-    let mut words = text[start..end].unicode_word_indices().rev();
-    let (Some((final_word, _)), Some((prior_word, _))) = (words.next(), words.next()) else {
+    let tokens = break_tokens(&text[start..end], start);
+    if tokens.len() < 2 {
         return;
-    };
-    let (prior_word, final_word) = (start + prior_word, start + final_word);
-    // An emergency break inside one long word cannot create a legal pair.
-    if final_word < last.start || prior_word >= last.start {
+    }
+    let final_token = &tokens[tokens.len() - 1];
+    let prior_token = &tokens[tokens.len() - 2];
+    let (prior_word, final_word) = (prior_token.start, final_token.start);
+    // An emergency break inside one long token (or hyphenated compound already
+    // split across the boundary) cannot create a legal pair without tearing it.
+    if final_word < last.start || prior_word >= last.start || prior_token.end > last.start {
         return;
     }
     let offset = entries.partition_point(|(byte, _)| *byte < start);
@@ -61,6 +88,7 @@ pub(super) fn avoid_orphan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_segmentation::UnicodeSegmentation;
 
     fn wrapped(text: &str, width: f64) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
         let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
@@ -112,5 +140,31 @@ mod tests {
             let (greedy, pretty) = wrapped(text, width);
             assert_eq!(greedy, pretty, "{text}");
         }
+    }
+
+    #[test]
+    fn issue_2657_pretty_wrap_keeps_hyphenated_word_and_avoids_emoji_orphan() {
+        let hyphen = "one two three well-known end.";
+        let (_greedy, pretty) = wrapped(hyphen, 25.);
+        let lines: Vec<&str> = pretty.iter().map(|r| text_slice(hyphen, r)).collect();
+        assert!(
+            lines.iter().all(|line| !line.ends_with("well-")),
+            "must not split hyphenated word across line break: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("well-known")),
+            "hyphenated word must stay intact: {lines:?}"
+        );
+
+        let emoji = "one two three four 🚀";
+        let (greedy_e, pretty_e) = wrapped(emoji, 19.);
+        assert_eq!(greedy_e.len(), 2);
+        assert_eq!(text_slice(emoji, greedy_e.last().unwrap()), "🚀");
+        assert_eq!(pretty_e.len(), 2);
+        assert_eq!(text_slice(emoji, pretty_e.last().unwrap()), "four 🚀");
+    }
+
+    fn text_slice<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
+        text[range.clone()].trim()
     }
 }

@@ -2472,7 +2472,7 @@ mod wasm {
             let layout = self
                 .inner
                 .fonts
-                .node_layout(&node, Some(node.width))
+                .node_layout(&node, font::node_wrap_limit(&node))
                 .map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&layout).map_err(|e| JsValue::from_str(&format!("{e}")))
         }

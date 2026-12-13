@@ -22,6 +22,7 @@ const PAIRS: &[(&str, u16, u16)] = &[
     ("dlig", 1, 4),
     ("clig", 1, 18),
     ("hlig", 1, 20),
+    ("zero", 14, 4),
     ("case", 33, 0),
     ("cpsp", 33, 2),
     ("calt", 36, 0),
@@ -48,6 +49,30 @@ const PAIRS: &[(&str, u16, u16)] = &[
     ("ss19", 35, 38),
     ("ss20", 35, 40),
 ];
+
+// Exclusive Apple AAT feature types whose individual ON selectors map 1:1 to
+// OpenType tags without aliases (verified against CoreText SFNTLayoutTypes.h
+// and HarfBuzz aat_layout.rs).
+const EXCLUSIVE: &[(&str, u16, u16)] = &[
+    ("tnum", 6, 0),
+    ("pnum", 6, 1),
+    ("sups", 10, 1),
+    ("subs", 10, 2),
+    ("ordn", 10, 3),
+    ("sinf", 10, 4),
+    ("afrc", 11, 1),
+    ("frac", 11, 2),
+    ("onum", 21, 0),
+    ("lnum", 21, 1),
+    ("smcp", 37, 1),
+    ("pcap", 37, 2),
+    ("c2sc", 38, 1),
+    ("c2pc", 38, 2),
+];
+
+fn is_exclusive_kind(kind: u16) -> bool {
+    EXCLUSIVE.iter().any(|&(_, k, _)| k == kind)
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,20 +109,33 @@ fn decode(values: &[Selector]) -> Option<Vec<String>> {
         return None;
     }
     let mut seen = BTreeSet::new();
+    let mut seen_exclusive = BTreeSet::new();
     values
         .iter()
         .map(|s| {
-            let &(tag, _, on) = PAIRS
+            if let Some(&(tag, _, on)) = PAIRS
                 .iter()
-                .find(|&&(_, k, on)| k == s.kind && on == (s.value & !1))?;
-            if !seen.insert(tag) {
-                return None;
+                .find(|&&(_, k, on)| k == s.kind && on == (s.value & !1))
+            {
+                if !seen.insert(tag) {
+                    return None;
+                }
+                return Some(if s.value == on {
+                    tag.into()
+                } else {
+                    format!("-{tag}")
+                });
             }
-            Some(if s.value == on {
-                tag.into()
-            } else {
-                format!("-{tag}")
-            })
+            if let Some(&(tag, k, _)) = EXCLUSIVE
+                .iter()
+                .find(|&&(_, k, v)| k == s.kind && v == s.value)
+            {
+                if !seen_exclusive.insert(k) || !seen.insert(tag) {
+                    return None;
+                }
+                return Some(tag.into());
+            }
+            None
         })
         .collect()
 }
@@ -206,15 +244,16 @@ fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Sel
         .iter()
         .filter_map(|f| f.parse().ok())
         .collect();
-    let mut selected = Vec::new();
+    let mut selected: Vec<Selector> = Vec::new();
     for f in &features {
-        let pair = PAIRS.iter().find(|p| p.0.as_bytes() == f.tag.to_bytes());
-        if let Some(&(_, kind, on)) = pair
-            && f.value <= 1
+        let consistent = f.value <= 1
             && features
                 .iter()
                 .filter(|other| other.tag == f.tag)
-                .all(|other| other.start == 0 && other.end == u32::MAX && other.value == f.value)
+                .all(|other| other.start == 0 && other.end == u32::MAX && other.value == f.value);
+        let pair = PAIRS.iter().find(|p| p.0.as_bytes() == f.tag.to_bytes());
+        if let Some(&(_, kind, on)) = pair
+            && consistent
         {
             let entry = Selector {
                 kind,
@@ -223,6 +262,15 @@ fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Sel
             if !selected.contains(&entry) {
                 selected.push(entry);
             }
+        } else if let Some(&(_, kind, value)) = EXCLUSIVE
+            .iter()
+            .find(|p| p.0.as_bytes() == f.tag.to_bytes())
+            && consistent
+            && f.value == 1
+        {
+            let entry = Selector { kind, value };
+            selected.retain(|existing| existing.kind != kind);
+            selected.push(entry);
         } else {
             super::note_lossy(losses, "text-opentype-in-userInfo");
         }
@@ -234,17 +282,17 @@ fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
     encode_features(&style.features, losses)
 }
 
+fn selectors_conflict(a: &Selector, b: &Selector) -> bool {
+    a.kind == b.kind && (is_exclusive_kind(a.kind) || a.value / 2 == b.value / 2)
+}
+
 fn apply(descriptor: &mut Value, retained: &[Selector], whole: &[Selector]) {
     let Some(attributes) = descriptor["attributes"].as_object_mut() else {
         return;
     };
     let mut selectors: Vec<_> = retained
         .iter()
-        .filter(|old| {
-            !whole
-                .iter()
-                .any(|new| new.kind == old.kind && new.value / 2 == old.value / 2)
-        })
+        .filter(|old| !whole.iter().any(|new| selectors_conflict(new, old)))
         .collect();
     selectors.extend(whole);
     if selectors.is_empty() {
@@ -290,18 +338,18 @@ pub(super) fn export(node: &Node, runs: &mut [Value], style: &mut Value, losses:
             let matched = node
                 .text_runs
                 .iter()
-                .find(|r| r.start <= start && end <= r.end && r.features.as_ref().is_some_and(|fs| !fs.is_empty()))?;
-            let encoded = encode_features(matched.features.as_deref()?, losses);
+                .find(|r| r.start <= start && end <= r.end && r.features.is_some())?;
+            let raw = matched.features.as_deref()?;
+            if raw.is_empty() {
+                return Some(Vec::new());
+            }
+            let encoded = encode_features(raw, losses);
             if encoded.is_empty() {
                 return None;
             }
             let mut merged: Vec<Selector> = whole
                 .iter()
-                .filter(|base| {
-                    !encoded
-                        .iter()
-                        .any(|ovr| ovr.kind == base.kind && ovr.value / 2 == base.value / 2)
-                })
+                .filter(|base| !encoded.iter().any(|ovr| selectors_conflict(ovr, base)))
                 .cloned()
                 .collect();
             merged.extend(encoded);

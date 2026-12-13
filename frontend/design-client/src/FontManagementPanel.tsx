@@ -35,6 +35,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const detach = detachSharedStyle ?? localDetach
   const setDetach = onDetachSharedStyleChange || setLocalDetach
   const [message, setMessage] = useState<PropertyStatus>('')
+  const [missingOverrides, setMissingOverrides] = useState<Record<string, string>>({})
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
   const missingNamesCache = useRef<{ doc: DesignDocument; names: string[] } | null>(null)
   const confirming = useRef(false)
@@ -58,6 +59,12 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
     return missingNames.map(name => ({ name, suggestion: suggestDocumentFont(name, faces) }))
   }, [choices, missingNames])
+  const replacementFor = (item: (typeof missing)[number]) => {
+    const custom = missingOverrides[item.name]
+    const suggested = item.suggestion.fontId || 'default'
+    if (custom && (custom === suggested || choices.some(font => font.id === custom))) return custom
+    return suggested
+  }
   const confirmMissing = async (items: typeof missing) => {
     if (confirming.current || !commitPendingEdits(editor)) return
     confirming.current = true
@@ -70,7 +77,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       const loaded = new Map<string, FontResource>()
       let pendingBytes = 0
       for (const item of items) {
-        const fontId = item.suggestion.fontId || 'default'
+        const fontId = replacementFor(item)
         const face = bundledCjkFaceById(fontId)
         if (!face || Object.hasOwn(source.fonts ?? {}, fontId) || loaded.has(fontId)) {
           decisions.push({ name: item.name, fontId })
@@ -123,8 +130,30 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
           : note === 'exact' ? tr('与文档中的字体一致') : note === 'nearest' ? tr('同一家族里最接近的字重')
           : bundledFamily ? (locale === 'en' ? `Script-matched bundled ${bundledFamily}.` : `按脚本使用内置 ${bundledFamily}。`)
           : note === 'han-variant' ? tr('内置 Noto Sans SC。繁体、日文或韩文可能显示简体字形') : tr('没有同名字体。内置 Noto Sans SC 能显示文字，但字宽和字形会不同')
-        return <div key={item.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+        const selectedReplacement = replacementFor(item)
+        const suggestedId = suggestion.fontId || 'default'
+        const hasSuggestedChoice = choices.some(font => font.id === suggestedId)
+        return <div key={item.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <span>{item.name}<br /><small>{label}</small></span>
+          <select
+            aria-label={locale === 'en' ? `Replacement font for ${item.name}` : `替换 ${item.name} 的字体`}
+            value={selectedReplacement}
+            onChange={event => {
+              const nextFontId = event.currentTarget.value
+              setMissingOverrides(prev => ({ ...prev, [item.name]: nextFontId }))
+            }}
+          >
+            {!hasSuggestedChoice && (
+              <option value={suggestedId}>
+                {suggestion.family || suggestedId}{locale === 'en' ? ' (Suggested)' : '（建议）'}
+              </option>
+            )}
+            {choices.map(font => (
+              <option key={font.id} value={font.id}>
+                {font.family}{font.style ? ` · ${font.style}` : ''}
+              </option>
+            ))}
+          </select>
           <button type="button" onClick={() => void confirmMissing([item])}>{tr('替换这一项')}</button>
         </div>
       })}

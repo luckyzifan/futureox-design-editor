@@ -41,3 +41,34 @@ test('real WASM justify expands wrapped lines and leaves the final paragraph lin
     expect(JSON.parse(engine.text_layout(JSON.stringify(text)))).toEqual(start)
   } finally { engine.free() }
 })
+
+test('real WASM CJK justify distributes inter-character slack and trims hanging trailing spaces (#2655)', () => {
+  const engine = new VectorEngine()
+  try {
+    engine.load_font(readFileSync(new URL('../../public/fonts/NotoSansSC.ttf', import.meta.url)))
+    const cjk = node('text', 0, 0, 155, 200)
+    cjk.text = '今天天气真不错我们一起去公园散步吧'
+    cjk.fontSize = 20
+    cjk.textStyle = { ...defaultTextStyle(), wrap: true, align: 'justify' }
+    const cjkLayout = JSON.parse(engine.text_layout(JSON.stringify(cjk)))
+    expect(cjkLayout.lines.length).toBeGreaterThan(1)
+    const firstLine = cjkLayout.lines[0]
+    const firstGlyphs = cjkLayout.glyphs.filter((g: any) => g.cluster >= firstLine.start && g.cluster < firstLine.end)
+    const rightEdge = Math.max(...firstGlyphs.map((g: any) => g.x + g.advance))
+    expect(rightEdge).toBeGreaterThan(150)
+    expect(rightEdge).toBeLessThanOrEqual(156)
+
+    // Hanging trailing space on wrapped Latin justify/end/center must not create a right gap.
+    const latin = node('text', 0, 0, 145, 200)
+    latin.text = 'one two three four five six'
+    latin.fontSize = 18
+    latin.textStyle = { ...defaultTextStyle(), wrap: true, align: 'justify' }
+    const justLayout = JSON.parse(engine.text_layout(JSON.stringify(latin)))
+    expect(justLayout.lines.length).toBeGreaterThan(1)
+    const jLine0 = justLayout.lines[0]
+    const jVisible = justLayout.glyphs
+      .filter((g: any) => g.cluster >= jLine0.start && g.cluster < jLine0.end && latin.text[g.cluster] !== ' ')
+    const jLast = jVisible.at(-1)
+    expect(jLast.x + jLast.advance).toBeCloseTo(145, 0)
+  } finally { engine.free() }
+})

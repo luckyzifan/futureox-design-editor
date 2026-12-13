@@ -339,3 +339,125 @@ test('selecting an exact bundled version installs its glyphs in one undoable edi
   expect(kernelTextLayout(selected()).spans).toEqual(modernGlyphs)
   h.unmount()
 })
+
+test('variationsIssue rejects empty values, duplicate tags, and out-of-range numbers (#2657)', () => {
+  expect(variationsIssue([{ tag: 'wdth', value: '' }])).toContain('数值')
+  expect(variationsIssue([{ tag: 'wdth', value: '   ' }])).toContain('数值')
+  expect(variationsIssue([{ tag: 'wdth', value: '100' }, { tag: 'wdth', value: '75' }])).toContain('重复')
+  expect(variationsIssue([{ tag: 'wdth', value: '99999' }])).toContain('数值')
+  expect(variationsIssue([{ tag: 'slnt', value: '-10001' }])).toContain('数值')
+  expect(variationsIssue([{ tag: 'slnt', value: '-10' }])).toBe('')
+})
+
+test('multi-select OpenType, variations, fallbacks, paragraph edits, partial italic, wrap fill, and truncation shared-style detach (#2657)', async () => {
+  const dejavuBytes = new Uint8Array(await readFile(new URL('../public/fonts/dejavu/DejaVuSans.ttf', import.meta.url)))
+  const smallFontData = Buffer.from(dejavuBytes).toString('base64')
+  const doc = blank()
+  doc.schemaVersion = 27
+  doc.fonts = {
+    font1: { family: 'Custom Sans', data: smallFontData },
+    font2: { family: 'Custom Mono', data: smallFontData },
+  }
+  doc.designSystem = emptySystem()
+  doc.designSystem.styles.sharedText = { name: 'Shared Body', kind: 'text', value: defaultTextStyle() }
+
+  const n1 = node('text', 0, 0, 200, 40)
+  n1.text = 'Hello World'
+  n1.textStyle = {
+    ...defaultTextStyle(),
+    features: ['smcp'],
+    variations: [{ tag: 'wdth', value: 110 }],
+    fallbacks: ['font1'],
+  }
+  n1.textRuns = [{ start: 0, end: 5, italic: true }]
+  n1.sizing = { ...defaultSizing(), width: 'fill', height: 'hug' }
+
+  const n2 = node('text', 0, 60, 200, 40)
+  n2.text = 'Second Line'
+  n2.textStyle = {
+    ...defaultTextStyle(),
+    features: ['tnum'],
+    variations: [{ tag: 'opsz', value: 24 }],
+    fallbacks: ['font2'],
+  }
+
+  doc.nodes[n1.id] = n1
+  doc.nodes[n2.id] = n2
+  doc.pages[0].children = [n1.id, n2.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+
+  const h = harness()
+  const renderMulti = () =>
+    h.render(() =>
+      TextStylePanel({ editor, node: editor.state.doc.nodes[n1.id], ids: [n1.id, n2.id] }),
+    )
+
+  // Partial italic run (0..5 of 11 chars) must NOT report whole-layer activeItalic = true.
+  let tree = renderMulti()
+  const picker = find(tree, (el) => typeof el?.props?.activeItalic === 'boolean')
+  expect(picker.props.activeItalic).toBe(false)
+
+  // Clicking OpenType chip "zero" in multi-select preserves n1's smcp AND n2's tnum.
+  const zeroChip = find(tree, (el) => el?.props?.['data-opentype-tag'] === 'zero')
+  expect(zeroChip).toBeTruthy()
+  zeroChip.props.onClick()
+  expect(editor.state.doc.nodes[n1.id].textStyle?.features).toEqual(['smcp', 'zero'])
+  expect(editor.state.doc.nodes[n2.id].textStyle?.features).toEqual(['tnum', 'zero'])
+
+  // Paragraph alignment update applies to ALL selected nodes, not just ids[0].
+  tree = renderMulti()
+  find(tree, byLabel('段落对齐')).props.onChange({ target: { value: 'center' } })
+  expect(editor.state.doc.nodes[n1.id].textRuns?.some(r => r.paragraph?.align === 'center')).toBe(true)
+  expect(editor.state.doc.nodes[n2.id].textRuns?.some(r => r.paragraph?.align === 'center')).toBe(true)
+
+  // Adding a variation axis in multi-select merges without clobbering n2's existing opsz axis.
+  tree = renderMulti()
+  find(tree, byLabel('添加变体轴')).props.onClick()
+  tree = renderMulti()
+  find(tree, byLabel('变体轴标签 2')).props.onChange({ currentTarget: { value: 'slnt' } })
+  tree = renderMulti()
+  // Blurring while value is still empty must NOT commit value: 0.
+  const beforeEmptyBlur = editor.state.doc
+  find(tree, byLabel('变体轴标签 2')).props.onBlur()
+  expect(editor.state.doc).toBe(beforeEmptyBlur)
+  find(tree, byLabel('变体轴数值 2')).props.onChange({ currentTarget: { value: '-8' } })
+  tree = renderMulti()
+  find(tree, byLabel('变体轴数值 2')).props.onBlur()
+  expect(editor.state.doc.nodes[n1.id].textStyle?.variations).toEqual([{ tag: 'wdth', value: 110 }, { tag: 'slnt', value: -8 }])
+  expect(editor.state.doc.nodes[n2.id].textStyle?.variations).toEqual([{ tag: 'opsz', value: 24 }, { tag: 'slnt', value: -8 }])
+
+  // Editing fallbacks in multi-select merges delta instead of overwriting n2's font2.
+  tree = renderMulti()
+  find(tree, byLabel('后备字体')).props.onChange({ currentTarget: { value: 'font1, default' } })
+  tree = renderMulti()
+  find(tree, byLabel('后备字体')).props.onBlur()
+  expect(editor.state.doc.nodes[n1.id].textStyle?.fallbacks).toEqual(['font1', 'default'])
+  expect(editor.state.doc.nodes[n2.id].textStyle?.fallbacks).toEqual(['font2', 'default'])
+
+  // Toggling wrap checkbox preserves sizing.width === 'fill' instead of clobbering to 'fixed'.
+  tree = renderMulti()
+  const wrapCheck = find(tree, (el) => el?.type === 'input' && el?.props?.type === 'checkbox' && el?.props?.checked === editor.state.doc.nodes[n1.id].textStyle?.wrap)
+  expect(wrapCheck).toBeTruthy()
+  wrapCheck.props.onChange({ target: { checked: false } })
+  expect(editor.state.doc.nodes[n1.id].sizing?.width).toBe('fill')
+  tree = renderMulti()
+  const wrapCheckOn = find(tree, (el) => el?.type === 'input' && el?.props?.type === 'checkbox' && el?.props?.checked === false)
+  wrapCheckOn.props.onChange({ target: { checked: true } })
+  expect(editor.state.doc.nodes[n1.id].sizing?.width).toBe('fill')
+
+  // Toggling truncation checkbox detaches Figma shared textStyle and preserves sizing.width === 'fill'.
+  editor.updateProperties([n1.id], (n) => {
+    n.styleRefs = { textStyle: 'sharedText' }
+    n.sizing = { ...defaultSizing(), width: 'fill', height: 'hug' }
+  }, 'restore shared style')
+  tree = renderMulti()
+  const truncCheck = find(tree, byLabel('末尾截断'))
+  expect(truncCheck).toBeTruthy()
+  truncCheck.props.onChange({ target: { checked: true } })
+  expect(editor.state.doc.nodes[n1.id].textStyle?.truncation).toBe('ending')
+  expect(editor.state.doc.nodes[n1.id].sizing?.width).toBe('fill')
+  expect(editor.state.doc.nodes[n1.id].styleRefs?.textStyle).toBeUndefined()
+
+  h.unmount()
+})

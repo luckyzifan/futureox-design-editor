@@ -73,10 +73,12 @@ const ALL_OPENTYPE_SPECS: readonly OpenTypeFeatureSpec[] = OPENTYPE_GROUPS.flatM
 
 function parseFeatureEntry(entry: string): { tag: string; enabled: boolean } | null {
   const trimmed = entry.trim()
-  const match = /^(-)?([a-z0-9]{4})(?:=([01]))?$/.exec(trimmed)
+  const match = /^([+-])?([A-Za-z0-9]{4})(?:=(\d+|on|off))?$/.exec(trimmed)
   if (!match) return null
-  const [, minus, tag, flag] = match
-  const enabled = minus ? false : flag === '0' ? false : true
+  const [, sign, tag, value] = match
+  const enabled = value !== undefined
+    ? (value !== '0' && value !== 'off')
+    : sign !== '-'
   return { tag, enabled }
 }
 
@@ -93,15 +95,13 @@ export function openTypeFeatureState(
   return state
 }
 
-/** Toggles an OpenType feature tag cleanly while preserving custom tags,
- * respecting mutually exclusive groups (e.g. tnum/pnum, lnum/onum, sups/subs)
- * and the 16-tag kernel validation limit. */
-export function toggleOpenTypeFeature(
+/** Sets a single OpenType feature tag to an explicit enabled/disabled state
+ * while preserving unrelated tags, mutually exclusive groups, and the 16-tag cap. */
+export function setOpenTypeFeature(
   features: readonly string[] | undefined,
   spec: OpenTypeFeatureSpec,
+  nextEnabled: boolean,
 ): string[] | undefined {
-  const current = openTypeFeatureState(features, spec.tag, !!spec.defaultOn)
-  const nextEnabled = !current
   const groupTags = spec.exclusiveGroup
     ? new Set(ALL_OPENTYPE_SPECS.filter(s => s.exclusiveGroup === spec.exclusiveGroup).map(s => s.tag))
     : new Set([spec.tag])
@@ -124,6 +124,17 @@ export function toggleOpenTypeFeature(
     }
   }
   return filtered.length ? filtered : undefined
+}
+
+/** Toggles an OpenType feature tag cleanly while preserving custom tags,
+ * respecting mutually exclusive groups (e.g. tnum/pnum, lnum/onum, sups/subs)
+ * and the 16-tag kernel validation limit. */
+export function toggleOpenTypeFeature(
+  features: readonly string[] | undefined,
+  spec: OpenTypeFeatureSpec,
+): string[] | undefined {
+  const current = openTypeFeatureState(features, spec.tag, !!spec.defaultOn)
+  return setOpenTypeFeature(features, spec, !current)
 }
 
 const BULLET_MARKERS = ['•', '◦', '▪', '▸', '–'] as const

@@ -395,10 +395,7 @@ fn sketch_smooth_corners_import_render_and_round_trip_without_corrupting_v1_circ
     let layers = page["layers"].as_array().unwrap();
     let circular_out = layers.iter().find(|l| l["name"] == "CircularV1").unwrap();
     assert!(circular_out.get("pointRadiusBehaviour").is_none());
-    assert_eq!(circular_out["style"]["corners"], json!({
-        "_class": "MSImmutableStyleCorners", "style": 0, "radii": [24.0],
-        "smoothing": 0.0, "prefersConcentric": false
-    }));
+    assert!(circular_out["style"].get("corners").is_none(), "legacy implicit corners stay in the point data");
     assert_eq!(circular_out["isClosed"], true);
     assert_eq!(circular_out["fixedRadius"], 24.0);
     assert!(circular_out["points"].as_array().unwrap().iter().all(|p| p["cornerRadius"] == 24.0));
@@ -425,6 +422,7 @@ fn sketch_smooth_corners_import_render_and_round_trip_without_corrupting_v1_circ
 
     let reopened = interop::import_sketch(&interop::export_sketch(&doc).unwrap()).unwrap();
     assert_eq!(reopened.nodes["CIRCULAR-V1"].smoothing, 0.0);
+    assert_eq!(reopened.nodes["CIRCULAR-V1"].radii, [24.; 4]);
     assert_eq!(reopened.nodes["SMOOTH-V1"].smoothing, 0.6);
     assert_eq!(reopened.nodes["SMOOTH-PATH"].smoothing, 0.6);
 }

@@ -229,3 +229,71 @@ fn opaque_numeric_receipts_share_one_budget_without_blocking_text_import() {
     }
     assert!(saved <= 1024 * 1024 && count > 0 && count < 32);
 }
+
+#[test]
+fn issue_2657_sketch_round_trips_native_aat_exclusive_and_slashed_zero_features() {
+    // 1. Native CoreText featureSettings (even after stripping Futureox userInfo) round-trip
+    // all AAT-representable UI OpenType tags (tnum/pnum/lnum/onum/zero/frac/smcp/c2sc/sups/subs).
+    for expected in [
+        vec!["tnum", "onum", "zero", "frac", "smcp", "sups", "ss01", "-liga"],
+        vec!["pnum", "lnum", "c2sc", "subs", "dlig", "clig", "ss04"],
+    ] {
+        let mut doc: futureox_design_kernel::scene::Document = serde_json::from_value(json!({
+            "schemaVersion": 21, "id": "d", "name": "Sketch OT",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["T"]}],
+            "nodes": {"T": {
+                "id": "T", "kind": "text", "name": "Sample", "width": 200, "height": 40,
+                "text": "01234 fi", "fontSize": 20,
+                "textStyle": {
+                    "fontId": "default", "weight": 400, "align": "start", "direction": "auto",
+                    "lineHeight": 1.2, "letterSpacing": 0, "wrap": false,
+                    "features": expected
+                }
+            }}
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let exported_zip = interop::export_sketch(&doc).unwrap();
+        let files = interop::read_zip_public(&exported_zip).unwrap();
+        let (_, page) = files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap();
+        let mut exported_layer = serde_json::from_slice::<Value>(page).unwrap()["layers"][0].clone();
+        // Strip userInfo to prove native Sketch featureSettings carry all AAT tags.
+        exported_layer.as_object_mut().unwrap().remove("userInfo");
+        let native_reopened = read(exported_layer);
+        let actual = &native_reopened
+            .document
+            .nodes
+            .values()
+            .find(|n| n.kind == "text")
+            .unwrap()
+            .text_style
+            .as_ref()
+            .unwrap()
+            .features;
+        for tag in &expected {
+            assert!(
+                actual.iter().any(|f| f == tag),
+                "expected native Sketch featureSettings to round-trip '{tag}', got {actual:?}"
+            );
+        }
+
+        // 2. Full .sketch round-trip with userInfo intact also preserves -kern and per-run features.
+        doc.nodes.get_mut("T").unwrap().text_style.as_mut().unwrap().features.push("-kern".into());
+        let full_zip = interop::export_sketch(&doc).unwrap();
+        let full_reopened = interop::import_sketch_report(&full_zip).unwrap();
+        let full_actual = &full_reopened
+            .document
+            .nodes
+            .values()
+            .find(|n| n.kind == "text")
+            .unwrap()
+            .text_style
+            .as_ref()
+            .unwrap()
+            .features;
+        assert!(
+            full_actual.iter().any(|f| f == "-kern"),
+            "full .sketch round-trip must preserve -kern, got {full_actual:?}"
+        );
+    }
+}

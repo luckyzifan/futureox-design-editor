@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { adjustTextNode } from './figma-text-shortcuts'
-import { blank, defaultTextStyle, node } from './model'
+import { blank, defaultTextStyle, node, validateDocument } from './model'
 import { editSketchTypography } from './sketch-typography'
 
 it('uses the measured Sketch tracking step while preserving the Figma step', () => {
@@ -27,4 +27,44 @@ it('applies ligatures and paragraph alignment only to the requested ranges', () 
   expect(text.textRuns?.find(run => run.start === 6)?.paragraph?.align).toBe('end')
   expect(text.textStyle.align).toBe('start')
   expect(text.text).toBe('First\nSecond')
+})
+
+it('handles collapsed carets, preserves tracking on kern-none, toggles ranged features off, and validates HarfBuzz run feature syntax (#2657)', () => {
+  const doc = blank()
+  const text = { ...node('text'), text: 'Office 01234', textStyle: { ...defaultTextStyle(), letterSpacing: 2.5 } }
+  doc.nodes[text.id] = text
+  doc.pages[0].children = [text.id]
+
+  // Collapsed caret [3, 3] applies layer-level ligatures and features cleanly.
+  editSketchTypography(text, doc, 'text-ligature-none', [3, 3])
+  expect(text.textStyle.features).toEqual(['-liga', '-clig', '-dlig', '-hlig'])
+  editSketchTypography(text, doc, 'text-ligature-all', [3, 3])
+  expect(text.textStyle.features).toEqual(['liga', 'clig', 'dlig', 'hlig'])
+  editSketchTypography(text, doc, 'text-feature-tnum', [3, 3])
+  expect(text.textStyle.features).toContain('tnum')
+  editSketchTypography(text, doc, 'text-feature-tnum', [3, 3])
+  expect(text.textStyle.features).not.toContain('tnum')
+
+  // text-kern-none writes -kern without wiping layer letterSpacing.
+  editSketchTypography(text, doc, 'text-kern-none', [3, 3])
+  expect(text.textStyle.letterSpacing).toBe(2.5)
+  expect(text.textStyle.features).toContain('-kern')
+  editSketchTypography(text, doc, 'text-kern-default', [3, 3])
+  expect(text.textStyle.letterSpacing).toBe(0)
+  expect(text.textStyle.features).not.toContain('-kern')
+
+  // Ranged feature toggle turns ON on 1st click and OFF on 2nd click.
+  editSketchTypography(text, doc, 'text-feature-tnum', [7, 12])
+  expect(text.textRuns?.find(r => r.start === 7 && r.end === 12)?.features).toContain('tnum')
+  editSketchTypography(text, doc, 'text-feature-tnum', [7, 12])
+  expect(text.textRuns?.find(r => r.start === 7 && r.end === 12)?.features ?? []).not.toContain('tnum')
+
+  // model.ts validation admits Rust/HarfBuzz run.features syntax (+liga, cv01=2, explicit []).
+  text.textRuns = [
+    { start: 0, end: 6, features: ['+liga', 'cv01=2'] },
+    { start: 7, end: 12, features: [] },
+  ]
+  const validated = validateDocument(structuredClone(doc))
+  expect(validated.nodes[text.id].textRuns?.[0].features).toEqual(['+liga', 'cv01=2'])
+  expect(validated.nodes[text.id].textRuns?.[1].features).toEqual([])
 })

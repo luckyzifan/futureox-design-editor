@@ -667,7 +667,7 @@ fn write_text_operators(
     // uses the caller's resolved faces.
     let portable = fonts.portable_text();
     let fonts = &portable;
-    let layout = fonts.node_layout(node, Some(node.width))?;
+    let layout = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
     if layout
         .glyphs
         .iter()
