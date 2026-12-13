@@ -471,6 +471,14 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
   const input = useRef<HTMLTextAreaElement>(null)
   dirty.current = text
   useEffect(() => setText(''), [review.id, editor.sessionGeneration])
+  useEffect(() => {
+    const closeOnOutside = (event: PointerEvent) => {
+      if ((event.target as Element | null)?.closest?.('[data-testid="comment-thread-popover"]')) return
+      if (!dirty.current) editor.set({ commentSelection: undefined })
+    }
+    window.addEventListener('pointerdown', closeOnOutside, true)
+    return () => window.removeEventListener('pointerdown', closeOnOutside, true)
+  }, [editor])
   useEffect(
     () =>
       registerPendingEdit(editor, {
@@ -488,9 +496,10 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
   const worldPos = reviewPoint(editor, review)
   const screen = worldToScreen(view, worldPos)
   if (screen.x < -32 || screen.x > viewport.width + 32 || screen.y < -32 || screen.y > viewport.height + 32) return null
-  const width = 264, height = 220
-  const minTop = uiMode === 'sketch' ? 60 : 8
-  const bottomMargin = uiMode === 'figma' ? 76 : 12
+  const width = 264, height = 260
+  const rulers = !!editor.state.rulers
+  const minTop = (uiMode === 'sketch' ? 52 : 8) + (rulers ? 20 : 0)
+  const bottomMargin = uiMode === 'figma' ? 76 : 16
   const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - width - 8)))
   const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - height - bottomMargin)))
   const submit = () => {

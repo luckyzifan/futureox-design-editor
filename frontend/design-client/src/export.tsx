@@ -490,10 +490,25 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps) {
     if (unsupportedMaskBlend(doc,n)) dependentBlend = true
     if (n.effects.some((e) => e.visible && !isSvgNativeEffect(n, e))) issues.add('滤镜效果')
     // SVG has no backdrop-additive blend for these kernel-only modes.
+    const kernelOnlyBlend = (mode: string | undefined) =>
+      mode === 'linear-burn' || mode === 'linear-dodge' || mode === 'plus-darker' || mode === 'plus-lighter'
     if ([n.blend, ...n.fills.filter(p => p.visible).map(p => p.blend),
       ...n.strokes.filter(s => s.visible).map(s => s.paint.blend)]
-      .some(mode => mode === 'linear-burn' || mode === 'linear-dodge' || mode === 'plus-darker'))
+      .some(kernelOnlyBlend))
       issues.add('线性加深/减淡混合')
+    // The filter graph only implements feBlend for inner shadows. A drop
+    // shadow blend against the backdrop must rasterize instead of silently
+    // exporting as normal.
+    if (n.effects.some(e => e.visible && e.kind === 'shadow' && e.blend && e.blend !== 'normal'))
+      issues.add('投影混合模式')
+    if (n.effects.some(e => e.visible && e.kind !== 'shadow' && kernelOnlyBlend(e.blend)))
+      issues.add('线性加深/减淡混合')
+    // feComposite="out" retains (1 - alpha) of a translucent source inside the
+    // silhouette. The kernel recovers a full geometric outline; SVG cannot.
+    if (n.effects.some(e => e.visible && (e.kind === 'shadow' || e.kind === 'inner-shadow') &&
+      (e.showShadowBehindNode === false || e.shadowKnockout)) &&
+      (n.opacity < 0.999 || n.fills.some(p => p.visible && p.opacity < 0.999)))
+      issues.add('半透明阴影挖空')
     const unsupported = (p:Paint, key:string) =>
       p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' ||
       (p.kind === 'image' && ((p.tile && p.tile.mode !== 'none') || (!!p.adjust && !isIdentityImageAdjust(p.adjust)))) ||
@@ -605,6 +620,10 @@ function svgSourceFromAuthored(
   const ramps=allowCompatibleRamps ? compatibleRamps(doc,doc.pages.find(page=>page.id===pageId)!.children) : undefined
   const issues=svgIssues(doc,pageId,ramps)
   if (ramps && issues.length)throw new Error(`SVG 暂不能保留${issues.join('、')}`)
+  // Kernel-only effects must fail closed before the renderer throws from deep
+  // inside an SVG filter primitive or silently drops the blend.
+  const blocking = issues.find(issue => issue === '线性加深/减淡混合' || issue === '投影混合模式')
+  if (blocking) throw new Error(`SVG 暂不能保留${blocking}，请导出 PNG`)
   const source = renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"

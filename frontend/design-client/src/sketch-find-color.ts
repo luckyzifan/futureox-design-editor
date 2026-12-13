@@ -82,7 +82,10 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
   }
   n.fills.forEach((p,i)=>paint(p,'fills.'+i))
   n.strokes.forEach((s,i)=>paint(s.paint,'strokes.'+i+'.paint'))
-  n.effects.forEach((e,i)=>{if (['shadow','inner-shadow','noise'].includes(e.kind)) visit('effects.'+i+'.color',e,false)})
+  n.effects.forEach((e,i)=>{
+    if (['shadow','inner-shadow','noise'].includes(e.kind)) visit('effects.'+i+'.color',e,false)
+    if (e.noise?.secondaryColor) visit('effects.'+i+'.noise.secondaryColor',{color:e.noise.secondaryColor,opacity:e.opacity},false)
+  })
   n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,false)})
 }
 
@@ -104,7 +107,12 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
   const libraryPages=new Set(Object.values(system?.libraries??{}).map(l=>l.pageId))
   const visit=(id:string, protectedParent:boolean)=>{
     const n=doc.nodes[id]
-    if(n.instance || n.instanceOrigin) return
+    if(n.instance || n.instanceOrigin) {
+      // Instance-owned colors live in source definitions or override records;
+      // report them instead of silently claiming nothing matched.
+      skipped++
+      return
+    }
     const locked=protectedParent||n.locked
     slots(n,(path,slot,bindable)=>{
       if(!slot.color || n.bindings?.[path]!==find.variable) return
@@ -113,7 +121,9 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
       if(!find.variable && (src.space!==now.space || src.channels.some((v,i)=>Math.abs(v-now.channels[i])>1e-8))) return
       if(!allOpacities && Math.abs(before-src.alpha*find.opacity)>1e-8) return
       const channel=path.split('.')[0]
-      const shared=n.styleRefs?.[channel] || (channel==='strokes'||channel==='effects') && n.styleRefs?.fills
+      const shared=n.styleRefs?.[channel] ||
+        ((channel==='strokes'||channel==='effects') && n.styleRefs?.fills) ||
+        (channel==='textRuns' && n.styleRefs?.text)
       const targetOpacity=preserveOpacity ? before : dst.alpha*replace.opacity
       if(locked || shared || n.bindings?.[path.replace(/color$/,'opacity')] ||
           makeBinding && (!bindable || dst.alpha<targetOpacity)) {skipped++;return}

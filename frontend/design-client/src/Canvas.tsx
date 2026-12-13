@@ -111,7 +111,7 @@ import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
-import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle } from './model'
+import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName } from './model'
 import { apply, inverse, translate, multiply, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance } from './geometry'
 
 import { imageData } from './persistence'
@@ -745,6 +745,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
   const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
   const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
+  const textCreatedFor = useRef<string | null>(null)
   const editSpecification = useRef(onEditSpecification)
   editSpecification.current = onEditSpecification
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
@@ -1142,7 +1143,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     try {
       const previewSettings = draft.tool === 'brush' ? brushPreviewSettings(draft.settings) : draft.settings
       draft.fitted = { array: samples, count: samples.length, last, pressure: last?.pressure }
-      setPencilPreview(freehandNode(draft.id, samples, previewSettings, draft.zoom, draft.tool, draft.uiMode))
+      setPencilPreview(freehandNode(draft.id, samples, previewSettings, draft.zoom, draft.tool, draft.uiMode, locale))
     } catch (error) {
       cancelPencil()
       editor.notify(String(error))
@@ -1197,7 +1198,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const actionIdx = Number(parts.pop()), eventIdx = Number(parts.pop()), sourceId = parts.join(':')
         if (!Number.isInteger(eventIdx) || !Number.isInteger(actionIdx)) return
         event.preventDefault(); event.stopPropagation()
-        editor.change('删除原型连线', draft => {
+        editor.change(interfacePreference.getSnapshot().locale === 'en' ? 'Remove prototype link' : '删除原型连线', draft => {
           const list = draft.prototype?.interactions[sourceId]
           const ev = list?.[eventIdx]
           if (!ev) return
@@ -1209,7 +1210,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target as Element | null)?.closest?.('[data-testid="prototype-interaction-popover"]')) setSelectedLinkId(null)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('pointerdown', onPointerDown, true)
+    }
   }, [editor, selectedLinkId])
   useEffect(() => {
     if (cropSessionOpen) return
@@ -2175,7 +2183,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           document.nodes[createdNode.id] = createdNode
           const page = document.pages.find(page => page.id === editor.state.page)!
           page.children.push(createdNode.id)
-          breakOpenPageMaskChain(document, page.children, createdNode)
+          const center = apply(createdNode.transform, { x: createdNode.width / 2, y: createdNode.height / 2 })
+          const parent = canvasDropFrame(document, page.id, [createdNode.id], center)
+          if (parent) {
+            page.children.splice(page.children.indexOf(createdNode.id), 1)
+            document.nodes[parent].children.push(createdNode.id)
+            document.nodes[createdNode.id].transform = multiply(inverse(worldMatrix(document, parent)), createdNode.transform)
+          } else breakOpenPageMaskChain(document, page.children, createdNode)
         }, [createdNode.id])
         created = createdNode.id
       }
@@ -3581,7 +3595,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // An unselected top-level Figma frame's empty fill is a selection
       // background: dragging it selects its children instead of moving the
       // board. Once the frame itself is selected, the same drag moves it.
-      const frameBackgroundMarquee = !groupIntent && !gap && !title && !deepChord && uiMode === 'figma' &&
+      const frameBackgroundMarquee = !groupIntent && !gap && !title && !deepChord && (uiMode === 'figma' || uiMode === 'sketch') &&
         (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && !!hit &&
         (s.doc.nodes[hit]?.kind === 'frame' || s.doc.nodes[hit]?.kind === 'section') &&
         editor.parentMap(s.doc).get(hit) === s.page && !s.selection.includes(hit)
@@ -3836,7 +3850,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   /** Panels read live X/Y/W/H from the same pointer-sampled patches the canvas
    * is previewing, so the fields never wait for the transaction to commit. */
-  function publishLiveGeometry(d: Drag, patches: Record<string, Partial<DesignNode>>) {
+  function publishLiveGeometry(d: Drag, patches: Record<string, Partial<DesignNode>>, factor?: number) {
     const values: Record<string, LiveGeometryPatch> = {}
     for (const id of d.ids) {
       const patch = patches[id]
@@ -3847,7 +3861,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (typeof patch.height === 'number') value.height = patch.height
       values[id] = value
     }
-    editor.setLiveGeometry({ session: d.session, page: d.page, documentId: editor.state.doc.id, patches: values })
+    editor.setLiveGeometry({ session: d.session, page: d.page, documentId: editor.state.doc.id, patches: values,
+      ...(factor !== undefined ? { factor } : {}) })
   }
   function ensureGuideIndex(d: Drag) {
     const spacing = d.kind === 'move'
@@ -4760,7 +4775,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               t[5] + k * (t[1] * local.x + t[3] * local.y)] }
         }
       }
-      publishLiveGeometry(d, live)
+      publishLiveGeometry(d, live, d.kind === 'scale' ? d.scaleFactor : undefined)
     }
     if (d.actionToken && d.actionBefore) {
       d.actionProposal = actionGeometry(editor.state.doc, d.ids, patches)
@@ -4949,7 +4964,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (e.pointerId !== draft.input.pointerId) return
       try {
         draft.input.append(['nativeEvent' in e ? e.nativeEvent : e], draft.map, true, e.shiftKey)
-        const n = freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode)
+        const n = freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode, locale)
         cancelPencil(false)
         if (n.opacity > 0) editor.addFreehand(n)
         if (draft.actionToken) actionTrace.finish(draft.actionToken, editor.state.version !== draft.actionRevision ? ActionOutcome.committed : ActionOutcome.unchanged, ActionReason.none)
@@ -5040,6 +5055,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       creationPointer(d, screenToWorld(d.view, release))
       d.screenDistance = Math.max(d.screenDistance || 0, distance(release, d.screen))
       const n = updateCreation(d, { shift: e.shiftKey, alt: e.altKey }, true)!
+      if (d.creationTool === 'graphic') n.name = locale === 'en' ? 'Graphic' : '图形'
+      else n.name = defaultNodeName(n.kind, locale)
+      if (d.creationTool === 'text') {
+        // The text tool opens an empty editing surface. A placeholder would
+        // commit as a visible ghost when Escape cancels the edit.
+        n.text = ''
+      }
       editor.cancel()
       if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
         setShapePreview(null)
@@ -5105,6 +5127,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (uiMode === 'figma' && d.creationTool === 'frame') rememberFigmaFrameSize(editor, n.id)
       }
       if (n.kind === 'text') {
+        textCreatedFor.current = n.id
         setTextEdit(n.id)
         // A held text ghost is a rectangle in the glyph color. Text preview
         // replaces the presented document, so that slab stayed up for the
@@ -5725,6 +5748,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const point = world(e)
         const shown = displayedSnapshot.document, parents = editor.parentMap(), shownParents = editor.parentMap(shown)
+        const siblingIndex = new Map<string, number>()
+        const pageNode = state.doc.pages.find(page => page.id === state.page)
+        pageNode?.children.forEach((id, index) => siblingIndex.set(id, index))
+        for (const node of Object.values(state.doc.nodes)) node.children?.forEach((id, index) => siblingIndex.set(id, index))
         const outlinesAtPoint = outlineScene ? outlineHits(outlineScene, point, zoom) : []
         const rawCandidates = outlinesAtPoint.length ? outlinesAtPoint.map(entry => ({
           id: entry.id, name: state.doc.nodes[entry.id].name, locked: entry.locked, hidden: entry.hidden,
@@ -5755,9 +5782,29 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }
         }
         const candidates = [...layerRows.values()].sort((left, right) => {
-          const a = sceneRows.get(left.id), b = sceneRows.get(right.id)
-          const depth = (a?.entry.depth ?? 0) - (b?.entry.depth ?? 0)
-          return depth || (b?.rank ?? 0) - (a?.rank ?? 0)
+          // Visual front-to-back preorder: a front frame's children read above
+          // that frame, and the whole front sibling subtree precedes the next
+          // sibling subtree. Sorting by depth first put background frames above
+          // foreground children in the ⌘/Shift layer picker.
+          const path = (id: string) => {
+            const chain: string[] = []
+            for (let at: string | undefined = id; at; at = parents.get(at)) chain.push(at)
+            return chain.reverse()
+          }
+          const a = path(left.id), b = path(right.id)
+          for (let index = 0; index < Math.min(a.length, b.length); index++) {
+            if (a[index] === b[index]) continue
+            const ai = siblingIndex.get(a[index]) ?? 0, bi = siblingIndex.get(b[index]) ?? 0
+            if (ai !== bi) return bi - ai
+            // Unknown sibling order: keep the presented scene's front-to-back
+            // rank as the tie breaker.
+            const ar = sceneRows.get(a[index])?.rank ?? 0, br = sceneRows.get(b[index])?.rank ?? 0
+            return br - ar
+          }
+          if (a.length === b.length) return 0
+          // Parent-first preorder: containers read before their descendants,
+          // while front subtrees still precede background subtrees.
+          return a.length - b.length
         })
         if (!devInspect && opensDirectLayerPicker(uiMode, e, shortcutPlatform())) {
           setLayerMenuPreview(null)
@@ -6040,7 +6087,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const pos = clampRotationHintPosition(rawScreen, {
           width: host.current?.clientWidth || size.width,
           height: host.current?.clientHeight || size.height,
-        })
+        }, { top: (uiMode === 'sketch' ? 52 : 8) + (state.rulers ? 20 : 0), bottom: uiMode === 'figma' ? 64 : 8 })
         return <div
           ref={rotationHintRef}
           className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"
@@ -6070,9 +6117,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             // focus. An old text session also cannot close/focus a replacement.
             if (!ownsTextEntry(textEntry)) return
             const ownsFocus = host.current?.querySelector('.rich-text-editor')?.contains(document.activeElement)
+            textCreatedFor.current = null
             setTextEdit(null)
             if (restoreCanvasFocus && ownsFocus) host.current?.focus({ preventScroll: true })
           }}
+          discardIfEmpty={textCreatedFor.current === textEdit}
+          newLayer={textCreatedFor.current === textEdit}
         />
       )}
       {keyboardTarget && <div aria-hidden="true" data-testid="keyboard-placement-target" className="keyboard-placement-target"
@@ -6225,7 +6275,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cameraLeaf((_, display) =>
           <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={spaceHeld || state.tool === 'hand' || panning} />)
       )}
-      <CanvasFreehandToolbar editor={editor} state={state} uiMode={uiMode} chromeCopy={chromeCopy} />
+      {!(uiMode === 'figma' && figmaDrawMode() && state.tool === 'pencil') &&
+        <CanvasFreehandToolbar editor={editor} state={state} uiMode={uiMode} chromeCopy={chromeCopy} />}
       <svg
         ref={stage}
         className="stage"
@@ -6612,16 +6663,21 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!interaction || !action) return null
         const midWorld = { x: (link.from.x + link.to.x) / 2, y: (link.from.y + link.to.y) / 2 }
         const midScreen = worldToScreen(displayView, midWorld)
-        const popW = 228, popH = 152
-        const minTop = uiMode === 'sketch' ? 60 : 8
+        const popW = 228, popH = 172
+        // Keep the popover clear of the Sketch header, rulers and the Figma
+        // floating toolbar instead of overlapping their hit areas.
+        const minTop = (uiMode === 'sketch' ? 52 : 8) + (state.rulers ? 20 : 0)
+        const safeBottom = uiMode === 'figma' ? 64 : 16
         const left = Math.max(8, Math.min(midScreen.x - popW / 2, Math.max(8, size.width - popW - 8)))
-        const top = Math.max(minTop, Math.min(midScreen.y + 12, Math.max(minTop, size.height - popH - 16)))
+        const top = Math.max(minTop, Math.min(midScreen.y + 12, Math.max(minTop, size.height - popH - safeBottom)))
         const en = locale === 'en'
         const targetName = action.target ? (state.doc.nodes[action.target]?.name ?? action.target) : ''
+        const triggerLabel = ({ click: en ? 'On click' : '单击', drag: en ? 'On drag' : '拖拽', hover: en ? 'On hover' : '悬停', key: en ? 'On key' : '按键', after: en ? 'After delay' : '延迟后' } as Record<string, string>)[interaction.trigger] ?? interaction.trigger
+        const actionLabel = ({ navigate: en ? 'Navigate' : '跳转', overlay: en ? 'Open overlay' : '打开浮层', 'swap-overlay': en ? 'Swap overlay' : '切换浮层', 'change-to': en ? 'Change to' : '切换至', 'open-link': en ? 'Open link' : '打开链接', media: en ? 'Media' : '媒体', 'set-visibility': en ? 'Set visibility' : '设置可见性', back: en ? 'Back' : '返回', 'close-overlay': en ? 'Close overlay' : '关闭浮层', 'scroll-to': en ? 'Scroll to' : '滚动至', 'set-variable': en ? 'Set variable' : '设置变量' } as Record<string, string>)[action.kind] ?? action.kind
         return <div
           className="prototype-interaction-popover"
           data-testid="prototype-interaction-popover"
-          role="dialog"
+          role="group"
           aria-label={en ? 'Interaction details' : '交互详情'}
           style={{ left, top }}
           onPointerDown={event => event.stopPropagation()}
@@ -6636,29 +6692,29 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             <button type="button" aria-label={en ? 'Close' : '关闭'} onClick={() => setSelectedLinkId(null)}>×</button>
           </header>
           <div className="prototype-interaction-fields">
-            <label><span>{en ? 'Trigger' : '触发'}</span><span>{interaction.trigger}</span></label>
-            <label><span>{en ? 'Action' : '动作'}</span><span>{action.kind}{targetName ? ` → ${targetName}` : ''}</span></label>
+            <label><span>{en ? 'Trigger' : '触发'}</span><span>{triggerLabel}</span></label>
+            <label><span>{en ? 'Action' : '动作'}</span><span>{actionLabel}{targetName ? ` → ${targetName}` : ''}</span></label>
             <label>
               <span>{en ? 'Animation' : '过渡动画'}</span>
               <select aria-label={en ? 'Transition' : '过渡动画'} value={action.transitionStyle ?? 'none'} onChange={event => {
                 const nextStyle = event.currentTarget.value as NonNullable<typeof action.transitionStyle>
-                editor.change('修改原型过渡动画', draft => {
+                editor.change(en ? 'Change prototype transition' : '修改原型过渡动画', draft => {
                   const targetAction = draft.prototype?.interactions[sourceId]?.[eventIdx]?.actions[actionIdx]
                   if (targetAction) targetAction.transitionStyle = nextStyle
                 })
               }}>
                 <option value="none">{en ? 'Instant' : '即时'}</option>
                 <option value="dissolve">{en ? 'Dissolve' : '溶解'}</option>
-                <option value="smart-animate">{en ? 'Smart animate' : '智能动画'}</option>
-                <option value="move-in">{en ? 'Move in' : '移入'}</option>
-                <option value="push">{en ? 'Push' : '推入'}</option>
-                <option value="slide-in">{en ? 'Slide in' : '滑入'}</option>
+                <option value="slide-left">{en ? 'Slide left' : '向左滑动'}</option>
+                <option value="slide-right">{en ? 'Slide right' : '向右滑动'}</option>
+                <option value="slide-top">{en ? 'Slide up' : '向上滑动'}</option>
+                <option value="slide-bottom">{en ? 'Slide down' : '向下滑动'}</option>
               </select>
             </label>
           </div>
           <div className="prototype-interaction-actions">
             <button type="button" data-testid="prototype-interaction-delete" onClick={() => {
-              editor.change('删除原型连线', draft => {
+              editor.change(en ? 'Remove prototype link' : '删除原型连线', draft => {
                 const list = draft.prototype?.interactions[sourceId]
                 const ev = list?.[eventIdx]
                 if (!ev) return

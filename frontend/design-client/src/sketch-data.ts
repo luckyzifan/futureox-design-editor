@@ -315,22 +315,54 @@ function assertSafeJsonObject(value: unknown, depth = 0): void {
   }
 }
 
+function flattenDatasetRecord(value: Record<string, unknown>): Record<string, string> {
+  const flat: Record<string, string> = {}
+  const walk = (entry: unknown, prefix: string, depth: number) => {
+    if (depth > 8 || JSON.stringify(entry)?.length > 100_000) return
+    if (Array.isArray(entry)) {
+      const scalars = entry.filter(item => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')
+      if (scalars.length) flat[prefix] = scalars.map(String).join(', ')
+      return
+    }
+    if (entry && typeof entry === 'object') {
+      for (const [key, nested] of Object.entries(entry as Record<string, unknown>)) {
+        if (!key || key.length > 200 || FORBIDDEN_KEYS.has(key) || key.startsWith('__')) continue
+        walk(nested, prefix ? `${prefix}.${key}` : key, depth + 1)
+      }
+      return
+    }
+    if (typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean') {
+      if (prefix) flat[prefix] = String(entry)
+    }
+  }
+  walk(value, '', 0)
+  return flat
+}
+
 export function parseJsonDataset(name: string, content: string): SketchDataset {
   const byteLen = new TextEncoder().encode(content).length
   if (byteLen > MAX_TEXT_FILE_BYTES) throw new Error('JSON 数据集不能超过 4 MB')
   let parsed: unknown
   try {
-    parsed = JSON.parse(content)
+    // UTF-8 BOM is valid JSON file metadata, not a syntax error.
+    parsed = JSON.parse(content.replace(/^\uFEFF/, ''))
   } catch {
     throw new Error('JSON 数据集语法无效')
   }
   assertSafeJsonObject(parsed)
+  const arrays = parsed && typeof parsed === 'object'
+    ? Object.values(parsed as Record<string, unknown>).filter((value): value is unknown[] => Array.isArray(value))
+    : []
   const rawList: unknown[] | undefined = Array.isArray(parsed)
     ? parsed
+    // A single root object is one record. With multiple arrays pick the largest
+    // instead of silently taking the first one (e.g. tags before users).
     : parsed && typeof parsed === 'object'
-      ? Object.values(parsed as Record<string, unknown>).find((v): v is unknown[] => Array.isArray(v))
+      ? arrays.length
+        ? arrays.reduce((largest, current) => current.length > largest.length ? current : largest)
+        : [parsed]
       : undefined
-  if (!rawList?.length) throw new Error('JSON 数据集需要非空数组')
+  if (!rawList?.length) throw new Error('JSON 数据集需要非空数组或对象')
   if (rawList.length > MAX_DATASET_RECORDS) throw new Error('JSON 数据集最多支持 5000 条记录')
   const bounded = rawList
   if (bounded.every(item => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')) {
@@ -347,14 +379,8 @@ export function parseJsonDataset(name: string, content: string): SketchDataset {
   const records: Record<string, string>[] = []
   for (const row of bounded) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue
-    const flat: Record<string, string> = {}
-    for (const [key, val] of Object.entries(row as Record<string, unknown>)) {
-      if (FORBIDDEN_KEYS.has(key)) continue
-      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-        flat[key] = String(val)
-        fieldSet.add(key)
-      }
-    }
+    const flat = flattenDatasetRecord(row as Record<string, unknown>)
+    for (const key of Object.keys(flat)) fieldSet.add(key)
     if (Object.keys(flat).length) records.push(flat)
   }
   const fields = [...fieldSet]
@@ -407,6 +433,17 @@ export async function mountLocalImageFiles(name: string, files: Iterable<File>):
     const bytes = new Uint8Array(await file.arrayBuffer())
     const mime = detectImageMime(bytes)
     if (!mime) throw new Error(`图片文件 ${file.name} 头签名不是有效的 PNG/JPEG/WebP`)
+    // Magic bytes alone admit truncated JPEGs that crash the kernel rasterizer.
+    // Decode once in the browser when the API is available.
+    if (typeof createImageBitmap === 'function') {
+      let bitmap: ImageBitmap | undefined
+      try {
+        bitmap = await createImageBitmap(new Blob([bytes], { type: mime }))
+        if (!(bitmap.width > 0 && bitmap.height > 0)) throw new Error('empty')
+      } catch {
+        throw new Error(`图片文件 ${file.name} 无法解码`)
+      } finally { bitmap?.close?.() }
+    }
     items.push(`data:${mime};base64,${bytesToBase64(bytes)}`)
   }
   const dataset: SketchDataset = {
@@ -492,7 +529,10 @@ function clampTextRuns(node: DesignNode) {
 function applyImageFillToNode(node: DesignNode, dataUrl: string) {
   const existingIdx = node.fills.findIndex(f => f.kind === 'image')
   if (existingIdx >= 0) {
-    node.fills[existingIdx] = { ...node.fills[existingIdx], image: dataUrl, visible: true }
+    // A dataset image must not keep a previous video fill or the old image
+    // crop matrix; both make the kernel reject the paint.
+    const { video: _video, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = node.fills[existingIdx]
+    node.fills[existingIdx] = { ...clean, kind: 'image', image: dataUrl, fit: 'cover', visible: true }
   } else {
     const imgPaint = paint('#ffffff', 'image')
     imgPaint.image = dataUrl

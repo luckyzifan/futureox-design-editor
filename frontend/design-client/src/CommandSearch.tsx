@@ -103,7 +103,13 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const swapModifier = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) =>
     inserting && uiMode === 'figma' && !event.metaKey && !event.shiftKey &&
     (context.platform === 'mac' ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey)
-  return <div className="command-search-backdrop" data-ui-mode={uiMode} onPointerDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); closeCommandSearch() } }}>
+  return <div className="command-search-backdrop" data-ui-mode={uiMode} onPointerDown={event => {
+    if (event.target !== event.currentTarget) return
+    event.preventDefault()
+    // A backdrop click dismisses only the innermost layer.
+    if (filterOpen) closeFilter()
+    else closeCommandSearch()
+  }}>
     <section ref={dialog} className="command-search-dialog" data-ui-mode={uiMode} data-command-group={group ?? undefined}
       role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`}
       onKeyDown={event => {

@@ -208,7 +208,9 @@ export function PaintEditor({
     const stop = editor?.subscribe(() => { if (!current()) request.abort() })
     try {
       const media = await readLocalVideoFill(file, maxImagePixels, request.signal)
-      const { mesh: _mesh, tile: _tile, adjust: _adjust, ...clean } = original
+      // A video poster frame must not inherit an image crop matrix or tiling
+      // from the previous fill.
+      const { mesh: _mesh, tile: _tile, adjust: _adjust, transform: _transform, ...clean } = original
       if (current()) onChange({ ...clean, video: media.video, image: media.image, kind: 'image', visible: true })
     } catch (error) {
       if (current()) setVideoError(error instanceof Error ? error.message : String(error))

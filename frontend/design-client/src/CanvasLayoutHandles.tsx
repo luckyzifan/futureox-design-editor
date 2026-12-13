@@ -89,7 +89,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
       <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
     </g>})}
     </svg>
-    {visible&&capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:Math.max(8,Math.min(capsulePoint.x,Math.max(8,size.width-64))),top:Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0),Math.min(capsulePoint.y,Math.max(36,size.height-28)))}}>{capsuleText}</div>}
+    {visible&&capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:Math.max(8,Math.min(capsulePoint.x+10,Math.max(8,size.width-64))),top:Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(capsulePoint.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}}>{capsuleText}</div>}
     {visible&&input&&(()=>{
       const anchor=screen(input.handle.point)
       const rulerInset=panel.rulers?20:0
@@ -97,7 +97,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
       const minTop=(uiMode==='sketch'?60:8)+rulerInset
       const popW=210,popH=46
       const left=Math.max(minLeft,Math.min(anchor.x+12,Math.max(minLeft,size.width-popW-8)))
-      const top=Math.max(minTop,Math.min(anchor.y+12,Math.max(minTop,size.height-popH-8)))
+      const top=Math.max(minTop,Math.min(anchor.y+12,Math.max(minTop,size.height-popH-8-(uiMode==='figma'?64:0))))
       return <div ref={inputPopover} className="layout-handle-input" style={{left,top}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
         <NumberField autoFocus label={inputProperty?'间距':'内边距'}
           value={inputProperty?nodeLayout[inputProperty]:nodeLayout.padding[input.handle.padding!]}

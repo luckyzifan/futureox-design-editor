@@ -579,7 +579,9 @@ impl Paint {
             };
             decoded_len <= MAX_BYTES
                 && payload
-                    .get(..12)
+                    // 88 base64 characters decode to 66 bytes: enough for the
+                    // ftyp brand (8..12) and the EBML DocType text.
+                    .get(..payload.len().min(88))
                     .and_then(|header| STANDARD.decode(header).ok())
                     .is_some_and(|header| valid(&header))
         };
@@ -588,12 +590,36 @@ impl Paint {
             .is_some_and(|payload| {
                 validate(payload, |header| {
                     header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+                        && header
+                            .get(4..header.len().min(64))
+                            .is_some_and(|window| window.windows(4).any(|text| text == b"webm"))
                 })
             })
             || video
                 .strip_prefix("data:video/mp4;base64,")
                 .is_some_and(|payload| {
-                    validate(payload, |header| header.get(4..8) == Some(b"ftyp"))
+                    validate(payload, |header| {
+                        // HEIC/HEIF, M4A audio and QuickTime all carry `ftyp`
+                        // but are not browser-playable MP4 video fills.
+                        header.get(4..8) == Some(b"ftyp")
+                            && header.get(8..12).is_some_and(|brand| {
+                                matches!(
+                                    brand,
+                                    b"isom"
+                                        | b"iso2"
+                                        | b"iso4"
+                                        | b"iso5"
+                                        | b"iso6"
+                                        | b"mp41"
+                                        | b"mp42"
+                                        | b"avc1"
+                                        | b"dash"
+                                        | b"MSNV"
+                                        | b"M4V "
+                                        | b"mmp4"
+                                )
+                            })
+                    })
                 });
         if !valid {
             return Err("Invalid local WebM or MP4 fill data".into());
@@ -3054,7 +3080,10 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if !(1..=crate::animation::MOTION_TRACKS_SCHEMA).contains(&self.schema_version)
+        if self.schema_version > crate::animation::MOTION_TRACKS_SCHEMA {
+            return Err("Document schema version is newer than this application supports".into());
+        }
+        if self.schema_version < 1
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 200
             || self.fonts.len() > 32

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react'
 
 /** Same clamp as the tool popover: flip above/below the trigger, then stay inside the viewport. */
 export function clampAnchoredMenu(
@@ -13,9 +13,10 @@ export function clampAnchoredMenu(
   const left = Math.max(margin, Math.min(anchor.left, viewW - size.width - margin))
   const above = anchor.top - size.height - margin
   const below = anchor.bottom + margin
-  const preferred = prefer === 'below'
-    ? (below + size.height <= viewH - margin ? below : above)
-    : (above >= margin ? above : below)
+  // A downward menu that is taller than the remaining viewport must scroll,
+  // never flip up over its own trigger and the header.
+  if (prefer === 'below') return { left, top: Math.max(margin, Math.min(below, viewH - 120 - margin)) }
+  const preferred = above >= margin ? above : below
   const top = Math.max(margin, Math.min(preferred, viewH - size.height - margin))
   return { left, top }
 }
@@ -33,6 +34,16 @@ export function AnchoredMenu({
 }) {
   const menu = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
+  useEffect(() => {
+    if (role !== 'menu' || !menu.current) return
+    const apply = () => menu.current?.querySelectorAll<HTMLElement>('button:not([role]), a:not([role])')
+      .forEach(item => item.setAttribute('role', 'menuitem'))
+    apply()
+    if (typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(apply)
+    observer.observe(menu.current, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [role, children])
   useLayoutEffect(() => {
     const place = () => {
       const box = anchor?.getBoundingClientRect()
@@ -50,5 +61,6 @@ export function AnchoredMenu({
   const left = position?.left ?? (hasAnchorBox ? box.left : 8)
   const top = position?.top ?? (hasAnchorBox ? box.bottom + 8 : 48)
   return <div ref={menu} className={className} role={role} aria-label={label} onKeyDown={onKeyDown}
-    style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || hasAnchorBox ? 'visible' : 'hidden' }}>{children}</div>
+    style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || hasAnchorBox ? 'visible' : 'hidden',
+      ...(prefer === 'below' ? { maxHeight: `calc(100dvh - ${Math.ceil(top)}px - 8px)`, overflowY: 'auto' } : {}) }}>{children}</div>
 }

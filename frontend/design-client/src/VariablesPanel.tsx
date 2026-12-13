@@ -142,7 +142,7 @@ function VariableDetails({ editor, id, variable, change, onClose }: {
     <DraftInput editor={editor} aria-label={tr(label)} value={variable.codeSyntax?.[platform] || ''} normalize={value => value.trim()}
       validate={validVariableCode} onCommit={value => change('设置变量代码名', draft => setVariableCodeSyntax(draft, id, platform, value))} />
   </label>
-  return <section className="variables-details" aria-label={tr('变量详情')}>
+  return <section className="variables-details" aria-label={tr('变量详情')} tabIndex={-1}>
     <strong>{variable.name}</strong>
     <label>{tr('描述')}<VariableDescription editor={editor} id={id} value={variable.description || ''} change={change} /></label>
     {code('WEB', 'Web 代码名')}
@@ -173,6 +173,16 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const [property, setProperty] = useState('fills.0.color'), [bindingQuery, setBindingQuery] = useState('')
   const [rows, setRows] = useState<{ collection: string; ids: string[]; anchor: string } | null>(null)
   const [detailsId, setDetailsId] = useState<string | null>(null), [modeMenu, setModeMenu] = useState<string | null>(null)
+  useEffect(() => {
+    if (!detailsId) return
+    const timer = setTimeout(() => {
+      const details = document.querySelector<HTMLElement>('.variables-details')
+      if (!details) return
+      details.scrollIntoView({ block: 'nearest' })
+      details.focus({ preventScroll: true })
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [detailsId])
   const modeMenuRef = useRef<HTMLDivElement>(null)
   const removalRef = useRef<HTMLElement>(null)
   const removalCancelRef = useRef<HTMLButtonElement>(null)
@@ -397,6 +407,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 const file = event.target.files?.[0]
                 event.target.value = ''
                 if (!file) return
+                if (file.size > 16 * 1024 * 1024) { setError(tr('模式文件不能超过 16 MB')); return }
                 void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
               }} />
             </label>

@@ -1076,8 +1076,8 @@ impl Compositor<'_, '_, '_> {
                 let spread_path = self.scene.shadow_spread_paths.get(&spread_key);
                 let blurred = self.filtered_shadow_alpha(basis, n, fx, spread_path, sc)?;
                 let color = rgb(self.scene, &fx.color)?;
-                let m = n.matrix.0;
                 let shape = if inner || fx.shadow_knockout { basis } else { layer };
+                let offset = n.matrix.shadow_offset(fx.x, fx.y);
                 let shadow = self.frame.run(6., n.rect, &[shape, blurred], |u| {
                     u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
                     u[32] =
@@ -1085,8 +1085,8 @@ impl Compositor<'_, '_, '_> {
                     if fx.shadow_knockout { u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.); }
                     u[36..40].copy_from_slice(&[
                         1.,
-                        (m[0] * fx.x + m[2] * fx.y) as f32,
-                        (m[1] * fx.x + m[3] * fx.y) as f32,
+                        offset.x as f32,
+                        offset.y as f32,
                         f32::from(inner),
                     ]);
                 })?;
@@ -3968,9 +3968,8 @@ impl Compositor<'_, '_, '_> {
             } else if shadow_effect {
                 let basis = shadow_basis.as_deref().unwrap_or(&planes);
                 let inner = fx.kind == "inner-shadow";
-                let m = n.matrix.0;
-                let dx = m[0] * fx.x + m[2] * fx.y;
-                let dy = m[1] * fx.x + m[3] * fx.y;
+                let offset = n.matrix.shadow_offset(fx.x, fx.y);
+                let (dx, dy) = (offset.x, offset.y);
                 let pointwise = !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
                     && fx.radius == 0. && fx.spread == 0. && dx.fract() == 0. && dy.fract() == 0.;
                 let spread_key =

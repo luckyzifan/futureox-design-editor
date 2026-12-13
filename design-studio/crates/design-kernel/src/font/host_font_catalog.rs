@@ -1050,6 +1050,11 @@ impl Fonts {
             resources_stamp: self.resources_stamp,
         };
         let mut total = 0;
+        // A TTC/OTC collection shares one byte buffer across all of its faces.
+        // Count each distinct embedded file once so importing all faces of a
+        // 6-face collection does not pretend to exceed the 24 MB budget six
+        // times over.
+        let mut counted_digests = BTreeSet::new();
         let mut unchanged = resources.len() == self.named.len();
         for (id, resource) in resources {
             if id == "default"
@@ -1108,7 +1113,11 @@ impl Fonts {
                     }
                 }
             };
-            total += font.bytes.len();
+            total += if counted_digests.insert(font.digest) {
+                font.bytes.len()
+            } else {
+                0
+            };
             if total > 24 * 1024 * 1024 {
                 return Err("Document font resources exceed 24 MB".into());
             }

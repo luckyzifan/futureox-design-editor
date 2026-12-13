@@ -178,6 +178,9 @@ export function notationChannels(hex: string, notation: ChannelNotation): [numbe
 
 export function applyNotationChannel(hex: string, notation: ChannelNotation, index: number, raw: number): string {
   const channels = notationChannels(hex, notation)
+  // An unchanged channel must return the authored value verbatim. Round-tripping
+  // through HSB/HSL/OKLCH and back can otherwise shift the last hex digit.
+  if (Math.abs(channels[index] - raw) < 1e-9) return hex
   if (notation === 'OKLCH') {
     const limits = [100, 0.4, 360] as const
     channels[index] = Math.max(0, Math.min(limits[index], raw))
@@ -205,10 +208,6 @@ export type PickerColor = {
 const UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
 const PICKER_COLOR = new RegExp(
   `^color\\(\\s*(srgb|display-p3)\\s+(${UNIT})\\s+(${UNIT})\\s+(${UNIT})(?:\\s*/\\s*(${UNIT}))?\\s*\\)$`,
-  'i',
-)
-const RGBA_COLOR = new RegExp(
-  `^rgba?\\(\\s*(${UNIT})\\s*,\\s*(${UNIT})\\s*,\\s*(${UNIT})(?:\\s*[,/]\\s*(${UNIT}))?\\s*\\)$`,
   'i',
 )
 
@@ -291,6 +290,17 @@ export function parsePickerColor(value: string): PickerColor | null {
   const alpha = match[5] === undefined ? undefined : Number(match[5])
   if (alpha !== undefined && (!finite(alpha) || alpha < 0 || alpha > 1)) return null
   return { space: match[1].toLowerCase() as PickerSpace, rgb, alpha, editable: rgb.every(channel => channel >= 0 && channel <= 1) }
+}
+
+/** Convert a picker color (hex, named, `color(srgb …)`) to an opaque #rrggbb.
+ * Consumers without an alpha channel (Sketch grids, overlay tints) use this
+ * instead of slicing the authored string. */
+export function opaqueHexColor(value: string): string | null {
+  const entry = parseColorInput(value)
+  if (entry) return entry.color
+  const parsed = parsePickerColor(value)
+  if (!parsed) return null
+  return formatHex(parsed.rgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number])
 }
 
 export function inferChannelDepth(rgb: readonly [number, number, number]): ChannelDepth {
@@ -499,20 +509,86 @@ export function withPickerOpacity(color: string, opacityPercent: string, documen
   return formatPickerColor(parsed.space, parsed.rgb, inferChannelDepth(parsed.rgb), alpha, documentSpace)
 }
 
+function cssAlpha(token: string | undefined): number | undefined {
+  if (token === undefined) return undefined
+  const text = token.trim()
+  if (!text) return undefined
+  const value = Number(text.endsWith('%') ? Number(text.slice(0, -1)) / 100 : text)
+  return finite(value) && value >= 0 && value <= 1 ? value : undefined
+}
+
+/** CSS Color 4 function syntax (`rgb()`, `hsl()`, `oklch()`) in both legacy
+ * comma form and modern space/slash form. Returns encoded sRGB when the value
+ * is representable; `color(srgb …)` HDR values keep their authored channels. */
+function parseCssFunctionColor(text: string): PickerColor | null {
+  const match = /^(rgba?|hsla?|oklch|color)\(([^)]*)\)$/i.exec(text)
+  if (!match) return null
+  const fn = match[1].toLowerCase(), body = match[2].trim()
+  const slash = body.indexOf('/')
+  const alpha = cssAlpha(slash >= 0 ? body.slice(slash + 1) : undefined)
+  if (slash >= 0 && alpha === undefined) return null
+  const main = (slash >= 0 ? body.slice(0, slash) : body).trim()
+  const tokens = main.split(/[\s,]+/).filter(Boolean)
+  if (fn === 'color') {
+    if (tokens.length !== 4 || !['srgb', 'display-p3'].includes(tokens[0].toLowerCase())) return null
+    const rgb = tokens.slice(1).map(Number) as [number, number, number]
+    if (rgb.some(channel => !finite(channel))) return null
+    return { space: tokens[0].toLowerCase() as PickerSpace, rgb, alpha, editable: rgb.every(channel => channel >= 0 && channel <= 1) }
+  }
+  if (fn === 'rgb' || fn === 'rgba') {
+    const channels = tokens.slice(0, 3)
+    if (channels.length !== 3) return null
+    const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
+    if (tokens.length === 4 && legacyAlpha === undefined) return null
+    if (tokens.length > 4) return null
+    const rgb = channels.map(token => Number(token.endsWith('%') ? Number(token.slice(0, -1)) * 2.55 : token)) as [number, number, number]
+    if (rgb.some(channel => !finite(channel) || channel < 0 || channel > 255)) return null
+    return { space: 'srgb', rgb: rgb.map(channel => channel / 255) as [number, number, number], alpha: legacyAlpha, editable: true }
+  }
+  if (fn === 'hsl' || fn === 'hsla') {
+    if (tokens.length !== 3 && tokens.length !== 4) return null
+    const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
+    if (tokens.length === 4 && legacyAlpha === undefined) return null
+    const hue = Number(tokens[0].replace(/deg$/i, ''))
+    const saturation = Number(tokens[1].replace(/%$/, ''))
+    const lightness = Number(tokens[2].replace(/%$/, ''))
+    if (![hue, saturation, lightness].every(finite)) return null
+    const rgb = hslToRgb(hue, saturation / 100, lightness / 100).map(channel => channel / 255) as [number, number, number]
+    return { space: 'srgb', rgb, alpha: legacyAlpha, editable: true }
+  }
+  // oklch(L C H) with L as 0..1 or a percentage and H in degrees.
+  if (tokens.length !== 3) return null
+  const rawLightness = tokens[0]
+  const lightness = Number(rawLightness.endsWith('%') ? Number(rawLightness.slice(0, -1)) / 100 : rawLightness)
+  const chroma = Number(tokens[1].replace(/%$/, ''))
+  const hue = Number(tokens[2].replace(/deg$/i, ''))
+  if (![lightness, chroma, hue].every(finite)) return null
+  const rgb = oklchToEncodedRgb(lightness, chroma, hue)
+  return { space: 'srgb', rgb, alpha, editable: true }
+}
+
 export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {
-  const rgba = RGBA_COLOR.exec(text.trim())
-  if (rgba) {
-    const channels = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])]
-    if (channels.some(channel => !finite(channel) || channel < 0 || channel > 255)) return null
-    const alpha = rgba[4] === undefined ? undefined : Number(rgba[4])
-    if (alpha !== undefined && (!finite(alpha) || alpha < 0 || alpha > 1)) return null
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const transparent = /^transparent$/i.test(trimmed)
+  const namedOrHex = transparent ? null : parseColorInput(trimmed)
+  if (namedOrHex) {
+    const alpha = namedOrHex.opacity === undefined ? undefined : Number(namedOrHex.opacity) / 100
+    const rgb = namedOrHex.color.slice(1).match(/../g)!.map(byte => Number.parseInt(byte, 16) / 255) as [number, number, number]
     return {
-      color: formatPickerColor('srgb', channels.map(channel => channel / 255) as [number, number, number], depth, undefined, documentSpace),
-      opacity: alpha === undefined ? undefined : String(alpha * 100),
+      color: formatPickerColor('srgb', rgb, depth, undefined, documentSpace),
+      ...(alpha !== undefined && alpha < 1 ? { opacity: String(alpha * 100) } : {}),
     }
   }
-  const parsed = parsePickerColor(text.trim())
-  if (!parsed?.editable) return null
+  if (transparent) return { color: '#000000', opacity: '0' }
+  const parsed = parsePickerColor(trimmed) ?? parseCssFunctionColor(trimmed)
+  if (!parsed) return null
+  // HDR/out-of-gamut channels cannot be re-encoded by the 8/16-bit picker
+  // without clipping; preserve the authored color() function verbatim.
+  if (!parsed.editable)
+    return parsed.alpha === undefined || parsed.alpha >= 1
+      ? { color: pickerCss(parsed) }
+      : { color: pickerCss(parsed), opacity: String(parsed.alpha * 100) }
   const prior = parsePickerColor(previous)
   if (parsed.alpha !== undefined && prior?.alpha === undefined) {
     return { color: formatPickerColor(parsed.space, parsed.rgb, depth, undefined, documentSpace), opacity: String(parsed.alpha * 100) }
@@ -552,7 +628,28 @@ export function pageBackgroundRgb(background: string, documentSpace?: string) {
 }
 
 export function contrastAgainst(parsed: PickerColor, background: readonly [number, number, number]) {
-  const ratio = contrastRatio(srgbOf(parsed), background)
+  // WCAG contrast uses the actual primaries of the authored space. Rounding a
+  // Display P3 color through sRGB truncates its luminance (P3 red Y=0.22897
+  // vs sRGB Y=0.2126). Composite translucent foregrounds over the background
+  // before measuring instead of treating 10% black as opaque black.
+  let color: PickerColor = parsed
+  if (parsed.alpha !== undefined && parsed.alpha < 1 && parsed.space === 'srgb') {
+    const alpha = Math.max(0, Math.min(1, parsed.alpha))
+    color = {
+      ...parsed,
+      alpha: undefined,
+      rgb: parsed.rgb.map((channel, index) => channel * alpha + background[index] * (1 - alpha)) as [number, number, number],
+    }
+  }
+  const linear = color.rgb.map(channel => {
+    const value = Math.max(0, channel)
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  const matrix = color.space === 'display-p3' ? P3_TO_XYZ : SRGB_TO_XYZ
+  const luminance = Math.max(0, matrix[1][0] * linear[0] + matrix[1][1] * linear[1] + matrix[1][2] * linear[2])
+  const backgroundLuminance = srgbLuminance(background)
+  const lighter = Math.max(luminance, backgroundLuminance), darker = Math.min(luminance, backgroundLuminance)
+  const ratio = (lighter + 0.05) / (darker + 0.05)
   return { ratio, grade: contrastGrade(ratio) }
 }
 

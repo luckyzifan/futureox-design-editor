@@ -91,10 +91,16 @@ export function BlurEffectPanel({
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       // Canvas handles its own Escape while a drag is active, including rollback.
+      // When the settings popover owns focus, consume the key so the global
+      // canvas handler cannot clear the selection and unmount the inspector.
       if (panel.contains(document.activeElement)) {
         event.preventDefault()
+        event.stopPropagation()
         close(true)
-      } else close()
+      } else {
+        event.stopPropagation()
+        close()
+      }
     }
     position()
     const size = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(position)

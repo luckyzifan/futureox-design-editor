@@ -839,8 +839,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   async function placeVideoFiles(list: File[]) {
     const videos = list.filter(file => /\.(webm|mp4)$/i.test(file.name))
+    const unsupported = list.filter(file => /\.(mov|m4v)$/i.test(file.name))
+    if (unsupported.length)
+      editor.notify(locale === 'en'
+        ? 'QuickTime MOV/M4V video fills are not supported; use WebM or MP4'
+        : '暂不支持 QuickTime MOV/M4V 视频填充，请使用 WebM 或 MP4')
+    let index = 0
     for (const file of videos) {
-      try { await appendVideoFile(editor, file) }
+      try {
+        // Cascade multi-file placements so every video stays visible instead
+        // of stacking all rectangles at one anchor.
+        await appendVideoFile(editor, file, { x: index * 24, y: index * 24 })
+        index++
+      }
       catch (error) {
         if (error instanceof StaleImageImport) editor.notify('图片导入期间画布已变化，请重新导入')
         else {
@@ -2586,11 +2597,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             readOnly={!!source || figmaDev}
             editor={editor}
             diagnosticFamily={InputFamily.generic}
-            validate={value => value.trim().length > 0}
-            normalize={value => value.trim()}
+            validate={value => {
+              const name = value.trim()
+              return name.length > 0 && Array.from(name).length <= 200 && !/[\u0000-\u001f\u007f]/.test(name)
+            }}
+            normalize={value => value.trim().replace(/[\u0000-\u001f\u007f]/g, '')}
+            maxLength={200}
             onCommit={(name) => {
               if (name === s.doc.name) return
-              editor.change('重命名文档', (d) => { d.name = name })
+              const result = editor.change('重命名文档', (d) => { d.name = name })
+              if (result?.status === 'rejected') editor.notify(result.message)
             }}
           />
   const figmaHideCombo = germanFigmaKeyboard ? 'Mod+.' : 'Mod+\\'
@@ -2908,7 +2924,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={() => openWebDesign(() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale)))}
         onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
-        onCreateTemplate={(id) => openWebDesign(() => switchDocument(documentFromHomeTemplate(id)))}
+        onCreateTemplate={(id) => openWebDesign(() => switchDocument(documentFromHomeTemplate(id, interfacePreference.getSnapshot().locale)))}
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onDropFiles={async files => {

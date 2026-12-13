@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { canvasGridSettings } from './canvas-grid-preference'
+import { opaqueHexColor } from './color-field'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
 import { interactivePath } from './selection-hierarchy'
@@ -35,7 +36,7 @@ export const initialSketchGrids: SketchGridValues = {
     rowsEnabled: false, rowHeight: 60, gutterHeight: 12, horizontalLines: false, style: 'fill',
     light: '#fd488a', dark: '#ff8cb0' },
 }
-const color = (value: unknown) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+const color = (value: unknown) => typeof value === 'string' && opaqueHexColor(value) !== null
 const between = (value: unknown, min: number, max: number) =>
   typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
 const positiveCount = (value: unknown, max: number) => Number.isInteger(value) && between(value, 1, max)

@@ -19,16 +19,17 @@ export function followCamera(view: FollowCamera): Matrix {
  * selected world matrix (`transform * world`).
  */
 /** Clamp the rotation angle HUD pill inside the canvas viewport. */
-export function clampRotationHintPosition(screen: Point, viewport: { width: number; height: number }): Point {
+export function clampRotationHintPosition(screen: Point, viewport: { width: number; height: number }, insets: { top?: number; bottom?: number } = {}): Point {
   const pillW = 58, pillH = 24, offset = 18, pad = 8
+  const topInset = Math.max(pad, insets.top ?? pad), bottomInset = Math.max(pad, insets.bottom ?? pad)
   const rawX = screen.x + offset
   const rawY = screen.y + offset
   const left = viewport.width > pillW + pad * 2
     ? (rawX + pillW + pad > viewport.width ? Math.max(pad, screen.x - pillW - 10) : Math.max(pad, rawX))
     : Math.max(pad, rawX)
-  const top = viewport.height > pillH + pad * 2
-    ? (rawY + pillH + pad > viewport.height ? Math.max(pad, screen.y - pillH - 10) : Math.max(pad, rawY))
-    : Math.max(pad, rawY)
+  const top = viewport.height > pillH + topInset + bottomInset
+    ? (rawY + pillH + bottomInset > viewport.height ? Math.max(topInset, screen.y - pillH - 10) : Math.max(topInset, rawY))
+    : Math.max(topInset, rawY)
   return { x: left, y: top }
 }
 

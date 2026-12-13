@@ -2,6 +2,7 @@ import { usePropertyText } from './property-interface-messages'
 import { parseHex, paintReadout, rgbToHsl } from './color-field'
 import { GamutBadge } from './ColorPickerPopover'
 import { displayColorHex } from './color'
+import { opaqueHexColor, swatchPaint } from './color-field'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
@@ -18,6 +19,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const { doc, selection } = editor.state
   const sketch = uiMode === 'sketch', en = locale === 'en'
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
+  const [settingsAnchor, setSettingsAnchor] = useState<{ top: number; right: number } | null>(null)
   const [sort, setSort] = useState('frequency')
   const settingsRef = useRef<HTMLDetailsElement>(null)
   const clearHover = () => {
@@ -63,7 +65,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
         return colors.filter(group => group.variable)
     }
     const hue = (value: string) => {
-      const rgb = parseHex(displayColorHex(value) || '')
+      const rgb = parseHex(opaqueHexColor(value) ?? displayColorHex(value) ?? '')
       return rgb ? rgbToHsl(...rgb).h : -1
     }
     return colors.sort((a, b) =>
@@ -87,11 +89,16 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
             <option value="path">{en ? 'Variable path' : '变量路径'}</option>
           </select>
         </label>
-        <details ref={settingsRef} className="sketch-selection-color-settings">
+        <details ref={settingsRef} className="sketch-selection-color-settings" onToggle={event => {
+          const open = event.currentTarget.open
+          if (!open) { setSettingsAnchor(null); return }
+          const rect = event.currentTarget.getBoundingClientRect()
+          setSettingsAnchor({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) })
+        }}>
           <summary aria-label={en ? 'Selection color settings' : '选区颜色设置'}>
             <Settings size={14} aria-hidden />
           </summary>
-          <label>
+          <label style={settingsAnchor ? { position: 'fixed', top: settingsAnchor.top, right: settingsAnchor.right, zIndex: 1200 } : undefined}>
             <input type="checkbox" checked={sketchSelectionColorsAutoCollapse} onChange={event => {
               if (!commitPendingEdits(editor)) return
               clearHover()
@@ -115,7 +122,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
     </h3>
     {!expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
       {groups.slice(0, 15).map(group => <span key={JSON.stringify([group.color, group.variable])}
-        title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: group.color }} />)}
+        title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />)}
     </div>}
     {expanded && shown.map((group, index) => {
       const linked = group.uses.some(use => use.linked)

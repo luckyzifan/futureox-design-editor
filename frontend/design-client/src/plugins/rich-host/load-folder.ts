@@ -24,16 +24,28 @@ type CompileTypeScript = (source: string) => Promise<string>
 /** Read only the manifest, entry point, and declared UI files from a user-picked folder.
  * A missing built entry may resolve to a bounded TypeScript/JavaScript source sibling. */
 export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile?: CompileTypeScript): Promise<PluginBundle> {
-  const list = [...files]
+  const list = [...files].filter(file => {
+    const path = relativePath(file)
+    return !path.startsWith('__MACOSX/') && !path.split('/').some(part => part.startsWith('._'))
+  })
   if (!list.length) throw new PluginApiError('invalid_plugin', 'Choose a plugin folder')
   if (list.length > 200) throw new PluginApiError('invalid_plugin', 'A plugin folder can contain at most 200 files')
   const manifests = list.filter(file => relativePath(file).split('/').pop() === 'manifest.json')
-  if (manifests.length !== 1) throw new PluginApiError('invalid_manifest', 'The folder must contain one manifest.json')
-  const manifestFile = manifests[0]
+    .sort((a, b) => relativePath(a).split('/').length - relativePath(b).split('/').length || relativePath(a).localeCompare(relativePath(b)))
+  const topDepth = manifests[0] && relativePath(manifests[0]).split('/').length
+  const topManifests = manifests.filter(file => relativePath(file).split('/').length === topDepth)
+  if (topManifests.length !== 1) throw new PluginApiError('invalid_manifest', 'The folder must contain one manifest.json')
+  const manifestFile = topManifests[0]
   if (manifestFile.size > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const manifestRelPath = relativePath(manifestFile)
-  const rawManifest = JSON.parse(await manifestFile.text())
+  let rawManifest: unknown
+  try {
+    rawManifest = JSON.parse((await manifestFile.text()).replace(/^\uFEFF/, ''))
+  } catch (error) {
+    if (error instanceof PluginApiError) throw error
+    throw new PluginApiError('invalid_manifest', 'manifest.json is not valid JSON')
+  }
   const root = manifestRelPath.slice(0, -'manifest.json'.length)
   if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
     const sketchFiles = new Map<string, string>()

@@ -19,8 +19,11 @@ export function ScaleInspector({ editor }: { editor: Editor }) {
   // factor-scaled box so width/height/multiplier stay live.
   const livePatch = live && editor.interactionActive && live.session === editor.sessionGeneration &&
     live.page === s.page && live.documentId === s.doc.id && ids.length === 1 ? live.patches[ids[0]] : undefined
-  const width = livePatch?.width ?? frame.width, height = livePatch?.height ?? frame.height
-  const multiplier = frame.width > 0 ? width / frame.width : 1
+  const liveFactor = live && editor.interactionActive && live.session === editor.sessionGeneration &&
+    live.page === s.page && live.documentId === s.doc.id && live.factor !== undefined ? live.factor : undefined
+  const width = liveFactor !== undefined ? frame.width * liveFactor : livePatch?.width ?? frame.width
+  const height = liveFactor !== undefined ? frame.height * liveFactor : livePatch?.height ?? frame.height
+  const multiplier = liveFactor ?? (frame.width > 0 ? width / frame.width : 1)
   const disabled = s.busy || !!lockedSelectionIds(editor).length || !ids.length
   const exit = () => { editor.set({ tool: 'select' }); document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true }) }
   const valid = (value: string, original?: number) => {

@@ -17,6 +17,8 @@
  */
 
 import { isEmbeddedRasterUri } from './embedded-raster'
+import { parseCssColorEntry } from './color-field'
+import { base64ToBytes, truncateCodePoints } from './shared/encoding'
 import type { ImportedDesign } from './import-svg'
 import {
   blank,
@@ -36,7 +38,7 @@ import {
 export const WEB_CLIPPER_IR_VERSION = 1 as const
 export const MAX_WEB_IR_NODES = 10_000
 export const MAX_WEB_IR_DEPTH = 64
-export const MAX_WEB_IR_DATA_URI_BYTES = 16 * 1024 * 1024
+export const MAX_WEB_IR_DATA_URI_BYTES = 12 * 1024 * 1024
 export const MAX_WEB_IR_TEXT_CHARS = 100_000
 
 export interface WebIrColorObject {
@@ -83,7 +85,7 @@ export interface WebIrTextStyle {
   readonly fontFamily?: string
   readonly fontSize: number
   readonly fontWeight?: number
-  readonly lineHeight?: number | { readonly value: number; readonly unit: 'PIXELS' | 'PERCENT' | 'AUTO' }
+  readonly lineHeight?: number | { readonly value: number; readonly unit: 'PIXELS' | 'PERCENT' | 'EM' | 'AUTO' }
   readonly letterSpacing?: number
   readonly textAlign?: 'LEFT' | 'CENTER' | 'RIGHT' | 'JUSTIFIED'
   readonly color?: WebIrColor
@@ -125,6 +127,14 @@ function finiteIn(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
 }
 
+/** Web IR booleans are strict. `Boolean("false")` is true, which used to make
+ * invisible clip elements visible. */
+function booleanOrUndefined(value: unknown, field: string): boolean {
+  if (value === undefined) return true
+  if (typeof value !== 'boolean') throw new Error(`Invalid Web IR boolean in ${field}`)
+  return value
+}
+
 /**
  * Type guard distinguishing a Web Clipper IR payload from native Futureox
  * `.fd` / `DesignDocument` JSON (`schemaVersion`, `pages`, `nodes`).
@@ -139,31 +149,10 @@ export function isWebClipperIr(value: unknown): value is WebClipperIr {
 
 function normalizeColor(raw: unknown, field: string): { hex: string; alpha: number } {
   if (typeof raw === 'string') {
-    const s = raw.trim().toLowerCase()
-    const hex3 = /^#([0-9a-f]{3})$/.exec(s)
-    if (hex3) {
-      const [r, g, b] = hex3[1]
-      return { hex: `#${r}${r}${g}${g}${b}${b}`, alpha: 1 }
-    }
-    const hex6 = /^#([0-9a-f]{6})$/.exec(s)
-    if (hex6) return { hex: `#${hex6[1]}`, alpha: 1 }
-    const hex8 = /^#([0-9a-f]{6})([0-9a-f]{2})$/.exec(s)
-    if (hex8) return { hex: `#${hex8[1]}`, alpha: Number.parseInt(hex8[2], 16) / 255 }
-    const rgb = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/.exec(s)
-    if (rgb) {
-      const r = Math.round(Number(rgb[1]))
-      const g = Math.round(Number(rgb[2]))
-      const b = Math.round(Number(rgb[3]))
-      const a = rgb[4] !== undefined ? Number(rgb[4]) : 1
-      if (!finiteIn(r, 0, 255) || !finiteIn(g, 0, 255) || !finiteIn(b, 0, 255) || !finiteIn(a, 0, 1)) {
-        throw new Error(`Invalid Web IR color value in ${field}`)
-      }
-      return {
-        hex: `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`,
-        alpha: a,
-      }
-    }
-    throw new Error(`Unsupported Web IR color string in ${field}`)
+    const entry = parseCssColorEntry(raw, '', 8)
+    if (!entry) throw new Error(`Unsupported Web IR color string in ${field}`)
+    const alpha = entry.opacity === undefined ? 1 : Math.max(0, Math.min(1, Number(entry.opacity) / 100))
+    return { hex: entry.color, alpha }
   }
 
   if (isPlainObject(raw)) {
@@ -190,11 +179,27 @@ function normalizeColor(raw: unknown, field: string): { hex: string; alpha: numb
   throw new Error(`Missing or invalid Web IR color in ${field}`)
 }
 
+/** Validate magic bytes so `data:image/png;base64,AAAA` fails at import instead
+ * of crashing the kernel rasterizer. Rust rejects images over 12 MB encoded. */
+function validateRasterDataUri(uri: string) {
+  const match = /^data:image\/(png|jpeg|webp|gif|tiff);base64,/.exec(uri)
+  if (!match) throw new Error('Web IR IMAGE fill requires a validated embedded raster data URI')
+  if (uri.length > MAX_WEB_IR_DATA_URI_BYTES) throw new Error(`Web IR IMAGE data URI exceeds ${MAX_WEB_IR_DATA_URI_BYTES} bytes`)
+  let bytes: Uint8Array
+  try { bytes = base64ToBytes(uri.slice(match[0].length)) } catch { throw new Error('Web IR IMAGE data URI is not valid base64') }
+  const valid = match[1] === 'png' ? bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    : match[1] === 'jpeg' ? bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+    : match[1] === 'webp' ? bytes.length >= 12 && String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.subarray(8, 12)) === 'WEBP'
+    : match[1] === 'gif' ? bytes.length >= 6 && (String.fromCharCode(...bytes.subarray(0, 6)) === 'GIF87a' || String.fromCharCode(...bytes.subarray(0, 6)) === 'GIF89a')
+    : bytes.length >= 4 && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
+  if (!valid) throw new Error(`Web IR IMAGE data does not match its ${match[1]} signature`)
+}
+
 function convertFill(raw: unknown): Paint {
   if (!isPlainObject(raw)) throw new Error('Invalid Web IR fill entry')
   const opacity = raw.opacity === undefined ? 1 : raw.opacity
   if (!finiteIn(opacity, 0, 1)) throw new Error('Invalid Web IR fill opacity')
-  const visible = raw.visible === undefined ? true : Boolean(raw.visible)
+  const visible = booleanOrUndefined(raw.visible, 'fill.visible')
 
   if (raw.type === 'SOLID') {
     const { hex, alpha } = normalizeColor(raw.color, 'fill.color')
@@ -208,9 +213,7 @@ function convertFill(raw: unknown): Paint {
     if (typeof raw.dataUri !== 'string' || !isEmbeddedRasterUri(raw.dataUri)) {
       throw new Error('Web IR IMAGE fill requires a validated embedded raster data URI (png/jpeg/webp/gif/tiff)')
     }
-    if (raw.dataUri.length > MAX_WEB_IR_DATA_URI_BYTES) {
-      throw new Error(`Web IR IMAGE data URI exceeds ${MAX_WEB_IR_DATA_URI_BYTES} bytes`)
-    }
+    validateRasterDataUri(raw.dataUri)
     const p = paint('#ffffff', 'image')
     p.image = raw.dataUri
     p.opacity = opacity
@@ -238,7 +241,7 @@ function convertStrokes(rawStrokes: unknown, rawWeight: unknown): Stroke[] {
     if (!finiteIn(opacity, 0, 1)) throw new Error('Invalid Web IR stroke opacity')
     const s = stroke(hex, weight)
     s.paint.opacity = Math.max(0, Math.min(1, opacity * alpha))
-    s.visible = raw.visible === undefined ? true : Boolean(raw.visible)
+    s.visible = booleanOrUndefined(raw.visible, 'stroke.visible')
     s.align = 'inside'
     return s
   })
@@ -270,7 +273,7 @@ function convertEffects(rawEffects: unknown): Effect[] {
     fx.spread = spread
     fx.color = hex
     fx.opacity = Math.max(0, Math.min(1, opacity * alpha))
-    fx.visible = raw.visible === undefined ? true : Boolean(raw.visible)
+    fx.visible = booleanOrUndefined(raw.visible, 'effect.visible')
     return fx
   })
 }
@@ -302,14 +305,17 @@ function convertLineHeight(raw: WebIrTextStyle['lineHeight'], fontSize: number):
   if (raw === undefined) return 1.35
   if (typeof raw === 'number') {
     if (!finiteIn(raw, 0.1, 40960)) throw new Error('Invalid Web IR text lineHeight')
-    // Values > 10 are pixel line-heights; normalize into multiplier clamped to [0.1, 10].
-    const mult = raw > 10 ? raw / fontSize : raw
+    // Figma/Web Clipper numeric line heights are pixels. A 10px line box on
+    // 8px text is 1.25×, not a 10× multiplier.
+    const mult = raw / fontSize
     return Math.max(0.1, Math.min(10, Math.round(mult * 1000) / 1000))
   }
   if (isPlainObject(raw)) {
     if (raw.unit === 'AUTO') return 1.35
     if (!finiteIn(raw.value, 0.1, 40960)) throw new Error('Invalid Web IR text lineHeight object')
-    const mult = raw.unit === 'PERCENT' ? raw.value / 100 : raw.value / fontSize
+    const mult = raw.unit === 'PERCENT' ? raw.value / 100
+      : raw.unit === 'EM' ? raw.value
+      : raw.value / fontSize
     return Math.max(0.1, Math.min(10, Math.round(mult * 1000) / 1000))
   }
   throw new Error('Invalid Web IR text lineHeight')
@@ -348,7 +354,7 @@ export function importWebClipperIr(ir: unknown, fallbackName = '网页采集导�
   }
 
   const sourceTitle = isPlainObject(ir.source) && typeof ir.source.title === 'string' && ir.source.title.trim()
-    ? ir.source.title.trim().slice(0, 120)
+    ? truncateCodePoints(ir.source.title.trim(), 120)
     : fallbackName
 
   const doc: DesignDocument = blank(sourceTitle)
@@ -384,20 +390,24 @@ export function importWebClipperIr(ir: unknown, fallbackName = '网页采集导�
     if (!finiteIn(raw.x, -1e7, 1e7) || !finiteIn(raw.y, -1e7, 1e7)) {
       throw new Error(`Invalid Web Clipper IR coordinates on node "${raw.name ?? raw.type}"`)
     }
-    if (!finiteIn(raw.width, 1e-3, 1e7) || !finiteIn(raw.height, 1e-3, 1e7)) {
+    if (!finiteIn(raw.width, 0, 1e7) || !finiteIn(raw.height, 0, 1e7)) {
       throw new Error(`Invalid Web Clipper IR dimensions on node "${raw.name ?? raw.type}"`)
     }
+    // Zero-size DOM nodes are legal (collapsed wrappers, hidden rows). Admit a
+    // minimal editable extent instead of failing the whole capture.
+    const width = Math.max(raw.width, 1e-3), height = Math.max(raw.height, 1e-3)
     const opacity = raw.opacity === undefined ? 1 : raw.opacity
     if (!finiteIn(opacity, 0, 1)) {
       throw new Error(`Invalid Web Clipper IR opacity on node "${raw.name ?? raw.type}"`)
     }
 
-    const relX = isRoot ? 0 : raw.x - parentAbsX
-    const relY = isRoot ? 0 : raw.y - parentAbsY
+    const clampRelative = (value: number) => Math.max(-1e7, Math.min(1e7, value))
+    const relX = isRoot ? 0 : clampRelative(raw.x - parentAbsX)
+    const relY = isRoot ? 0 : clampRelative(raw.y - parentAbsY)
     const kind = raw.type === 'FRAME' ? 'frame' : raw.type === 'TEXT' ? 'text' : 'rectangle'
-    const n = createNode(kind, relX, relY, raw.width, raw.height)
-    n.name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 200) : n.name
-    n.visible = raw.visible === undefined ? true : Boolean(raw.visible)
+    const n = createNode(kind, relX, relY, width, height)
+    n.name = typeof raw.name === 'string' && raw.name.trim() ? truncateCodePoints(raw.name.trim(), 200) : n.name
+    n.visible = booleanOrUndefined(raw.visible, 'node.visible')
     n.opacity = opacity
     n.radii = convertRadii(raw)
     n.clip = raw.type === 'FRAME' ? (raw.clipsContent ?? true) : false

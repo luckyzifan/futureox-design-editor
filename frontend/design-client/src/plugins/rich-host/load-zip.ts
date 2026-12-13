@@ -155,14 +155,21 @@ export function extractZipBounded(bytes: Uint8Array): Map<string, Uint8Array> {
     }
     const rawName = strFromU8(bytes.subarray(cursor + 46, cursor + 46 + nameLen))
     cursor += 46 + nameLen + extraLen + commentLen
-    if (rawName.endsWith('/')) continue
+    // Windows archivers use backslash directory separators. Normalize before
+    // directory detection and safety checks.
+    const normalizedName = rawName.replace(/\\/g, '/')
+    if (normalizedName.endsWith('/')) continue
+    // Finder adds AppleDouble `._*` resource forks and `__MACOSX/` metadata.
+    // They are binary sidecars, not plugin source.
+    if (normalizedName.startsWith('__MACOSX/') || normalizedName.split('/').some(part => part.startsWith('._')))
+      continue
     if ((flags & 1) !== 0) {
       throw new PluginApiError('invalid_plugin', 'Encrypted plugin archives are not supported')
     }
     if (compSize === 0xffffffff || origSize === 0xffffffff || localOffset === 0xffffffff) {
       throw new PluginApiError('invalid_plugin', 'ZIP64 plugin archives are not supported')
     }
-    const path = safeZipPath(rawName)
+    const path = safeZipPath(normalizedName)
     if (!path || path === '__proto__' || files.has(path)) {
       throw new PluginApiError('invalid_plugin', 'Plugin archive contains an unsafe or duplicate path')
     }
@@ -214,7 +221,8 @@ function textFile(data: Uint8Array, label: string) {
   if (data.byteLength > PLUGIN_LIMITS.mainBytes && label.endsWith('.js'))
     throw new PluginApiError('plugin_too_large', `${label} is too large`)
   if (data.includes(0)) throw new PluginApiError('invalid_plugin', `${label} must be text`)
-  return strFromU8(data)
+  // A UTF-8 BOM is legal in JSON and JavaScript; do not make it a syntax error.
+  return strFromU8(data).replace(/^\uFEFF/, '')
 }
 
 type CompileTypeScript = (source: string) => Promise<string>
@@ -231,9 +239,13 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   const files = extractZipBounded(bytes)
   const archiveFingerprint = imageContentId(bytes)
   const manifests = [...files.keys()].filter(path => path === 'manifest.json' || path.endsWith('/manifest.json'))
-  if (manifests.length !== 1)
+    .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+  // Prefer the outermost manifest when nested build outputs also ship one.
+  const topDepth = manifests[0]?.split('/').length
+  const topManifests = manifests.filter(path => path.split('/').length === topDepth)
+  if (topManifests.length !== 1)
     throw new PluginApiError('invalid_manifest', 'The archive must contain one manifest.json')
-  const manifestPath = manifests[0]
+  const manifestPath = topManifests[0]
   const manifestBytes = files.get(manifestPath)!
   if (manifestBytes.byteLength > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')

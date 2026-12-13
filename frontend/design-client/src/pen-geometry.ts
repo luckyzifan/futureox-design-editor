@@ -249,7 +249,12 @@ export function deleteAndHealVertex(network: Network, vertexId: string): Network
 function connect(draft: PenDraft, network: Network, vertexId: string) {
   if (draft.closed) return true
   let closed = false
-  if (draft.last && draft.last !== vertexId && !network.edges.some(edge => edge.from === draft.last && edge.to === vertexId)) {
+  if (draft.last && draft.last !== vertexId &&
+      !network.edges.some(edge => (edge.from === draft.last && edge.to === vertexId) ||
+        // Never stack a reverse duplicate on top of an existing edge: clicking a
+        // mid-path anchor branches from it instead of creating v→u + u→v. The
+        // closing edge back to the first anchor is the one legal reverse edge.
+        (edge.from === vertexId && edge.to === draft.last && vertexId !== draft.first))) {
     network.edges.push({
       id: uid(), from: draft.last, to: vertexId,
       ...(draft.outgoing ? { c1: { x: draft.outgoing.x, y: draft.outgoing.y } } : {}),
@@ -275,23 +280,49 @@ export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit:
         last: still(draft.last) && draft.last !== near.id ? draft.last : null,
         first: still(draft.first) && draft.first !== near.id ? draft.first : healed.vertices[0]?.id || null,
         closed: false,
+        outgoing: undefined,
       },
     }
   }
   if (near) {
+    if (near.id === draft.last && draft.outgoing) {
+      // Figma/Sketch retract the outgoing handle when the last anchor is
+      // clicked again: the path becomes a straight corner instead of keeping a
+      // stale bezier handle for the next segment.
+      const lastEdge = network.edges.find(edge => edge.to === near.id)
+      if (lastEdge) delete lastEdge.c2
+      return {
+        healed: false,
+        dragVertex: near.id,
+        draft: { network, last: near.id, first: draft.first || near.id, closed: draft.closed, outgoing: undefined },
+      }
+    }
     const closed = connect(draft, network, near.id)
-    return { healed: false, dragVertex: near.id, draft: { network, last: near.id, first: draft.first || near.id, closed } }
+    return {
+      healed: false,
+      dragVertex: near.id,
+      draft: { network, last: near.id, first: draft.first || near.id, closed, outgoing: undefined },
+    }
   }
   const segment = penSegmentHit(network, point, hit * 0.75)
   if (segment && segment.t > 0.05 && segment.t < 0.95) {
     const vertexId = splitEdge(network, segment.edgeId, segment.t)
-    const closed = connect(draft, network, vertexId)
-    return { healed: false, dragVertex: vertexId, draft: { network, last: vertexId, first: draft.first || vertexId, closed } }
+    // Inserting an anchor on an existing segment must not shoot a cross edge
+    // from the previous point; the split itself preserves the path topology.
+    return {
+      healed: false,
+      dragVertex: vertexId,
+      draft: { network, last: vertexId, first: draft.first || vertexId, closed: draft.closed, outgoing: undefined },
+    }
   }
   const vertex = { id: uid(), x: point.x, y: point.y }
   network.vertices.push(vertex)
   const closed = connect(draft, network, vertex.id)
-  return { healed: false, dragVertex: vertex.id, draft: { network, last: vertex.id, first: draft.first || vertex.id, closed } }
+  return {
+    healed: false,
+    dragVertex: vertex.id,
+    draft: { network, last: vertex.id, first: draft.first || vertex.id, closed, outgoing: undefined },
+  }
 }
 
 /** A drag past the threshold sets the forward handle. Alt only breaks the
@@ -304,6 +335,11 @@ export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, st
   const handle = { x: vertex.x + point.x - start.x, y: vertex.y + point.y - start.y }
   const placed = shift ? constrainToAngles(vertex, handle) : handle
   next.outgoing = placed
+  // The dragged anchor's outgoing side lives on the edge that starts at it.
+  // Previously only the incoming edge was mirrored, so closing a smooth loop
+  // from its first anchor left the seam as a hard corner.
+  const outgoingEdge = next.network.edges.find(edge => edge.from === vertexId)
+  if (outgoingEdge) outgoingEdge.c1 = { ...placed }
   const previous = next.network.edges.find(edge => edge.to === vertexId)
   if (previous && !alt) previous.c2 = mirrorAcross(vertex, placed)
   return next

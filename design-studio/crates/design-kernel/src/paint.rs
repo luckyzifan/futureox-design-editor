@@ -2537,7 +2537,9 @@ impl Sampler {
             adjust: p
                 .adjust
                 .filter(|a| !a.is_identity())
-                .map(|a| (a, images.settings.is_some())),
+                // Encoded Display P3 texels use the sRGB transfer curve; running
+                // the linear adjustment on them brightens by ~113/255.
+                .map(|a| (a, images.settings.is_some_and(|s| !s.uses_encoded_p3()))),
             rotated_windows: None,
         })
     }

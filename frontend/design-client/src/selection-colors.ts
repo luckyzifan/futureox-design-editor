@@ -1,4 +1,5 @@
 import type { DesignDocument, DesignNode } from './model'
+import { opaqueHexColor, parseColorInput, parsePickerColor } from './color-field'
 
 export type ColorUse = { id: string; path: string; field: string; linked: boolean }
 export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string }
@@ -27,12 +28,17 @@ export function selectionColors(document: DesignDocument, selection: readonly st
     seen.add(id)
     const add = (color: string | undefined, path: string, field: string) => {
       if (!color) return
-      const normalized = /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color
+      // `#ff0000` and opaque `color(srgb 1 0 0)` are the same authored color,
+      // but alpha, gamut space and distinct authored values stay separate.
+      const picker = parsePickerColor(color)
+      const alpha = picker?.alpha ?? (parseColorInput(color)?.opacity !== undefined ? Number(parseColorInput(color)!.opacity) / 100 : 1)
+      const canonical = `${picker?.space ?? 'srgb'}|${opaqueHexColor(color) ?? color.toLowerCase()}|${alpha.toFixed(6)}`
       const binding = n.bindings?.[path]
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
-      const key = variable ? JSON.stringify([normalized, variable]) : normalized
+      const key = variable ? JSON.stringify([canonical, variable]) : canonical
       const group: SelectionColor = colors.get(key) || { color, uses: [], ...(variable ? { variable } : {}) }
-      group.uses.push({ id, path, field, linked: !!n.bindings?.[path] || !!n.styleRefs?.[field] })
+      group.uses.push({ id, path, field, linked: !!n.bindings?.[path] || !!n.styleRefs?.[field] ||
+        field === 'textRuns' && !!n.styleRefs?.text })
       colors.set(key, group)
     }
     const paint = (p: DesignNode['fills'][number], path: string, field: string) => {
@@ -42,7 +48,10 @@ export function selectionColors(document: DesignDocument, selection: readonly st
     }
     n.fills.forEach((p, i) => paint(p, `fills.${i}`, 'fills'))
     n.strokes.forEach((s, i) => paint(s.paint, `strokes.${i}.paint`, 'strokes'))
-    n.effects.forEach((effect, i) => { if (['shadow', 'inner-shadow', 'noise'].includes(effect.kind)) add(effect.color, `effects.${i}.color`, 'effects') })
+    n.effects.forEach((effect, i) => {
+      if (['shadow', 'inner-shadow', 'noise'].includes(effect.kind)) add(effect.color, `effects.${i}.color`, 'effects')
+      if (effect.noise?.secondaryColor) add(effect.noise.secondaryColor, `effects.${i}.noise.secondaryColor`, 'effects')
+    })
     n.textRuns?.forEach((run, i) => add(run.color, `textRuns.${i}.color`, 'textRuns'))
     n.children.forEach(visit)
   }

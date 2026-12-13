@@ -99,6 +99,10 @@ export function assertDocumentBytes(bytes: number, policy = documentCapacity()) 
 export function assertDocumentJson(source: string) { assertDocumentBytes(utf8Bytes(source)) }
 export function assertDocumentStructure(nodes: number, pages: number) {
   const policy = documentCapacity()
-  if (!Number.isSafeInteger(nodes) || nodes < 0 || !Number.isSafeInteger(pages) || pages < 1 || pages > policy.pageCount || nodes > policy.nodeCount)
+  if (!Number.isSafeInteger(nodes) || nodes < 0 || !Number.isSafeInteger(pages))
+    throw new Error('DOCUMENT_STRUCTURE_INVALID: document node and page counts must be non-negative integers')
+  if (pages < 1)
+    throw new Error('DOCUMENT_STRUCTURE_INVALID: a document must contain at least one page')
+  if (pages > policy.pageCount || nodes > policy.nodeCount)
     throw new Error(`DOCUMENT_RESOURCE_LIMIT: document structure exceeds this session's memory allowance (${policy.nodeCount} nodes, ${policy.pageCount} pages; ${policy.source})`)
 }

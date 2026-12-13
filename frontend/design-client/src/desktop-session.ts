@@ -1,4 +1,5 @@
 import { assertDocumentJson, utf8Bytes } from './document-capacity'
+import { truncateCodePoints } from './shared/encoding'
 import { KERNEL_ERROR_CODES } from './kernel/error-codes'
 import {
   ResidentDocumentEncoder,
@@ -236,6 +237,15 @@ export class DesktopSession {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
     if (document.id === this.currentDocument.id) throw new Error('请先打开其他设计，再移入回收站')
     const result = await this.bridge.workspace.trash({ id: document.id, expectedRevision: document.revision, mutationId: crypto.randomUUID(), deleted })
+    if (result.status === 'ok' && deleted) {
+      // A non-active open tab must not stay clickable after its document moved
+      // to the trash.
+      const remaining = this.tabsValue.filter(tab => tab.id !== document.id)
+      if (remaining.length !== this.tabsValue.length) {
+        this.tabsValue = remaining
+        this.tabListeners.forEach(listener => listener())
+      }
+    }
     trace.result(result.status === 'ok' ? ActionOutcome.observed : result.status === 'cancelled' ? ActionOutcome.cancelled : ActionOutcome.rejected, result.status === 'ok' ? ActionReason.none : ActionReason.validation)
     return result
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); throw error }
@@ -260,10 +270,16 @@ export class DesktopSession {
       const document: DesignDocument = JSON.parse(json)
       if (document.id !== id) throw new Error('本机文档响应无效')
       if (document.name === trimmed) return true
-      const encoded = await this.encode({ ...document, name: trimmed.slice(0, 200) })
+      const encoded = await this.encode({ ...document, name: truncateCodePoints(trimmed, 200) })
       const result = await store.commit({ documentJson: encoded, expectedRevision: head.revision, mutationId: crypto.randomUUID() })
       if (result.status !== 'ok') { if (result.status === 'cancelled') return false; throw new Error(result.message) }
       this.workspaceHeads.set(result.id, result.revision)
+      const nextName = truncateCodePoints(trimmed, 200)
+      const tabs = this.tabsValue.map(tab => tab.id === id ? { ...tab, name: nextName } : tab)
+      if (tabs.some((tab, index) => tab !== this.tabsValue[index])) {
+        this.tabsValue = tabs
+        this.tabListeners.forEach(listener => listener())
+      }
       return true
     })
   }

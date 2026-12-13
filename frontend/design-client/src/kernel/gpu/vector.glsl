@@ -1195,7 +1195,7 @@ float ccEncode(float v){float x=abs(v);if(x<=.0031308)return v*12.92;return sign
 float ccDecode(float v){float x=abs(v);if(x<=.04045)return v/12.92;return sign(v)*pow((x+.055)/1.055,2.4);}
 vec3 ccRows(vec4 p,int base){vec3 result=vec3(0);for(int i=0;i<3;i++){vec4 row=u[base+i];result[i]=addRN(addRN(addRN(mulRN(p.r,row.x),mulRN(p.g,row.y)),mulRN(p.b,row.z)),mulRN(p.a,row.w));}return result;}
 vec4 colorControlsPixel(vec4 p){
- if(p.a==0.)return p;if(u[12].x<.5)return vec4(ccRows(p,9),p.a);
+ if(p.a==0.)return p;if(u[12].x<.5){vec3 rgb=ccRows(p,9);if(u[12].z>.5){float a=clamp(p.a,0.,1.);return vec4(clamp(rgb,vec3(0.),vec3(a)),a);}return vec4(rgb,p.a);}
  vec3 straight=vec3(divideRN(p.r,p.a),divideRN(p.g,p.a),divideRN(p.b,p.a));
  bool encodedWorking=u[12].y>.5;
  if(encodedWorking)straight=vec3(ccDecode(straight.r),ccDecode(straight.g),ccDecode(straight.b));
@@ -1509,6 +1509,7 @@ vec4 tintAtopPixel(vec4 b){
  vec4 s=u[7];if(s.a<=0.||b.a<=1e-10)return b;
  int mode=int(u[4].y);
  if(mode==0)return vec4(s.rgb*b.a+b.rgb*(1.-s.a),b.a);
+ if(mode==18){float da=b.a;return vec4(min(b.rgb+s.rgb*da,vec3(da)),da);}
  vec4 mixed=over(vec4(b.rgb/b.a,1.),s,mode);
  return vec4(mixed.rgb*b.a,b.a);
 }

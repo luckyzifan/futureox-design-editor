@@ -45,11 +45,9 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
 }) {
   const text = useInterfaceText()
   const { uiMode, locale, sketchFrameOrder, marqueeContainMode } = useInterfacePreferences()
-  const sections: typeof commonSections = [
-    ...commonSections.slice(0, 2),
-    { id: 'layers', label: 'layersTab' },
-    ...commonSections.slice(2),
-  ]
+  const sections: typeof commonSections = uiMode === 'sketch'
+    ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
+    : [...commonSections]
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
@@ -154,7 +152,12 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
       onKeyDown={event => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-        if (event.key === 'Escape') { event.preventDefault(); if (!event.repeat) dismiss(); return }
+        if (event.key === 'Escape') {
+          // A nested search field consumes Escape itself (clear/blur); it must
+          // not close the whole settings dialog.
+          if ((event.target as Element | null)?.closest?.('.nomi-preset-search, .command-search-input')) return
+          event.preventDefault(); if (!event.repeat) dismiss(); return
+        }
         if (event.key !== 'Tab') return
         const enabled = controls(), first = enabled[0], last = enabled.at(-1)
         if (!first) { event.preventDefault(); dialog.current?.focus(); return }

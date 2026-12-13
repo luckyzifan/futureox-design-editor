@@ -98,7 +98,9 @@ export function movePreviewPlan(document: DesignDocument, pageId: string, ids: r
     background: { ...document, nodes: { ...document.nodes, [id]: { ...root, visible: false } } },
     // Review pins live in the canvas overlay. Their anchors can be siblings or
     // pages outside the foreground subtree and must not enter spatial validation.
-    foreground: { ...document, reviews: undefined, pages: [{ ...page, children: [id] }], nodes: subtree },
+    // Prototype flows and animation tracks also reference pruned nodes; keeping
+    // them made the isolated preview fail validation and crashed the workspace.
+    foreground: { ...document, reviews: undefined, prototype: undefined, animations: undefined, pages: [{ ...page, children: [id] }], nodes: subtree },
   }
 }
 

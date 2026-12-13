@@ -551,6 +551,13 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const [styleName, setStyleName] = useState<string | null>(null)
   const [renamingVariable, setRenamingVariable] = useState<string | null>(null)
   const [menu, setMenu] = useState(false)
+  useEffect(() => {
+    if (!menu) return
+    const timer = setTimeout(() => {
+      panel.current?.querySelector<HTMLElement>('.property-color-menu button:not(:disabled)')?.focus({ preventScroll: true })
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [menu])
   const [displayMode, setDisplayMode] = useState<'native' | 'hex'>('native')
   const [cssDraft, setCssDraft] = useState<string | null>(null)
   const [hexDraft, setHexDraft] = useState<string | null>(null)
@@ -760,7 +767,10 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
         event.preventDefault(); event.stopPropagation(); onCommit(); return
       }
       if (event.key === 'Tab') {
-        const controls = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)') ?? [])]
+        // The picker can be portaled out of a parent modal. Stop the native
+        // keydown here so the modal's key handler never steals focus back.
+        event.stopPropagation()
+        const controls = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [role="slider"][tabindex="0"]') ?? [])]
           .filter(element => element.tabIndex >= 0 && !element.closest('[hidden],[inert]'))
         const first = controls[0], last = controls.at(-1)
         if (!first) return

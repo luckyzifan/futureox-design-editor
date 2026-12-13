@@ -98,8 +98,9 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         }
       })
       if (result.status === 'committed') setSelected(incoming[0].id)
-    } catch {
-      setError(en ? 'Audio could not be opened. Choose a supported file within the size limit.' : '无法打开音频。请选择受支持且未超过大小上限的文件。')
+    } catch (error) {
+      const detail = error instanceof Error && error.message ? error.message : (en ? 'Unknown error' : '未知错误')
+      setError(en ? `Audio could not be opened: ${detail}` : `无法打开音频：${detail}`)
     } finally { activeImport.current = false; setPending(false) }
   }
   return <fieldset className="motion-extension motion-audio" data-testid="motion-audio" onKeyDown={event => {

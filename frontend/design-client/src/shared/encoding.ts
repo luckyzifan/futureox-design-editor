@@ -1,5 +1,16 @@
 const HEX_BYTES = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
 
+/** Truncate on code-point boundaries without splitting surrogate pairs. */
+export function truncateCodePoints(text: string, max: number): string {
+  if (max <= 0) return ''
+  let result = ''
+  for (const character of text) {
+    if (result.length + character.length > max) break
+    result += character
+  }
+  return result
+}
+
 /** Convert an ArrayBuffer or Uint8Array digest into lowercase hex without per-byte allocations. */
 export function digestToHex(digest: ArrayBuffer | Uint8Array): string {
   const view = digest instanceof Uint8Array ? digest : new Uint8Array(digest)

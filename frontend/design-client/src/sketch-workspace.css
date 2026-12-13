@@ -221,6 +221,15 @@
   .inspector :is(.number-field, .geometry-proportion, .labeled-select select) {
     background: var(--workspace-field); border: 0; border-radius: 8px; height: var(--sketch-row);
   }
+  .inspector .labeled-select select,
+  .properties-content .inspector select,
+  .sketch-effects-add-select {
+    height: 25px;
+    min-height: 25px;
+    padding: 0 22px 0 7px;
+    line-height: 23px;
+    box-sizing: border-box;
+  }
   .inspector .number-field { padding-inline: 7px; gap: 2px; }
   .inspector .number-field input { height: 100%; padding-block: 0; line-height: normal; box-sizing: border-box; text-align: right; font-size: 11.5px; }
   .inspector .number-field:focus-within { outline: 2px solid var(--workspace-accent); box-shadow: none; background: #fff; }
@@ -310,7 +319,7 @@
   .sketch-layer-style { position: relative; }
   .sketch-layer-style > label { font-size: 0; gap: 0; }
   .sketch-layer-style select { border: 0; font-size: 11px; background: var(--workspace-field); height: 35px; border-radius: 12px; }
-  .sketch-layer-style-actions { position: absolute; bottom: calc(100% + 4px); right: 0; }
+  .sketch-layer-style-actions { position: static; display: flex; align-items: center; gap: 2px; margin-left: auto; }
   .sketch-layer-style-actions button { font-size: 0; width: 22px; height: 22px; padding: 3px; }
   .sketch-style-mix { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; }
   .sketch-style-mix .labeled-select { display: block; font-size: 0; margin: 0; }
@@ -651,7 +660,12 @@
       .workspace-actions-menu, .editor-shell .view-menu-body, .sketch-fade-popup, .property-color-popover,
       .command-search-dialog, .settings-dialog, .dialog, .modal-card, .import-notice, [role=dialog]:not(.editor-shell)) {
     background-color: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
-    :is(h2,h3,h4,p,summary,label,button:not(.primary)) { color: inherit; }
+    :is(h2,h3,h4,p,summary,label,button:not(.primary):not(:disabled):not([aria-pressed="true"])) { color: inherit; }
+    :is([role="alert"], .property-color-contrast[data-grade="不足"]) { color: #f0a35e; }
+    button:disabled, [aria-disabled="true"] { color: #77777f; }
+    .sketch-fade-mode button[aria-pressed="true"] { color: #fff; background: #595bff; }
+    .property-color-menu .property-color-menu-item[aria-selected="true"],
+    .property-color-menu button[aria-pressed="true"] { color: #fff; background: #8586ff; }
     :is(input:not([type=color]),select,textarea,.settings-card) {
       background-color: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
     }

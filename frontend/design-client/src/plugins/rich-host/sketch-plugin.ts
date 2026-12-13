@@ -936,12 +936,15 @@ export function buildSketchPluginBundle(
 
   const moduleEntries: string[] = []
   for (const [relPath, source] of scriptFiles) {
-    const isJson = relPath.endsWith('.json')
+    const isJson = /\.json$/i.test(relPath)
     if (isJson) {
       try {
         JSON.parse(source)
       } catch {
-        throw new PluginApiError('invalid_plugin', `${relPath} is not valid JSON`)
+        // A package may contain unrelated JSONC (tsconfig.json, editor
+        // settings). Do not abort the whole plugin; JSON modules that the
+        // plugin actually imports are still validated when parsed.
+        continue
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
     } else {

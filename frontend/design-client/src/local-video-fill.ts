@@ -6,9 +6,24 @@ const webm = 'video/webm', mp4 = 'video/mp4'
 const prefixes = [`data:${webm};base64,`, `data:${mp4};base64,`]
 export const LOCAL_VIDEO_ACCEPT = 'video/webm,video/mp4,.webm,.mp4'
 
+/** MP4 brands that denote a playable video file. HEIC/HEIF, M4A audio and
+ * QuickTime (`qt  `) share the `ftyp` box but are not browser-playable MP4
+ * video fills and must fail closed. */
+const MP4_VIDEO_BRANDS = new Set(['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'dash', 'MSNV', 'M4V ', 'mmp4'])
+const ascii = (bytes: Uint8Array, start: number, end: number) =>
+  start >= 0 && end <= bytes.length ? String.fromCharCode(...bytes.subarray(start, end)) : ''
+
 function container(bytes: Uint8Array) {
-  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return webm
-  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return mp4
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    // EBML alone also identifies Matroska. Require the WebM DocType within the
+    // EBML header window so MKV files cannot masquerade as video/webm.
+    return ascii(bytes, 4, Math.min(bytes.length, 64)).includes('webm') ? webm : undefined
+  }
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    // `ftyp` + major brand + minor version. A 9-byte payload cannot carry a
+    // brand and is rejected instead of being accepted by the box type alone.
+    return MP4_VIDEO_BRANDS.has(ascii(bytes, 8, 12)) ? mp4 : undefined
+  }
   return undefined
 }
 
@@ -39,7 +54,9 @@ export function isLocalVideoData(value: unknown): value is string {
   const decodedLen = canonicalBase64DecodedLen(payload)
   if (decodedLen === undefined || decodedLen > maxVideoBytes) return false
   try {
-    const header = base64ToBytes(payload.slice(0, 12))
+    // Header window must include the ftyp major brand (offset 8..12) and the
+    // EBML DocType text for WebM detection.
+    const header = base64ToBytes(payload.slice(0, Math.min(payload.length, 88)))
     return prefix === `data:${container(header)};base64,`
   } catch { return false }
 }
@@ -55,7 +72,7 @@ export function localVideoObjectUrl(data: string) {
 export async function readLocalVideoFill(file: File, maxPixels: number, signal: AbortSignal) {
   if (!file.size || file.size > maxVideoBytes) throw new Error('请选择不超过 8 MiB 的 WebM 或 MP4')
   const original = await file.arrayBuffer()
-  const mime = container(new Uint8Array(original, 0, Math.min(original.byteLength, 12)))
+  const mime = container(new Uint8Array(original, 0, Math.min(original.byteLength, 64)))
   if (!mime) throw new Error('请选择有效的 WebM 或 MP4 视频')
   signal.throwIfAborted()
   const blob = new Blob([original], { type: mime })

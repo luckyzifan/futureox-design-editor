@@ -615,6 +615,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
 
   async function loadArchive(file: File) {
     try {
+      if (file.size > PLUGIN_LIMITS.zipBytes) throw new PluginApiError('plugin_too_large', 'Plugin archive exceeds 8 MB')
       const bytes = new Uint8Array(await file.arrayBuffer())
       const compileSource = desktop?.plugins?.compileSource
       const bundle = compileSource ? await pluginBundleFromZip(bytes, async source => {
