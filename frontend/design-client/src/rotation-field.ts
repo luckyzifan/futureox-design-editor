@@ -1,4 +1,5 @@
 import { around, inverse, multiply, rotate } from './geometry'
+import type { UiMode } from './interface-preference'
 import type { Matrix, Point } from './model'
 import { formatAngleDegrees, normalizeDegrees } from './selection-handles'
 
@@ -19,14 +20,35 @@ export function decomposeLayerMatrix(matrix: Matrix): ReflectionState {
   return { rotation: horizontal ? flipHRotation : flipVRotation, flipH: horizontal, flipV: !horizontal }
 }
 
-/** Mac Figma Design panel angle. Positive is clockwise.
- * In this y-down canvas that is atan2 of the local x axis, in [-180, 180],
- * decoupled from the mirror state: flipping a layer keeps its angle. */
+/** Clockwise-positive pure layer rotation in [-180, 180], decoupled from mirror
+ * state: flipping a layer keeps its authored angle. Internal geometry helpers
+ * (`rotateNode`, `selectionMetric`, `snapLocalClockwise`) use this convention. */
 export function figmaRotationDegrees(matrix: Matrix) {
   return decomposeLayerMatrix(matrix).rotation
 }
 
-/** rotateNode stores the same clockwise-positive angle the Design panel shows. */
+/** Convert an internal clockwise-positive angle into the active layout's panel
+ * display sign. Figma Desktop 126.13.5 uses clockwise-negative / CCW-positive;
+ * Sketch 2026.4.2 uses clockwise-positive. */
+export function panelRotationFromClockwise(clockwiseDegrees: number, uiMode: UiMode): number {
+  if (!Number.isFinite(clockwiseDegrees)) return 0
+  return normalizeDegrees(uiMode === 'figma' ? -clockwiseDegrees : clockwiseDegrees)
+}
+
+/** Layer angle in the active layout's panel sign convention. */
+export function panelRotationDegrees(matrix: Matrix, uiMode: UiMode): number {
+  return panelRotationFromClockwise(decomposeLayerMatrix(matrix).rotation, uiMode)
+}
+
+/** Convert a panel-entered angle back into the clockwise-positive degrees
+ * expected by `rotateNode` / `rotateNodeAroundWorld`. */
+export function nodeDegreesForPanelAngle(fieldDegrees: number, uiMode: UiMode): number {
+  if (!Number.isFinite(fieldDegrees)) return 0
+  const degrees = uiMode === 'figma' ? -fieldDegrees : fieldDegrees
+  return Object.is(degrees, -0) ? 0 : degrees
+}
+
+/** rotateNode stores clockwise-positive degrees. Kept for direct callers. */
 export function nodeDegreesForFigmaAngle(fieldDegrees: number) {
   return fieldDegrees
 }

@@ -1,11 +1,13 @@
 import type { Bounds, DesignNode, Matrix, Point } from './model'
 import type { ColorSpace } from './color'
 import { isIdentityImageAdjust } from './model'
-import { apply, boxPoints } from './commands/affine'
+import { apply, bounds, boxPoints } from './commands/affine'
 import { color_fully_opaque, rotation_source_preview_allowed } from './generated/design-kernel/design_kernel'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
+import { selectionChromeChipWidth } from './canvas-measurements'
 import { elementMatrix, followCamera, screenWarp, type FollowCamera, type GestureFollowLayer } from './gesture-follow'
-import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
+import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { selectionSizePillLayout } from './selection-size-label'
 import { sourceBitmap } from './source-bitmap'
 import { flatRects } from './canvas-smart-guides'
 
@@ -313,6 +315,8 @@ export function mountRotationSource(host: HTMLElement, options: {
   corners: readonly Point[]
   drawSelection: boolean
   selectionColor?: string
+  sizeLabel?: string
+  sizePillFill?: string
   ids: readonly string[]
   onDestroy?: () => void
   onPaintError?: () => void
@@ -390,6 +394,9 @@ export function mountRotationSource(host: HTMLElement, options: {
   const hidden = new Map<SVGElement, string>()
   concealCanvasFeedback(host, options.ids, hidden)
   let polygon: SVGPolygonElement | undefined
+  let pillGroup: SVGGElement | undefined
+  let pillRect: SVGRectElement | undefined
+  let pillText: SVGTextElement | undefined
   if (options.drawSelection && options.corners.length >= 3) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     svg.setAttribute('width', String(options.viewport.width))
@@ -400,6 +407,21 @@ export function mountRotationSource(host: HTMLElement, options: {
     polygon.setAttribute('stroke', options.selectionColor ?? SELECTION_BLUE)
     polygon.setAttribute('stroke-width', String(SELECTION_UNION_STROKE_PX))
     svg.append(polygon)
+    if (options.sizeLabel) {
+      pillGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+      pillGroup.dataset.testid = 'rotation-source-size'
+      pillRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+      pillRect.setAttribute('class', 'selection-chrome-frame selection-size-pill')
+      pillRect.setAttribute('rx', '4')
+      pillRect.setAttribute('fill', options.sizePillFill ?? options.selectionColor ?? SELECTION_BLUE)
+      pillText = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+      pillText.setAttribute('text-anchor', 'middle')
+      pillText.setAttribute('font-size', '10')
+      pillText.setAttribute('fill', SIZE_PILL_TEXT)
+      pillText.textContent = options.sizeLabel
+      pillGroup.append(pillRect, pillText)
+      svg.append(pillGroup)
+    }
     root.append(svg)
   }
   host.append(root)
@@ -418,10 +440,32 @@ export function mountRotationSource(host: HTMLElement, options: {
       source.style.transform = `matrix(${elementMatrix(warp, rect).join(',')})`
       if (polygon) {
         const camera = followCamera(view)
-        polygon.setAttribute('points', options.corners.map(corner => {
-          const at = apply(camera, apply(worldDelta, corner))
+        const rotatedWorld = options.corners.map(corner => apply(worldDelta, corner))
+        polygon.setAttribute('points', rotatedWorld.map(corner => {
+          const at = apply(camera, corner)
           return `${at.x},${at.y}`
         }).join(' '))
+        if (pillGroup && pillRect && pillText && options.sizeLabel) {
+          const layout = selectionSizePillLayout(rotatedWorld, bounds(rotatedWorld))
+          const screenAnchor = apply(camera, layout.anchor)
+          const boxW = selectionChromeChipWidth(options.sizeLabel, 10) + 12
+          const boxH = 18
+          const textY = screenAnchor.y + layout.offsetY
+          pillRect.setAttribute('x', String(screenAnchor.x - boxW / 2))
+          pillRect.setAttribute('y', String(textY - 13))
+          pillRect.setAttribute('width', String(boxW))
+          pillRect.setAttribute('height', String(boxH))
+          pillText.setAttribute('x', String(screenAnchor.x))
+          pillText.setAttribute('y', String(textY))
+          const roundedAngle = Math.abs(layout.angle) >= 1e-4 ? Math.round(layout.angle * 100) / 100 : 0
+          if (roundedAngle !== 0) {
+            pillGroup.setAttribute('transform', `rotate(${layout.angle} ${screenAnchor.x} ${screenAnchor.y})`)
+            pillGroup.dataset.pillAngle = String(roundedAngle)
+          } else {
+            pillGroup.removeAttribute('transform')
+            delete pillGroup.dataset.pillAngle
+          }
+        }
       }
     },
     holdForCommit() {

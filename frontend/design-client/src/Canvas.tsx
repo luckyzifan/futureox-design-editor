@@ -9,7 +9,7 @@ import { hoverRefreshDelayMs } from './kernel/power-policy'
 import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
-import { selectionSizeLabel } from './selection-size-label'
+import { selectionSizeLabel, selectionSizePillLayout } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
@@ -63,7 +63,7 @@ import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
 import {cancelToolActivation} from './tool-activation'
 import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor} from './selection-handles'
-import { figmaRotationDegrees, formatFigmaAngle } from './rotation-field'
+import { figmaRotationDegrees, formatFigmaAngle, panelRotationDegrees, panelRotationFromClockwise } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import {CanvasLayoutHandles} from './CanvasLayoutHandles'
 import {CanvasSmartSelection} from './CanvasSmartSelection'
@@ -72,7 +72,7 @@ import {CanvasGuides, type GuideMeasureState} from './CanvasGuides'
 import { cancelComponentPlacement, takeComponentPlacement } from './component-placement'
 import { isSpecification } from './specifications'
 import {worldGuides} from './ruler-guides'
-import {createSmartGuidesIndex, flatRects, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult} from './canvas-smart-guides'
+import {createSmartGuidesIndex, flatRects, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine} from './canvas-smart-guides'
 import {useCanvasColorPicker} from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
@@ -94,8 +94,8 @@ import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
-import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps, type LiveGeometryPatch } from './canvas-view'
-import { fitBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
+import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
+import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge, type LocalCursorChat, type LocalPeer } from './desktop'
@@ -245,7 +245,9 @@ import {
   CanvasCameraLeaf,
   LockedSelectionChrome,
   MeasurementGuides,
+  MoveDistanceGuides,
   MoveGapGuides,
+  ResizeDimensionGuides,
   SelectionChromeChip,
   SelectionResizeHandle,
   SelectionScaleHandles,
@@ -913,7 +915,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     input.focus({ preventScroll: true })
     input.select()
   }, [frameTitleEdit?.id, frameTitleEdit?.session])
-  const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: readonly string[]; spacing: boolean;
+  const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: readonly string[]; spacing: boolean; peerOnly: boolean;
+    dimensionTargets?: readonly Bounds[];
     index: ReturnType<typeof createSmartGuidesIndex> } | null>(null)
   const releaseGuideIndex = () => { guideIndex.current?.index?.free(); guideIndex.current = null }
   useEffect(() => releaseGuideIndex, [])
@@ -980,6 +983,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       editor.setLiveRotation(null)
       editor.setLiveBlur(null)
       editor.setLiveGeometry(null)
+      setActiveTransformKind(null)
     }
   }), [editor])
   useEffect(() => editor.subscribeEdits(event => {
@@ -1288,7 +1292,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     setRubberBox(next)
     if (!next) setMarqueePreview(null)
   }
-  type MoveGuides = { x?: SmartGuideSegment; y?: SmartGuideSegment; surface?: boolean; gaps?: SmartSnapResult['gaps'] }
+  const [activeTransformKind, setActiveTransformKind] = useState<'move' | 'rotate' | 'resize' | 'scale' | null>(null)
+  type MoveGuides = {
+    x?: SmartGuideSegment
+    y?: SmartGuideSegment
+    surface?: boolean
+    gaps?: SmartSnapResult['gaps']
+    distances?: readonly SnapDistanceLine[]
+    dimensions?: readonly (ResizeDimensionMatch & { box: Bounds })[]
+  }
   const [guides, setGuides] = useState<MoveGuides>({})
   const guidePoses = useRef(new Map<number, { drag: Drag; document: import('./model').DesignDocument; control:GpuMoveControl; guides: MoveGuides }>())
   const guideDocuments = useRef(new WeakMap<import('./model').DesignDocument, { drag: Drag; guides: MoveGuides }>())
@@ -1301,8 +1313,20 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         return pair === other || !!pair && !!other && pair.every((line, index) =>
           line.start === other[index].start && line.end === other[index].end && line.cross === other[index].cross)
       })
+    const sameDistances = (a: MoveGuides['distances'], b: MoveGuides['distances']) => a === b || !!a && !!b &&
+      a.length === b.length && a.every((line, index) => {
+        const other = b[index]
+        return line.axis === other.axis && line.start === other.start && line.end === other.end && line.cross === other.cross
+      })
+    const sameBox = (a: Bounds, b: Bounds) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+    const sameDimensions = (a: MoveGuides['dimensions'], b: MoveGuides['dimensions']) => a === b || !!a && !!b &&
+      a.length === b.length && a.every((item, index) => {
+        const other = b[index]
+        return item.axis === other.axis && item.value === other.value && sameBox(item.box, other.box) && sameBox(item.target, other.target)
+      })
     setGuides(old => old.surface === next.surface && same(old.x, next.x) && same(old.y, next.y) &&
-      sameGaps(old.gaps, next.gaps) ? old : next)
+      sameGaps(old.gaps, next.gaps) && sameDistances(old.distances, next.distances) &&
+      sameDimensions(old.dimensions, next.dimensions) ? old : next)
   }
   function clearMoveGuides() {
     guidePoses.current.clear(); guideDocuments.current = new WeakMap(); showMoveGuides({})
@@ -1341,6 +1365,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.staleSession)
     if (previous.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
+    setActiveTransformKind(null)
     dropGestureFollow()
     if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     setRubber(null)
@@ -1521,28 +1546,46 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
   const lastOpenedSession = useRef(
-    (openingSource || nativeSource) && editor.sessionGeneration > 0 &&
+    (openingSource || nativeSource || editor.initialFitSession === editor.sessionGeneration) &&
+      editor.sessionGeneration > 0 &&
       editor.preservedViewSession !== editor.sessionGeneration && isFreshDefaultCamera
       ? -1
       : editor.sessionGeneration,
   )
   useLayoutEffect(() => {
     const session = editor.sessionGeneration
-    if (lastOpenedSession.current === session) return
-    if(editor.preservedViewSession===session){lastOpenedSession.current=session;return}
+    if (renderPaused) return
+    const requested = editor.initialFitSession === session
+    if (lastOpenedSession.current === session && !requested) return
+    if (editor.preservedViewSession === session) {
+      editor.initialFitSession = -1
+      lastOpenedSession.current = session
+      return
+    }
+    const currentView = editor.state.view
+    if (!(currentView.x === 40 && currentView.y === 40 && currentView.zoom === 1)) {
+      editor.initialFitSession = -1
+      lastOpenedSession.current = session
+      return
+    }
     const roots = entries.filter((entry) => entry.depth === 0)
     if (!roots.length) {
+      editor.initialFitSession = -1
       lastOpenedSession.current = session
       return
     }
     const width = host.current?.clientWidth || size.width
     const height = host.current?.clientHeight || size.height
     if (width <= 0 || height <= 0) return
+    editor.initialFitSession = -1
     lastOpenedSession.current = session
+    const box = unionBounds(roots.map((entry) => entry.bounds))
     editor.set({
-      view: fitBounds(unionBounds(roots.map((entry) => entry.bounds)), { width, height }, { maxZoom: 1 }),
+      view: uiMode === 'sketch'
+        ? fitSelectedBounds(box, { width, height }, 'sketch')
+        : fitBounds(box, { width, height }, { maxZoom: 1 }),
     })
-  }, [editor, editor.sessionGeneration, entries, size.width, size.height])
+  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused])
   const reveal = useSyncExternalStore(editor.subscribeReveal, editor.revealSnapshot)
   useLayoutEffect(() => {
     if (!reveal) return
@@ -1881,7 +1924,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     : undefined
   const hidePanChrome = uiMode === 'sketch' && spaceHeld &&
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
-  const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
+  const liveTransformKind = ownedDrag
+    ? (ownedDrag.kind === 'move' ? (ownedDrag.moved ? 'move' : undefined) : ownedDrag.kind)
+    : activeTransformKind ?? undefined
+  const sketchMoveHideChrome = uiMode === 'sketch' && liveTransformKind === 'move'
+  const sketchRotateHideHandles = uiMode === 'sketch' && liveTransformKind === 'rotate'
+  const showSelectionChrome = !hideSelection && !hidePanChrome && !sketchMoveHideChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
@@ -1893,7 +1941,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
   const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
-  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
+  const showRotationOrigin = !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
+  const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
@@ -1905,9 +1954,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
-    directMeasurement, zoom, uiMode, activeGesture, alignmentReference: state.alignmentReference,
+    directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,state.alignmentReference])
+    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -2574,6 +2623,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.escape)
         if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
         drag.current = null
+        setActiveTransformKind(null)
         setPanning(false)
         setRubber(null)
         clearMoveGuides()
@@ -3624,6 +3674,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     // Pointer capture retargets the pointer to the host, so the handle's own
     // SVG cursor stops applying. Keep the grabbed direction on the host.
     if (dragKind === 'rotate' || dragKind === 'resize' || dragKind === 'scale') {
+      setActiveTransformKind(dragKind)
       const grabbed = handle ?? 0
       const cursor = dragKind === 'rotate' ? transformHandles[grabbed]?.rotateCursor
         : grabbed >= 4 ? transformHandles[grabbed - 4]?.edgeCursor : transformHandles[grabbed]?.resizeCursor
@@ -3654,6 +3705,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           vertex: '移动矢量节点',
           handle: '调整贝塞尔曲线',
         }[dragKind as 'move'],
+        dragKind === 'move' ? drag.current.originSelection : undefined,
       )
     if (vertex) editor.set({ editingVertex: vertex, editingVertices:drag.current?.vertices||[vertex] })
   }
@@ -3722,14 +3774,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     for (const id of d.ids) {
       const parent = d.parentMatrices?.[id] || worldMatrix(editor.state.doc, parents.get(id)!, parents)
       try {
-        textById[id] = formatFigmaAngle(figmaRotationDegrees(multiply(inverse(parent), multiply(transform, d.matrices[id]))))
+        textById[id] = formatFigmaAngle(panelRotationDegrees(multiply(inverse(parent), multiply(transform, d.matrices[id])), uiMode))
       } catch { /* A singular parent keeps the previous readout. */ }
     }
     const values = Object.values(textById)
     const shared = values.length > 0 && values.every(value => value === values[0]) ? Number(values[0]) : undefined
-    // selectionRotation's fallback degrees are the opposite sign of the Mac field.
-    // #18 already reports the local clockwise angle. Do not negate it: after
-    // that change, figmaRotationDegrees and rotationDegrees share a sign.
     d.rotationDegrees = shared ?? d.rotationDegrees
     editor.setLiveRotation({ session: d.session, page: d.page, documentId: editor.state.doc.id, textById })
   }
@@ -3749,13 +3798,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     editor.setLiveGeometry({ session: d.session, page: d.page, documentId: editor.state.doc.id, patches: values })
   }
   function ensureGuideIndex(d: Drag) {
-    const spacing = uiMode === 'figma' && d.kind === 'move'
+    const spacing = d.kind === 'move'
+    const peerOnly = uiMode === 'sketch'
     if (!guideIndex.current || guideIndex.current.drag !== d ||
         guideIndex.current.rulers !== editor.state.rulers || guideIndex.current.ids !== d.ids ||
-        guideIndex.current.spacing !== spacing) {
+        guideIndex.current.spacing !== spacing || guideIndex.current.peerOnly !== peerOnly) {
       releaseGuideIndex()
       const targetEntries = d.sourceEntries || entries, targetDocument = d.sourceDocument || editor.state.doc
-      const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(targetEntries, d.ids, d.originalIds, spacing)
+      const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(targetEntries, d.ids, d.originalIds, spacing, peerOnly)
+      const dimensionTargets = peerOnly ? [...siblings] : undefined
       if (editor.state.rulers) {
         for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
           if (excluded.has(guide.owner)) continue
@@ -3764,7 +3815,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         }
       }
       guideIndex.current = {
-        drag: d, rulers: editor.state.rulers, ids: d.ids, spacing,
+        drag: d, rulers: editor.state.rulers, ids: d.ids, spacing, peerOnly, dimensionTargets,
         index: createSmartGuidesIndex(parent, siblings, spacingTargets),
       }
     }
@@ -3779,23 +3830,29 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     if (!editor.state.snap || e.ctrlKey || (!axisAligned && uiMode === 'sketch')) return unchanged
     const index = ensureGuideIndex(d)
     if (!index) return unchanged
+    const dimensionTargets = uiMode === 'sketch' && d.kind === 'resize' && axisAligned
+      ? guideIndex.current?.dimensionTargets
+      : undefined
     const snapped = resizeSnapEnd(args[0], args[1], args[2], args[3], args[4], args[5], args[6], 6 / d.view.zoom,
-      (moving, threshold) => index.snap(moving, threshold))
+      (moving, threshold) => index.snap(moving, threshold), dimensionTargets)
     if (!snapped.snapped.x && !snapped.snapped.y) return unchanged
     // An axis that met another object keeps that exact coordinate; the pixel
     // grid does not pull it away again.
     const showX = snapped.snapped.x, showY = snapped.snapped.y
     const final = resizeInBasis(args[0], args[1], args[2], snapped.end, args[4], args[5], args[6], false)
     const finalBounds = bounds(boxPoints(args[1]).map(point => apply(final, apply(args[0], point))))
+    const placed = placedSmartGuides({
+      dx: snapped.end.x - args[3].x, dy: snapped.end.y - args[3].y,
+      guides: snapped.guides, targetSpans: snapped.targetSpans,
+    }, finalBounds, { x: showX, y: showY })
     return {
       args: [args[0], args[1], args[2], snapped.end, args[4], args[5], args[6], args[7], {
         // A rotated world guide can depend on both local dimensions.
         x: axisAligned && !snapped.snapped.x, y: axisAligned && !snapped.snapped.y,
       }, args[9]],
-      guides: placedSmartGuides({
-        dx: snapped.end.x - args[3].x, dy: snapped.end.y - args[3].y,
-        guides: snapped.guides, targetSpans: snapped.targetSpans,
-      }, finalBounds, { x: showX, y: showY }),
+      guides: snapped.dimensions?.length
+        ? { ...placed, dimensions: snapped.dimensions.map(item => ({ ...item, box: finalBounds })) }
+        : placed,
     }
   }
   function gestureVisualMatrix(d: Drag, e: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean }, p: Point, screen: Point): {
@@ -3824,10 +3881,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         const local = localClockwiseAfter(owner, base, matrix)
         return local === null ? [] : [local]
       })
-      const degrees = samples.length === d.ids.length && samples.every(value => Math.abs(value - samples[0]) < 1e-4)
+      const cwDegrees = samples.length === d.ids.length && samples.every(value => Math.abs(value - samples[0]) < 1e-4)
         ? samples[0]
         : rotation.degrees
-      return { matrix, guides: {}, degrees }
+      return { matrix, guides: {}, degrees: panelRotationFromClockwise(cwDegrees, uiMode) }
     }
     if (d.kind === 'resize' || d.kind === 'scale') {
       const args = resizeArgs(d, e, p)
@@ -3859,7 +3916,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     return {
       matrix: translate(snapped.x, snapped.y),
       guides: placedSmartGuides(snapResult, { x: d.box.x + snapped.x, y: d.box.y + snapped.y, width: d.box.width, height: d.box.height },
-        { x: moveAxes.x && snapped.x === dx, y: moveAxes.y && snapped.y === dy }),
+        { x: moveAxes.x && snapped.x === dx, y: moveAxes.y && snapped.y === dy }, uiMode === 'sketch'),
       snapChanged: snapped.x !== dx || snapped.y !== dy || guidedX || guidedY,
       constraintEnabled: e.shiftKey,
       constraintChanged: !moveAxes.x && p.x !== d.start.x || !moveAxes.y && p.y !== d.start.y,
@@ -3951,7 +4008,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           width: host.current.clientWidth || size.width,
           height: host.current.clientHeight || size.height,
         },
-        corners: selectionCorners, drawSelection: true, selectionColor, ids: d.ids,
+        corners: selectionCorners, drawSelection: true, selectionColor,
+        sizeLabel: uiMode === 'figma' ? selectionSizeLabel(localSelection, selectionBox, selected[0]?.matrix) : undefined,
+        sizePillFill: selectionAccent,
+        ids: d.ids,
         onPaintError: () => { d.rotationSourceRejected = true },
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
@@ -3991,7 +4051,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         return false
       }
       const mounted = mountGroupDragPreview(host.current, {
-        plan, view: d.view, corners: selectionCorners, drawSelection: true, selectionColor, ids: d.ids,
+        plan, view: d.view, corners: selectionCorners, drawSelection: uiMode !== 'sketch', selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
           restoreGpuOverlays()
@@ -4065,7 +4125,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           const mounted = mountGestureFollow(host.current, {
             box: visible, view: d.view, corners: selectionCorners, hole: 'border',
             fixedCovers: plan.covers, clip: plan.clip, leaf: true, holdMs: followHoldMs,
-            drawSelection: true, selectionColor, ids: d.ids,
+            drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
             onDestroy: () => {
               if (gestureFollow.current === mounted) gestureFollow.current = null
               restoreGpuOverlays()
@@ -4084,7 +4144,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       const mounted = mountGestureFollow(host.current, {
         box: fitted, view:d.view, corners:selectionCorners,
         hole:d.followPlan.source.pages.find(page=>page.id===state.page)!.background,
-        drawSelection: true, selectionColor, ids: d.ids,
+        drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
           restoreGpuOverlays()
@@ -4473,7 +4533,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     let moveGuides: MoveGuides = {}
     if (d.kind !== 'move' && d.kind !== 'resize' && d.kind !== 'scale') clearMoveGuides()
     if (d.kind === 'move') {
-      d.moved = dragThresholdPassed(d.screen, pointerScreen, !!d.moved)
+      const wasMoved = !!d.moved
+      d.moved = dragThresholdPassed(d.screen, pointerScreen, wasMoved)
+      if (!wasMoved && d.moved) setActiveTransformKind('move')
       if (d.actionToken) actionTrace.sample(d.actionToken, { thresholdPassed: !!d.moved })
       if (!d.moved) return
       if (!d.cropFrame && duplicateMove !== !!d.duplicating) {
@@ -4553,7 +4615,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     }
     const patches = cropFrame && d.sourceDocument
       ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame]) : basePatches
-    if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale') {
+    if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {
       // K scale previews through the matrix on the canvas, but panels read the
       // baked root transform and factor-scaled box that the release will commit.
       let live = patches
@@ -4662,6 +4724,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     finishDragTrace(draft, ActionOutcome.cancelled, reason)
     if (draft.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
+    setActiveTransformKind(null)
     setPanning(false); setShapePreview(null); setHeldCreation(null); setRubber(null); clearMoveGuides()
     restoreCancelledMarqueeSelection(draft)
   }
@@ -4812,6 +4875,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     if(d.sourceTap && distance(release,d.screen)<=3)onSelectSourcePoint?.(screenToWorld(d.view,release))
     if (d.gestureCursor && host.current) host.current.style.cursor = ''
     drag.current = null
+    setActiveTransformKind(null)
     setPanning(false)
     if (host.current?.hasPointerCapture(e.pointerId))
       host.current.releasePointerCapture(e.pointerId)
@@ -5334,6 +5398,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.pointerCancel)
         if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
         drag.current = null
+        setActiveTransformKind(null)
         setPanning(false)
         setRubber(null)
         if (cancelledDraft?.kind === 'vertex' && !cancelledDraft.node && penRef.current?.closed) finishPen('select')
@@ -6272,7 +6337,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                   </g>
                 })
               })()}
-              {zoom <= 16 && chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
+              {zoom <= 16 && showSelectionChrome && chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
                 const geometric = heldRotationMembers?.[index] ?? chromeSelectionMembers[index].corners
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
@@ -6321,7 +6386,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                   event.stopPropagation()
                   start(event, 'resize', index)
                 }} />}
-              {zoom <= 16 && showTransformHandles&&origin.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
+              {zoom <= 16 && showRotationOrigin&&origin.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
                 data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
                 <g transform={`translate(${p.x} ${p.y}) scale(${1/zoom})`}>
@@ -6570,11 +6635,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                 }
                 return marks.length ? <g data-testid="material-handles">{marks}</g> : null
               })()}
-              {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent" chipFill={selectionAccent}
-                x={chromeSelectionBox.x + chromeSelectionBox.width / 2}
-                y={chromeSelectionBox.y + chromeSelectionBox.height + 21 / zoom}
-                text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeSelectionBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
-                size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />}
+              {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && (() => {
+                const pill = uiMode === 'figma'
+                  ? selectionSizePillLayout(spatialOutline ?? drawnCorners, chromeSelectionBox)
+                  : { anchor: { x: chromeSelectionBox.x + chromeSelectionBox.width / 2, y: chromeSelectionBox.y + chromeSelectionBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
+                return <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent" chipFill={selectionAccent}
+                  x={pill.anchor.x}
+                  y={pill.anchor.y + pill.offsetY / zoom}
+                  rotateOrigin={pill.angle !== 0 ? pill.anchor : undefined}
+                  rotateDeg={pill.angle !== 0 ? pill.angle : undefined}
+                  text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeSelectionBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
+                  size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />
+              })()}
               {(() => {
                 const live = drag.current
                 if (!live || live.kind !== 'parameter' || !live.sampledMovement || !live.node || !cursorPoint.current) return null
@@ -6609,7 +6681,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
               data-selection-readonly={selectionFeedback.readOnly}
               data-selection-locked={selectionFeedback.locked || undefined}
               data-selection-count={chromeSelected.length}>
-              {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
+              {showSelectionChrome && chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
                 const geometric = heldRotationMembers?.[index] ?? chromeSelectionMembers[index].corners
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
@@ -6677,7 +6749,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                   event.stopPropagation()
                   start(event, 'resize', index)
                 }} />}
-              {showTransformHandles&&origin.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
+              {showRotationOrigin&&origin.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
                 data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
                 <g transform={`translate(${p.x} ${p.y})`}>
@@ -6943,7 +7015,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
             return <path key={axis} data-testid="canvas-alignment-guide" data-axis={axis} data-position={guide.position}
               d={d} fill={ALIGNMENT_GUIDE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
           })}
-          {guides.gaps && <MoveGapGuides gaps={guides.gaps} zoom={zoom} crisp={uiMode === 'figma'} />}
+          {guides.gaps && <MoveGapGuides gaps={guides.gaps} zoom={zoom} crisp={uiMode === 'figma'} color={uiMode === 'sketch' ? ALIGNMENT_GUIDE : SPACING_RED} />}
+          {guides.distances && <MoveDistanceGuides distances={guides.distances} zoom={zoom} crisp={uiMode === 'figma'} color={ALIGNMENT_GUIDE} />}
+          {guides.dimensions && <ResizeDimensionGuides dimensions={guides.dimensions} zoom={zoom} crisp={uiMode === 'figma'} color={ALIGNMENT_GUIDE} />}
           {pen && (
             <g
               transform={pen.id ? matrixString(worldMatrix(state.doc, pen.id)) : undefined}

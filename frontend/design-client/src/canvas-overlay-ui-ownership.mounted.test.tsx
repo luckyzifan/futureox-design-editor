@@ -273,7 +273,7 @@ test('switching presentation presets updates selected rectangles and retires the
   }
 })
 
-test('Sketch move drag preserves chromeHoldIdentity across resting size-badge toggle while resize releases GPU outline ownership', async () => {
+test('Sketch move drag hides selection outline and size pill while resize shows both and preserves chromeHoldIdentity across resting size-badge toggle', async () => {
   const { interfacePreference } = await import('./interface-preference')
   const previous = interfacePreference.getSnapshot().uiMode
   const board = node('frame', 20, 20, 40, 40)
@@ -287,25 +287,31 @@ test('Sketch move drag preserves chromeHoldIdentity across resting size-badge to
     expect(mount.querySelector('[data-testid="canvas-selection-size"]')).toBeNull()
     expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('0')
 
-    // Starting and moving a drag in Sketch shows the live size pill (honoring
-    // Sketch move semantics) while keeping chromeHoldIdentity invariant so
-    // ResidentCompositeSurface's holdMove retains stationary GPU artboard titles.
+    // Sketch move drag hides selection outline, handles, and W×H size pill (#2784)
+    // while keeping stationary GPU artboard titles intact.
     await act(async () => pointer('pointerdown', 120, 120))
     await act(async () => pointer('pointermove', 160, 140))
     await flushFrames()
-    expect(mount.querySelector('[data-testid="canvas-selection-size"]')).not.toBeNull()
+    expect(mount.querySelector('[data-testid="canvas-selection-outline"]')).toBeNull()
+    expect(mount.querySelector('[data-testid="canvas-selection-size"]')).toBeNull()
+    expect(boundary.props.overlay.commands.selection).toBeUndefined()
+    expect(boundary.props.overlay.commands.labels.some((label: { kind?: string }) => label.kind === 'frame-title')).toBe(true)
     expect(boundary.props.overlay.uiIdentity).not.toBe(before.uiIdentity)
-    expect(boundary.props.overlay.chromeHoldIdentity).toBe(before.chromeHoldIdentity)
     await act(async () => pointer('pointercancel', 160, 140))
 
-    // Starting and moving a resize drag releases stale gpuSelectionOwnsOutline so DOM box tracks live resize.
+    // Starting a resize drag toggles the resting size badge while keeping
+    // chromeHoldIdentity invariant at the same dimensions, and moving to a new
+    // size releases stale gpuSelectionOwnsOutline so DOM tracks live resize.
     await present(before)
     const handle = mount.querySelector('[data-testid="resize-2"]')!
     await act(async () => pointer('pointerdown', 240, 240, {}, handle))
+    expect(boundary.props.overlay.uiIdentity).not.toBe(before.uiIdentity)
+    expect(boundary.props.overlay.chromeHoldIdentity).toBe(before.chromeHoldIdentity)
     await act(async () => pointer('pointermove', 280, 280))
     await flushFrames()
     expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('1')
     expect(mount.querySelector('[data-testid="canvas-selection-size"]')).not.toBeNull()
+    expect(boundary.props.overlay.chromeHoldIdentity).not.toBe(before.chromeHoldIdentity)
     await act(async () => pointer('pointercancel', 280, 280))
   } finally {
     await act(async () => { interfacePreference.set({ uiMode: previous }) })

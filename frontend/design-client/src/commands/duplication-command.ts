@@ -34,14 +34,23 @@ export function sketchCopyName(name: string, suffix: string) {
   const next = match ? (Number.isSafeInteger(number) && number > 0 ? number + 1 : 2) : 1
   return (next === 1 ? `${stem}${suffix}` : `${stem}${suffix} ${next}`).slice(0, 200)
 }
-/** A nested ordinary layer duplicates on its source coordinates. Frames,
- * sections, groups, symbols, instances and page-level roots keep the existing
- * +10,+10 default; the issue only establishes that nested ordinary layer rule. */
-export function sketchNestedOrdinary(doc: DesignDocument, id: string, parents: ParentMap) {
-  const node = doc.nodes[id], parentId = parents.get(id)
-  if (!node || !parentId || !doc.nodes[parentId]) return false
+/** An ordinary non-container, non-component layer. */
+function isOrdinaryLayer(node: DesignNode | undefined): boolean {
+  if (!node) return false
   if (node.kind === 'frame' || node.kind === 'section' || node.kind === 'group' || node.kind === 'slice') return false
   return !node.instance && !node.component && !node.componentSet && !node.instanceOrigin
+}
+/** A nested ordinary layer duplicates on its source coordinates in Sketch.
+ * Frames, sections, groups, symbols and instances keep the +10,+10 default. */
+export function sketchNestedOrdinary(doc: DesignDocument, id: string, parents: ParentMap) {
+  const parentId = parents.get(id)
+  if (!parentId || !doc.nodes[parentId]) return false
+  return isOrdinaryLayer(doc.nodes[id])
+}
+/** A page-root ordinary layer duplicates in place on its first ⌘D in both
+ * Sketch 2026.4.2 and Figma 126.13.5 (#2791). */
+export function topLevelOrdinary(doc: DesignDocument, id: string, index: { parents: ParentMap; pageId: string }) {
+  return index.parents.get(id) === index.pageId && isOrdinaryLayer(doc.nodes[id])
 }
 export interface DuplicationPlan {
   content: GraphCopy
@@ -118,6 +127,8 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   // selection stops at the first miss and keeps translate(10, 10).
   const rightDuplicate = state.canvas === 'figma' && intent.kind === 'default' && !repeat
     && index.ids.every(id => figmaRightDuplicate(doc, id, index))
+  const inPlaceTopLevel = intent.kind === 'default' && !repeat
+    && index.ids.every(id => topLevelOrdinary(doc, id, index))
   const figmaDefault = state.canvas === 'figma' && intent.kind === 'default'
   const sketchCopies = state.canvas === 'ordinary' && intent.kind === 'default'
   const copySuffix = state.copySuffix ?? '备份'
@@ -127,7 +138,7 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
     const delta = intent.kind === 'world-offset' ? translate(intent.x, intent.y) : repeat
       ? supportedRepeatDelta(worldMatrix(doc, id, index.parents), repeat.reference.get(id)!)
       : frameShift !== null ? translate(frameShift, 0)
-      : sketchCopies && sketchNestedOrdinary(doc, id, index.parents) ? identity()
+      : inPlaceTopLevel || (sketchCopies && sketchNestedOrdinary(doc, id, index.parents)) ? identity()
       : translate(10, 10)
     if (!delta || !finite(delta)) throw new SelectionCommandError('unsupported_duplicate_transform', 'Duplicate repeat supports finite translation and rotation only')
     transforms.set(id, delta)

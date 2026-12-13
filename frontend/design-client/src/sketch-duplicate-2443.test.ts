@@ -70,7 +70,7 @@ test('consecutive Sketch duplicates keep coordinates and advance the backup numb
   expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('Panel备份 3')
 })
 
-test('Sketch keeps +10,+10 for top-level ordinary layers and nested frames', () => {
+test('Sketch keeps +10,+10 for nested frames while first ⌘D on top-level ordinary layers duplicates in place', () => {
   sketch()
   const { editor, panel, nestedFrame } = fixture()
   editor.select([nestedFrame.id])
@@ -91,8 +91,9 @@ test('Sketch keeps +10,+10 for top-level ordinary layers and nested frames', () 
   editor.select([top.id])
   editor.duplicate()
   const topCopy = editor.state.doc.nodes[editor.state.selection[0]]
-  expect(topCopy.transform[4]).toBe(top.transform[4] + 10)
-  expect(topCopy.transform[5]).toBe(top.transform[5] + 10)
+  expect(topCopy.name).toBe('Shape备份')
+  expect(topCopy.transform[4]).toBe(top.transform[4])
+  expect(topCopy.transform[5]).toBe(top.transform[5])
   // The panel is still untouched by the rule change.
   expect(panel.transform[4]).toBe(16)
 })

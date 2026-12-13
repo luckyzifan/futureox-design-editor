@@ -53,7 +53,7 @@ export type DesktopStatus = {
   /** The canvas has edits that were not written back to `sourceName`. */
   sourceDirty?: boolean
 }
-type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory'>>
+type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
 // completion. A reported full disk, read-only/write failure, or failed upgrade
@@ -1562,6 +1562,9 @@ export class DesktopSession {
         ? this.editor.load(document, preserveView, true, restoreHistory)
         : this.editor.load(document, preserveView, false, restoreHistory))) return false
     } finally { this.suppressObservation = false }
+    if (!preserveView && this.editor.preservedViewSession !== this.editor.sessionGeneration) {
+      this.editor.requestInitialFit?.()
+    }
     // Editor.load publishes synchronously. A listener may edit even the same
     // root object or start another load while normal observation is suppressed.
     // Ownership alone cannot prove that the adopted bytes are still current.

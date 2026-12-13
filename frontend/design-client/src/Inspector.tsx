@@ -44,7 +44,7 @@ import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize } from './text'
 import { selectionParentBounds, rotateNode, rotateNodeAroundWorld, selectionLocalBounds } from './canvas-view'
 import { formatAngleDegrees } from './selection-handles'
-import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } from './rotation-field'
+import { figmaRotationDegrees, nodeDegreesForPanelAngle, panelRotationDegrees, type LiveRotation } from './rotation-field'
 import { selectionPivotWorld } from './selection-pivot'
 import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
@@ -315,7 +315,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     && /^#[0-9a-f]{6}$/i.test(visibleFills[0].color) ? visibleFills[0] : undefined
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
-  const angle = liveText !== undefined ? Number(liveText) : figmaRotationDegrees(n.transform),
+  const angle = liveText !== undefined ? Number(liveText) : panelRotationDegrees(n.transform, uiMode),
     position = selectionParentBounds(geometryDocument, n.id)
   // A visible custom rotation origin owns every angle edit of this selection.
   const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
@@ -395,8 +395,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
     onChange={v => update(node => anglePivot
-      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForFigmaAngle(v), anglePivot, parents)
-      : rotateNode(node, nodeDegreesForFigmaAngle(v), selectionLocalBounds(editor.state.doc, node.id)))} />
+      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(v, uiMode), anglePivot, parents)
+      : rotateNode(node, nodeDegreesForPanelAngle(v, uiMode), selectionLocalBounds(editor.state.doc, node.id)))} />
   const dimensionField = (field: 'width' | 'height') => {
     const label = field === 'width' ? 'W' : 'H', value = selectionMetric(liveNode, field, geometryDocument, units)
     if (uiMode === 'figma' && n.kind === 'text' && n.sizing?.[field] === 'hug') return <CalculatedDimension label={label} value={value} />

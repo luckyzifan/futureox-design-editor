@@ -6,7 +6,7 @@ import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
-import { applyDuplication, prepareDuplication, sketchNestedOrdinary, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, sketchNestedOrdinary, topLevelOrdinary, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -348,7 +348,7 @@ export type CommittedEditReceipt = Readonly<{
 type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
 type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection; splitLayers?: string[] }
 type History = { doc: DesignDocument; page: string; selection: string[]; label: string
-  pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[] }
+  undoSelection?: string[]; pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[] }
 type HistoryEntry = Omit<History, 'doc'>
 type CanvasMoveIntent = {
   ids: string[]
@@ -402,6 +402,14 @@ export class Editor {
   pointerLocation:Point|null=null
   pointerScreen:Point|null=null
   preservedViewSession=-1
+  /** Host-owned initial viewport fit request for newly opened/imported files.
+   * Never persisted or inferred from document contents. */
+  initialFitSession=-1
+  requestInitialFit(session = this.sessionGeneration) {
+    if (this.preservedViewSession === session) return
+    const { x, y, zoom } = this.state.view
+    if (x === 40 && y === 40 && zoom === 1) this.initialFitSession = session
+  }
   state: EditorState
   private listeners = new Set<() => void>()
   private revealListeners = new Set<() => void>()
@@ -912,7 +920,10 @@ export class Editor {
     if (next.doc !== this.state.doc || next.version !== this.state.version)
       forgetPreparedDocumentEncoding(this.state.doc)
     this.state = next
-    if (patch.view !== undefined) this.commandView = cameraCommand ? next.view : undefined
+    if (patch.view !== undefined) {
+      this.commandView = cameraCommand ? next.view : undefined
+      if (!(next.view.x === 40 && next.view.y === 40 && next.view.zoom === 1)) this.initialFitSession = -1
+    }
     const nextScope = this.currentPageViewsScope(next.doc.id)
     if (nextScope !== this.pageViewsScope) {
       this.pageViews.clear()
@@ -1094,7 +1105,7 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: h.page, selection: h.selection, label: h.label, pointEdit: h.pointEdit,
+    this.undoStack.push({ page: h.page, selection: h.undoSelection ?? h.selection, label: h.label, pointEdit: h.pointEdit,
       afterPage: this.state.page, afterSelection: [...this.state.selection] })
     this.undoStack = this.undoStack.slice(-result.undoDepth)
     this.redoStack = []
@@ -1649,10 +1660,11 @@ export class Editor {
     this.lastPreviewTiming = { prepareMs: published - previewStarted, layoutMs: 0, publishMs: performance.now() - published }
     return true
   }
-  begin(label: string) {
+  begin(label: string, undoSelection?: readonly string[]) {
     if (!this.settleOwnedPropertyPreview('edit')) return
     if (!this.transaction) {
       const history = this.history(label)
+      if (undoSelection !== undefined) history.undoSelection = [...undoSelection]
       this.diagnosticOperation = this.operationDiagnostics.begin(this.sessionGeneration, this.state.version, gestureCategory(label), this.state.selection.length)
       this.transaction = history
     }
@@ -2024,6 +2036,7 @@ export class Editor {
     const adoptedSession = this.sessionEpoch, adoptedVersion = this.state.version + 1
     if (this.revealRequest) this.consumeReveal(this.revealRequest.nonce)
     this.preservedViewSession=(preserveView || saved || tabView)?this.sessionEpoch:-1
+    this.initialFitSession=-1
     this.geometryJob?.cancel()
     // Cache the leaving tab's graph history. A shared Editor serves every
     // workspace tab, so clearing here made a tab switch permanently discard
@@ -4055,8 +4068,9 @@ export class Editor {
       const plan = prepareDuplication(base, this.state.selection, { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: this.duplicationRepeat(),
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份' })
+      const parents = this.parentMap(base)
       const clearUndoSelection = sketch && (!behindSource ||
-        plan.content.roots.every(id => sketchNestedOrdinary(base, id, this.parentMap(base))))
+        plan.content.roots.every(id => sketchNestedOrdinary(base, id, parents) || topLevelOrdinary(base, id, { parents, pageId: plan.pageId })))
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
       const result = this.change(behindSource ? '在原图层后面创建副本' : '创建副本', draft => {
@@ -4692,6 +4706,8 @@ export class Editor {
     this.editListeners.clear()
     this.liveRotation = null
     this.liveRotationListeners.clear()
+    this.liveGeometry = null
+    this.liveGeometryListeners.clear()
     this.liveArrangement = null
     this.liveArrangementListeners.clear()
     this.selectionPivot = null

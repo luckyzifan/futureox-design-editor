@@ -1350,7 +1350,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               editor.preservedViewSession = editor.sessionGeneration
               editor.set({ page: preview.pageId, view: preview.view })
             }
-            else setStartupPreview(undefined)
+            else {
+              setStartupPreview(undefined)
+              editor.requestInitialFit?.()
+            }
             saver.open(record, editor.state.version)
           }
         }
@@ -1489,6 +1492,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         throw new Error('打开期间内容已变化，当前修改已保留；请重试')
       // Only publish a new editing session after validation and durable storage.
       if (!editor.load(prepared)) return false
+      editor.requestInitialFit?.()
       expectedSession = editor.sessionGeneration
       saver.open(next, editor.state.version)
       await localSelect(document.id)

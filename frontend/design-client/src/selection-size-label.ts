@@ -1,4 +1,4 @@
-import type { Bounds, Matrix } from './model'
+import type { Bounds, Matrix, Point } from './model'
 
 // Display-only formatting for the on-canvas W×H chip. Two decimal places match
 // the selection chip in Figma and drop float noise such as 20.6079998016.
@@ -15,4 +15,69 @@ export function selectionSizeLabel(local: Pick<Bounds, 'width'|'height'> | null,
   const width = local ? local.width * (basis ? Math.hypot(basis[0],basis[1]) : 1) : aggregate.width
   const height = local ? local.height * (basis ? Math.hypot(basis[2],basis[3]) : 1) : aggregate.height
   return `${formatLogicalDimension(width)} × ${formatLogicalDimension(height)}`
+}
+
+export type SelectionSizePillLayout = {
+  /** World-space midpoint of the chosen bottom-facing edge. */
+  anchor: Point
+  /** Right-handed unit screen basis `[ux, uy, nx, ny]` (det = +1) where `u`
+   * runs left-to-right along the edge and `n` points strictly outward. */
+  basis: [number, number, number, number]
+  /** Upright SVG rotation in degrees (`atan2(uy, ux) * 180 / PI`). */
+  angle: number
+  /** Outward clearance from edge midpoint to text baseline (CSS px). */
+  offsetY: number
+}
+
+/** Place the Figma W × H size pill cleanly outside the most downward-facing
+ * screen edge of the selection quad, tilted along that edge and always upright. */
+export function selectionSizePillLayout(
+  corners: readonly Point[],
+  fallbackBox: Pick<Bounds, 'x' | 'y' | 'width' | 'height'>,
+  offsetY = 21,
+): SelectionSizePillLayout {
+  const fallback: SelectionSizePillLayout = {
+    anchor: { x: fallbackBox.x + fallbackBox.width / 2, y: fallbackBox.y + fallbackBox.height },
+    basis: [1, 0, 0, 1],
+    angle: 0,
+    offsetY,
+  }
+  if (corners.length < 3 || corners.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return fallback
+  let cx = 0, cy = 0
+  for (const point of corners) { cx += point.x; cy += point.y }
+  cx /= corners.length; cy /= corners.length
+  let best: { mid: Point; nx: number; ny: number; index: number } | undefined
+  for (let i = 0; i < corners.length; i++) {
+    const a = corners[i], b = corners[(i + 1) % corners.length]
+    const ex = b.x - a.x, ey = b.y - a.y
+    const len = Math.hypot(ex, ey)
+    if (!(len > 1e-6)) continue
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+    const tx = ex / len, ty = ey / len
+    let nx = -ty, ny = tx
+    const outDot = (mid.x - cx) * nx + (mid.y - cy) * ny
+    if (outDot < -1e-9 || (Math.abs(outDot) <= 1e-9 && (ny < 0 || (Math.abs(ny) <= 1e-9 && nx < 0)))) {
+      nx = -nx
+      ny = -ny
+    }
+    const better = !best ||
+      ny > best.ny + 1e-6 ||
+      (Math.abs(ny - best.ny) <= 1e-6 && (
+        mid.y > best.mid.y + 1e-6 ||
+        (Math.abs(mid.y - best.mid.y) <= 1e-6 && i === 2 && best.index !== 2)
+      ))
+    if (better) best = { mid, nx, ny, index: i }
+  }
+  if (!best) return fallback
+  const ux = best.ny, uy = -best.nx
+  const rawAngle = (Math.atan2(uy, ux) * 180) / Math.PI
+  if (Math.abs(rawAngle) < 1e-4) {
+    return { anchor: best.mid, basis: [1, 0, 0, 1], angle: 0, offsetY }
+  }
+  return {
+    anchor: best.mid,
+    basis: [ux, uy, best.nx, best.ny],
+    angle: rawAngle,
+    offsetY,
+  }
 }
