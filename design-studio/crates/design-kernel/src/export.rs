@@ -1395,8 +1395,6 @@ mod backdrop_budget_tests {
             page_id: "p".into(),
             width: 64,
             height: 64,
-            pdf_media_width: None,
-            pdf_media_height: None,
             view: View {
                 x: 0.,
                 y: 0.,

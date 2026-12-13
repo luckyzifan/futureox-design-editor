@@ -1686,8 +1686,6 @@ mod assemble_tiles_tests {
             page_id: "p".into(),
             width,
             height,
-            pdf_media_width: None,
-            pdf_media_height: None,
             view,
             transparent: false,
             grid: false,

@@ -242,8 +242,6 @@ fn render_rounded(node: &Node) -> Vec<u8> {
             page_id: "p".into(),
             width: 106,
             height: 109,
-            pdf_media_width: None,
-            pdf_media_height: None,
             view: crate::View {
                 x: 0.,
                 y: 0.,

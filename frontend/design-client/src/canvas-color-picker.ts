@@ -8,7 +8,7 @@ import { commitPendingEdits } from './pending-edits'
 import { desktopBridge } from './desktop'
 import { clearWholeTextRunColor } from './text'
 import { eyedropperReadout, formatPickerColor, parsePickerColor, type ColorNotation } from './color-field'
-import { rememberedGradientStop, rememberedPaintChannel, type GradientStopContext, type PaintChannel } from './eyedropper-target'
+import { rememberedGradientStop, rememberedPaintChannel, sampledPaintChannel, type GradientStopContext, type PaintChannel } from './eyedropper-target'
 import { interfacePreference } from './interface-preference'
 import { recentColorsStore } from './recent-colors'
 
@@ -537,7 +537,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
             if (pending.has(editor)) acceptCanvasColor(editor, picked)
             else {
               const ids = editor.topSelection()
-              const channel = rememberedPaintChannel(editor)
+              const channel = sampledPaintChannel(editor, event.shiftKey)
               const stopContext = rememberedGradientStop(editor)
               if (ids.length) {
                 editor.updateProperties(ids, n => applySampledColorToNode(n, picked, channel, stopContext), '屏幕取色')
@@ -577,7 +577,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         return
       }
       const ids = editor.topSelection()
-      const channel = rememberedPaintChannel(editor)
+      const channel = sampledPaintChannel(editor, event.shiftKey)
       const stopContext = rememberedGradientStop(editor)
       const session = editor.sessionGeneration
       const page = editor.state.page

@@ -1711,8 +1711,27 @@ pub(super) fn import_sketch_source_parts_inner(
 }
 
 pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
+    for node in document.nodes.values_mut() {
+        if let Some(raw) = node.bindings.remove("sketchDataRaw") {
+            node.sketch_data = Some(Box::new(
+                serde_json::from_str::<crate::sketch_data::Binding>(&raw)
+                    .map_err(|e| Error::MalformedJson(e.to_string()))?,
+            ));
+        }
+    }
     let stale_override_warnings = admit_sketch_symbols(&mut document)?;
     let mut warnings = std::collections::BTreeSet::new();
+    // Sketch Data bindings and datasets are kernel resources introduced with
+    // schema 38. A plain Sketch archive that carries our userInfo extension
+    // must admit at that version, never lower.
+    if document
+        .design_system
+        .as_ref()
+        .is_some_and(|system| !system.sketch_datasets.is_empty())
+        || document.nodes.values().any(|node| node.sketch_data.is_some())
+    {
+        document.schema_version = document.schema_version.max(38);
+    }
     if promote_extended_srgb_color_management(&mut document) {
         warnings.insert(extended_fills::NOTICE.to_owned());
     }

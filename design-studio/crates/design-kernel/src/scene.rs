@@ -1475,18 +1475,23 @@ impl Node {
             .filter(move |paint| !omit_all && paint.id != crate::interop::SKETCH_INSTANCE_TINT)
     }
     pub(crate) fn tint_paint(&self) -> Option<&Paint> {
-        if self.is_plain_group_tint_host() {
-            self.fills
-                .iter()
-                .find(|paint| paint.visible && paint.kind == "solid" && paint.opacity > 0.)
-        } else {
-            self.fills.iter().find(|paint| {
-                paint.id == crate::interop::SKETCH_INSTANCE_TINT
-                    && paint.visible
-                    && paint.kind == "solid"
-                    && paint.opacity > 0.
-            })
-        }
+        self.tint_paints().next()
+    }
+    /// Every enabled Tint in fill order. Sketch stacks up to 16 group tints and
+    /// each one recolours the subtree; keeping only the first silently dropped
+    /// the rest.
+    pub(crate) fn tint_paints(&self) -> impl Iterator<Item = &Paint> {
+        let instance = !self.is_plain_group_tint_host();
+        self.fills.iter().filter(move |paint| {
+            paint.visible
+                && paint.kind == "solid"
+                && paint.opacity > 0.
+                && if instance {
+                    paint.id == crate::interop::SKETCH_INSTANCE_TINT
+                } else {
+                    true
+                }
+        })
     }
     /// Uniform fill alpha for outer-shadow silhouette recovery and interior
     /// knockout. Preserves `shadow_paint_alpha()` verbatim for Sketch shadows

@@ -1235,6 +1235,10 @@ pub struct GpuNode {
     pub texture_replay: Option<crate::texture_replay::Replay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tint: Option<GpuPaint>,
+    /// Every enabled Sketch group/instance tint in fill order. `tint` keeps the
+    /// first entry for older packet readers.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub tints: Vec<GpuPaint>,
     pub fill: GpuPath,
     pub fills: Vec<GpuPaint>,
     pub strokes: Vec<GpuStroke>,
@@ -2871,6 +2875,19 @@ impl Compiler<'_> {
             }
         }
         let packet_children=if source_filter_field.as_ref().is_some_and(|f|f.gaussian&&!f.group_roots.is_empty()){vec![]}else{n.render_children().to_vec()};
+        let tints = n
+            .tint_paints()
+            .map(|paint| {
+                GpuPaint::new(
+                    paint,
+                    inverse,
+                    [n.width, n.height],
+                    rect,
+                    rgba8 && self.profile.is_export(),
+                    self.doc.color_management,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let opaque_coverage = opaque_interior(n, matrix, extent);
         self.compiled_order.push(id.to_owned());
         let sketch_gradient = self.profile == crate::fidelity::RasterProfile::Analytic && !geometric
@@ -2962,19 +2979,8 @@ impl Compiler<'_> {
                 } else {
                     None
                 },
-                tint: n
-                    .tint_paint()
-                    .map(|p| {
-                        GpuPaint::new(
-                            p,
-                            inverse,
-                            [n.width, n.height],
-                            rect,
-                            rgba8 && self.profile.is_export(),
-                            self.doc.color_management,
-                        )
-                    })
-                    .transpose()?,
+                tint: tints.first().cloned(),
+                tints,
                 fill,
                 fills: n
                     .background_fills()

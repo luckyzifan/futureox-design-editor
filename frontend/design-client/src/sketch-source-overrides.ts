@@ -116,6 +116,27 @@ export function writeSketchSourceOverrides(document: DesignDocument, source: Des
   setSketchNodeBinding(document, source, binding, JSON.stringify(entries))
 }
 
+/** Native override field names (`stringValue`, `image`, ...) disabled for a
+ * source-layer path. Direct canvas/inspector edits use this to honour
+ * `canOverride: false` instead of only the property API. */
+export function sketchSourceDisabledFields(
+  document: DesignDocument,
+  source: DesignNode,
+  sourceNodeId: string,
+): Set<string> {
+  const resolve = addresses(document)
+  const inventory = sketchSourceOverrideInventory(document, source)
+  const disabled = new Set<string>()
+  for (const row of inventory?.rows ?? []) {
+    if (row.enabled) continue
+    if (resolve(source, row.targetKey)?.node.id === sourceNodeId) disabled.add(row.field)
+  }
+  if (!inventory && readSketchNodeBinding(document, source, binding) !== undefined) {
+    for (const field of ['stringValue', 'image', 'symbolID', 'isVisible']) disabled.add(field)
+  }
+  return disabled
+}
+
 export function sketchSourcePropertyFilter(document: DesignDocument, source: DesignNode) {
   const inventory = sketchSourceOverrideInventory(document, source)
   if (!inventory && readSketchNodeBinding(document, source, binding) !== undefined) return () => false

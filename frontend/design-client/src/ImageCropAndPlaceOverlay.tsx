@@ -228,17 +228,35 @@ export function InteractiveCropBar({
   locale,
   onApply,
   onCancel,
+  onRotate,
+  onFlip,
 }: {
   box: Bounds
   locale: 'zh-CN' | 'en'
   onApply: () => void
   onCancel: () => void
+  /** Quarter turns and mirrors are applied to the image placement, not the
+   * crop frame, so the frame and its Apply/Cancel session stay unchanged. */
+  onRotate?: (clockwise: boolean) => void
+  onFlip?: (axis: 'horizontal' | 'vertical') => void
 }) {
   const en = locale === 'en'
   return (
     <div className="interactive-crop-bar" data-testid="interactive-crop-bar" role="region" aria-label={en ? 'Image crop controls' : '图片裁剪控制'}
       onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <span>{en ? `Crop ${Math.round(box.width)} × ${Math.round(box.height)}` : `裁剪 ${Math.round(box.width)} × ${Math.round(box.height)}`}</span>
+      <button type="button" data-testid="crop-rotate-left" aria-label={en ? 'Rotate image 90° counterclockwise' : '逆时针旋转图片 90°'}
+        title={en ? 'Rotate 90° counterclockwise' : '逆时针旋转 90°'} disabled={!onRotate}
+        onClick={() => onRotate?.(false)}>⟲</button>
+      <button type="button" data-testid="crop-rotate-right" aria-label={en ? 'Rotate image 90° clockwise' : '顺时针旋转图片 90°'}
+        title={en ? 'Rotate 90° clockwise' : '顺时针旋转 90°'} disabled={!onRotate}
+        onClick={() => onRotate?.(true)}>⟳</button>
+      <button type="button" data-testid="crop-flip-horizontal" aria-label={en ? 'Flip image horizontally' : '水平翻转图片'}
+        title={en ? 'Flip horizontally' : '水平翻转'} disabled={!onFlip}
+        onClick={() => onFlip?.('horizontal')}>⇋</button>
+      <button type="button" data-testid="crop-flip-vertical" aria-label={en ? 'Flip image vertically' : '垂直翻转图片'}
+        title={en ? 'Flip vertically' : '垂直翻转'} disabled={!onFlip}
+        onClick={() => onFlip?.('vertical')}>⇅</button>
       <button type="button" className="crop-apply-btn" onClick={onApply}>{en ? 'Apply' : '应用裁剪'}</button>
       <button type="button" onClick={onCancel}>{en ? 'Cancel' : '取消'}</button>
     </div>

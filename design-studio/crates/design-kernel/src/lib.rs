@@ -3388,14 +3388,16 @@ mod wasm {
         pub fn export_pdf_vector(&mut self, options: &str) -> Result<Vec<u8>, JsValue> {
             #[cfg(feature = "pdf-interop")]
             {
-                let value = serde_json::from_str(options)
+                let value: serde_json::Value = serde_json::from_str(options)
                     .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+                let pdf_media_width = value.get("pdfMediaWidth").and_then(serde_json::Value::as_f64);
+                let pdf_media_height = value.get("pdfMediaHeight").and_then(serde_json::Value::as_f64);
                 let options = self
                     .inner
                     .parse_options(value)
                     .map_err(|e| JsValue::from_str(&e))?;
                 self.inner
-                    .export_pdf_vector(&options)
+                    .export_pdf_vector_with_media(&options, pdf_media_width, pdf_media_height)
                     .map_err(|e| JsValue::from_str(&e))
             }
             #[cfg(not(feature = "pdf-interop"))]

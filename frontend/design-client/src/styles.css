@@ -2054,6 +2054,9 @@ footer button {
 
 /* Page actions share the editor's compact panel/menu rhythm. */
 .page-row { display:flex; align-items:center; position:relative; }
+.page-divider-row { min-height: 14px; padding: 5px 4px; }
+.page-divider { flex: 1; height: 10px; padding: 0; border: 0; border-top: 1px solid var(--workspace-border); background: transparent; cursor: default; }
+.page-divider:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 .page-row .page { flex:1; min-width:0; }
 .page-row.selected .page { background: var(--workspace-selected); }
 .page-row[data-layer-drop-target="true"] .page { box-shadow: inset 0 0 0 2px var(--workspace-accent); }

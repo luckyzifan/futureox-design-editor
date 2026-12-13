@@ -118,7 +118,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
     { command: 'paste-properties-with-corners', combo: 'Ctrl+Alt+Mod+V' },
     { command: 'paste-as-rich-text', combo: 'Alt+Shift+Mod+V', physicalCode: 'KeyV' },
-    { command: 'duplicate-behind', combo: 'Mod+Shift+D' },
+    { command: 'sketch-refresh-data', combo: 'Mod+Shift+D' },
+    { command: 'sketch-transform', combo: 'Ctrl+Mod+T', physicalCode: 'KeyT' },
   )
   if (uiMode === 'sketch' && platform === 'mac' && desktop) bindings.unshift(
     { command: 'zoom-top-level-frame', combo: 'Mod+4' },
@@ -160,7 +161,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     // but need the platform forms of the chords that are otherwise Mac-only,
     // so these commands are not unreachable without a menu.
     if (platform !== 'mac') bindings.push(
-      { command: 'duplicate-behind', combo: 'Mod+Shift+D' },
+      { command: 'sketch-refresh-data', combo: 'Mod+Shift+D' },
+      { command: 'sketch-transform', combo: 'Mod+Alt+T', physicalCode: 'KeyT' },
       { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
       { command: 'zoom-top-level-frame', combo: 'Mod+4' },
       { command: 'zoom-previous-frame', combo: 'Home' },

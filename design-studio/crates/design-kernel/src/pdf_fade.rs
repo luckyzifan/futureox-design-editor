@@ -395,6 +395,13 @@ pub(super) fn write_chain(
     let source = capture(pdf, &bounds, |pdf| {
         visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
     })?;
+    // A Luminance mask samples the mask material's grayscale, not its alpha.
+    // Writing /S /Alpha here turned a black luminance mask into a no-op.
+    let mode = if mask.mask_type.as_deref() == Some("luminance") {
+        "Luminosity"
+    } else {
+        "Alpha"
+    };
     write_masked(
         pdf,
         node.transform,
@@ -402,12 +409,12 @@ pub(super) fn write_chain(
         opacity,
         source,
         alpha,
-        "Alpha",
+        mode,
         true,
     )
 }
 
-fn local_box(doc: &Document, node: &Node, fonts: Option<&Fonts>) -> Result<[f64; 4], String> {
+pub(super) fn local_box(doc: &Document, node: &Node, fonts: Option<&Fonts>) -> Result<[f64; 4], String> {
     let default_fonts;
     let metrics = if let Some(fonts) = fonts {
         fonts
@@ -456,7 +463,7 @@ pub(super) fn write_isolated_blend(
     draw_form(pdf, node.transform, source, &state)
 }
 
-fn capture(
+pub(super) fn capture(
     pdf: &mut Pdf,
     bounds: &str,
     paint: impl FnOnce(&mut Pdf) -> Result<(), String>,
@@ -485,7 +492,7 @@ fn capture_form(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_masked(
+pub(super) fn write_masked(
     pdf: &mut Pdf,
     placement: Transform,
     blend: &str,

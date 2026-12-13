@@ -405,8 +405,6 @@ fn rasterize_sketch_pdf_asset(bytes: &[u8]) -> Option<String> {
             page_id: page.id,
             width: px_w,
             height: px_h,
-            pdf_media_width: None,
-            pdf_media_height: None,
             view: crate::View { x: 0., y: 0., zoom },
             transparent: true,
             grid: false,
@@ -3847,6 +3845,15 @@ impl<'a> Importer<'a> {
                 node.bindings
                     .insert("sketchPluginUserInfo".into(), json!(plugin).to_string());
             }
+        }
+        if let Some(binding) = layer
+            .pointer("/userInfo/com.futureox.design-kernel/sketchData")
+        {
+            // Typed admission happens after the whole archive is decoded so a
+            // malformed optional extension fails the import instead of
+            // silently dropping the binding.
+            node.bindings
+                .insert("sketchDataRaw".into(), binding.to_string());
         }
         store_sketch_layer_flags(&mut node, layer);
         if node.kind == "slice" {

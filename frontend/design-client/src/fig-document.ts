@@ -36,6 +36,20 @@ export function userPages(doc: DesignDocument): Page[] {
   return visible.length ? visible : doc.pages
 }
 
+/** Figma page dividers use an all-hyphen, all-asterisk, all-en/em-dash or
+ * all-space name. A divider is empty by definition; the UI still treats a
+ * renamed page as a separator only while it carries such a name. */
+export function pageDividerName(name: string): boolean {
+  return /^[\s\-–—_*=~·•]+$/.test(name)
+}
+
+/** Figma's page separator is an empty page with a divider name (default
+ * `---`, also recorded as `isPageDivider` in `.fig`). It is a list rule,
+ * never a selectable canvas. */
+export function pageDivider(page: Pick<Page, 'name' | 'children'>): boolean {
+  return page.children.length === 0 && pageDividerName(page.name)
+}
+
 /** Figma keeps at least one page in the page list. A hidden canvas does not count as that page. */
 export function canDeletePage(doc: DesignDocument, pageId: string): boolean {
   if (!doc.pages.some(page => page.id === pageId) || doc.pages.length <= 1) return false

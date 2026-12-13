@@ -673,8 +673,6 @@ pub(crate) fn capture_rotated_local_scene(
         page_id: page.id.clone(),
         width: render_w,
         height: render_h,
-        pdf_media_width: None,
-        pdf_media_height: None,
         view: crate::View {
             x: view_x,
             y: view_y,

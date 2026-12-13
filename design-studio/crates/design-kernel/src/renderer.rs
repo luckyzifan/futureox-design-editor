@@ -796,12 +796,6 @@ pub struct RenderOptions {
     pub page_id: String,
     pub width: u32,
     pub height: u32,
-    /// True-vector PDF MediaBox points. Raster dimensions stay integral, but a
-    /// 100.4pt artboard must not round away its fractional MediaBox.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pdf_media_width: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pdf_media_height: Option<f64>,
     pub view: View,
     #[serde(default)]
     pub transparent: bool,
@@ -5832,6 +5826,7 @@ impl Engine {
             prefix_view,
             prefix_allocations: Vec::new(),
             false_half_fixes: Vec::new(),
+            inherited_tints: Vec::new(),
         };
         let mut needed = viewport;
         let mut outputs = Vec::new();
@@ -7918,6 +7913,10 @@ struct Painter<'a> {
     prefix_view: PrefixView,
     prefix_allocations: Vec<Allocation>,
     false_half_fixes: Vec<crate::fidelity::FalseHalfFix>,
+    /// Tints inherited from Sketch groups/instances. They paint on each child's
+    /// own material before that child's shadows, so a tinted group does not
+    /// recolour descendant shadows.
+    inherited_tints: Vec<(Pixel, String)>,
 }
 
 enum TextureBundle {
@@ -8491,9 +8490,49 @@ impl Painter<'_> {
         let fill =
             self.rasterize_bundle(&prepared.fill, r, n.fill_even_odd() && n.kind != "text")?;
         let mask_id = self.doc.mask_child(n).map(|m| &m.id);
+        let tint_depth = self.inherited_tints.len();
+        let inherited_tints = self.inherited_tints.clone();
+        let has_children = !n.render_children().is_empty();
+        let children = n.render_children();
+        let mask_index = mask_id.and_then(|id| children.iter().position(|child| child == id));
+        // Figma/Sketch masks own the siblings above them only; `Ignore
+        // Underlying Mask` ends the run. Lower siblings and the tail after the
+        // break paint normally instead of being clipped by the mask.
+        let break_index = mask_index.map_or(0, |at| {
+            children
+                .iter()
+                .enumerate()
+                .skip(at + 1)
+                .find(|(_, child)| {
+                    self.doc
+                        .nodes
+                        .get(*child)
+                        .is_some_and(|node| node.mask_chain == Some(crate::scene::MaskChain::Break))
+                })
+                .map_or(children.len(), |(index, _)| index)
+        });
+        let own_tints = n
+            .tint_paints()
+            .map(|paint| {
+                crate::color::pixel(
+                    self.doc.color_management,
+                    &paint.color,
+                    paint.opacity as f32,
+                )
+                .map(|pixel| (pixel, paint.blend.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // A container's tint belongs to its descendants: applying it to the
+        // completed child composite also recoloured child shadows, which
+        // Sketch paints from the child's own untinted effect material.
+        if has_children {
+            for tint in &own_tints {
+                self.inherited_tints.push(tint.clone());
+            }
+        }
         // A clipped, opaque container completely replaces the destination under
         // every covered sample. Painting it in place avoids four viewport copies.
-        let in_place = clip.is_none() && paints_opaque_clip_in_place(self.doc, n);
+        let in_place = self.inherited_tints.is_empty() && clip.is_none() && paints_opaque_clip_in_place(self.doc, n);
         if in_place {
             for sample in 0..4 {
                 self.sample = Some(sample);
@@ -8555,6 +8594,7 @@ impl Painter<'_> {
             && !n.passes_backdrop()
             && n.boolean_operation.is_none()
             && n.tint_paint().is_none()
+            && self.inherited_tints.is_empty()
             && n.render_children().is_empty()
             && n.effects.iter().all(|e| !e.visible)
             && !crate::individual_stroke::node_has_visible_stroke(n)
@@ -9141,11 +9181,25 @@ impl Painter<'_> {
                 )?;
             }
         }
+        if has_children && !inherited_tints.is_empty() {
+            let quantize = self.compatible && self.doc.color_management.is_none();
+            for (pixel, blend) in &inherited_tints {
+                for layer in &mut layers {
+                    layer.apply_tint(*pixel, blend, quantize);
+                }
+            }
+        }
         if let Some(mask_id) = mask_id {
+            let mask_at = mask_index.unwrap_or(0);
+            let break_at = break_index.max(mask_at + 1);
+            let child_clip = if n.clip { Some(&fill) } else { None };
+            // Siblings below the mask stay outside its coverage.
+            self.paint_siblings(&children[..mask_at], &mut layers, child_clip, geometric, None)?;
             // An isolated, still-transparent carrier has no previous pixels
             // to save. Let the mask occupy its four planes until the children
             // are ready; each mask texel is consumed before being overwritten.
-            let use_clear_layers = self.doc.color_management.is_some()
+            let use_clear_layers = mask_at == 0
+                && self.doc.color_management.is_some()
                 && !passthrough
                 && n.backdrop_effect().is_none()
                 && n.background_fills().all(|p| !p.visible);
@@ -9173,7 +9227,7 @@ impl Painter<'_> {
                 self.node_bundle_with_outline(mask_id, target, None, geometric, None, false)?;
             }
             let mut content = self.allocate_bundle(r)?;
-            if passthrough {
+            if passthrough && mask_at == 0 {
                 for sample in 0..4 {
                     content[sample]
                         .pixels
@@ -9181,9 +9235,9 @@ impl Painter<'_> {
                 }
             }
             self.paint_siblings(
-                n.render_children(),
+                &children[mask_at + 1..break_at],
                 &mut content,
-                if n.clip { Some(&fill) } else { None },
+                child_clip,
                 geometric,
                 Some(mask_id),
             )?;
@@ -9220,6 +9274,9 @@ impl Painter<'_> {
                     layers[sample].quantize_rgba8();
                 }
             }
+            // `Ignore Underlying Mask` and every layer above it are no longer
+            // clamped by this mask.
+            self.paint_siblings(&children[break_at..], &mut layers, child_clip, geometric, None)?;
         } else if self.profile.is_device_export()
             && let Some(stroke) = n.projected_inset_stroke.as_deref()
         {
@@ -9283,14 +9340,15 @@ impl Painter<'_> {
             }
         }
         self.sample = None;
-        if let Some(tint) = n.tint_paint() {
-            let pixel =
-                crate::color::pixel(self.doc.color_management, &tint.color, tint.opacity as f32)?;
+        if !has_children {
             let quantize = self.compatible && self.doc.color_management.is_none();
-            for layer in &mut layers {
-                layer.apply_tint(pixel, &tint.blend, quantize);
+            for (pixel, blend) in inherited_tints.iter().chain(own_tints.iter()) {
+                for layer in &mut layers {
+                    layer.apply_tint(*pixel, blend, quantize);
+                }
             }
         }
+        self.inherited_tints.truncate(tint_depth);
         let raw_coverage = (backdrop.is_some() && coverage.is_none()).then_some(fill);
         let mut planes = layers.map(Arc::new);
         let mut under_shadows = Vec::new();
@@ -10875,6 +10933,7 @@ impl Painter<'_> {
             && self.doc.mask_child(n).is_none()
             && !n.effects.iter().any(|e| e.visible)
             && n.tint_paint().is_none()
+            && self.inherited_tints.is_empty()
             && !n.passes_backdrop()
             && !self.group_samples_backdrop(n)
             && n.render_children()
@@ -11712,6 +11771,29 @@ impl Painter<'_> {
                 self.paint(n, paint, m, &fill, &mut layer, true, |_, _| 1.)?;
             }
         }
+        let tint_depth = self.inherited_tints.len();
+        let inherited_tints = self.inherited_tints.clone();
+        let has_children = !n.render_children().is_empty();
+        let own_tints = n
+            .tint_paints()
+            .map(|paint| {
+                crate::color::pixel(
+                    self.doc.color_management,
+                    &paint.color,
+                    paint.opacity as f32,
+                )
+                .map(|pixel| (pixel, paint.blend.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if has_children {
+            for tint in &own_tints {
+                self.inherited_tints.push(tint.clone());
+            }
+            let quantize = self.compatible && self.doc.color_management.is_none();
+            for (pixel, blend) in &inherited_tints {
+                layer.apply_tint(*pixel, blend, quantize);
+            }
+        }
         // Descendants inherit the original bounds separately from the storage
         // band. Masks and pass-through groups read only their own output pixel.
         let render_child =
@@ -11730,22 +11812,40 @@ impl Painter<'_> {
                 }
             };
         let mask_id = self.doc.mask_child(n).map(|m| &m.id);
+        let children = n.render_children();
+        let mask_at = mask_id.and_then(|id| children.iter().position(|child| child == id));
+        let break_at = mask_at.map_or(0, |at| {
+            children
+                .iter()
+                .enumerate()
+                .skip(at + 1)
+                .find(|(_, child)| {
+                    self.doc
+                        .nodes
+                        .get(*child)
+                        .is_some_and(|node| node.mask_chain == Some(crate::scene::MaskChain::Break))
+                })
+                .map_or(children.len(), |(index, _)| index)
+        });
+        let child_mask = if n.clip { Some(&*fill) } else { None };
+        if let Some(at) = mask_at {
+            for child in &children[..at] {
+                render_child(self, child, &mut layer, child_mask)?;
+            }
+        }
         let mut mask_surface = None;
         if let Some(id) = mask_id {
             let mut mask = self.allocate(r)?;
             render_child(self, id, &mut mask, None)?;
             mask_surface = Some(mask);
         }
-        let child_mask = if n.clip { Some(&*fill) } else { None };
         if let Some(mask) = &mask_surface {
             let mut content = self.allocate(r)?;
-            if passthrough {
+            if passthrough && mask_at == Some(0) {
                 content.pixels.clone_from_slice(&layer.pixels);
             }
-            for child in n.render_children() {
-                if Some(child) != mask_id {
-                    render_child(self, child, &mut content, child_mask)?;
-                }
+            for child in &children[mask_at.unwrap_or(0) + 1..break_at] {
+                render_child(self, child, &mut content, child_mask)?;
             }
             if passthrough {
                 layer.interpolate(
@@ -11766,6 +11866,9 @@ impl Painter<'_> {
                 if self.compatible {
                     layer.quantize_rgba8();
                 }
+            }
+            for child in &children[break_at..] {
+                render_child(self, child, &mut layer, child_mask)?;
             }
         } else if !bounded && self.prefix_index(id, n.render_children()).is_some() {
             self.paint_cached_list(id, n.render_children(), &mut layer, child_mask, geometric)?;
@@ -11869,15 +11972,13 @@ impl Painter<'_> {
                 )?;
             }
         }
-        if let Some(tint) = n.tint_paint() {
-            let pixel =
-                crate::color::pixel(self.doc.color_management, &tint.color, tint.opacity as f32)?;
-            layer.apply_tint(
-                pixel,
-                &tint.blend,
-                self.compatible && self.doc.color_management.is_none(),
-            );
+        if !has_children {
+            let quantize = self.compatible && self.doc.color_management.is_none();
+            for (pixel, blend) in inherited_tints.iter().chain(own_tints.iter()) {
+                layer.apply_tint(*pixel, blend, quantize);
+            }
         }
+        self.inherited_tints.truncate(tint_depth);
         let mut shadow_basis: Option<Surface> = None;
         let mut silhouette_blurred = false;
         let separate_outer_shadows = apply_effects && n.has_blended_outer_shadow();

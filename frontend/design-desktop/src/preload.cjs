@@ -604,7 +604,7 @@ contextBridge.exposeInMainWorld(
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',
           'sketch-assets-view-grid', 'sketch-assets-view-list',
-          'sketch-insert-frame-template', 'sketch-insert-graphic-template',
+          'sketch-insert-frame-template', 'sketch-insert-graphic-template', 'sketch-data-populate', 'sketch-transform', 'sketch-refresh-data',
           'sketch-show-in-assets', 'reset-instance', 'sketch-unlink-from-library', 'sketch-view-external-components',
           'sketch-toggle-agents', 'sketch-start-agent-session',
           'sketch-add-glass', 'sketch-add-fade', 'sketch-add-layer-blur', 'sketch-add-background-blur', 'sketch-add-motion-zoom-blur',

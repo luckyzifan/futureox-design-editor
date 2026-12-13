@@ -7,7 +7,7 @@ import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
-import { userPages } from './fig-document'
+import { userPages, pageDivider } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu } from './canvas-menu-model'
@@ -218,6 +218,18 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
       }} /></label>}
     <nav ref={list} className="pages" aria-label={text.pageList}>
       {pages.map(page => {
+        if (pageDivider(page)) return <div className="page-row page-divider-row" key={page.id} data-page-divider={page.id}
+          onContextMenu={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!commitPendingEdits(editor)) return
+            selectForMenu(page.id)
+            const next = clampContextMenu({ x: event.clientX, y: event.clientY }, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
+            openMenu(event.currentTarget, { id: page.id, ...next })
+          }}>
+          <button type="button" className="page-divider" role="separator" aria-label={locale === 'en' ? 'Page divider' : '页面分隔符'}
+            title={locale === 'en' ? 'Page divider' : '页面分隔符'} onDoubleClick={() => { if (!devLock) onRename(page.id) }} />
+        </div>
         const selectedPage = selectedPages.has(page.id)
         return <div className={`page-row${selectedPage ? ' selected' : ''}`} key={page.id} draggable data-layer-drop-page={page.id}
           data-page-selected={selectedPage || undefined}

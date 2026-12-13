@@ -203,6 +203,8 @@ fn leaf_instances(
         && !n.passthrough
         && n.children.is_empty()
         && n.effects.is_empty()
+        && n.tint.is_none()
+        && n.tints.is_empty()
         && n.fills.len() == 1
         && n.fills[0].visible
         && n.fills[0].kind == "solid"
@@ -218,6 +220,8 @@ fn leaf_instances(
             || n.passthrough
             || !n.children.is_empty()
             || !n.effects.is_empty()
+            || n.tint.is_some()
+            || !n.tints.is_empty()
             || !n.fills.is_empty()
             || n.strokes.len() != 1
             || n.mask_id.is_some()
@@ -398,6 +402,7 @@ pub(crate) fn render(
         texture_math: None,
         texture_lookups: HashMap::new(),
         blur_fixes: Vec::new(),
+        inherited_tints: Vec::new(),
     };
     decoder.set_color_settings(scene.color_management);
     // Collect the unique (asset, level) entries the scene samples, then
@@ -625,6 +630,9 @@ struct Compositor<'a, 'b, 'c> {
     texture_math: Option<Surface>,
     texture_lookups: HashMap<String, Surface>,
     blur_fixes: Vec<futureox_design_kernel::fidelity::FalseHalfFix>,
+    /// Tints inherited from Sketch groups/instances. They paint on each child
+    /// before that child's effects so descendant shadows keep authored colour.
+    inherited_tints: Vec<GpuPaint>,
 }
 /// Atlas pages carry a zero border per slot: an out-of-bounds neighbour fetch
 /// reads zero either way, so packed output is byte-identical to standalone
@@ -760,6 +768,7 @@ impl Compositor<'_, '_, '_> {
                 continue;
             }
             if !scene.float_compositing
+                && self.inherited_tints.is_empty()
                 && n.children.is_empty()
                 && n.effects.is_empty()
                 && n.blend == "normal"
@@ -828,6 +837,17 @@ impl Compositor<'_, '_, '_> {
             self.frame.empty(n.rect)?
         };
         let fill = self.mask(&n.fill, 4)?;
+        let tint_depth = self.inherited_tints.len();
+        let inherited_tints = self.inherited_tints.clone();
+        let has_children = !n.children.is_empty();
+        let own_tints: Vec<GpuPaint> = if n.tints.is_empty() {
+            n.tint.iter().cloned().collect()
+        } else {
+            n.tints.clone()
+        };
+        if has_children {
+            self.inherited_tints.extend(own_tints.iter().cloned());
+        }
         if let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
             let sketch_backdrop = fx.sketch_backdrop
                 || fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some());
@@ -944,6 +964,13 @@ impl Compositor<'_, '_, '_> {
             layer = self.merge(painted, layer, &p.blend, 1., None)?;
             self.frame.release(&[painted]);
         }
+        if has_children && !inherited_tints.is_empty() {
+            let next = self.apply_tint_list(layer, &inherited_tints)?;
+            if next.id != layer.id {
+                self.frame.release(&[layer]);
+            }
+            layer = next;
+        }
         let clip = n.clip.then_some(fill);
         let mask_id = n.mask_id.as_ref();
         let mut mask_surface = None;
@@ -1022,9 +1049,14 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&[mask]);
             }
         }
-        if let Some(tint) = &n.tint {
-            layer = self.apply_tint(layer, tint)?;
+        if !has_children {
+            let all_tints: Vec<GpuPaint> = inherited_tints.iter()
+                .chain(own_tints.iter())
+                .cloned()
+                .collect();
+            layer = self.apply_tint_list(layer, &all_tints)?;
         }
+        self.inherited_tints.truncate(tint_depth);
         let sc = n.matrix.max_scale();
         let separate_outer_shadows = has_blended_outer_shadow(n);
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
@@ -2490,7 +2522,7 @@ impl Compositor<'_, '_, '_> {
                 let capacity = self.frame.instance_capacity();
                 let sampled_areas = self.frame.instanced_area_batch();
                 let mut instances: Vec<BatchInstance> = Vec::new();
-                if leaf_instances(scene, n, sampled_areas, &mut instances)? {
+                if self.inherited_tints.is_empty() && leaf_instances(scene, n, sampled_areas, &mut instances)? {
                     let mut end = at;
                     while end < ids.len() {
                         let Some(next) = scene.nodes.get(&ids[end]) else {
@@ -2886,6 +2918,31 @@ impl Compositor<'_, '_, '_> {
                     }
                 }
             }
+            let tint_depth = self.inherited_tints.len();
+            let inherited_tints = self.inherited_tints.clone();
+            let has_children = !n.children.is_empty();
+            let own_tints: Vec<GpuPaint> = if n.tints.is_empty() {
+                n.tint.iter().cloned().collect()
+            } else {
+                n.tints.clone()
+            };
+            if has_children {
+                self.inherited_tints.extend(own_tints.iter().cloned());
+                if !inherited_tints.is_empty() {
+                    let mut shared = HashMap::new();
+                    for layer in &mut layers {
+                        let old = *layer;
+                        let next = if let Some(cached) = shared.get(&old.id) {
+                            *cached
+                        } else {
+                            let out = self.apply_tint_list(old, &inherited_tints)?;
+                            shared.insert(old.id, out);
+                            out
+                        };
+                        *layer = next;
+                    }
+                }
+            }
             if let Some(mask_id) = mask_id {
                 let empties = if self.plane_fusion() && !scene.float_compositing {
                     self.frame.empty_planes(n.rect)?.to_vec()
@@ -2998,20 +3055,27 @@ impl Compositor<'_, '_, '_> {
                     }
                 }
             }
-            if let Some(tint) = &n.tint {
-                let mut shared = HashMap::new();
-                for layer in &mut layers {
-                    let old = *layer;
-                    let next = if let Some(cached) = shared.get(&old.id) {
-                        *cached
-                    } else {
-                        let out = self.apply_tint(old, tint)?;
-                        shared.insert(old.id, out);
-                        out
-                    };
-                    *layer = next;
+            if !has_children {
+                let all_tints: Vec<GpuPaint> = inherited_tints.iter()
+                    .chain(own_tints.iter())
+                    .cloned()
+                    .collect();
+                if !all_tints.is_empty() {
+                    let mut shared = HashMap::new();
+                    for layer in &mut layers {
+                        let old = *layer;
+                        let next = if let Some(cached) = shared.get(&old.id) {
+                            *cached
+                        } else {
+                            let out = self.apply_tint_list(old, &all_tints)?;
+                            shared.insert(old.id, out);
+                            out
+                        };
+                        *layer = next;
+                    }
                 }
             }
+            self.inherited_tints.truncate(tint_depth);
             let (layers, under_shadows) = self.effects(n, layers, &mut coverage)?;
             for (shadow_planes, shadow_blend) in under_shadows.into_iter().rev() {
                 for i in 0..4 {
@@ -3844,6 +3908,12 @@ impl Compositor<'_, '_, '_> {
             self.frame.release(&[input]);
         }
         Ok(out)
+    }
+    fn apply_tint_list(&mut self, mut input: Surface, tints: &[GpuPaint]) -> Result<Surface, String> {
+        for tint in tints {
+            input = self.apply_tint(input, tint)?;
+        }
+        Ok(input)
     }
     fn color_controls(&mut self, input: Surface, controls: Option<&futureox_design_kernel::color_controls::ColorControls>) -> Result<Surface, String> {
         self.color_controls_clamped(input, controls, false)

@@ -1370,6 +1370,15 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             ("toggledOffOTFeatures", "OpenTypeFeature", true),
         ]);
     }
+    {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        // Page dividers exist in current `.fig` snapshots regardless of the
+        // document's other feature gates.
+        fields.push(("isPageDivider", "bool", false));
+    }
     if internal_pages {
         let (_, _, fields) = raw
             .iter_mut()
@@ -1684,6 +1693,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "fontVariantCaps") => 136,
                         ("NodeChange", "fontVariantPosition") => 137,
                         ("NodeChange", "internalOnly") => 142,
+                        ("NodeChange", "isPageDivider") => 380,
                         ("NodeChange", "isFillStyle") => 157,
                         ("NodeChange", "inheritFillStyleID") => 158,
                         ("NodeChange", "isStrokeStyle") => 161,

@@ -4374,6 +4374,13 @@ pub(super) fn export_prepared_layer(
         if let Some(events) = pending_user_prototype {
             user_info.insert("prototypeInteractions".into(), events);
         }
+        if let Some(binding) = &n.sketch_data {
+            user_info.insert(
+                "sketchData".into(),
+                serde_json::to_value(binding.as_ref())
+                    .map_err(|e| Error::Io(e.to_string()))?,
+            );
+        }
         if !lossy.is_empty() {
             user_info.insert("lossy".into(), json!(lossy));
         }
@@ -5867,7 +5874,23 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
             .keys()
             .map(|id| (sketch_shared_style_id(id), json!(id)))
             .collect();
-        document["userInfo"] = json!({"com.futureox.design-kernel":{"sharedStyleIds":ids}});
+        let mut kernel_info = Map::new();
+        kernel_info.insert("sharedStyleIds".into(), Value::Object(ids));
+        if !system.sketch_datasets.is_empty() {
+            // Sketch Data is a kernel-owned resource with no native Sketch
+            // container. It rides our userInfo namespace so this application
+            // round-trips datasets and bindings without inventing source fields.
+            let datasets = system
+                .sketch_datasets
+                .values()
+                .map(|dataset| {
+                    serde_json::to_value(dataset.as_ref())
+                        .map_err(|e| Error::Io(e.to_string()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            kernel_info.insert("sketchDatasets".into(), Value::Array(datasets));
+        }
+        document["userInfo"] = json!({"com.futureox.design-kernel": Value::Object(kernel_info)});
     }
     start_points::write_names(doc, &mut document);
     let linear_composite_marker =
