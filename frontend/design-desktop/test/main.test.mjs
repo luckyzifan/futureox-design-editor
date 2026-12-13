@@ -2614,10 +2614,11 @@ test('design-app protocol serves all Home startup, manifest, branding, kernel, f
 
 test('open-file-dialog opens native .fd, reads bounded import bytes without leaking path, and rejects unsupported formats', async () => {
   const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-dialog-outside-')))
   try {
     const fdPath = path.join(state.root, 'branding.fd')
-    const svgPath = path.join(state.root, 'icon.svg')
-    const txtPath = path.join(state.root, 'notes.txt')
+    const svgPath = path.join(outside, 'icon.svg')
+    const txtPath = path.join(outside, 'notes.txt')
     await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"/>')
     await writeFile(txtPath, 'plain text')
 
@@ -2636,6 +2637,7 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.equal(dialogCalls.at(-1).title, '打开 Futureox Design 文件')
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
+    assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('avif') || filter.extensions.includes('bmp')))
 
     nextPath = svgPath
     const svgResult = await state.invoke('open-file-dialog')
@@ -2650,6 +2652,7 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.equal(rejected.status, 'error')
     assert.equal(rejected.code, 'UNSUPPORTED_FORMAT')
   } finally {
+    await rm(outside, { recursive: true, force: true })
     await state.dispose()
   }
 })
@@ -2773,6 +2776,115 @@ test('#2765 & #2766: picked-file IPC blocks profile/hidden/symlink paths, grants
     const badStream = await state.invoke('design-agent-stream', { sessionId: 's', evilKey: 'nope' })
     assert.equal(badStream.status, 'error')
     assert.equal(badStream.code, 'INVALID_REQUEST')
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
+})
+
+test('#2825: Finder/windowless open-file enqueues svg/svgz/pdf/json, shifts permanent open-pending-import errors, aligns raster/fig limits, and enforces admitPickedFilePath', async () => {
+  const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-2825-outside-')))
+  try {
+    const missingSvg = path.join(outside, 'missing.svg')
+    const validSvg = path.join(outside, 'hero.svg')
+    const validJson = path.join(outside, 'ir.json')
+    const validPdf = path.join(outside, 'sheet.pdf')
+    const validSvgz = path.join(outside, 'icon.svgz')
+    const avifPath = path.join(outside, 'photo.avif')
+    const bmpPath = path.join(outside, 'photo.bmp')
+    const bigPngPath = path.join(outside, 'too-big.png')
+    const profileJson = path.join(state.root, 'design-agent-providers.json')
+    const hiddenDir = path.join(outside, '.hidden-dir')
+    const hiddenSvg = path.join(hiddenDir, 'secret.svg')
+    await mkdir(hiddenDir, { recursive: true })
+    await writeFile(validSvg, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+    await writeFile(validJson, '{"ok":true}')
+    await writeFile(validPdf, '%PDF-1.7\n')
+    await writeFile(validSvgz, Buffer.from([0x1f, 0x8b, 0x08, 0x00]))
+    await writeFile(avifPath, 'fake-avif')
+    await writeFile(bmpPath, 'BMfake')
+    await writeFile(bigPngPath, Buffer.alloc(8 * 1024 * 1024 + 1))
+    await writeFile(profileJson, '{"providers":[]}')
+    await writeFile(hiddenSvg, '<svg xmlns="http://www.w3.org/2000/svg"/>')
+
+    // 1. Reject .avif, .bmp, >8 MiB image, userData file, and hidden path in open-file-dialog.
+    for (const [candidate, expectedCode] of [
+      [avifPath, 'UNSUPPORTED_FORMAT'],
+      [bmpPath, 'UNSUPPORTED_FORMAT'],
+      [bigPngPath, 'IMAGE_TOO_LARGE'],
+      [profileJson, 'INVALID_PATH'],
+      [hiddenSvg, 'INVALID_PATH'],
+    ]) {
+      state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [candidate] })
+      const res = await state.invoke('open-file-dialog')
+      assert.equal(res.status, 'error', candidate)
+      assert.equal(res.code, expectedCode, candidate)
+    }
+
+    // 2. Ancestor symlink must be rejected in readNativeImport on POSIX.
+    if (process.platform !== 'win32') {
+      const realDir = path.join(outside, 'real-dir')
+      const linkDir = path.join(outside, 'link-dir')
+      await mkdir(realDir, { recursive: true })
+      await writeFile(path.join(realDir, 'nested.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+      await symlink(realDir, linkDir)
+      state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path.join(linkDir, 'nested.svg')] })
+      const ancestorRes = await state.invoke('open-file-dialog')
+      assert.equal(ancestorRes.status, 'error')
+      assert.equal(ancestorRes.code, 'INVALID_PATH')
+    }
+
+    // 3. Finder open-file accepts .svg/.svgz/.pdf/.json AND open-pending-import shifts permanent errors without head-of-line blocking!
+    const emitOpenFile = filePath => {
+      let prevented = false
+      state.electron.app.emit('open-file', { preventDefault() { prevented = true } }, filePath)
+      assert.equal(prevented, true)
+    }
+    emitOpenFile(missingSvg)
+    emitOpenFile(profileJson)
+    emitOpenFile(validSvg)
+    emitOpenFile(validSvgz)
+    emitOpenFile(validPdf)
+    emitOpenFile(validJson)
+
+    // open-pending returns cancelled (not throw) when head is non-.fd.
+    assert.deepEqual(await state.invoke('open-pending'), { status: 'cancelled' })
+
+    // Permanent errors (NOT_FOUND, INVALID_PATH) report error once and shift the queue head.
+    const firstErr = await state.invoke('open-pending-import')
+    assert.equal(firstErr.status, 'error')
+    assert.equal(firstErr.code, 'NOT_FOUND')
+
+    const secondErr = await state.invoke('open-pending-import')
+    assert.equal(secondErr.status, 'error')
+    assert.equal(secondErr.code, 'INVALID_PATH')
+
+    // Subsequent valid svg, svgz, pdf, json items open cleanly in FIFO order!
+    for (const expectedName of ['hero.svg', 'icon.svgz', 'sheet.pdf', 'ir.json']) {
+      const item = await state.invoke('open-pending-import')
+      assert.equal(item.status, 'ok', expectedName)
+      assert.equal(item.kind, 'import', expectedName)
+      assert.equal(item.displayName, expectedName)
+      assert.ok(item.bytes instanceof Uint8Array && item.bytes.byteLength > 0)
+    }
+    assert.deepEqual(await state.invoke('open-pending-import'), { status: 'cancelled' })
+
+    // 4. Windowless File > Open… admits .svg and opens a window with openPending command.
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    state.window.close()
+    await state.invoke('close-response', { requestId: state.sent.at(-1)[1].requestId, allow: true })
+    state.finishClose()
+    state.sent.length = 0
+    const openMenu = state.menu.find(item => item.label === 'File').submenu.find(item => item.label === 'Open…')
+    state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [validSvg] })
+    openMenu.click()
+    await state.waitFor(() => state.windows.length === 2)
+    assert.equal((await state.invoke('renderer-ready')).status, 'ok')
+    assert.deepEqual(state.sent, [['design-desktop:command', 'openPending']])
+    const openedSvg = await state.invoke('open-pending-import')
+    assert.equal(openedSvg.status, 'ok')
+    assert.equal(openedSvg.displayName, 'hero.svg')
   } finally {
     await rm(outside, { recursive: true, force: true })
     await state.dispose()

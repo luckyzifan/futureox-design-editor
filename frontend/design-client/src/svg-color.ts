@@ -50,48 +50,195 @@ export function svgStopOpacity(value:string,opacity:number) {
   throw new Error('当前 SVG 导入不支持此色标透明度')
 }
 
-/** One cache/context per import: no retained document state and no asset loads. */
-export function svgColorParser() {
-  const cache = new Map<string, string>()
-  let context: Pick<CanvasRenderingContext2D, 'fillStyle'> | null | undefined
-  return (value: string): string => {
+export type ParsedSvgColor = Readonly<{ color: string; alpha: number }>
+
+const NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
+const PERCENT_RE = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)%$/i
+const ANGLE_RE = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function byteHex(value: number): string {
+  return clamp(Math.round(value), 0, 255).toString(16).padStart(2, '0')
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${byteHex(r)}${byteHex(g)}${byteHex(b)}`
+}
+
+function parseAlphaToken(raw: string): number | null {
+  const trimmed = raw.trim()
+  const pct = PERCENT_RE.exec(trimmed)
+  if (pct) {
+    const n = Number(pct[1])
+    return Number.isFinite(n) ? clamp(n / 100, 0, 1) : null
+  }
+  if (NUMBER_RE.test(trimmed)) {
+    const n = Number(trimmed)
+    return Number.isFinite(n) ? clamp(n, 0, 1) : null
+  }
+  return null
+}
+
+function parseRgbChannel(raw: string): { value: number; percent: boolean } | null {
+  const trimmed = raw.trim()
+  const pct = PERCENT_RE.exec(trimmed)
+  if (pct) {
+    const n = Number(pct[1])
+    return Number.isFinite(n) ? { value: (clamp(n, 0, 100) * 255) / 100, percent: true } : null
+  }
+  if (NUMBER_RE.test(trimmed)) {
+    const n = Number(trimmed)
+    return Number.isFinite(n) ? { value: clamp(n, 0, 255), percent: false } : null
+  }
+  return null
+}
+
+function parseFunctionalArgs(body: string): { channels: string[]; alpha?: string; legacy: boolean } | null {
+  const trimmed = body.trim()
+  if (!trimmed) return null
+  if (trimmed.includes(',')) {
+    if (trimmed.includes('/')) return null
+    const parts = trimmed.split(',').map(part => part.trim())
+    if (parts.some(part => !part)) return null
+    if (parts.length !== 3 && parts.length !== 4) return null
+    return { channels: parts.slice(0, 3), alpha: parts[3], legacy: true }
+  }
+  const slashParts = trimmed.split('/')
+  if (slashParts.length > 2) return null
+  const channels = slashParts[0].trim().split(/\s+/).filter(Boolean)
+  if (channels.length !== 3) return null
+  if (slashParts.length === 2) {
+    const alpha = slashParts[1].trim()
+    if (!alpha || /\s/.test(alpha)) return null
+    return { channels, alpha, legacy: false }
+  }
+  return { channels, legacy: false }
+}
+
+function parseRgbFunction(body: string): ParsedSvgColor | null {
+  const args = parseFunctionalArgs(body)
+  if (!args) return null
+  const parsed = args.channels.map(parseRgbChannel)
+  if (parsed.some(item => item === null)) return null
+  const channels = parsed as Array<{ value: number; percent: boolean }>
+  // Legacy comma syntax forbids mixing integer/number and percentage channels.
+  if (args.legacy && new Set(channels.map(item => item.percent)).size > 1) return null
+  const alpha = args.alpha === undefined ? 1 : parseAlphaToken(args.alpha)
+  if (alpha === null) return null
+  return { color: rgbToHex(channels[0].value, channels[1].value, channels[2].value), alpha }
+}
+
+function parseHueDegrees(raw: string): number | null {
+  const match = ANGLE_RE.exec(raw.trim())
+  if (!match) return null
+  const amount = Number(match[1])
+  if (!Number.isFinite(amount)) return null
+  const unit = (match[2] || 'deg').toLowerCase()
+  const deg = unit === 'rad'
+    ? amount * (180 / Math.PI)
+    : unit === 'grad'
+      ? amount * 0.9
+      : unit === 'turn'
+        ? amount * 360
+        : amount
+  return ((deg % 360) + 360) % 360
+}
+
+function parseHslPercent(raw: string, allowNumber: boolean): number | null {
+  const trimmed = raw.trim()
+  const pct = PERCENT_RE.exec(trimmed)
+  if (pct) {
+    const n = Number(pct[1])
+    return Number.isFinite(n) ? clamp(n, 0, 100) / 100 : null
+  }
+  if (allowNumber && NUMBER_RE.test(trimmed)) {
+    const n = Number(trimmed)
+    return Number.isFinite(n) ? clamp(n, 0, 100) / 100 : null
+  }
+  return null
+}
+
+function hslToRgbHex(h: number, s: number, l: number): string {
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12
+    const a = s * Math.min(l, 1 - l)
+    return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+  }
+  return rgbToHex(f(0) * 255, f(8) * 255, f(4) * 255)
+}
+
+function parseHslFunction(body: string): ParsedSvgColor | null {
+  const args = parseFunctionalArgs(body)
+  if (!args) return null
+  const h = parseHueDegrees(args.channels[0])
+  const s = parseHslPercent(args.channels[1], !args.legacy)
+  const l = parseHslPercent(args.channels[2], !args.legacy)
+  if (h === null || s === null || l === null) return null
+  const alpha = args.alpha === undefined ? 1 : parseAlphaToken(args.alpha)
+  if (alpha === null) return null
+  return { color: hslToRgbHex(h, s, l), alpha }
+}
+
+/** Pure-CPU CSS color parser with alpha support: zero Canvas2D dependency so
+ * Worker, Node, and Chromium environments produce identical results. */
+export function svgColorWithAlphaParser(): (value: string) => ParsedSvgColor {
+  const cache = new Map<string, ParsedSvgColor>()
+  return (value: string): ParsedSvgColor => {
     const cached = cache.get(value)
     if (cached !== undefined) return cached
     const source = value.trim()
-    let result: string
-    if (/^#[0-9a-f]{6}$/i.test(source)) result = source.toLowerCase()
-    else if (/^#[0-9a-f]{3}$/i.test(source)) result = '#' + [...source.slice(1)].map(c => c + c).join('').toLowerCase()
-    else if (/^color\(\s*display-p3\b/i.test(source)) {
-      const canonical=source.toLowerCase().replace(/^color\(\s*display-p3\s+/,'color(display-p3 ')
-      if(!validColor(canonical,true) || canonical.slice(17,-1).split('/')[0].trim().split(/\s+/)
-          .some(c=>Number(c)<0 || Number(c)>1)) throw Error('无效的 Display P3 SVG 颜色或超出 SDR 范围')
-      result=canonical
-    }
-    else {
+    let result: ParsedSvgColor
+    if (/^#[0-9a-f]{6}$/i.test(source)) {
+      result = { color: source.toLowerCase(), alpha: 1 }
+    } else if (/^#[0-9a-f]{3}$/i.test(source)) {
+      result = { color: '#' + [...source.slice(1)].map(c => c + c).join('').toLowerCase(), alpha: 1 }
+    } else if (/^#[0-9a-f]{8}$/i.test(source)) {
+      const alpha = parseInt(source.slice(7, 9), 16) / 255
+      result = { color: source.slice(0, 7).toLowerCase(), alpha }
+    } else if (/^#[0-9a-f]{4}$/i.test(source)) {
+      const hex = '#' + [...source.slice(1, 4)].map(c => c + c).join('').toLowerCase()
+      const a = source[4] + source[4]
+      result = { color: hex, alpha: parseInt(a, 16) / 255 }
+    } else if (/^color\(\s*display-p3\b/i.test(source)) {
+      const canonical = source.toLowerCase().replace(/^color\(\s*display-p3\s+/, 'color(display-p3 ')
+      if (!validColor(canonical, true) || canonical.slice(17, -1).split('/')[0].trim().split(/\s+/)
+        .some(c => Number(c) < 0 || Number(c) > 1)) throw Error('无效的 Display P3 SVG 颜色或超出 SDR 范围')
+      result = { color: canonical, alpha: 1 }
+    } else if (/^color\(\s*srgb\b/i.test(source)) {
+      const canonical = source.toLowerCase().replace(/^color\(\s*srgb\s+/, 'color(srgb ')
+      if (!validColor(canonical, false)) throw Error(`不支持的 SVG 颜色 ${value}`)
+      result = { color: canonical, alpha: 1 }
+    } else {
       const keyword = source.toLowerCase()
-      if (Object.hasOwn(CSS_NAMED_COLORS, keyword)) result = CSS_NAMED_COLORS[keyword]
-      else {
-        context ??= (typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')) ??
-          (typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d'))
-        if (!context) throw new Error('无法解析 SVG 颜色，当前导入环境缺少 2D Canvas 上下文')
-        context.fillStyle = '#010203'
-        context.fillStyle = source
-        const first = context.fillStyle
-        context.fillStyle = '#030201'
-        context.fillStyle = source
-        if (context.fillStyle !== first) throw new Error(`不支持的 SVG 颜色 ${value}`)
-        if (/^#[0-9a-f]{6}$/i.test(first)) result = first
-        else {
-          const match = String(first).match(/^rgba?\(([^)]+)\)$/)
-          if (!match) throw new Error(`不支持的 SVG 颜色 ${value}`)
-          const parts = match[1].split(',').map(Number)
-          if (parts[3] !== undefined && parts[3] !== 1) throw new Error('请使用 fill-opacity 表达透明颜色')
-          if (parts.length < 3 || !parts.every(Number.isFinite)) throw new Error(`不支持的 SVG 颜色 ${value}`)
-          result = '#' + parts.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
-        }
+      if (keyword === 'transparent') {
+        result = { color: '#000000', alpha: 0 }
+      } else if (Object.hasOwn(CSS_NAMED_COLORS, keyword)) {
+        result = { color: CSS_NAMED_COLORS[keyword], alpha: 1 }
+      } else {
+        const rgbMatch = /^rgba?\(([^()]+)\)$/i.exec(source)
+        const hslMatch = !rgbMatch ? /^hsla?\(([^()]+)\)$/i.exec(source) : null
+        const parsed = rgbMatch
+          ? parseRgbFunction(rgbMatch[1])
+          : hslMatch
+            ? parseHslFunction(hslMatch[1])
+            : null
+        if (!parsed) throw new Error(`不支持的 SVG 颜色 ${value}`)
+        result = parsed
       }
     }
     cache.set(value, result)
     return result
+  }
+}
+
+/** One cache per import: pure-CPU CSS color parser returning a canonical color string. */
+export function svgColorParser() {
+  const parseWithAlpha = svgColorWithAlphaParser()
+  return (value: string): string => {
+    const parsed = parseWithAlpha(value)
+    return parsed.alpha === 1 ? parsed.color : svgStopOpacity(parsed.color, parsed.alpha)
   }
 }

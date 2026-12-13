@@ -8,6 +8,7 @@ import { initializeKernelModule } from './kernel/module'
 import { emptySystem } from './design-system'
 import type { FigInstanceTextLayout } from './import-fig-text'
 import { bytesToBase64 as encodeBase64, digestToHex as sha256Hex } from './shared/encoding'
+import { finalizeFigWarnings } from './import-warnings'
 
 type ImportFace = {
   family: string
@@ -546,4 +547,38 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
   const digestMismatches=[...asks.values()].flatMap(ask => ask.digest && missing.has(ask.name) &&
     !matches.has(fontMatchKey(ask.name, ask.digest)) ? [{ name: ask.name, digest: ask.digest }] : [])
   return {changed,missing:[...missing],families:[...new Set([...loaded.keys()].map(face=>face.family))],substitutions,digestMismatches}
+}
+
+/** Shared post-import FIG font matching & warning finalization used by both
+ * file import (`import-worker.ts`) and clipboard Figma paste (`editor-commands.ts`). */
+export async function applyBundledFigFonts<T extends { document: DesignDocument; warnings: string[]; droppedOccurrences?: number }>(
+  fig: T,
+  instanceTextLayouts: readonly FigInstanceTextLayout[] | undefined,
+  retainTextBoxes: (document: DesignDocument) => void,
+): Promise<T> {
+  const fonts = await matchBundledImportFonts(fig.document, undefined, instanceTextLayouts)
+  if (fonts.changed) retainTextBoxes(fig.document)
+  const warnings = retainedFontWarnings(fig.warnings, fonts)
+  for (const item of fonts.digestMismatches) {
+    const message = fontDigestDiagnostic(item.name, item.digest)
+    if (!warnings.includes(message)) warnings.push(message)
+  }
+  for (const item of fonts.substitutions) {
+    const message = `字体 ${item.from} 没有同名文件，已用 ${item.face} 显示`
+    if (!warnings.includes(message)) warnings.push(message)
+  }
+  for (const name of fonts.missing) {
+    if (fonts.digestMismatches.some(item => item.name === name)) continue
+    const specific = abeezeeLineBreakDiagnostic(name)
+    const link = fontDownloadFor(name)
+    const message = specific ?? (link
+      ? `字体 ${name} 未捆绑。许可 ${link.license}，下载：${link.url}`
+      : `字体 ${name} 未捆绑，文字已保留，显示用当前回退。`)
+    if (!warnings.includes(message)) warnings.push(message)
+  }
+  const report = finalizeFigWarnings(warnings, fig.droppedOccurrences ?? 0)
+  fig.warnings = report.warnings
+  if (report.droppedOccurrences) fig.droppedOccurrences = report.droppedOccurrences
+  else delete fig.droppedOccurrences
+  return fig
 }

@@ -4,6 +4,8 @@ import { importInputStatus } from './import-input-policy'
 import { DraftInput } from './DraftInput'
 import { InputFamily } from './input-diagnostics'
 import { importFailureText } from './import-failure-text'
+import { documentCapacity } from './document-capacity'
+import { bindImportWarnings } from './import-warnings-bus'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
 import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
@@ -299,7 +301,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [pluginLaunch, setPluginLaunch] = useState<{ grant: string; token: number } | null>(null)
   const pluginLaunchToken = useRef(0)
   const [sketchMode, setSketchMode] = useState<'inspect' | 'edit' | null>(null)
-  const [largeDocument, setLargeDocument] = useState<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
+  const [largeDocument, setLargeDocumentState] = useState<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
+  const largeDocumentRef = useRef<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
+  const setLargeDocument = useCallback((next: { file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null) => {
+    largeDocumentRef.current = next
+    setLargeDocumentState(next)
+  }, [])
   const sketchCapabilities = nativeSketchCapabilities(desktopBridge())
   const [workspaceRootBusy, setWorkspaceRootBusy] = useState(false)
   const workspaceRootPending = useRef(false)
@@ -660,7 +667,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const importMode = useRef<'open' | 'append'>('open')
   async function importDesignFile(f: File, mode: 'open' | 'append' = 'open') {
     if(source){if(mode==='open')await source.openFile(f);else editor.notify('当前源画板尚不支持追加保存；已有内容已保留。');return}
-    if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&f.size>64*1024**2){
+    if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&f.size>documentCapacity().documentBytes){
       if(!ready||switching||desktopStatus.busy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return}
       setLargeDocument({ file: f, openingToken: beginOpening('import') });return
     }
@@ -773,10 +780,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       trace.result(cancelled ? ActionOutcome.cancelled : ActionOutcome.rejected,
         cancelled ? ActionReason.superseded : ActionReason.validation)
       if (cancelled) editor.notify('图片导入期间画布已变化，请重新导入')
-      else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `图片导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
+      else {
+        const raw = error instanceof Error ? error.message : String(error)
+        const detail = importFailureText(error, locale, true) ?? raw
+        const status = importInputStatus(error)
+        editor.notify(status || detail !== raw ? detail : `图片导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail })
+      }
     } finally { setImporting(false); trace.finish() }
   }
-  async function importDroppedFiles(files: File[], point: { x: number; y: number }) {
+  async function importDroppedFiles(files: File[], point: { x: number; y: number }, skippedCount = 0) {
     const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.menu, 313)
     const diagnostics: ImportDiagnostic[] = []
     try {
@@ -788,14 +800,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const result = await appendDroppedFiles(editor, files, point, async file => {
         const image = await imageData(file, maxPixels, colorManagement)
         return { uri: image.data, width: image.width, height: image.height }
-      }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic })
+      }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic }, skippedCount)
+      if (result.status === 'committed' && result.warnings?.length) {
+        const actionable = actionableImportWarnings(result.warnings)
+        if (actionable.length) setImportReport({ documentId: editor.state.doc.id, warnings: actionable })
+      }
       trace.result(result.status === 'committed' ? ActionOutcome.committed : result.status === 'rejected' ? ActionOutcome.rejected : ActionOutcome.unchanged, result.status === 'rejected' ? ActionReason.validation : ActionReason.none)
     } catch (error) {
       const cancelled = error instanceof StaleImageImport || (diagnostics.length > 0 && diagnostics.every(diagnostic => diagnostic.fail(error) === ImportFailure.cancelled))
       trace.result(cancelled ? ActionOutcome.cancelled : ActionOutcome.rejected,
         cancelled ? ActionReason.superseded : ActionReason.validation)
       if (cancelled) editor.notify('图片导入期间画布已变化，请重新导入')
-      else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
+      else {
+        const raw = error instanceof Error ? error.message : String(error)
+        const detail = importFailureText(error, locale, true) ?? raw
+        const status = importInputStatus(error)
+        editor.notify(status || detail !== raw ? detail : `导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail })
+      }
     } finally { setImporting(false); trace.finish() }
   }
   async function placeVideoFiles(list: File[]) {
@@ -2211,12 +2232,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       /请选择本机|Choose a local \.fd file/i.test(reason)
     )
   }
-  async function openDroppedDesign(file: File) {
+  async function openDroppedDesign(file: File, skippedCount = 0) {
+    const notifySkipped = () => {
+      if (skippedCount > 0) {
+        editor.notify(`已忽略其余 ${skippedCount} 个未同时导入的文件（一次只能打开一个设计文件）`)
+      }
+    }
     if (/\.fd$/i.test(file.name) && desktopSession && desktop?.openPickedFile) {
       setHomeImportError('')
       try {
         const opened = await desktopSession.openPicked(file)
-        if (opened) resumeEditor()
+        if (opened) {
+          resumeEditor()
+          notifySkipped()
+        }
         else if (desktopSession.status.error) {
           if (showHome) setHomeImportError(desktopSession.status.error)
           else editor.notify(desktopSession.status.error)
@@ -2225,6 +2254,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const reason = error instanceof Error ? error.message : String(error)
         if (isMissingNativeFilePath(error, reason)) {
           await importDesignFile(file, 'open')
+          notifySkipped()
           return
         }
         if (showHome) setHomeImportError(reason)
@@ -2232,7 +2262,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       return
     }
-    void importDesignFile(file)
+    await importDesignFile(file)
+    notifySkipped()
   }
   function enterHome() {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
@@ -2246,12 +2277,31 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         modalOwnsKeyboard(document.activeElement)) return
     if (enterHome()) setNewDocumentTab('selected')
   }
+  function closeOrphanLargeResult(result: DesktopResult<LargeDocumentStatus> | undefined) {
+    if (desktop?.largeDocument && result?.status === 'ok') {
+      void desktop.largeDocument.close({ owner: result.owner, expectedRevision: result.revision }).catch(() => {})
+    }
+  }
   async function openPendingDesign(): Promise<boolean> {
     const imported = await desktop?.openPendingImport?.()
-    if (imported?.status === 'error') { editor.notify(imported.message); return false }
+    if (imported?.status === 'error') {
+      const message = importFailureText(imported.message, locale, !showHome) ?? imported.message
+      if (showHome) setHomeImportError(message)
+      editor.notify(message)
+      return false
+    }
     if (imported?.status === 'ok') {
       if (imported.kind === 'large') {
-        editor.notify(locale === 'en' ? 'Open this large file from the file dialog' : '请从文件对话框打开此大文档')
+        if (desktop?.largeDocument && !largeDocumentRef.current && !source) {
+          setLargeDocument({ initialResult: imported.large, openingToken: beginOpening('import') })
+          return true
+        }
+        closeOrphanLargeResult(imported.large)
+        const message = locale === 'en'
+          ? 'Close the current large document before opening another'
+          : '请先关闭当前大文档，再打开另一个大文档'
+        if (showHome) setHomeImportError(message)
+        editor.notify(message)
         return false
       }
       await importDesignFile(new File([new Uint8Array(imported.bytes)], imported.displayName), 'open')
@@ -2270,14 +2320,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return true
       }
       if (outcome.status === 'error') {
-        if (showHome) setHomeImportError(outcome.message)
-        throw new Error(outcome.message)
+        const message = importFailureText(outcome.message, locale, !showHome) ?? outcome.message
+        if (showHome) setHomeImportError(message)
+        throw new Error(message)
       }
       if (outcome.status === 'delegated') {
         const { payload } = outcome
         if (payload.kind === 'large') {
-          setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
-          return true
+          if (desktop?.largeDocument && !largeDocumentRef.current && !source) {
+            setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
+            return true
+          }
+          closeOrphanLargeResult(payload.large)
+          const message = locale === 'en'
+            ? 'Close the current large document before opening another'
+            : '请先关闭当前大文档，再打开另一个大文档'
+          if (showHome) setHomeImportError(message)
+          throw new Error(message)
         }
         const bytes = new Uint8Array(payload.bytes.byteLength)
         bytes.set(payload.bytes)
@@ -2288,7 +2347,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             const message = '请先打开画布，再导入图片'
             setHomeImportError(message)
             editor.notify(message, { key: 'openCanvasBeforeImageImport' })
-            return false
+            throw new Error(message)
           }
           await importImageFiles([picked])
           return true
@@ -2458,6 +2517,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [designCheckVisual, setDesignCheckVisual] = useState<DesignCheckVisual>()
   const closeDesignCheck = useCallback(() => { setDesignCheck(undefined); setDesignCheckVisual(undefined) }, [])
   const checkAvailable = uiMode === 'figma' && !showHome && !source && !largeDocument && !toolbarDisabled && !s.busy
+  useEffect(() => bindImportWarnings(editor, report => {
+    const actionable = actionableImportWarnings(report.warnings)
+    if (actionable.length) setImportReport({ documentId: report.documentId, warnings: actionable })
+  }), [editor])
   useEffect(() => bindCheckDesignsRequest(editor, scope => {
     if (checkAvailable && commitPendingEdits(editor) && !editor.interactionActive &&
         editor.sessionGeneration === scope.session && editor.state.page === scope.pageId) setDesignCheck(scope)
@@ -2465,7 +2528,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showDesignCheck = !!designCheck && checkAvailable && designCheck.session === editor.sessionGeneration &&
     designCheck.pageId === s.page
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
-  if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => setLargeDocument(null)}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
+  if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => { closeOrphanLargeResult(largeDocument.initialResult); setLargeDocument(null) }}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
@@ -2744,19 +2807,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if(decision.kind==='ignore')return
         e.preventDefault();e.stopPropagation()
         if(decision.kind==='reject'){
-          const message=decision.reason==='multiple-design'?'请一次导入一个设计文件':'请先打开画布，再导入图片'
-          const key=decision.reason==='multiple-design'?'singleDesignFileRequired':'openCanvasBeforeImageImport'
+          const message=decision.reason==='multiple-design'
+            ?'请一次导入一个设计文件'
+            :decision.reason==='unsupported-format'
+              ?'不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片'
+              :'请先打开画布，再导入图片'
           if(showHome)setHomeImportError(message)
-          else editor.notify(message,{key})
+          else if(decision.reason==='unsupported-format')editor.notify(message)
+          else editor.notify(message,{key:decision.reason==='multiple-design'?'singleDesignFileRequired':'openCanvasBeforeImageImport'})
           return
         }
         if(decision.kind==='import-layers'){
           if(figmaDev){editor.notify('开发模式只能查看，不能导入图片');return}
-          try { void importDroppedFiles(decision.indexes.map(index=>files[index]), dropWorldPoint(editor, e.clientX, e.clientY)) }
+          try { void importDroppedFiles(decision.indexes.map(index=>files[index]), dropWorldPoint(editor, e.clientX, e.clientY), decision.skippedIndexes?.length ?? 0) }
           catch (error) { editor.notify(error instanceof Error ? error.message : String(error)) }
           return
         }
-        void openDroppedDesign(files[decision.index])
+        void openDroppedDesign(files[decision.index], decision.skippedIndexes?.length ?? 0)
       }}
       onPointerDownCapture={(e) => {
         const target = e.target as Element
@@ -3169,7 +3236,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               else editor.notify(reason)
             }
           } else if (RASTER_IMPORT_EXTENSION.test(f.name)) {
-            if (showHome) editor.notify('请先打开画布，再导入图片', { key: 'openCanvasBeforeImageImport' })
+            if (showHome) {
+              const message = '请先打开画布，再导入图片'
+              setHomeImportError(message)
+              editor.notify(message, { key: 'openCanvasBeforeImageImport' })
+            }
             else await importImageFiles([f])
           } else await importDesignFile(f, importMode.current)
         }}

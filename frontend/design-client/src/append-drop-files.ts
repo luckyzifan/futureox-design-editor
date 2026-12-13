@@ -58,6 +58,7 @@ export async function appendDroppedFiles(
   point: Point,
   decode: DecodeImportImage = readImportImage,
   diagnose?: (file: File) => ImportDiagnostic,
+  skippedCount = 0,
 ) {
   if (![point.x, point.y].every(Number.isFinite)) throw new Error('导入位置无效')
   const intended = { ...point }
@@ -80,6 +81,7 @@ export async function appendDroppedFiles(
     else assertImportInputBytes(files[index].size)
   }
   const items: DropItem[] = []
+  const warningSet = new Set<string>()
   for (let index = 0; index < files.length; index++) {
     activeIndex = index
     const file = files[index], diagnostic = diagnostics[index]
@@ -94,6 +96,7 @@ export async function appendDroppedFiles(
       const imported = await importDesignBytes(bytes, /\.svgz$/i.test(file.name) ? 'svgz' : 'svg', droppedLayerName(file.name), file.type)
       assertCurrent()
       diagnostic?.stage(ImportStage.validate)
+      for (const warning of imported.warnings) warningSet.add(warning)
       items.push({ kind: 'svg', document: prepareDocumentForEditing(imported.document) })
     } else {
       const { uri, width, height } = await (decode === readImportImage ? readImportImage(file, diagnostic) : decode(file))
@@ -134,10 +137,12 @@ export async function appendDroppedFiles(
     }
   })
   const gif = files.some(file => file.type === 'image/gif' || /\.gif$/i.test(file.name))
-  if (result?.status === 'committed') editor.notify(gif ? `已导入 ${items.length} 个图层。${GIF_FIRST_FRAME_RULE}` : `已导入 ${items.length} 个图层`)
+  const skippedSuffix = skippedCount > 0 ? `；已跳过 ${skippedCount} 个不支持的文件` : ''
+  if (result?.status === 'committed') editor.notify(gif ? `已导入 ${items.length} 个图层${skippedSuffix}。${GIF_FIRST_FRAME_RULE}` : `已导入 ${items.length} 个图层${skippedSuffix}`)
   const status = result?.status ?? 'unchanged'
   for (const diagnostic of diagnostics) diagnostic?.result(status === 'committed' ? 1 : status === 'rejected' ? 3 : 2, status === 'committed' ? 1 : 0)
-  return { count: items.length, status }
+  const warnings = [...warningSet]
+  return warnings.length ? { count: items.length, status, warnings } : { count: items.length, status }
   } catch (error) {
     for (let index = 0; index < diagnostics.length; index++) {
       const sibling = activeIndex >= 0 && index !== activeIndex

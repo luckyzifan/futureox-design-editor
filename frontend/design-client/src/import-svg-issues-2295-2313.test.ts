@@ -165,7 +165,7 @@ test('#2295: external <image> and <foreignObject> degrade with warnings while ne
 })
 
 test('standard non-centre image preserveAspectRatio imports as stretch/contain/cover', () => {
-  const data = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
+  const data = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
   withDom(() => {
     const cases = [
       ['xMinYMin slice', 'cover'],

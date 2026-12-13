@@ -574,7 +574,7 @@ export interface DesktopBridge {
   scanCatalogDirectory(request: { directoryHandle: string }): Promise<DesktopResult<{ directoryId: string; files: CatalogFile[]; truncated: boolean }>>
   openCatalogFile(request: { directoryHandle: string; fileId: string }): Promise<DesktopResult<DesktopFile>>
   openPendingDocument?(): Promise<DesktopResult<DesktopFile>>
-  openPendingImport?(): Promise<DesktopResult<{ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: unknown }>>
+  openPendingImport?(): Promise<DesktopResult<{ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
   openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>

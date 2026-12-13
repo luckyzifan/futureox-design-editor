@@ -76,7 +76,7 @@ import {
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
 import { registerNativeRender } from './native-render.mjs'
 import { registerNativePreparation } from './preparation.mjs'
-import { formatForNativePath, sketchInspection } from './kernel-admission.mjs'
+import { formatForNativePath, pendingFileFormatForNativePath, sketchInspection } from './kernel-admission.mjs'
 import { DirectoryGrants } from './directory-grants.mjs'
 import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync, constrainWindowToDisplays } from './window-state.mjs'
 import { handleQuerySessionEnd } from './session-end.mjs'
@@ -496,14 +496,24 @@ const recoveryGrants = new Map()
 const recoveredSources = new Map()
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
 const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.sketch', '.pdf'])
-const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff'])
-const RASTER_IMPORT_BYTE_LIMIT = 64 * 1024 * 1024
-const LARGE_DOCUMENT_BYTES = 64 * 1024 * 1024
+const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff'])
+const RASTER_IMPORT_BYTE_LIMIT = 8 * 1024 * 1024
+const SVG_IMPORT_BYTE_LIMIT = 48 * 1024 * 1024
+const IMPORT_INPUT_MAX_BYTES = 1024 ** 3
+const LARGE_DOCUMENT_BYTES = DOCUMENT_BYTE_LIMIT
+const PERMANENT_PENDING_ERROR_CODES = new Set([
+  'NOT_FOUND',
+  'INVALID_PATH',
+  'INVALID_DOCUMENT',
+  'DOCUMENT_TOO_LARGE',
+  'IMAGE_TOO_LARGE',
+  'UNSUPPORTED_FORMAT',
+])
 const openFileFilters = () => [
   { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
   ...fileFilters(),
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
-  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'tif', 'tiff'] },
+  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff'] },
   { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
 ]
 const openDesignFileFilters = () => [
@@ -662,7 +672,7 @@ function noteRecent(filePath) {
 }
 function enqueueNativeFile(filePath) {
   let format
-  try { format = formatForNativePath(filePath) } catch { return false }
+  try { format = pendingFileFormatForNativePath(filePath) } catch { return false }
   if (format !== 'fd' && !IMPORT_DESIGN_EXTENSIONS.has(`.${format}`)) return false
   if (pendingFiles.includes(filePath)) return true
   if (pendingFiles.length >= 16) {
@@ -1114,7 +1124,13 @@ register('renderer-ready', (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   rendererReady = true
   refreshEditorMenu()
-  for (const command of pendingCommands.splice(0)) sendCommand(command)
+  const flushed = pendingCommands.splice(0)
+  for (const command of flushed) sendCommand(command)
+  if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
+    let headFormat
+    try { headFormat = pendingFileFormatForNativePath(pendingFiles[0]) } catch { headFormat = undefined }
+    if (headFormat && headFormat !== 'fd') sendCommand('openPending')
+  }
   pluginHost.flushPluginLaunch()
   flushPendingDeepLinks()
   // The renderer pulls the power snapshot through 'power-state' on start and
@@ -1696,26 +1712,38 @@ register('open-file-dialog', async (value) => {
   return readNativeImport(selected)
 })
 async function readNativeImport(selected) {
-  const extension = path.extname(selected).toLowerCase()
+  const extension = path.extname(typeof selected === 'string' ? selected : '').toLowerCase()
   const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
-  if (!isImage && !IMPORT_DESIGN_EXTENSIONS.has(extension)) {
-    throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
-  }
-  const info = await lstat(selected)
+  const allowedExtensions = isImage ? IMPORT_IMAGE_EXTENSIONS : IMPORT_DESIGN_EXTENSIONS
+  const verified = await admitPickedFilePath(selected, allowedExtensions)
+  const info = await lstat(verified)
   if (info.isSymbolicLink() || !info.isFile()) {
     throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
   }
   if ((extension === '.json' || extension === '.sketch') && info.size > LARGE_DOCUMENT_BYTES) {
-    const opened = await largeDocuments.open(undefined, selected)
-    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(selected), large: opened }
+    const opened = await largeDocuments.open(undefined, verified)
+    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened }
     return opened
   }
-  const limit = isImage ? RASTER_IMPORT_BYTE_LIMIT : DOCUMENT_BYTE_LIMIT
+  const limit = isImage
+    ? RASTER_IMPORT_BYTE_LIMIT
+    : extension === '.svg' || extension === '.svgz'
+      ? SVG_IMPORT_BYTE_LIMIT
+      : extension === '.fig' || extension === '.pdf'
+        ? Math.min(IMPORT_INPUT_MAX_BYTES, DOCUMENT_MEMORY_BYTES)
+        : DOCUMENT_BYTE_LIMIT
   if (info.size > limit) {
+    if (isImage) {
+      throw Object.assign(new Error('Selected image exceeds the 8 MB import limit'), { code: 'IMAGE_TOO_LARGE' })
+    }
     throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
   }
   const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
-  const file = await open(selected, openFlags)
+  const file = await open(verified, openFlags).catch(error => {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
+    if (error?.code === 'EACCES' || error?.code === 'EPERM') throw Object.assign(new Error('Selected file is not readable'), { code: 'INVALID_PATH' })
+    throw error
+  })
   const changed = () => Object.assign(new Error('Selected file changed while opening'), { code: 'FILE_CHANGED' })
   try {
     const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
@@ -1732,7 +1760,7 @@ async function readNativeImport(selected) {
     return {
       status: 'ok',
       kind: isImage ? 'image' : 'import',
-      displayName: path.basename(selected),
+      displayName: path.basename(verified),
       bytes,
     }
   } finally {
@@ -1749,13 +1777,22 @@ register('open-pending', async (value) => {
   if (!selected) return cancelled()
   // Import formats are served by open-pending-import so bytes reach the
   // renderer importer instead of the .fd backend.
-  if (formatForNativePath(selected) !== 'fd') return cancelled()
+  let format
+  try { format = pendingFileFormatForNativePath(selected) }
+  catch {
+    if (pendingFiles[0] === selected) {
+      pendingFiles.shift()
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
+    throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
+  }
+  if (format !== 'fd') return cancelled()
   let opened
   try { opened = await backend.request('open', { path: selected }) }
   catch (error) {
     // A permanently invalid Finder item is reported once and cannot block later
     // valid items. Transient backend/IO failure retains it for explicit retry.
-    if (['NOT_FOUND', 'INVALID_PATH', 'INVALID_DOCUMENT', 'DOCUMENT_TOO_LARGE'].includes(error.code) && pendingFiles[0] === selected) {
+    if (PERMANENT_PENDING_ERROR_CODES.has(error?.code) && pendingFiles[0] === selected) {
       pendingFiles.shift()
       if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
     }
@@ -1768,9 +1805,31 @@ register('open-pending', async (value) => {
 register('open-pending-import', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const selected = pendingFiles[0]
-  if (!selected || formatForNativePath(selected) === 'fd') return cancelled()
-  const result = await readNativeImport(selected)
+  if (!selected) return cancelled()
+  let format
+  try { format = pendingFileFormatForNativePath(selected) }
+  catch {
+    if (pendingFiles[0] === selected) {
+      pendingFiles.shift()
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
+    throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
+  }
+  if (format === 'fd') return cancelled()
+  let result
+  try {
+    result = await readNativeImport(selected)
+  } catch (error) {
+    if (PERMANENT_PENDING_ERROR_CODES.has(error?.code) && pendingFiles[0] === selected) {
+      pendingFiles.shift()
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
+    throw error
+  }
   if (result?.status === 'ok' && pendingFiles[0] === selected) {
+    pendingFiles.shift()
+    if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+  } else if (result?.status === 'error' && PERMANENT_PENDING_ERROR_CODES.has(result.code) && pendingFiles[0] === selected) {
     pendingFiles.shift()
     if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
   }

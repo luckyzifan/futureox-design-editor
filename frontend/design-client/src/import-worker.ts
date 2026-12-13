@@ -1,7 +1,6 @@
 import { assertImportInputBytes } from './import-input-policy'
 import { assertDocumentBytes, pinDocumentCapacity } from './document-capacity'
-import { finalizeFigWarnings } from './import-warnings'
-import { abeezeeLineBreakDiagnostic, fontDigestDiagnostic, fontDownloadFor, matchBundledImportFonts, retainedFontWarnings } from './bundled-import-fonts'
+import { applyBundledFigFonts, matchBundledImportFonts } from './bundled-import-fonts'
 import { initializeKernelModule, offerKernelModuleShare, validateKernelDocument } from './kernel/module'
 import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
 import { readKernelAsset } from './kernel/initialization'
@@ -164,30 +163,8 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
         } catch { /* A stale or damaged cache falls through to the source. */ }
       }
       const { importFig, retainFigTextBoxes } = await import('./import-fig')
-      const { instanceTextLayouts, ...fig } = importFig(bytes,name)
-      result = fig
-      const fonts=await matchBundledImportFonts(result.document, undefined, instanceTextLayouts)
-      if (fonts.changed) retainFigTextBoxes(result.document)
-      const warnings=retainedFontWarnings(result.warnings, fonts)
-      for(const item of fonts.digestMismatches){
-        const message=fontDigestDiagnostic(item.name, item.digest)
-        if(!warnings.includes(message)) warnings.push(message)
-      }
-      for(const item of fonts.substitutions){
-        const message=`字体 ${item.from} 没有同名文件，已用 ${item.face} 显示`
-        if(!warnings.includes(message)) warnings.push(message)
-      }
-      for(const name of fonts.missing){
-        if(fonts.digestMismatches.some(item => item.name === name)) continue
-        const specific=abeezeeLineBreakDiagnostic(name)
-        const link=fontDownloadFor(name)
-        const message=specific??(link?`字体 ${name} 未捆绑。许可 ${link.license}，下载：${link.url}`:`字体 ${name} 未捆绑，文字已保留，显示用当前回退。`)
-        if(!warnings.includes(message)) warnings.push(message)
-      }
-      const report=finalizeFigWarnings(warnings, result.droppedOccurrences ?? 0)
-      result.warnings=report.warnings
-      if(report.droppedOccurrences) result.droppedOccurrences=report.droppedOccurrences
-      else delete result.droppedOccurrences
+      const { instanceTextLayouts, ...fig } = importFig(bytes, name)
+      result = await applyBundledFigFonts(fig, instanceTextLayouts, retainFigTextBoxes)
     } else if (format === 'fd' || format === 'json' || format === 'svg' || format === 'svgz') {
       await initializeKernelModule()
       importStage = 233 // decode
