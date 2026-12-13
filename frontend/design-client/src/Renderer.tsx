@@ -80,19 +80,40 @@ function Color({ paint: p, id, n, compatible }: { paint: Paint; id: string; n: D
         {stops()}
       </radialGradient>
     )
-  if (p.kind === 'image')
+  if (p.kind === 'image') {
+    const cropped = p.transform
+      ? ([
+          n.width * p.transform[0],
+          n.height * p.transform[1],
+          n.width * p.transform[2],
+          n.height * p.transform[3],
+          n.width * p.transform[4],
+          n.height * p.transform[5],
+        ] as Matrix)
+      : undefined
     return (
       <pattern id={id} patternUnits="userSpaceOnUse" width={n.width} height={n.height}>
-        <image
-          href={p.image}
-          width={n.width}
-          height={n.height}
-          preserveAspectRatio={
-            p.fit === 'stretch' ? 'none' : p.fit === 'contain' ? 'xMidYMid meet' : 'xMidYMid slice'
-          }
-        />
+        {cropped ? (
+          <image
+            href={p.image}
+            width={1}
+            height={1}
+            preserveAspectRatio="none"
+            transform={matrixString(cropped)}
+          />
+        ) : (
+          <image
+            href={p.image}
+            width={n.width}
+            height={n.height}
+            preserveAspectRatio={
+              p.fit === 'stretch' ? 'none' : p.fit === 'contain' ? 'xMidYMid meet' : 'xMidYMid slice'
+            }
+          />
+        )}
       </pattern>
     )
+  }
   return null
 }
 // Sketch keeps fractional sRGB components in color(srgb ...). Older

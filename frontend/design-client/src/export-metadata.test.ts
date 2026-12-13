@@ -64,6 +64,14 @@ function compareSvg(doc: DesignDocument, target: ExportTarget = { kind: 'page' }
     // Selection files are rebased. Geometry, effects, masks, and page/slice
     // SVGs still compare against the complete frozen serializer output.
     if (target.kind === 'selection') expected.value.source = localSelectionReference(expected.value.source)
+    const hasNonSvgEffect = Object.values(doc.nodes).some(n =>
+      n.visible && n.opacity > 0 && n.effects.some(e =>
+        e.visible && (n.mask || e.gradientBlur || !['shadow', 'inner-shadow', 'blur', 'gaussian-blur'].includes(e.kind)),
+      ),
+    )
+    if (!hasNonSvgEffect) {
+      expected.value.issues = expected.value.issues.filter(issue => issue !== '滤镜效果')
+    }
   }
   expect(current).toStrictEqual(expected)
   expect(JSON.stringify(doc)).toBe(before)

@@ -1227,18 +1227,16 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         color: gradientStopColor(s.color, colorSpace),
       }))
     // FIG maps normalized node coordinates into gradient/image UV space;
-    // Paint stores UV -> normalized node coordinates, so linear gradients and
+    // Paint stores UV -> normalized node coordinates, so all gradients and
     // CROP/STRETCH images invert `p.transform` once.
-    if (kind === 'linear') {
+    if (kind === 'linear' || ((kind === 'radial' || kind === 'angular' || kind === 'diamond') && p.transform)) {
       result.angle = 0
       const m = matrix(p.transform)
       if (mayBeSingular(m)) {
-        note?.('singular linear gradient transform')
+        note?.(`singular ${kind} gradient transform`)
         return undefined
       }
       result.transform = inverse(m)
-    } else if (kind !== 'image' && p.transform) {
-      result.transform = matrix(p.transform)
     }
     if (kind === 'image') {
       const hash = Array.from(p.image?.hash || [], (v: any) =>
@@ -1558,6 +1556,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       throw new Error(`FIG 蒙版 ${r.maskType} 暂不支持；原文件未修改`)
     n.maskType = r.maskType === 'OUTLINE' ? 'outline' : r.maskType === 'LUMINANCE' ? 'luminance' : 'alpha'
     n.clip = kind === 'frame' && (typeof r.frameMaskDisabled === 'boolean' ? !r.frameMaskDisabled : r.clipsContent !== false)
+    if ((kind === 'frame' || kind === 'section') && r.guides !== undefined) {
+      const guides = figGuides(r, n.id)
+      if (guides?.length) n.guides = guides
+    }
     if (r.layoutGrids !== undefined) {
       const { grids, incomplete } = figLayoutGrids(r.layoutGrids)
       if (kind === 'frame' && grids.length) n.layoutGrids = grids
@@ -2184,7 +2186,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasStrokeMarkers(doc) || hasLayerExports(doc)) doc.schemaVersion = Math.max(8, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLayoutGridOrOverflow) doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLocalTools(doc)) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
-  if (doc.pages.some(page => page.guides?.length)) doc.schemaVersion = Math.max(11, doc.schemaVersion) as typeof doc.schemaVersion
+  if (doc.pages.some(page => page.guides?.length) || nodeList.some(n => n.guides?.length)) doc.schemaVersion = Math.max(11, doc.schemaVersion) as typeof doc.schemaVersion
   if (Object.values(doc.designSystem?.styles || {}).some(style => style.strokes?.length || style.effects?.length))
     doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion
   if (Object.values(doc.designSystem?.styles || {}).some(style => style.kind === 'text' && style.value && typeof style.value === 'object' && 'textCase' in style.value && style.value.textCase && style.value.textCase !== 'original'))

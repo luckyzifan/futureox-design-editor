@@ -4267,6 +4267,31 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert(SKETCH_TRIM_EXPORT.into(), "true".into());
         }
+        if let Some(layer_options) = layer
+            .pointer("/exportOptions/layerOptions")
+            .and_then(Value::as_u64)
+            .filter(|&v| v == 1 || v == 2)
+        {
+            node.bindings
+                .insert("sketchExportLayerOptions".into(), layer_options.to_string());
+        }
+        if let Some(included) = layer
+            .pointer("/exportOptions/includedLayerIds")
+            .and_then(Value::as_array)
+            .filter(|list| !list.is_empty())
+        {
+            let ids: Vec<String> = included
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            if !ids.is_empty() {
+                node.bindings.insert(
+                    "sketchExportIncludedLayerIds".into(),
+                    serde_json::to_string(&ids).unwrap(),
+                );
+            }
+        }
         if let Some(formats) = layer
             .get("exportOptions")
             .and_then(|e| e.get("exportFormats"))
@@ -5011,7 +5036,7 @@ fn overlay_sketch_page_metadata(doc: &Document, page_id: &str, page: &mut Map<St
 /// namespace instead. Fields without a kernel home are reported, not
 /// silently dropped.
 fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
-    if node.layout_grid.is_some() {
+    if node.layout_grid.is_some() || !node.layout_grids.is_empty() {
         return;
     }
     let notes = |lossy: &mut Vec<String>, note: &str| {
@@ -5019,6 +5044,7 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
             lossy.push(note.into());
         }
     };
+    let mut imported: Vec<crate::scene::LayoutGrid> = Vec::new();
     if let Some(lg) = layer.get("layout").filter(|g| bool_at(g, "isEnabled")) {
         let count = lg
             .get("numberOfColumns")
@@ -5085,7 +5111,7 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
         notes(lossy, "layout-grid-color-not-in-sketch-document");
         if draw_horizontal && draw_vertical {
             let row_gutter = f64_at(lg, "gutterHeight").max(0.);
-            let col_grid = crate::scene::LayoutGrid {
+            imported.push(crate::scene::LayoutGrid {
                 axis: "column".into(),
                 count,
                 gutter,
@@ -5095,8 +5121,8 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
                 opacity: 0.1,
                 alignment: None,
                 section_size: None,
-            };
-            let row_grid = crate::scene::LayoutGrid {
+            });
+            imported.push(crate::scene::LayoutGrid {
                 axis: "row".into(),
                 count,
                 gutter: row_gutter,
@@ -5106,25 +5132,22 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
                 opacity: 0.1,
                 alignment: None,
                 section_size: None,
-            };
-            node.layout_grids = vec![col_grid, row_grid].into();
+            });
         } else {
-            node.layout_grid = Some(
-                (crate::scene::LayoutGrid {
-                    axis: if row { "row".into() } else { "column".into() },
-                    count,
-                    gutter,
-                    margin,
-                    color: "#ff0000".into(),
-                    visible: true,
-                    opacity: 0.1,
-                    alignment: None,
-                    section_size: None,
-                })
-                .into(),
-            );
+            imported.push(crate::scene::LayoutGrid {
+                axis: if row { "row".into() } else { "column".into() },
+                count,
+                gutter,
+                margin,
+                color: "#ff0000".into(),
+                visible: true,
+                opacity: 0.1,
+                alignment: None,
+                section_size: None,
+            });
         }
-    } else if let Some(sg) = layer.get("grid").filter(|g| bool_at(g, "isEnabled")) {
+    }
+    if let Some(sg) = layer.get("grid").filter(|g| bool_at(g, "isEnabled")) {
         let cell = f64_at(sg, "gridSize").max(1.);
         let count = ((node.width.max(1.) / cell).floor() as u32).clamp(1, 64);
         let remainder = node.width - count as f64 * cell;
@@ -5133,20 +5156,22 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
         }
         notes(lossy, "simple-grid-thickGridTimes-omitted");
         notes(lossy, "layout-grid-color-not-in-sketch-document");
-        node.layout_grid = Some(
-            (crate::scene::LayoutGrid {
-                axis: "uniform".into(),
-                count,
-                gutter: 0.,
-                margin: (remainder / 2.).max(0.),
-                color: "#ff0000".into(),
-                visible: true,
-                opacity: 0.1,
-                alignment: None,
-                section_size: None,
-            })
-            .into(),
-        );
+        imported.push(crate::scene::LayoutGrid {
+            axis: "uniform".into(),
+            count,
+            gutter: 0.,
+            margin: (remainder / 2.).max(0.),
+            color: "#ff0000".into(),
+            visible: true,
+            opacity: 0.1,
+            alignment: None,
+            section_size: None,
+        });
+    }
+    if imported.len() == 1 {
+        node.layout_grid = Some(imported.pop().unwrap().into());
+    } else if imported.len() > 1 {
+        node.layout_grids = imported.into();
     }
 }
 
@@ -8493,22 +8518,24 @@ fn export_source_paint(
                 let center = radial_matrix.point(crate::math::Point::new(0.5, 0.5));
                 let edge = radial_matrix.point(crate::math::Point::new(1., 0.5));
                 ([center.x, center.y], [edge.x, edge.y])
+            } else if matches!(paint.kind.as_str(), "angular" | "diamond") {
+                let (sin, cos) = paint.angle.to_radians().sin_cos();
+                let center = radial_matrix.point(crate::math::Point::new(0.5, 0.5));
+                let edge = radial_matrix.point(crate::math::Point::new(
+                    0.5 + 0.5 * cos,
+                    0.5 + 0.5 * sin,
+                ));
+                ([center.x, center.y], [edge.x, edge.y])
             } else if let Some(matrix) = paint.transform {
-                if paint.kind == "linear" {
-                    let inverse = matrix
-                        .inverse()
-                        .map_err(|e| Error::Unsupported(e.to_string()))?;
-                    let (a, b, c) = (inverse.0[0], inverse.0[2], inverse.0[4]);
-                    let norm = a * a + b * b;
-                    let d = [a / norm, b / norm];
-                    let t = (a + b) * 0.5 + c;
-                    let p = [0.5 - t * d[0], 0.5 - t * d[1]];
-                    (p, [p[0] + d[0], p[1] + d[1]])
-                } else {
-                    let a = matrix.point(crate::math::Point::new(0., 0.5));
-                    let b = matrix.point(crate::math::Point::new(1., 0.5));
-                    ([a.x, a.y], [b.x, b.y])
-                }
+                let inverse = matrix
+                    .inverse()
+                    .map_err(|e| Error::Unsupported(e.to_string()))?;
+                let (a, b, c) = (inverse.0[0], inverse.0[2], inverse.0[4]);
+                let norm = a * a + b * b;
+                let d = [a / norm, b / norm];
+                let t = (a + b) * 0.5 + c;
+                let p = [0.5 - t * d[0], 0.5 - t * d[1]];
+                (p, [p[0] + d[0], p[1] + d[1]])
             } else {
                 let (sin, cos) = paint.angle.to_radians().sin_cos();
                 let length = cos.abs() + sin.abs();
@@ -10071,16 +10098,30 @@ fn export_prepared_layer(
                     }
                 }
             }
-            value["fileFormat"] = json!(setting.format);
+            let sketch_format = match setting.format.to_ascii_lowercase().as_str() {
+                "jpeg" => "jpg".to_string(),
+                "pdf-vector" => "pdf".to_string(),
+                other => other.to_string(),
+            };
+            value["fileFormat"] = json!(sketch_format);
             value["scale"] = json!(setting.scale);
             value["name"] = json!(setting.suffix);
             value
         })
         .collect();
+    let layer_options = node
+        .and_then(|n| sketch_binding(doc, n, "sketchExportLayerOptions"))
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v <= 2)
+        .unwrap_or(0);
+    let included_layer_ids: Vec<String> = node
+        .and_then(|n| sketch_binding(doc, n, "sketchExportIncludedLayerIds"))
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .unwrap_or_default();
     layer.insert(
         "exportOptions".into(),
         json!({
-            "_class": "exportOptions", "includedLayerIds": [], "layerOptions": 0,
+            "_class": "exportOptions", "includedLayerIds": included_layer_ids, "layerOptions": layer_options,
             "shouldTrim": node.is_some_and(|n| sketch_binding(doc, n, SKETCH_TRIM_EXPORT) == Some("true")),
             "exportFormats": export_formats
         }),
@@ -10912,35 +10953,88 @@ fn export_prepared_layer(
                 layer.insert("presetItemType".into(), json!(0));
                 layer.insert("resizesContent".into(), json!(false));
                 // 21 号 P1-10: layout grid. Native dicts cover axis/count/
-                // gutter/margin; the kernel-only color/opacity ride userInfo
+                // gutter/margin across both legacy `layout_grid` and modern
+                // `layout_grids`; the kernel-only color/opacity ride userInfo
                 // (Sketch keeps grid appearance in app preferences).
+                let mut all_grids: Vec<&crate::scene::LayoutGrid> = Vec::new();
                 if let Some(grid) = &n.layout_grid {
-                    match grid.axis.as_str() {
-                        "uniform" => {
-                            let cell = grid.tracks(n.width).first().copied().unwrap_or(8.);
-                            layer.insert(
-                                "grid".into(),
-                                json!({"_class": "simpleGrid", "isEnabled": grid.visible,
-                                       "gridSize": cell, "thickGridTimes": 1}),
-                            );
-                        }
-                        axis => {
-                            let extent = if axis == "row" { n.height } else { n.width };
-                            let track = grid.tracks(extent).first().copied().unwrap_or(1.);
-                            layer.insert(
-                                "layout".into(),
-                                json!({"_class": "layoutGrid", "isEnabled": grid.visible,
-                                       "drawVertical": axis != "row",
-                                       "drawHorizontal": axis == "row",
-                                       "drawHorizontalLines": false,
-                                       "numberOfColumns": grid.count,
-                                       "columnWidth": track,
-                                       "gutterWidth": if axis == "row" { 0. } else { grid.gutter },
-                                       "gutterHeight": if axis == "row" { grid.gutter } else { 20. },
-                                       "guttersOutside": false,
-                                       "horizontalOffset": grid.margin}),
-                            );
-                        }
+                    all_grids.push(grid);
+                }
+                all_grids.extend(n.layout_grids.iter());
+                if !all_grids.is_empty() {
+                    if let Some(uniform) = all_grids
+                        .iter()
+                        .copied()
+                        .find(|g| g.axis == "uniform" && g.visible)
+                        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "uniform"))
+                    {
+                        let cell = if uniform.count == 0 {
+                            uniform.section_size.unwrap_or(8.)
+                        } else {
+                            uniform.section_size.unwrap_or_else(|| {
+                                uniform.tracks(n.width).first().copied().unwrap_or(8.)
+                            })
+                        };
+                        layer.insert(
+                            "grid".into(),
+                            json!({"_class": "simpleGrid", "isEnabled": uniform.visible,
+                                   "gridSize": cell, "thickGridTimes": 1}),
+                        );
+                    }
+                    let col_grid = all_grids
+                        .iter()
+                        .copied()
+                        .find(|g| g.axis == "column" && g.visible)
+                        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "column"));
+                    let row_grid = all_grids
+                        .iter()
+                        .copied()
+                        .find(|g| g.axis == "row" && g.visible)
+                        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "row"));
+                    if col_grid.is_some() || row_grid.is_some() {
+                        let primary = col_grid.or(row_grid).unwrap();
+                        let extent = if col_grid.is_some() {
+                            n.width
+                        } else {
+                            n.height
+                        };
+                        let count = if primary.count == 0 {
+                            primary.spans(extent).len().clamp(1, 64) as u32
+                        } else {
+                            primary.count
+                        };
+                        let track = primary
+                            .section_size
+                            .filter(|_| primary.alignment.as_deref() != Some("stretch"))
+                            .unwrap_or_else(|| {
+                                primary.tracks(extent).first().copied().unwrap_or(1.)
+                            });
+                        let (draw_vertical, draw_horizontal, is_enabled, gutter_width, gutter_height) =
+                            match (col_grid, row_grid) {
+                                (Some(col), Some(row)) => (
+                                    col.visible,
+                                    row.visible,
+                                    col.visible || row.visible,
+                                    col.gutter,
+                                    row.gutter,
+                                ),
+                                (Some(col), None) => (true, false, col.visible, col.gutter, 20.),
+                                (None, Some(row)) => (false, true, row.visible, 0., row.gutter),
+                                (None, None) => unreachable!(),
+                            };
+                        layer.insert(
+                            "layout".into(),
+                            json!({"_class": "layoutGrid", "isEnabled": is_enabled,
+                                   "drawVertical": draw_vertical,
+                                   "drawHorizontal": draw_horizontal,
+                                   "drawHorizontalLines": false,
+                                   "numberOfColumns": count,
+                                   "columnWidth": track,
+                                   "gutterWidth": gutter_width,
+                                   "gutterHeight": gutter_height,
+                                   "guttersOutside": false,
+                                   "horizontalOffset": primary.margin}),
+                        );
                     }
                     note_lossy(&mut lossy, "layout-grid-color-not-in-sketch-document");
                 }

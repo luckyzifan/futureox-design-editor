@@ -178,10 +178,26 @@ export function svgTransform(value: string): Matrix {
   }
   return result
 }
+function stripSafeSvgDoctype(source: string): string {
+  // Strictly forbid entity/DTD markup declarations to prevent XXE & Billion-Laughs.
+  if (/<!(?:ENTITY|ELEMENT|ATTLIST|NOTATION)\b/i.test(source)) {
+    throw new Error('SVG 大小或声明不受支持')
+  }
+  if (!/<!DOCTYPE\b/i.test(source)) return source
+  const prolog =
+    /^(\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*)<!DOCTYPE\s+svg(?:\s+(?:PUBLIC\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')|SYSTEM\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')))?\s*>/i
+  const match = prolog.exec(source)
+  if (!match) throw new Error('SVG 大小或声明不受支持')
+  const stripped = match[1] + source.slice(match[0].length)
+  if (/<!DOCTYPE\b/i.test(stripped)) throw new Error('SVG 大小或声明不受支持')
+  return stripped
+}
+
 export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDocument['fonts'], budget: {sourceChars:number;fontBytes:number;strictTree?:boolean} = {sourceChars:16 * 1024 * 1024,fontBytes:4 * 1024 * 1024}): ImportedDesign {
   if (!Number.isSafeInteger(budget.sourceChars) || budget.sourceChars < 1 || budget.sourceChars > 48 * 1024 * 1024 || !Number.isSafeInteger(budget.fontBytes) || budget.fontBytes < 1 || budget.fontBytes > 24 * 1024 * 1024 || (budget.sourceChars > 16 * 1024 * 1024 || budget.fontBytes > 4 * 1024 * 1024) && !budget.strictTree) throw new Error('Invalid SVG import budget')
-  if (source.length > budget.sourceChars || /<!DOCTYPE|<!ENTITY/i.test(source))
+  if (source.length > budget.sourceChars)
     throw new Error('SVG 大小或声明不受支持')
+  source = stripSafeSvgDoctype(source)
   let xml: Document
   let xmlError = false
   try {
@@ -271,29 +287,255 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     if (!filterEl || filterEl.localName !== 'filter') {
       throw new Error('SVG 滤镜导入需要先展开；请在 Illustrator 中执行「对象 → 扩展外观」或导出为 PNG')
     }
-    const primitives = Array.from(filterEl.children)
-    if (primitives.length === 1 && primitives[0].localName === 'feGaussianBlur') {
-      const raw = (primitives[0].getAttribute('stdDeviation') || '').trim().split(/[\s,]+/).filter(Boolean)
+    const unsupportedFilterError = () =>
+      new Error('SVG 滤镜包含暂不支持的复合原语；请在 Illustrator 中执行「对象 → 扩展外观」或导出为 PNG')
+    const parseStdDev = (el: Element, fallback?: string): number | null => {
+      const rawText = el.getAttribute('stdDeviation') ?? fallback ?? ''
+      const raw = rawText.trim().split(/[\s,]+/).filter(Boolean)
       const sx = raw.length ? Number(raw[0]) : NaN
       const sy = raw.length > 1 ? Number(raw[1]) : sx
       if (raw.length >= 1 && raw.length <= 2 && Number.isFinite(sx) && Number.isFinite(sy) && sx >= 0 && sy >= 0 && Math.abs(sx - sy) <= 1e-6) {
-        return [{ id: uid(), kind: 'blur', visible: true, x: 0, y: 0, radius: sx * 2, spread: 0, color: '#000000', opacity: 1, amount: 0 }]
+        return sx * 2
       }
+      return null
     }
-    if (primitives.length === 1 && primitives[0].localName === 'feDropShadow') {
-      const p = primitives[0]
+    const parseDropShadowPrimitive = (p: Element): Effect => {
       const dx = Number(p.getAttribute('dx') ?? '2')
       const dy = Number(p.getAttribute('dy') ?? '2')
-      const raw = (p.getAttribute('stdDeviation') || '2').trim().split(/[\s,]+/).filter(Boolean)
-      const sx = Number(raw[0])
-      const sy = raw.length > 1 ? Number(raw[1]) : sx
+      const radius = parseStdDev(p, '2')
       const floodColor = color(p.getAttribute('flood-color') || '#000000')
       const floodOpacity = svgFraction(p.getAttribute('flood-opacity') || '1', 'flood-opacity')
-      if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(sx) && Number.isFinite(sy) && sx >= 0 && Math.abs(sx - sy) <= 1e-6 && Number.isFinite(floodOpacity) && floodOpacity >= 0 && floodOpacity <= 1) {
-        return [{ id: uid(), kind: 'shadow', visible: true, x: dx, y: dy, radius: sx * 2, spread: 0, color: floodColor, opacity: floodOpacity, amount: 0 }]
+      if (radius !== null && Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(floodOpacity) && floodOpacity >= 0 && floodOpacity <= 1) {
+        return { id: uid(), kind: 'shadow', visible: true, x: dx, y: dy, radius, spread: 0, color: floodColor, opacity: floodOpacity, amount: 0 }
+      }
+      throw unsupportedFilterError()
+    }
+    const parseColorMatrix = (
+      p: Element,
+      isStartOfChain: boolean,
+    ): 'alpha-extract' | { color: string; opacity: number } | null => {
+      const type = (p.getAttribute('type') || 'matrix').trim()
+      if (type !== 'matrix') return null
+      const nums = (p.getAttribute('values') || '').trim().split(/[\s,]+/).filter(Boolean).map(Number)
+      if (nums.length !== 20 || !nums.every(Number.isFinite)) return null
+      const zero = (indices: readonly number[]) => indices.every(idx => Math.abs(nums[idx]) <= 1e-6)
+      if (zero([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19]) && nums[18] > 0) {
+        // Alpha extraction (Futureox `1`, Figma `127`) occurs at the start of a
+        // shadow chain (before blur/offset); a post-blur `0...0 A 0` matrix is a black shadow tint.
+        const input = p.getAttribute('in') || ''
+        const res = p.getAttribute('result') || ''
+        if (
+          nums[18] > 1 ||
+          input === 'SourceGraphic' ||
+          (input === 'SourceAlpha' && /alpha/i.test(res)) ||
+          (isStartOfChain && Math.abs(nums[18] - 1) <= 1e-6)
+        ) {
+          return 'alpha-extract'
+        }
+        if (nums[18] >= 0 && nums[18] <= 1) {
+          return { color: '#000000', opacity: nums[18] }
+        }
+      }
+      if (zero([0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 19])) {
+        const [r, g, b, a] = [nums[4], nums[9], nums[14], nums[18]]
+        if ([r, g, b, a].every(v => v >= 0 && v <= 1)) {
+          const hex = '#' + [r, g, b].map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('')
+          return { color: hex, opacity: a }
+        }
+      }
+      return null
+    }
+
+    const primitives = Array.from(filterEl.children)
+    if (!primitives.length) throw unsupportedFilterError()
+    if (primitives.length === 1 && primitives[0].localName === 'feGaussianBlur') {
+      const radius = parseStdDev(primitives[0])
+      if (radius !== null) {
+        return [{ id: uid(), kind: 'blur', visible: true, x: 0, y: 0, radius, spread: 0, color: '#000000', opacity: 1, amount: 0 }]
+      }
+      throw unsupportedFilterError()
+    }
+    if (primitives.every(p => p.localName === 'feDropShadow')) {
+      return primitives.map(parseDropShadowPrimitive)
+    }
+
+    const allowedPrimitives = new Set([
+      'feDropShadow', 'feGaussianBlur', 'feOffset', 'feFlood', 'feColorMatrix',
+      'feComposite', 'feMerge', 'feBlend', 'feMorphology', 'feComponentTransfer',
+    ])
+    if (primitives.some(p => !allowedPrimitives.has(p.localName))) {
+      throw unsupportedFilterError()
+    }
+
+    type ShadowDraft = {
+      dx: number
+      dy: number
+      radius: number
+      spread: number
+      color: string
+      opacity: number
+      inner: boolean
+      hasShadowOp: boolean
+      alphaResult?: string
+      offsetResult?: string
+    }
+    const newDraft = (alphaResult?: string): ShadowDraft => ({
+      dx: 0,
+      dy: 0,
+      radius: 0,
+      spread: 0,
+      color: '#000000',
+      opacity: 1,
+      inner: false,
+      hasShadowOp: false,
+      alphaResult,
+    })
+    const effects: Effect[] = []
+    let cur: ShadowDraft | null = null
+    let sawShadow = false
+    const flushShadow = () => {
+      if (!cur || !cur.hasShadowOp) {
+        cur = null
+        return
+      }
+      effects.push({
+        id: uid(),
+        kind: cur.inner ? 'inner-shadow' : 'shadow',
+        visible: true,
+        x: cur.dx,
+        y: cur.dy,
+        radius: cur.radius,
+        spread: cur.spread,
+        color: cur.color,
+        opacity: cur.opacity,
+        amount: 0,
+      })
+      sawShadow = true
+      cur = null
+    }
+
+    for (let i = 0; i < primitives.length; i++) {
+      const p = primitives[i]
+      const pTag = p.localName
+      if (pTag === 'feDropShadow') {
+        flushShadow()
+        effects.push(parseDropShadowPrimitive(p))
+        sawShadow = true
+      } else if (pTag === 'feFlood') {
+        const floodOpacity = svgFraction(p.getAttribute('flood-opacity') || '1', 'flood-opacity')
+        if (!Number.isFinite(floodOpacity) || floodOpacity < 0 || floodOpacity > 1) throw unsupportedFilterError()
+        const res = p.getAttribute('result') || ''
+        if (floodOpacity === 0 && (res === 'BackgroundImageFix' || !cur)) {
+          continue
+        }
+        const floodColor = color(p.getAttribute('flood-color') || '#000000')
+        cur ??= newDraft()
+        cur.color = floodColor
+        cur.opacity = floodOpacity
+        cur.hasShadowOp = true
+      } else if (pTag === 'feColorMatrix') {
+        const parsed = parseColorMatrix(p, !cur || !cur.hasShadowOp)
+        if (!parsed) throw unsupportedFilterError()
+        if (parsed === 'alpha-extract') {
+          if (cur?.hasShadowOp) flushShadow()
+          cur = newDraft(p.getAttribute('result') || undefined)
+        } else {
+          cur ??= newDraft()
+          cur.color = parsed.color
+          cur.opacity = parsed.opacity
+          cur.hasShadowOp = true
+        }
+      } else if (pTag === 'feMorphology') {
+        const op = (p.getAttribute('operator') || 'erode').trim()
+        if (op !== 'dilate' && op !== 'erode') throw unsupportedFilterError()
+        const raw = (p.getAttribute('radius') || '0').trim().split(/[\s,]+/).filter(Boolean)
+        const rx = raw.length ? Number(raw[0]) : NaN
+        const ry = raw.length > 1 ? Number(raw[1]) : rx
+        if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx < 0 || Math.abs(rx - ry) > 1e-6) {
+          throw unsupportedFilterError()
+        }
+        cur ??= newDraft()
+        cur.spread = op === 'dilate' ? rx : -rx
+        cur.hasShadowOp = true
+      } else if (pTag === 'feOffset') {
+        const dx = Number(p.getAttribute('dx') ?? '0')
+        const dy = Number(p.getAttribute('dy') ?? '0')
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) throw unsupportedFilterError()
+        cur ??= newDraft()
+        cur.dx = dx
+        cur.dy = dy
+        cur.offsetResult = p.getAttribute('result') || undefined
+        cur.hasShadowOp = true
+      } else if (pTag === 'feGaussianBlur') {
+        const radius = parseStdDev(p)
+        if (radius === null) throw unsupportedFilterError()
+        const input = p.getAttribute('in') || ''
+        const isStandaloneBlur =
+          !cur &&
+          input !== 'SourceAlpha' &&
+          !primitives.slice(i + 1).some(next => ['feOffset', 'feFlood', 'feColorMatrix', 'feComposite', 'feMerge', 'feMorphology'].includes(next.localName))
+        if (isStandaloneBlur) {
+          effects.push({ id: uid(), kind: 'blur', visible: true, x: 0, y: 0, radius, spread: 0, color: '#000000', opacity: 1, amount: 0 })
+        } else {
+          cur ??= newDraft()
+          cur.radius = radius
+          cur.hasShadowOp = true
+        }
+      } else if (pTag === 'feComponentTransfer') {
+        const funcs = Array.from(p.children)
+        if (!funcs.length || funcs.some(f => f.localName !== 'feFuncA')) throw unsupportedFilterError()
+        const funcA = funcs[0]
+        if ((funcA.getAttribute('type') || 'identity') !== 'linear') throw unsupportedFilterError()
+        const slope = Number(funcA.getAttribute('slope') ?? '1')
+        const intercept = Number(funcA.getAttribute('intercept') ?? '0')
+        if (!Number.isFinite(slope) || !Number.isFinite(intercept) || Math.abs(intercept) > 1e-6 || slope < 0 || slope > 1) {
+          throw unsupportedFilterError()
+        }
+        cur ??= newDraft()
+        cur.opacity = slope
+        cur.hasShadowOp = true
+      } else if (pTag === 'feComposite') {
+        const op = (p.getAttribute('operator') || 'over').trim()
+        if (op === 'arithmetic') {
+          const k1 = Number(p.getAttribute('k1') ?? '0')
+          const k2 = Number(p.getAttribute('k2') ?? '0')
+          const k3 = Number(p.getAttribute('k3') ?? '0')
+          const k4 = Number(p.getAttribute('k4') ?? '0')
+          if (Math.abs(k1) <= 1e-6 && Math.abs(k4) <= 1e-6 && Math.abs(k2 + 1) <= 1e-6 && Math.abs(k3 - 1) <= 1e-6) {
+            cur ??= newDraft()
+            cur.inner = true
+            cur.hasShadowOp = true
+          } else {
+            throw unsupportedFilterError()
+          }
+        } else if (op === 'out') {
+          const inp = p.getAttribute('in') || ''
+          const in2 = p.getAttribute('in2') || ''
+          cur ??= newDraft()
+          if (cur.alphaResult && inp === cur.alphaResult && (!cur.offsetResult || in2 === cur.offsetResult)) {
+            cur.inner = true
+          }
+          cur.hasShadowOp = true
+        } else if (op === 'in') {
+          cur ??= newDraft()
+          cur.hasShadowOp = true
+        } else {
+          throw unsupportedFilterError()
+        }
+      } else if (pTag === 'feMerge') {
+        if (Array.from(p.children).some(c => c.localName !== 'feMergeNode')) throw unsupportedFilterError()
+        flushShadow()
+      } else if (pTag === 'feBlend') {
+        const mode = (p.getAttribute('mode') || 'normal').trim()
+        if (mode !== 'normal') throw unsupportedFilterError()
+        if (cur?.hasShadowOp) flushShadow()
       }
     }
-    throw new Error('SVG 滤镜包含暂不支持的复合原语；请在 Illustrator 中执行「对象 → 扩展外观」或导出为 PNG')
+    flushShadow()
+    if (effects.length > 0 && (sawShadow || effects.every(e => e.kind === 'blur'))) {
+      return effects
+    }
+    throw unsupportedFilterError()
   }
   const makePaint = (
     value: string,
@@ -373,6 +615,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     parent.splice(at, 1, wrapper.id)
     return wrapper.id
   }
+  const activeUseIds = new Set<string>()
+  let useDepth = 0
+  const MAX_USE_DEPTH = 16
   const visit = (
     el: Element,
     parent: string[],
@@ -381,7 +626,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   ): string | undefined => {
     admitElement(depth)
     const tag = el.localName
-    if (['defs', 'title', 'desc', 'metadata'].includes(tag)) return
+    if (['defs', 'symbol', 'title', 'desc', 'metadata'].includes(tag)) return
     if (tag === 'style' && !budget.strictTree) return
     if (tag === 'svg')
       throw new Error('嵌套 SVG 视口暂不能无损导入，请先展开为单一视口；原文件未修改')
@@ -404,9 +649,13 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     if (tag === 'use') {
       const href = el.getAttribute('href') || el.getAttribute('xlink:href') || ''
       if (!href.startsWith('#')) throw new Error('SVG 外部引用不能导入')
-      const target = xml.getElementById(href.slice(1))
+      const targetId = href.slice(1)
+      if (activeUseIds.has(targetId) || useDepth >= MAX_USE_DEPTH) throw new Error('SVG 节点或层级超限')
+      const target = xml.getElementById(targetId)
       if (!target) throw new Error('SVG use 引用不存在')
       const g = node('group')
+      const useId = el.getAttribute('id')
+      if (useId) g.name = useId
       g.fills = []
       g.opacity = opacity
       if (filterEffects.length) g.effects = filterEffects
@@ -417,7 +666,71 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       )
       doc.nodes[g.id] = g
       parent.push(g.id)
-      visit(target, g.children, style, depth + 1)
+      activeUseIds.add(targetId)
+      useDepth += 1
+      try {
+        if (target.localName === 'symbol') {
+          const symPres = svgPresentation(target, style, classStyles)
+          const symTransform = svgTransform(
+            symPres.inline.transform === 'none' ? '' : target.getAttribute('transform') || '',
+          )
+          const symVb = parseSvgViewBox(target.getAttribute('viewBox'))
+          let vbMatrix: Matrix | undefined
+          if (symVb) {
+            const useW = el.hasAttribute('width')
+              ? length(el, 'width')
+              : target.hasAttribute('width')
+                ? length(target, 'width')
+                : symVb[2]
+            const useH = el.hasAttribute('height')
+              ? length(el, 'height')
+              : target.hasAttribute('height')
+                ? length(target, 'height')
+                : symVb[3]
+            if (useW <= 0 || useH <= 0) {
+              return attachMask(el, g, parent, { x: 0, y: 0 }, style, depth)
+            }
+            vbMatrix = svgViewportTransform(symVb, useW, useH, target.getAttribute('preserveAspectRatio'))
+          }
+          const childMatrix = vbMatrix ? multiply(symTransform, vbMatrix) : symTransform
+          const isIdentity =
+            childMatrix[0] === 1 &&
+            childMatrix[1] === 0 &&
+            childMatrix[2] === 0 &&
+            childMatrix[3] === 1 &&
+            childMatrix[4] === 0 &&
+            childMatrix[5] === 0
+          const symFilterVal = (symPres.inline.filter || target.getAttribute('filter') || '').trim()
+          const symFilterEffects = symFilterVal && symFilterVal !== 'none' ? resolveSvgFilterEffects(symFilterVal) : []
+          const symContainer = symPres.opacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0
+          let childParent = g.children
+          if (symContainer) {
+            const sg = node('group')
+            sg.name = target.getAttribute('id') || 'symbol'
+            sg.fills = []
+            sg.opacity = symPres.opacity
+            if (symFilterEffects.length) sg.effects = symFilterEffects
+            sg.visible = symPres.display !== 'none'
+            sg.transform = childMatrix
+            doc.nodes[sg.id] = sg
+            g.children.push(sg.id)
+            childParent = sg.children
+          }
+          for (const child of Array.from(target.children)) {
+            visit(child, childParent, symPres.style, depth + 1)
+          }
+          if (!symContainer && !isIdentity) {
+            for (const childId of g.children) {
+              doc.nodes[childId].transform = multiply(childMatrix, doc.nodes[childId].transform)
+            }
+          }
+        } else {
+          visit(target, g.children, style, depth + 1)
+        }
+      } finally {
+        useDepth -= 1
+        activeUseIds.delete(targetId)
+      }
       return attachMask(el, g, parent, { x: 0, y: 0 }, style, depth)
     }
     const n = node(

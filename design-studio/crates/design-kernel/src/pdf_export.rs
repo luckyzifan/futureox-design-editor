@@ -179,6 +179,36 @@ fn validate_page_dimensions(width: f64, height: f64) -> Result<(), String> {
     Ok(())
 }
 
+fn ancestor_transform(
+    doc: &Document,
+    children: &[String],
+    target_id: &str,
+    prefix: Transform,
+    depth: usize,
+) -> Option<Transform> {
+    if depth > 256 {
+        return None;
+    }
+    for id in children {
+        if id == target_id {
+            return Some(prefix);
+        }
+        if let Some(node) = doc.nodes.get(id)
+            && !node.children.is_empty()
+            && let Some(found) = ancestor_transform(
+                doc,
+                &node.children,
+                target_id,
+                prefix.concat(node.transform),
+                depth + 1,
+            )
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn encode_pages(
     doc: &Document,
     pages: &[PdfBookPageSpec],
@@ -246,28 +276,50 @@ fn encode_pages(
                 num(spec.height)?,
             );
         } else {
-            let roots: &[String] = if spec.node_ids.is_empty() {
-                &page.children
-            } else {
-                for id in &spec.node_ids {
-                    if !doc.nodes.contains_key(id) {
-                        return Err(format!("Missing node {id}"));
-                    }
-                }
-                &spec.node_ids
-            };
             let transform = spec.world_to_page.or_else(|| {
                 (spec.origin_x != 0. || spec.origin_y != 0.).then_some(
                     Transform([1., 0., 0., 1., -spec.origin_x, -spec.origin_y])
                 )
             });
-            if let Some(transform) = transform {
-                pdf.content.push_str("q\n");
-                write_transform(&mut pdf.content, transform)?;
-            }
-            visit_siblings(&mut pdf, doc.color_management, fonts, doc, roots, 1.)?;
-            if transform.is_some() {
-                pdf.content.push_str("Q\n");
+            if spec.node_ids.is_empty() {
+                if let Some(transform) = transform {
+                    pdf.content.push_str("q\n");
+                    write_transform(&mut pdf.content, transform)?;
+                }
+                visit_siblings(&mut pdf, doc.color_management, fonts, doc, &page.children, 1.)?;
+                if transform.is_some() {
+                    pdf.content.push_str("Q\n");
+                }
+            } else {
+                let mut resolved = Vec::with_capacity(spec.node_ids.len());
+                for id in &spec.node_ids {
+                    if !doc.nodes.contains_key(id) {
+                        return Err(format!("Missing node {id}"));
+                    }
+                    let anc = ancestor_transform(doc, &page.children, id, Transform::default(), 0)
+                        .ok_or_else(|| format!("Node {id} is not on page {}", page.id))?;
+                    resolved.push((id, anc));
+                }
+                let page_transform = transform.unwrap_or_default();
+                let mut start = 0;
+                while start < resolved.len() {
+                    let anc = resolved[start].1;
+                    let mut end = start + 1;
+                    while end < resolved.len() && resolved[end].1 == anc {
+                        end += 1;
+                    }
+                    let slice = &spec.node_ids[start..end];
+                    let combined = page_transform.concat(anc);
+                    if combined != Transform::default() {
+                        pdf.content.push_str("q\n");
+                        write_transform(&mut pdf.content, combined)?;
+                        visit_siblings(&mut pdf, doc.color_management, fonts, doc, slice, 1.)?;
+                        pdf.content.push_str("Q\n");
+                    } else {
+                        visit_siblings(&mut pdf, doc.color_management, fonts, doc, slice, 1.)?;
+                    }
+                    start = end;
+                }
             }
         }
         finished.push(FinishedPdfPage {
@@ -2438,5 +2490,60 @@ mod tests {
         let mut invalid = specs.clone();
         invalid[0].width = 20000.0;
         assert!(engine.export_pdf_vector_pages(&invalid).is_err());
+    }
+
+    #[test]
+    fn section_nested_frame_pdf_book_lands_inside_mediabox() {
+        let mut engine = Engine::new();
+        let doc = json!({
+            "schemaVersion": 4,
+            "id": "sec-book",
+            "name": "Sections",
+            "pages": [{"id": "p", "name": "Page 1", "children": ["sec"], "background": "#ffffff"}],
+            "nodes": {
+                "sec": {
+                    "id": "sec", "kind": "section", "name": "Section A",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 500.0, 400.0],
+                    "width": 400.0, "height": 300.0,
+                    "children": ["f1"]
+                },
+                "f1": {
+                    "id": "f1", "kind": "frame", "name": "Red Slide",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 50.0, 60.0],
+                    "width": 200.0, "height": 100.0, "clip": true,
+                    "fills": [{"kind": "solid", "color": "#ff0000"}],
+                    "children": []
+                }
+            }
+        });
+        engine
+            .load_document(&serde_json::to_string(&doc).unwrap())
+            .unwrap();
+        let specs = vec![PdfBookPageSpec {
+            page_id: "p".into(),
+            node_ids: vec!["f1".into()],
+            origin_x: 550.0,
+            origin_y: 460.0,
+            width: 200.0,
+            height: 100.0,
+            background: None,
+            raster_png_data_uri: None,
+            world_to_page: None,
+        }];
+        let pdf = engine.export_pdf_vector_pages(&specs).unwrap();
+        assert_xref_offsets(&pdf);
+        let imported = crate::pdf_import::import_pdf(&pdf).unwrap();
+        let page_frame = &imported.nodes[&imported.pages[0].children[0]];
+        assert_eq!((page_frame.width, page_frame.height), (200.0, 100.0));
+        let red = page_frame
+            .children
+            .iter()
+            .map(|id| &imported.nodes[id])
+            .find(|n| n.fills.first().is_some_and(|p| p.color == "#ff0000"))
+            .expect("red frame fill must land inside MediaBox");
+        assert!((red.width - 200.0).abs() < 1e-3, "width={}", red.width);
+        assert!((red.height - 100.0).abs() < 1e-3, "height={}", red.height);
+        assert!(red.transform.0[4].abs() < 1e-3, "tx={}", red.transform.0[4]);
+        assert!(red.transform.0[5].abs() < 1e-3, "ty={}", red.transform.0[5]);
     }
 }
