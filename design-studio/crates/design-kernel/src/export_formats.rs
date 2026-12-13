@@ -10,6 +10,131 @@
 #[cfg(feature = "extra-raster-formats")]
 use image::ImageEncoder;
 
+/// `image` 0.25 JPEG encoder RGB→YCbCr fixed point (Bt.601 full range,
+/// rounding to nearest). Keep in step with `image::codecs::jpeg`; the
+/// round-trip compensation below depends on the exact encoded samples.
+fn jpeg_encode_ycbcr(r: u8, g: u8, b: u8) -> [i32; 3] {
+    const C_YR: i32 = 19595;
+    const C_YG: i32 = 38469;
+    const C_YB: i32 = 7471;
+    const Y_ROUNDING: i32 = (1 << 15) - 1;
+    const C_UR: i32 = 11059;
+    const C_UG: i32 = 21709;
+    const C_UB: i32 = 32768;
+    const UV_BIAS_ROUNDING: i32 = (128 * (1 << 16)) + ((1 << 15) - 1);
+    const C_VR: i32 = 32768;
+    const C_VG: i32 = 27439;
+    const C_VB: i32 = 5329;
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    [
+        (C_YR * r + C_YG * g + C_YB * b + Y_ROUNDING) >> 16,
+        (-C_UR * r - C_UG * g + C_UB * b + UV_BIAS_ROUNDING) >> 16,
+        (C_VR * r - C_VG * g - C_VB * b + UV_BIAS_ROUNDING) >> 16,
+    ]
+}
+
+/// Standard JFIF fixed-point inverse used by libjpeg and zune-jpeg. The same
+/// formulas decode the reported native Figma JPEG.
+fn jpeg_decode_rgb(y: i32, cb: i32, cr: i32) -> [i32; 3] {
+    let cr = cr - 128;
+    let cb = cb - 128;
+    let r = y + ((91881 * cr + 32768) >> 16);
+    let g = y - ((22554 * cb + 46802 * cr + 32768) >> 16);
+    let b = y + ((116130 * cb + 32768) >> 16);
+    [r.clamp(0, 255), g.clamp(0, 255), b.clamp(0, 255)]
+}
+
+/// Quality-100 JPEG uses all-one quantization and 4:4:4 sampling, so the only
+/// loss on a flat block is RGB↔YCbCr integer rounding. A bounded ±1 per-channel
+/// search picks the authored RGB neighbour whose encode/decode round trip is
+/// closest to the authored colour. For #7C5CD6 this yields the native Figma
+/// JPEG code value (124, 92, 215) instead of the biased (123, 91, 214).
+fn jpeg_roundtrip_rgb(r: u8, g: u8, b: u8) -> [u8; 3] {
+    let target = [i32::from(r), i32::from(g), i32::from(b)];
+    let mut best = (i32::MAX, i64::MAX);
+    let mut output = [r, g, b];
+    for dr in -1..=1 {
+        for dg in -1..=1 {
+            for db in -1..=1 {
+                let candidate = [
+                    (i32::from(r) + dr).clamp(0, 255) as u8,
+                    (i32::from(g) + dg).clamp(0, 255) as u8,
+                    (i32::from(b) + db).clamp(0, 255) as u8,
+                ];
+                let [y, cb, cr] = jpeg_encode_ycbcr(candidate[0], candidate[1], candidate[2]);
+                let decoded = jpeg_decode_rgb(y, cb, cr);
+                let error = [0, 1, 2].map(|i| (decoded[i] - target[i]).abs());
+                let score = (
+                    error.iter().copied().max().unwrap_or(0),
+                    error.iter().map(|e| i64::from(*e) * i64::from(*e)).sum(),
+                );
+                if score < best {
+                    best = score;
+                    output = candidate;
+                }
+            }
+        }
+    }
+    output
+}
+
+/// Quality-100 JPEG colour-stage compensation, applied only to flat 8×8
+/// blocks. A flat block is DC-only with all-one quantization, so the decoded
+/// value is exactly the encoded YCbCr and the ±1 search above removes the
+/// conversion bias. Non-flat blocks keep the authored RGB: their DCT rounding
+/// already dominates and pre-shifting would add error instead of removing it.
+fn jpeg_roundtrip_flat_blocks(rgb: &mut [u8], width: u32, height: u32) {
+    const MAX_UNIQUE: usize = 1 << 20;
+    let mut cache = std::collections::HashMap::<u32, [u8; 3]>::new();
+    let width = width as usize;
+    let height = height as usize;
+    if width == 0 || height == 0 || rgb.len() != width * height * 3 {
+        return;
+    }
+    let mut block_y = 0usize;
+    while block_y < height {
+        let mut block_x = 0usize;
+        while block_x < width {
+            let at = (block_y * width + block_x) * 3;
+            let first = [rgb[at], rgb[at + 1], rgb[at + 2]];
+            let x_end = (block_x + 8).min(width);
+            let y_end = (block_y + 8).min(height);
+            let mut flat = true;
+            'scan: for y in block_y..y_end {
+                for x in block_x..x_end {
+                    let p = (y * width + x) * 3;
+                    if rgb[p] != first[0] || rgb[p + 1] != first[1] || rgb[p + 2] != first[2] {
+                        flat = false;
+                        break 'scan;
+                    }
+                }
+            }
+            if flat {
+                let key = u32::from(first[0]) | u32::from(first[1]) << 8 | u32::from(first[2]) << 16;
+                let value = if let Some(value) = cache.get(&key) {
+                    *value
+                } else {
+                    let value = if cache.len() < MAX_UNIQUE {
+                        jpeg_roundtrip_rgb(first[0], first[1], first[2])
+                    } else {
+                        first
+                    };
+                    cache.insert(key, value);
+                    value
+                };
+                for y in block_y..y_end {
+                    for x in block_x..x_end {
+                        let p = (y * width + x) * 3;
+                        rgb[p..p + 3].copy_from_slice(&value);
+                    }
+                }
+            }
+            block_x += 8;
+        }
+        block_y += 8;
+    }
+}
+
 const MAX_PIXELS: u64 = 16_777_216;
 const COLOR_TAG_ERROR: &str =
     "JPEG/WebP/PDF/TIFF/HEIC can tag sRGB or Display P3. Export PNG for other color spaces.";
@@ -125,7 +250,7 @@ pub fn transcode_with_options(
         }
         "jpeg" => {
             let [mr, mg, mb] = matte.unwrap_or([255, 255, 255]);
-            let rgb: Vec<u8> = rgba
+            let mut rgb: Vec<u8> = rgba
                 .chunks_exact(4)
                 .flat_map(|p| {
                     let a = u32::from(p[3]);
@@ -137,7 +262,15 @@ pub fn transcode_with_options(
                     ]
                 })
                 .collect();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.unwrap_or(100))
+            let quality = quality.unwrap_or(100);
+            // At quality 100 the quantization tables are all one and sampling is
+            // 4:4:4, so a flat block's decoded colour is exactly its encoded
+            // YCbCr. The round-trip-aware colour stage removes the ±1 code bias
+            // without changing the lossy encoder or its defaults.
+            if quality == 100 {
+                jpeg_roundtrip_flat_blocks(&mut rgb, w, h);
+            }
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
                 .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
                 .map_err(|e| e.to_string())?;
             bytes = tag_jpeg_srgb(&bytes, &profile)?;
@@ -961,5 +1094,119 @@ pub(crate) mod tests {
             opaque_red[0] > 230 && opaque_red[1] < 30 && opaque_red[2] < 30,
             "opaque pixel should remain unaffected by matte, got {opaque_red:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod jpeg_roundtrip_tests {
+    use super::*;
+    use image::ImageEncoder;
+
+    fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        png
+    }
+
+    fn solid_rgba(rgb: [u8; 3], width: u32, height: u32) -> Vec<u8> {
+        (0..width * height).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect()
+    }
+
+    fn decode(bytes: &[u8]) -> image::RgbImage {
+        image::load_from_memory(bytes).unwrap().to_rgb8()
+    }
+
+    fn standard(rgba: &[u8], width: u32, height: u32, quality: u8) -> image::RgbImage {
+        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
+            .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        decode(&bytes)
+    }
+
+    fn max_error(source: &[u8], decoded: &image::RgbImage) -> u8 {
+        let mut worst = 0u8;
+        for (at, chunk) in source.chunks_exact(4).enumerate() {
+            let pixel = decoded.get_pixel((at as u32) % decoded.width(), (at as u32) / decoded.width()).0;
+            for channel in 0..3 {
+                worst = worst.max((i32::from(pixel[channel]) - i32::from(chunk[channel])).abs() as u8);
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn quality_100_jpeg_removes_the_one_code_colour_stage_bias() {
+        // #2482: #7C5CD6 over 130x180. The native Figma JPEG decodes to
+        // (124, 92, 215); the authored sRGB value is (124, 92, 214).
+        let (width, height) = (130u32, 180u32);
+        let rgba = solid_rgba([124, 92, 214], width, height);
+        let bytes = transcode(&png(width, height, &rgba), "jpeg", 1.0).unwrap();
+        let decoded = decode(&bytes);
+        assert_eq!(decoded.dimensions(), (width, height));
+        for pixel in decoded.pixels() {
+            assert_eq!(pixel.0, [124, 92, 215]);
+        }
+    }
+
+    #[test]
+    fn solid_colours_gradients_and_tiles_are_never_worse_than_the_standard_encoder() {
+        let (width, height) = (48u32, 24u32);
+        let mut rgba = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let [r, g, b] = match x {
+                    // Three flat tiles from the #2676 sample, then a gradient
+                    // and a high-frequency block.
+                    0..=7 => [20, 56, 171],
+                    8..=15 => [227, 184, 64],
+                    16..=23 => [245, 69, 56],
+                    24..=31 => [8 + (x - 24) as u8 * 12, 56, 171],
+                    32..=39 => [227, 184 - (y as u8 % 8) * 4, 64],
+                    _ => [((x * 37 + y * 11) % 256) as u8, (y * 61 % 256) as u8, ((x * 13 + y) % 256) as u8],
+                };
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let bytes = transcode(&png(width, height, &rgba), "jpeg", 1.0).unwrap();
+        let decoded = decode(&bytes);
+        let compensated = max_error(&rgba, &decoded);
+        let baseline = max_error(&rgba, &standard(&rgba, width, height, 100));
+        assert!(compensated <= baseline, "compensated {compensated} baseline {baseline}");
+        // Flat tiles are exact or one code away; edges keep the encoder's own
+        // DCT rounding instead of gaining pre-shift error.
+        for y in 0..height {
+            for x in 0..24 {
+                let source = &rgba[((y * width + x) * 4) as usize..][..3];
+                let pixel = decoded.get_pixel(x, y).0;
+                for channel in 0..3 {
+                    assert!((i32::from(pixel[channel]) - i32::from(source[channel])).abs() <= 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_colour_stage_is_block_scoped_and_quality_100_only() {
+        // A non-flat block is left byte-identical to the authored input.
+        let mut block = vec![0u8; 8 * 8 * 3];
+        for at in 0..8 * 8 {
+            block[at * 3] = at as u8;
+        }
+        let original = block.clone();
+        jpeg_roundtrip_flat_blocks(&mut block, 8, 8);
+        assert_eq!(block, original);
+        // A flat block takes the compensated neighbour when one exists.
+        let mut flat = vec![124u8, 92, 214].repeat(64);
+        jpeg_roundtrip_flat_blocks(&mut flat, 8, 8);
+        assert_eq!(&flat[..3], &[124, 92, 215]);
+        // Quality 90 keeps the previous encoder input: same decoded bytes as
+        // the direct image encoder for the same RGB.
+        let rgba = solid_rgba([124, 92, 214], 16, 16);
+        let ours = decode(&transcode_with_quality(&png(16, 16, &rgba), "jpeg", 1.0, Some(90)).unwrap());
+        assert_eq!(ours, standard(&rgba, 16, 16, 90));
     }
 }

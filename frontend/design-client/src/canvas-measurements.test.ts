@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { altMeasurementTarget, anchorPlacementBox, diagramFromLines, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_GAP, DISTANCE_PILL_PAD_X, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureBounds, measureGuideSpacing, measureToGuide, measurementLabel, measurementTicks, readoutAtPoint, selectionChromeChipWidth, spacingDiagram, spacingInteraction, SPACING_RED } from './canvas-measurements'
+import { altMeasurementTarget, anchorPlacementBox, diagramFromLines, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_GAP, DISTANCE_PILL_PAD_X, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureBounds, measureGuideSpacing, measurementHoverTarget, measureToGuide, measurementLabel, measurementTicks, readoutAtPoint, selectionChromeChipWidth, spacingDiagram, spacingInteraction, SPACING_RED } from './canvas-measurements'
 test('nested layer measurements report all four exact margins', () => {
   const outer = { x: 10, y: 20, width: 300, height: 200 }, inner = { x: 40, y: 65, width: 50, height: 60 }
   expect(measureBounds(inner, outer).map(item => item.distance)).toEqual([30, 220, 45, 95])
@@ -178,4 +178,20 @@ test('Space repeats the measurement under the pointer and ignores the box outlin
   const edge = spacingDiagram({ x: 0, y: 0, width: 200, height: 160 }, { x: 40, y: 30, width: 50, height: 40 }, 1).lines.find(line => line.role === 'box')!
   expect(readoutAtPoint([edge], [], { x: (edge.from.x + edge.to.x) / 2, y: edge.from.y }, 1)).toBeNull()
   expect(readoutAtPoint([], [{ text: '120', anchor: { x: 4, y: 4 }, offset: { x: 0, y: 0 } }], { x: 4, y: 4 }, 1)).toBe('120')
+})
+
+test('Option over a selected frame measures the hovered child against it (#2626)', () => {
+  const parents = new Map([['child', 'frame'], ['grandchild', 'child'], ['frame', 'page'], ['other', 'page']])
+  // Shallow hit returns the selected frame; the deep hit is its child.
+  expect(measurementHoverTarget(['frame'], 'frame', 'child', parents)).toBe('child')
+  expect(measurementHoverTarget(['frame'], 'frame', 'grandchild', parents)).toBe('grandchild')
+  // Pointer on empty frame area: keep the parent-gap fallback.
+  expect(measurementHoverTarget(['frame'], 'frame', 'frame', parents)).toBeNull()
+  expect(measurementHoverTarget(['frame'], 'frame', null, parents)).toBeNull()
+  // A descendant of another frame is measured as before.
+  expect(measurementHoverTarget(['frame'], 'other', 'child', parents)).toBe('other')
+  // Hovering the selection itself never becomes a target.
+  expect(measurementHoverTarget(['frame'], 'other', 'frame', parents)).toBe('other')
+  const gap = measureBounds({ x: 0, y: 0, width: 100, height: 80 }, { x: 10, y: 12, width: 20, height: 16 })
+  expect(gap.map(item => item.distance)).toEqual([10, 70, 12, 52])
 })

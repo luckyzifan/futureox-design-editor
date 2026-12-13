@@ -75,7 +75,7 @@ pub fn rewrite_fig(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 /// blobs (zip `images/` entries + kiwi `blobs` payload), keyed by sha1 name.
 #[allow(clippy::type_complexity)]
 pub fn read_fig(bytes: &[u8]) -> Result<(Value, BTreeMap<String, Vec<u8>>, Vec<Vec<u8>>), Error> {
-    let (tree, images, blobs, _) = parse_fig_archive(bytes)?;
+    let (tree, images, blobs, _, _) = parse_fig_archive(bytes)?;
     Ok((tree, images, blobs))
 }
 
@@ -83,6 +83,7 @@ type FigArchive = (
     Value,
     BTreeMap<String, Vec<u8>>,
     Vec<Vec<u8>>,
+    Option<String>,
     Option<String>,
 );
 fn strip_image_ext(name: &str) -> &str {
@@ -119,8 +120,8 @@ fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec
 }
 
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
-    let (tree, images, name) = if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
-        (decode_canvas(bytes)?, BTreeMap::new(), None)
+    let (tree, images, name, generator) = if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
+        (decode_canvas(bytes)?, BTreeMap::new(), None, None)
     } else {
         let files =
             crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
@@ -136,12 +137,19 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
                     .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 200)
                     .map(str::to_owned)
             });
+        let generator = files
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
+            .map(|(_, bytes)| bytes)
+            .filter(|bytes| bytes.len() <= 64 * 1024)
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
         let canvas = files
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
             .map(|(_, bytes)| bytes)
             .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
-        (decode_canvas(canvas)?, take_archive_images(files), name)
+        (decode_canvas(canvas)?, take_archive_images(files), name, generator)
     };
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
     let mut kiwi_blobs = Vec::new();
@@ -156,7 +164,7 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
             }
         }
     }
-    Ok((tree, images, kiwi_blobs, name))
+    Ok((tree, images, kiwi_blobs, name, generator))
 }
 
 // ---------------------------------------------------------------------------
@@ -190,6 +198,9 @@ struct FigImporter {
     images: BTreeMap<String, Vec<u8>>,
     kiwi_blobs: Vec<Vec<u8>>,
     records: BTreeMap<String, Value>,
+    /// `meta.json` author marker. A Futureox archive writes `PERCENT 100`
+    /// only for Auto line height, so it needs no derived-text evidence.
+    futureox_generator: bool,
 }
 
 impl FigImporter {
@@ -3001,7 +3012,7 @@ impl FigImporter {
                             .as_f64()
                             .filter(|value| (0.1..=40960.).contains(value));
                     }
-                    if has_fig_automatic_line_height(change, node.font_size) {
+                    if has_fig_automatic_line_height(change, node.font_size, self.futureox_generator) {
                         style.line_height_auto = true;
                         style.line_box_baseline = "figma-font-metrics".into();
                     } else {

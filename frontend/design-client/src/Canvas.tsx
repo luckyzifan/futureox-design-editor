@@ -34,7 +34,7 @@ import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } 
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 
-import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, readoutAtPoint, spacingInteraction, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
+import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { localMeasurementSpace } from './canvas-measurement-space'
 import { nearestGeometrySnap } from './snap-to-geometry'
 import { canvasText } from './canvas-interface-messages'
@@ -1871,7 +1871,18 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
   } : undefined, [blurWarmNode,selectionBox.x,selectionBox.y,selectionBox.width,selectionBox.height])
   const pointerHover = (measureKeys.alt || devInspect) && !spaceHeld && !drag.current && state.tool === 'select' && selected.length
     ? (measureKeys.alt && cursor
-      ? displayedHit(cursor, measureKeys.deep || devInspect, undefined, true)
+      ? (() => {
+        const shallow = displayedHit(cursor, measureKeys.deep || devInspect, undefined, true)
+        if (!shallow || measureKeys.deep || devInspect || !state.selection.includes(shallow)) return shallow
+        // Option inside the selected frame resolves to the child under the
+        // pointer so the redlines show that child's padding to the frame.
+        return measurementHoverTarget(
+          state.selection,
+          shallow,
+          displayedHit(cursor, true, undefined, true),
+          editor.parentMap(state.doc),
+        )
+      })()
       : state.hoverSource === 'canvas' ? state.hover : null)
     : null
   const vectorId = state.tool === 'vector' && state.selection.length === 1 ? state.selection[0] : null

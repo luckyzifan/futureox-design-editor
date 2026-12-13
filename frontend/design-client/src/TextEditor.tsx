@@ -5,7 +5,7 @@ import { propertyUnits } from './property-units'
 import { translateProperty } from './property-interface-messages'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultTextStyle, type DesignDocument, type DesignNode, type Matrix, type TextRun } from './model'
-import { adjacentGraphemeBoundary, graphemeBoundaries, replaceText, replaceTextRange, styleTextRange } from './text'
+import { adjacentGraphemeBoundary, adjacentWordBoundary, graphemeBoundaries, paragraphRangeAt, replaceText, replaceTextRange, styleTextRange, wordRangeAt } from './text'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import type { Editor } from './engine'
 import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -242,6 +242,7 @@ export function CanvasTextEditor({
     session = useRef(editor.sessionGeneration),
     blurred = useRef(false),
     anchor = useRef<number | null>(null),
+    clickRun = useRef<{ at: number; offset: number; count: number }>({ at: 0, offset: -1, count: 0 }),
     latest = useRef(draft)
   const [originalSource] = useState(() => sourceFonts(document, node))
   const editedSource = useRef<FontSourceRecord | undefined>(undefined)
@@ -750,18 +751,46 @@ export function CanvasTextEditor({
     return best
   }
   const navigate = (e: React.KeyboardEvent) => {
-    if (
-      !layout ||
-      e.metaKey ||
-      e.ctrlKey ||
-      e.altKey ||
-      !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)
-    )
+    if (!layout || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return
+    // Read the live textarea selection. Programmatic caret moves and native
+    // selection changes do not always run through onSelect before a chord.
+    const field = input.current
+    const liveStart = field?.selectionStart ?? selection[0]
+    const liveEnd = field?.selectionEnd ?? selection[1]
+    const backward = field?.selectionDirection === 'backward'
+    const focus = backward ? liveStart : liveEnd
+    const anchor = backward ? liveEnd : liveStart
+    // ⌘/Ctrl + arrows, ⌥ + arrows. macOS moved these chords to the hidden
+    // 1px textarea before this handler, where the line geometry is wrong.
+    const primary = shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey
+    if (primary && !e.altKey) {
+      e.preventDefault()
+      let next = focus
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        next = shortcutPlatform() === 'mac'
+          ? (e.key === 'ArrowLeft'
+            ? lineAtOffset(layout.lines, focus)?.start ?? 0
+            : lineAtOffset(layout.lines, focus)?.end ?? draft.text.length)
+          : adjacentWordBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
+      } else if (e.key === 'ArrowUp') next = 0
+      else if (e.key === 'ArrowDown') next = draft.text.length
+      else return
+      select(e.shiftKey ? anchor : next, next)
       return
+    }
+    if (e.altKey) {
+      e.preventDefault()
+      let next = focus
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        next = adjacentWordBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        const paragraph = paragraphRangeAt(draft.text, focus)
+        next = e.key === 'ArrowUp' ? paragraph[0] : paragraph[1]
+      } else return
+      select(e.shiftKey ? anchor : next, next)
+      return
+    }
     e.preventDefault()
-    const backward = input.current?.selectionDirection === 'backward',
-      focus = backward ? selection[0] : selection[1],
-      anchor = backward ? selection[1] : selection[0]
     let next = focus
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       if (!e.shiftKey && selection[0] !== selection[1])
@@ -1087,8 +1116,21 @@ export function CanvasTextEditor({
         onPointerDown={(e) => {
           e.preventDefault()
           const at = hit(e)
-          anchor.current = e.shiftKey ? selection[0] : at
-          select(anchor.current, at)
+          // Pointer events report detail 0 in Chromium, so a 400 ms click run
+          // at the same grapheme is the reliable double/triple click signal.
+          const previous = clickRun.current
+          const now = globalThis.performance?.now?.() ?? Date.now()
+          const count = e.detail > 1
+            ? e.detail
+            : previous.offset === at && now - previous.at <= 400 ? previous.count + 1 : 1
+          clickRun.current = { at: now, offset: at, count }
+          // Double click selects the platform word, triple click the whole
+          // paragraph. A drag after either still extends from that anchor.
+          const span = count >= 3
+            ? paragraphRangeAt(draft.text, at)
+            : count === 2 ? wordRangeAt(draft.text, at) : null
+          anchor.current = e.shiftKey ? selection[0] : span ? span[0] : at
+          select(anchor.current, span ? span[1] : at)
           e.currentTarget.setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {

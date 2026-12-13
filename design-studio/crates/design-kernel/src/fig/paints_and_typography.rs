@@ -585,18 +585,26 @@ pub(super) fn line_height_multiplier(number: &Value, font_size: f64) -> Option<f
     }
 }
 
-pub(super) fn has_fig_automatic_line_height(change: &Value, size: f64) -> bool {
+pub(super) fn has_fig_automatic_line_height(change: &Value, size: f64, trusted_generator: bool) -> bool {
     let height = &change["lineHeight"];
     if str_of(height, "units") != Some("PERCENT")
         || height["value"].as_f64() != Some(100.)
-        || !matches!(
-            str_of(change, "textAutoResize"),
-            Some("WIDTH_AND_HEIGHT" | "HEIGHT")
-        )
         || change["textData"]["styleOverrideTable"]
             .as_array()
             .is_some_and(|runs| runs.iter().any(|run| run.get("lineHeight").is_some()))
     {
+        return false;
+    }
+    // A Futureox archive writes PERCENT 100 only for Auto; an authored 100%
+    // is written as RAW 1.0. The generator marker is in meta.json, which the
+    // native Kiwi schema ignores, so Figma Desktop still sees the same value.
+    if trusted_generator {
+        return true;
+    }
+    if !matches!(
+        str_of(change, "textAutoResize"),
+        Some("WIDTH_AND_HEIGHT" | "HEIGHT")
+    ) {
         return false;
     }
     let derived = &change["derivedTextData"];

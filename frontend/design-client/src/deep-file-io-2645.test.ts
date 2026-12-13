@@ -16,7 +16,8 @@ import { importFig } from './import-fig'
 import { importSvg } from './import-svg'
 import { initializePicking } from './kernel/picking'
 import { emptySystem } from './design-system'
-import { blank, effect, node, paint, uid, validateDocument } from './model'
+import { blank, defaultTextStyle, effect, node, paint, uid, validateDocument } from './model'
+import { figArchive } from './import-fig-archive'
 
 const TINY_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
@@ -644,4 +645,31 @@ test('#2645-5: SVG export, Copy as SVG, and importSvg support standard shadows, 
       <use href="#a"/>
     </svg>`),
   ).toThrow(/层级/)
+})
+
+test('a Futureox FIG archive restores Auto line height and keeps explicit 100% explicit (#2475)', () => {
+  const doc = blank('Auto line height')
+  const label = node('text', 0, 0, 180, 40)
+  label.text = 'Auto line height'
+  label.fontSize = 16
+  label.textStyle = { ...defaultTextStyle(), lineHeight: 1.35, lineHeightAuto: true, lineBoxBaseline: 'figma-font-metrics' }
+  const explicit = node('text', 0, 60, 180, 40)
+  explicit.text = 'Explicit 100'
+  explicit.fontSize = 16
+  explicit.textStyle = { ...defaultTextStyle(), lineHeight: 1, lineHeightAuto: false, lineBoxBaseline: 'figma-pixel-leading' }
+  doc.nodes[label.id] = label
+  doc.nodes[explicit.id] = explicit
+  doc.pages[0].children = [label.id, explicit.id]
+  validateDocument(doc)
+  const [raw] = export_fig_report_json(JSON.stringify(doc), undefined, undefined) as [Uint8Array, string[]]
+  const bytes = new Uint8Array(raw)
+  const meta = JSON.parse(new TextDecoder().decode(figArchive(bytes)['meta.json']))
+  expect(meta.generator).toBe('futureox-design')
+  const imported = importFig(bytes).document
+  const byName = (name: string) => Object.values(imported.nodes).find(n => n.kind === 'text' && n.text === name)!
+  expect(byName('Auto line height').textStyle).toMatchObject({ lineHeightAuto: true, lineBoxBaseline: 'figma-font-metrics' })
+  // Auto is the PERCENT 100 sentinel; the layout uses the font metrics.
+  expect(byName('Auto line height').textStyle?.lineHeight).toBe(1)
+  expect(byName('Explicit 100').textStyle?.lineHeightAuto ?? false).toBe(false)
+  expect(byName('Explicit 100').textStyle).toMatchObject({ lineBoxBaseline: 'figma-pixel-leading' })
 })

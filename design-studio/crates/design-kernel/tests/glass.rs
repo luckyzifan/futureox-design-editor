@@ -270,3 +270,85 @@ fn sdr_glass_keeps_the_cross_backend_materialization_baseline() {
         ]
     );
 }
+
+/// #2676 software reference fixture. The issue's 200×140 board, three
+/// background layers and one fill-less 104×62 rounded glass layer. Without the
+/// native Sketch PNG in this environment the absolute residual cannot be
+/// attributed, but the composite contract is pinned exactly: deterministic
+/// bytes, contained to the glass silhouette, and an isolated layer that never
+/// embeds the page backdrop.
+#[test]
+fn fill_less_glass_composite_is_deterministic_and_contained() {
+    use futureox_design_kernel::export::RegionRequest;
+    let doc = json!({
+        "schemaVersion": 13, "id": "glass-2676", "name": "Glass 2676",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 200, "height": 140, "clip": true,
+                "fills": [{"kind": "solid", "color": "#ffffff"}], "children": ["blue", "yellow", "coral", "glass"]},
+            "blue": {"id": "blue", "kind": "rectangle", "width": 200, "height": 140,
+                "fills": [{"kind": "solid", "color": "#1438ab"}]},
+            "yellow": {"id": "yellow", "kind": "rectangle", "width": 88, "height": 140,
+                "transform": [1, 0, 0, 1, 112, 0], "fills": [{"kind": "solid", "color": "#e3b840"}]},
+            "coral": {"id": "coral", "kind": "rectangle", "width": 118, "height": 21,
+                "transform": [1, 0, 0, 1, 40, 54], "fills": [{"kind": "solid", "color": "#f54538"}]},
+            "glass": {"id": "glass", "kind": "rectangle", "width": 104, "height": 62,
+                "transform": [1, 0, 0, 1, 48, 39], "radii": [12, 12, 12, 12], "fills": [],
+                "effects": [{"kind": "glass", "visible": true, "radius": 8, "color": "#000000",
+                    "opacity": 1, "glass": {"depth": 8, "refraction": 0.55, "dispersion": 0.21,
+                    "lightAngle": 45, "lightIntensity": 0.5}}]}
+        }
+    });
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 200, "height": 140,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "transparent": false, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let actual = engine.render(&opts).unwrap();
+    let again = engine.render(&opts).unwrap();
+    assert_eq!(actual, again, "software glass export is deterministic");
+
+    let mut without = doc.clone();
+    without["nodes"]["glass"]["effects"] = json!([]);
+    let mut control_engine = Engine::new();
+    control_engine.load_document(&without.to_string()).unwrap();
+    let control = control_engine.render(&opts).unwrap();
+    let mut changed_inside = 0;
+    let mut changed_outside = 0;
+    for y in 0..140usize {
+        for x in 0..200usize {
+            let at = (y * 200 + x) * 4;
+            if actual[at..at + 4] == control[at..at + 4] {
+                continue;
+            }
+            // One pixel of antialiased containment around the rounded rect.
+            if (48..=152).contains(&x) && (39..=101).contains(&y) {
+                changed_inside += 1;
+            } else {
+                changed_outside += 1;
+            }
+        }
+    }
+    assert!(changed_inside > 2_000, "glass must affect its backdrop: {changed_inside}");
+    assert_eq!(changed_outside, 0, "glass must stay inside its silhouette");
+
+    // The isolated layer keeps the #2638 specular highlight, but it must not
+    // include the page/frame backdrop: isolation never paints an opaque board
+    // behind the glass.
+    let request: RegionRequest = serde_json::from_value(json!({
+        "pageId": "p", "bounds": {"x": 48, "y": 39, "width": 104, "height": 62},
+        "scale": 1, "nodeIds": ["glass"], "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let bytes = engine.render_region_png(&request).unwrap();
+    let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (104, 62));
+    assert!(
+        decoded.pixels().all(|pixel| pixel.0[3] < 255),
+        "isolated glass export must not embed the page backdrop"
+    );
+    let isolated = engine.render_region_png(&request).unwrap();
+    assert_eq!(isolated, bytes, "isolated glass export is deterministic");
+}

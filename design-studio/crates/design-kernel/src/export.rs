@@ -15,10 +15,16 @@ pub(crate) enum ExportPadding {
 pub const MAX_SIDE: u32 = 16384;
 pub const MAX_PIXELS: u64 = 64_000_000;
 
-fn analytic_png_tile_shape(output_width: u32) -> (u32, u32) {
-    // Share overlapping filter input across a wider tile while keeping
-    // the full-width PNG row band within eight MiB.
-    (1024, 256.min(8 * 1024 * 1024 / (output_width * 4)))
+pub(crate) fn analytic_png_tile_shape(output_width: u32) -> (u32, u32) {
+    // One full-width row band shares the filter input and vector preparation
+    // across the width: a 1920 px board drops from ten tiles to five. The
+    // band stays inside the same eight MiB budget and the per-tile row height
+    // is unchanged, so renderer working memory does not grow with the wider
+    // tile. Tiles above 2048 px would multiply per-effect layer surfaces on
+    // very wide pages, so the width is capped there.
+    let width = output_width.clamp(1, 2048);
+    let rows = (8 * 1024 * 1024 / (output_width.max(1) * 4)).clamp(1, 256);
+    (width, rows)
 }
 
 /// Document-space raster region. The origin is never snapped to a device grid.
@@ -4067,5 +4073,32 @@ mod png_depth {
         assert_eq!(hidden.get_pixel(138, 109).0, [0, 0, 0, 0]);
         assert_eq!(hidden.get_pixel(30, 30).0, [255, 0, 0, 255]);
         assert!(hidden.get_pixel(90, 65).0[3] > 0 && hidden.get_pixel(90, 65).0[3] < 255);
+    }
+}
+
+#[cfg(test)]
+mod analytic_tiling_tests {
+    use super::analytic_png_tile_shape;
+    fn tiles(width: u32, height: u32) -> u64 {
+        let (tile_w, rows) = analytic_png_tile_shape(width);
+        u64::from(width.div_ceil(tile_w)) * u64::from(height.div_ceil(rows))
+    }
+    #[test]
+    fn a_1080p_analytic_export_uses_five_full_width_bands() {
+        // The previous 1024x256 shape needed ten tiles for 1920x1080.
+        assert_eq!(analytic_png_tile_shape(1920), (1920, 256));
+        assert_eq!(tiles(1920, 1080), 5);
+    }
+    #[test]
+    fn every_full_width_band_stays_inside_eight_mebibytes() {
+        for width in [1, 375, 1024, 1920, 2048, 3000, 4096, 16384] {
+            let (_, rows) = analytic_png_tile_shape(width);
+            assert!(u64::from(width) * u64::from(rows) * 4 <= 8 * 1024 * 1024);
+        }
+    }
+    #[test]
+    fn very_wide_documents_keep_the_per_tile_width_cap() {
+        assert_eq!(analytic_png_tile_shape(16_384), (2048, 128));
+        assert_eq!(analytic_png_tile_shape(3000), (2048, 256));
     }
 }

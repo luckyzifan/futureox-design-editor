@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { adjacentGraphemeBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, inlineTextPreviewSchema, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange } from './text'
+import { adjacentGraphemeBoundary, adjacentWordBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, inlineTextPreviewSchema, paragraphRangeAt, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange, wordRangeAt } from './text'
 import { node, validateDocument, blank, copyName, defaultTextStyle } from './model'
 test('inline text previews raise only italic schema and never lower authored versions', () => {
   const n = node('text')
@@ -163,4 +163,52 @@ test('adjacent grapheme steps match the neighbouring boundaries for surrogate pa
       expect(adjacentGraphemeBoundary(text, at, 1)).toBe(boundaries[Math.min(boundaries.length - 1, i + 1)])
     }
   }
+})
+test('double-click words follow the platform word segmenter and stay inside graphemes', () => {
+  expect(wordRangeAt('Hello text', 1)).toEqual([0, 5])
+  expect(wordRangeAt('Hello text', 5)).toEqual([5, 6])
+  expect(wordRangeAt('Hello text', 6)).toEqual([6, 10])
+  expect(wordRangeAt('Hello text', 10)).toEqual([6, 10])
+  expect(wordRangeAt('a😀b', 1)).toEqual([1, 3])
+  expect(wordRangeAt('a😀b', 2)).toEqual([1, 3])
+  expect(wordRangeAt('one, two', 3)).toEqual([3, 4])
+  expect(wordRangeAt('', 0)).toBeNull()
+  expect(wordRangeAt('   ', 1)).toEqual([1, 2])
+  // Every returned range is a grapheme boundary pair.
+  for (const text of ['Hello text', 'a😀b', '中文 文字', 'one\ttwo']) {
+    for (const at of graphemeBoundaries(text)) {
+      const range = wordRangeAt(text, at)
+      if (!range) continue
+      expect(graphemeBoundaries(text)).toContain(range[0])
+      expect(graphemeBoundaries(text)).toContain(range[1])
+    }
+  }
+})
+
+test('triple-click paragraphs split on newlines and exclude the break', () => {
+  const text = 'One line\nTwo wrapped\nlines\nThree'
+  expect(paragraphRangeAt(text, 2)).toEqual([0, 8])
+  expect(paragraphRangeAt(text, 8)).toEqual([0, 8])
+  expect(paragraphRangeAt(text, 10)).toEqual([9, 20])
+  expect(paragraphRangeAt(text, 20)).toEqual([9, 20])
+  expect(paragraphRangeAt(text, 26)).toEqual([21, 26])
+  expect(paragraphRangeAt(text, 27)).toEqual([27, 32])
+  expect(paragraphRangeAt(text, text.length)).toEqual([27, 32])
+  expect(paragraphRangeAt('', 0)).toEqual([0, 0])
+  expect(paragraphRangeAt('a\r\nb', 1)).toEqual([0, 1])
+  expect(paragraphRangeAt('a\r\nb', 3)).toEqual([3, 4])
+})
+
+test('Option word navigation skips punctuation and stops on word edges', () => {
+  const text = 'First line\nSecond line'
+  expect(adjacentWordBoundary(text, 0, 1)).toBe(5)
+  expect(adjacentWordBoundary(text, 2, 1)).toBe(5)
+  expect(adjacentWordBoundary(text, 5, 1)).toBe(10)
+  expect(adjacentWordBoundary(text, 5, -1)).toBe(0)
+  expect(adjacentWordBoundary(text, 7, -1)).toBe(6)
+  expect(adjacentWordBoundary(text, 10, 1)).toBe(17)
+  expect(adjacentWordBoundary(text, text.length, 1)).toBe(text.length)
+  expect(adjacentWordBoundary(text, 0, -1)).toBe(0)
+  expect(adjacentWordBoundary('one,  two', 5, 1)).toBe(9)
+  expect(adjacentWordBoundary('one,  two', 5, -1)).toBe(0)
 })

@@ -359,3 +359,38 @@ test('active IME composition preserves draft text and typingStyle until composit
     expect.arrayContaining([expect.objectContaining({ start: 5, end: 7, weight: 700 })]),
   )
 })
+
+test('double click selects a word and triple click selects the paragraph', async () => {
+  editor.update([text.id], n => {
+    n.text = 'Alpha beta\nGamma delta'
+    n.width = 260
+    n.height = 90
+  }, 'word fixture')
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  const svg = mount.querySelector('svg')!
+  ;(svg as any).setPointerCapture = vi.fn()
+  ;(svg as any).getScreenCTM = () => null
+  vi.spyOn(mount.firstElementChild as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+    x: 0, y: 0, left: 0, top: 0, right: 260, bottom: 90, width: 260, height: 90, toJSON() {},
+  })
+  const layout = kernelTextLayout(editor.state.doc.nodes[text.id])
+  const glyph = layout.glyphs.find(item => item.cluster >= 1 && item.cluster < 5)!
+  // Chromium pointer events carry detail 0; the editor counts a short run of
+  // clicks at the same grapheme instead.
+  const click = async (clientX: number, clientY: number) => {
+    await act(async () => {
+      svg.dispatchEvent(new MouseEvent('pointerdown', { clientX, clientY, detail: 0, bubbles: true }))
+    })
+  }
+  // The glyph geometry maps document x/y to the surface coordinates.
+  await click(glyph.x + 1, layout.lines[0].y + 2)
+  expect(area.selectionStart).toBe(1)
+  await click(glyph.x + 1, layout.lines[0].y + 2)
+  expect([area.selectionStart, area.selectionEnd]).toEqual([0, 5])
+  const second = layout.glyphs.find(item => item.cluster >= 12 && item.cluster < 15)!
+  await click(second.x + 1, layout.lines[1].y + 2)
+  await click(second.x + 1, layout.lines[1].y + 2)
+  await click(second.x + 1, layout.lines[1].y + 2)
+  expect([area.selectionStart, area.selectionEnd]).toEqual([11, 22])
+})

@@ -371,3 +371,132 @@ fn property_only_caption_is_an_executable_sketch_text_override() {
     assert_eq!(rendered(&native, &violet_id), ["Review results"]);
     assert_eq!(rendered(&native, &quiet_id), ["Hold"]);
 }
+
+/// #2504: a re-saved archive must keep both property definitions and the
+/// nested instance swap. This repeats the native writer/reader once more than
+/// the first regression so a degraded definition cannot hide behind ids.
+#[test]
+fn component_properties_and_nested_swap_survive_a_second_archive_round_trip() {
+    let doc = orbit();
+    doc.validate().unwrap();
+    let first_bytes = fig::export_fig(&doc).unwrap();
+    let mut first = fig::import_fig_native(&first_bytes).unwrap();
+    first.validate().unwrap();
+    let second_bytes = fig::export_fig(&first).unwrap();
+    let (tree, _, _) = fig::read_fig(&second_bytes).unwrap();
+    let rows = tree["nodeChanges"].as_array().unwrap();
+    let master = rows
+        .iter()
+        .find(|row| row["name"] == "Tone=Ocean")
+        .expect("component master");
+    let defs = master["componentPropDefs"].as_array().unwrap();
+    assert_eq!(defs.len(), 2);
+    for def in defs {
+        assert!(def["id"].is_object(), "definition keeps a native GUID");
+        assert!(def["name"].as_str().is_some_and(|name| !name.is_empty()));
+        assert!(matches!(def["type"].as_str(), Some("TEXT" | "INSTANCE_SWAP")));
+        assert!(def["initialValue"].is_object());
+    }
+    let icon = defs.iter().find(|def| def["name"] == "Icon").unwrap();
+    let caption = defs.iter().find(|def| def["name"] == "Caption").unwrap();
+    let row = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(
+        row("ocean-icon")["componentPropRefs"][0]["defID"],
+        icon["id"]
+    );
+    assert_eq!(
+        row("ocean-caption")["componentPropRefs"][0]["defID"],
+        caption["id"]
+    );
+    let assignment = |instance: Value, id: &Value| {
+        instance["componentPropAssignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["defID"] == *id)
+            .cloned()
+            .unwrap()
+    };
+    let edited = row("ocean-instance").clone();
+    assert_eq!(
+        assignment(edited.clone(), &icon["id"])["value"]["guidValue"],
+        row("Coral")["guid"]
+    );
+    assert_eq!(
+        assignment(row("ocean-control").clone(), &icon["id"])["value"]["guidValue"],
+        row("Blue")["guid"]
+    );
+    // The same values survive the native importer a second time, and the
+    // nested instance still resolves to the swapped Coral component.
+    let mut reopened = fig::import_fig_native(&second_bytes).unwrap();
+    let edited_id = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "ocean-instance" && node.instance_origin.is_none())
+        .unwrap()
+        .id
+        .clone();
+    let control_id = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "ocean-control" && node.instance_origin.is_none())
+        .unwrap()
+        .id
+        .clone();
+    // Resolve after recording the authored instance names: resolution names
+    // materialized instance copies after their master component.
+    components::resolve(&mut reopened).unwrap();
+    let blue = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Blue" && node.component.is_some())
+        .unwrap()
+        .id
+        .clone();
+    let coral = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Coral" && node.component.is_some())
+        .unwrap()
+        .id
+        .clone();
+    let nested = |owner: &str| {
+        reopened
+            .nodes
+            .values()
+            .filter(|node| node.instance_origin.as_ref().is_some_and(|origin| origin.owner == owner))
+            .find_map(|node| node.instance.as_ref())
+            .unwrap()
+            .component_id
+            .clone()
+    };
+    // The nested swap resolves to a node named Coral for the edited instance
+    // and to Blue for the untouched control (identity of the resolved copy is
+    // an implementation detail; the component name is the authored value).
+    let target_name = |id: &str| reopened.nodes[id].name.clone();
+    assert_eq!(target_name(&nested(&edited_id)), "Coral");
+    assert_eq!(target_name(&nested(&control_id)), "Blue");
+    assert_ne!(nested(&edited_id), nested(&control_id));
+    assert!(reopened.nodes.contains_key(&blue) && reopened.nodes.contains_key(&coral));
+    let main = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Tone=Ocean" && node.component.is_some())
+        .unwrap();
+    let properties = &main.component.as_ref().unwrap().properties;
+    // The archive stores definition GUIDs, so a re-import keys properties by
+    // that GUID. Names, kinds and defaults carry the authored meaning.
+    assert_eq!(properties.len(), 2);
+    let caption = properties.values().find(|prop| prop.name == "Caption").unwrap();
+    let icon = properties.values().find(|prop| prop.name == "Icon").unwrap();
+    assert!(matches!(caption.kind, components::PropertyKind::Text));
+    assert!(matches!(icon.kind, components::PropertyKind::InstanceSwap));
+    assert_eq!(caption.default_value.as_str(), Some("Ocean signal"));
+    // Defaults refer to imported node ids after a re-import; the component
+    // they name is the authored Blue master.
+    let blue_default = icon.default_value.as_str().expect("instance swap default");
+    assert_eq!(reopened.nodes[blue_default].name, "Blue");
+    // The swap property stays bound to a node inside the Ocean master.
+    assert!(reopened.nodes.contains_key(&icon.target_key));
+    assert!(!icon.unbound);
+}

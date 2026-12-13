@@ -8,6 +8,7 @@ import { maskChild } from './model'
 import { individualStrokeWeights } from './stroke-profile'
 import { shadowLocalOffset } from './shadow-offset'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
+import { svgImageTile } from './svg-image-tile'
 import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Point, Stroke } from './model'
 import {
   shapeD as approximateShapeD,
@@ -60,7 +61,7 @@ export function gradientLine(angle: number) {
   const half = (Math.abs(x) + Math.abs(y)) / 2
   return { x1: 0.5 - x * half, y1: 0.5 - y * half, x2: 0.5 + x * half, y2: 0.5 + y * half }
 }
-function Color({ paint: p, id, n, compatible }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp }) {
+function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp; exporting?: boolean }) {
   const stops=()=>{
     // SVG requires non-decreasing offsets. Authored stops may be stored in
     // any order; emitting them verbatim clamps the first offset and collapses
@@ -88,6 +89,30 @@ function Color({ paint: p, id, n, compatible }: { paint: Paint; id: string; n: D
       </radialGradient>
     )
   if (p.kind === 'image') {
+    // A period-authenticated tile repeats exactly as a `<pattern>`; the
+    // kernel's fract() lattice and the SVG pattern lattice are the same grid.
+    const tiled = exporting ? svgImageTile(p, n) : null
+    if (tiled) return (
+      <pattern
+        id={id}
+        patternUnits="userSpaceOnUse"
+        width={tiled.width}
+        height={tiled.height}
+        patternTransform={matrixString(tiled.transform)}
+      >
+        {tiled.images.map((image, index) => (
+          <image
+            key={index}
+            href={p.image}
+            x={image.x}
+            y={image.y}
+            width={image.width}
+            height={image.height}
+            preserveAspectRatio="none"
+          />
+        ))}
+      </pattern>
+    )
     const cropped = p.transform
       ? ([
           n.width * p.transform[0],
@@ -568,13 +593,13 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
               {n.fills
                 .filter((p) => p.visible)
                 .map((p, i) => (
-                  <Color key={p.id} paint={p} id={`paint-${id}-${i}`} n={n}
+                  <Color key={p.id} paint={p} id={`paint-${id}-${i}`} n={n} exporting={exporting}
                     compatible={exporting ? svgRamps?.get(`paint-${id}-${i}`) : undefined} />
                 ))}
               {n.strokes
                 .filter((s) => s.visible)
                 .map((s, i) => (
-                  <Color key={s.id} paint={s.paint} id={`stroke-${id}-${i}`} n={n}
+                  <Color key={s.id} paint={s.paint} id={`stroke-${id}-${i}`} n={n} exporting={exporting}
                     compatible={exporting ? svgRamps?.get(`stroke-${id}-${i}`) : undefined} />
                 ))}
               {(n.clip || background || n.strokes.some(s => s.visible && s.align === 'inside')) && <clipPath id={`clip-${id}`}>

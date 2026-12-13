@@ -4488,6 +4488,10 @@ fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Err
     let meta_bytes = serde_json::to_vec(&json!({
         "file_name": files.name,
         "exported_at": "2026-12-01T00:00:00Z",
+        // Native Figma ignores unknown meta.json keys. Our readers use this
+        // author marker to restore Auto line height from PERCENT 100 without
+        // the native derived-text cache that cannot be synthesized safely.
+        "generator": "futureox-design",
         "thumbnail_source": if thumbnail.is_some() { "first-page" } else { "application-icon" },
     }))
     .map_err(|e| Error::Io(e.to_string()))?;
