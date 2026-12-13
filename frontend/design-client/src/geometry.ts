@@ -26,6 +26,21 @@ export const lerp = (a: Point, b: Point, t: number) => add(a, scale(sub(b, a), t
 export { multiply, inverse, apply, translate, rotate, around, matrixString, boxPoints, bounds, unionBounds } from './commands/affine'
 export const intersects = (a: Bounds, b: Bounds) =>
   a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
+export function intersectBounds(a: Bounds, b: Bounds): Bounds | null {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  if (!(right > x) || !(bottom > y)) return null
+  return { x, y, width: right - x, height: bottom - y }
+}
+export function cubicAt(a: Point, b: Point, c: Point, d: Point, t: number): Point {
+  const s = 1 - t
+  return {
+    x: s * s * s * a.x + 3 * s * s * t * b.x + 3 * s * t * t * c.x + t * t * t * d.x,
+    y: s * s * s * a.y + 3 * s * s * t * b.y + 3 * s * t * t * c.y + t * t * t * d.y,
+  }
+}
 export const contains = (b: Bounds, p: Point) =>
   p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height
 export const polygonD = (points: Point[], closed = true) =>

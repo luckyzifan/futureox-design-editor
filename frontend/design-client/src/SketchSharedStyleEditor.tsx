@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, Minus, Plus, AlignCenter, AlignLeft, AlignRight, AlignJustify } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { SketchCornerControls } from './SketchCornerControls'
+import { degToRad, radToDeg } from './blur-settings'
 import { cloneValue } from './draft'
 import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from './sketch-shared-corners'
 import { defaultSketchFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
@@ -16,16 +17,6 @@ import './sketch-shared-style.css'
 
 type Part = Paint | Stroke | Effect
 type EditableEffectKind = 'shadow' | 'inner-shadow' | 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur' | 'glass'
-
-function radToDeg(radians: number): number {
-  const degrees = (radians * 180) / Math.PI
-  const rounded = Math.round(degrees * 100) / 100
-  return Object.is(rounded, -0) ? 0 : Math.max(-180, Math.min(180, rounded))
-}
-
-function degToRad(degrees: number): number {
-  return (Math.max(-180, Math.min(180, degrees)) * Math.PI) / 180
-}
 
 function makeSharedEffect(kind: EditableEffectKind, id?: string, visible = true): Effect {
   const created = kind === 'glass' ? createGlassEffect('sketch') : effect(kind)

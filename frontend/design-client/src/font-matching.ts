@@ -138,7 +138,7 @@ export function applyMatchedFonts(document: DesignDocument, matches: Map<string,
   }
   return changed
 }
-function lookupMatchedFont(matches: Map<string, { id: string; resource: FontResource }>, name: string, digest?: string) {
+export function lookupMatchedFont(matches: Map<string, { id: string; resource: FontResource }>, name: string, digest?: string) {
   if (digest) return matches.get(fontMatchKey(name, digest))
   return matches.get(name)
 }

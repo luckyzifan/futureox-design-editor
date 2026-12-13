@@ -66,6 +66,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         sketch_template,
         sketch_fade,
         derived_path,
+        motion_sample,
         derived_text_paint,
         boolean_operation,
         bindings,
@@ -141,6 +142,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *sketch_template == next.sketch_template
         && *sketch_fade == next.sketch_fade
         && *derived_path == next.derived_path
+        && *motion_sample == next.motion_sample
         && *derived_text_paint == next.derived_text_paint
         && *boolean_operation == next.boolean_operation
         && *bindings == next.bindings

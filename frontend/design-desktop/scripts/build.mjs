@@ -213,14 +213,6 @@ try {
 } finally {
   await rm(lutStage, { recursive: true, force: true })
 }
-if (targetHost.platform === 'darwin') {
-  const swiftSrc = path.join(design, 'crates/design-kernel/native/sketch_font_outline.swift')
-  const swiftOut = path.join(output, 'bin/futureox-sketch-font-outlines')
-  const [srcStat, outStat] = await Promise.all([stat(swiftSrc), stat(swiftOut).catch(() => null)])
-  if (!outStat || !outStat.isFile() || outStat.size <= 0 || outStat.mtimeMs < srcStat.mtimeMs) {
-    run('xcrun', ['swiftc', '-O', swiftSrc, '-o', swiftOut], design)
-  }
-}
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
 if (targetHost.windows && crtContract.crt === 'static-msvc') {

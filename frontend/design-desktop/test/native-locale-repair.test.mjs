@@ -49,6 +49,20 @@ test('native catalogs have exact parity and preserve authored interpolation verb
   }
 })
 
+test('native menuLabels source has no shadowed duplicate keys', async () => {
+  const source = await readFile(new URL('../src/native-locale.mjs', import.meta.url), 'utf8')
+  const match = source.match(/const menuLabels = \{([\s\S]*?)\n\}/)
+  assert.ok(match, 'menuLabels table should exist in native-locale.mjs')
+  const seen = new Set()
+  const duplicates = []
+  for (const entry of match[1].matchAll(/'([^']+)'\s*:/g)) {
+    const key = entry[1]
+    if (seen.has(key)) duplicates.push(key)
+    seen.add(key)
+  }
+  assert.deepEqual(duplicates, [])
+})
+
 for (const reply of [{ status: 'ok' }, { status: 'error', code: 'INVALID_REQUEST', message: 'Invalid locale' }, { status: 'cancelled' }]) {
   test(`locale preload uses narrow IPC and preserves ${reply.status} result`, async () => {
     const source = await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8')

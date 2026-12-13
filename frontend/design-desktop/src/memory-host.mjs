@@ -3,59 +3,29 @@
 // Cookieboty and contributors): persists design preferences, brand tokens, layout
 // habits, and component conventions locally with automatic secret-leak guard.
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { writeFileAtomic } from './atomic-replace.mjs'
+import { createAtomicJsonStore, createHostErrorFormatter } from './atomic-json-store.mjs'
 import { tokenizeTextTerms } from './text-tokenize.mjs'
 
 const CATEGORIES = new Set(['brand', 'color', 'typography', 'layout', 'component', 'preference'])
 const SECRET_LEAK_RE = /(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/
 const MAX_ITEMS = 300
 
-const fail = (error, code = error?.code || 'DESIGN_MEMORY') => ({
-  status: 'error',
-  code: typeof code === 'string' && code ? code : 'DESIGN_MEMORY',
-  message: String(error?.message || '设计记忆操作失败').slice(0, 500),
-})
+const fail = createHostErrorFormatter('DESIGN_MEMORY', '设计记忆操作失败')
 
 const tokenize = text => new Set(tokenizeTextTerms(text, { includeCjkUnigrams: true }))
 
 export function createDesignMemoryHost({ storePath } = {}) {
-  const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
-  let cache = null
-
-  async function load() {
-    if (cache) return cache
-    const file = filePath()
-    if (!file) {
-      cache = { enabled: true, items: [] }
-      return cache
-    }
-    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
-    if (!raw.trim()) {
-      cache = { enabled: true, items: [] }
-      return cache
-    }
-    let parsed
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      throw Object.assign(new Error('本机设计记忆文件已损坏，未覆盖或清空现有记忆。'), { code: 'MEMORY_STORE_CORRUPT' })
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw Object.assign(new Error('本机设计记忆文件格式无效，未覆盖现有记忆。'), { code: 'MEMORY_STORE_CORRUPT' })
-    }
-    cache = {
+  const { load, persist } = createAtomicJsonStore({
+    storePath,
+    emptyState: () => ({ enabled: true, items: [] }),
+    normalize: parsed => ({
       enabled: parsed.enabled !== false,
       items: Array.isArray(parsed.items) ? parsed.items : [],
-    }
-    return cache
-  }
-
-  async function persist(state) {
-    const file = filePath()
-    if (!file) return
-    await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
-  }
+    }),
+    corruptCode: 'MEMORY_STORE_CORRUPT',
+    corruptMessage: '本机设计记忆文件已损坏，未覆盖或清空现有记忆。',
+    invalidMessage: '本机设计记忆文件格式无效，未覆盖现有记忆。',
+  })
 
   function statsOf(state) {
     const enabledCount = state.items.filter(i => i.enabled !== false).length

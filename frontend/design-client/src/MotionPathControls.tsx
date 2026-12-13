@@ -1,0 +1,37 @@
+import { useState } from 'react'
+import type { AnimationClip, Easing } from './animation'
+import type { Editor } from './engine'
+import { useInterfacePreferences } from './interface-preference'
+import { drawOnPath, recordPathTrim, supportsDrawOn, supportsPathTrim } from './motion-tracks'
+
+export function MotionPathControls({ editor, clip, nodeId, time, easing }: {
+  editor: Editor; clip: AnimationClip; nodeId: string; time: number; easing: Easing
+}) {
+  const { locale } = useInterfacePreferences()
+  const en = locale === 'en'
+  const [start, setStart] = useState(0)
+  const [end, setEnd] = useState(100)
+  const node = editor.state.doc.nodes[nodeId]
+  if (!supportsPathTrim(node)) return null
+  const track = clip.motion?.pathTrims?.find(candidate => candidate.nodeId === nodeId)
+  const changes = (kind: 'start' | 'end' | 'draw') => editor.change(en ? 'Edit path trim' : '编辑路径修剪', draft => {
+    const target = draft.animations?.find(value => value.id === clip.id)
+    if (!target || target.pageId !== editor.state.page || !draft.nodes[nodeId]) throw Error('Motion target changed')
+    if (kind === 'draw') drawOnPath(draft, target, nodeId, easing)
+    else recordPathTrim(draft, target, nodeId, kind, (kind === 'start' ? start : end) / 100, time, easing)
+  })
+  return <fieldset className="motion-extension" data-testid="motion-path-trim">
+    <legend>{en ? 'Path trim' : '路径修剪'}</legend>
+    {supportsDrawOn(node) && <button type="button" onClick={() => changes('draw')}>{en ? 'Draw on' : '绘制路径'}</button>}
+    <label>{en ? 'Start (%)' : '起点 (%)'} <input type="number" name="motion-trim-start" min={0} max={100} value={start}
+      onChange={event => { if (Number.isFinite(event.target.valueAsNumber)) setStart(event.target.valueAsNumber) }} /></label>
+    <button type="button" onClick={() => changes('start')}>{en ? 'Record start' : '记录起点'}</button>
+    <label>{en ? 'End (%)' : '终点 (%)'} <input type="number" name="motion-trim-end" min={0} max={100} value={end}
+      onChange={event => { if (Number.isFinite(event.target.valueAsNumber)) setEnd(event.target.valueAsNumber) }} /></label>
+    <button type="button" onClick={() => changes('end')}>{en ? 'Record end' : '记录终点'}</button>
+    {track && <button type="button" onClick={() => editor.change(en ? 'Remove path trim' : '移除路径修剪', draft => {
+      const motion = draft.animations?.find(value => value.id === clip.id)?.motion
+      if (motion) motion.pathTrims = motion.pathTrims?.filter(candidate => candidate.nodeId !== nodeId)
+    })}>{en ? 'Remove trim' : '移除修剪'}</button>}
+  </fieldset>
+}

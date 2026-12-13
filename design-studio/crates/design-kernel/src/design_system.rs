@@ -13,6 +13,8 @@ pub struct DesignSystem {
     /// are provenance, never executable font references or variable bindings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub font_sources: BTreeMap<String, FontSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub motion_text_styles: BTreeMap<String, crate::animation_text::SavedStyle>,
     pub collections: BTreeMap<String, Collection>,
     pub variables: BTreeMap<String, Variable>,
     pub active_modes: BTreeMap<String, String>,

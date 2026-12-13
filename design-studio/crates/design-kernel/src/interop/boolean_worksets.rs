@@ -9,16 +9,7 @@ const HELPER: &str = "sketchBooleanWorksetRoot";
 const MAX_SOURCE_OPERANDS: usize = 4096;
 
 fn binding<'a>(doc: &'a Document, node: &'a Node, key: &str) -> Option<&'a str> {
-    node.bindings.get(key).map(String::as_str).or_else(|| {
-        doc.design_system
-            .as_ref()?
-            .sketch_containers
-            .get("nodeMetadata")?
-            .get(&node.id)?
-            .get("bindings")?
-            .get(key)?
-            .as_str()
-    })
+    sketch_binding(doc, node, key)
 }
 fn helper(
     doc: &mut Document,

@@ -110,7 +110,7 @@ export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
   } else {
     delete out.mesh
   }
-  if ((next === 'linear' || next === 'radial' || next === 'angular' || next === 'diamond') && out.stops.length < 2) {
+  if (isEditableGradient(next) && out.stops.length < 2) {
     out.stops = [
       { offset: 0, color: out.color || '#4f46e5' },
       { offset: 1, color: '#ffffff' },

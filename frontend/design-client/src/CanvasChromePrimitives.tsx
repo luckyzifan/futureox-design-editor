@@ -1,0 +1,187 @@
+import React, { useSyncExternalStore } from 'react'
+import type { CanvasCamera } from './canvas-camera'
+import {
+  diagramFromLines,
+  DISTANCE_PILL_BASELINE_LEAD,
+  DISTANCE_PILL_EXTRA_HEIGHT,
+  DISTANCE_PILL_PAD_X,
+  DISTANCE_PILL_RADIUS,
+  measurementTicks,
+  SPACING_RED,
+  type Measurement,
+  type SpacingPill,
+} from './canvas-measurements'
+import { selectionChromeChipWidth } from './canvas-overlay-commands'
+import type { SmartSnapResult } from './canvas-smart-guides'
+import type { Editor, View } from './engine'
+import type { Point } from './model'
+import { SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER } from './selection-blue'
+import type { selectionHandles } from './selection-handles'
+
+/** A camera-following canvas child. It subscribes to the committed camera
+ * itself, so under VITE_DESIGN_CANVAS_CAMERA_FREE the Canvas shell can stay
+ * unrendered while this child still receives every view write. */
+export function CanvasCameraLeaf({ editor, display, children }: {
+  editor: Editor
+  display: (live: View) => CanvasCamera
+  children: (view: View, displayView: CanvasCamera) => React.ReactNode
+}) {
+  const view = useSyncExternalStore(editor.subscribe, editor.viewSnapshot)
+  return <>{children(view, display(view))}</>
+}
+
+export function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, centered = false, tone = 'paper', chipFill }: {
+  testId: string; x: number; y: number; text: string; size: number; zoom: number; fill: string; opacity: number; centered?: boolean
+  tone?: 'paper' | 'accent' | 'measure'
+  chipFill?: string
+}) {
+  const width = selectionChromeChipWidth(text, size), pad = tone === 'measure' ? DISTANCE_PILL_PAD_X : 6
+  const boxW = (width + pad * 2) / zoom, boxH = (size + (tone === 'measure' ? DISTANCE_PILL_EXTRA_HEIGHT : 8)) / zoom
+  const textFill = tone === 'paper' ? fill : '#ffffff'
+  const frame = tone === 'accent' ? 'selection-chrome-frame selection-size-pill'
+    : tone === 'measure' ? 'selection-chrome-frame measurement-distance-pill'
+    : 'selection-chrome-frame'
+  return <g data-testid={testId} data-pill={tone} opacity={opacity} pointerEvents="none">
+    <rect className={frame} vectorEffect="non-scaling-stroke" style={tone === 'accent' && chipFill ? { fill: chipFill } : undefined}
+      x={centered ? x - boxW / 2 : x - pad / zoom} y={y - (size + (tone === 'measure' ? DISTANCE_PILL_BASELINE_LEAD : 3)) / zoom}
+      width={boxW} height={boxH} rx={(tone === 'measure' ? DISTANCE_PILL_RADIUS : 4) / zoom} />
+    <text x={x} y={y} textAnchor={centered ? 'middle' : 'start'} fontSize={size / zoom} fill={textFill}>{text}</text>
+  </g>
+}
+
+export function SelectionResizeHandle({ handle, figma, opacity, onPointerDown, project, accent }: {
+  handle: ReturnType<typeof selectionHandles>[number]; zoom: number; figma: boolean; opacity?: number
+  onPointerDown?: React.PointerEventHandler<SVGPolygonElement>
+  project?: (p: Point) => Point
+  accent?: string
+}) {
+  const points = (corners: readonly Point[]) => corners.map(point => {
+    const p = project ? project(point) : point
+    return `${p.x},${p.y}`
+  }).join(' ')
+  return <g opacity={opacity}>
+    <polygon data-testid={`resize-${handle.index}`} points={points(handle.resizePoints)}
+      fill={figma ? (accent ?? SELECTION_BLUE) : SKETCH_HANDLE_BORDER} stroke="none"
+      shapeRendering={figma || onPointerDown ? 'crispEdges' : undefined}
+      pointerEvents={onPointerDown ? 'all' : 'none'} style={onPointerDown ? { cursor: handle.resizeCursor } : undefined}
+      onPointerDown={onPointerDown} />
+    <polygon data-selection-resize-inset={handle.index} points={points(handle.resizeInsetPoints)}
+      fill={figma ? 'white' : selectionStroke('sketch')} shapeRendering="crispEdges" pointerEvents="none" />
+  </g>
+}
+
+export function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize, project, accent }: {
+  handles: ReturnType<typeof selectionHandles>
+  figma: boolean
+  zoom: number
+  opacity?: number
+  project?: (point: Point) => Point
+  accent?: string
+  onResize: (event: React.PointerEvent<SVGCircleElement | SVGPolygonElement>, index: number) => void
+}) {
+  if (figma) return handles.map(handle =>
+    <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} figma opacity={opacity} project={project} accent={accent}
+      onPointerDown={event => onResize(event, handle.index)} />)
+  const screen = !!project
+  const outer = screen ? SELECTION_HANDLE_PX / 2 : SELECTION_HANDLE_PX / 2 / zoom
+  const inner = screen ? SELECTION_HANDLE_PX / 2 - 1 : (SELECTION_HANDLE_PX / 2 - 1) / zoom
+  const place = (point: Point) => project ? project(point) : point
+  const knob = (index: number, point: Point, cursor: string) => {
+    const at = place(point)
+    return <g key={index} opacity={opacity}>
+      <circle data-testid={`resize-${index}`} cx={at.x} cy={at.y} r={outer}
+        fill="#ffffff" stroke="none" pointerEvents="all" style={{ cursor }}
+        onPointerDown={event => onResize(event, index)} />
+      <circle data-selection-resize-inset={index} cx={at.x} cy={at.y} r={Math.max(inner, outer * 0.25)}
+        fill={selectionStroke('sketch')} pointerEvents="none" />
+    </g>
+  }
+  return handles.map(handle => {
+    const mid = { x: (handle.point.x + handle.next.x) / 2, y: (handle.point.y + handle.next.y) / 2 }
+    return <g key={handle.index}>
+      {knob(handle.index, handle.point, handle.resizeCursor)}
+      {knob(handle.index + 4, mid, handle.edgeCursor)}
+    </g>
+  })
+}
+
+export function LockedSelectionChrome({ mode, corners, zoom, project, label, onUnlock }: {
+  mode: 'figma' | 'sketch'
+  corners: readonly Point[]
+  zoom: number
+  project?: (point: Point) => Point
+  label: string
+  onUnlock: () => void
+}) {
+  if (!corners.length) return null
+  if (mode === 'sketch') {
+    return <g data-testid="sketch-lock-handles" pointerEvents="none">
+      {corners.map((corner, index) => {
+        const at = project ? project(corner) : corner
+        const r = project ? 3.5 : 3.5 / zoom
+        return <rect key={index} data-testid="sketch-lock-handle" x={at.x - r} y={at.y - r} width={r * 2} height={r * 2}
+          fill="none" stroke={selectionStroke('sketch')} strokeWidth={project ? 1.25 : 1.25 / zoom} />
+      })}
+    </g>
+  }
+  let x = -Infinity, y = Infinity
+  for (const corner of corners) {
+    if (corner.x > x) x = corner.x
+    if (corner.y < y) y = corner.y
+  }
+  const at = project ? project({ x, y }) : { x, y }
+  const s = project ? 16 : 16 / zoom
+  const pad = project ? 2 : 2 / zoom
+  return <g data-testid="canvas-lock-badge" transform={`translate(${at.x + pad} ${at.y - s - pad})`} style={{ cursor: 'pointer' }}
+    onPointerDown={event => { event.stopPropagation(); event.preventDefault(); onUnlock() }}>
+    <title>{label}</title>
+    <rect width={s} height={s} rx={project ? 3 : 3 / zoom} fill="#ffffff" stroke={SELECTION_BLUE} strokeWidth={project ? 1 : 1 / zoom} />
+    <path fill="none" stroke={SELECTION_BLUE} strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"
+      transform={`translate(${s * 0.18} ${s * 0.12}) scale(${s / 16})`}
+      d="M5 7.2V5.4a3 3 0 0 1 6 0v1.8M3.6 7.2h8.8V13H3.6z" />
+  </g>
+}
+
+export function MeasurementGuides({ measurements, labels, zoom, hidden, crisp, testId = 'canvas-measurement', pillPrefix = 'canvas-distance-pill' }: {
+  measurements: readonly Measurement[]
+  labels: readonly { anchor: Point; offset: Point; text: string; size: number }[]
+  zoom: number
+  hidden: boolean
+  crisp?: boolean
+  testId?: string
+  pillPrefix?: string
+}) {
+  if (!measurements.length && !labels.length) return null
+  return <g data-testid={testId} pointerEvents="none" opacity={hidden ? 0 : 1}>
+    {measurements.map((m, i) => <g key={`line-${i}`}>
+      <line data-measure={m.role || 'gap'} data-distance={m.distance} data-dashed={m.dash || undefined} x1={m.from.x} y1={m.from.y} x2={m.to.x} y2={m.to.y}
+        stroke={SPACING_RED} strokeWidth={1 / zoom} strokeDasharray={m.dash ? `${4 / zoom} ${3 / zoom}` : undefined}
+        shapeRendering={crisp && !m.dash ? 'crispEdges' : undefined} />
+      {m.tick !== false && measurementTicks(m, zoom).map(([from, to], tick) => <line data-measure="edge" key={tick} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
+        stroke={SPACING_RED} strokeWidth={1 / zoom} shapeRendering={crisp ? 'crispEdges' : undefined} />)}
+    </g>)}
+    {labels.map((label, i) =>
+      <SelectionChromeChip key={`pill-${i}`} testId={`${pillPrefix}-${i}`} tone="measure" centered opacity={1}
+        x={label.anchor.x + label.offset.x / zoom} y={label.anchor.y + label.offset.y / zoom}
+        text={label.text} size={label.size} zoom={zoom} fill="#ffffff" />)}
+  </g>
+}
+
+export function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResult['gaps']>; zoom: number; crisp: boolean }) {
+  const measurements: Measurement[] = []
+  const labels: (SpacingPill & { size: number })[] = []
+  gaps.forEach((pair, slot) => {
+    if (!pair) return
+    const lines: Measurement[] = pair.map(({ start, end, cross }) => ({
+      from: slot === 0 ? { x: start, y: cross } : { x: cross, y: start },
+      to: slot === 0 ? { x: end, y: cross } : { x: cross, y: end },
+      distance: end - start,
+      axis: slot === 0 ? 'horizontal' : 'vertical',
+      role: 'gap',
+    }))
+    measurements.push(...lines)
+    labels.push(...diagramFromLines([lines[1]], zoom).pills.map(label => ({ ...label, size: 11 })))
+  })
+  return <MeasurementGuides measurements={measurements} labels={labels} zoom={zoom} hidden={false} crisp={crisp}
+    testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
+}
