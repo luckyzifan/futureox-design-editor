@@ -273,7 +273,7 @@ export function applyPluginTextEdit(
   if (!secondArg.length) return
   const beforeRun =
     useStyle === 'BEFORE' && rawStart > 0
-      ? (node.textRuns ?? []).find(r => r.end === rawStart)
+      ? (node.textRuns ?? []).find(r => r.start < rawStart && rawStart <= r.end)
       : undefined
   const afterRun =
     useStyle === 'BEFORE' && rawStart > 0 && !beforeRun

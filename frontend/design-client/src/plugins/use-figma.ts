@@ -3,9 +3,9 @@ import { PluginApiError } from './rich-host/errors'
 import { parsePluginManifest, type PluginBundle } from './rich-host/manifest'
 import type { PluginController } from './rich-host/runtime'
 
-const REJECT_OPS = new Set(['pluginDataSet', 'loadAllPages'])
-const GUARD = `figma.loadAllPagesAsync = function () { throw new Error('unsupported_api: loadAllPagesAsync is not supported by use_figma') }
-figma.createImageAsync = function () { throw new Error('unsupported_api: createImageAsync is not supported by use_figma') }
+const REJECT_OPS = new Set(['pluginDataSet', 'sharedPluginDataSet', 'relaunchDataSet', 'loadAllPages'])
+const GUARD = `figma.loadAllPagesAsync = function () { return Promise.reject(new Error('unsupported_api: loadAllPagesAsync is not supported by use_figma')) }
+figma.createImageAsync = function () { return Promise.reject(new Error('unsupported_api: createImageAsync is not supported by use_figma')) }
 `
 
 type PluginRunRequest = {

@@ -1,4 +1,5 @@
 import { PluginApiError } from './errors'
+import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 
 export type PluginStorage = {
@@ -7,11 +8,40 @@ export type PluginStorage = {
   remove(key: string): void
 }
 
-const PREFIX = 'futureox.plugin.clientStorage.v1:'
+const PREFIX = 'futureox.plugin.clientStorage.v2:'
 const memory = new Map<string, string>()
 
-export function clientStorageKey(pluginId: string) {
-  return PREFIX + encodeURIComponent(pluginId)
+export function clientStorageKey(storageScope: string) {
+  return PREFIX + encodeURIComponent(storageScope)
+}
+
+/** Derive an isolated web storage namespace for an unregistered plugin bundle.
+ * Binding to the bundle's content fingerprint prevents another plugin package
+ * declaring the same manifest.id from reading or overwriting this plugin's data. */
+export function bundleStorageScope(bundle: {
+  manifest: { id: string; name: string; main: string }
+  main: string
+  ui: string | null
+  uiFiles?: Readonly<Record<string, string>>
+  storageScope?: string
+}): string {
+  if (bundle.storageScope) return bundle.storageScope
+  const parts = [
+    bundle.manifest.id,
+    bundle.manifest.name,
+    bundle.manifest.main,
+    bundle.main,
+    bundle.ui ?? '',
+    ...Object.entries(bundle.uiFiles ?? {}).sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v]),
+  ]
+  const digest = imageContentId(new TextEncoder().encode(parts.join('\0')))
+  return `pkg:${digest}:${bundle.manifest.id}`
+}
+
+export function clearClientStorage(storage: PluginStorage, storageScope: string): number {
+  const existing = clientStorageKeys(storage, storageScope).length
+  storage.remove(clientStorageKey(storageScope))
+  return existing
 }
 
 export function memoryPluginStorage(): PluginStorage {

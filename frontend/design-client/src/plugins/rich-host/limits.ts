@@ -16,7 +16,7 @@ export const PLUGIN_LIMITS = {
   guestStackBytes: 1024 * 1024,
   findNodes: 2_000,
   batchOps: 400,
-  messageBytes: 256 * 1024,
+  messageBytes: 4 * 1024 * 1024,
   payloadBytes: 1_000_000,
   logLines: 80,
   logChars: 240,

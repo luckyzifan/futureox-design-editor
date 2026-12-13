@@ -15,8 +15,10 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginUiPaths,
   type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
+import type { PluginFetch } from './rich-host/network'
 import { openPlugin, type PluginController } from './rich-host/runtime'
 import type { PluginCodegenOutput } from './rich-host/session'
+import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
 import './plugin-panel.css'
@@ -224,7 +226,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (live) { setEnabled([]); setError(cause instanceof Error ? cause.message : String(cause)) }
     })
     return () => { live = false }
-  }, [desktop, editorType])
+  }, [desktop, editorType, open])
 
   async function run(manifestText: string, mainSource: string, uiHtml: string, notes: string[], command?: string) {
     try {
@@ -261,6 +263,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
     try {
       const manifest = bundle.manifest
+      const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
       const nativeStorage = desktop?.plugins?.storage
       let storageRequest: PluginStorageRequest | undefined
       if (nativeStorage) {
@@ -279,6 +282,31 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           throw new PluginApiError(code, saved.message)
         }
       }
+      const desktopFetch: PluginFetch | undefined = desktop?.plugins?.fetch
+        ? async (input, init) => {
+            const fetched = await desktop.plugins!.fetch!({
+              ...(grant ? { grant } : {}),
+              url: input,
+              method: init.method,
+              headers: init.headers,
+              body: init.body ?? null,
+            })
+            if (fetched.status !== 'ok') {
+              const message = fetched.status === 'cancelled' ? 'Plugin fetch cancelled' : fetched.message
+              throw new PluginApiError('network_denied', message)
+            }
+            const binary = atob(fetched.response.base64)
+            const bytes = new Uint8Array(binary.length)
+            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+            return {
+              status: fetched.response.status,
+              headers: fetched.response.headers,
+              url: fetched.response.url,
+              body: bytes,
+            }
+          }
+        : undefined
+      const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
       const next = await openPlugin(editor, bundle, {
         command,
         mode: launch,
@@ -287,6 +315,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         signal: abort.signal,
         onError: failed,
         storageRequest,
+        storageScope,
+        fetch: desktopFetch,
         systemFonts: desktop?.fonts ? {
           list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
           read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? { face: read.font, data: read.data } : null },
@@ -303,34 +333,30 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }
           uiState.current = { html: ui.html, width: ui.width, height: ui.height, visible: ui.visible }
           if (!desktop?.plugins) { setStatus(text.webUi); return }
-          if (!ui.visible) {
-            // figma.ui.hide() keeps the sandbox alive; close() destroys it.
-            if (uiOpen.current && previous?.visible) void desktop.plugins.setUiVisible?.({ visible: false })
-            if (uiOpen.current && previous && (previous.width !== ui.width || previous.height !== ui.height))
-              void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height })
-            return
-          }
-          if (uiOpen.current && previous?.visible && previous.html === ui.html) {
+          if (uiOpen.current && previous && previous.html === ui.html) {
+            if (previous.visible !== ui.visible) {
+              const toggled = desktop.plugins.setUiVisible?.({ visible: ui.visible })
+              void toggled?.then(result => { if (result?.status === 'error') setError(result.message) })
+            }
             if (previous.width !== ui.width || previous.height !== ui.height)
               void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height })
             return
           }
-          if (uiOpen.current && previous && previous.html === ui.html) {
-            // figma.ui.show() after hide restores the existing sandbox.
-            const shown = desktop.plugins.setUiVisible?.({ visible: true })
-            void shown?.then(result => { if (result?.status === 'error') setError(result.message) })
-            return
-          }
+          // Headless figma.showUI(..., { visible: false }) still opens a hidden
+          // sandbox window so its script loads and can exchange postMessages.
+          // Allowed network domains are strictly host-derived from the grant.
           uiOpen.current = true
-          // The host validates an exact record; visibility is handled here,
-          // so only the contracted keys cross the bridge.
           void desktop.plugins.openUi({
-            html: ui.html, width: ui.width, height: ui.height, title: ui.title,
-            ...(manifest.uiNetworkDomains ? { allowedDomains: manifest.uiNetworkDomains } : {}),
+            html: ui.html,
+            width: ui.width,
+            height: ui.height,
+            title: ui.title,
+            ...(ui.visible === false ? { visible: false } : {}),
+            ...(grant ? { grant } : {}),
           }).then(opened => {
             if (token !== generation.current) return
             if (opened.status === 'error') setError(opened.message)
-            else setStatus(text.desktopUi)
+            else if (ui.visible) setStatus(text.desktopUi)
           })
         },
         onPostMessage: message => {
@@ -371,10 +397,37 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     await run(samplePlugin.manifestText, samplePlugin.mainSource, samplePlugin.uiHtml, [], 'run')
   }
 
-  async function runManifest(grant: string, manifestText: string, launch: PluginLaunchMode = mode) {
+  async function runManifest(
+    grant: string,
+    manifestText: string,
+    launch: PluginLaunchMode = mode,
+    sketchFiles?: string[],
+    manifestPath?: string,
+  ) {
     const plugins = desktop?.plugins
     if (!plugins) return
-    const manifest = parseRichManifest(JSON.parse(manifestText), { desktopFolder: true })
+    const rawManifest = JSON.parse(manifestText)
+    if (isSketchPluginManifest(rawManifest, manifestPath ?? '')) {
+      const parsed = parseSketchManifest(rawManifest)
+      const paths = sketchFiles && sketchFiles.length > 0
+        ? sketchFiles
+        : [...new Set(parsed.commands.map(cmd => cmd.script))]
+      const files = new Map<string, string>()
+      for (let first = 0; first < paths.length; first += 2) {
+        const requested = paths.slice(first, first + 2)
+        const read = await plugins.read({ grant, paths: requested })
+        if (read.status === 'cancelled') return
+        if (read.status !== 'ok') { setError(read.message); return }
+        for (const path of requested) {
+          const content = read.files[path]
+          if (typeof content === 'string') files.set(path, content)
+        }
+      }
+      const bundle = buildSketchPluginBundle(rawManifest, files)
+      await runBundle(bundle, [], { folderGrant: grant }, undefined, launch)
+      return
+    }
+    const manifest = parseRichManifest(rawManifest, { desktopFolder: true })
     const paths = [manifest.main, ...pluginUiPaths(manifest)]
     const files = new Map<string, string>()
     let remaining = PLUGIN_LIMITS.uiBytes
@@ -394,7 +447,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode) {
-    try { await runManifest(plugin.grant, plugin.manifestText, launch) }
+    try { await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
   runListedRef.current = runListed
@@ -403,9 +456,30 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (!launch || enabled === null || launchSeen.current === launch.token) return
     launchSeen.current = launch.token
     const entry = enabled.find(plugin => plugin.grant === launch.grant)
-    if (!entry) { setError(text.missing); return }
-    void runListedRef.current(entry)
-  }, [launch, enabled, text.missing])
+    if (entry) {
+      void runListedRef.current(entry)
+      return
+    }
+    const list = desktop?.plugins?.list
+    if (!list) { setError(text.missing); return }
+    let live = true
+    void list().then(result => {
+      if (!live) return
+      if (result.status !== 'ok') {
+        if (result.status === 'error' || result.status === 'conflict') setError(result.message)
+        else setError(text.missing)
+        return
+      }
+      const fresh = acceptedDeclaredPlugins(result.plugins, PLUGIN_HOST_EDITOR_TYPES)
+      setEnabled(fresh)
+      const refreshed = fresh.find(plugin => plugin.grant === launch.grant)
+      if (!refreshed) { setError(text.missing); return }
+      void runListedRef.current(refreshed)
+    }).catch(cause => {
+      if (live) setError(cause instanceof Error ? cause.message : String(cause))
+    })
+    return () => { live = false }
+  }, [launch, enabled, desktop, text.missing])
 
   async function loadArchive(file: File) {
     try {
@@ -416,16 +490,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         if (compiled.status === 'ok') return compiled.script
         throw new PluginApiError('invalid_plugin', compiled.status === 'cancelled' ? 'Plugin source compilation cancelled' : compiled.message)
       }) : pluginBundleFromZip(bytes)
-      let source: PluginStorageOrigin | undefined
-      if (desktop?.plugins?.storage) {
-        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
-        source = { archiveDigest: Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('') }
-      }
-      await runBundle(bundle, [], source)
+      await runBundle(bundle, [], undefined)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
       stop()
     }
+  }
+
+  async function pickDesktopArchive() {
+    const pickArchive = desktop?.plugins?.pickArchive
+    if (!pickArchive) {
+      archive.current?.click()
+      return
+    }
+    const picked = await pickArchive()
+    if (picked.status === 'cancelled') return
+    if (picked.status !== 'ok') { setError(picked.message); return }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath) }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 
   async function loadFolder() {
@@ -434,7 +516,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const picked = await plugins.pick()
     if (picked.status === 'cancelled') return
     if (picked.status !== 'ok') { setError(picked.message); return }
-    try { await runManifest(picked.grant, picked.manifestText) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 
@@ -511,7 +593,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         <footer>
           <div className="dialog-footer-start">
             {desktop?.plugins ? <button type="button" disabled={running} onClick={() => void loadFolder()}>{text.load}</button> : null}
-            <button type="button" disabled={running} onClick={() => archive.current?.click()}>{text.archive}</button>
+            <button type="button" disabled={running} onClick={() => void pickDesktopArchive()}>{text.archive}</button>
             <input ref={archive} hidden type="file" accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onChange={event => {
               const file = event.target.files?.[0]
               event.target.value = ''

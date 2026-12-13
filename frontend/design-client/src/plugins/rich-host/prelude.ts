@@ -183,7 +183,7 @@ function wrap(id) {
             return new Uint8Array(figma.base64Decode(payload.base64 || ''))
           })
         }
-        throw new Error('unsupported_api: exportAsync supports SVG, PNG, JPG and bitmap PDF')
+        return Promise.reject(new Error('unsupported_api: exportAsync supports SVG, PNG, JPG and bitmap PDF'))
       }
       if (prop === 'setBoundVariable') return function (field, variable) {
         host('variableBind', { id: nodeId, field: field, variableId: variable ? variable.id : null })
@@ -369,11 +369,128 @@ function collectionProxy(id) {
   }
 }
 function create(kind) { return wrap(host('create', { kind: kind }).id) }
-function booleanOp(operation, nodes) {
-  return wrap(host('boolean', { operation: operation, ids: nodes.map(function (node) { return node.id }) }).id)
+function booleanOp(operation, nodes, parent, index) {
+  const payload = { operation: operation, ids: nodes.map(function (node) { return node.id }) }
+  if (parent != null) payload.parentId = parent.id
+  if (index !== undefined) payload.index = index
+  return wrap(host('boolean', payload).id)
+}
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const B64_LUT = new Int16Array(128).fill(-1)
+for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i
+function base64EncodeLocal(data) {
+  if (!data || typeof data.length !== 'number') return ''
+  const len = data.length
+  const parts = []
+  for (let i = 0; i < len; i += 3) {
+    const a = data[i] & 255
+    const b = i + 1 < len ? data[i + 1] & 255 : 0
+    const c = i + 2 < len ? data[i + 2] & 255 : 0
+    const triple = (a << 16) | (b << 8) | c
+    parts.push(
+      B64_CHARS[(triple >>> 18) & 63],
+      B64_CHARS[(triple >>> 12) & 63],
+      i + 1 < len ? B64_CHARS[(triple >>> 6) & 63] : '=',
+      i + 2 < len ? B64_CHARS[triple & 63] : '=',
+    )
+  }
+  return parts.join('')
+}
+function base64DecodeLocal(input) {
+  const text = String(input)
+  if (text.length === 0) return new Uint8Array(0)
+  if (text.length % 4 !== 0) throw new Error('invalid_value: base64Decode expects base64 text')
+  let padding = 0
+  if (text.charCodeAt(text.length - 1) === 61) padding++
+  if (text.length > 1 && text.charCodeAt(text.length - 2) === 61) padding++
+  const outLen = (text.length >>> 2) * 3 - padding
+  const out = new Uint8Array(outLen)
+  let o = 0
+  for (let i = 0; i < text.length; i += 4) {
+    const c0 = text.charCodeAt(i)
+    const c1 = text.charCodeAt(i + 1)
+    const c2 = text.charCodeAt(i + 2)
+    const c3 = text.charCodeAt(i + 3)
+    const v0 = c0 < 128 ? B64_LUT[c0] : -1
+    const v1 = c1 < 128 ? B64_LUT[c1] : -1
+    const v2 = c2 === 61 && i + 4 === text.length ? 0 : (c2 < 128 ? B64_LUT[c2] : -1)
+    const v3 = c3 === 61 && i + 4 === text.length ? 0 : (c3 < 128 ? B64_LUT[c3] : -1)
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) throw new Error('invalid_value: base64Decode expects base64 text')
+    const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+    if (o < outLen) out[o++] = (triple >>> 16) & 255
+    if (o < outLen) out[o++] = (triple >>> 8) & 255
+    if (o < outLen) out[o++] = triple & 255
+  }
+  return out
+}
+function utf8DecodeBytes(bytes) {
+  const out = []
+  let i = 0
+  const len = bytes.length
+  while (i < len) {
+    const b0 = bytes[i++]
+    if (b0 < 0x80) {
+      out.push(String.fromCharCode(b0))
+    } else if ((b0 & 0xe0) === 0xc0 && i < len) {
+      const b1 = bytes[i++]
+      out.push(String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f)))
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < len) {
+      const b1 = bytes[i++], b2 = bytes[i++]
+      out.push(String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f)))
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < len) {
+      const b1 = bytes[i++], b2 = bytes[i++], b3 = bytes[i++]
+      const cp = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000
+      out.push(String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff)))
+    } else {
+      out.push('\ufffd')
+    }
+  }
+  return out.join('')
+}
+function packBinaryMessage(value, seen, depth) {
+  if (depth > 32) throw new Error('invalid_value: Plugin message exceeds maximum nesting depth')
+  if (value === null || typeof value !== 'object') return value
+  if (value instanceof Uint8Array) return { __futureox_u8__: base64EncodeLocal(value) }
+  if (value instanceof ArrayBuffer) return { __futureox_u8__: base64EncodeLocal(new Uint8Array(value)) }
+  if (seen.has(value)) throw new Error('invalid_value: Plugin message cannot contain circular references')
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      const out = new Array(value.length)
+      for (let i = 0; i < value.length; i++) out[i] = packBinaryMessage(value[i], seen, depth + 1)
+      return out
+    }
+    const out = {}
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+      const v = value[k]
+      if (v !== undefined) out[k] = packBinaryMessage(v, seen, depth + 1)
+    }
+    return out
+  } finally {
+    seen.delete(value)
+  }
+}
+function unpackBinaryMessage(value) {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) value[i] = unpackBinaryMessage(value[i])
+    return value
+  }
+  const keys = Object.keys(value)
+  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof value.__futureox_u8__ === 'string') {
+    return base64DecodeLocal(value.__futureox_u8__)
+  }
+  for (let i = 0; i < keys.length; i++) {
+    value[keys[i]] = unpackBinaryMessage(value[keys[i]])
+  }
+  return value
 }
 const __pluginMeta = host('meta', null)
 const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], close: [], run: [] }
+const uiMessageListeners = []
 const parameterListeners = []
 const codegenListeners = { generate: [], preferenceschange: [] }
 const codegenPreferences = Object.freeze({ unit: 'PIXEL', customSettings: Object.freeze({}) })
@@ -383,16 +500,70 @@ function channel(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) throw new Error('invalid_value: color channel must be from 0 to 1')
   return value
 }
-function hexChannels(input) {
-  const match = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(String(input).trim())
-  if (!match) throw new Error('invalid_value: color must be #RGB, #RRGGBB, or #RRGGBBAA')
-  let hex = match[1]
-  if (hex.length === 3) hex = hex.charAt(0) + hex.charAt(0) + hex.charAt(1) + hex.charAt(1) + hex.charAt(2) + hex.charAt(2)
-  const value = parseInt(hex.slice(0, 6), 16)
-  return {
-    rgb: { r: ((value >> 16) & 255) / 255, g: ((value >> 8) & 255) / 255, b: (value & 255) / 255 },
-    alpha: hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+const NAMED_CSS_COLORS = Object.assign(Object.create(null), {
+  black: '#000000', white: '#ffffff', red: '#ff0000', green: '#008000', lime: '#00ff00',
+  blue: '#0000ff', yellow: '#ffff00', cyan: '#00ffff', aqua: '#00ffff', magenta: '#ff00ff',
+  fuchsia: '#ff00ff', silver: '#c0c0c0', gray: '#808080', grey: '#808080', maroon: '#800000',
+  olive: '#808000', purple: '#800080', teal: '#008080', navy: '#000080', orange: '#ffa500',
+  pink: '#ffc0cb', gold: '#ffd700', coral: '#ff7f50', indigo: '#4b0082', violet: '#ee82ee',
+  transparent: '#00000000',
+})
+function hueToRgb(p, q, t) {
+  if (t < 0) t += 1
+  if (t > 1) t -= 1
+  if (t < 1 / 6) return p + (q - p) * 6 * t
+  if (t < 1 / 2) return q
+  if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6
+  return p
+}
+function parseCssColor(input) {
+  if (input && typeof input === 'object') {
+    const r = channel(input.r)
+    const g = channel(input.g)
+    const b = channel(input.b)
+    const a = input.a === undefined ? 1 : channel(input.a)
+    return { r: r, g: g, b: b, a: a }
   }
+  if (typeof input !== 'string') throw new Error('invalid_value: expected a color string or RGB object')
+  let raw = input.trim().toLowerCase()
+  if (Object.prototype.hasOwnProperty.call(NAMED_CSS_COLORS, raw)) raw = NAMED_CSS_COLORS[raw]
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(raw)
+  if (hexMatch) {
+    let hex = hexMatch[1]
+    if (hex.length === 3 || hex.length === 4) {
+      let expanded = ''
+      for (let i = 0; i < hex.length; i++) expanded += hex.charAt(i) + hex.charAt(i)
+      hex = expanded
+    }
+    const value = parseInt(hex.slice(0, 6), 16)
+    return {
+      r: ((value >> 16) & 255) / 255,
+      g: ((value >> 8) & 255) / 255,
+      b: (value & 255) / 255,
+      a: hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+    }
+  }
+  const rgbMatch = /^rgba?\(\s*([0-9.]+)(%?)\s*[,\s]\s*([0-9.]+)(%?)\s*[,\s]\s*([0-9.]+)(%?)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/.exec(raw)
+  if (rgbMatch) {
+    const parseComp = function (num, pct) {
+      const v = parseFloat(num)
+      return Math.max(0, Math.min(1, pct === '%' ? v / 100 : v / 255))
+    }
+    const a = rgbMatch[7] === undefined ? 1 : Math.max(0, Math.min(1, rgbMatch[8] === '%' ? parseFloat(rgbMatch[7]) / 100 : parseFloat(rgbMatch[7])))
+    return { r: parseComp(rgbMatch[1], rgbMatch[2]), g: parseComp(rgbMatch[3], rgbMatch[4]), b: parseComp(rgbMatch[5], rgbMatch[6]), a: a }
+  }
+  const hslMatch = /^hsla?\(\s*([+-]?[0-9.]+)(?:deg)?\s*[,\s]\s*([0-9.]+)%\s*[,\s]\s*([0-9.]+)%(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/.exec(raw)
+  if (hslMatch) {
+    const h = (((parseFloat(hslMatch[1]) % 360) + 360) % 360) / 360
+    const s = Math.max(0, Math.min(1, parseFloat(hslMatch[2]) / 100))
+    const l = Math.max(0, Math.min(1, parseFloat(hslMatch[3]) / 100))
+    const a = hslMatch[4] === undefined ? 1 : Math.max(0, Math.min(1, hslMatch[5] === '%' ? parseFloat(hslMatch[4]) / 100 : parseFloat(hslMatch[4])))
+    if (s === 0) return { r: l, g: l, b: l, a: a }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s
+    const p = 2 * l - q
+    return { r: hueToRgb(p, q, h + 1 / 3), g: hueToRgb(p, q, h), b: hueToRgb(p, q, h - 1 / 3), a: a }
+  }
+  throw new Error('invalid_value: unsupported color string ' + input)
 }
 const storageWaiters = new Map()
 function storageCompletion(result) {
@@ -445,12 +616,16 @@ const figma = {
   createComponent: function () { return wrap(host('component', null).id) },
   createComponentFromNode: function (node) { return wrap(host('componentFromNode', { id: node.id }).id) },
   createPage: function (options) { return pageProxy(host('createPage', { name: options && options.name, makeCurrent: !!(options && options.makeCurrent) }).id) },
-  group: function (nodes, parent) { return wrap(host('group', { ids: nodes.map(function (node) { return node.id }), parentId: parent.id }).id) },
+  group: function (nodes, parent, index) {
+    const payload = { ids: nodes.map(function (node) { return node.id }), parentId: parent.id }
+    if (index !== undefined) payload.index = index
+    return wrap(host('group', payload).id)
+  },
   ungroup: function (node) { return host('ungroup', { id: node.id }).ids.map(wrap) },
-  union: function (nodes) { return booleanOp('union', nodes) },
-  subtract: function (nodes) { return booleanOp('subtract', nodes) },
-  intersect: function (nodes) { return booleanOp('intersect', nodes) },
-  exclude: function (nodes) { return booleanOp('exclude', nodes) },
+  union: function (nodes, parent, index) { return booleanOp('union', nodes, parent, index) },
+  subtract: function (nodes, parent, index) { return booleanOp('subtract', nodes, parent, index) },
+  intersect: function (nodes, parent, index) { return booleanOp('intersect', nodes, parent, index) },
+  exclude: function (nodes, parent, index) { return booleanOp('exclude', nodes, parent, index) },
   getNodeById: function (id) {
     if (id == null) return null
     const snap = host('readNode', { id: String(id) })
@@ -628,17 +803,36 @@ const figma = {
     },
   },
   util: {
-    rgb: function (r, g, b) { return { r: channel(r), g: channel(g), b: channel(b) } },
-    rgba: function (r, g, b, a) { return { r: channel(r), g: channel(g), b: channel(b), a: channel(a) } },
-    solidPaint: function (color) {
-      if (typeof color === 'string') {
-        const parsed = hexChannels(color)
-        const paint = { type: 'SOLID', color: parsed.rgb }
-        if (parsed.alpha !== 1) paint.opacity = parsed.alpha
-        return paint
+    rgb: function (color, g, b) {
+      if (arguments.length >= 3 && typeof color === 'number') {
+        return { r: channel(color), g: channel(g), b: channel(b) }
       }
-      if (color && typeof color === 'object') return { type: 'SOLID', color: { r: color.r, g: color.g, b: color.b } }
-      throw new Error('invalid_value: solidPaint expects a color')
+      const parsed = parseCssColor(color)
+      return { r: parsed.r, g: parsed.g, b: parsed.b }
+    },
+    rgba: function (color, g, b, a) {
+      if (arguments.length >= 3 && typeof color === 'number') {
+        return { r: channel(color), g: channel(g), b: channel(b), a: a === undefined ? 1 : channel(a) }
+      }
+      return parseCssColor(color)
+    },
+    solidPaint: function (color, overrides) {
+      const parsed = parseCssColor(color)
+      const paint = {
+        type: 'SOLID',
+        color: { r: parsed.r, g: parsed.g, b: parsed.b },
+        opacity: parsed.a,
+        visible: true,
+        blendMode: 'NORMAL',
+      }
+      if (overrides && typeof overrides === 'object') {
+        for (const key in overrides) {
+          if (Object.prototype.hasOwnProperty.call(overrides, key) && overrides[key] !== undefined && key !== 'type') {
+            paint[key] = overrides[key]
+          }
+        }
+      }
+      return paint
     },
   },
   loadFontAsync: function (fontName) {
@@ -694,7 +888,8 @@ const figma = {
     },
     createVariableCollection: function (name) { return collectionProxy(host('collectionCreate', { name: String(name) }).id) },
     createVariable: function (name, collection, resolvedType) {
-      return variableProxy(host('variableCreate', { name: String(name), collectionId: collection && collection.id, resolvedType: String(resolvedType) }).id)
+      const collectionId = typeof collection === 'string' ? collection : (collection && collection.id)
+      return variableProxy(host('variableCreate', { name: String(name), collectionId: collectionId, resolvedType: String(resolvedType) }).id)
     },
   },
   createNodeFromSvg: function (svg) { return wrap(host('svg', { svg: String(svg) }).id) },
@@ -710,24 +905,23 @@ const figma = {
   createTextStyle: function () { return styleProxy(host('styleCreate', { kind: 'text' }).id) },
   createEffectStyle: function () { return styleProxy(host('styleCreate', { kind: 'effect' }).id) },
   base64Encode: function (data) {
-    const bytes = []
     const view = data && typeof data.length === 'number' ? data : []
-    if (view.length > 262144) throw new Error('plugin_limit: base64Encode input is too large')
-    for (let i = 0; i < view.length; i++) bytes.push(view[i] & 255)
-    return host('base64Encode', { bytes: bytes })
+    if (view.length > 4 * 1024 * 1024) throw new Error('plugin_limit: base64Encode input is too large')
+    return base64EncodeLocal(view)
   },
   base64Decode: function (data) {
-    const bytes = host('base64Decode', { data: String(data) })
-    return Uint8Array.from(bytes)
+    const text = String(data)
+    if (text.length > 6 * 1024 * 1024) throw new Error('plugin_limit: base64Decode input is too large')
+    return base64DecodeLocal(text)
   },
-  loadAllPagesAsync: function () { return Promise.resolve(host('loadAllPages', null)) },
-  getNodeByIdAsync: function (id) { return Promise.resolve(figma.getNodeById(id)) },
-  setCurrentPageAsync: function (page) { return Promise.resolve(host('setPage', { id: page && page.id })) },
-  getStyleByIdAsync: function (id) { return Promise.resolve(figma.getStyleById(id)) },
-  getLocalPaintStylesAsync: function () { return Promise.resolve(figma.getLocalPaintStyles()) },
-  getLocalTextStylesAsync: function () { return Promise.resolve(figma.getLocalTextStyles()) },
-  getLocalEffectStylesAsync: function () { return Promise.resolve(figma.getLocalEffectStyles()) },
-  importComponentByKeyAsync: function () {
+  loadAllPagesAsync: async function () { return host('loadAllPages', null) },
+  getNodeByIdAsync: async function (id) { return figma.getNodeById(id) },
+  setCurrentPageAsync: async function (page) { return host('setPage', { id: page && page.id }) },
+  getStyleByIdAsync: async function (id) { return figma.getStyleById(id) },
+  getLocalPaintStylesAsync: async function () { return figma.getLocalPaintStyles() },
+  getLocalTextStylesAsync: async function () { return figma.getLocalTextStyles() },
+  getLocalEffectStylesAsync: async function () { return figma.getLocalEffectStyles() },
+  importComponentByKeyAsync: async function () {
     throw new Error('library_unavailable: Remote component keys need a published Figma library; this host has no cloud library')
   },
   importStyleByKeyAsync: async function () {
@@ -738,19 +932,52 @@ const figma = {
   },
   ui: {
     onmessage: null,
-    postMessage: function (message) { host('postMessage', { message: message }) },
+    postMessage: function (message) {
+      const packed = packBinaryMessage(message, new Set(), 0)
+      host('postMessage', { message: packed })
+    },
     resize: function (width, height) { host('uiResize', { width: width, height: height }) },
     show: function () { host('uiShow', null) },
     hide: function () { host('uiHide', null) },
     close: function () { host('uiClose', null) },
     on: function (type, callback) {
       if (type !== 'message') unsupported('figma.ui.on')
-      figma.ui.onmessage = callback
+      if (typeof callback !== 'function') throw new Error('invalid_value: figma.ui.on requires a function')
+      uiMessageListeners.push({ callback: callback, once: false })
+    },
+    once: function (type, callback) {
+      if (type !== 'message') unsupported('figma.ui.once')
+      if (typeof callback !== 'function') throw new Error('invalid_value: figma.ui.once requires a function')
+      uiMessageListeners.push({ callback: callback, once: true })
+    },
+    off: function (type, callback) {
+      if (type !== 'message') unsupported('figma.ui.off')
+      for (let i = uiMessageListeners.length - 1; i >= 0; i--) {
+        if (uiMessageListeners[i].callback === callback) uiMessageListeners.splice(i, 1)
+      }
     },
   },
 }
-globalThis.__deliverPluginMessage = function (message) {
-  if (typeof figma.ui.onmessage === 'function') return figma.ui.onmessage(message)
+globalThis.__deliverPluginMessage = function (rawMessage) {
+  const message = unpackBinaryMessage(rawMessage)
+  const props = { origin: '' }
+  const promises = []
+  if (typeof figma.ui.onmessage === 'function') {
+    const ret = figma.ui.onmessage(message, props)
+    if (ret && typeof ret.then === 'function') promises.push(ret)
+  }
+  const snapshot = uiMessageListeners.slice()
+  for (let i = 0; i < snapshot.length; i++) {
+    const entry = snapshot[i]
+    if (entry.once) {
+      const idx = uiMessageListeners.indexOf(entry)
+      if (idx >= 0) uiMessageListeners.splice(idx, 1)
+    }
+    const ret = entry.callback(message, props)
+    if (ret && typeof ret.then === 'function') promises.push(ret)
+  }
+  if (promises.length === 1) return promises[0]
+  if (promises.length > 1) return Promise.all(promises)
 }
 globalThis.__deliverPluginRun = function () {
   const list = listeners.run.slice()
@@ -862,21 +1089,25 @@ globalThis.__finishFont = function (id, payload) {
   else waiter.resolve(undefined)
 }
 globalThis.fetch = function (input, init) {
-  const url = typeof input === 'string' ? input : input && input.url
-  const method = init && init.method || 'GET'
-  const headers = {}
-  const source = init && init.headers
-  if (source && typeof source.forEach === 'function') source.forEach(function (value, key) { headers[key] = String(value) })
-  else if (source && typeof source === 'object') {
-    for (const key in source) headers[key] = String(source[key])
-  }
-  const body = init && init.body
-  if (body != null && typeof body !== 'string') throw new Error('invalid_value: fetch body must be a string')
   return new Promise(function (resolve, reject) {
-    const id = fetchSerial++
-    fetchWaiters[id] = { resolve: resolve, reject: reject }
-    try { host('fetchBegin', { id: id, url: String(url), method: method, headers: headers, body: body == null ? null : body }) }
-    catch (error) { delete fetchWaiters[id]; reject(error) }
+    const url = typeof input === 'string' ? input : input && input.url
+    const method = init && init.method || 'GET'
+    const headers = {}
+    const source = init && init.headers
+    try {
+      if (source && typeof source.forEach === 'function') source.forEach(function (value, key) { headers[key] = String(value) })
+      else if (source && typeof source === 'object') {
+        for (const key in source) headers[key] = String(source[key])
+      }
+      const body = init && init.body
+      if (body != null && typeof body !== 'string') throw new Error('invalid_value: fetch body must be a string')
+      const id = fetchSerial++
+      fetchWaiters[id] = { resolve: resolve, reject: reject }
+      try { host('fetchBegin', { id: id, url: String(url), method: method, headers: headers, body: body == null ? null : body }) }
+      catch (error) { delete fetchWaiters[id]; reject(error) }
+    } catch (error) {
+      reject(error)
+    }
   })
 }
 globalThis.__finishFetch = function (id, payload) {
@@ -887,20 +1118,26 @@ globalThis.__finishFetch = function (id, payload) {
     waiter.reject(new Error((payload && payload.code || 'network_denied') + ': ' + (payload && payload.message || 'Plugin fetch failed')))
     return
   }
-  const bytes = figma.base64Decode(payload.bodyBase64 || '')
-  let text = ''
-  for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i])
-  try { text = decodeURIComponent(escape(text)) } catch (error) {}
-  const response = {
-    ok: payload.status >= 200 && payload.status < 300,
-    status: payload.status,
-    url: payload.url,
-    headers: { get: function (name) { const value = payload.headers && payload.headers[String(name).toLowerCase()]; return value == null ? null : value } },
-    text: function () { return Promise.resolve(text) },
-    json: function () { return Promise.resolve(JSON.parse(text)) },
-    arrayBuffer: function () { return Promise.resolve(bytes.buffer) },
+  try {
+    const bytes = base64DecodeLocal(payload.bodyBase64 || '')
+    let cachedText = null
+    const decodeText = function () {
+      if (cachedText === null) cachedText = utf8DecodeBytes(bytes)
+      return cachedText
+    }
+    const response = {
+      ok: payload.status >= 200 && payload.status < 300,
+      status: payload.status,
+      url: payload.url,
+      headers: { get: function (name) { const value = payload.headers && payload.headers[String(name).toLowerCase()]; return value == null ? null : value } },
+      text: function () { return Promise.resolve().then(decodeText) },
+      json: function () { return Promise.resolve().then(function () { return JSON.parse(decodeText()) }) },
+      arrayBuffer: function () { return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)) },
+    }
+    waiter.resolve(response)
+  } catch (error) {
+    waiter.reject(error)
   }
-  waiter.resolve(response)
 }
 const pluginTimers = new Map()
 function schedulePluginTimer(callback, delay, args, repeat) {

@@ -58,6 +58,23 @@ it('runs Plugin API code on the open document and rejects the use_figma unsuppor
   if (data.ok) return
   expect(data.error.code).toBe('unsupported_api')
 
+  // #2678: sharedPluginDataSet and relaunchDataSet are also blocked
+  const sharedData = await runUseFigmaCode(current, {
+    expectedRevision: current.state.version,
+    params: { fileKey, description: 'Shared plugin data', code: 'figma.createRectangle().setSharedPluginData("ns", "k", "v")' },
+  })
+  expect(sharedData.ok).toBe(false)
+  if (sharedData.ok) return
+  expect(sharedData.error.code).toBe('unsupported_api')
+
+  const relaunchData = await runUseFigmaCode(current, {
+    expectedRevision: current.state.version,
+    params: { fileKey, description: 'Relaunch data', code: 'figma.createRectangle().setRelaunchData({ open: "desc" })' },
+  })
+  expect(relaunchData.ok).toBe(false)
+  if (relaunchData.ok) return
+  expect(relaunchData.error.code).toBe('unsupported_api')
+
   const image = await runUseFigmaCode(current, {
     expectedRevision: current.state.version,
     params: { fileKey, description: 'Image', code: 'figma.createImageAsync("https://example.com/a.png")' },

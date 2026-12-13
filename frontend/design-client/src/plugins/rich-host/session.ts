@@ -3,10 +3,12 @@ import { capturePluginRegion } from '../../automation/export'
 import type { DesignSystem } from '../../design-system'
 import { apply, bounds, multiply, translate, worldMatrix } from '../../geometry'
 import type { Editor } from '../../engine'
+import { kernelLayout } from '../../kernel/picking'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke,
-  type AutoLayout, type Constraints, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
+import { styleTextRange } from '../../text'
 import {
   clientStorageDelete, clientStorageGet, clientStorageKeys, clientStorageSet, createClientStorageWriter, defaultPluginStorage,
   encodedStorageKey, memoryPluginStorage, pluginStorageResult, storageKey,
@@ -14,7 +16,7 @@ import {
 } from './client-storage'
 import { bytesFromDataUrl, dataUrlForImage, imageContentId, imageMime, imageSize } from './images'
 import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type PluginFetch } from './network'
-import { figmaColorToHex, hexToFigmaColor } from './colors'
+import { figmaColorToDocumentColor, figmaColorToHex, hexToFigmaColor } from './colors'
 import { PluginApiError, PluginClosed } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
@@ -53,9 +55,19 @@ type Command =
   | { type: 'styleApply'; nodeId: string; field: 'fills' | 'textStyle' | 'effects'; styleId: string | null }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
+  | { type: 'collectionAddMode'; id: string; mode: string }
+  | { type: 'collectionRenameMode'; id: string; mode: string; name: string }
   | { type: 'variableCreate'; id: string; name: string; collectionId: string; kind: 'color' | 'number' | 'boolean' | 'string'; values: Record<string, unknown> }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
+
+type StrokeStylePrefs = {
+  weight?: number
+  align?: Stroke['align']
+  cap?: Stroke['cap']
+  join?: Stroke['join']
+  dash?: string
+}
 
 type Working = {
   kind: Kind
@@ -64,6 +76,7 @@ type Working = {
   height: number
   radii: [number, number, number, number]
   strokes: Stroke[]
+  strokePrefs: StrokeStylePrefs
   layout: AutoLayout | null
   sizing: Sizing | null
   constraints: Constraints | null
@@ -98,6 +111,8 @@ export type PluginCodegenTarget = {
 export type PluginSessionOptions = {
   name: string
   pluginId: string
+  /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
+  storageScope?: string
   command?: string
   mode?: PluginLaunchMode
   /** Manifest codegen language values. The first one becomes the event language. */
@@ -183,10 +198,9 @@ function record(value: unknown, label: string): Record<string, unknown> {
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
-function withRotation(matrix: Matrix, width: number, height: number, degrees: number): Matrix {
+/** Figma rotation pivots around the node's top-left (x, y) origin, preserving tx and ty. */
+function withRotation(matrix: Matrix, degrees: number): Matrix {
   const [a, b, c, d, tx, ty] = matrix
-  const cx = tx + (a * width + c * height) / 2
-  const cy = ty + (b * width + d * height) / 2
   const sx = Math.hypot(a, b) || 1
   const sy = Math.hypot(c, d) || 1
   const sign = a * d - b * c < 0 ? -1 : 1
@@ -197,7 +211,7 @@ function withRotation(matrix: Matrix, width: number, height: number, degrees: nu
   const nb = -sx * sin
   const nc = sy * sin * sign
   const nd = sy * cos * sign
-  return [na, nb, nc, nd, cx - (na * width + nc * height) / 2, cy - (nb * width + nd * height) / 2]
+  return [na, nb, nc, nd, tx, ty]
 }
 function rotationOf(matrix: Matrix): number {
   const degrees = Math.atan2(-matrix[1], matrix[0]) * 180 / Math.PI
@@ -234,14 +248,18 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
     if (!Array.isArray(stops) || stops.length < 2) throw new PluginApiError('invalid_value', `${String(type)} needs at least two gradientStops`)
     const mapped = stops.map(stop => {
       const item = record(stop, 'gradientStop')
-      const color = figmaColorToHex(item.color)
-      return { offset: finite(item.position, 'gradientStop.position', 0, 1), color: color.hex }
+      return { offset: finite(item.position, 'gradientStop.position', 0, 1), color: figmaColorToDocumentColor(item.color) }
     })
     const made = paint(mapped[0].color, gradientKind)
     made.opacity = opacity
     made.visible = visible
     made.stops = mapped
-    made.angle = Array.isArray(fill.gradientTransform) ? angleOf(fill.gradientTransform) : 180
+    if (fill.gradientTransform !== undefined) {
+      made.transform = parseGradientTransform(fill.gradientTransform)
+      made.angle = angleOf(fill.gradientTransform)
+    } else {
+      made.angle = 180
+    }
     return made
   }
   if (type === 'IMAGE') {
@@ -257,6 +275,42 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
     return made
   }
   throw new PluginApiError('unsupported_api', `Fill ${String(type)} is not available. SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE are supported. The previous paints were left unchanged.`)
+}
+function parseGradientTransform(value: unknown): Matrix {
+  if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3) {
+    throw new PluginApiError('invalid_value', 'gradientTransform must be a 2×3 matrix')
+  }
+  const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
+  if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item))) {
+    throw new PluginApiError('invalid_value', 'gradientTransform must be finite')
+  }
+  const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  if (Math.abs(determinant) < 1e-12) throw new PluginApiError('invalid_value', 'gradientTransform is singular')
+  return matrix as Matrix
+}
+function angleToGradientTransform(angle: number): [[number, number, number], [number, number, number]] {
+  const rad = (Number.isFinite(angle) ? angle : 180) * Math.PI / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  return [[cos, -sin, 0], [sin, cos, 0]]
+}
+function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
+  if (depth > 32 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
+  const rec = value as Record<string, unknown>
+  const keys = Object.keys(rec)
+  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
+    const binary = atob(rec.__futureox_u8__)
+    const out = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+    return out
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of keys) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
+  }
+  return out
 }
 function angleOf(transform: unknown): number {
   if (!Array.isArray(transform) || !Array.isArray(transform[0]) || !Array.isArray(transform[1])) return 180
@@ -339,7 +393,10 @@ function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: 
       const scale = item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
       return { type: 'IMAGE', imageHash: hash, scaleMode: scale, opacity: item.opacity, visible: item.visible }
     }
-    if (item.kind === 'solid') return { type: 'SOLID', color: hexToFigmaColor(item.color), opacity: item.opacity, visible: item.visible }
+    if (item.kind === 'solid') {
+      const c = hexToFigmaColor(item.color)
+      return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)), visible: item.visible }
+    }
     const gradient = item.kind === 'linear' ? 'GRADIENT_LINEAR'
       : item.kind === 'radial' ? 'GRADIENT_RADIAL'
         : item.kind === 'angular' ? 'GRADIENT_ANGULAR'
@@ -347,7 +404,13 @@ function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: 
             : null
     if (gradient) return {
       type: gradient, opacity: item.opacity, visible: item.visible,
-      gradientStops: item.stops.map(stop => ({ position: stop.offset, color: { ...hexToFigmaColor(stop.color), a: 1 } })),
+      gradientTransform: item.transform
+        ? [[item.transform[0], item.transform[2], item.transform[4]], [item.transform[1], item.transform[3], item.transform[5]]]
+        : angleToGradientTransform(item.angle),
+      gradientStops: item.stops.map(stop => {
+        const c = hexToFigmaColor(stop.color)
+        return { position: stop.offset, color: { r: c.r, g: c.g, b: c.b, a: c.a ?? 1 } }
+      }),
     }
     return { type: 'UNSUPPORTED', kind: item.kind }
   })
@@ -371,6 +434,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension])
   const pluginName = options.name
   const pluginId = options.pluginId
+  const storageScope = options.storageScope ?? pluginId
   const mode = options.mode ?? 'default'
   const storage = options.storage ?? (options.storageRequest ? memoryPluginStorage() : defaultPluginStorage())
   const storageWriter = createClientStorageWriter()
@@ -414,6 +478,86 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
   let fontFamilies: Record<string, { family: string }> | null = null
+  let commandVersion = 0
+  let cachedStaged: { version: number; docVersion: number; page: string; selectionKey: string; document: DesignDocument; pageId: string; selection: string[] } | null = null
+  const workingPreview = new Map<string, Working>()
+  const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
+  const modeAliases = new Map<string, Map<string, string>>()
+
+  function markCommandsDirty() {
+    commandVersion += 1
+    cachedStaged = null
+  }
+  function resolveModeName(collectionId: string, rawMode: string): string {
+    const map = modeAliases.get(collectionId)
+    if (!map) return rawMode
+    let cur = rawMode
+    for (let i = 0; i < 64; i++) {
+      const next = map.get(cur)
+      if (!next || next === cur) break
+      cur = next
+    }
+    return cur
+  }
+  function recordModeRename(collectionId: string, oldMode: string, newMode: string) {
+    let map = modeAliases.get(collectionId)
+    if (!map) { map = new Map(); modeAliases.set(collectionId, map) }
+    for (const [k, v] of map) {
+      if (v === oldMode) map.set(k, newMode)
+    }
+    map.set(oldMode, newMode)
+  }
+  function stagedView(): { document: DesignDocument; pageId: string; selection: string[] } {
+    failIfReplaced()
+    if (!commands.length && !pluginStoreDirty) {
+      return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
+    }
+    const selectionKey = editor.state.selection.join('\0')
+    if (
+      cachedStaged &&
+      cachedStaged.version === commandVersion &&
+      cachedStaged.docVersion === editor.state.version &&
+      cachedStaged.page === editor.state.page &&
+      cachedStaged.selectionKey === selectionKey
+    ) {
+      return cachedStaged
+    }
+    const ops = compile(commands, editor.state.page)
+    if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+    const preview = api.preview(ops)
+    let resolvedDoc = preview.document
+    try { resolvedDoc = kernelLayout(preview.document) } catch { /* Fall back to staged authored geometry if kernel layout is unavailable. */ }
+    cachedStaged = {
+      version: commandVersion,
+      docVersion: editor.state.version,
+      page: editor.state.page,
+      selectionKey,
+      document: resolvedDoc,
+      pageId: preview.pageId,
+      selection: preview.selection,
+    }
+    return cachedStaged
+  }
+  function findParentInDoc(doc: DesignDocument, id: string): { parentId?: string; pageId: string } {
+    for (const page of doc.pages) {
+      if (page.children.includes(id)) return { parentId: page.id, pageId: page.id }
+    }
+    for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
+      if (candidate.children.includes(id)) {
+        // Walk up to find owning page
+        let cur = candidateId
+        for (let guard = 0; guard < 256; guard++) {
+          const owningPage = doc.pages.find(p => p.children.includes(cur))
+          if (owningPage) return { parentId: candidateId, pageId: owningPage.id }
+          const nextParent = Object.entries(doc.nodes).find(([, n]) => n.children.includes(cur))?.[0]
+          if (!nextParent) break
+          cur = nextParent
+        }
+        return { parentId: candidateId, pageId: doc.pages[0]?.id ?? '' }
+      }
+    }
+    return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
+  }
 
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
@@ -477,16 +621,46 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     commands.push(update)
     return update
   }
-  function write(id: string, key: string, value: unknown) {
-    if (key === 'fills') mapFills(value, images)
-    if (key === 'strokes') {
-      if (!Array.isArray(value)) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
-      for (const item of value) mapStrokePaint(item)
+  function cloneWorking(w: Working): Working {
+    return {
+      kind: w.kind,
+      transform: [...w.transform] as Matrix,
+      width: w.width,
+      height: w.height,
+      radii: [...w.radii] as Working['radii'],
+      strokes: structuredClone(w.strokes),
+      strokePrefs: { ...w.strokePrefs },
+      layout: w.layout ? structuredClone(w.layout) : null,
+      sizing: w.sizing ? structuredClone(w.sizing) : null,
+      constraints: w.constraints ? structuredClone(w.constraints) : null,
+      textStyle: w.textStyle ? structuredClone(w.textStyle) : null,
+      fontSize: w.fontSize,
+      text: w.text,
+      textDecoration: w.textDecoration,
+      textRuns: w.textRuns ? structuredClone(w.textRuns) : undefined,
     }
-    if (key === 'effects') mapEffects(value)
-    if (TRANSFORM_KEYS.has(key) && hasMove(id)) flush()
+  }
+  function workingForValidation(id: string): Working {
+    if (commands.some(c => c.type === 'remove' && c.id === id)) throw new PluginApiError('not_found', 'Node does not exist')
+    const existing = workingPreview.get(id)
+    if (existing) return existing
+    const node = editor.authoredDocument.nodes[id]
+    if (!node) throw new PluginApiError('not_found', 'Node does not exist')
+    const built = workingFromNode(id, node)
+    workingPreview.set(id, built)
+    return built
+  }
+  function write(id: string, key: string, value: unknown) {
+    requireDesignWrite()
+    // Eagerly validate the setter against a working copy before enqueuing so an
+    // invalid write throws immediately and never poisons commands[].
+    const current = workingForValidation(id)
+    const candidate = cloneWorking(current)
+    applyAssignment(candidate, { key, value }, {}, id, true)
+    workingPreview.set(id, candidate)
     ensureRoom()
     bucket(id).assignments.push({ key, value })
+    markCommandsDirty()
   }
   function families() {
     if (!fontFamilies) {
@@ -571,13 +745,41 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     working.textStyle = { ...(working.textStyle ?? defaultTextStyle()) }
     return working.textStyle
   }
-  function decorationRuns(working: Working) {
-    if (working.textDecoration === 'NONE' || !working.text.length) return []
-    return [{
-      start: 0, end: working.text.length,
-      underline: working.textDecoration === 'UNDERLINE',
-      strikethrough: working.textDecoration === 'STRIKETHROUGH',
-    }]
+  function decorationRuns(working: Working): TextRun[] {
+    const existing = working.textRuns ? structuredClone(working.textRuns) : []
+    if (!working.text.length) return []
+    if (working.textDecoration === 'NONE') {
+      const cleaned: TextRun[] = []
+      for (const run of existing) {
+        const copy = { ...run }
+        delete copy.underline
+        delete copy.strikethrough
+        const styleKeys = Object.keys(copy).filter(k => k !== 'start' && k !== 'end')
+        if (styleKeys.length > 0) cleaned.push(copy)
+      }
+      return cleaned
+    }
+    const patch: Partial<Omit<TextRun, 'start' | 'end'>> = {
+      underline: working.textDecoration === 'UNDERLINE' ? true : undefined,
+      strikethrough: working.textDecoration === 'STRIKETHROUGH' ? true : undefined,
+    }
+    if (!existing.length) {
+      return [{
+        start: 0,
+        end: working.text.length,
+        ...(working.textDecoration === 'UNDERLINE' ? { underline: true } : {}),
+        ...(working.textDecoration === 'STRIKETHROUGH' ? { strikethrough: true } : {}),
+      }]
+    }
+    const tempNode = { kind: 'text', text: working.text, textRuns: existing } as DesignNode
+    styleTextRange(tempNode, 0, working.text.length, patch)
+    return (tempNode.textRuns ?? []).map(run => {
+      const cleaned = { ...run }
+      for (const [k, v] of Object.entries(cleaned)) {
+        if (v === undefined) delete (cleaned as Record<string, unknown>)[k]
+      }
+      return cleaned
+    })
   }
   function applyTextAutoResize(working: Working, value: string) {
     const style = ensureText(working)
@@ -603,15 +805,27 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const key = axis === 'primary' ? (horizontal ? 'width' : 'height') : (horizontal ? 'height' : 'width')
     return (sizing?.[key] || 'fixed') === 'hug' ? 'AUTO' : 'FIXED'
   }
-  function lineHeightOf(value: unknown, fontSize: number): number {
+  function lineHeightOf(value: unknown, fontSize: number): { auto: boolean; multiplier: number } {
     const spec = record(value, 'lineHeight')
     const unit = String(spec.unit)
-    if (unit === 'AUTO') return 1.35
+    if (unit === 'AUTO') return { auto: true, multiplier: 1.35 }
     const amount = finite(spec.value, 'lineHeight.value', 0.1, 10000)
     const multiplier = unit === 'PERCENT' ? amount / 100 : unit === 'PIXELS' ? amount / Math.max(fontSize, 1) : NaN
     if (!Number.isFinite(multiplier) || multiplier < 0.1 || multiplier > 10)
       throw new PluginApiError('invalid_value', 'lineHeight must be PERCENT, PIXELS, or AUTO within the document range')
-    return multiplier
+    return { auto: false, multiplier }
+  }
+  function applyLineHeightStyle(style: TextStyle, value: unknown, fontSize: number) {
+    const parsed = lineHeightOf(value, fontSize)
+    if (parsed.auto) {
+      style.lineHeightAuto = true
+      style.lineHeight = style.lineHeight || 1.35
+      delete style.lineHeightPixels
+    } else {
+      style.lineHeightAuto = false
+      style.lineHeight = parsed.multiplier
+      delete style.lineHeightPixels
+    }
   }
   function letterSpacingOf(value: unknown, fontSize: number): number {
     const spec = record(value, 'letterSpacing')
@@ -658,17 +872,22 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const target = editor.authoredDocument.nodes[id]
     return !!target && figmaType(target) === 'VECTOR'
   }
-  function defaults(kind: Kind): Working {
+  function defaults(kind: Kind, id?: string): Working {
     const [width, height] = CREATE_SIZE[kind] ?? [100, 100]
     return {
       kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [],
+      strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
       layout: null, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', textDecoration: 'NONE',
     }
   }
-  function fromDocument(id: string): Working {
-    const result = execute('node.get', { id }, false) as { node: DesignNode }
-    const node = result.node
+  function workingFromNode(id: string, node: DesignNode): Working {
+    const saved = committedStrokePrefs.get(id)
+    const first = node.strokes[0]
+    const strokePrefs: StrokeStylePrefs = {
+      ...(saved ?? {}),
+      ...(first ? { weight: first.width, align: first.align, cap: first.cap, join: first.join, dash: first.dash } : {}),
+    }
     return {
       kind: node.kind,
       transform: [...node.transform] as Matrix,
@@ -676,6 +895,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       height: node.height,
       radii: [...node.radii] as Working['radii'],
       strokes: structuredClone(node.strokes),
+      strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
       sizing: node.sizing ? structuredClone(node.sizing) : null,
       constraints: node.constraints ? structuredClone(node.constraints) : null,
@@ -683,20 +903,28 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       fontSize: node.fontSize,
       text: node.text,
       textDecoration: node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE',
+      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined,
     }
   }
-  function ensureStroke(working: Working) {
-    if (!working.strokes.length) working.strokes.push(blankStroke(1))
+  function fromDocument(id: string): Working {
+    const result = execute('node.get', { id }, false) as { node: DesignNode }
+    return workingFromNode(id, result.node)
   }
-  function applyAssignment(working: Working, assignment: Assignment, patch: Record<string, unknown>) {
+  function applyAssignment(working: Working, assignment: Assignment, patch: Record<string, unknown>, nodeId?: string, _dryRun = false) {
     const { key, value } = assignment
     if (key === 'name') patch.name = shortText(value, 'name', 200)
     else if (key === 'x') working.transform[4] = finite(value, 'x', -1e7, 1e7)
     else if (key === 'y') working.transform[5] = finite(value, 'y', -1e7, 1e7)
-    else if (key === 'rotation') working.transform = withRotation(working.transform, working.width, working.height, finite(value, 'rotation', -1e6, 1e6))
+    else if (key === 'rotation') working.transform = withRotation(working.transform, finite(value, 'rotation', -1e6, 1e6))
     else if (key === 'width') working.width = finite(value, 'width', 0.01, 1e7)
-    else if (key === 'height') working.height = finite(value, 'height', 0.01, 1e7)
-    else if (key === 'visible') patch.visible = boolean(value, 'visible')
+    else if (key === 'height') {
+      if (working.kind === 'line') {
+        const h = finite(value, 'height', 0, 1e7)
+        working.height = h === 0 ? 0.01 : h
+      } else {
+        working.height = finite(value, 'height', 0.01, 1e7)
+      }
+    } else if (key === 'visible') patch.visible = boolean(value, 'visible')
     else if (key === 'locked') patch.locked = boolean(value, 'locked')
     else if (key === 'opacity') patch.opacity = finite(value, 'opacity', 0, 1)
     else if (key === 'clipsContent') patch.clip = boolean(value, 'clipsContent')
@@ -707,38 +935,60 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     } else if (key === 'fills') patch.fills = mapFills(value, images)
     else if (key === 'strokes') {
       if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
+      const prev = working.strokes[0]
+      const prefs = working.strokePrefs
+      const baseWeight = prev?.width ?? prefs.weight ?? 1
+      const baseAlign = prev?.align ?? prefs.align ?? 'center'
+      const baseCap = prev?.cap ?? prefs.cap ?? 'butt'
+      const baseJoin = prev?.join ?? prefs.join ?? 'miter'
+      const baseDash = prev?.dash ?? prefs.dash ?? ''
       working.strokes = value.map(item => {
-        const made = blankStroke(finite(record(item, 'stroke').strokeWeight ?? record(item, 'stroke').weight ?? 1, 'strokeWeight', 0, 10000))
+        const rec = record(item, 'stroke')
+        const explicitWeight = rec.strokeWeight ?? rec.weight
+        const made = blankStroke(explicitWeight === undefined ? baseWeight : finite(explicitWeight, 'strokeWeight', 0, 10000))
+        made.align = baseAlign
+        made.cap = baseCap
+        made.join = baseJoin
+        made.dash = baseDash
         made.paint = mapStrokePaint(item)
         return made
       })
       patch.strokes = working.strokes
     } else if (key === 'strokeWeight' || key === 'strokeAlign' || key === 'strokeCap' || key === 'strokeJoin' || key === 'dashPattern') {
-      ensureStroke(working)
-      const first = working.strokes[0]
-      if (key === 'strokeWeight') for (const item of working.strokes) item.width = finite(value, 'strokeWeight', 0, 10000)
+      if (key === 'strokeWeight') {
+        const w = finite(value, 'strokeWeight', 0, 10000)
+        working.strokePrefs.weight = w
+        for (const item of working.strokes) item.width = w
+      }
       if (key === 'strokeAlign') {
         const align = String(value)
         if (!['CENTER', 'INSIDE', 'OUTSIDE'].includes(align)) throw new PluginApiError('invalid_value', 'strokeAlign must be CENTER, INSIDE, or OUTSIDE')
-        for (const item of working.strokes) item.align = align.toLowerCase() as Stroke['align']
+        const mapped = align.toLowerCase() as Stroke['align']
+        working.strokePrefs.align = mapped
+        for (const item of working.strokes) item.align = mapped
       }
       if (key === 'strokeCap') {
         const caps: Record<string, Stroke['cap']> = { NONE: 'butt', BUTT: 'butt', ROUND: 'round', SQUARE: 'square' }
         const cap = caps[String(value)]
         if (!cap) throw new PluginApiError('unsupported_api', `Stroke cap ${String(value)} is not available`)
-        first.cap = cap
+        working.strokePrefs.cap = cap
+        if (working.strokes[0]) working.strokes[0].cap = cap
       }
       if (key === 'strokeJoin') {
         const joins: Record<string, Stroke['join']> = { MITER: 'miter', BEVEL: 'bevel', ROUND: 'round' }
         const join = joins[String(value)]
         if (!join) throw new PluginApiError('unsupported_api', `Stroke join ${String(value)} is not available`)
-        first.join = join
+        working.strokePrefs.join = join
+        if (working.strokes[0]) working.strokes[0].join = join
       }
       if (key === 'dashPattern') {
         if (!Array.isArray(value) || value.length > 32) throw new PluginApiError('invalid_value', 'dashPattern must be an array of lengths')
-        first.dash = value.map(item => finite(item, 'dashPattern', 0, 1e7)).join(',')
+        const dash = value.map(item => finite(item, 'dashPattern', 0, 1e7)).join(',')
+        working.strokePrefs.dash = dash
+        if (working.strokes[0]) working.strokes[0].dash = dash
       }
-      patch.strokes = working.strokes
+      // Never inject a synthetic black stroke when a node has no strokes.
+      if (working.strokes.length > 0) patch.strokes = working.strokes
     } else if (key === 'cornerRadius') {
       const radius = finite(value, 'cornerRadius', 0, 1e7)
       working.radii = [radius, radius, radius, radius]
@@ -751,19 +1001,22 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     else if (key === 'characters') {
       if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'characters is only available on text')
       working.text = shortText(value, 'characters', 100_000)
+      working.textRuns = undefined
       patch.text = working.text
       patch.textRuns = decorationRuns(working)
     } else if (key === 'textCase' || key === 'textDecoration' || key === 'paragraphSpacing' || key === 'paragraphIndent' || key === 'textAutoResize') {
       const style = ensureText(working)
       if (key === 'textCase') {
-        if (value !== 'ORIGINAL' && value !== 'UPPER' && value !== 'LOWER')
+        if (value !== 'ORIGINAL' && value !== 'UPPER' && value !== 'LOWER' && value !== 'TITLE')
           throw new PluginApiError('unsupported_api', `textCase ${String(value)} is not available`)
-        style.textCase = value === 'UPPER' ? 'upper' : value === 'LOWER' ? 'lower' : 'original'
+        style.textCase = value === 'UPPER' ? 'upper' : value === 'LOWER' ? 'lower' : value === 'TITLE' ? 'title' : 'original'
       } else if (key === 'textDecoration') {
         if (value !== 'NONE' && value !== 'UNDERLINE' && value !== 'STRIKETHROUGH')
           throw new PluginApiError('unsupported_api', `textDecoration ${String(value)} is not available`)
         working.textDecoration = value as Working['textDecoration']
-        patch.textRuns = decorationRuns(working)
+        const nextRuns = decorationRuns(working)
+        working.textRuns = nextRuns
+        patch.textRuns = nextRuns
       } else if (key === 'paragraphSpacing') style.paragraphSpacing = finite(value, 'paragraphSpacing', 0, 10000)
       else if (key === 'paragraphIndent') style.paragraphIndent = finite(value, 'paragraphIndent', -10000, 10000)
       else applyTextAutoResize(working, String(value))
@@ -785,7 +1038,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const align = modes[String(value)]
         if (!align) throw new PluginApiError('unsupported_api', `textAlignVertical ${String(value)} is not available`)
         style.verticalAlign = align
-      } else if (key === 'lineHeight') style.lineHeight = lineHeightOf(value, working.fontSize || 28)
+      } else if (key === 'lineHeight') applyLineHeightStyle(style, value, working.fontSize || 28)
       else style.letterSpacing = letterSpacingOf(value, working.fontSize || 28)
       patch.textStyle = style
     } else if (key === 'fontName') {
@@ -885,9 +1138,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (key === 'width') patch.width = working.width
     if (key === 'height') patch.height = working.height
   }
-  function compileAssignments(working: Working, assignments: Assignment[]) {
+  function compileAssignments(working: Working, assignments: Assignment[], nodeId?: string) {
     const patch: Record<string, unknown> = {}
-    for (const assignment of assignments) applyAssignment(working, assignment, patch)
+    for (const assignment of assignments) applyAssignment(working, assignment, patch, nodeId)
     return patch
   }
   function compile(list: Command[], pageId: string): AutomationOp[] {
@@ -896,9 +1149,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     let page = pageId
     for (const command of list) {
       if (command.type === 'create') {
-        const working = defaults(command.kind)
-        if (command.kind === 'text') command.assignments.unshift({ key: 'characters', value: '' })
-        const patch = compileAssignments(working, command.assignments)
+        const working = defaults(command.kind, command.id)
+        const listAssignments = command.kind === 'text'
+          ? [{ key: 'characters', value: '' }, ...command.assignments]
+          : command.assignments
+        const patch = compileAssignments(working, listAssignments, command.id)
         if (command.kind === 'vector') patch.network = { vertices: [], edges: [], fillRule: 'nonzero' }
         synthetic.set(command.id, working)
         ops.push({
@@ -907,7 +1162,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         })
       } else if (command.type === 'update') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
-        const patch = compileAssignments(working, command.assignments)
+        const patch = compileAssignments(working, command.assignments, command.id)
         synthetic.set(command.id, working)
         if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
       } else if (command.type === 'textRange') {
@@ -932,13 +1187,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
       } else if (command.type === 'remove') ops.push({ method: 'node.delete', params: { ids: [command.id] } })
-      else if (command.type === 'move') ops.push({ method: 'node.move', params: { ids: [command.id], parentId: command.parentId, ...(command.index === undefined ? {} : { index: command.index }), preserveWorld: true } })
+      else if (command.type === 'move') ops.push({ method: 'node.move', params: { ids: [command.id], parentId: command.parentId, ...(command.index === undefined ? {} : { index: command.index }), preserveWorld: false } })
       else if (command.type === 'selection') ops.push({ method: 'selection.set', params: { ids: command.ids } })
       else if (command.type === 'setPage') { ops.push({ method: 'page.setCurrent', params: { id: command.id } }); page = command.id }
       else if (command.type === 'createPage') {
         ops.push({ method: 'page.create', params: { id: command.id, ...(command.name ? { name: command.name } : {}), makeCurrent: command.makeCurrent } })
         if (command.makeCurrent) page = command.id
-      }       else if (command.type === 'renamePage') ops.push({ method: 'page.update', params: { id: command.id, patch: { name: command.name } } })
+      } else if (command.type === 'renamePage') ops.push({ method: 'page.update', params: { id: command.id, patch: { name: command.name } } })
       else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value } })
       else if (command.type === 'styleUpdate') {
         const params: Record<string, unknown> = { styleId: command.id }
@@ -951,6 +1206,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           : { method: 'style.unapply', params: { nodeId: command.nodeId, field: command.field } })
       } else if (command.type === 'styleDelete') ops.push({ method: 'style.delete', params: { styleId: command.id } })
       else if (command.type === 'collectionCreate') ops.push({ method: 'collection.create', params: { id: command.id, name: command.name, modes: command.modes, defaultMode: command.modes[0] } })
+      else if (command.type === 'collectionAddMode') ops.push({ method: 'collection.addMode', params: { collectionId: command.id, mode: command.mode } })
+      else if (command.type === 'collectionRenameMode') ops.push({ method: 'collection.renameMode', params: { collectionId: command.id, mode: command.mode, name: command.name } })
       else if (command.type === 'variableCreate') ops.push({ method: 'variable.create', params: { id: command.id, name: command.name, collectionId: command.collectionId, kind: command.kind, values: command.values } })
       else if (command.type === 'variableSet') ops.push({ method: 'variable.setValue', params: { variableId: command.id, mode: command.mode, value: command.value } })
       else if (command.type === 'variableBind') ops.push(command.variableId
@@ -970,8 +1227,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (ops.length) batch(ops)
       if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
       pluginStoreDirty = false
+      for (const [id, w] of workingPreview) {
+        if (Object.keys(w.strokePrefs).length) committedStrokePrefs.set(id, { ...w.strokePrefs })
+      }
+      workingPreview.clear()
+      markCommandsDirty()
     } catch (error) {
-      commands.unshift(...list)
+      // Never re-queue a failed batch onto commands[]; clear transient preview so
+      // subsequent valid writes in a try/catch block can proceed cleanly.
+      pluginStoreDirty = false
+      workingPreview.clear()
+      markCommandsDirty()
       throw error
     } finally { flushing = false }
   }
@@ -989,8 +1255,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function toTransform(matrix: Matrix) {
     return [[matrix[0], matrix[2], matrix[4]], [matrix[1], matrix[3], matrix[5]]]
   }
-  function absoluteBox(id: string, node: DesignNode) {
-    const matrix = worldMatrix(editor.authoredDocument, id)
+  function absoluteBox(id: string, node: DesignNode, doc: DesignDocument) {
+    const matrix = worldMatrix(doc, id)
     return bounds([
       apply(matrix, { x: 0, y: 0 }),
       apply(matrix, { x: node.width, y: 0 }),
@@ -998,9 +1264,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       apply(matrix, { x: 0, y: node.height }),
     ])
   }
-  function fixedChildCount(node: DesignNode) {
+  function fixedChildCount(node: DesignNode, doc: DesignDocument) {
     if (!node.prototypeOverflow || node.prototypeOverflow === 'none') return 0
-    const source = editor.authoredDocument.designSystem?.sketchContainers?.nodeMetadata as
+    const source = doc.designSystem?.sketchContainers?.nodeMetadata as
       Record<string, { bindings?: Record<string, string> }> | undefined
     if (!source) return 0
     // Children are in back-to-front painter order, including reversed auto-layout stacks.
@@ -1013,35 +1279,37 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return count
   }
   function nodeView(id: string) {
-    let result: { node: DesignNode; parentId?: string; pageId: string }
-    try { result = execute('node.get', { id }, false) as typeof result }
-    catch (error) {
-      if (error instanceof PluginApiError && error.code === 'not_found') return null
-      throw error
-    }
-    const node = result.node, type = figmaType(node)
+    const { document: doc } = stagedView()
+    const node = doc.nodes[id]
+    if (!node) return null
+    const { parentId, pageId } = findParentInDoc(doc, id)
+    const type = figmaType(node)
     const same = node.radii.every(radius => radius === node.radii[0])
     const layout = node.layout
     const sizing = node.sizing
     const fontId = node.textStyle?.fontId ?? 'default'
     const family = fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'
     const align = (value: string | undefined, fallback: string) => ALIGN_TO_FIGMA[value || ''] || fallback
+    const prefs = workingPreview.get(id)?.strokePrefs ?? committedStrokePrefs.get(id)
+    const firstStroke = node.strokes[0]
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
-        ? { numberOfFixedChildren: fixedChildCount(node) } : {}),
-      width: node.width, height: node.height, rotation: rotationOf(node.transform),
+        ? { numberOfFixedChildren: fixedChildCount(node, doc) } : {}),
+      width: node.width,
+      height: node.kind === 'line' && node.height <= 0.01 ? 0 : node.height,
+      rotation: rotationOf(node.transform),
       relativeTransform: toTransform(node.transform),
-      absoluteTransform: toTransform(worldMatrix(editor.authoredDocument, id)),
-      absoluteBoundingBox: absoluteBox(id, node),
+      absoluteTransform: toTransform(worldMatrix(doc, id)),
+      absoluteBoundingBox: absoluteBox(id, node, doc),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
       fills: toFigmaFills(node.fills, images, imageUrls),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
-      strokeWeight: node.strokes[0]?.width ?? 0,
-      strokeAlign: (node.strokes[0]?.align || 'center').toUpperCase(),
-      strokeCap: { butt: 'NONE', round: 'ROUND', square: 'SQUARE' }[node.strokes[0]?.cap || 'butt'],
-      strokeJoin: (node.strokes[0]?.join || 'miter').toUpperCase(),
-      dashPattern: (node.strokes[0]?.dash || '').split(/[\s,]+/).filter(Boolean).map(Number),
+      strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
+      strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
+      strokeCap: { butt: 'NONE', round: 'ROUND', square: 'SQUARE' }[firstStroke?.cap ?? prefs?.cap ?? 'butt'],
+      strokeJoin: (firstStroke?.join ?? prefs?.join ?? 'miter').toUpperCase(),
+      dashPattern: (firstStroke?.dash ?? prefs?.dash ?? '').split(/[\s,]+/).filter(Boolean).map(Number),
       cornerRadius: same ? node.radii[0] : null,
       topLeftRadius: node.radii[0], topRightRadius: node.radii[1], bottomRightRadius: node.radii[2], bottomLeftRadius: node.radii[3],
       clipsContent: node.clip, effects: toFigmaEffects(node.effects),
@@ -1063,27 +1331,31 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       counterAxisSizingMode: axisSizing(layout, sizing, 'counter'),
       layoutWrap: layout?.wrap ? 'WRAP' : 'NONE',
       counterAxisSpacing: layout?.lineGap ?? 0,
-      minWidth: sizing?.minWidth ?? 0.01, maxWidth: sizing?.maxWidth ?? 1e7,
-      minHeight: sizing?.minHeight ?? 0.01, maxHeight: sizing?.maxHeight ?? 1e7,
-      fillStyleId: node.styleRefs?.fills ?? null,
-      strokeStyleId: null,
-      textStyleId: node.kind === 'text' ? node.styleRefs?.textStyle ?? null : null,
-      effectStyleId: node.styleRefs?.effects ?? null,
-      boundVariables: Object.fromEntries(Object.entries(node.bindings ?? {}).map(([path, id]) => [path === 'text' ? 'characters' : path === 'layout.gap' ? 'itemSpacing' : path, id])),
+      minWidth: sizing && sizing.minWidth !== undefined && sizing.minWidth > 0.01 ? sizing.minWidth : null,
+      maxWidth: sizing && sizing.maxWidth !== undefined && sizing.maxWidth < 1e7 ? sizing.maxWidth : null,
+      minHeight: sizing && sizing.minHeight !== undefined && sizing.minHeight > 0.01 ? sizing.minHeight : null,
+      maxHeight: sizing && sizing.maxHeight !== undefined && sizing.maxHeight < 1e7 ? sizing.maxHeight : null,
+      fillStyleId: node.styleRefs?.fills ?? '',
+      strokeStyleId: '',
+      textStyleId: node.kind === 'text' ? (node.styleRefs?.textStyle ?? '') : '',
+      effectStyleId: node.styleRefs?.effects ?? '',
+      boundVariables: Object.fromEntries(Object.entries(node.bindings ?? {}).map(([path, bid]) => [path === 'text' ? 'characters' : path === 'layout.gap' ? 'itemSpacing' : path, bid])),
       characters: node.kind === 'text' ? node.text : '',
       fontSize: node.fontSize,
       fontName: node.kind === 'text' ? { family, style: styleName(node.textStyle?.weight ?? 400) } : null,
       textAlignHorizontal: node.kind === 'text' ? ({ start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as Record<string, string>)[node.textStyle?.align || 'start'] || 'LEFT' : null,
       textAlignVertical: node.kind === 'text' ? ({ top: 'TOP', center: 'CENTER', bottom: 'BOTTOM' } as Record<string, string>)[node.textStyle?.verticalAlign || 'top'] || 'TOP' : null,
-      lineHeight: node.kind === 'text' ? { unit: 'PERCENT', value: Math.round((node.textStyle?.lineHeight ?? 1.35) * 1000) / 10 } : null,
+      lineHeight: node.kind === 'text'
+        ? (node.textStyle?.lineHeightAuto ? { unit: 'AUTO' } : { unit: 'PERCENT', value: Math.round((node.textStyle?.lineHeight ?? 1.35) * 1000) / 10 })
+        : null,
       letterSpacing: node.kind === 'text' ? { unit: 'PIXELS', value: node.textStyle?.letterSpacing ?? 0 } : null,
-      textCase: node.kind === 'text' ? (node.textStyle?.textCase === 'upper' ? 'UPPER' : node.textStyle?.textCase === 'lower' ? 'LOWER' : 'ORIGINAL') : null,
+      textCase: node.kind === 'text' ? (node.textStyle?.textCase === 'upper' ? 'UPPER' : node.textStyle?.textCase === 'lower' ? 'LOWER' : node.textStyle?.textCase === 'title' ? 'TITLE' : 'ORIGINAL') : null,
       textDecoration: node.kind === 'text' ? (node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE') : null,
       textAutoResize: node.kind === 'text' ? textAutoResizeOf(node.textStyle, sizing) : null,
       paragraphSpacing: node.kind === 'text' ? node.textStyle?.paragraphSpacing ?? 0 : null,
       paragraphIndent: node.kind === 'text' ? node.textStyle?.paragraphIndent ?? 0 : null,
       pointCount: node.points, innerRadius: node.innerRadius,
-      parentId: result.parentId ?? null, parentIsPage: result.parentId === result.pageId,
+      parentId: parentId ?? null, parentIsPage: parentId === pageId,
       childIds: node.children, mainComponentId: node.instance?.componentId ?? null,
     }
   }
@@ -1095,14 +1367,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return undefined
   }
   function styleRecord(id: string) {
-    const pending = pendingStyle(id)
-    if (pending?.type === 'styleCreate') return pending
-    try {
-      return execute('style.get', { styleId: id }, false) as { id: string; name: string; kind: 'paint' | 'text' | 'effect'; value: unknown }
-    } catch (error) {
-      if (error instanceof PluginApiError && error.message.includes('Unknown style')) return null
-      throw error
-    }
+    const styles = stagedView().document.designSystem?.styles
+    if (!styles || !Object.hasOwn(styles, id)) return null
+    const found = styles[id]
+    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect', value: found.value }
   }
   function styleView(id: string) {
     const style = styleRecord(id)
@@ -1118,8 +1386,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       fontName: text ? { family, style: styleName(text.weight) } : null,
       fontSize: 16,
       letterSpacing: text ? { unit: 'PIXELS', value: text.letterSpacing } : null,
-      lineHeight: text ? { unit: 'PERCENT', value: Math.round(text.lineHeight * 1000) / 10 } : null,
-      textCase: text ? (text.textCase === 'upper' ? 'UPPER' : text.textCase === 'lower' ? 'LOWER' : 'ORIGINAL') : null,
+      lineHeight: text ? (text.lineHeightAuto ? { unit: 'AUTO' } : { unit: 'PERCENT', value: Math.round(text.lineHeight * 1000) / 10 }) : null,
+      textCase: text ? (text.textCase === 'upper' ? 'UPPER' : text.textCase === 'lower' ? 'LOWER' : text.textCase === 'title' ? 'TITLE' : 'ORIGINAL') : null,
       textDecoration: 'NONE',
       textAlignHorizontal: text ? ({ start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as Record<string, string>)[text.align] || 'LEFT' : null,
       textAlignVertical: text ? ({ top: 'TOP', center: 'CENTER', bottom: 'BOTTOM' } as Record<string, string>)[text.verticalAlign || 'top'] || 'TOP' : null,
@@ -1133,10 +1401,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (pending) {
       if (patch.name !== undefined) pending.name = patch.name
       if (patch.value !== undefined) pending.value = patch.value
+      markCommandsDirty()
       return
     }
     ensureRoom()
     commands.push({ type: 'styleUpdate', id, ...patch })
+    markCommandsDirty()
   }
   function patchStyle(id: string, body: Record<string, unknown>) {
     const current = styleRecord(id)
@@ -1155,13 +1425,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         changed = true
       }
       if (body.letterSpacing !== undefined) { text.letterSpacing = letterSpacingOf(body.letterSpacing, 16); changed = true }
-      if (body.lineHeight !== undefined) { text.lineHeight = lineHeightOf(body.lineHeight, 16); changed = true }
+      if (body.lineHeight !== undefined) { applyLineHeightStyle(text, body.lineHeight, 16); changed = true }
       if (body.paragraphSpacing !== undefined) { text.paragraphSpacing = finite(body.paragraphSpacing, 'paragraphSpacing', 0, 10000); changed = true }
       if (body.paragraphIndent !== undefined) { text.paragraphIndent = finite(body.paragraphIndent, 'paragraphIndent', -10000, 10000); changed = true }
       if (body.textCase !== undefined) {
-        if (body.textCase !== 'ORIGINAL' && body.textCase !== 'UPPER' && body.textCase !== 'LOWER')
+        if (body.textCase !== 'ORIGINAL' && body.textCase !== 'UPPER' && body.textCase !== 'LOWER' && body.textCase !== 'TITLE')
           throw new PluginApiError('unsupported_api', `textCase ${String(body.textCase)} is not available`)
-        text.textCase = body.textCase === 'UPPER' ? 'upper' : body.textCase === 'LOWER' ? 'lower' : 'original'
+        text.textCase = body.textCase === 'UPPER' ? 'upper' : body.textCase === 'LOWER' ? 'lower' : body.textCase === 'TITLE' ? 'title' : 'original'
         changed = true
       }
       if (changed) writeStyle(id, { value: text })
@@ -1183,61 +1453,61 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (value && typeof value === 'object' && 'type' in value && value.type === 'VARIABLE_ALIAS') {
       return { alias: shortText('id' in value ? value.id : null, 'alias id', 128) }
     }
-    if (kind === 'color') return typeof value === 'string' ? shortText(value, 'color', 32) : figmaColorToHex(value).hex
+    if (kind === 'color') return typeof value === 'string' ? shortText(value, 'color', 256) : figmaColorToDocumentColor(value)
     if (kind === 'number') return finite(value, 'value', -1e7, 1e7)
     if (kind === 'boolean') return boolean(value, 'value')
     return shortText(value, 'value', 100_000)
   }
   function collectionModes(id: string) {
-    const pending = commands.find(command => command.type === 'collectionCreate' && command.id === id)
-    if (pending?.type === 'collectionCreate') return pending.modes
-    const listed = execute('collection.list', {}, false) as { id: string; modes: string[] }[]
-    const found = listed.find(item => item.id === id)
+    const collections = stagedView().document.designSystem?.collections
+    const found = collections && Object.hasOwn(collections, id) ? collections[id] : undefined
     if (!found) throw new PluginApiError('not_found', 'Variable collection does not exist')
     return found.modes
   }
-  function variableKindOf(id: string) {
-    return (execute('variable.get', { variableId: id }, false) as { kind: 'color' | 'number' | 'boolean' | 'string' }).kind
+  function variableInfoOf(id: string): { kind: 'color' | 'number' | 'boolean' | 'string'; collectionId: string } {
+    const variables = stagedView().document.designSystem?.variables
+    const found = variables && Object.hasOwn(variables, id) ? variables[id] : undefined
+    if (!found || !exposedVariableKind(found.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
+    return { kind: found.kind, collectionId: found.collection }
   }
   const pluginVariableType = { color: 'COLOR', number: 'FLOAT', boolean: 'BOOLEAN', string: 'STRING' } as const
   function exposedVariableKind(kind: string): kind is keyof typeof pluginVariableType {
     return Object.hasOwn(pluginVariableType, kind)
   }
   function collectionView(id: string) {
-    const pending = commands.find(command => command.type === 'collectionCreate' && command.id === id)
-    if (pending?.type === 'collectionCreate') {
-      return {
-        id, name: pending.name, defaultModeId: pending.modes[0],
-        modes: pending.modes.map(name => ({ modeId: name, name })),
-        variableIds: commands.flatMap(command => command.type === 'variableCreate' && command.collectionId === id ? [command.id] : []),
-      }
-    }
-    const listed = execute('collection.list', {}, false) as { id: string; name: string; modes: string[]; defaultMode: string }[]
-    const found = listed.find(item => item.id === id)
+    const ds = stagedView().document.designSystem
+    const found = ds?.collections && Object.hasOwn(ds.collections, id) ? ds.collections[id] : undefined
     if (!found) return null
-    const variables = execute('variable.list', { collectionId: id }, false) as { id: string; kind: string }[]
-    return { id, name: found.name, defaultModeId: found.defaultMode, modes: found.modes.map(name => ({ modeId: name, name })), variableIds: variables.filter(item => exposedVariableKind(item.kind)).map(item => item.id) }
+    const variableIds = Object.entries(ds?.variables ?? {})
+      .filter(([, item]) => item.collection === id && exposedVariableKind(item.kind))
+      .map(([vid]) => vid)
+    return {
+      id,
+      name: found.name,
+      defaultModeId: found.defaultMode,
+      modes: found.modes.map(name => ({ modeId: name, name })),
+      variableIds,
+    }
   }
   function variableView(id: string, includeValues: boolean) {
-    const variables = editor.authoredDocument.designSystem?.variables
+    const variables = stagedView().document.designSystem?.variables
     if (!variables || !Object.hasOwn(variables, id)) return null
-    const record = execute('variable.get', { variableId: id }, false) as DesignSystem['variables'][string] & { id: string }
-    if (!exposedVariableKind(record.kind)) return null
-    const resolvedType = pluginVariableType[record.kind]
-    const info = { id: record.id, name: record.name, collectionId: record.collection, resolvedType }
+    const found = variables[id]
+    if (!exposedVariableKind(found.kind)) return null
+    const resolvedType = pluginVariableType[found.kind]
+    const info = { id, name: found.name, collectionId: found.collection, resolvedType }
     if (!includeValues) return info
-    const valuesByMode = Object.fromEntries(Object.entries(record.values).map(([mode, value]) => {
-      if (typeof value === 'object') return [mode, { type: 'VARIABLE_ALIAS', id: value.alias }]
-      if (record.kind === 'color' && typeof value === 'string') return [mode, hexToFigmaColor(value)]
-      return [mode, value]
+    const valuesByMode = Object.fromEntries(Object.entries(found.values).map(([modeName, value]) => {
+      if (typeof value === 'object') return [modeName, { type: 'VARIABLE_ALIAS', id: value.alias }]
+      if (found.kind === 'color' && typeof value === 'string') return [modeName, hexToFigmaColor(value)]
+      return [modeName, value]
     }))
     return { ...info, valuesByMode }
   }
   function documentView() {
-    const doc = execute('document.get', {}, false) as { id: string; name: string; pages: { id: string; name: string; children: string[] }[] }
-    const selection = execute('selection.get', {}, false) as { pageId: string; ids: string[] }
+    const { document: doc, pageId, selection } = stagedView()
     return {
-      id: doc.id, name: doc.name, currentPageId: selection.pageId, selection: selection.ids,
+      id: doc.id, name: doc.name, currentPageId: pageId, selection,
       pages: doc.pages.map(page => ({ id: page.id, name: page.name, childIds: page.children })),
     }
   }
@@ -1271,16 +1541,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
 
   function clientStorageOperation(op: string, body: Record<string, unknown>) {
     const native = options.storageRequest
-    if (op === 'clientStorageKeys') return native ? queueStorage({ kind: 'keys' }) : clientStorageKeys(storage, pluginId)
+    if (op === 'clientStorageKeys') return native ? queueStorage({ kind: 'keys' }) : clientStorageKeys(storage, storageScope)
     const name = storageKey(body.key)
     if (op === 'clientStorageGet') return native
-      ? queueStorage({ kind: 'get', key: encodedStorageKey(name) }) : clientStorageGet(storage, pluginId, name)
+      ? queueStorage({ kind: 'get', key: encodedStorageKey(name) }) : clientStorageGet(storage, storageScope, name)
     if (op === 'clientStorageDelete') {
       if (native) {
         storageWriter.cancel(name)
         return queueStorage({ kind: 'delete', key: encodedStorageKey(name) })
       }
-      clientStorageDelete(storage, pluginId, name)
+      clientStorageDelete(storage, storageScope, name)
       return null
     }
     let write: string | ClientStorageWrite
@@ -1297,7 +1567,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const value = storageWriter.prepare(name, write)
       return value ? queueStorage({ kind: 'set', key: encodedStorageKey(name), value }) : null
     }
-    clientStorageSet(storage, pluginId, name, write)
+    clientStorageSet(storage, storageScope, name, write)
     return null
   }
 
@@ -1327,6 +1597,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     abandonTurn() {
       commands.splice(0)
       pluginStoreDirty = false
+      workingPreview.clear()
+      markCommandsDirty()
       timers.clear()
       storageJobs.splice(0)
       storageBytes = 0
@@ -1372,16 +1644,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
       if (op === 'readReactions') {
-        flush()
         const id = shortText(body.id, 'id', 80)
-        execute('node.get', { id }, false)
+        const doc = stagedView().document
+        if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
         // Figma exposes reactions on every scene node; a node without authored
         // interactions has an empty list, not a missing property.
-        return readNavigationReactions(editor.authoredDocument.prototype?.interactions[id] ?? [])
+        return readNavigationReactions(doc.prototype?.interactions[id] ?? [])
       }
       if (op === 'textSegments') {
-        flush()
-        const result = execute('node.get', { id: shortText(body.id, 'id', 80) }, false) as { node: DesignNode }
+        const id = shortText(body.id, 'id', 80)
+        const node = stagedView().document.nodes[id]
+        if (!node) throw new PluginApiError('not_found', 'Node does not exist')
         const helpers: TextSegmentHelpers = {
           familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
           styleNameOf: styleName,
@@ -1392,13 +1665,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             blendMode: 'NORMAL',
             color: hexToFigmaColor(hex),
           }),
-          nodeFills: () => toFigmaFills(result.node.fills, images, imageUrls),
+          nodeFills: () => toFigmaFills(node.fills, images, imageUrls),
         }
-        return styledTextSegments(result.node, body.fields, body.start, body.end, helpers)
+        return styledTextSegments(node, body.fields, body.start, body.end, helpers)
       }
       if (op === 'textRangeRead') {
-        flush()
-        const result = execute('node.get', { id: shortText(body.id, 'id', 80) }, false) as { node: DesignNode }
+        const id = shortText(body.id, 'id', 80)
+        const node = stagedView().document.nodes[id]
+        if (!node) throw new PluginApiError('not_found', 'Node does not exist')
         const helpers: TextSegmentHelpers = {
           familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
           styleNameOf: styleName,
@@ -1409,34 +1683,24 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             blendMode: 'NORMAL',
             color: hexToFigmaColor(hex),
           }),
-          nodeFills: () => toFigmaFills(result.node.fills, images, imageUrls),
+          nodeFills: () => toFigmaFills(node.fills, images, imageUrls),
         }
-        return readTextRangeProperty(result.node, body.field, body.start, body.end, helpers)
+        return readTextRangeProperty(node, body.field, body.start, body.end, helpers)
       }
       if (op === 'textEdit' || op === 'textRangeWrite') {
         const id = shortText(body.id, 'id', 80)
         ensureRoom()
-        // If non-textRange commands for this node are pending (e.g. createText / characters = ...), flush them once so we mutate authoritative text state, while consecutive textRange ops coalesce in one turn!
-        if (commands.some(c => c.type !== 'textRange' && 'id' in c && c.id === id)) {
-          flush()
-        }
         let latestQueued: Extract<Command, { type: 'textRange' }> | undefined
         for (let i = commands.length - 1; i >= 0; i--) {
           const cmd = commands[i]
-          if (cmd.type === 'textRange' && cmd.id === id) {
-            latestQueued = cmd
+          if ('id' in cmd && cmd.id === id) {
+            if (cmd.type === 'textRange') latestQueued = cmd
             break
           }
         }
-        const docNode = latestQueued
-          ? ({
-              kind: 'text',
-              text: latestQueued.text,
-              fontSize: latestQueued.fontSize,
-              textStyle: latestQueued.textStyle ? structuredClone(latestQueued.textStyle) : undefined,
-              textRuns: structuredClone(latestQueued.textRuns),
-            } as DesignNode)
-          : structuredClone((execute('node.get', { id }, false) as { node: DesignNode }).node)
+        const stagedNode = stagedView().document.nodes[id]
+        if (!stagedNode) throw new PluginApiError('not_found', 'Node does not exist')
+        const docNode = structuredClone(stagedNode)
         if (docNode.kind !== 'text') {
           throw new PluginApiError('invalid_kind', 'Text range methods require a text node')
         }
@@ -1484,7 +1748,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           } else if (field === 'letterSpacing') {
             patch.letterSpacing = letterSpacingOf(value, docNode.fontSize || 16)
           } else if (field === 'lineHeight') {
-            patch.lineHeight = lineHeightOf(value, docNode.fontSize || 16)
+            const parsed = lineHeightOf(value, docNode.fontSize || 16)
+            patch.lineHeight = parsed.auto ? undefined : parsed.multiplier
           } else if (field === 'hyperlink') {
             patch.link = parseFigmaHyperlink(value)
           } else {
@@ -1505,6 +1770,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             textRuns: docNode.textRuns ?? [],
           })
         }
+        workingPreview.set(id, workingFromNode(id, docNode))
+        markCommandsDirty()
         return null
       }
       if (op === 'log') {
@@ -1626,7 +1893,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         publishUi(next)
         return null
       }
-      if (op === 'postMessage') { options.hooks?.onPostMessage?.(body.message); return null }
+      if (op === 'postMessage') { options.hooks?.onPostMessage?.(unpackHostBinaryMessage(body.message)); return null }
       if (op === 'viewportRead') {
         const origin = worldOrigin()
         return { zoom: camera().zoom, center: origin }
@@ -1660,6 +1927,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           if (op === 'pluginDataSet') pluginDataSet(pluginStore, scope, id, pluginId, body.key, body.value)
           else sharedPluginDataSet(pluginStore, scope, id, body.namespace, body.key, body.value)
           pluginStoreDirty = true
+          markCommandsDirty()
           return null
         }
         const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
@@ -1676,14 +1944,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           loadPluginStore()
           relaunchDataSet(pluginStore, scope, id, pluginId, body.data)
           pluginStoreDirty = true
+          markCommandsDirty()
           return null
         }
         const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
         return relaunchDataGet(stored, scope, id, pluginId)
       }
-      if (op === 'readDocument') { flush(); return documentView() }
+      if (op === 'readDocument') { return documentView() }
       if (op === 'readNode') {
-        flush()
         const id = shortText(body.id, 'id', 80)
         const doc = documentView()
         const page = doc.pages.find(item => item.id === id)
@@ -1691,16 +1959,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return nodeView(id)
       }
       if (op === 'readVectorNetwork') {
-        flush()
-        const result = execute('node.get', { id: shortText(body.id, 'id', 80) }, false) as { node: DesignNode }
-        return readVectorNetwork(result.node)
+        const id = shortText(body.id, 'id', 80)
+        const node = stagedView().document.nodes[id]
+        if (!node) throw new PluginApiError('not_found', 'Node does not exist')
+        return readVectorNetwork(node)
       }
       if (op === 'isVectorNode') return isVectorNode(shortText(body.id, 'id', 80))
       if (op === 'writeVectorNetwork') {
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
         assertDataTarget('node', id)
-        const target = editor.authoredDocument.nodes[id]
+        const target = stagedView().document.nodes[id]
         if (!isVectorNode(id) || target?.connector || target?.vectorBrush)
           throw new PluginApiError('unsupported_api', 'Vector network writes require a directly editable vector')
         const fitted = fitVectorNetwork(body.network)
@@ -1708,16 +1977,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         const command: Command = { type: 'vectorNetwork', id, ...fitted }
         commands.push(command)
-        try { flush() }
-        catch (error) {
-          const index = commands.indexOf(command)
-          if (index !== -1) commands.splice(index, 1)
-          throw error
-        }
+        markCommandsDirty()
+        flush()
         return null
       }
       if (op === 'children') {
-        flush()
         const id = shortText(body.id, 'id', 80)
         const doc = documentView()
         const page = doc.pages.find(item => item.id === id)
@@ -1725,7 +1989,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const node = nodeView(id)
         return { ids: node?.childIds ?? [] }
       }
-      if (op === 'fonts') { flush(); return [
+      if (op === 'fonts') { return [
         ...WEIGHT_NAMES.map(([, style]) => ({ fontName: { family: 'Noto Sans SC', style } })),
         ...Object.values(families()).map(font => ({ fontName: { family: font.family, style: 'Regular' } })),
       ] }
@@ -1751,6 +2015,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         const id = crypto.randomUUID()
         commands.push({ type: 'create', id, kind: kind as Kind, assignments: [] })
+        workingPreview.set(id, defaults(kind as Kind, id))
+        markCommandsDirty()
         return { id }
       }
       if (op === 'patch') {
@@ -1762,29 +2028,39 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             const styleId = value === null || value === '' ? null : shortText(value, key, 128)
             ensureRoom()
             commands.push({ type: 'styleApply', nodeId: id, field, styleId })
+            markCommandsDirty()
           } else write(id, key, value)
         }
         return null
       }
       if (op === 'resize') { write(shortText(body.id, 'id', 80), 'width', body.width); write(shortText(body.id, 'id', 80), 'height', body.height); return null }
-      if (op === 'remove') { ensureRoom(); commands.push({ type: 'remove', id: shortText(body.id, 'id', 80) }); return null }
+      if (op === 'remove') {
+        ensureRoom()
+        const id = shortText(body.id, 'id', 80)
+        commands.push({ type: 'remove', id })
+        workingPreview.delete(id)
+        markCommandsDirty()
+        return null
+      }
       if (op === 'move') {
         ensureRoom()
         const index = body.index
         if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
           throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
         commands.push({ type: 'move', id: shortText(body.id, 'id', 80), parentId: shortText(body.parentId, 'parentId', 80), ...(index === undefined ? {} : { index }) })
+        markCommandsDirty()
         return null
       }
-      if (op === 'selection') { ensureRoom(); commands.push({ type: 'selection', ids: ids(body.ids, 'selection') }); return null }
-      if (op === 'setPage') { ensureRoom(); commands.push({ type: 'setPage', id: shortText(body.id, 'id', 80) }); return null }
+      if (op === 'selection') { ensureRoom(); commands.push({ type: 'selection', ids: ids(body.ids, 'selection') }); markCommandsDirty(); return null }
+      if (op === 'setPage') { ensureRoom(); commands.push({ type: 'setPage', id: shortText(body.id, 'id', 80) }); markCommandsDirty(); return null }
       if (op === 'createPage') {
         ensureRoom()
         const id = crypto.randomUUID()
         commands.push({ type: 'createPage', id, name: body.name === undefined ? undefined : shortText(body.name, 'name', 200), makeCurrent: body.makeCurrent === true })
+        markCommandsDirty()
         return { id }
       }
-      if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); return null }
+      if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); markCommandsDirty(); return null }
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flush()
         if (op === 'clone') {
@@ -1797,11 +2073,30 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (op === 'group') {
           const selected = ids(body.ids, 'group')
           const parentId = shortText(body.parentId, 'parentId', 80)
-          for (const id of selected) {
-            const parent = (execute('node.get', { id }, false) as { parentId?: string }).parentId
-            if (parent !== parentId) throw new PluginApiError('invalid_parent', 'figma.group requires every node to already be a child of the parent')
+          const index = body.index
+          if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
+            throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
+          const parents = selected.map(id => (execute('node.get', { id }, false) as { parentId?: string }).parentId)
+          const allSameParent = parents.length > 0 && parents.every(p => p === parents[0])
+          if (!allSameParent) {
+            const prepMoves: AutomationOp[] = []
+            for (let i = 0; i < selected.length; i++) {
+              if (parents[i] !== parentId) {
+                prepMoves.push({ method: 'node.move', params: { ids: [selected[i]], parentId, preserveWorld: false } })
+              }
+            }
+            if (prepMoves.length) batch(prepMoves)
           }
-          return { id: resultId(batch([{ method: 'node.group', params: { ids: selected } }])) }
+          const groupId = crypto.randomUUID()
+          const needsMove = (allSameParent && parents[0] !== parentId) || index !== undefined
+          const groupOps: AutomationOp[] = [{ method: 'node.group', params: { ids: selected, id: groupId } }]
+          if (needsMove) {
+            groupOps.push({
+              method: 'node.move',
+              params: { ids: [groupId], parentId, ...(index === undefined ? {} : { index }), preserveWorld: false },
+            })
+          }
+          return { id: resultId(batch(groupOps)) }
         }
         if (op === 'ungroup') {
           const ungrouped = batch([{ method: 'node.ungroup', params: { ids: [shortText(body.id, 'id', 80)] } }]) as { operations?: { result?: { ids?: string[] } }[] }
@@ -1823,7 +2118,32 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (selected.length < 2) throw new PluginApiError('invalid_value', 'Boolean operations need at least two nodes')
         const operation = String(body.operation)
         if (!['union', 'subtract', 'intersect', 'exclude'].includes(operation)) throw new PluginApiError('unsupported_api', `Boolean ${operation} is not available`)
-        return { id: resultId(batch([{ method: 'vector.boolean.create', params: { ids: selected, operation } }])) }
+        const parentId = body.parentId === undefined || body.parentId === null ? undefined : shortText(body.parentId, 'parentId', 80)
+        const index = body.index
+        if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
+          throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
+        const parents = selected.map(id => (execute('node.get', { id }, false) as { parentId?: string }).parentId)
+        const allSameParent = parents.every(p => p === parents[0])
+        if (!allSameParent && parentId) {
+          const prepMoves: AutomationOp[] = []
+          for (let i = 0; i < selected.length; i++) {
+            if (parents[i] !== parentId) {
+              prepMoves.push({ method: 'node.move', params: { ids: [selected[i]], parentId, preserveWorld: false } })
+            }
+          }
+          if (prepMoves.length) batch(prepMoves)
+        }
+        const boolId = crypto.randomUUID()
+        const targetParent = parentId ?? parents[0]
+        const needsMove = (parentId !== undefined && allSameParent && parents[0] !== parentId) || (targetParent !== undefined && index !== undefined)
+        const boolOps: AutomationOp[] = [{ method: 'vector.boolean.create', params: { ids: selected, operation, id: boolId } }]
+        if (needsMove && targetParent) {
+          boolOps.push({
+            method: 'node.move',
+            params: { ids: [boolId], parentId: targetParent, ...(index === undefined ? {} : { index }), preserveWorld: false },
+          })
+        }
+        return { id: resultId(batch(boolOps)) }
       }
       if (op === 'svg') {
         const svg = shortText(body.svg, 'svg', 1_000_000)
@@ -1849,20 +2169,21 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return btoa(text)
       }
       if (op === 'base64Decode') {
-        const data = shortText(body.data, 'base64', 400_000)
+        const data = shortText(body.data, 'base64', 1_500_000)
         if (data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data)) throw new PluginApiError('invalid_value', 'base64Decode expects base64 text')
         const binary = atob(data)
         return [...binary].map(character => character.charCodeAt(0))
       }
       if (op === 'styleList') {
-        flush()
         const kind = body.kind
         if (kind !== 'paint' && kind !== 'text' && kind !== 'effect') throw new PluginApiError('invalid_value', 'Style kind is invalid')
-        const listed = execute('style.list', { kind }, false) as Array<{ id: string }>
-        return listed.map(item => styleView(item.id)).filter((item): item is NonNullable<typeof item> => !!item)
+        const styles = stagedView().document.designSystem?.styles ?? {}
+        return Object.entries(styles)
+          .filter(([, style]) => style.kind === kind)
+          .map(([sid]) => styleView(sid))
+          .filter((item): item is NonNullable<typeof item> => !!item)
       }
       if (op === 'styleRead') {
-        flush()
         return styleView(shortText(body.id, 'id', 128))
       }
       if (op === 'styleCreate') {
@@ -1875,12 +2196,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           name: kind === 'paint' ? 'Paint' : kind === 'text' ? 'Text' : 'Effect',
           value: kind === 'text' ? defaultTextStyle() : [],
         })
+        markCommandsDirty()
         return { id }
       }
       if (op === 'stylePatch') return patchStyle(shortText(body.id, 'id', 128), body)
       if (op === 'styleDelete') {
         ensureRoom()
         commands.push({ type: 'styleDelete', id: shortText(body.id, 'id', 128) })
+        markCommandsDirty()
         return null
       }
       if (op === 'imageCreate') {
@@ -1921,10 +2244,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (op === 'imageFind') return { hash }
         if (op === 'imageBytes') return stored.base64
         const size = imageSize(stored.bytes, stored.mime)
-        if (!size.width || !size.height) throw new PluginApiError('unsupported_api', 'Image size is available for PNG, JPEG, and GIF bytes')
+        if (!size.width || !size.height) throw new PluginApiError('unsupported_api', 'Image size is available for PNG, JPEG, WebP, and GIF bytes')
         return size
       }
-      if (op === 'loadAllPages') { flush(); execute('document.get', {}, false); return null }
+      if (op === 'loadAllPages') { stagedView(); return null }
       if (op === 'exportBegin') {
         flush()
         const id = shortText(body.id, 'id', 80)
@@ -1963,18 +2286,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return { id }
       }
       if (op === 'collectionList') {
-        flush()
-        const listed = execute('collection.list', {}, false) as { id: string }[]
-        return listed.map(item => ({ id: item.id }))
+        const collections = stagedView().document.designSystem?.collections ?? {}
+        return Object.keys(collections).map(id => ({ id }))
       }
       if (op === 'collectionRead') {
-        flush()
         return collectionView(shortText(body.id, 'id', 128))
       }
       if (op === 'collectionCreate') {
         ensureRoom()
         const id = crypto.randomUUID()
         commands.push({ type: 'collectionCreate', id, name: shortText(body.name, 'name', 200), modes: ['Mode 1'] })
+        markCommandsDirty()
         return { id }
       }
       if (op === 'collectionRename') {
@@ -1983,15 +2305,29 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'collectionAddMode') {
-        flush()
         const id = shortText(body.id, 'id', 128)
-        const name = shortText(body.name, 'mode', 80)
-        execute('collection.addMode', { collectionId: id, mode: name }, true)
-        return { modeId: name }
+        const modeName = shortText(body.name, 'mode', 80)
+        const modes = collectionModes(id)
+        if (modes.includes(modeName)) throw new PluginApiError('invalid_value', 'Mode name already exists')
+        ensureRoom()
+        commands.push({ type: 'collectionAddMode', id, mode: modeName })
+        markCommandsDirty()
+        return { modeId: modeName }
       }
       if (op === 'collectionRenameMode') {
-        flush()
-        execute('collection.renameMode', { collectionId: shortText(body.id, 'id', 128), mode: shortText(body.mode, 'mode', 80), name: shortText(body.name, 'name', 80) }, true)
+        const id = shortText(body.id, 'id', 128)
+        const rawMode = shortText(body.mode, 'mode', 80)
+        const nextName = shortText(body.name, 'name', 80)
+        const currentMode = resolveModeName(id, rawMode)
+        const modes = collectionModes(id)
+        if (!modes.includes(currentMode)) throw new PluginApiError('invalid_value', `Unknown mode ${rawMode}`)
+        if (currentMode === nextName) return null
+        if (modes.includes(nextName)) throw new PluginApiError('invalid_value', `Mode ${nextName} already exists`)
+        ensureRoom()
+        commands.push({ type: 'collectionRenameMode', id, mode: currentMode, name: nextName })
+        recordModeRename(id, rawMode, nextName)
+        recordModeRename(id, currentMode, nextName)
+        markCommandsDirty()
         return null
       }
       if (op === 'collectionDelete') {
@@ -2000,15 +2336,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'variableList') {
-        flush()
         const wanted = body.type == null ? null : variableKind(body.type)
-        const listed = execute('variable.list', {}, false) as { id: string; kind: string }[]
-        return listed.filter(item => exposedVariableKind(item.kind) && (!wanted || item.kind === wanted)).map(item => ({ id: item.id }))
+        const variables = stagedView().document.designSystem?.variables ?? {}
+        return Object.entries(variables)
+          .filter(([, item]) => exposedVariableKind(item.kind) && (!wanted || item.kind === wanted))
+          .map(([id]) => ({ id }))
       }
       if (op === 'variableRead') {
         const id = body.id
         if (typeof id !== 'string' || id.length > 128) return null
-        flush()
         return variableView(id, body.includeValues === true)
       }
       if (op === 'variableCreate') {
@@ -2019,6 +2355,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         const id = crypto.randomUUID()
         commands.push({ type: 'variableCreate', id, name: shortText(body.name, 'name', 200), collectionId, kind, values })
+        markCommandsDirty()
         return { id }
       }
       if (op === 'variableRename') {
@@ -2028,24 +2365,39 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'variableSet') {
         const id = shortText(body.id, 'id', 128)
-        const mode = shortText(body.mode, 'mode', 80)
-        const pending = commands.find(command => command.type === 'variableCreate' && command.id === id)
-        const value = variableValue(body.value, pending?.type === 'variableCreate' ? pending.kind : variableKindOf(id))
-        if (pending?.type === 'variableCreate') {
-          const setter = commands.find(command => command.type === 'variableSet' && command.id === id && command.mode === mode)
-          if (setter?.type === 'variableSet') {
-            setter.value = value
-            return null
-          }
-          // A target created later in the same batch must exist before its
-          // alias is checked by the shared document operation.
-          if (typeof value !== 'object') {
-            pending.values[mode] = value
-            return null
+        const rawMode = shortText(body.mode, 'mode', 80)
+        const info = variableInfoOf(id)
+        const modeName = resolveModeName(info.collectionId, rawMode)
+        const modes = collectionModes(info.collectionId)
+        if (!modes.includes(modeName)) throw new PluginApiError('invalid_value', `Unknown mode ${rawMode}`)
+        const value = variableValue(body.value, info.kind)
+        const pendingIndex = commands.findIndex(command => command.type === 'variableCreate' && command.id === id)
+        const modeMutatedAfterCreate = pendingIndex !== -1 && commands.slice(pendingIndex + 1).some(
+          c => (c.type === 'collectionRenameMode' || c.type === 'collectionAddMode') && c.id === info.collectionId,
+        )
+        if (pendingIndex !== -1 && !modeMutatedAfterCreate) {
+          const pending = commands[pendingIndex]
+          if (pending.type === 'variableCreate') {
+            const setter = commands.slice(pendingIndex + 1).find(
+              command => command.type === 'variableSet' && command.id === id && command.mode === modeName,
+            )
+            if (setter?.type === 'variableSet') {
+              setter.value = value
+              markCommandsDirty()
+              return null
+            }
+            // A target created later in the same batch must exist before its
+            // alias is checked by the shared document operation.
+            if (typeof value !== 'object' && Object.hasOwn(pending.values, modeName)) {
+              pending.values[modeName] = value
+              markCommandsDirty()
+              return null
+            }
           }
         }
         ensureRoom()
-        commands.push({ type: 'variableSet', id, mode, value })
+        commands.push({ type: 'variableSet', id, mode: modeName, value })
+        markCommandsDirty()
         return null
       }
       if (op === 'variableDelete') {
@@ -2060,6 +2412,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           throw new PluginApiError('unsupported_api', `setBoundVariable(${field}) is not available`)
         ensureRoom()
         commands.push({ type: 'variableBind', nodeId: shortText(body.id, 'id', 80), path, variableId: body.variableId == null ? null : shortText(body.variableId, 'variableId', 128) })
+        markCommandsDirty()
         return null
       }
       throw new PluginApiError('unsupported_api', `${op} is not available on this plugin host`)

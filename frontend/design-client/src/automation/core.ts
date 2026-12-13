@@ -715,6 +715,29 @@ export class DesignAutomationApi {
       noAuthoredChange: equalValue(before, candidate), pageId: ctx.pageId, selection: ctx.selection,
       supportedMethods: this.preflightMethods(), receiptConsumed: false }
   }
+  /** Internal read-only transactional preview for in-turn plugin reads.
+   * Stages queued operations onto a cloned document without committing to Editor
+   * undo history or emitting editor change notifications. */
+  preview(operations: { method: string; params?: Record<string, unknown> }[]): {
+    document: DesignDocument
+    pageId: string
+    selection: string[]
+  } {
+    if (!operations.length) {
+      return {
+        document: this.editor.authoredDocument,
+        pageId: this.editor.state.page,
+        selection: [...this.editor.state.selection],
+      }
+    }
+    const expanded = this.expandOperations(operations, false)
+    const { candidate, ctx } = this.stage(expanded, false)
+    return {
+      document: candidate,
+      pageId: ctx.pageId,
+      selection: [...ctx.selection],
+    }
+  }
   private mutate(request: AutomationRequest, operations: { method: string; params?: Record<string, unknown> }[], label: string, fingerprintBytes: number | undefined, originalOperations: { method: string }[], observeCommit: (receipt: CommittedEditReceipt) => void, reserveReceipt: (bytes: number) => void): MutationExecution {
     const { before, candidate, ctx, results } = this.stage(operations)
     const version = this.editor.state.version

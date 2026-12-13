@@ -1,7 +1,7 @@
 // @ts-expect-error jsdom is a test-only dependency
 import { JSDOM } from 'jsdom'
 import { readFileSync } from 'node:fs'
-import { crc32, inflateSync } from 'node:zlib'
+import { crc32, deflateRawSync, inflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
 import { blank, node, paint } from '../../model'
@@ -11,7 +11,7 @@ import { samplePlugin } from '../sample-plugin'
 import { samplePluginBundle, sampleUiPluginBundle } from './bundles'
 import { pluginApiCoverage } from './coverage'
 import { PluginApiError } from './errors'
-import { clientStorageSet, memoryPluginStorage } from './client-storage'
+import { clearClientStorage, clientStorageSet, memoryPluginStorage } from './client-storage'
 import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import { pluginBundleFromFiles } from './load-folder'
@@ -19,6 +19,7 @@ import { pluginBundleFromZip } from './load-zip'
 import { parsePluginManifest, type PluginBundle } from './manifest'
 import { PLUGIN_DATA_NAMESPACE } from './plugin-data'
 import { openPlugin } from './runtime'
+import { buildSketchPluginBundle } from './sketch-plugin'
 import { pluginEditorEvents, pluginUiSrcdoc } from './ui-document'
 import { strToU8, zipSync } from 'fflate'
 
@@ -140,7 +141,7 @@ describe('Figma plugin host', () => {
     expect(result).toEqual([
         { trigger: { type: 'ON_CLICK' }, actions: [animated, navigate(start.id)], action: animated },
         { trigger: { type: 'MOUSE_ENTER', delay: 0, deprecatedVersion: false }, actions: [instant], action: instant },
-        { trigger: { type: 'AFTER_TIMEOUT', timeout: 170 }, actions: [instant], action: instant },
+        { trigger: { type: 'AFTER_TIMEOUT', timeout: 0.17 }, actions: [instant], action: instant },
       { isolated: true, empty: [] },
     ])
     expect(current.authoredDocument).toBe(before)
@@ -608,7 +609,7 @@ describe('Figma plugin host', () => {
     run.close()
   })
 
-  it('rotates around the node center', async () => {
+  it('rotates around the node top-left (x, y) origin per Figma spec', async () => {
     const current = editor()
     const run = await openPlugin(current, bundle('Rotate', `
       const rect = figma.createRectangle()
@@ -618,7 +619,7 @@ describe('Figma plugin host', () => {
       rect.rotation = 90
     `))
     const rect = nodes(current)[0]
-    expect(rect.transform.map(value => Math.round(value * 1000) / 1000)).toEqual([0, -1, 1, 0, 40, 90])
+    expect(rect.transform.map(value => Math.round(value * 1000) / 1000)).toEqual([0, -1, 1, 0, 10, 20])
     expect(Math.abs(Math.atan2(-rect.transform[1], rect.transform[0]) * 180 / Math.PI - 90)).toBeLessThan(0.01)
     run.close()
   })
@@ -960,7 +961,7 @@ describe('Figma plugin host', () => {
         rect.setSharedPluginData('com.example', 'k', 'v')
         if (rect.getSharedPluginData('com.example', 'k') !== 'v') throw new Error('shared')
       })()
-    `), { storage })
+    `), { storage, storageScope: 'host-install:store' })
     expect(saved.flushes).toBe(1)
     const rect = named(current, 'Tagged')
     expect(current.state.doc.fdCompatibility?.extensions?.[PLUGIN_DATA_NAMESPACE]).toBeTruthy()
@@ -981,7 +982,7 @@ describe('Figma plugin host', () => {
         await figma.clientStorage.deleteAsync('count')
         if (await figma.clientStorage.getAsync('count') !== undefined) throw new Error('still stored')
       })()
-    `), { storage })
+    `), { storage, storageScope: 'host-install:store' })
     again.close()
     saved.close()
   })
@@ -1395,12 +1396,30 @@ describe('Figma plugin host', () => {
 
   it('fetches only declared https origins and refuses private hosts', async () => {
     const current = editor()
-    const manifest = parsePluginManifest({
+    const rawManifest = {
       name: 'Net', id: 'net.fetch', api: '1.0.0', main: 'code.js', editorType: ['figma'],
       networkAccess: { allowedDomains: ['https://api.example.test', '*.cdn.test'], devAllowedDomains: ['http://localhost:3000'] },
+    }
+    const manifest = parsePluginManifest(rawManifest)
+    // Production mode denies devAllowedDomains by default
+    const prodSeen: string[] = []
+    const prodRun = await openPlugin(current, { manifest, main: `
+      ;(async function () {
+        var denied = false
+        try { await fetch('http://localhost:3000/dev') } catch (e) { denied = String(e).indexOf('network_denied') >= 0 }
+        if (!denied) throw new Error('devAllowedDomains must be denied in production')
+      })()
+    `, ui: null }, {
+      fetch: async (url, init) => {
+        prodSeen.push(`${init.method} ${url}`)
+        return { status: 204, url, headers: {}, body: new Uint8Array() }
+      },
     })
+    expect(prodSeen).toEqual([])
+    prodRun.close()
+
     const seen: string[] = []
-    const run = await openPlugin(current, { manifest, main: `
+    const run = await openPlugin(current, { manifest: parsePluginManifest(rawManifest, { allowDevDomains: true }), main: `
       ;(async function () {
         const ok = await fetch('https://api.example.test/icons', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"q":1}' })
         const body = await ok.json()
@@ -1414,6 +1433,7 @@ describe('Figma plugin host', () => {
         if (denied !== 4) throw new Error('denied ' + denied)
       })()
     `, ui: null }, {
+      allowDevDomains: true,
       fetch: async (url, init): Promise<{ status: number; url: string; headers: Record<string, string>; body: Uint8Array }> => {
         seen.push(`${init.method} ${url}`)
         if (url.startsWith('http://localhost')) return { status: 204, url, headers: {}, body: new Uint8Array() }
@@ -1983,5 +2003,483 @@ describe('Figma Plugin API surface', () => {
     }, { parameters: { country: 'France' } })
     expect(JSON.parse(supplied.closeMessage!)).toEqual({ country: 'France' })
     supplied.close()
+  })
+
+  // ---- #2677 / #2678 / #2679 Comprehensive Security, Isolation & Runtime Tests ----
+
+  it('#2677 pluginUiSrcdoc resists <!--<head>--> comment injection and unclosed comments', () => {
+    const commented = pluginUiSrcdoc('<!--<head>--><head><script>alert(1)</script></head>')
+    const cspIdx = commented.indexOf('http-equiv="Content-Security-Policy"')
+    const realHead = commented.indexOf('<head>', commented.indexOf('-->'))
+    expect(cspIdx).toBeGreaterThan(realHead)
+
+    const unclosed = pluginUiSrcdoc('<!-- <head> unclosed')
+    expect(unclosed.indexOf('http-equiv="Content-Security-Policy"')).toBeLessThan(unclosed.indexOf('<!--'))
+  })
+
+  it('#2677 load-zip rejects forged originalSize=0 STORED and 50 MiB DEFLATE zip bombs without OOM or silent 0-byte truncation', () => {
+    function craftZip(entries: Array<{ name: string; method: number; data: Uint8Array; declaredOrig: number; crc?: number }>) {
+      const locals: Uint8Array[] = []
+      const centrals: Uint8Array[] = []
+      let offset = 0
+      for (const e of entries) {
+        const nameBytes = strToU8(e.name)
+        const local = new Uint8Array(30 + nameBytes.length)
+        const lv = new DataView(local.buffer)
+        lv.setUint32(0, 0x04034b50, true)
+        lv.setUint16(4, 20, true)
+        lv.setUint16(8, e.method, true)
+        lv.setUint32(14, (e.crc ?? 0) >>> 0, true)
+        lv.setUint32(18, e.data.length >>> 0, true)
+        lv.setUint32(22, e.declaredOrig >>> 0, true)
+        lv.setUint16(26, nameBytes.length, true)
+        local.set(nameBytes, 30)
+        locals.push(local, e.data)
+
+        const cd = new Uint8Array(46 + nameBytes.length)
+        const cv = new DataView(cd.buffer)
+        cv.setUint32(0, 0x02014b50, true)
+        cv.setUint16(4, 20, true)
+        cv.setUint16(6, 20, true)
+        cv.setUint16(10, e.method, true)
+        cv.setUint32(16, (e.crc ?? 0) >>> 0, true)
+        cv.setUint32(20, e.data.length >>> 0, true)
+        cv.setUint32(24, e.declaredOrig >>> 0, true)
+        cv.setUint16(28, nameBytes.length, true)
+        cv.setUint32(42, offset >>> 0, true)
+        cd.set(nameBytes, 46)
+        centrals.push(cd)
+        offset += local.length + e.data.length
+      }
+      const cdLen = centrals.reduce((s, b) => s + b.length, 0)
+      const eocd = new Uint8Array(22)
+      const ev = new DataView(eocd.buffer)
+      ev.setUint32(0, 0x06054b50, true)
+      ev.setUint16(8, entries.length, true)
+      ev.setUint16(10, entries.length, true)
+      ev.setUint32(12, cdLen >>> 0, true)
+      ev.setUint32(16, offset >>> 0, true)
+      const total = offset + cdLen + eocd.length
+      const out = new Uint8Array(total)
+      let p = 0
+      for (const b of [...locals, ...centrals, eocd]) { out.set(b, p); p += b.length }
+      return out
+    }
+    const manifestBytes = strToU8(JSON.stringify({ name: 'Bomb', id: 'bomb.test', api: '1.0.0', main: 'code.js' }))
+    const manifestCrc = crc32(manifestBytes)
+
+    // 1. STORED bomb with forged originalSize = 0
+    const storedBomb = craftZip([
+      { name: 'manifest.json', method: 0, data: manifestBytes, declaredOrig: manifestBytes.length, crc: manifestCrc },
+      { name: 'code.js', method: 0, data: new Uint8Array(1024 * 1024), declaredOrig: 0, crc: 0 },
+    ])
+    expect(() => pluginBundleFromZip(storedBomb)).toThrow(/size mismatch|expands too far|too large/i)
+
+    // 2. 50 MiB DEFLATE bomb with forged originalSize = 0 — must fail closed immediately, never truncate to 0 bytes
+    const deflate50M = deflateRawSync(new Uint8Array(50 * 1024 * 1024))
+    const deflateBomb = craftZip([
+      { name: 'manifest.json', method: 0, data: manifestBytes, declaredOrig: manifestBytes.length, crc: manifestCrc },
+      { name: 'code.js', method: 8, data: deflate50M, declaredOrig: 0, crc: 0 },
+    ])
+    expect(() => pluginBundleFromZip(deflateBomb)).toThrow(/expands too far|too large|size mismatch/i)
+  })
+
+  it('#2677 runtime fetch blocks 307/308 POST redirect SSRF before hitting target, strips cross-origin Authorization, and streams 1 MiB cap', async () => {
+    const current = editor()
+    const seen: Array<{ url: string; method: string; auth: string | null }> = []
+    let oversizedChunksRead = 0
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers = new Headers(init?.headers)
+      seen.push({ url, method: init?.method ?? 'GET', auth: headers.get('authorization') })
+      expect(init?.redirect).toBe('manual')
+      if (url === 'https://api.example.test/ssrf-307') {
+        return new Response(null, { status: 307, headers: { location: 'http://169.254.169.254/latest/meta-data/' } })
+      }
+      if (url === 'https://api.example.test/hop') {
+        return new Response(null, { status: 307, headers: { location: 'https://cdn.example.test/final' } })
+      }
+      if (url === 'https://api.example.test/huge') {
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            oversizedChunksRead += 1
+            controller.enqueue(new Uint8Array(256 * 1024))
+          },
+        })
+        return new Response(stream, { status: 200 })
+      }
+      return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', mockFetch)
+    try {
+      const manifest = parsePluginManifest({
+        name: 'Redirect Guard', id: 'redirect.guard', api: '1.0.0', main: 'code.js',
+        networkAccess: { allowedDomains: ['https://api.example.test', 'https://cdn.example.test'] },
+      })
+      const run = await openPlugin(current, { manifest, ui: null, main: `
+        ;(async function () {
+          let blocked = false
+          try {
+            await fetch('https://api.example.test/ssrf-307', { method: 'POST', headers: { Authorization: 'Bearer topsecret' }, body: '{"x":1}' })
+          } catch (e) { blocked = String(e).indexOf('network_denied') >= 0 }
+          if (!blocked) throw new Error('307 SSRF was not blocked')
+
+          let hugeBlocked = false
+          try {
+            await fetch('https://api.example.test/huge')
+          } catch (e) { hugeBlocked = String(e).indexOf('network_too_large') >= 0 || String(e).indexOf('too large') >= 0 }
+          if (!hugeBlocked) throw new Error('Oversized stream was not aborted')
+
+          const hopped = await fetch('https://api.example.test/hop', { method: 'POST', headers: { Authorization: 'Bearer secret' }, body: 'body' })
+          const data = await hopped.json()
+          if (!data.ok) throw new Error('hop failed')
+        })()
+      ` })
+      run.close()
+      // Metadata IP was NEVER contacted!
+      expect(seen.some(s => s.url.includes('169.254.169.254'))).toBe(false)
+      // Cross-origin redirect stripped Authorization header
+      const hopReq = seen.find(s => s.url === 'https://api.example.test/hop')
+      const finalReq = seen.find(s => s.url === 'https://cdn.example.test/final')
+      expect(hopReq?.auth).toBe('Bearer secret')
+      expect(finalReq?.auth).toBeNull()
+      // Stream aborted right after exceeding 1 MiB (<= 6 chunks of 256 KiB)
+      expect(oversizedChunksRead).toBeLessThanOrEqual(6)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('#2678 Web clientStorage isolates distinct local plugins declaring the same manifest.id and clearClientStorage purges uninstalled data', async () => {
+    const storage = memoryPluginStorage()
+    const current = editor()
+    const sharedManifest = { name: 'Token App', id: 'shared.plugin.id', api: '1.0.0', main: 'code.js' }
+    const zipA = zipSync({ 'manifest.json': strToU8(JSON.stringify(sharedManifest)), 'code.js': strToU8(";(async()=>{ await figma.clientStorage.setAsync('token', 'secret-A') })()") })
+    const zipB = zipSync({ 'manifest.json': strToU8(JSON.stringify(sharedManifest)), 'code.js': strToU8(";(async()=>{ const stolen = await figma.clientStorage.getAsync('token'); if (stolen !== undefined) throw new Error('leaked:' + stolen); await figma.clientStorage.setAsync('token', 'attacker-B') })()") })
+    const bundleA = pluginBundleFromZip(zipA)
+    const bundleB = pluginBundleFromZip(zipB)
+    expect(bundleA.storageScope).not.toBe(bundleB.storageScope)
+
+    const runA = await openPlugin(current, bundleA, { storage })
+    runA.close()
+    const runB = await openPlugin(current, bundleB, { storage })
+    runB.close()
+    // Verify plugin A's token was neither read nor overwritten by plugin B
+    const verifyA = await openPlugin(current, {
+      ...bundleA,
+      main: ";(async()=>{ const v = await figma.clientStorage.getAsync('token'); if (v !== 'secret-A') throw new Error('corrupted:' + v) })()",
+    }, { storage, storageScope: bundleA.storageScope })
+    verifyA.close()
+    // Uninstall cleanup purges plugin A's storage
+    expect(clearClientStorage(storage, bundleA.storageScope!)).toBeGreaterThan(0)
+    const afterPurge = await openPlugin(current, {
+      ...bundleA,
+      main: ";(async()=>{ const v = await figma.clientStorage.getAsync('token'); if (v !== undefined) throw new Error('not purged') })()",
+    }, { storage, storageScope: bundleA.storageScope })
+    afterPurge.close()
+  })
+
+  it('#2679 appendChild preserves local coordinates, read getters do not split undo history, and failed setters never poison commands[]', async () => {
+    const current = editor()
+    const before = current.state.doc
+    const run = await openPlugin(current, bundle('Atomic', `
+      const frame = figma.createFrame()
+      frame.name = 'HostFrame'
+      frame.x = 480
+      frame.y = 370
+      frame.resize(300, 200)
+      const child = figma.createRectangle()
+      child.name = 'LocalChild'
+      frame.appendChild(child)
+      // Reading computed geometry mid-turn must NOT flush or split undo history
+      const box = child.absoluteBoundingBox
+      if (child.x !== 0 || child.y !== 0) throw new Error('flung child to ' + child.x + ',' + child.y)
+      if (box.x !== 480 || box.y !== 370) throw new Error('wrong world box ' + JSON.stringify(box))
+      // Invalid setter inside try/catch must fail eagerly and NOT poison subsequent commands
+      let caught = false
+      try { child.opacity = 999 } catch (_e) { caught = true }
+      if (!caught) throw new Error('invalid opacity did not throw')
+      child.opacity = 0.5
+      // Reading reactions/children/styles/variables mid-turn must also not split undo
+      if (child.reactions.length !== 0) throw new Error('reactions')
+      if (frame.children.length !== 1) throw new Error('children')
+      if (figma.getLocalPaintStyles().length !== 0) throw new Error('styles')
+    `))
+    // Entire plugin execution with multiple reads + failed setter committed in 1 single undo step!
+    expect(run.flushes).toBe(1)
+    const child = named(current, 'LocalChild')!
+    expect(child.transform[4]).toBe(0)
+    expect(child.transform[5]).toBe(0)
+    expect(child.opacity).toBe(0.5)
+    current.undo()
+    expect(current.state.doc).toEqual(before)
+    expect(current.canUndo).toBe(false)
+    run.close()
+  })
+
+  it('#2679 512 KB fetch succeeds without __finishFetch crash, and response.json() + *Async APIs return rejected Promises (never throw synchronously)', async () => {
+    const current = editor()
+    const bigPayload = new Uint8Array(512 * 1024)
+    for (let i = 0; i < bigPayload.length; i++) bigPayload[i] = i & 0xff
+    const manifest = parsePluginManifest({
+      name: 'LargeFetch', id: 'large.fetch', api: '1.0.0', main: 'code.js',
+      networkAccess: { allowedDomains: ['https://api.example.test'] },
+    })
+    const run = await openPlugin(current, { manifest, ui: null, main: `
+      ;(async function () {
+        const res = await fetch('https://api.example.test/blob')
+        const ab = await res.arrayBuffer()
+        const u8 = new Uint8Array(ab)
+        if (u8.length !== 524288 || u8[0] !== 0 || u8[255] !== 255) throw new Error('bad 512KB payload ' + u8.length)
+
+        // response.json() on invalid JSON must reject asynchronously (not throw synchronously)
+        const badRes = await fetch('https://api.example.test/not-json')
+        let jsonRejected = false
+        let syncThrew = false
+        try {
+          const p = badRes.json()
+          if (!p || typeof p.then !== 'function') throw new Error('json() did not return a Promise')
+          await p.catch(function () { jsonRejected = true })
+        } catch (_e) { syncThrew = true }
+        if (syncThrew || !jsonRejected) throw new Error('response.json() threw synchronously or did not reject')
+
+        // *Async APIs must always return Promises and reject asynchronously on invalid arguments
+        async function mustRejectAsync(fn, label) {
+          let p
+          try { p = fn() } catch (e) { throw new Error(label + ' threw synchronously: ' + e) }
+          if (!p || typeof p.then !== 'function') throw new Error(label + ' did not return a Promise')
+          let rejected = false
+          await p.then(function () {}, function () { rejected = true })
+          if (!rejected) throw new Error(label + ' resolved instead of rejecting')
+        }
+        await mustRejectAsync(function () { return figma.importComponentByKeyAsync('missing') }, 'importComponentByKeyAsync')
+        await mustRejectAsync(function () { return figma.setCurrentPageAsync(null) }, 'setCurrentPageAsync')
+        const rect = figma.createRectangle()
+        await mustRejectAsync(function () { return rect.exportAsync({ format: 'NOPE' }) }, 'exportAsync')
+        // Valid *Async methods return Promises
+        const p1 = figma.loadAllPagesAsync()
+        const p2 = figma.getNodeByIdAsync(rect.id)
+        const p3 = figma.getStyleByIdAsync('nonexistent')
+        const p4 = figma.getLocalPaintStylesAsync()
+        const p5 = figma.getLocalTextStylesAsync()
+        const p6 = figma.getLocalEffectStylesAsync()
+        if ([p1, p2, p3, p4, p5, p6].some(function (p) { return !p || typeof p.then !== 'function' })) {
+          throw new Error('*Async did not return Promise')
+        }
+        await Promise.all([p1, p2, p3, p4, p5, p6])
+      })()
+    ` }, {
+      fetch: async url => {
+        if (url.endsWith('/blob')) return { status: 200, url, headers: { 'content-type': 'application/octet-stream' }, body: bigPayload }
+        return { status: 200, url, headers: { 'content-type': 'text/plain' }, body: new TextEncoder().encode('not-json{{{') }
+      },
+    })
+    run.close()
+  })
+
+  it('#2679 figma.ui.on supports multiple listeners alongside onmessage and round-trips large Uint8Array payloads', async () => {
+    const current = editor()
+    const posted: unknown[] = []
+    const run = await openPlugin(current, bundle('UiEvents', `
+      const seen = []
+      figma.showUI('<p>ui</p>')
+      figma.ui.onmessage = function (msg) { seen.push('onmessage:' + msg.kind + ':' + (msg.bytes ? msg.bytes.length : 0)) }
+      figma.ui.on('message', function (msg) { seen.push('on1:' + msg.kind) })
+      figma.ui.on('message', function (msg) {
+        seen.push('on2:' + msg.kind)
+        const out = new Uint8Array(80000)
+        out[0] = 7
+        out[79999] = 9
+        figma.ui.postMessage({ log: seen.join('|'), data: out })
+      })
+    `), { onPostMessage: msg => posted.push(msg) })
+    const inbound = new Uint8Array(70000)
+    inbound[0] = 42
+    await run.deliver({ kind: 'ping', bytes: inbound })
+    expect(posted).toHaveLength(1)
+    const reply = posted[0] as { log: string; data: Uint8Array }
+    expect(reply.log).toBe('onmessage:ping:70000|on1:ping|on2:ping')
+    expect(reply.data).toBeInstanceOf(Uint8Array)
+    expect(reply.data.length).toBe(80000)
+    expect(reply.data[0]).toBe(7)
+    expect(reply.data[79999]).toBe(9)
+    run.close()
+  })
+
+  it('#2679 Variables, Strokes, Gradients, LineNode, Rich Text, Util, Group/Union, WebP, and defaults match Figma spec', async () => {
+    const current = editor()
+    // Seed a Display P3 COLOR variable directly to verify readback does not turn black
+    const seeded = current.change('Seed P3 variable', doc => {
+      doc.schemaVersion = 3
+      doc.rasterProfile = 'figma'
+      doc.colorManagement = { documentSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 203 }
+      doc.designSystem = {
+        styles: {},
+        collections: { colP3: { name: 'P3', modes: ['Default'], defaultMode: 'Default' } },
+        variables: { varP3: { name: 'RedP3', collection: 'colP3', kind: 'color', values: { Default: 'color(display-p3 1 0 0 / 0.5)' } } },
+        activeModes: { colP3: 'Default' },
+        libraries: {},
+      }
+    })
+    expect(seeded.status).toBe('committed')
+    // Minimal lossless WebP (VP8L) 16x12 header: width-1=15 (0x000f), height-1=11 (0x000b)
+    // bits = (11 << 14) | 15 = 0x2c00f
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x16, 0x00, 0x00, 0x00,
+      0x57, 0x45, 0x42, 0x50,
+      0x56, 0x50, 0x38, 0x4c, 0x0a, 0x00, 0x00, 0x00,
+      0x2f, 0x0f, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ])
+    const run = await openPlugin(current, bundle('Compat', `
+      ;(async function () {
+        // 1. Variables: string collectionId, renameMode + old modeId, alpha COLOR, Display P3 readback
+        const col = figma.variables.createVariableCollection('Theme')
+        const origMode = col.defaultModeId
+        const colorVar = figma.variables.createVariable('Accent', col.id, 'COLOR')
+        col.renameMode(origMode, 'Light')
+        colorVar.setValueForMode(origMode, { r: 0.2, g: 0.4, b: 0.8, a: 0.4 })
+        const readBack = colorVar.valuesByMode['Light']
+        if (Math.abs(readBack.a - 0.4) > 0.02 || Math.abs(readBack.b - 0.8) > 0.02) {
+          throw new Error('alpha color variable lost: ' + JSON.stringify(readBack))
+        }
+        const p3 = figma.variables.getVariableById('varP3').valuesByMode['Default']
+        if (p3.r < 0.9 || Math.abs(p3.a - 0.5) > 0.02) throw new Error('Display P3 turned black: ' + JSON.stringify(p3))
+
+        // 2. Strokes: strokeWeight on strokeless node must NOT invent a black stroke; setting strokes preserves strokeWeight/dashPattern
+        const sNode = figma.createRectangle()
+        sNode.name = 'StrokeCheck'
+        sNode.strokeWeight = 5
+        sNode.dashPattern = [8, 4]
+        if (sNode.strokes.length !== 0) throw new Error('invented black stroke')
+        sNode.strokes = [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 } }]
+        if (sNode.strokeWeight !== 5 || sNode.dashPattern.join(',') !== '8,4') {
+          throw new Error('strokes reset weight/dash: ' + sNode.strokeWeight + ' / ' + sNode.dashPattern)
+        }
+
+        // 3. Gradients preserve stop alpha and gradientTransform
+        const gNode = figma.createRectangle()
+        gNode.name = 'GradCheck'
+        gNode.fills = [{
+          type: 'GRADIENT_LINEAR',
+          gradientTransform: [[0, 1, 0], [-1, 0, 1]],
+          gradientStops: [
+            { position: 0, color: { r: 1, g: 0, b: 0, a: 0.25 } },
+            { position: 1, color: { r: 0, g: 0, b: 1, a: 0.75 } },
+          ],
+        }]
+        const gf = gNode.fills[0]
+        if (Math.abs(gf.gradientStops[0].color.a - 0.25) > 0.02) throw new Error('grad alpha lost: ' + JSON.stringify(gf.gradientStops[0]))
+        if (Math.abs(gf.gradientTransform[0][1] - 1) > 0.02) throw new Error('grad transform lost: ' + JSON.stringify(gf.gradientTransform))
+
+        // 4. LineNode resize(200, 0) succeeds and reports height 0
+        const line = figma.createLine()
+        line.resize(200, 0)
+        if (line.width !== 200 || line.height !== 0) throw new Error('line size ' + line.width + 'x' + line.height)
+
+        // 5. Rich text: insertCharacters BEFORE mid-run, textDecoration NONE preserves runs, textCase TITLE, lineHeight AUTO
+        const text = figma.createText()
+        text.characters = 'Hello World'
+        text.setRangeFontSize(0, 11, 24)
+        text.setRangeTextDecoration(0, 5, 'UNDERLINE')
+        text.insertCharacters(3, 'X', 'BEFORE')
+        if (text.getRangeFontSize(3, 4) !== 24) throw new Error('insertCharacters BEFORE dropped mid-run fontSize')
+        text.textDecoration = 'NONE'
+        if (text.getRangeFontSize(0, 1) !== 24) throw new Error('textDecoration NONE wiped fontSize runs')
+        text.textCase = 'TITLE'
+        if (text.textCase !== 'TITLE') throw new Error('textCase TITLE failed: ' + text.textCase)
+        text.lineHeight = { unit: 'AUTO' }
+        if (text.lineHeight.unit !== 'AUTO') throw new Error('lineHeight AUTO failed: ' + JSON.stringify(text.lineHeight))
+
+        // 6. figma.util.rgb / rgba / solidPaint Figma signatures
+        const rgb = figma.util.rgb('#ff8000')
+        if (Math.abs(rgb.r - 1) > 0.01 || Math.abs(rgb.g - 128 / 255) > 0.02) throw new Error('util.rgb hex failed')
+        const rgba = figma.util.rgba('rgba(0, 255, 0, 0.5)')
+        if (Math.abs(rgba.g - 1) > 0.01 || Math.abs(rgba.a - 0.5) > 0.02) throw new Error('util.rgba failed')
+        const sp = figma.util.solidPaint('#0000ff', { opacity: 0.3 })
+        if (sp.type !== 'SOLID' || Math.abs(sp.color.b - 1) > 0.01 || sp.opacity !== 0.3) throw new Error('util.solidPaint failed')
+
+        // 7. Default minWidth null and fillStyleId ''
+        const fresh = figma.createRectangle()
+        if (fresh.minWidth !== null || fresh.maxWidth !== null || fresh.minHeight !== null || fresh.maxHeight !== null) {
+          throw new Error('sizing defaults not null')
+        }
+        if (fresh.fillStyleId !== '' || fresh.strokeStyleId !== '' || fresh.effectStyleId !== '') {
+          throw new Error('styleId defaults not empty string')
+        }
+
+        // 8. figma.group and figma.union honor parent and index
+        const targetFrame = figma.createFrame()
+        targetFrame.name = 'TargetFrame'
+        const existing = figma.createRectangle()
+        existing.name = 'Existing'
+        targetFrame.appendChild(existing)
+        const gA = figma.createRectangle()
+        const gB = figma.createRectangle()
+        const grp = figma.group([gA, gB], targetFrame, 0)
+        if (grp.parent.id !== targetFrame.id || targetFrame.children[0].id !== grp.id) {
+          throw new Error('figma.group ignored parent/index')
+        }
+        const uA = figma.createRectangle()
+        uA.fills = [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 } }]
+        const uB = figma.createRectangle()
+        uB.x = 20
+        uB.fills = [{ type: 'SOLID', color: { r: 0, g: 0, b: 1 } }]
+        const uni = figma.union([uA, uB], targetFrame, 0)
+        if (uni.parent.id !== targetFrame.id || targetFrame.children[0].id !== uni.id) {
+          throw new Error('figma.union ignored parent/index')
+        }
+
+        // 9. WebP getSizeAsync
+        const webpImg = figma.createImage(new Uint8Array(${JSON.stringify([...webp])}))
+        const sz = await webpImg.getSizeAsync()
+        if (sz.width !== 16 || sz.height !== 12) throw new Error('WebP size wrong: ' + JSON.stringify(sz))
+      })()
+    `))
+    run.close()
+  })
+
+  it('#2679 Sketch compat: top-level Group reports type Group, style.shadows has getter + preserves blur, and require("toString") throws cleanly', async () => {
+    const current = editor()
+    const sketchBundle = buildSketchPluginBundle(
+      {
+        name: 'Sketch Compat',
+        identifier: 'com.example.sketch.compat',
+        commands: [{ name: 'Run', identifier: 'run', script: 'main.js', handler: 'onRun' }],
+      },
+      new Map([
+        ['main.js', `
+          const dom = require('sketch/dom')
+          module.exports = function onRun() {
+            // 1. require('toString') must NOT leak Object.prototype.toString
+            let requireFailed = false
+            try { require('toString') } catch (_e) { requireFailed = true }
+            if (!requireFailed) throw new Error('require(toString) leaked prototype')
+
+            // 2. Top-level Group reports type 'Group', NOT 'Artboard'
+            const g = new dom.Group({ name: 'TopGroup', frame: { x: 10, y: 10, width: 100, height: 100 } })
+            if (g.type !== 'Group') throw new Error('Top-level Group reported ' + g.type)
+
+            // 3. Child inside offset Artboard keeps local coordinates
+            const ab = new dom.Artboard({ name: 'Board', frame: { x: 480, y: 370, width: 400, height: 300 } })
+            const rect = new dom.ShapePath({ name: 'Child', parent: ab, frame: { x: 12, y: 16, width: 40, height: 40 } })
+            if (rect.frame.x !== 12 || rect.frame.y !== 16) throw new Error('Sketch child flung: ' + JSON.stringify(rect.frame))
+
+            // 4. style.shadows getter works and setting style.shadows preserves non-DROP_SHADOW effects (blur)
+            rect._figmaNode.effects = [{ type: 'LAYER_BLUR', visible: true, radius: 6 }]
+            rect.style.shadows = [{ color: '#00000080', x: 1, y: 2, blur: 5, spread: 0 }]
+            const shadows = rect.style.shadows
+            if (!Array.isArray(shadows) || shadows.length !== 1 || shadows[0].blur !== 5) {
+              throw new Error('style.shadows getter failed: ' + JSON.stringify(shadows))
+            }
+            const effects = rect._figmaNode.effects
+            if (!effects.some(function (e) { return e.type === 'LAYER_BLUR' })) {
+              throw new Error('style.shadows wiped LAYER_BLUR')
+            }
+          }
+        `],
+      ]),
+    )
+    const run = await openPlugin(current, sketchBundle)
+    run.close()
   })
 })

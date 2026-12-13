@@ -1,4 +1,5 @@
 import { PluginApiError } from './errors'
+import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
@@ -46,7 +47,11 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
       remaining -= file.size
       sketchFiles.set(rel, await file.text())
     }
-    return buildSketchPluginBundle(rawManifest, sketchFiles)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles)
+    const fp = imageContentId(new TextEncoder().encode(
+      [manifestRelPath, ...[...sketchFiles.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v])].join('\0'),
+    ))
+    return { ...sketchBundle, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
   }
   const manifest = parsePluginManifest(rawManifest)
   const read = async (path: string, limit: number) => {
@@ -73,5 +78,9 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
     remaining -= assertPluginSource(source, uiPath, remaining)
     sources.set(path, source)
   }
-  return pluginBundleFromSources(manifest, sources)
+  const built = pluginBundleFromSources(manifest, sources)
+  const fp = imageContentId(new TextEncoder().encode(
+    [manifestRelPath, ...[...sources.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v])].join('\0'),
+  ))
+  return { ...built, storageScope: `folder:${fp}:${manifest.id}` }
 }

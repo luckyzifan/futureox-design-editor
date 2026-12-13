@@ -5,6 +5,7 @@ import { desktopText } from './native-locale.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
+import { createPluginRuntimeNetwork } from './plugin-ui-network.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 import { record } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
@@ -16,6 +17,7 @@ function publicDeclaredPlugin(plugin) {
     name: plugin.name,
     displayName: plugin.displayName,
     manifestText: plugin.manifestText,
+    ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
   }
 }
 
@@ -44,6 +46,7 @@ export function createDesktopPluginHost({
   let pluginScan = null
   let pluginCatalogWatcher = null
   let pendingPluginLaunch = null
+  const pluginRuntimeNetwork = createPluginRuntimeNetwork()
 
   function pluginDirectoryHost() {
     if (!pluginDirectories) pluginDirectories = createPluginDirectoryHost()
@@ -52,6 +55,7 @@ export function createDesktopPluginHost({
 
   const pluginStorage = createPluginStorageHost({
     folderScope: grant => pluginDirectoryHost().storageScope(grant),
+    registryPath: () => path.join(app.getPath('userData'), 'plugin-storage-scopes.json'),
     request: async (method, params, bytes, assertCurrent) => {
       const backend = getBackend()
       if (bytes < SQLITE_OFFTHREAD_BYTES) return backend.request(method, params)
@@ -76,8 +80,10 @@ export function createDesktopPluginHost({
       })
       const watchFolders = new Set()
       let scanned
+      let scanOk = false
       try {
         scanned = await scanDeclaredPlugins(path.join(profile, 'plugins'), { watchFolders })
+        scanOk = true
       } catch {
         scanned = { plugins: [], skipped: 0, truncated: false }
         console.warn('Local plugin scan skipped')
@@ -86,6 +92,12 @@ export function createDesktopPluginHost({
       const next = pluginDirectoryHost().enableDeclared(scanned.plugins)
       const changed = next.length !== localPlugins.length || next.some((plugin, index) => plugin.grant !== localPlugins[index]?.grant)
       localPlugins = next
+      if (scanOk) {
+        const activeScopes = next.map(plugin => {
+          try { return pluginDirectoryHost().storageScope(plugin.grant) } catch { return null }
+        }).filter(Boolean)
+        void pluginStorage.reconcileDeclaredScopes(activeScopes).catch(() => {})
+      }
       if (changed) {
         rebuildApplicationMenu()
         console.log(`LOCAL_PLUGINS_ENABLED ${localPlugins.length}${scanned.skipped ? ` skipped ${scanned.skipped}` : ''}${scanned.truncated ? ' truncated' : ''}`)
@@ -116,6 +128,15 @@ export function createDesktopPluginHost({
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
     return { status: 'ok', ...await pluginDirectoryHost().take(selected.filePaths[0]) }
   }, false)
+  register('plugins-pick-archive', async () => {
+    const selected = await dialog.showOpenDialog({
+      title: desktopText[getInterfaceLocale()].openPlugin,
+      properties: ['openFile'],
+      filters: [{ name: 'Plugins', extensions: ['zip', 'figma', 'sketchplugin'] }],
+    })
+    if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
+    return { status: 'ok', ...await pluginDirectoryHost().takeArchive(selected.filePaths[0]) }
+  }, false)
   register('plugins-list', async value => {
     if (value !== undefined) throw new Error('Unexpected arguments')
     await loadDeclaredPlugins()
@@ -141,9 +162,32 @@ export function createDesktopPluginHost({
     pluginStorage.end(record(value, ['token']).token)
     return { status: 'ok' }
   }, false)
+  register('plugins-fetch', async value => {
+    record(value, ['grant', 'url', 'method', 'headers', 'body'])
+    const allowedDomains = value.grant !== undefined
+      ? pluginDirectoryHost().allowedDomains(value.grant)
+      : []
+    const response = await pluginRuntimeNetwork.fetch(value, allowedDomains)
+    return { status: 'ok', response }
+  }, false)
   register('plugins-ui-open', async value => {
-    record(value, ['html', 'width', 'height', 'title', 'allowedDomains'])
-    await pluginUiHost().open({ ...value, parent: getWindow() })
+    // Host-owned policy: never accept caller-supplied allowedDomains. Derive strictly from grant manifest.
+    record(value, ['html', 'width', 'height', 'title', 'visible', 'grant'])
+    if (value.visible !== undefined && typeof value.visible !== 'boolean') {
+      throw new Error('Plugin UI visibility must be boolean')
+    }
+    const allowedDomains = value.grant !== undefined
+      ? pluginDirectoryHost().allowedDomains(value.grant)
+      : []
+    await pluginUiHost().open({
+      html: value.html,
+      width: value.width,
+      height: value.height,
+      title: value.title,
+      visible: value.visible,
+      parent: getWindow(),
+      allowedDomains,
+    })
     return { status: 'ok' }
   }, false)
   register('plugins-ui-post', async value => {
