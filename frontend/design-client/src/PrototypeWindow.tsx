@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ErrorBoundary } from './ErrorBoundary'
 import { interfacePreference } from './interface-preference'
-import { initializePicking, prepareDocumentJsonForEditing } from './kernel/picking'
+import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kernel/picking'
 import type { DesignDocument } from './model'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { PrototypeWindowState, PrototypeWindowBridge } from './prototype-window-contract'
@@ -52,7 +52,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       if (waiting) return
       waiting = true
       try {
-        await initializePicking()
+        await ensureKernelLayoutEngine()
         while (dirty && mounted) {
           dirty = false
           try {

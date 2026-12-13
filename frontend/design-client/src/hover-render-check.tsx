@@ -3,13 +3,13 @@ import { createRoot } from 'react-dom/client'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { blank, node, paint } from './model'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import './styles.css'
 
 const output = document.querySelector('#results')!
 const frame = () => new Promise(requestAnimationFrame)
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const doc = blank('hover regression'), shape = node('rectangle', 40, 40, 500, 400)
   shape.fills = [paint('#4477dd')]; doc.nodes[shape.id] = shape; doc.pages[0].children = [shape.id]
   const editor = new Editor(doc)

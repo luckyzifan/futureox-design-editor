@@ -1,5 +1,5 @@
 import { KernelClient, type KernelOptions } from '../client'
-import { initializePicking } from '../picking'
+import { ensureKernelLayoutEngine } from '../picking'
 import { largeScene, deepScene, copiedScene, rampScene } from '../../stress-fixtures'
 import { blank, node, paint } from '../../model'
 import { exportImage } from '../../export'
@@ -10,7 +10,7 @@ run.onclick=async()=>{
  run.disabled=true;results.replaceChildren();const records:unknown[]=[];let failures=0
  const record=(name:string,data:object)=>{records.push({name,...data});const s=document.createElement('section'),h=document.createElement('h2'),p=document.createElement('pre');h.textContent=name;p.textContent=JSON.stringify(data,null,2);s.append(h,p);results.append(s)}
  try{
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const large=largeScene(),deep=deepScene(),copies=[copiedScene(large),copiedScene(deep)]
   for(const backend of ['cpu','webgpu','webgl2'] as const){
    const client=new KernelClient()

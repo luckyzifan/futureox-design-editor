@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { KernelSurface } from './Surface'
-import { initializePicking } from './picking'
+import { ensureKernelLayoutEngine } from './picking'
 import { scene, unionBounds } from '../geometry'
 import type { DesignDocument } from '../model'
 import '../styles.css'
@@ -18,7 +18,7 @@ const publish = () => {
 }
 const frame = () => new Promise<number>(requestAnimationFrame)
 try {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const response = await fetch('/__render_fixture')
   if (!response.ok) throw Error('Real document fixture required')
   const input = await response.json(),

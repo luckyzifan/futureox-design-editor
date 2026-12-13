@@ -9,7 +9,7 @@ import type { DesktopBridge } from './desktop'
 import type { DocumentPreparationRequest } from './document-preparation-worker-client'
 import { producerIdentityFields } from '../../design-desktop/src/render-diagnostic-identity.mjs'
 vi.mock('../../design-desktop/src/render-diagnostic-identity.mjs', () => ({ producerIdentityFields: vi.fn(() => ({ producerIdentityStatus: 2, producerBuildMode: 1, producerSourceSha256: 'a'.repeat(64), producerWasmInputSha256: 'b'.repeat(64) })) }))
-vi.mock('./kernel/picking', () => ({ warmPreparedComponents: vi.fn(), activateDocumentFonts: vi.fn(), pickingPreparationResources: vi.fn(() => ({ wasmSha256: 'b'.repeat(64), fontSha256: 'c'.repeat(64), bundled: true })),
+vi.mock('./kernel/picking', () => ({ ensureKernelLayoutEngine: vi.fn(async () => {}), warmPreparedComponents: vi.fn(), activateDocumentFonts: vi.fn(), pickingPreparationResources: vi.fn(() => ({ wasmSha256: 'b'.repeat(64), fontSha256: 'c'.repeat(64), bundled: true })),
   prepareDocumentForEditing: vi.fn((value: unknown, capture: (json: string) => void) => { const json = JSON.stringify(value); capture?.(json); return JSON.parse(json) }),
   prepareDocumentJsonForEditing: vi.fn((source: string, capture: (json: string) => void) => { const doc = JSON.parse(source); capture?.(JSON.stringify(doc)); return doc }) }))
 vi.mock('./editor-action-route', () => ({ beginEditorAction: () => ({ result() {}, finish() {} }) }))

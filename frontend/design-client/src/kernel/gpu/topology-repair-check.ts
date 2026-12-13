@@ -1,5 +1,5 @@
 // Owned validation page: actual production kernels/drivers, no GPU mocks.
-import {initializePicking} from '../picking'
+import {ensureKernelLayoutEngine} from '../picking'
 import {VectorEngine} from '../../generated/design-kernel/design_kernel'
 import {createGpu} from './factory'
 import {decodeScenePacket} from './scene-packet'
@@ -13,7 +13,7 @@ function fixture(count:number,kind:string,width=48,height=32){return {schemaVers
  stops:Array.from({length:count},(_,i)=>({offset:i===18&&count>32?17/(count-1):i/(count-1),color:`color(srgb-linear ${i%3===0?2.25:-.125} ${i%5/4} ${i%7/6} / ${.25+(i%4)/4})`}))}]}}}}
 const compare=(a:Float32Array,b:Float32Array)=>{if(a.length!==b.length)throw Error('Pixel extent mismatch');const x=new Uint32Array(a.buffer,a.byteOffset,a.length),y=new Uint32Array(b.buffer,b.byteOffset,b.length);let mismatches=0;for(let i=0;i<x.length;i++)mismatches+=Number(x[i]!==y[i]);return{words:x.length,mismatches}}
 try{
- report.runtime=await renderRuntimeEvidence();await initializePicking()
+ report.runtime=await renderRuntimeEvidence();await ensureKernelLayoutEngine()
  for(const backend of ['webgpu','webgl2'] as const){
   const gpu=await createGpu(backend,true,false,color,undefined,false,true)
   try{for(const kind of ['linear','radial'])for(const count of [32,36,64]){

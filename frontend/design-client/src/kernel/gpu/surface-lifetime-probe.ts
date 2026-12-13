@@ -1,12 +1,12 @@
 /** Real production pipelines and RGBA32F stores, including gradual underflow. */
 import { WebGpuDriver } from './webgpu'
 import { parameters, rect, type GpuNode, type GpuScene, type Texture } from './types'
-import { initializePicking } from '../picking'
+import { ensureKernelLayoutEngine } from '../picking'
 import { effect } from '../../model'
 import { rational_tent_kernel_rgba, certified_tent_kernel_rgba } from '../../generated/design-kernel/design_kernel'
 
 export async function checkSurfaceLifetime() {
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const driver = await WebGpuDriver.create(true, false, false)
   const r = rect(-13, 29, 64, 2), checks: {name: string; words: number; failures: number}[] = []
   const node: GpuNode = {id:'probe',rect:r,size:[r.w,r.h],matrix:[1,0,0,1,0,0],inverse:[1,0,0,1,0,0],

@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import { KernelClient } from './kernel/client'
 import { animationFixture } from './animation-fixture'
 import { Editor } from './engine'
@@ -9,7 +9,7 @@ import { Layers } from './Layers'
 import { Inspector } from './Inspector'
 import { AnimationPanel } from './AnimationPanel'
 import './styles.css'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const { doc, clipId, orbId } = animationFixture(),
   editor = new Editor(doc)
 editor.select([orbId])

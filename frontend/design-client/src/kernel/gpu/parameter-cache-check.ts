@@ -1,12 +1,12 @@
 import { blank,node,paint } from '../../model'
 import { KernelClient } from '../client'
-import { initializePicking } from '../picking'
+import { ensureKernelLayoutEngine } from '../picking'
 const output=document.querySelector('#results')!
 const report:{status:string;cases:unknown[];error?:string}={status:'running',cases:[]}
 const publish=()=>{output.textContent=JSON.stringify(report,null,2);void fetch('/__render_report',{method:'POST',body:JSON.stringify(report)})}
 const different=(a:Uint8Array,b:Uint8Array)=>a.length!==b.length?Infinity:a.reduce((n,v,i)=>n+Number(v!==b[i]),0)
 try{
-  await initializePicking()
+  await ensureKernelLayoutEngine()
   const image=document.createElement('canvas');image.width=image.height=4
   const bytes=Uint8ClampedArray.from({length:64},(_,i)=>i%4===3?173:(i*47)%256)
   image.getContext('2d')!.putImageData(new ImageData(bytes,4,4),0,0)

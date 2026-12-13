@@ -4,10 +4,10 @@ import { Editor } from './engine'
 import { Canvas } from './Canvas'
 import { Layers } from './Layers'
 import { Inspector } from './Inspector'
-import { initializePicking } from './kernel/picking'
+import { ensureKernelLayoutEngine } from './kernel/picking'
 import { freehandFixture } from './freehand-fixtures'
 import './styles.css'
-await initializePicking()
+await ensureKernelLayoutEngine()
 const editor = new Editor(freehandFixture())
 editor.set({ tool: 'pencil', view: { x: 20, y: 35, zoom: 1 }, grid: false })
 function Harness() {
