@@ -1,11 +1,53 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { lookup as systemLookup } from 'node:dns/promises'
 import { mkdir, open, unlink } from 'node:fs/promises'
+import { BlockList, isIP } from 'node:net'
 import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { record } from './security.mjs'
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
 const positive = value => Number.isSafeInteger(value) && value > 0
+const restrictedAddresses = new BlockList()
+for (const [address, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
+]) restrictedAddresses.addSubnet(address, prefix, 'ipv4')
+for (const [address, prefix] of [
+  ['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
+  ['100::', 64], ['2001::', 32], ['2001:2::', 48], ['2001:db8::', 32], ['2002::', 16],
+  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+]) restrictedAddresses.addSubnet(address, prefix, 'ipv6')
+
+function isRestrictedIp(address) {
+  const family = isIP(address)
+  if (family === 4) return restrictedAddresses.check(address, 'ipv4')
+  if (family === 6) return restrictedAddresses.check(address, 'ipv6')
+  return false
+}
+
+function isExplicitLoopbackHost(hostname) {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+}
+
+function isRestrictedHostname(hostname) {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!normalized) return true
+  if (isIP(normalized)) return isRestrictedIp(normalized)
+  if (
+    normalized === 'localhost' ||
+    normalized.endsWith('.localhost') ||
+    normalized.endsWith('.local') ||
+    normalized.endsWith('.internal') ||
+    normalized === 'metadata' ||
+    normalized === 'metadata.goog' ||
+    !normalized.includes('.')
+  ) {
+    return true
+  }
+  return false
+}
 const cloudEnglish = {
   '云端请求标识无效': 'The cloud request id is invalid.',
   '请输入协作服务地址': 'Enter the collaboration service address.',
@@ -40,15 +82,30 @@ function identifier(value) {
   return value
 }
 
-export function cloudBaseUrl(value) {
+export function cloudBaseUrl(value, { allowInsecureLoopback = false } = {}) {
   if (typeof value !== 'string' || value.length > 1024) throw failure('请输入协作服务地址')
   let url
   try { url = new URL(value.trim()) } catch { throw failure('协作服务地址无效') }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  const host = url.hostname.toLowerCase()
+  const loopback = isExplicitLoopbackHost(host)
   const pathname = url.pathname.replace(/\/$/, '')
-  if (url.username || url.password || (pathname && !/^(?:\/[A-Za-z0-9_-]+)+$/.test(pathname)) || url.search || url.hash ||
-      (url.protocol !== 'https:' && !(local && url.protocol === 'http:')))
+  if (url.username || url.password || (pathname && !/^(?:\/[A-Za-z0-9_-]+)+$/.test(pathname)) || url.search || url.hash) {
     throw failure('请输入 HTTPS 协作服务地址。本机测试可使用 HTTP 回环地址。')
+  }
+  if (url.protocol === 'http:') {
+    if (!allowInsecureLoopback || !loopback) {
+      throw failure('请输入 HTTPS 协作服务地址。本机测试可使用 HTTP 回环地址。')
+    }
+    return url.origin + pathname
+  }
+  if (url.protocol !== 'https:') {
+    throw failure('请输入 HTTPS 协作服务地址。本机测试可使用 HTTP 回环地址。')
+  }
+  if (loopback) {
+    if (!allowInsecureLoopback) throw failure('协作服务地址无效')
+    return url.origin + pathname
+  }
+  if (isRestrictedHostname(host)) throw failure('协作服务地址无效')
   return url.origin + pathname
 }
 
@@ -146,12 +203,34 @@ async function readResponse(response, limit) {
 /** Cloud authorization lives in the main process. The renderer can use the
  * configured workspace API through a revocable handle. */
 export function createCloudCollaboration({ root, safeStorage, documentLimit, findLocalMutation,
-  fetchImpl = globalThis.fetch, platform = process.platform }) {
+  fetchImpl = globalThis.fetch, lookupImpl, allowInsecureLoopback = false, platform = process.platform }) {
   const directory = () => path.join(root(), 'collaboration-v1')
   const settingsFile = () => path.join(directory(), 'settings.json')
   const cursorFile = (connection, id) => path.join(directory(), connection.scope, identifier(id) + '.json')
+  const resolveLookup = lookupImpl ?? (fetchImpl === globalThis.fetch ? systemLookup : undefined)
   const calls = new Map()
   let settings, connection, loading, tail = Promise.resolve()
+
+  async function assertSafeOutboundUrl(baseUrl) {
+    const validated = cloudBaseUrl(baseUrl, { allowInsecureLoopback })
+    const url = new URL(validated)
+    const host = url.hostname.toLowerCase()
+    if (allowInsecureLoopback && isExplicitLoopbackHost(host)) return validated
+    const bareHost = host.replace(/^\[|\]$/g, '').replace(/\.$/, '')
+    if (isIP(bareHost)) {
+      if (isRestrictedIp(bareHost)) throw failure('协作服务地址无效')
+      return validated
+    }
+    if (resolveLookup) {
+      let addresses
+      try { addresses = await resolveLookup(bareHost, { all: true, verbatim: true }) }
+      catch { throw failure('协作服务暂时不可达，本机编辑可继续', 'CLOUD_NETWORK') }
+      if (!Array.isArray(addresses) || !addresses.length || addresses.some(entry => !entry?.address || isRestrictedIp(entry.address))) {
+        throw failure('协作服务地址无效')
+      }
+    }
+    return validated
+  }
 
   function queue(work) {
     const task = tail.then(work, work)
@@ -180,12 +259,30 @@ export function createCloudCollaboration({ root, safeStorage, documentLimit, fin
   async function initialize() {
     if (settings) return
     loading ??= (async () => {
-      const stored = await readJson(settingsFile(), 16 * 1024)
-      if (!stored) { settings = { enabled: false }; return }
-      if (stored.version !== 1 || typeof stored.enabled !== 'boolean') throw failure('云端设置文件无效')
-      settings = { enabled: stored.enabled, baseUrl: stored.baseUrl ? cloudBaseUrl(stored.baseUrl) : undefined,
-        secret: typeof stored.secret === 'string' ? stored.secret : undefined }
-      if (settings.enabled && settings.baseUrl) activate(settings.baseUrl, decrypt(settings))
+      try {
+        const stored = await readJson(settingsFile(), 16 * 1024)
+        if (!stored) { settings = { enabled: false }; return }
+        if (stored.version !== 1 || typeof stored.enabled !== 'boolean') {
+          settings = { enabled: false }
+          return
+        }
+        let baseUrl
+        if (stored.baseUrl) {
+          try { baseUrl = cloudBaseUrl(stored.baseUrl, { allowInsecureLoopback }) }
+          catch {
+            settings = { enabled: false }
+            return
+          }
+        }
+        const secret = stored.enabled && typeof stored.secret === 'string' ? stored.secret : undefined
+        settings = { enabled: stored.enabled, baseUrl, secret }
+        if (settings.enabled && settings.baseUrl) activate(settings.baseUrl, decrypt(settings))
+      } catch {
+        // Corrupt or unreadable settings fail closed without locking Settings
+        // out of disabling or overwriting configuration.
+        settings = { enabled: false }
+        activate(undefined, undefined)
+      }
     })().finally(() => { loading = undefined })
     await loading
   }
@@ -201,9 +298,11 @@ export function createCloudCollaboration({ root, safeStorage, documentLimit, fin
   }
 
   async function send(owner, method, target, body, signal) {
+    const safeBaseUrl = await assertSafeOutboundUrl(owner.baseUrl)
+    const validatedTarget = route(method, target)
     let response
     try {
-      response = await fetchImpl(owner.baseUrl + '/api/design' + route(method, target), {
+      response = await fetchImpl(safeBaseUrl + '/api/design' + validatedTarget, {
         method, body, signal, redirect: 'error', cache: 'no-store',
         headers: { Authorization: 'Bearer ' + owner.token, 'Content-Type': 'application/json' },
       })
@@ -230,13 +329,14 @@ export function createCloudCollaboration({ root, safeStorage, documentLimit, fin
         const value = record(input, ['enabled', 'baseUrl', 'token'])
         if (typeof value.enabled !== 'boolean') throw failure('云端设置无效')
         if (!value.enabled) {
-          const next = { ...settings, enabled: false }
+          // Always clear persisted token ciphertext when disabling collaboration.
+          const next = { enabled: false, baseUrl: settings.baseUrl }
           await writeJson(settingsFile(), { version: 1, ...next })
           settings = next
           activate(undefined, undefined)
           return status()
         }
-        const baseUrl = cloudBaseUrl(value.baseUrl)
+        const baseUrl = cloudBaseUrl(value.baseUrl, { allowInsecureLoopback })
         const token = value.token?.trim() ? credential(value.token.trim())
           : baseUrl === settings.baseUrl ? (connection?.token ?? decrypt(settings)) : undefined
         if (!token) throw failure('请输入工作区访问令牌')
@@ -278,9 +378,22 @@ export function createCloudCollaboration({ root, safeStorage, documentLimit, fin
         await initialize()
         const value = record(input, ['handle', 'id'])
         const filename = cursorFile(authorize(value.handle), value.id)
-        const stored = await readJson(filename, 2048)
+        let stored
+        try {
+          stored = await readJson(filename, 2048)
+        } catch {
+          // Recover cleanly from corrupt cursor files so restore/sync/adopt do not loop or lock out.
+          await unlink(filename).catch(() => {})
+          return { status: 'ok', cursor: null }
+        }
         if (!stored) return { status: 'ok', cursor: null }
-        let cursor = checkpoint(stored)
+        let cursor
+        try {
+          cursor = checkpoint(stored)
+        } catch {
+          await unlink(filename).catch(() => {})
+          return { status: 'ok', cursor: null }
+        }
         if (cursor.applying && await findLocalMutation(value.id, cursor.applying.mutationId)) {
           cursor = { revision: cursor.applying.revision }
           await writeJson(filename, cursor)

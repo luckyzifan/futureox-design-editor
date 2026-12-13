@@ -35,6 +35,13 @@ function saveLocalReview(editor: Editor, text: string): boolean {
       })
     })
     if (result.status === 'rejected') return false
+    const prefs = interfacePreference.getSnapshot()
+    if (draft.kind === 'comment') {
+      if (prefs.uiMode === 'sketch' && !prefs.sketchComments) interfacePreference.set({ sketchComments: true })
+      else if (prefs.uiMode !== 'sketch' && !prefs.figmaComments) interfacePreference.set({ figmaComments: true })
+    } else if (draft.kind === 'annotation' && prefs.uiMode !== 'sketch' && !prefs.figmaAnnotations) {
+      interfacePreference.set({ figmaAnnotations: true })
+    }
     editor.set({ commentDraft: undefined, commentSelection: id })
     return true
   }

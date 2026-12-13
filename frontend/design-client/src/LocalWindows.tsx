@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Users } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
+import { sanitizeCursorChatText } from './CursorChat'
 import type { Editor } from './engine'
 import type { DesktopSession } from './desktop-session'
 import { desktopBridge, type LocalCursorChat, type LocalPeer, type WorkspaceDocument } from './desktop'
@@ -19,9 +20,31 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
     [multiWindowActive, setMultiWindowActive] = useState(false)
   const [cursorChats, setCursorChats] = useState(() => new Map<string, LocalCursorChat>())
   const chat = desktopBridge()?.cursorChat
-  const postCursorChat = useCallback((text: string) => {
+  const syncedViewRef = useRef<{ documentId: string; pageId: string } | null>(null)
+  const syncViewRef = useRef<((force?: boolean) => Promise<void>) | null>(null)
+  const postSeqRef = useRef(0)
+  const postCursorChat = useCallback((rawText: string) => {
+    if (!chat) return
+    const text = sanitizeCursorChatText(rawText)
+    const seq = ++postSeqRef.current
     const { doc, page } = editor.state
-    void chat?.post({ text, documentId: doc.id, pageId: page }).catch(() => {})
+    const documentId = doc.id
+    const pageId = page
+    const isCurrent = () =>
+      postSeqRef.current === seq && editor.state.doc.id === documentId && editor.state.page === pageId
+    void (async () => {
+      const synced = syncedViewRef.current
+      if (syncViewRef.current && (!synced || synced.documentId !== documentId || synced.pageId !== pageId)) {
+        await syncViewRef.current()
+        if (!isCurrent()) return
+      }
+      const outcome = await chat.post({ text, documentId, pageId })
+      if (outcome?.status === 'cancelled' && syncViewRef.current && isCurrent()) {
+        await syncViewRef.current(true)
+        if (!isCurrent()) return
+        await chat.post({ text, documentId, pageId })
+      }
+    })().catch(() => {})
   }, [chat, editor])
   useEffect(() => {
     setCursorChats(previous => previous.size ? new Map() : previous)
@@ -74,16 +97,26 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
   }, [])
   useEffect(() => {
     const bridge = desktopBridge()?.live
-    if (!ready || !session || !bridge) return
+    if (!ready || !session || !bridge) {
+      syncedViewRef.current = null
+      syncViewRef.current = null
+      return
+    }
     let stopped = false,
       timer: ReturnType<typeof setTimeout> | undefined,
       viewHash = '',
-      heads: WorkspaceDocument[] = []
+      heads: WorkspaceDocument[] = [],
+      inFlight: Promise<void> | null = null,
+      inFlightView: { documentId: string; pageId: string } | null = null,
+      rerun = false,
+      lastDocId = editor.state.doc.id,
+      lastPageId = editor.state.page
     const tick = async () => {
       try {
         const s = editor.state,
           canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]'),
           presented = document.querySelector<HTMLElement>('.kernel-presentation')
+        inFlightView = { documentId: s.doc.id, pageId: s.page }
         let camera = presented
           ? {
               x: Number(presented.dataset.cameraX),
@@ -114,6 +147,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         if (stopped) return
         if (result.status !== 'ok')
           throw new Error(result.status === 'cancelled' ? '本机联动已取消' : result.message)
+        syncedViewRef.current = { documentId: s.doc.id, pageId: s.page }
         viewHash = result.viewHash
         if (result.documents) heads = result.documents
         if (editor.state.doc.id !== s.doc.id) return
@@ -139,13 +173,56 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
           setError(cleanCaughtError(e))
           viewHash = ''
         }
-      } finally {
-        if (!stopped) timer = setTimeout(tick, document.hasFocus() ? 1000 : 3000)
       }
     }
-    void tick()
+    const triggerSync = (force = false): Promise<void> => {
+      if (stopped) return Promise.resolve()
+      clearTimeout(timer)
+      timer = undefined
+      const currentDocId = editor.state.doc.id
+      const currentPageId = editor.state.page
+      if (inFlight) {
+        if (!force && inFlightView?.documentId === currentDocId && inFlightView?.pageId === currentPageId) {
+          return inFlight
+        }
+        rerun = true
+        return inFlight.then(() => {
+          if (stopped) return
+          const synced = syncedViewRef.current
+          if (!force && synced?.documentId === editor.state.doc.id && synced?.pageId === editor.state.page) return
+          return triggerSync(false)
+        })
+      }
+      const run = tick().finally(() => {
+        inFlight = null
+        inFlightView = null
+        if (stopped) return
+        if (rerun) {
+          rerun = false
+          void triggerSync(false)
+        } else {
+          timer = setTimeout(() => void triggerSync(false), document.hasFocus() ? 1000 : 3000)
+        }
+      })
+      inFlight = run
+      return run
+    }
+    syncViewRef.current = triggerSync
+    const unsubscribeEditor = editor.subscribe(() => {
+      const nextDocId = editor.state.doc.id
+      const nextPageId = editor.state.page
+      if (nextDocId === lastDocId && nextPageId === lastPageId) return
+      lastDocId = nextDocId
+      lastPageId = nextPageId
+      setCursorChats(previous => previous.size ? new Map() : previous)
+      void triggerSync(false)
+    })
+    void triggerSync(false)
     return () => {
       stopped = true
+      unsubscribeEditor()
+      syncViewRef.current = null
+      syncedViewRef.current = null
       clearTimeout(timer)
     }
   }, [editor, session, ready])

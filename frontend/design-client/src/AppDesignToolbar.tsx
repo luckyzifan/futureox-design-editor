@@ -259,7 +259,9 @@ export function AppDesignToolbar({
             aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}
             className={s.tool === 'code-block' ? 'active' : ''}
             onClick={() => chooseTool('code-block')}><Braces size={17} aria-hidden="true" /></button>}
-          <button type="button" data-testid="canvas-specification" aria-label={s.selection.length === 1 &&
+          <button type="button" data-testid="canvas-specification"
+            data-tooltip={s.selection.length === 1 && isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
+            aria-label={s.selection.length === 1 &&
             isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
             disabled={toolbarDisabled || !!source || !!largeDocument} onClick={insertSpecification}>
             <FileText size={17} aria-hidden="true" />
