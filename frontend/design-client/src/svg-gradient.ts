@@ -1,13 +1,19 @@
 import { identity, paint, type Matrix, type Paint } from './model'
 import { multiply } from './geometry'
 import { svgAbsoluteLength, svgFraction } from './svg-values'
-import { svgPresentation } from './svg-presentation'
+import { svgPresentation, type SvgStyle } from './svg-presentation'
 import { svgStopOpacity } from './svg-color'
 import { originalSvgRamp } from './svg-perceptual'
 
 type Template = { attributes: Map<string, string>; stops: Element[]; parsedStops?: Paint['stops']; mode?:'oklab'|'oklch'; opacity?:number; matrix?: Matrix }
 const attributes = ['gradientUnits', 'gradientTransform', 'spreadMethod', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'fx', 'fy', 'fr']
 const isGradient = (element: Element) => ['linearGradient', 'radialGradient'].includes(element.localName)
+
+function specifiedColor(value: string | undefined): string | undefined {
+  const keyword = value?.trim().toLowerCase()
+  if (!keyword || ['inherit', 'unset', 'currentcolor'].includes(keyword)) return undefined
+  return keyword === 'initial' ? '#000000' : value
+}
 
 /** SVG interpolates straight sRGB channels and opacity independently. The
  * editable kernel preserves that ordering only for an explicit RGB ramp;
@@ -24,7 +30,7 @@ function needsStraightRamp(stops: Paint['stops']) {
 }
 
 /** Resolve local template chains once per import, never external resources. */
-export function svgGradientParser(xml: Document, color: (value: string) => string, transform: (value: string) => Matrix) {
+export function svgGradientParser(xml: Document, color: (value: string) => string, transform: (value: string) => Matrix, classStyles: ReadonlyMap<string, SvgStyle>) {
   const cache = new Map<Element, Template>()
   const resolve = (element: Element): Template => {
     const cached = cache.get(element)
@@ -96,13 +102,29 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
     }
     if (!template.parsedStops) {
       let previousOffset = 0
+      let inheritedColor: string | undefined
       template.parsedStops = template.stops.map(stop => {
-        const inline = svgPresentation(stop).inline
+        const { inline, style } = svgPresentation(stop, {}, classStyles)
         const opacity=svgFraction(inline['stop-opacity'] || stop.getAttribute('stop-opacity') || '1', 'stop-opacity')
         const offset = Math.max(previousOffset, Math.min(1, Math.max(0, svgFraction(stop.getAttribute('offset') || '0', '渐变 offset'))))
         previousOffset = offset
-        const value = inline['stop-color'] || stop.getAttribute('stop-color') || '#000000'
-        if (value === 'currentColor') throw new Error('SVG 渐变色标 currentColor 暂不能无损导入；请提供明确颜色')
+        let value = inline['stop-color'] || stop.getAttribute('stop-color') || '#000000'
+        if (value.trim().toLowerCase() === 'currentcolor') {
+          const stopColor = specifiedColor(style.color)
+          if (stopColor) value = stopColor
+          else {
+            if (inheritedColor === undefined) {
+              // Template stops inherit as children of the paint server in
+              // use. The painted shape's color never enters this cascade.
+              for (let owner: Element | null = element; owner; owner = owner.parentElement) {
+                inheritedColor = specifiedColor(svgPresentation(owner, {}, classStyles).style.color)
+                if (inheritedColor !== undefined) break
+              }
+              inheritedColor ??= '#000000'
+            }
+            value = inheritedColor
+          }
+        }
         return { offset, color: svgStopOpacity(color(value),opacity) }
       })
       if (!template.parsedStops.length) throw new Error('SVG 渐变没有色标')
