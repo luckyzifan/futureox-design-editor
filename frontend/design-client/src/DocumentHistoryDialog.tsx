@@ -40,6 +40,7 @@ export function DocumentHistoryDialog({
   } | null>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
+  const mountedRef = useRef(true)
   const [diff, setDiff] = useState<{ from: number; to: number; changes: DocumentChange[] } | null>(null)
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<{ document: DesignDocument; revision: number } | null>(null)
@@ -51,6 +52,13 @@ export function DocumentHistoryDialog({
   const desktop = history.route === 'desktop'
   const headRevision = page?.entries[0]?.revision
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   async function guarded(work: () => Promise<void>) {
     if (busyRef.current) return
     busyRef.current = true
@@ -59,10 +67,10 @@ export function DocumentHistoryDialog({
     try {
       await work()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (mountedRef.current) setError(e instanceof Error ? e.message : String(e))
     } finally {
       busyRef.current = false
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
   useEffect(() => {
@@ -92,9 +100,11 @@ export function DocumentHistoryDialog({
   }
   async function performRestore(revision: number) {
     const isCurrent = !desktop ? beforeLocalRestore?.() : undefined
-    if (desktop) onClose()
     const result = await history.restore(documentId, revision, headRevision)
-    if (!result) return
+    if (!result) {
+      if (desktop && session?.status?.error) throw new Error(session.status.error)
+      return
+    }
     if (!result.adopted && ((isCurrent && !isCurrent()) || !(await onLocalAdopt(result))))
       throw new Error('历史版本已恢复到本机存储；当前画布已保留，可重新打开查看')
     onClose()
@@ -274,11 +284,12 @@ function RevisionPreview({
   onRestore: () => void
 }) {
   const { tr } = useProfessionalDialogText()
-  const [pageId, setPageId] = useState(document.pages[0]?.id ?? '')
+  const visiblePages = useMemo(() => userPages(document), [document])
+  const [pageId, setPageId] = useState(visiblePages[0]?.id ?? document.pages[0]?.id ?? '')
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   useModalOwnership(backdrop, closeButton)
-  const active = document.pages.find((p) => p.id === pageId) ?? document.pages[0]
+  const active = visiblePages.find((p) => p.id === pageId) ?? visiblePages[0] ?? document.pages[0]
   const frame = useMemo(() => {
     const bounds = scene(document, active.id).map((entry) => entry.bounds)
     if (!bounds.length) return { x: 0, y: 0, width: 800, height: 600 }
@@ -301,8 +312,8 @@ function RevisionPreview({
           <strong>
             {readOnlyPreviewTitle(revision, document.name, locale)}
           </strong>
-          {document.pages.length > 1 &&
-            userPages(document).map((p) => (
+          {visiblePages.length > 1 &&
+            visiblePages.map((p) => (
               <button
                 key={p.id}
                 type="button"

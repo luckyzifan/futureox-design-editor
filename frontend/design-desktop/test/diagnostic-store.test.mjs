@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises'
+import {mkdtemp, readdir, readFile, writeFile, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {createDiagnosticStore, browserDiagnosticAdapter, installDiagnosticHooks, DIAGNOSTIC_LIMIT, DIAGNOSTIC_BYTES, classifyDiagnostic, parseDiagnostics} from '../src/diagnostic-store.mjs'
@@ -80,4 +80,18 @@ test('CPU: errors during initial read merge with prior records, hostile error ge
  assert.equal(store.snapshot().dropped,4)
  assert.equal(classifyDiagnostic(new Proxy({}, {get(){throw Error('hostile')}})),'OPERATION_FAILED')
  assert.equal(classifyDiagnostic({name:'__proto__'}),'OPERATION_FAILED')
+})
+test('CPU: concurrent diagnostic file writes use unique temp files without ENOENT or leftover .tmp (#2635)', async t => {
+ const dir = await mkdtemp(path.join(tmpdir(), 'design-diagnostics-concurrent-'))
+ t.after(() => rm(dir, { recursive: true, force: true }))
+ const adapter = diagnosticFileAdapter(dir)
+ await Promise.all(Array.from({ length: 16 }, (_, i) =>
+  adapter.write(JSON.stringify({ schema: 1, dropped: i, records: [{ time: i + 1, severity: 'error', component: 'workspace', code: 'STORAGE_ERROR' }] }))
+ ))
+ const text = await adapter.read()
+ const parsed = JSON.parse(text)
+ assert.equal(parsed.schema, 1)
+ assert.equal(parsed.records.length, 1)
+ const files = await readdir(dir)
+ assert.deepEqual(files, ['local-errors-v1.json'])
 })

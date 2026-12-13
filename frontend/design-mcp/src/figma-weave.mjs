@@ -128,6 +128,8 @@ const failEnvelope = (method, code, message, identity = {}, details) => ({
   error: { code, message, ...(details === undefined ? {} : { details }) },
 })
 
+export const WEAVE_SINGLE_ASSET_BYTES = 512 * 1024
+
 /**
  * Bounded, deterministic local-first Weave runtime adapter.
  * Never contacts Figma cloud, never charges AI credits, and never evaluates arbitrary code.
@@ -136,6 +138,7 @@ export class LocalWeaveRuntime {
   constructor({
     maxUploadedAssets = 32,
     maxAssetBytes = 16 * 1024 * 1024,
+    maxSingleAssetBytes = WEAVE_SINGLE_ASSET_BYTES,
     maxRuns = 64,
     maxPredictions = 64,
     maxReports = 16,
@@ -143,6 +146,7 @@ export class LocalWeaveRuntime {
   } = {}) {
     this.maxUploadedAssets = maxUploadedAssets
     this.maxAssetBytes = maxAssetBytes
+    this.maxSingleAssetBytes = Math.min(maxSingleAssetBytes, maxAssetBytes)
     this.maxRuns = maxRuns
     this.maxPredictions = maxPredictions
     this.maxReports = maxReports
@@ -268,8 +272,8 @@ export class LocalWeaveRuntime {
     if (!ALLOWED_MIMES.has(mimeType)) {
       return failEnvelope('weave_upload_asset', 'invalid_params', `mimeType must be one of ${[...ALLOWED_MIMES].join(', ')}`, identity)
     }
-    if (!bytes.length || bytes.length > this.maxAssetBytes) {
-      return failEnvelope('weave_upload_asset', 'invalid_params', `Asset byte size must be between 1 and ${this.maxAssetBytes} bytes`, identity)
+    if (!bytes.length || bytes.length > this.maxSingleAssetBytes) {
+      return failEnvelope('weave_upload_asset', 'invalid_params', `Asset byte size must be between 1 and ${this.maxSingleAssetBytes} bytes (within the 1 MiB HTTP request body limit)`, identity)
     }
     while (this.uploadedAssets.size >= this.maxUploadedAssets || this.uploadedBytes + bytes.length > this.maxAssetBytes) {
       const oldest = this.uploadedAssets.keys().next().value
@@ -791,18 +795,46 @@ export class LocalWeaveRuntime {
     const bound = await facade.boundFile({ fileKey: args.fileKey }, context, 'create_branch')
     if (!bound.ok) return bound
 
-    let workspaceCopy = null
-    if (facade.methodNames.has('document.export') && facade.methodNames.has('workspace.importCopy') && typeof facade.workspaceRootHandle === 'string') {
-      const exported = await facade.call('document.export', { format: 'json' }, context, bound.identity)
-      if (exported.ok && typeof exported.result?.content === 'string') {
-        const copied = await facade.call('workspace.importCopy', {
-          rootHandle: facade.workspaceRootHandle,
-          format: 'native-json',
-          content: exported.result.content,
-          mutationId: randomUUID(),
-        }, context, bound.identity)
-        if (copied.ok) workspaceCopy = copied.result
+    if (!facade.methodNames.has('document.export') || !facade.methodNames.has('workspace.importCopy')) {
+      return failEnvelope('create_branch', 'unsupported_remote_capability',
+        'create_branch was not executed. Saving an isolated local workspace copy requires document.export and workspace.importCopy. No branch file or copy was created.',
+        bound.identity, { capability: 'figma.branch', docs: 'docs/FIGMA_MCP_FACADE.md#weave-sessions-and-branches' })
+    }
+
+    let rootHandle = typeof facade.workspaceRootHandle === 'string' && facade.workspaceRootHandle.trim()
+      ? facade.workspaceRootHandle.trim()
+      : null
+    if (!rootHandle && facade.methodNames.has('workspace.root.status')) {
+      const rootStatus = await facade.call('workspace.root.status', {}, context, bound.identity)
+      if (rootStatus.ok && typeof rootStatus.result?.rootHandle === 'string' && rootStatus.result.rootHandle.trim()) {
+        rootHandle = rootStatus.result.rootHandle.trim()
       }
+    }
+    if (!rootHandle) {
+      return failEnvelope('create_branch', 'unsupported_remote_capability',
+        'create_branch was not executed. No granted local workspace rootHandle is bound to this session, so no workspace copy was created.',
+        bound.identity, { capability: 'figma.branch', docs: 'docs/FIGMA_MCP_FACADE.md#weave-sessions-and-branches' })
+    }
+
+    const exported = await facade.call('document.export', { format: 'native-json' }, context, bound.identity)
+    if (!exported.ok) return { ...exported, method: 'create_branch' }
+    if (typeof exported.result?.content !== 'string' || !exported.result.content.length) {
+      return failEnvelope('create_branch', 'invalid_backend',
+        'document.export did not return native-json content; no workspace copy was created.',
+        bound.identity)
+    }
+    const copied = await facade.call('workspace.importCopy', {
+      rootHandle,
+      format: 'native-json',
+      content: exported.result.content,
+      mutationId: randomUUID(),
+    }, context, bound.identity)
+    if (!copied.ok) return { ...copied, method: 'create_branch' }
+    const workspaceCopy = copied.result
+    if (!isRecord(workspaceCopy) || typeof workspaceCopy.documentHandle !== 'string' || !workspaceCopy.documentHandle) {
+      return failEnvelope('create_branch', 'invalid_backend',
+        'workspace.importCopy did not return a saved documentHandle; no branch copy was recorded.',
+        bound.identity)
     }
 
     let pages = []
@@ -822,7 +854,9 @@ export class LocalWeaveRuntime {
       }
     }
 
-    const branchId = workspaceCopy?.documentId ?? `branch-${randomUUID()}`
+    const branchId = typeof workspaceCopy.documentId === 'string' && workspaceCopy.documentId
+      ? workspaceCopy.documentId
+      : workspaceCopy.documentHandle
     const branchFileKey = fileKeyForDocument(branchId)
     const sessionId = randomUUID()
     const record = {
@@ -835,11 +869,12 @@ export class LocalWeaveRuntime {
       sourceRevision: bound.identity.revision,
       documentSnapshot: structuredClone(bound.document ?? {}),
       pagesSnapshot: pages,
-      ...(workspaceCopy?.documentHandle ? { documentHandle: workspaceCopy.documentHandle } : {}),
+      rootHandle,
+      documentHandle: workspaceCopy.documentHandle,
       isLocalFirst: true,
       isLocalBranch: true,
       createdAt: new Date().toISOString(),
-      note: 'Isolated local branch copy created without mutating the source document. Not a Figma cloud branch.',
+      note: 'Isolated local workspace copy created without mutating the source document. Call open_document with rootHandle and documentHandle to switch into this copy. Not a Figma cloud branch.',
     }
     this.branches.set(branchId, record)
     this.branchByFileKey.set(branchFileKey, record)

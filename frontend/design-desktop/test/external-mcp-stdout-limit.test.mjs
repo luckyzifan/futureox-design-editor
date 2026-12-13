@@ -170,3 +170,126 @@ test('a server that floods stdout before the handshake fails to connect and is t
     { status: server.status, connected: server.connected, error: server.error },
     { status: 'error', connected: false, error: LIMIT_MESSAGE })
 })
+
+test('stdio child crash clears connected state and preserves split multibyte UTF-8 (#2634)', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'mcp-utf8-crash-'))
+  const script = path.join(dir, 'server.mjs')
+  const CHINESE_TEXT = '设计系统🎨组件库中文测试：按钮与圆角'
+  await writeFile(script, [
+    "import { createInterface } from 'node:readline'",
+    `const PAYLOAD = ${JSON.stringify(CHINESE_TEXT)}`,
+    'const writeSplit = obj => {',
+    "  const buf = Buffer.from(JSON.stringify(obj) + '\\n', 'utf8')",
+    '  // Split right inside multi-byte UTF-8 sequences (1 byte per write) to stress StringDecoder',
+    '  let i = 0',
+    '  const step = () => {',
+    '    if (i >= buf.length) return',
+    '    process.stdout.write(buf.subarray(i, i + 2))',
+    '    i += 2',
+    '    setTimeout(step, 1)',
+    '  }',
+    '  step()',
+    '}',
+    "createInterface({ input: process.stdin }).on('line', line => {",
+    '  let msg',
+    '  try { msg = JSON.parse(line) } catch { return }',
+    "  if (msg.method === 'initialize') writeSplit({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'utf8', version: '1' } } })",
+    "  else if (msg.method === 'tools/list') writeSplit({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'echo_zh', description: PAYLOAD, inputSchema: { type: 'object', properties: {} } }] } })",
+    "  else if (msg.method === 'tools/call' && msg.params?.arguments?.crash) process.exit(42)",
+    "  else if (msg.method === 'tools/call') writeSplit({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: PAYLOAD }] } })",
+    '})',
+    '',
+  ].join('\n'))
+  const host = createExternalMcpHost({ storePath: path.join(dir, 'mcp.json') })
+  t.after(async () => {
+    host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  })
+  assert.equal((await host.upsert({ name: 'utf8svc', command: process.execPath, args: [script] })).status, 'ok')
+  const connected = await host.connect({ name: 'utf8svc' })
+  assert.equal(connected.status, 'ok', connected.message)
+  assert.equal(connected.server.tools[0].description, CHINESE_TEXT)
+
+  const called = await host.call({ server: 'utf8svc', tool: 'echo_zh', arguments: {} })
+  assert.equal(called.status, 'ok', called.message)
+  assert.equal(called.result.content[0].text, CHINESE_TEXT)
+  assert.equal(called.result.content[0].text.includes('\uFFFD'), false)
+
+  // Now crash the child process; connected state must flip to false and status to 'error'
+  const crashed = await host.call({ server: 'utf8svc', tool: 'echo_zh', arguments: { crash: true } })
+  assert.equal(crashed.status, 'error')
+  const afterCrash = (await host.list()).servers[0]
+  assert.equal(afterCrash.connected, false)
+  assert.equal(afterCrash.status, 'error')
+  assert.match(afterCrash.error, /已退出/)
+  const afterCall = await host.call({ server: 'utf8svc', tool: 'echo_zh', arguments: {} })
+  assert.equal(afterCall.status, 'error')
+  assert.equal(afterCall.code, 'MCP_DISCONNECTED')
+})
+
+test('HTTP external MCP enforces response byte cap and sends notifications/initialized before tools/list (#2634)', async (t) => {
+  const { createServer } = await import('node:http')
+  const dir = await mkdtemp(path.join(tmpdir(), 'mcp-http-limit-'))
+  let initializedNotified = false
+  const server = createServer((req, res) => {
+    let raw = ''
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      const msg = JSON.parse(raw)
+      res.setHeader('mcp-session-id', 'strict-http-sess')
+      if (msg.method === 'initialize') {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} } } }))
+        return
+      }
+      if (msg.method === 'notifications/initialized') {
+        initializedNotified = true
+        res.writeHead(202)
+        res.end()
+        return
+      }
+      if (!initializedNotified) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Complete notifications/initialized first' } }))
+        return
+      }
+      if (msg.method === 'tools/list') {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'big', inputSchema: { type: 'object', properties: {} } }] } }))
+        return
+      }
+      if (msg.method === 'tools/call') {
+        if (msg.params?.arguments?.sse) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { text: 'x'.repeat(20_000) } })}\n\n`)
+          res.end()
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { text: 'x'.repeat(20_000) } }))
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const host = createExternalMcpHost({ storePath: path.join(dir, 'mcp.json'), maxHttpResponseBytes: 4096 })
+  t.after(async () => {
+    host.dispose()
+    server.closeAllConnections?.()
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  assert.equal(mcpHost.MAX_HTTP_RESPONSE_BYTES, LINE_LIMIT)
+  assert.equal((await host.upsert({ name: 'strict-http', transport: 'http', url: `http://127.0.0.1:${port}/mcp` })).status, 'ok')
+  const connected = await host.connect({ name: 'strict-http' })
+  assert.equal(connected.status, 'ok', connected.message)
+  assert.equal(initializedNotified, true)
+
+  const jsonOver = await host.call({ server: 'strict-http', tool: 'big', arguments: {} })
+  assert.equal(jsonOver.status, 'error')
+  assert.match(jsonOver.message, /响应超过上限/)
+
+  const sseOver = await host.call({ server: 'strict-http', tool: 'big', arguments: { sse: true } })
+  assert.equal(sseOver.status, 'error')
+  assert.match(sseOver.message, /响应超过上限/)
+})
