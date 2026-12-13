@@ -91,21 +91,25 @@ function boxesOverlap(a: Box, b: Box): boolean {
     a.y <= b.y + b.height + 1e-6 && a.y + a.height + 1e-6 >= b.y
 }
 
-function insideIntervals(c: Cubic, circles: Circle[], brushBox?: Box): [number, number][] {
+type BrushProbe = (local: Point) => boolean
+type EraseProgress = { removed: [number, number][] }
+
+function insideIntervals(c: Cubic, circles: Circle[], brushBox?: Box, probe?: BrushProbe): [number, number][] {
   if (brushBox) {
     const cubicBox = bounds(c)
     if (!boxesOverlap(cubicBox, brushBox)) return []
   }
+  const inside = probe ?? ((point: Point) => insidePoint(point, circles))
   const length = distance(c[0], c[1]) + distance(c[1], c[2]) + distance(c[2], c[3])
   const radius = Math.max(1e-3, Math.min(...circles.map(circle => circle.r)))
   const steps = Math.max(8, Math.min(512, Math.ceil(length / (radius * 0.5))))
   const flags: boolean[] = []
-  for (let i = 0; i <= steps; i++) flags.push(insidePoint(pointAt(c, i / steps), circles))
+  for (let i = 0; i <= steps; i++) flags.push(inside(pointAt(c, i / steps)))
   const refine = (lo: number, hi: number, wantInside: boolean) => {
     let a = lo, b = hi
     for (let i = 0; i < 18; i++) {
       const mid = (a + b) / 2
-      if (insidePoint(pointAt(c, mid), circles) === wantInside) b = mid
+      if (inside(pointAt(c, mid)) === wantInside) b = mid
       else a = mid
     }
     return (a + b) / 2
@@ -130,14 +134,70 @@ function edgeCubic(network: Network, edge: Network['edges'][number]): Cubic | nu
   return [a, edge.c1 || a, edge.c2 || d, d]
 }
 
+function cubicLength(c: Cubic): number {
+  const steps = 24
+  let length = 0
+  let last = pointAt(c, 0)
+  for (let i = 1; i <= steps; i++) {
+    const next = pointAt(c, i / steps)
+    length += distance(last, next)
+    last = next
+  }
+  return length
+}
+
+/** A paint-bucket face only paints while its edges form one closed cycle. After
+ * an eraser cut its pieces are open, and keeping them makes the kernel drop the
+ * whole region. */
+function faceRemainsClosed(edges: Network['edges'][number][], ids: string[]): boolean {
+  const byId = new Map(edges.map(edge => [edge.id, edge]))
+  const degree = new Map<string, number>()
+  const neighbors = new Map<string, string[]>()
+  for (const id of ids) {
+    const edge = byId.get(id)
+    if (!edge) return false
+    for (const vertex of [edge.from, edge.to]) {
+      degree.set(vertex, (degree.get(vertex) ?? 0) + 1)
+      const list = neighbors.get(vertex)
+      if (list) list.push(edge.from === vertex ? edge.to : edge.from)
+      else neighbors.set(vertex, [edge.from === vertex ? edge.to : edge.from])
+    }
+  }
+  if ([...degree.values()].some(value => value !== 2)) return false
+  const seen = new Set<string>()
+  const start = ids.length ? byId.get(ids[0])!.from : ''
+  const pending = [start]
+  while (pending.length) {
+    const vertex = pending.pop()!
+    if (seen.has(vertex)) continue
+    seen.add(vertex)
+    for (const next of neighbors.get(vertex) ?? []) pending.push(next)
+  }
+  return seen.size === degree.size
+}
+
 /** Open strokes keep untouched cubics. The span under the brush is removed and
  * new points sit on the original curve at the brush boundary. */
-export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network | null | 'unchanged' {
+export function eraseStrokeNetwork(
+  network: Network,
+  circles: Circle[],
+  progress?: EraseProgress,
+  probe?: BrushProbe,
+): Network | null | 'unchanged' {
   if (!circles.length || !network.edges.length) return 'unchanged'
   const brushBox = circlesBounds(circles)
   const next: Network = { vertices: [], edges: [], fillRule: network.fillRule }
   const keep = new Map<string, string>()
   const faceEdges = new Map<string, string[]>()
+  // Width profiles and tilt samples are normalized over the whole guide path.
+  // Record removed spans as global guide fractions so a split stroke can remap
+  // them onto the surviving pieces instead of keeping stale positions.
+  const edges = network.edges.map(edge => {
+    const cubic = edgeCubic(network, edge)
+    return { edge, cubic, length: cubic ? cubicLength(cubic) : 0 }
+  })
+  const total = edges.reduce((sum, item) => sum + item.length, 0)
+  let traversed = 0
   let changed = false
   const reuse = (id: string, at: Point) => {
     const existing = keep.get(id)
@@ -147,10 +207,15 @@ export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network
     next.vertices.push({ id: copy, x: at.x, y: at.y })
     return copy
   }
-  for (const edge of network.edges) {
-    const cubic = edgeCubic(network, edge)
+  for (const { edge, cubic, length } of edges) {
     if (!cubic) { changed = true; continue }
-    const cuts = insideIntervals(cubic, circles, brushBox)
+    const cuts = insideIntervals(cubic, circles, brushBox, probe)
+    if (progress && total > 0 && cuts.length) {
+      const base = traversed / total
+      const share = length / total
+      for (const [a, b] of cuts) progress.removed.push([base + a * share, base + b * share])
+    }
+    traversed += length
     if (!cuts.length) {
       const from = reuse(edge.from, cubic[0])
       const to = reuse(edge.to, cubic[3])
@@ -186,9 +251,9 @@ export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network
   if (!changed) return 'unchanged'
   if (!next.edges.length) return null
   if (network.filledFaces) {
-    // Keep paint-bucket regions whose edges survived. A cut edge contributes
-    // both halves in order; a fully erased edge drops the face instead of
-    // clearing every region on the layer.
+    // Keep paint-bucket regions whose edges survived as a closed cycle. A cut
+    // edge contributes both halves in order; a fully erased or broken face is
+    // dropped instead of clearing every region on the layer.
     next.filledFaces = network.filledFaces.flatMap(face => {
       const mapped: string[] = []
       for (const id of face) {
@@ -196,18 +261,22 @@ export function eraseStrokeNetwork(network: Network, circles: Circle[]): Network
         if (!edges) return []
         mapped.push(...edges)
       }
-      return mapped.length ? [mapped] : []
+      return mapped.length && faceRemainsClosed(next.edges, mapped) ? [mapped] : []
     })
+    if (!next.filledFaces.length) delete next.filledFaces
   }
   return next
 }
 
-function circlePoly(center: Point, radius: number): Point[] {
+function circlePoly(center: Point, radius: number, map?: (point: Point) => Point): Point[] {
   const steps = 16
-  return Array.from({ length: steps }, (_, i) => ({
-    x: center.x + Math.cos((i / steps) * Math.PI * 2) * radius,
-    y: center.y + Math.sin((i / steps) * Math.PI * 2) * radius,
-  }))
+  return Array.from({ length: steps }, (_, i) => {
+    const point = {
+      x: center.x + Math.cos((i / steps) * Math.PI * 2) * radius,
+      y: center.y + Math.sin((i / steps) * Math.PI * 2) * radius,
+    }
+    return map ? map(point) : point
+  })
 }
 
 function networkContours(network: Network): Point[][] {
@@ -219,20 +288,128 @@ function networkContours(network: Network): Point[][] {
   })
 }
 
-function capsulePoly(a: Point, b: Point, radius: number): Point[] {
-  if (distance(a, b) <= 1e-6) return circlePoly(a, radius)
+type FlattenedSample = { point: Point; t: number }
+type CurveProvenance = { edge: Network['edges'][number]; t: number }
+
+/** Same adaptive recursion as `flattenCubic`, keeping each output endpoint's
+ * source parameter so a boolean result can restore untouched cubic spans. */
+function flattenCubicWithT(a: Point, b: Point, c: Point, d: Point, tolerance: number, depth = 0, t0 = 0, t1 = 1): FlattenedSample[] {
+  if (depth >= 14 || Math.max(segmentDistance(b, a, d), segmentDistance(c, a, d)) <= tolerance) {
+    return [{ point: a, t: t0 }, { point: d, t: t1 }]
+  }
+  const midT = (t0 + t1) / 2
+  const ab = { x: a.x + (b.x - a.x) / 2, y: a.y + (b.y - a.y) / 2 }
+  const bc = { x: b.x + (c.x - b.x) / 2, y: b.y + (c.y - b.y) / 2 }
+  const cd = { x: c.x + (d.x - c.x) / 2, y: c.y + (d.y - c.y) / 2 }
+  const abc = { x: ab.x + (bc.x - ab.x) / 2, y: ab.y + (bc.y - ab.y) / 2 }
+  const bcd = { x: bc.x + (cd.x - bc.x) / 2, y: bc.y + (cd.y - bc.y) / 2 }
+  const mid = { x: abc.x + (bcd.x - abc.x) / 2, y: abc.y + (bcd.y - abc.y) / 2 }
+  return [
+    ...flattenCubicWithT(a, ab, abc, mid, tolerance, depth + 1, t0, midT).slice(0, -1),
+    ...flattenCubicWithT(mid, bcd, cd, d, tolerance, depth + 1, midT, t1),
+  ]
+}
+
+/** Index every sampled contour point back to its source edge and parameter. */
+function curveProvenance(network: Network): Map<string, CurveProvenance[]> {
+  const vertices = vertexIndex(network)
+  const map = new Map<string, CurveProvenance[]>()
+  const key = (point: Point) => `${Math.round(point.x * 1e4)},${Math.round(point.y * 1e4)}`
+  for (const walk of strokeWalks(network)) {
+    if (!walk.closed) continue
+    for (const step of walk.edges) {
+      const edge = step.edge
+      const a = vertices.get(edge.from), d = vertices.get(edge.to)
+      if (!a || !d) continue
+      const c1 = step.reverse ? (edge.c2 || d) : (edge.c1 || a)
+      const c2 = step.reverse ? (edge.c1 || a) : (edge.c2 || d)
+      const samples = flattenCubicWithT(a, c1, c2, d, 0.5)
+      for (const sample of samples) {
+        const k = key(sample.point)
+        const provenance = { edge, t: step.reverse ? 1 - sample.t : sample.t }
+        const existing = map.get(k)
+        if (existing) existing.push(provenance)
+        else map.set(k, [provenance])
+      }
+    }
+  }
+  return map
+}
+
+function reverseCubic(c: Cubic): Cubic {
+  return [c[3], c[2], c[1], c[0]]
+}
+
+/** Rebuild a boolean contour list while restoring cubic edges whose surviving
+ * points still sit on the original curve. The erased notch stays a polyline;
+ * untouched ellipse/path spans remain real Beziers. */
+function curvesPreservingNetwork(contours: Point[][], provenance: Map<string, CurveProvenance[]>, network: Network): Network {
+  const key = (point: Point) => `${Math.round(point.x * 1e4)},${Math.round(point.y * 1e4)}`
+  const vertices = vertexIndex(network)
+  const result: Network = { vertices: [], edges: [], fillRule: 'evenodd' }
+  const vertexFor = new Map<string, string>()
+  const idFor = (point: Point) => {
+    const k = key(point)
+    const existing = vertexFor.get(k)
+    if (existing) return existing
+    const id = uid()
+    vertexFor.set(k, id)
+    result.vertices.push({ id, x: point.x, y: point.y })
+    return id
+  }
+  for (const loop of contours) {
+    if (loop.length < 2) continue
+    for (let i = 0; i < loop.length; i++) {
+      const from = loop[i], to = loop[(i + 1) % loop.length]
+      if (distance(from, to) <= 1e-9) continue
+      const starts = provenance.get(key(from)) ?? []
+      const ends = provenance.get(key(to)) ?? []
+      const fromId = idFor(from), toId = idFor(to)
+      let restored = false
+      for (const start of starts) {
+        for (const end of ends) {
+          if (start.edge.id !== end.edge.id || Math.abs(start.t - end.t) <= 1e-9) continue
+          const edge = start.edge
+          const a = vertices.get(edge.from), d = vertices.get(edge.to)
+          const c1 = edge.c1 || a, c2 = edge.c2 || d
+          if (!a || !d || !c1 || !c2) continue
+          const forward = start.t < end.t
+          const cubic: Cubic = forward
+            ? [a, c1, c2, d]
+            : reverseCubic([a, c1, c2, d])
+          const t0 = forward ? start.t : 1 - start.t
+          const t1 = forward ? end.t : 1 - end.t
+          const piece = sliceCubic(cubic, Math.min(t0, t1), Math.max(t0, t1))
+          result.edges.push({
+            id: uid(), from: fromId, to: toId,
+            c1: { x: piece[1].x, y: piece[1].y },
+            c2: { x: piece[2].x, y: piece[2].y },
+          })
+          restored = true
+          break
+        }
+        if (restored) break
+      }
+      if (!restored) result.edges.push({ id: uid(), from: fromId, to: toId })
+    }
+  }
+  return result
+}
+
+function capsulePoly(a: Point, b: Point, radius: number, map?: (point: Point) => Point): Point[] {
+  if (distance(a, b) <= 1e-6) return circlePoly(a, radius, map)
   const angle = Math.atan2(b.y - a.y, b.x - a.x)
   const halfSteps = 8
-  const points: Point[] = []
+  const raw: Point[] = []
   for (let i = 0; i <= halfSteps; i++) {
     const theta = angle - Math.PI / 2 + (i / halfSteps) * Math.PI
-    points.push({ x: b.x + Math.cos(theta) * radius, y: b.y + Math.sin(theta) * radius })
+    raw.push({ x: b.x + Math.cos(theta) * radius, y: b.y + Math.sin(theta) * radius })
   }
   for (let i = 0; i <= halfSteps; i++) {
     const theta = angle + Math.PI / 2 + (i / halfSteps) * Math.PI
-    points.push({ x: a.x + Math.cos(theta) * radius, y: a.y + Math.sin(theta) * radius })
+    raw.push({ x: a.x + Math.cos(theta) * radius, y: a.y + Math.sin(theta) * radius })
   }
-  return points
+  return map ? raw.map(map) : raw
 }
 
 function simplifyPolyline(circles: Circle[], tolerance: number): Circle[] {
@@ -261,14 +438,14 @@ function simplifyPolyline(circles: Circle[], tolerance: number): Circle[] {
   return circles.filter((_, index) => keep[index] === 1)
 }
 
-function capsuleShapesForBox(circles: Circle[], targetBox: Box): Point[][][] {
+function capsuleShapesForBox(circles: Circle[], targetBox: Box, toLocal?: (point: Point) => Point): Point[][][] {
   if (!circles.length) return []
   const radius = Math.max(1e-3, Math.min(...circles.map(circle => circle.r)))
   const simplified = simplifyPolyline(circles, Math.max(radius * 0.05, 1e-3))
   if (simplified.length === 1) {
     const only = simplified[0]
     const box = { x: only.c.x - only.r, y: only.c.y - only.r, width: only.r * 2, height: only.r * 2 }
-    return boxesOverlap(box, targetBox) ? [[circlePoly(only.c, only.r)]] : []
+    return boxesOverlap(box, targetBox) ? [[circlePoly(only.c, only.r, toLocal)]] : []
   }
   const shapes: Point[][][] = []
   for (let i = 0; i < simplified.length - 1; i++) {
@@ -280,26 +457,37 @@ function capsuleShapesForBox(circles: Circle[], targetBox: Box): Point[][][] {
       width: Math.abs(b.c.x - a.c.x) + r * 2,
       height: Math.abs(b.c.y - a.c.y) + r * 2,
     }
-    if (boxesOverlap(box, targetBox)) shapes.push([capsulePoly(a.c, b.c, r)])
+    if (boxesOverlap(box, targetBox)) shapes.push([capsulePoly(a.c, b.c, r, toLocal)])
   }
   return shapes
 }
 
 /** Filled shapes lose the brush region and stay one layer. Untouched cubics are
  * rebuilt from the flattened outline, which is the subtraction boundary. */
-export function eraseFilledNetwork(network: Network, circles: Circle[]): Network | null | 'unchanged' {
+export function eraseFilledNetwork(
+  network: Network,
+  circles: Circle[],
+  space?: { toLocal: (point: Point) => Point; toWorld: (point: Point) => Point },
+): Network | null | 'unchanged' {
   const contours = networkContours(network)
   if (!contours.length) return eraseStrokeNetwork(network, circles)
   const brushBox = circlesBounds(circles)
+  const probe = space ? (local: Point) => insidePoint(space.toWorld(local), circles) : undefined
   const hitsOutline = network.edges.some(edge => {
     const cubic = edgeCubic(network, edge)
-    return !!cubic && insideIntervals(cubic, circles, brushBox).length > 0
+    return !!cubic && insideIntervals(cubic, circles, space ? undefined : brushBox, probe).length > 0
   })
-  const hitsInterior = circles.some(circle => pointInContours(circle.c, contours, network.fillRule))
+  const hitsInterior = circles.some(circle => {
+    const center = space ? space.toLocal(circle.c) : circle.c
+    return pointInContours(center, contours, network.fillRule)
+  })
   if (!hitsOutline && !hitsInterior) return 'unchanged'
   try {
     const shapeBox = bounds(contours.flat())
-    const shapes = capsuleShapesForBox(circles, shapeBox)
+    const targetBox = space
+      ? bounds(contours.flat().map(point => space.toWorld(point)))
+      : shapeBox
+    const shapes = capsuleShapesForBox(circles, targetBox, space?.toLocal)
     if (!shapes.length) return 'unchanged'
     let current = contours
     for (let offset = 0; offset < shapes.length; offset += FILLED_CAPSULE_BATCH) {
@@ -308,11 +496,18 @@ export function eraseFilledNetwork(network: Network, circles: Circle[]): Network
       current = booleanContours([current, footprint], 'subtract')
       if (!current.length) return null
     }
-    const rebuilt = contoursToNetwork(current)
+    const rebuilt = curvesPreservingNetwork(current, curveProvenance(network), network)
     rebuilt.fillRule = 'evenodd'
-    return rebuilt
+    return rebuilt.edges.length ? rebuilt : contoursToNetwork(current)
   } catch {
-    return eraseStrokeNetwork(network, circles)
+    if (!space) return eraseStrokeNetwork(network, circles)
+    const local = circles.map(circle => {
+      const center = space.toLocal(circle.c)
+      const edge = space.toLocal({ x: circle.c.x + circle.r, y: circle.c.y })
+      return { c: center, r: Math.max(1e-3, distance(center, edge)) }
+    })
+    return eraseStrokeNetwork(network, local, undefined,
+      point => insidePoint(space.toWorld(point), circles))
   }
 }
 
@@ -368,8 +563,12 @@ function expandedBounds(doc: DesignDocument, id: string, radius: number) {
       if (edge.c2) points.push(edge.c2)
     }
   } else points.push({ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: node.width, y: node.height }, { x: 0, y: node.height })
+  // The painted band extends beyond the centerline; include the widest local
+  // stroke/brush in world units so edge hits reach the candidate index.
+  const ink = inkHalfWidth(node) * Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+  const reach = radius + ink
   const box = bounds(points.map(point => apply(matrix, point)))
-  return { x: box.x - radius, y: box.y - radius, width: box.width + radius * 2, height: box.height + radius * 2 }
+  return { x: box.x - reach, y: box.y - reach, width: box.width + reach * 2, height: box.height + reach * 2 }
 }
 
 function segmentHitsBox(box: Box, a: EraserCircle, b: EraserCircle): boolean {
@@ -525,14 +724,138 @@ function eraseOne(
   if (lockedNode(doc, id, parents)) return 'locked'
   let source: Network
   try { source = editableNetwork(node) } catch { return 'unchanged' }
-  const local = localCircles(doc, id, circles)
+  const matrix = worldMatrix(doc, id)
   const filled = node.fills.some(paint => paint.visible)
-  const erased = filled ? eraseFilledNetwork(source, local) : eraseStrokeNetwork(source, local)
+  const progress: EraseProgress = { removed: [] }
+  const ink = inkHalfWidth(node)
+  const worldInk = ink * Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+  const erased = filled
+    ? eraseFilledNetwork(source, circles.map(circle => ({ c: circle, r: circle.r })), {
+        toLocal: point => apply(inverse(matrix), point),
+        toWorld: point => apply(matrix, point),
+      })
+    : eraseStrokeNetwork(source, localCircles(doc, id, circles, ink), progress,
+        point => insidePoint(apply(matrix, point), circles.map(circle => ({ c: circle, r: circle.r + worldInk }))))
   if (erased === 'unchanged') return 'unchanged'
   if (!erased) return { id, kind: 'delete' }
   const next = materializeEditableNetwork(node, erased)
+  if (progress.removed.length) remapErasureProfiles(next, progress.removed)
   compactNetworkBounds(next)
   return { id, kind: 'update', node: next }
+}
+
+/** Local half-width of the painted band: eraser hits must include the stroke
+ * and brush body, not only the centerline. */
+function inkHalfWidth(node: DesignNode) {
+  const stroke = node.strokes
+    .filter(stroke => stroke.visible && Number.isFinite(stroke.width) && stroke.width > 0)
+    .reduce((widest, stroke) => Math.max(widest, stroke.width / 2), 0)
+  const brush = node.vectorBrush && Number.isFinite(node.vectorBrush.width) && node.vectorBrush.width > 0
+    ? node.vectorBrush.width / 2
+    : 0
+  return Math.max(stroke, brush)
+}
+
+function keptIntervals(removed: [number, number][]) {
+  const merged = [...removed]
+    .filter(([a, b]) => b > a)
+    .sort((left, right) => left[0] - right[0])
+    .reduce<[number, number][]>((out, [a, b]) => {
+      const last = out.at(-1)
+      if (last && a <= last[1] + 1e-9) last[1] = Math.max(last[1], b)
+      else out.push([a, b])
+      return out
+    }, [])
+  const kept: [number, number][] = []
+  let cursor = 0
+  for (const [a, b] of merged) {
+    if (a - cursor > 1e-6) kept.push([cursor, a])
+    cursor = Math.max(cursor, b)
+  }
+  if (1 - cursor > 1e-6) kept.push([cursor, 1])
+  return kept
+}
+
+/** Re-map normalized width-profile/tilt samples over the surviving pieces.
+ * Values at each new boundary are interpolated from the authored curve. */
+function remapProfile<T extends { position: number }>(
+  points: T[],
+  kept: [number, number][],
+  blend: (a: T, b: T, t: number) => Omit<T, 'position'>,
+  limit: number,
+): T[] {
+  if (!points.length || !kept.length) return []
+  const sorted = [...points].sort((a, b) => a.position - b.position)
+  const at = (position: number): Omit<T, 'position'> => {
+    if (position <= sorted[0].position) return blend(sorted[0], sorted[0], 0)
+    if (position >= sorted[sorted.length - 1].position)
+      return blend(sorted[sorted.length - 1], sorted[sorted.length - 1], 0)
+    for (let i = 1; i < sorted.length; i++) {
+      if (position <= sorted[i].position) {
+        const a = sorted[i - 1], b = sorted[i]
+        const span = b.position - a.position
+        const t = span <= 1e-9 ? 0 : (position - a.position) / span
+        return blend(a, b, t)
+      }
+    }
+    return blend(sorted[0], sorted[0], 0)
+  }
+  const total = kept.reduce((sum, [a, b]) => sum + (b - a), 0)
+  if (total <= 1e-9) return []
+  const out: T[] = []
+  let before = 0
+  for (const [a, b] of kept) {
+    const length = b - a
+    const push = (position: number, values: Omit<T, 'position'>) => {
+      const value = { ...values, position: (before + position - a) / total } as T
+      const last = out.at(-1)
+      if (!last) { out.push(value); return }
+      const gap = value.position - last.position
+      if (gap >= 2e-6) { out.push(value); return }
+      if (value.position > 2e-6 && value.position < 1 - 2e-6) {
+        // Both sides of a cut meet at one normalized position. Keep both
+        // boundary values so each surviving piece keeps its own width/tilt.
+        last.position = value.position - 1e-6
+        out.push(value)
+      } else {
+        out[out.length - 1] = value
+      }
+    }
+    push(a, at(a))
+    for (const point of sorted) {
+      if (point.position > a + 1e-9 && point.position < b - 1e-9) {
+        const { position, ...values } = point
+        push(position, values as Omit<T, 'position'>)
+      }
+    }
+    push(b, at(b))
+    before += length
+  }
+  for (const sample of out) sample.position = Math.max(0, Math.min(1, sample.position))
+  if (out.length <= limit) return out
+  return Array.from({ length: limit }, (_, index) =>
+    out[Math.round(index * (out.length - 1) / (limit - 1))])
+}
+
+function remapErasureProfiles(node: DesignNode, removed: [number, number][]) {
+  const kept = keptIntervals(removed)
+  if (!kept.length) return
+  for (const stroke of node.strokes) {
+    if (!stroke.widthProfile?.length) continue
+    const mapped = remapProfile(stroke.widthProfile, kept, (a, b, t) => ({
+      left: a.left + (b.left - a.left) * t,
+      right: a.right + (b.right - a.right) * t,
+    }), 512)
+    if (mapped.length) stroke.widthProfile = mapped
+  }
+  const samples = node.vectorBrush?.tiltSamples
+  if (samples?.length) {
+    const mapped = remapProfile(samples, kept, (a, b, t) => ({
+      tiltX: a.tiltX + (b.tiltX - a.tiltX) * t,
+      tiltY: a.tiltY + (b.tiltY - a.tiltY) * t,
+    }), 512)
+    if (mapped.length && node.vectorBrush) node.vectorBrush.tiltSamples = mapped
+  }
 }
 
 /** The eraser can remove an entire side of a shape. Rebase the remaining
@@ -563,13 +886,16 @@ function compactNetworkBounds(node: DesignNode) {
   node.height = height
 }
 
-function localCircles(doc: DesignDocument, id: string, circles: EraserCircle[]): Circle[] {
+function localCircles(doc: DesignDocument, id: string, circles: EraserCircle[], ink = 0): Circle[] {
   const matrix = worldMatrix(doc, id)
   const inverseMatrix = inverse(matrix)
   const sx = Math.hypot(matrix[0], matrix[1]) || 1
   const sy = Math.hypot(matrix[2], matrix[3]) || 1
-  const scale = 2 / (sx + sy)
-  return circles.map(circle => ({ c: apply(inverseMatrix, circle), r: circle.r * scale }))
+  // A world circle maps to an ellipse under nonuniform scale. The smallest
+  // axis is the conservative local radius for rejection and sampling; the
+  // exact hit test runs in world space through `eraseOne`'s probe.
+  const scale = 1 / Math.min(sx, sy)
+  return circles.map(circle => ({ c: apply(inverseMatrix, circle), r: circle.r * scale + ink }))
 }
 
 export function planVectorEraser(

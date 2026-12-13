@@ -342,6 +342,19 @@ const Surface = React.memo(function Surface({ n, fonts, textMode, nativeRect, re
 }) {
   const fillD = shapeD(n, true),
     strokeD = shapeD(n)
+  // A compound brush paints every authored layer with its own color; the
+  // flattened path plus the node's first fill would lose all but one layer.
+  const brushLayers = n.vectorBrush?.layers?.length ? kernelSvgPaths(n)?.layers : undefined
+  if (brushLayers?.length) {
+    return (
+      <>
+        {brushLayers.map((layer, index) => (
+          <path key={`brush-${n.id}-${index}`} d={layer.fill} fill={layer.color}
+            fillOpacity={layer.opacity < 1 ? layer.opacity : undefined} fillRule="nonzero" />
+        ))}
+      </>
+    )
+  }
   const hasIndividualStroke = (s: Stroke) => !!individualStrokeWeights(n, s)
   const outlineStroke = (s: Stroke) => s !== rectBorder && (hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none')))
   const expanded = n.strokes.some(outlineStroke) ? kernelStrokePaths(n) : null

@@ -399,6 +399,17 @@ pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>
     projections_with_text(doc, None, false)
 }
 
+/// Projection view with the caller's resident fonts. Text layers are outlined
+/// from the same font faces the renderer uses, so PNG/SVG/PDF export and hit
+/// testing see the tilted glyph geometry instead of a flat 2D fallback.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn projections_with_fonts(
+    doc: &Document,
+    fonts: &dyn crate::text_model::TextMetrics,
+) -> Result<BTreeMap<String, Projection>, String> {
+    projections_with_text(doc, Some(fonts), false)
+}
+
 /// Projection view for callers without resident fonts (picking/export
 /// admission). Text follows the same deferred-text contract as
 /// `Document::validate`, so an admitted perspective text layer cannot crash a
@@ -568,6 +579,7 @@ pub(crate) fn export_view(
     doc: &mut Document,
     selected: &[String],
     refine_inset_stroke: bool,
+    fonts: Option<&dyn crate::text_model::TextMetrics>,
 ) -> Result<serde_json::Value, String> {
     if !selected.is_empty() {
         let selected=selected.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
@@ -590,7 +602,12 @@ pub(crate) fn export_view(
         let roots=doc.pages.iter().flat_map(|p|p.children.iter().cloned()).collect::<Vec<_>>();
         for root in roots { visit(doc,&root,&selected,false); }
     }
-    let patches=projections(doc)?;
+    let patches = match fonts {
+        Some(fonts) => projections_with_text(doc, Some(fonts), false)?,
+        // Without resident fonts the export must not silently flatten a tilted
+        // text layer; keep the admission error.
+        None => projections(doc)?,
+    };
     let outlines=serde_json::to_value(&patches).map_err(|e|e.to_string())?;
     // The PNG renderer regenerates the ephemeral coverage data at export
     // time. Keep its scoped source geometry across the worker's JSON boundary.
@@ -970,7 +987,7 @@ mod tests {
         source["nodes"]["blue"]["opacity"]=json!(0.5);
         let mut selected:crate::scene::Document=serde_json::from_value(source.clone()).unwrap();
         selected.validate().unwrap();
-        let outlines=super::export_view(&mut selected, &["blue".into()], false).unwrap();
+        let outlines=super::export_view(&mut selected, &["blue".into()], false, None).unwrap();
         assert!(outlines["blue"]["vectorGeometry"].is_object());
         selected.validate().unwrap();
         let raster=spatial_render(&serde_json::to_value(selected).unwrap());
@@ -1003,7 +1020,7 @@ mod tests {
         let source = stroked_plane();
         let render_selection = |refine, scale| {
             let mut doc: crate::scene::Document = serde_json::from_value(source.clone()).unwrap();
-            super::export_view(&mut doc, &["parent".into()], refine).unwrap();
+            super::export_view(&mut doc, &["parent".into()], refine, None).unwrap();
             let view = serde_json::to_value(doc).unwrap();
             assert_eq!(view["nodes"]["shape"]["spatial"].is_object(), refine);
             spatial_render_at_scale(&view, scale)

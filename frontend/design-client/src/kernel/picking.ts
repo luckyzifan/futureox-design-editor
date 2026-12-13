@@ -110,10 +110,45 @@ export function requiresSpatialRaster(doc: DesignDocument, selected: readonly st
   return meets(selected, roots) || meets(roots, new Set(selected))
 }
 export function kernelSpatialRasterDocument(doc: DesignDocument, selected: readonly string[], refineInsetStroke: boolean) {
+  const engine = layoutEngine as unknown as SpatialExportEngine | undefined
+  if (ready && engine && typeof engine.spatial_export_document_with_fonts_json === 'function') {
+    ensureLayoutFonts(doc.fonts)
+    const result = JSON.parse(engine.spatial_export_document_with_fonts_json(
+      JSON.stringify(doc), JSON.stringify(selected), refineInsetStroke,
+    )) as { document: DesignDocument; outlines: Record<string, SpatialPatch> }
+    return { document: result.document, geometry: applySpatialPatches(doc, result.outlines) }
+  }
   const result = JSON.parse(spatial_export_document_json(JSON.stringify(doc), JSON.stringify(selected), refineInsetStroke)) as
     { document: DesignDocument; outlines: Record<string, SpatialPatch> }
   return { document: result.document, geometry: applySpatialPatches(doc, result.outlines) }
 }
+type SpatialExportEngine = {
+  spatial_export_document_with_fonts_json?: (json: string, selection: string, refine: boolean) => string
+  spatial_projections_with_fonts_json?: (json: string, allowFlat: boolean) => string
+}
+/** Documents whose spatial subtree contains text need resident fonts before a
+ * projection; every other spatial document keeps the fontless fast path. */
+const spatialTextDocuments = new WeakMap<DesignDocument, boolean>()
+function spatialDocumentHasText(doc: DesignDocument) {
+  const cached = spatialTextDocuments.get(doc)
+  if (cached !== undefined) return cached
+  let found = false
+  const stack = Object.values(doc.nodes).filter(n => n.spatial).flatMap(n => n.children)
+  const seen = new Set<string>()
+  while (stack.length && !found) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const node = doc.nodes[id]
+    if (!node) continue
+    if (node.kind === 'text') { found = true; break }
+    for (const child of node.children) stack.push(child)
+  }
+  if (!found) found = Object.values(doc.nodes).some(n => n.kind === 'text' && n.spatial !== undefined)
+  spatialTextDocuments.set(doc, found)
+  return found
+}
+
 function isChildOrderPermutation(before: readonly string[], after: readonly string[]): boolean {
   if (before === after) return true
   if (before.length !== after.length) return false
@@ -271,8 +306,18 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
       }
     }
   }
-  const patches = JSON.parse(spatial_projections_json(JSON.stringify(doc), plainJson && immutableDocument(doc))) as
-    number | Record<string, SpatialPatch>
+  const allowFlat = plainJson && immutableDocument(doc)
+  const withFonts = !!layoutEngine && spatialDocumentHasText(doc)
+  let patches: number | Record<string, SpatialPatch>
+  if (withFonts) {
+    ensureLayoutFonts(doc.fonts)
+    const engine = layoutEngine as unknown as SpatialExportEngine
+    patches = JSON.parse(engine.spatial_projections_with_fonts_json!(JSON.stringify(doc), allowFlat)) as
+      number | Record<string, SpatialPatch>
+  } else {
+    patches = JSON.parse(spatial_projections_json(JSON.stringify(doc), allowFlat)) as
+      number | Record<string, SpatialPatch>
+  }
   if (typeof patches === 'number') {
     spatialViews.set(doc, { view: doc, flatPoseBytes: Math.abs(patches), hasRepeats: patches < 0 })
     return doc
@@ -334,7 +379,7 @@ const cache = new WeakMap<DesignNode, string>()
 const boundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
 const textInkBoundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
 const geometryCache = new WeakMap<DesignNode, string>()
-const svgCache = new WeakMap<DesignNode, { fill: string; stroke: string }>()
+const svgCache = new WeakMap<DesignNode, { fill: string; stroke: string; layers?: { fill: string; stroke: string; color: string; opacity: number }[] }>()
 /** JSON already handed to the layout kernel for this exact object. Admission
  * reuses it instead of stringifying the imported graph a second time. */
 const layoutWire = new WeakMap<DesignDocument, string>()
@@ -419,6 +464,14 @@ export function createDocumentHistory(document: DesignDocument) {
   return new DocumentHistory(JSON.stringify(document))
 }
 let loadedFonts: DesignDocument['fonts']
+/** Install the document's font set before a text-aware kernel entry point.
+ * `loadedFonts` is the module's only witness of what the resident engine holds. */
+function ensureLayoutFonts(fonts: DesignDocument['fonts'] | undefined) {
+  if (!layoutEngine || loadedFonts === fonts) return
+  layoutEngine.load_document_fonts(JSON.stringify(fonts || {}))
+  geometryEpoch = {}
+  loadedFonts = fonts
+}
 /** The native CPU kernel owns raster dimensions and document-to-pixel mapping. */
 export function kernelExportPlan(bounds: Bounds, scale: number) {
   if (!ready) throw new Error('导出内核尚未就绪')
@@ -455,6 +508,7 @@ export function kernelSvgPaths(n: DesignNode) {
     paths = JSON.parse(layoutEngine.svg_paths(JSON.stringify(n))) as {
       fill: string
       stroke: string
+      layers?: { fill: string; stroke: string; color: string; opacity: number }[]
     }
     svgCache.set(n, paths)
   }

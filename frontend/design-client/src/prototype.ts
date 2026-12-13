@@ -620,6 +620,7 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
     if (!keep.has(id)) fixedNodes[id] = { ...fixedNodes[id], visible: false }
     else if (!pinned.has(id)) fixedNodes[id] = { ...fixedNodes[id], fills: [], strokes: [], effects: [] }
   }
+  pinFixedToViewport(base.document, root, top, fixedNodes, parents)
   for (const id of top) mainNodes[id] = { ...mainNodes[id], visible: false }
   const fixedPages = base.document.pages.map(page => page.id === base.pageId
     ? { ...page, background: 'color(srgb 0 0 0 / 0)' } : page)
@@ -629,6 +630,86 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
     pageId: base.pageId, ids: fixed, topIds: top,
   }
 }
+/** Pinned layers are drawn on an unscrolled surface. A layer authored past the
+ * scrolling frame's viewport (a fixed footer at the end of a long flow, or a
+ * right-side bar) must move back onto the viewport edge its constraints name.
+ * Layers already inside the viewport keep their authored position. */
+function pinFixedToViewport(
+  document: DesignDocument,
+  root: string,
+  top: string[],
+  nodes: Record<string, DesignNode>,
+  parents: Map<string, string>,
+) {
+  type Matrix = [number, number, number, number, number, number]
+  const identity: Matrix = [1, 0, 0, 1, 0, 0]
+  const compose = (a: Matrix, b: Matrix): Matrix => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+  ]
+  const invert = (m: Matrix): Matrix | null => {
+    const det = m[0] * m[3] - m[1] * m[2]
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null
+    return [
+      m[3] / det, -m[1] / det, -m[2] / det, m[0] / det,
+      (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det,
+    ]
+  }
+  const world = (id: string): Matrix => {
+    const chain: DesignNode[] = []
+    for (let at: string | undefined = id; at && document.nodes[at]; at = parents.get(at)) {
+      chain.push(document.nodes[at])
+      if (chain.length > 128) return identity
+    }
+    let matrix = identity
+    for (let i = chain.length - 1; i >= 0; i--) matrix = compose(matrix, chain[i].transform as Matrix)
+    return matrix
+  }
+  const point = (m: Matrix, x: number, y: number) => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] })
+  const box = (id: string) => {
+    const node = document.nodes[id]
+    const m = world(id)
+    const points = [[0, 0], [node.width, 0], [node.width, node.height], [0, node.height]]
+      .map(([x, y]) => point(m, x, y))
+    return {
+      left: Math.min(...points.map(p => p.x)), top: Math.min(...points.map(p => p.y)),
+      right: Math.max(...points.map(p => p.x)), bottom: Math.max(...points.map(p => p.y)),
+    }
+  }
+  const rootNode = document.nodes[root]
+  const view = box(root)
+  if (!rootNode || !(view.right > view.left) || !(view.bottom > view.top)) return
+  for (const id of top) {
+    const node = document.nodes[id]
+    if (!node?.visible) continue
+    const area = box(id)
+    const vertical = node.constraints?.vertical
+    const horizontal = node.constraints?.horizontal
+    let dy = 0
+    if (vertical === 'end' && area.bottom > view.bottom) dy = view.bottom - area.bottom
+    else if (vertical === 'start' && area.top < view.top) dy = view.top - area.top
+    else if (vertical === 'center' && (area.top < view.top || area.bottom > view.bottom))
+      dy = view.top + (view.bottom - view.top) / 2 - (area.top + area.bottom) / 2
+    else if (area.bottom <= view.top) dy = view.top - area.top
+    else if (area.top >= view.bottom) dy = view.bottom - area.bottom
+    let dx = 0
+    if (horizontal === 'end' && area.right > view.right) dx = view.right - area.right
+    else if (horizontal === 'start' && area.left < view.left) dx = view.left - area.left
+    else if (horizontal === 'center' && (area.left < view.left || area.right > view.right))
+      dx = view.left + (view.right - view.left) / 2 - (area.left + area.right) / 2
+    else if (area.right <= view.left) dx = view.left - area.left
+    else if (area.left >= view.right) dx = view.right - area.right
+    if (!dx && !dy) continue
+    const parentId = parents.get(id)
+    const local = invert(parentId ? world(parentId) : identity) ?? identity
+    const transform = node.transform.slice() as DesignNode['transform']
+    transform[4] += local[0] * dx + local[2] * dy
+    transform[5] += local[1] * dx + local[3] * dy
+    nodes[id] = { ...node, transform }
+  }
+}
+
 function parentMapOf(doc: DesignDocument): Map<string, string> {
   const parents = new Map<string, string>()
   for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)

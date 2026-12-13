@@ -1159,6 +1159,56 @@ fn single_source_paths(
     Ok(out)
 }
 
+/// Per-layer geometry of a compound brush, in `brush.layers` order. The SVG
+/// serializer paints every layer with its authored color/opacity instead of
+/// flattening the compound outline onto the node's first fill.
+pub fn layer_paths(
+    guide: &Network,
+    brush: &VectorBrush,
+    width_profile: &[WidthPoint],
+    dynamic: Option<&DynamicStroke>,
+    stroke_width: f64,
+) -> Result<Vec<(Path, String, f32)>, String> {
+    if brush.layers.is_empty() {
+        return Ok(Vec::new());
+    }
+    brush.validate()?;
+    check_network(guide)?;
+    let mut guide_path = guide.paths()?.1;
+    if let Some(dyn_stroke) = dynamic {
+        let bw = if stroke_width > 0. {
+            stroke_width
+        } else {
+            brush.width
+        };
+        guide_path = apply_dynamic_stroke(&guide_path, dyn_stroke, bw)?;
+    }
+    let subpaths = split_subpaths(&guide_path);
+    if subpaths.is_empty() {
+        return Err("Vector brush requires at least one nondegenerate guide contour".into());
+    }
+    let shared_bounds = compute_shared_layer_bounds(brush)?;
+    let mut out = Vec::with_capacity(brush.layers.len());
+    for layer in &brush.layers {
+        let commands = single_source_paths(
+            &subpaths,
+            &layer.source,
+            Some(shared_bounds),
+            brush,
+            width_profile,
+        )?;
+        out.push((
+            Path {
+                commands,
+                ..Path::default()
+            },
+            layer.color.clone(),
+            layer.opacity.clamp(0.0, 1.0) as f32,
+        ));
+    }
+    Ok(out)
+}
+
 pub fn node_paths(
     guide: &Network,
     brush: &VectorBrush,

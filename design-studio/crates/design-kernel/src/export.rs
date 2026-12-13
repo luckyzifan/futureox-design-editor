@@ -937,9 +937,20 @@ fn opaque_rounded_rectangle(node: &crate::scene::Node) -> bool {
 }
 
 #[derive(serde::Serialize)]
+pub struct SvgBrushLayer {
+    pub fill: String,
+    pub stroke: String,
+    pub color: String,
+    pub opacity: f32,
+}
+#[derive(serde::Serialize)]
 pub struct SvgPaths {
     pub fill: String,
     pub stroke: String,
+    /// Present only for compound brushes; the serializer paints these layers
+    /// instead of the flattened outline with the node's first fill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<SvgBrushLayer>>,
 }
 pub fn svg_paths(
     node: &crate::scene::Node,
@@ -951,9 +962,39 @@ pub fn svg_paths(
         crate::path::LocalPaths::Owned(node.paths()?)
     };
     let (fill, stroke) = paths.pair();
+    let mut layers = None;
+    if let Some(brush) = node.vector_brush.as_deref()
+        && !brush.layers.is_empty()
+    {
+        let guide = node
+            .network
+            .as_ref()
+            .ok_or("Vector brush requires a guide network")?;
+        let sampled = crate::vector_brush::layer_paths(
+            guide,
+            brush,
+            node.brush_width_profile(),
+            node.dynamic_stroke.as_deref(),
+            node.dynamic_base_width(),
+        )?;
+        layers = Some(
+            sampled
+                .into_iter()
+                .map(|(path, color, opacity)| {
+                    SvgBrushLayer {
+                        fill: path.svg_data(),
+                        stroke: path.svg_data(),
+                        color,
+                        opacity,
+                    }
+                })
+                .collect(),
+        );
+    }
     Ok(SvgPaths {
         fill: fill.svg_data(),
         stroke: stroke.svg_data(),
+        layers,
     })
 }
 

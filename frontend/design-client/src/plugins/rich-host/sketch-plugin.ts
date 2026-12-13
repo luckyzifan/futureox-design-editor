@@ -713,6 +713,23 @@ function __createSketchRuntime(figma) {
     return attachCommon(c, opts)
   }
 
+  SymbolMaster.fromArtboard = function (artboard) {
+    const source = artboard && artboard._figmaNode ? artboard._figmaNode : artboard
+    if (!source || source.type !== 'FRAME' || typeof source.clone !== 'function' || !Array.isArray(source.children)) {
+      throw new Error('invalid_value: SymbolMaster.fromArtboard requires an Artboard')
+    }
+    const master = figma.createComponent()
+    master.name = source.name
+    master.x = source.x
+    master.y = source.y
+    master.resize(Math.max(1, source.width), Math.max(1, source.height))
+    master.fills = source.fills
+    const children = source.children.slice()
+    for (let i = 0; i < children.length; i++) master.appendChild(children[i])
+    source.remove()
+    return wrapLayer(master)
+  }
+
   function SymbolInstance(opts) {
     const master = opts && (opts.master || (opts.symbolId ? figma.getNodeById(opts.symbolId) : null))
     const rawMaster = master && master._figmaNode ? master._figmaNode : master

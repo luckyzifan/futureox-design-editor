@@ -303,6 +303,15 @@ export function shapeD(n: DesignNode, fill = false): string {
   return n.network ? networkD(n.network, fill) : polygonD(primitivePoints(n), n.kind !== 'line')
 }
 export function contours(n: DesignNode): Point[][] {
+  if (n.vectorGeometry) {
+    try {
+      const network = kernelGeometryNetwork(n.vectorGeometry)
+      return filledWalks(network).map((w) => walkPoints(network, w))
+    } catch {
+      // A geometry-only snapshot before the kernel is ready falls back to the
+      // parametric primitive; the projected path is only available with WASM.
+    }
+  }
   return n.network
     ? filledWalks(n.network).map((w) => walkPoints(n.network!, w))
     : n.kind === 'line'

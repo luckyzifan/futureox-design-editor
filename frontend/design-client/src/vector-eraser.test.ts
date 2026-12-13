@@ -249,7 +249,7 @@ test('#2618 eraser bounds include cubic controls so a bulge outside the anchors 
   expect(plan.edits[0].kind).toBe('update')
 })
 
-test('#2618 erasing an untouched face keeps paint-bucket faces instead of clearing every region', () => {
+test('#2702 a broken paint-bucket face is dropped instead of painting an open cycle', () => {
   const network: Network = {
     fillRule: 'evenodd',
     vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }, { id: 'c', x: 100, y: 100 }, { id: 'd', x: 0, y: 100 }],
@@ -263,6 +263,102 @@ test('#2618 erasing an untouched face keeps paint-bucket faces instead of cleari
   expect(cut).not.toBe('unchanged')
   expect(cut).not.toBeNull()
   if (cut === 'unchanged' || !cut) return
-  expect(cut.filledFaces).toHaveLength(1)
-  expect(cut.filledFaces![0].every(id => cut.edges.some(edge => edge.id === id))).toBe(true)
+  // The cut opens the boundary: keeping the face made the whole region render
+  // transparent. The surviving outline falls back to the default fill.
+  expect(cut.filledFaces).toBeUndefined()
+  expect(cut.edges.length).toBeGreaterThan(3)
+})
+
+function strokeDoc(strokeWidth = 40) {
+  const doc = blank('eraser ink')
+  doc.schemaVersion = 38
+  const line = node('vector', 0, 0, 100, strokeWidth)
+  line.fills = []
+  line.network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: strokeWidth / 2 }, { id: 'b', x: 100, y: strokeWidth / 2 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }],
+  }
+  line.strokes = [{ id: 'stroke', width: strokeWidth, align: 'center', cap: 'round', join: 'round', dash: '', paint: paint('#000000'), visible: true }]
+  doc.nodes[line.id] = line
+  doc.pages[0].children = [line.id]
+  return { doc, line }
+}
+
+test('#2702 the eraser hit area includes the stroke width, not only the centerline', () => {
+  const { doc, line } = strokeDoc(40)
+  // 24px from the centerline: outside a 12px centerline brush, inside the
+  // visible 20px-half-width ink band plus the brush.
+  const plan = planVectorEraser(doc, doc.pages[0].id, [{ x: 50, y: 44 }], 12)
+  expect(plan.edits).toHaveLength(1)
+  expect(plan.edits[0].id).toBe(line.id)
+})
+
+test('#2702 splitting a stroke remaps width-profile and tilt samples onto the kept pieces', () => {
+  const { doc, line } = strokeDoc(10)
+  line.strokes[0].widthProfile = [
+    { position: 0, left: 1, right: 1 },
+    { position: 0.5, left: 4, right: 2 },
+    { position: 1, left: 1, right: 1 },
+  ]
+  line.vectorBrush = {
+    source: { fillRule: 'evenodd', vertices: [{ id: 's1', x: 0, y: 0 }, { id: 's2', x: 10, y: 0 }], edges: [{ id: 'se', from: 's1', to: 's2' }] },
+    mode: 'stretch',
+    width: 10,
+    spacing: 4,
+    seed: 1,
+    rotation: 0,
+    rotationVariance: 0,
+    scaleVariance: 0,
+    scatter: 0,
+    followTangent: true,
+    tiltSamples: [
+      { position: 0, tiltX: 0, tiltY: 0 },
+      { position: 0.5, tiltX: 20, tiltY: -10 },
+      { position: 1, tiltX: 0, tiltY: 0 },
+    ],
+  }
+  const plan = planVectorEraser(doc, doc.pages[0].id, [{ x: 50, y: 5 }], 10)
+  expect(plan.edits).toHaveLength(1)
+  const edited = plan.edits[0].kind === 'update' ? plan.edits[0].node : undefined
+  expect(edited).toBeDefined()
+  const profile = edited!.strokes[0].widthProfile!
+  expect(profile.length).toBeGreaterThan(3)
+  expect(profile[0].position).toBe(0)
+  expect(profile.at(-1)!.position).toBe(1)
+  for (let i = 1; i < profile.length; i++) expect(profile[i].position).toBeGreaterThan(profile[i - 1].position)
+  // The erased 0.5 sample no longer survives as an isolated midpoint.
+  const tilts = edited!.vectorBrush!.tiltSamples!
+  expect(tilts.length).toBeGreaterThan(2)
+  expect(tilts[0].position).toBe(0)
+  expect(tilts.at(-1)!.position).toBe(1)
+  for (let i = 1; i < tilts.length; i++) expect(tilts[i].position).toBeGreaterThan(tilts[i - 1].position)
+})
+
+test('#2702 a nonuniformly scaled stroke uses the exact world-space brush footprint', () => {
+  const { doc, line } = strokeDoc(40)
+  line.transform = [10, 0, 0, 1, 0, 0]
+  // In world space the ink is 400px wide; 10px from the centerline is inside
+  // it. The old averaged local radius treated this as a 2.4px footprint.
+  const plan = planVectorEraser(doc, doc.pages[0].id, [{ x: 500, y: 30 }], 12)
+  expect(plan.edits).toHaveLength(1)
+  expect(plan.edits[0].id).toBe(line.id)
+})
+
+test('#2702 erasing a notch in a filled ellipse keeps the untouched cubic arcs', () => {
+  const doc = blank('eraser curves')
+  doc.schemaVersion = 38
+  const ellipse = node('ellipse', 0, 0, 200, 120)
+  ellipse.fills = [paint('#22aa66')]
+  doc.nodes[ellipse.id] = ellipse
+  doc.pages[0].children = [ellipse.id]
+  const plan = planVectorEraser(doc, doc.pages[0].id, [{ x: 200, y: 60 }], 16)
+  expect(plan.edits).toHaveLength(1)
+  const edited = plan.edits[0].kind === 'update' ? plan.edits[0].node : undefined
+  expect(edited).toBeDefined()
+  const cubics = edited!.network!.edges.filter(edge => edge.c1 || edge.c2)
+  expect(cubics.length).toBeGreaterThan(0)
+  // The opposite arc was not touched by the brush and keeps its curvature.
+  const opposite = edited!.network!.vertices.filter(vertex => vertex.x < 90)
+  expect(opposite.length).toBeGreaterThan(0)
 })

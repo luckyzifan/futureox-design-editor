@@ -58,6 +58,41 @@ test('a frame without fixed descendants needs no second surface', () => {
   expect(prototypeFixedViews(doc, frame.id)).toBeNull()
 })
 
+test('a fixed footer authored past the scrolling content pins to the viewport bottom', () => {
+  const { doc, frame, body } = scrollingFrame()
+  const footer = node('rectangle', 0, 1200, 320, 60)
+  footer.name = 'Footer'
+  footer.fixedToViewport = true
+  doc.nodes[footer.id] = footer
+  frame.children.push(footer.id)
+  expect(validateDocument(doc)).toBe(doc)
+  const views = prototypeFixedViews(doc, frame.id, true)!
+  // The frame starts at y=20 and is 640 tall, so the viewport bottom is 660.
+  const footerTransform = views.fixed.nodes[footer.id].transform
+  expect(footerTransform[5] + 20 + 60).toBeCloseTo(660, 9)
+  // A fixed layer that already sits inside the viewport keeps its position.
+  expect(views.fixed.nodes[body.id].transform).toEqual(doc.nodes[body.id].transform)
+})
+
+test('constraint-anchored fixed bars pin to the matching viewport edge', () => {
+  const { doc, frame } = scrollingFrame()
+  const rightBar = node('rectangle', 900, 0, 40, 200)
+  rightBar.fixedToViewport = true
+  rightBar.constraints = { horizontal: 'end', vertical: 'start' }
+  const leftBar = node('rectangle', -300, 0, 40, 200)
+  leftBar.fixedToViewport = true
+  leftBar.constraints = { horizontal: 'start', vertical: 'start' }
+  doc.nodes[rightBar.id] = rightBar
+  doc.nodes[leftBar.id] = leftBar
+  frame.children.push(rightBar.id, leftBar.id)
+  expect(validateDocument(doc)).toBe(doc)
+  const views = prototypeFixedViews(doc, frame.id, true)!
+  // Frame x=10..330: the right bar's right edge lands on 330, the left bar's
+  // left edge on 10.
+  expect(views.fixed.nodes[rightBar.id].transform[4] + 10 + 40).toBeCloseTo(330, 9)
+  expect(views.fixed.nodes[leftBar.id].transform[4] + 10).toBeCloseTo(10, 9)
+})
+
 test('clearing the pin drops an imported Sketch flag and keeps unrelated flags', () => {
   const layer = node('rectangle', 0, 0, 40, 20)
   layer.bindings = { sketchLayerFlags: JSON.stringify({ isFixedToViewport: true, nameIsFixed: true }) }

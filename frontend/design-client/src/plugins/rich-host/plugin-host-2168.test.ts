@@ -348,4 +348,26 @@ describe('Plugin rich host fixes (#2168)', () => {
     expect(out.strokeBound).toEqual({ type: 'VARIABLE_ALIAS', id: out.primaryId })
     run.close()
   })
+
+  it('skips the whole subtree of an invisible instance child', async () => {
+    const current = makeEditor()
+    const run = await openPlugin(current, makeBundle('Hidden Instance Subtree', `
+      const comp = figma.createComponent()
+      const inner = figma.createRectangle()
+      inner.name = 'VisibleGrandchild'
+      const hiddenGroup = figma.createFrame()
+      hiddenGroup.name = 'HiddenGroup'
+      hiddenGroup.visible = false
+      hiddenGroup.appendChild(inner)
+      comp.appendChild(hiddenGroup)
+      const inst = comp.createInstance()
+
+      figma.skipInvisibleInstanceChildren = true
+      const byName = inst.findAll(n => n.name === 'VisibleGrandchild').length
+      const byCriteria = inst.findAllWithCriteria({ types: ['RECTANGLE'] }).length
+      figma.closePlugin(JSON.stringify({ byName, byCriteria }))
+    `))
+    expect(JSON.parse(run.closeMessage!)).toEqual({ byName: 0, byCriteria: 0 })
+    run.close()
+  })
 })

@@ -223,11 +223,19 @@ fn build_style(
                 notes.push(format!("shared text style {id} has no text style"));
                 return Ok(None);
             };
+            let mut value =
+                serde_json::to_value(text).map_err(|e| Error::Malformed(e.to_string()))?;
+            // The editable model keeps the size on the layer, but a Figma text
+            // style owns it. Preserve it inside the serialized style value so
+            // export can write the authored size instead of 16px.
+            if let Some(object) = value.as_object_mut() {
+                object.insert("fontSize".into(), serde_json::json!(node.font_size.max(1.)));
+            }
             SharedStyle {
                 sketch_corners: None,
                 name,
                 kind: "text".into(),
-                value: serde_json::to_value(text).map_err(|e| Error::Malformed(e.to_string()))?,
+                value,
                 strokes: Vec::new(),
                 effects: Vec::new(),
             }

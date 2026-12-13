@@ -640,6 +640,16 @@ impl Writer {
 /// Export one page as a standalone SVG document. The viewBox is the exact
 /// union of the root nodes' transformed path bounds.
 pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
+    // Compound brushes are authored as one colored guide; their per-layer
+    // geometry lives in disposable derived children. Resolve on a private copy
+    // so the caller's document is untouched.
+    let mut resolved = None;
+    if crate::vector_brush::has_layered_brushes(doc) {
+        let mut copy = doc.clone();
+        crate::vector_brush::resolve_layers(&mut copy)?;
+        resolved = Some(copy);
+    }
+    let doc = resolved.as_ref().unwrap_or(doc);
     let page = doc
         .pages
         .iter()
@@ -970,6 +980,53 @@ mod tests {
         let frame_at = svg.find("frame0_Root").unwrap();
         let child_at = svg.find("rect1_Child").unwrap();
         assert!(frame_at < child_at);
+    }
+
+    #[test]
+    fn compound_brush_keeps_every_layer_color() {
+        let square = json!({
+            "fillRule": "evenodd",
+            "vertices": [{"id": "s0", "x": -3., "y": -3.}, {"id": "s1", "x": 3., "y": -3.},
+                {"id": "s2", "x": 3., "y": 3.}, {"id": "s3", "x": -3., "y": 3.}],
+            "edges": [
+                {"id": "se0", "from": "s0", "to": "s1"}, {"id": "se1", "from": "s1", "to": "s2"},
+                {"id": "se2", "from": "s2", "to": "s3"}, {"id": "se3", "from": "s3", "to": "s0"},
+            ],
+        });
+        let diamond = json!({
+            "fillRule": "evenodd",
+            "vertices": [{"id": "d0", "x": 0., "y": -4.}, {"id": "d1", "x": 4., "y": 0.},
+                {"id": "d2", "x": 0., "y": 4.}, {"id": "d3", "x": -4., "y": 0.}],
+            "edges": [
+                {"id": "de0", "from": "d0", "to": "d1"}, {"id": "de1", "from": "d1", "to": "d2"},
+                {"id": "de2", "from": "d2", "to": "d3"}, {"id": "de3", "from": "d3", "to": "d0"},
+            ],
+        });
+        let brush = node(
+            "vector",
+            "Compound",
+            json!({
+                "width": 100., "height": 10., "fills": [],
+                "network": {
+                    "fillRule": "evenodd",
+                    "vertices": [{"id": "a", "x": 0., "y": 5.}, {"id": "b", "x": 100., "y": 5.}],
+                    "edges": [{"id": "ab", "from": "a", "to": "b"}],
+                },
+                "vectorBrush": {
+                    "source": square.clone(), "mode": "stretch", "width": 10.,
+                    "spacing": 4., "seed": 1, "rotation": 0., "rotationVariance": 0.,
+                    "scaleVariance": 0., "scatter": 0., "followTangent": true,
+                    "sourceBounds": [-4., -4., 4., 4.],
+                    "layers": [
+                        {"source": square, "color": "#00ff00", "opacity": 1.},
+                        {"source": diamond, "color": "#0000ff", "opacity": 0.5},
+                    ],
+                },
+            }),
+        );
+        let svg = export_svg(&doc_with_page(vec![brush]), "page").unwrap();
+        assert!(svg.contains("#00ff00"), "{svg}");
+        assert!(svg.contains("#0000ff"), "{svg}");
     }
 
     #[test]
