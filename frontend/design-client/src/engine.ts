@@ -520,6 +520,8 @@ export class Editor {
     placements?: Record<string, { transform: Matrix; outsideX: boolean; outsideY: boolean }>
     /** Internal capability; never accepted from serialized clipboard payloads. */
     sourceSession?: number
+    /** Last packet serialized by exportClipboard() for this in-memory session copy. */
+    exportedPacket?: string
   } | null = null
   private readonly cameraState = new CameraState(undefined, () => interfacePreference.getSnapshot().rememberViewport)
   private readonly pageViews = new Map<string, View>()
@@ -3271,6 +3273,7 @@ export class Editor {
     // Export selected nodes plus reachable component/font/style dependencies,
     // never unrelated pages or the whole source document to the OS clipboard.
     const document = blank('剪贴板')
+    document.id = content.document.id
     document.schemaVersion = content.document.schemaVersion
     document.colorManagement = cloneValue(content.document.colorManagement)
     document.rasterProfile = content.document.rasterProfile
@@ -3290,8 +3293,19 @@ export class Editor {
     const exportedRoots = applyClipboardSemantics(document, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem, semantics, document.pages[0].id, 0)
     try {
       const prepared = prepareDocumentForEditing(document)
-      return JSON.stringify({ format: 'forma-nodes', version: 1, document: prepared, roots: content.roots.map(id => exportedRoots.get(id)!), selection: content.roots, placements: Object.fromEntries(content.roots.map(id=>[exportedRoots.get(id)!,{...content.placements?.[id],transform:exportedRoots.get(id)===id?content.placements?.[id]?.transform:identity()}])) })
+      const packet = JSON.stringify({ format: 'forma-nodes', version: 1, document: prepared, roots: content.roots.map(id => exportedRoots.get(id)!), selection: content.roots, placements: Object.fromEntries(content.roots.map(id=>[exportedRoots.get(id)!,{...content.placements?.[id],transform:exportedRoots.get(id)===id?content.placements?.[id]?.transform:identity()}])) })
+      if (this.clipboard?.sourceSession === this.sessionEpoch && this.clipboard.document.id === this.state.doc.id) {
+        this.clipboard.exportedPacket = packet
+      }
+      return packet
     } finally { activateDocumentFonts(this.state.doc) }
+  }
+  /** True only when `packet` matches the current same-session in-memory clipboard. */
+  hasMatchingSessionClipboard(packet: string): boolean {
+    return !!this.clipboard &&
+      this.clipboard.exportedPacket === packet &&
+      this.clipboard.sourceSession === this.sessionEpoch &&
+      this.clipboard.document.id === this.state.doc.id
   }
   importClipboard(source: string) {
     if (new TextEncoder().encode(source).byteLength > 32 * 1024 * 1024) throw new Error('剪贴板超过 32 MiB')
@@ -3331,7 +3345,10 @@ export class Editor {
     const content=this.clipboard, before=this.state.doc, parents=allParents(before), selected=this.topSelection()
     if(this.topSelection(true).length!==selected.length) {this.notify('粘贴目标包含锁定图层，请先解锁');return}
     const shared = selected.length && selected.every(id => parents.get(id) === parents.get(selected[0])) ? parents.get(selected[0]) : undefined
-    const selectedContainers = !!selected.length && selected.every(id => container(before.nodes[id]) && !content.roots.includes(id))
+    const selectedContainers = !!selected.length && selected.every(id => {
+      const n = before.nodes[id]
+      return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id)
+    })
     const targets=replace?selected:selectedContainers ? selected
       : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : []
     if(!targets.length){

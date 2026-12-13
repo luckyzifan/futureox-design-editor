@@ -733,7 +733,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         finally { activateDocumentFonts(editor.state.doc) }
         return
       }
-      if (normalized) editor.importClipboard(normalized)
+      const reuseSessionClipboard = !!normalized &&
+        copiedPackets.get(editor) === normalized &&
+        editor.hasMatchingSessionClipboard(normalized)
+      if (normalized && !reuseSessionClipboard) editor.importClipboard(normalized)
       if (command === 'paste' && pastedPlainText && !editor.topSelection().length) {
         const point = options.worldPoint && Number.isFinite(options.worldPoint.x) && Number.isFinite(options.worldPoint.y)
           ? options.worldPoint

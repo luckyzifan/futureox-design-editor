@@ -4,6 +4,7 @@ import { deflateSync, inflateSync } from 'node:zlib'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
+import { TemporaryAssetStore, startTemporaryAssetServer } from '../src/figma-assets.mjs'
 import { FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS, FIGMA_MCP_TOOLS, FigmaFacade, fileKeyForDocument, metadataXml, registerFigmaPluginBridge, spokenNodeId, validateFigmaOperation } from '../src/figma-facade.mjs'
 import { FIGMA_GUID_PATTERNS, isMetadataNodeId } from '../src/figma-ids.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS } from '../src/figma-weave-tools.mjs'
@@ -840,7 +841,7 @@ test('read-only scope rejects writes before calling the Design API', async () =>
   const { api, calls } = facade({}, { scope: 'read' })
   assert.deepEqual(api.listTools().map(tool => tool.name), ['get_metadata', 'get_selection', 'get_design_context', 'get_screenshot', 'get_variable_defs', 'download_assets',
     ...READ_DESKTOP_TOOL_NAMES,
-    ...FIGMA_COMPATIBILITY_TOOLS.map(entry => entry.name),
+    ...FIGMA_COMPATIBILITY_TOOLS.filter(entry => entry.annotations.readOnlyHint).map(entry => entry.name),
     ...READ_REMOTE_TOOL_NAMES])
   const write = await api.callTool('use_figma', { fileKey: FILE_KEY, description: 'Edit', code: 'figma.createRectangle()' }, {})
   const open = await api.callTool('open_document', { rootHandle: 'root', documentHandle: 'doc', mutationId: 'open-1' }, {})
@@ -888,7 +889,7 @@ test('stdio tool text for get_metadata is the XML outline', async t => {
   assert.equal(call.result.structuredContent.result.modelText, undefined)
 })
 
-test('standalone facade resolves local node ids, computes screenshot scale, and serves auto loopback asset URLs', async t => {
+test('standalone facade resolves local node ids, computes screenshot scale, and refuses unauthenticated auto-spawn in read-only mode', async t => {
   const png = makePng(4, 2, Buffer.alloc(4 * 2 * 4, 128))
   const inlineFill = `data:image/png;base64,${png.toString('base64')}`
   const execute = async request => {
@@ -924,10 +925,32 @@ test('standalone facade resolves local node ids, computes screenshot scale, and 
     }
     return { ok: false, method: request.method, documentId: 'doc-1', session: 3, revision: 4, error: { code: 'missing', message: request.method } }
   }
+
+  // Without a host-configured asset server, a read-only / localWeave:false facade MUST NOT auto-spawn an unauthenticated HTTP server (#2760).
+  const bareReadOnly = new FigmaFacade({
+    execute,
+    methods: ['document.get', 'page.list', 'node.find', 'node.get', 'preview.capture'].map(name => ({ name })),
+    scope: 'read',
+    localWeave: false,
+  })
+  t.after(() => bareReadOnly.close())
+  const blockedShot = await bareReadOnly.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: 'hero-card' })
+  assert.equal(blockedShot.ok, false)
+  assert.equal(blockedShot.error.code, 'artifact_unavailable')
+  assert.equal(bareReadOnly.autoAssetServer, null)
+
+  // With a host-owned bearer-authenticated TemporaryAssetStore/server, read-only screenshots and downloads work securely.
+  const token = 'cd'.repeat(16)
+  const store = new TemporaryAssetStore()
+  const assetServer = await startTemporaryAssetServer({ token, store })
+  t.after(() => assetServer.close())
   const standalone = new FigmaFacade({
     execute,
     methods: ['document.get', 'page.list', 'node.find', 'node.get', 'preview.capture', 'variable.list', 'style.list'].map(name => ({ name })),
     scope: 'read',
+    assets: store,
+    assetBaseUrl: assetServer.url,
+    assetRequiresBearer: true,
   })
   t.after(() => standalone.close())
 
@@ -936,7 +959,8 @@ test('standalone facade resolves local node ids, computes screenshot scale, and 
   assert.deepEqual(shot.naturalSize, { width: 40, height: 20 })
   assert.equal(shot.scale, 0.1)
   assert.match(shot.url, /^http:\/\/127\.0\.0\.1:\d+\/assets\//)
-  const fetchedShot = await fetch(shot.url)
+  assert.equal((await fetch(shot.url)).status, 401)
+  const fetchedShot = await fetch(shot.url, { headers: { authorization: `Bearer ${token}` } })
   assert.equal(fetchedShot.status, 200)
   assert.equal(Buffer.compare(Buffer.from(await fetchedShot.arrayBuffer()), png), 0)
 
@@ -952,4 +976,106 @@ test('standalone facade resolves local node ids, computes screenshot scale, and 
   assert.equal(exported.rawImages.length, 1)
   assert.equal(exported.rawImages[0].format, 'png')
   assert.equal(exported.rawImagesTruncated, false)
+})
+
+test('resolveNode paginates past 2,000 nodes and falls back to node.get when truncated (#2760)', async t => {
+  const pages = [{ id: 'page-1', name: 'Big Page' }]
+  const firstPageNodes = Array.from({ length: 2000 }, (_, i) => ({
+    id: `n-${i + 1}`, name: `Layer ${i + 1}`, kind: 'rectangle', parentId: 'page-1', width: 10, height: 10,
+  }))
+  const secondPageNodes = Array.from({ length: 5 }, (_, i) => ({
+    id: `n-${2001 + i}`, name: `Layer ${2001 + i}`, kind: 'rectangle', parentId: 'page-1', width: 20, height: 15,
+  }))
+  const targetNode = secondPageNodes[4] // n-2005
+  const spokenTarget = spokenNodeId(targetNode.id, pages)
+  const png = makePng(2, 2, Buffer.alloc(2 * 2 * 4, 200))
+
+  const { api, calls } = facade({
+    'page.list': () => ({ pages }),
+    'node.find': request => {
+      if (request.params.rootId === targetNode.id) return { nodes: [targetNode], total: 1, nextCursor: null }
+      if (!request.params.cursor) return { nodes: firstPageNodes, total: 2005, nextCursor: 'cursor-page-2' }
+      if (request.params.cursor === 'cursor-page-2') return { nodes: secondPageNodes, total: 2005, nextCursor: null }
+      return { nodes: [], total: 2005, nextCursor: null }
+    },
+    'node.get': request => {
+      const found = [...firstPageNodes, ...secondPageNodes].find(n => n.id === request.params.id)
+      if (!found) return { node: undefined }
+      return {
+        node: {
+          ...found,
+          fills: [{ kind: 'solid', color: '#ff0000', visible: true, variableId: 'v-late' }],
+          bindings: { 'fills.0.color': 'v-late' },
+        },
+      }
+    },
+    'context.get': request => ({
+      format: 'futureox.design-context.v1',
+      page: pages[0],
+      rootIds: request.params.nodeIds,
+      nodes: [{
+        id: targetNode.id, name: targetNode.name, kind: 'rectangle', parentId: 'page-1',
+        opacity: 1, blend: 'normal', visible: true,
+        geometry: { transform: [1, 0, 0, 1, 0, 0], width: 20, height: 15 },
+        fills: [{ kind: 'solid', color: '#ff0000', opacity: 1, visible: true, angle: 0, stops: [] }],
+        strokes: [], effects: [], shape: { radii: [0, 0, 0, 0] }, sizing: { width: 'fixed', height: 'fixed' },
+        constraints: {}, tokens: { bindings: {}, styleRefs: {} },
+      }],
+    }),
+    'preview.capture': () => ({
+      format: 'futureox.design-preview.v1', mimeType: 'image/png',
+      width: 2, height: 2, naturalWidth: 20, naturalHeight: 15,
+      dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+    }),
+    'variable.list': () => [{ id: 'v-late', name: 'Late Color', collection: 'c1', values: { Light: '#ff0000' } }],
+    'style.list': () => [],
+    'raster.sourceAssets': () => ({ rawImagesTruncated: false, assets: [] }),
+  })
+  t.after(() => api.close())
+
+  // All 5 tools MUST resolve node #2005 past the 2,000-node outline cutoff
+  const meta = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: spokenTarget })).result
+  assert.equal(meta.scope, 'subtree')
+  assert.equal(meta.nodeId, spokenTarget)
+  assert.match(meta.xml, new RegExp(`id="${spokenTarget}"`))
+
+  const ctx = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: spokenTarget, excludeScreenshot: true })).result
+  assert.equal(ctx.format, 'react-tailwind')
+
+  const shotBySpoken = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: spokenTarget })).result
+  assert.equal(shotBySpoken.nodeId, spokenTarget)
+  const shotByLocal = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: targetNode.id })).result
+  assert.equal(shotByLocal.nodeId, spokenTarget)
+
+  const vars = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: spokenTarget })).result
+  assert.equal(vars.variables.length, 1)
+  assert.equal(vars.variables[0].id, 'v-late')
+
+  const dl = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: targetNode.id, defaultFormat: 'png' })).result
+  assert.equal(dl.exports.length, 1)
+  assert.equal(dl.exports[0].nodeId, spokenTarget)
+
+  // Verify cursor-page-2 was actually followed
+  assert.equal(calls.some(call => call.method === 'node.find' && call.params.cursor === 'cursor-page-2'), true)
+
+  // Direct node.get fallback when node.find truncates on a stalled/repeating cursor
+  const { api: truncatedApi, calls: truncatedCalls } = facade({
+    'page.list': () => ({ pages }),
+    'node.find': () => ({ nodes: firstPageNodes, total: 5000, nextCursor: 'stuck-cursor' }),
+    'node.get': request => (request.params.id === 'n-4999' || request.params.id === '4999:1'
+      ? { node: { id: request.params.id, name: 'Deep Node', kind: 'rectangle', width: 10, height: 10 } }
+      : { node: undefined }),
+    'preview.capture': () => ({
+      format: 'futureox.design-preview.v1', mimeType: 'image/png',
+      width: 2, height: 2, naturalWidth: 10, naturalHeight: 10,
+      dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+    }),
+  })
+  t.after(() => truncatedApi.close())
+  const deepLocal = ok(await truncatedApi.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: 'n-4999' })).result
+  assert.equal(deepLocal.nodeId, spokenNodeId('n-4999', pages))
+  const deepFigma = ok(await truncatedApi.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '4999:1' })).result
+  assert.equal(deepFigma.nodeId, '4999:1')
+  assert.equal(truncatedCalls.some(c => c.method === 'node.get' && c.params.id === 'n-4999'), true)
+  assert.equal(truncatedCalls.some(c => c.method === 'node.get' && c.params.id === '4999:1'), true)
 })

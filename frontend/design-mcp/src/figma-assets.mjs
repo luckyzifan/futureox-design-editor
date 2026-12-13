@@ -1,6 +1,6 @@
 import http from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { bearerAuthorized as authorized } from './figma-shared.mjs'
+import { bearerAuthorized as authorized, loopbackAddressAllowed, loopbackHostAllowed } from './figma-shared.mjs'
 
 const TOKEN_BYTES = 32
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
@@ -91,9 +91,19 @@ export function startTemporaryAssetServer({
   const onAbort = () => store.clear()
   if (terminalSignal?.aborted) store.clear()
   else terminalSignal?.addEventListener('abort', onAbort, { once: true })
+  const urlHost = host === '::1' ? '[::1]' : host
   const server = http.createServer((request, response) => {
     const remote = request.socket.remoteAddress
-    if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
+    if (!loopbackAddressAllowed(remote)) {
+      response.writeHead(403).end()
+      return
+    }
+    if (!loopbackHostAllowed(request.headers.host)) {
+      response.writeHead(403).end()
+      return
+    }
+    const origin = request.headers.origin
+    if (origin !== undefined && origin !== new URL(`http://${urlHost}:${request.socket.localPort}`).origin) {
       response.writeHead(403).end()
       return
     }

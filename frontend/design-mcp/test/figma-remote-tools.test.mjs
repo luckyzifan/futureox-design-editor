@@ -440,7 +440,9 @@ test('upload_assets commits every asset in one batch against an incrementing rev
   assert.equal(response.result.assets[1].height, 3)
   assert.equal(response.result.assets[1].nodeId, 'image-2x3')
   assert.equal(response.result.assets[2].width, 4)
-  assert.equal(response.result.scaleModeIgnored, true)
+  assert.equal(response.result.scaleMode, 'FILL')
+  assert.equal(response.result.fit, 'cover')
+  assert.equal(response.result.scaleModeIgnored, false)
   assert.equal(response.result.batchCommitIgnored, true)
   assert.equal(response.revision, 5)
   assert.equal(backend.revision, 5)
@@ -458,9 +460,100 @@ test('upload_assets commits every asset in one batch against an incrementing rev
   assert.equal(firstCreate.height, 3)
   assert.equal(firstCreate.patch.fills[0].kind, 'image')
   assert.equal(firstCreate.patch.fills[0].image, pngSmall)
+  assert.equal(firstCreate.patch.fills[0].fit, 'cover')
   assert.equal(operations[2].params.patch.fills[0].image, pngLarge)
+  assert.equal(operations[2].params.patch.fills[0].fit, 'cover')
   assert.match(response.result.note, /one batch.apply/)
   assert.match(response.result.note, /revision conflict commits none/)
+})
+
+test('upload_assets enforces strict image signatures, dimension bounds, and scaleMode mapping (#2760)', async () => {
+  const backend = facade({
+    'document.get': () => ({}),
+    'batch.apply': batchUploadResult,
+  }, { mutate: ['batch.apply'] })
+  const { api, calls } = backend
+
+  // 1. Corrupt non-PNG bytes with fake dimensions at offset 16..24 MUST be rejected before batch.apply
+  const forgedPng = Buffer.concat([
+    Buffer.from('NOT_A_PNG_123456', 'ascii'),
+    Buffer.from([0x00, 0x01, 0x86, 0xa0, 0x00, 0x02, 0x49, 0xf0]),
+    Buffer.from('XXXX', 'ascii'),
+  ])
+  const badMagic = await api.callTool('upload_assets', {
+    fileKey: 'f', scaleMode: 'FIT',
+    assets: [{ name: 'forged', mimeType: 'image/png', dataUrl: `data:image/png;base64,${forgedPng.toString('base64')}` }],
+  })
+  assert.equal(badMagic.ok, false)
+  assert.equal(badMagic.error.code, 'invalid_params')
+
+  // 2. Short garbage bytes ("hello") MUST be rejected instead of fabricating 512x512
+  const tinyGarbage = await api.callTool('upload_assets', {
+    fileKey: 'f', scaleMode: 'STRETCH',
+    assets: [{ name: 'junk', mimeType: 'image/png', dataUrl: `data:image/png;base64,${Buffer.from('hello').toString('base64')}` }],
+  })
+  assert.equal(tinyGarbage.ok, false)
+  assert.equal(tinyGarbage.error.code, 'invalid_params')
+
+  // 3. Valid PNG signature with out-of-bounds dimensions (100000x150000, 5000x5000, 0x10) MUST be rejected
+  for (const [w, h] of [[100000, 150000], [9000, 10], [5000, 5000], [0, 10]]) {
+    const oversized = await api.callTool('upload_assets', {
+      fileKey: 'f',
+      assets: [{ name: `bad-${w}x${h}`, mimeType: 'image/png', dataUrl: pngDataUrl(w, h) }],
+    })
+    assert.equal(oversized.ok, false, `${w}x${h} must be rejected`)
+    assert.equal(oversized.error.code, 'invalid_params', `${w}x${h}`)
+  }
+
+  // 4. Unsupported scaleMode CROP MUST fail closed before any backend call
+  const cropRejected = await api.callTool('upload_assets', {
+    fileKey: 'f', scaleMode: 'CROP',
+    assets: [{ name: 'ok', mimeType: 'image/png', dataUrl: pngDataUrl(16, 16) }],
+  })
+  assert.equal(cropRejected.ok, false)
+  assert.equal(cropRejected.error.code, 'unsupported_scale_mode')
+  assert.equal(calls.length, 0)
+
+  // 5. Valid FIT -> contain and STRETCH -> stretch mappings, plus valid GIF/JPEG/WebP headers
+  const gifBytes = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 12, 0, 14, 0])
+  const jpegBytes = Buffer.from([
+    0xff, 0xd8, // SOI
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x14, 0x00, 0x1e, 0x01, 0x01, 0x11, 0x00, // SOF0 30x20
+    0xff, 0xd9, // EOI
+  ])
+  const webpVp8x = Buffer.alloc(30)
+  webpVp8x.write('RIFF', 0, 'ascii')
+  webpVp8x.writeUInt32LE(22, 4)
+  webpVp8x.write('WEBP', 8, 'ascii')
+  webpVp8x.write('VP8X', 12, 'ascii')
+  webpVp8x.writeUInt32LE(10, 16)
+  webpVp8x.writeUIntLE(39, 24, 3) // width = 40
+  webpVp8x.writeUIntLE(24, 27, 3) // height = 25
+
+  const fitRes = ok(await api.callTool('upload_assets', {
+    fileKey: 'f', scaleMode: 'FIT',
+    assets: [
+      { name: 'gif', mimeType: 'image/gif', dataUrl: `data:image/gif;base64,${gifBytes.toString('base64')}` },
+      { name: 'jpg', mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpegBytes.toString('base64')}` },
+      { name: 'webp', mimeType: 'image/webp', dataUrl: `data:image/webp;base64,${webpVp8x.toString('base64')}` },
+    ],
+  }))
+  assert.equal(fitRes.result.scaleMode, 'FIT')
+  assert.equal(fitRes.result.fit, 'contain')
+  assert.equal(fitRes.result.scaleModeIgnored, false)
+  assert.deepEqual(fitRes.result.assets.map(a => [a.width, a.height]), [[12, 14], [30, 20], [40, 25]])
+  const fitBatch = calls.filter(c => c.method === 'batch.apply').at(-1)
+  assert.ok(fitBatch.params.operations.every(op => op.params.patch.fills[0].fit === 'contain'))
+
+  const stretchRes = ok(await api.callTool('upload_assets', {
+    fileKey: 'f', scaleMode: 'STRETCH',
+    assets: [{ name: 'png', mimeType: 'image/png', dataUrl: pngDataUrl(32, 18) }],
+  }))
+  assert.equal(stretchRes.result.scaleMode, 'STRETCH')
+  assert.equal(stretchRes.result.fit, 'stretch')
+  assert.equal(stretchRes.result.scaleModeIgnored, false)
+  const stretchBatch = calls.filter(c => c.method === 'batch.apply').at(-1)
+  assert.equal(stretchBatch.params.operations[0].params.patch.fills[0].fit, 'stretch')
 })
 
 test('upload_assets commits consecutive inline SVGs once when the backend increments revision', async () => {

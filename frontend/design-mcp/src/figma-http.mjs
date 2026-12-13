@@ -5,13 +5,13 @@ import { StringDecoder } from 'node:string_decoder'
 import { DesignMcpServer, PROTOCOL_VERSION } from './server.mjs'
 import { FIGMA_ASSET_LIMIT, FIGMA_MCP_INSTRUCTIONS, FigmaFacade } from './figma-facade.mjs'
 import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
-import { bearerAuthorized as authorized, loopbackAddressAllowed } from './figma-shared.mjs'
+import { bearerAuthorized as authorized, loopbackAddressAllowed, loopbackHostAllowed } from './figma-shared.mjs'
 import { MODERN_PROTOCOL_VERSION } from './modern-protocol.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
 import { isDirectInvocation, parseOptions } from './cli.mjs'
 import { isRequestId } from './framing.mjs'
 
-export { loopbackAddressAllowed }
+export { loopbackAddressAllowed, loopbackHostAllowed }
 export const DEFAULT_FIGMA_MCP_PORT = 3845
 export const HTTP_MAX_BODY_BYTES = 1024 * 1024
 const MAX_BODY = HTTP_MAX_BODY_BYTES
@@ -266,6 +266,7 @@ export async function startLoopbackFigmaMcp({
   const revoke = () => {
     assets.clear()
     source?.codeConnectStores?.clear?.()
+    source?.weaveRuntime?.close?.()
     for (const [id, session] of sessions) void retire(id, session)
   }
   if (sharedBackend.terminalSignal?.aborted) revoke()
@@ -275,6 +276,11 @@ export async function startLoopbackFigmaMcp({
     if (!loopbackAddressAllowed(remote)) {
       response.writeHead(403, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Loopback clients only' } }))
+      return
+    }
+    if (!loopbackHostAllowed(request.headers.host)) {
+      response.writeHead(403, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Host header is not allowed' } }))
       return
     }
     const origin = request.headers.origin
@@ -466,6 +472,7 @@ export async function startLoopbackFigmaMcp({
       sharedBackend.terminalSignal?.removeEventListener('abort', revoke)
       assets.clear()
       source?.codeConnectStores?.clear?.()
+      source?.weaveRuntime?.close?.()
       await Promise.all([...sessions].map(([id, session]) => retire(id, session)))
       server.closeIdleConnections?.()
       const forceTimer = setTimeout(() => server.closeAllConnections(), 50)
