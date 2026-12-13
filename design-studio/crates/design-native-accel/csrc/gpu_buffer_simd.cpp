@@ -1,0 +1,445 @@
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("no-fp-contract")
+#endif
+
+#include "gpu_buffer_simd.hpp"
+#include <string.h>
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define FUTUREOX_GPUBUF_NEON 1
+#elif defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#include <immintrin.h>
+#if defined(__GNUC__) || defined(__clang__)
+#include <cpuid.h>
+#elif defined(_MSC_VER)
+#include <intrin.h>
+#endif
+#define FUTUREOX_GPUBUF_X86_64 1
+#endif
+
+namespace {
+
+#if defined(FUTUREOX_GPUBUF_X86_64)
+inline int atomic_load_relaxed_int(volatile long* slot) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return static_cast<int>(_InterlockedCompareExchange(slot, 0L, 0L));
+#else
+    return static_cast<int>(__atomic_load_n(slot, __ATOMIC_RELAXED));
+#endif
+}
+
+inline void atomic_store_relaxed_int(volatile long* slot, int value) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    _InterlockedExchange(slot, static_cast<long>(value));
+#else
+    __atomic_store_n(slot, static_cast<long>(value), __ATOMIC_RELAXED);
+#endif
+}
+
+inline bool cpu_has_avx2() noexcept {
+    static volatile long cached = -1L;
+    const int state = atomic_load_relaxed_int(&cached);
+    if (state >= 0) {
+        return state != 0;
+    }
+    bool supported = false;
+#if defined(__GNUC__) || defined(__clang__)
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+        const bool osxsave = (ecx & (1u << 27)) != 0u;
+        const bool avx = (ecx & (1u << 28)) != 0u;
+        if (osxsave && avx) {
+            unsigned int xcr0_lo = 0, xcr0_hi = 0;
+            __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+            if ((xcr0_lo & 0x6u) == 0x6u) {
+                unsigned int eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
+                if (__get_cpuid_count(7, 0, &eax7, &ebx7, &ecx7, &edx7)) {
+                    supported = (ebx7 & (1u << 5)) != 0u;
+                }
+            }
+        }
+    }
+#elif defined(_MSC_VER)
+    int info[4] = {0, 0, 0, 0};
+    __cpuid(info, 0);
+    if (info[0] >= 7) {
+        __cpuid(info, 1);
+        const bool osxsave = (info[2] & (1 << 27)) != 0;
+        const bool avx = (info[2] & (1 << 28)) != 0;
+        if (osxsave && avx && ((_xgetbv(0) & 0x6) == 0x6)) {
+            int info7[4] = {0, 0, 0, 0};
+            __cpuidex(info7, 7, 0);
+            supported = (info7[1] & (1 << 5)) != 0;
+        }
+    }
+#endif
+    atomic_store_relaxed_int(&cached, supported ? 1 : 0);
+    return supported;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2")))
+#else
+#define FUTUREOX_TARGET_AVX2
+#endif
+
+FUTUREOX_TARGET_AVX2
+size_t find_first_mismatch_avx2(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
+    size_t i = 0;
+    for (; i + 64 <= len; i += 64) {
+        const __m256i a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i));
+        const __m256i b0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i));
+        const uint32_t m0 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a0, b0)));
+        if (m0 != 0xFFFFFFFFu) {
+            for (size_t k = 0; k < 32; ++k) {
+                if (a[i + k] != b[i + k]) {
+                    return i + k;
+                }
+            }
+        }
+        const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i + 32));
+        const __m256i b1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i + 32));
+        const uint32_t m1 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a1, b1)));
+        if (m1 != 0xFFFFFFFFu) {
+            for (size_t k = 32; k < 64; ++k) {
+                if (a[i + k] != b[i + k]) {
+                    return i + k;
+                }
+            }
+        }
+    }
+    for (; i < len; ++i) {
+        if (a[i] != b[i]) {
+            return i;
+        }
+    }
+    return len;
+}
+
+FUTUREOX_TARGET_AVX2
+size_t find_last_mismatch_end_avx2(
+    const uint8_t* a,
+    const uint8_t* b,
+    size_t first,
+    size_t end
+) noexcept {
+    while (end - first >= 64) {
+        const size_t block = end - 64;
+        const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + block + 32));
+        const __m256i b1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + block + 32));
+        const uint32_t m1 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a1, b1)));
+        if (m1 != 0xFFFFFFFFu) {
+            while (end > block + 32 && a[end - 1] == b[end - 1]) {
+                --end;
+            }
+            return end;
+        }
+        const __m256i a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + block));
+        const __m256i b0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + block));
+        const uint32_t m0 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a0, b0)));
+        if (m0 != 0xFFFFFFFFu) {
+            end = block + 32;
+            while (end > block && a[end - 1] == b[end - 1]) {
+                --end;
+            }
+            return end;
+        }
+        end = block;
+    }
+    while (end > first && a[end - 1] == b[end - 1]) {
+        --end;
+    }
+    return end;
+}
+
+FUTUREOX_TARGET_AVX2
+void unorm8_to_f32_avx2(const uint8_t* src, float* dst, size_t count) noexcept {
+    const __m256 inv_denom = _mm256_set1_ps(255.0f);
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        const __m256i lo_i32 = _mm256_cvtepu8_epi32(bytes);
+        const __m256i hi_i32 = _mm256_cvtepu8_epi32(_mm_srli_si128(bytes, 8));
+        const __m256 lo_f = _mm256_div_ps(_mm256_cvtepi32_ps(lo_i32), inv_denom);
+        const __m256 hi_f = _mm256_div_ps(_mm256_cvtepi32_ps(hi_i32), inv_denom);
+        _mm256_storeu_ps(dst + i, lo_f);
+        _mm256_storeu_ps(dst + i + 8, hi_f);
+    }
+    for (; i < count; ++i) {
+        dst[i] = static_cast<float>(src[i]) / 255.0f;
+    }
+}
+#endif // FUTUREOX_GPUBUF_X86_64
+
+size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
+#if defined(FUTUREOX_GPUBUF_NEON)
+    size_t i = 0;
+    for (; i + 64 <= len; i += 64) {
+        const uint8x16_t d0 = veorq_u8(vld1q_u8(a + i), vld1q_u8(b + i));
+        const uint8x16_t d1 = veorq_u8(vld1q_u8(a + i + 16), vld1q_u8(b + i + 16));
+        const uint8x16_t d2 = veorq_u8(vld1q_u8(a + i + 32), vld1q_u8(b + i + 32));
+        const uint8x16_t d3 = veorq_u8(vld1q_u8(a + i + 48), vld1q_u8(b + i + 48));
+        const uint8x16_t any = vorrq_u8(vorrq_u8(d0, d1), vorrq_u8(d2, d3));
+        if (vmaxvq_u8(any) != 0u) {
+            for (size_t k = 0; k < 64; ++k) {
+                if (a[i + k] != b[i + k]) {
+                    return i + k;
+                }
+            }
+        }
+    }
+    for (; i + 16 <= len; i += 16) {
+        const uint8x16_t d = veorq_u8(vld1q_u8(a + i), vld1q_u8(b + i));
+        if (vmaxvq_u8(d) != 0u) {
+            for (size_t k = 0; k < 16; ++k) {
+                if (a[i + k] != b[i + k]) {
+                    return i + k;
+                }
+            }
+        }
+    }
+    for (; i < len; ++i) {
+        if (a[i] != b[i]) {
+            return i;
+        }
+    }
+    return len;
+#elif defined(FUTUREOX_GPUBUF_X86_64)
+    if (len >= 64 && cpu_has_avx2()) {
+        return find_first_mismatch_avx2(a, b, len);
+    }
+    size_t i = 0;
+    for (; i + 16 <= len; i += 16) {
+        const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
+        const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xFFFF) {
+            for (size_t k = 0; k < 16; ++k) {
+                if (a[i + k] != b[i + k]) {
+                    return i + k;
+                }
+            }
+        }
+    }
+    for (; i < len; ++i) {
+        if (a[i] != b[i]) {
+            return i;
+        }
+    }
+    return len;
+#else
+    for (size_t i = 0; i < len; ++i) {
+        if (a[i] != b[i]) {
+            return i;
+        }
+    }
+    return len;
+#endif
+}
+
+size_t find_last_mismatch_end_bytes(
+    const uint8_t* a,
+    const uint8_t* b,
+    size_t first,
+    size_t end
+) noexcept {
+#if defined(FUTUREOX_GPUBUF_NEON)
+    while (end - first >= 64) {
+        const size_t block = end - 64;
+        const uint8x16_t d0 = veorq_u8(vld1q_u8(a + block), vld1q_u8(b + block));
+        const uint8x16_t d1 = veorq_u8(vld1q_u8(a + block + 16), vld1q_u8(b + block + 16));
+        const uint8x16_t d2 = veorq_u8(vld1q_u8(a + block + 32), vld1q_u8(b + block + 32));
+        const uint8x16_t d3 = veorq_u8(vld1q_u8(a + block + 48), vld1q_u8(b + block + 48));
+        const uint8x16_t any = vorrq_u8(vorrq_u8(d0, d1), vorrq_u8(d2, d3));
+        if (vmaxvq_u8(any) != 0u) {
+            while (end > block && a[end - 1] == b[end - 1]) {
+                --end;
+            }
+            return end;
+        }
+        end = block;
+    }
+    while (end - first >= 16) {
+        const size_t block = end - 16;
+        const uint8x16_t d = veorq_u8(vld1q_u8(a + block), vld1q_u8(b + block));
+        if (vmaxvq_u8(d) != 0u) {
+            while (end > block && a[end - 1] == b[end - 1]) {
+                --end;
+            }
+            return end;
+        }
+        end = block;
+    }
+    while (end > first && a[end - 1] == b[end - 1]) {
+        --end;
+    }
+    return end;
+#elif defined(FUTUREOX_GPUBUF_X86_64)
+    if (end - first >= 64 && cpu_has_avx2()) {
+        return find_last_mismatch_end_avx2(a, b, first, end);
+    }
+    while (end - first >= 16) {
+        const size_t block = end - 16;
+        const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + block));
+        const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + block));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xFFFF) {
+            while (end > block && a[end - 1] == b[end - 1]) {
+                --end;
+            }
+            return end;
+        }
+        end = block;
+    }
+    while (end > first && a[end - 1] == b[end - 1]) {
+        --end;
+    }
+    return end;
+#else
+    while (end > first && a[end - 1] == b[end - 1]) {
+        --end;
+    }
+    return end;
+#endif
+}
+
+} // namespace
+
+extern "C" int futureox_simd_diff_span_4b(
+    const uint8_t* old_buf,
+    size_t old_len,
+    const uint8_t* new_buf,
+    size_t new_len,
+    size_t* out_start,
+    size_t* out_end
+) {
+    if (out_start == nullptr || out_end == nullptr || new_len == 0 || new_buf == nullptr) {
+        return 0;
+    }
+    const size_t safe_old_len = (old_buf == nullptr) ? 0u : old_len;
+    const size_t shared = safe_old_len < new_len ? safe_old_len : new_len;
+    const size_t raw_first =
+        shared > 0u ? find_first_mismatch_bytes(old_buf, new_buf, shared) : 0u;
+    if (raw_first == shared && new_len <= safe_old_len) {
+        return 0;
+    }
+    size_t raw_end = new_len;
+    if (new_len <= safe_old_len) {
+        raw_end = find_last_mismatch_end_bytes(old_buf, new_buf, raw_first, new_len);
+    }
+    const size_t aligned_first = raw_first & ~static_cast<size_t>(3u);
+    size_t aligned_end = (raw_end & 3u) == 0u ? raw_end : ((raw_end + 3u) & ~static_cast<size_t>(3u));
+    if (aligned_end > new_len) {
+        aligned_end = new_len;
+    }
+    if (aligned_first >= aligned_end) {
+        return 0;
+    }
+    *out_start = aligned_first;
+    *out_end = aligned_end;
+    return 1;
+}
+
+extern "C" int futureox_simd_diff_f32_words(
+    const uint32_t* mirror,
+    size_t mirror_len,
+    const float* next,
+    size_t next_len,
+    size_t* out_first,
+    size_t* out_end
+) {
+    if (out_first == nullptr || out_end == nullptr || next_len == 0 || next == nullptr) {
+        return 0;
+    }
+    size_t byte_start = 0;
+    size_t byte_end = 0;
+    const int changed = futureox_simd_diff_span_4b(
+        reinterpret_cast<const uint8_t*>(mirror),
+        mirror_len * sizeof(uint32_t),
+        reinterpret_cast<const uint8_t*>(next),
+        next_len * sizeof(float),
+        &byte_start,
+        &byte_end
+    );
+    if (!changed) {
+        return 0;
+    }
+    *out_first = byte_start / sizeof(uint32_t);
+    *out_end = byte_end / sizeof(uint32_t);
+    return (*out_first < *out_end) ? 1 : 0;
+}
+
+extern "C" void futureox_simd_unorm8_to_f32(const uint8_t* src, float* dst, size_t count) {
+    if (count == 0 || src == nullptr || dst == nullptr) {
+        return;
+    }
+#if defined(FUTUREOX_GPUBUF_NEON)
+    const float32x4_t denom = vdupq_n_f32(255.0f);
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const uint8x16_t b = vld1q_u8(src + i);
+        const uint16x8_t lo16 = vmovl_u8(vget_low_u8(b));
+        const uint16x8_t hi16 = vmovl_u8(vget_high_u8(b));
+        const float32x4_t f0 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16))), denom);
+        const float32x4_t f1 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo16))), denom);
+        const float32x4_t f2 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16))), denom);
+        const float32x4_t f3 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi16))), denom);
+        vst1q_f32(dst + i, f0);
+        vst1q_f32(dst + i + 4, f1);
+        vst1q_f32(dst + i + 8, f2);
+        vst1q_f32(dst + i + 12, f3);
+    }
+    for (; i < count; ++i) {
+        dst[i] = static_cast<float>(src[i]) / 255.0f;
+    }
+#elif defined(FUTUREOX_GPUBUF_X86_64)
+    if (count >= 16 && cpu_has_avx2()) {
+        unorm8_to_f32_avx2(src, dst, count);
+        return;
+    }
+    const __m128 denom = _mm_set1_ps(255.0f);
+    const __m128i zero = _mm_setzero_si128();
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        const __m128i lo16 = _mm_unpacklo_epi8(b, zero);
+        const __m128i hi16 = _mm_unpackhi_epi8(b, zero);
+        const __m128 f0 = _mm_div_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(lo16, zero)), denom);
+        const __m128 f1 = _mm_div_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(lo16, zero)), denom);
+        const __m128 f2 = _mm_div_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(hi16, zero)), denom);
+        const __m128 f3 = _mm_div_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(hi16, zero)), denom);
+        _mm_storeu_ps(dst + i, f0);
+        _mm_storeu_ps(dst + i + 4, f1);
+        _mm_storeu_ps(dst + i + 8, f2);
+        _mm_storeu_ps(dst + i + 12, f3);
+    }
+    for (; i < count; ++i) {
+        dst[i] = static_cast<float>(src[i]) / 255.0f;
+    }
+#else
+    for (size_t i = 0; i < count; ++i) {
+        dst[i] = static_cast<float>(src[i]) / 255.0f;
+    }
+#endif
+}
+
+extern "C" void futureox_simd_pack_strided_rows(
+    const uint8_t* src,
+    size_t src_stride,
+    size_t row_bytes,
+    size_t rows,
+    uint8_t* dst
+) {
+    if (rows == 0 || row_bytes == 0 || src == nullptr || dst == nullptr || row_bytes > src_stride) {
+        return;
+    }
+    if (row_bytes == src_stride) {
+        memcpy(dst, src, rows * row_bytes);
+        return;
+    }
+    for (size_t r = 0; r < rows; ++r) {
+        memcpy(dst + r * row_bytes, src + r * src_stride, row_bytes);
+    }
+}

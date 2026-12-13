@@ -9,6 +9,8 @@ fn main() {
         "csrc/platform_shm.c",
         "csrc/pixel_simd.hpp",
         "csrc/pixel_simd.cpp",
+        "csrc/gpu_buffer_simd.hpp",
+        "csrc/gpu_buffer_simd.cpp",
         "csrc/coretext_outline.c",
         "csrc/dwrite_outline.cpp",
     ] {
@@ -52,6 +54,7 @@ fn main() {
         .cpp_link_stdlib(None)
         .include("csrc")
         .file("csrc/pixel_simd.cpp")
+        .file("csrc/gpu_buffer_simd.cpp")
         .opt_level(3);
     if target_os == "windows" {
         cpp_build.file("csrc/dwrite_outline.cpp");

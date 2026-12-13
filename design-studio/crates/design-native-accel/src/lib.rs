@@ -7,10 +7,15 @@
 //! to this crate and verified against pure-Rust scalar reference implementations.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod gpu_buffer_simd;
 pub mod pixel_simd;
 pub mod platform_shm;
 pub mod sha256_hw;
 
+pub use gpu_buffer_simd::{
+    append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
+    scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice, unorm8_to_f32_vec,
+};
 pub use pixel_simd::{
     color_matrix_3x3_f32x4, color_matrix_pixels_3x3, composite_over_normal_f32x4,
     composite_pixels_over_normal, pixels_to_straight_rgba8, premul_f32_to_rgba8,

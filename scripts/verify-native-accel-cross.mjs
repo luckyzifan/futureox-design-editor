@@ -30,6 +30,7 @@ export const PORTABLE_C11_UNITS = Object.freeze([
 
 export const PORTABLE_CPP17_UNITS = Object.freeze([
   'pixel_simd.cpp',
+  'gpu_buffer_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -92,6 +93,7 @@ export function verifyNativeAccelCross({
     ...PORTABLE_C11_UNITS.map(u => path.join(csrcDir, u)),
     ...PORTABLE_CPP17_UNITS.map(u => path.join(csrcDir, u)),
     path.join(csrcDir, 'pixel_simd.hpp'),
+    path.join(csrcDir, 'gpu_buffer_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     coretextOutline,

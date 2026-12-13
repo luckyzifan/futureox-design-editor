@@ -387,6 +387,7 @@ pub(crate) fn render(
         image_slots: HashMap::new(),
         mips,
         blur_kernels: HashMap::new(),
+        certified_blur_kernels: HashMap::new(),
         motion_kernels: HashMap::new(),
         zoom_kernels: HashMap::new(),
         image_grids: HashMap::new(),
@@ -613,6 +614,7 @@ struct Compositor<'a, 'b, 'c> {
     image_slots: HashMap<String, [i32; 2]>,
     mips: bool,
     blur_kernels: HashMap<BlurKernelKey, Surface>,
+    certified_blur_kernels: HashMap<BlurKernelKey, Surface>,
     motion_kernels: HashMap<[u64;6],Surface>,
     zoom_kernels: HashMap<[u64;16],Surface>,
     image_grids: HashMap<ImageGridKey, (usize, Surface)>,
@@ -3257,6 +3259,21 @@ impl Compositor<'_, '_, '_> {
         }
         target.ok_or_else(|| "Missing Sketch Gaussian output".to_owned())
     }
+    fn upload_kernel_packet(&mut self, bytes: &[u8]) -> Result<Surface, String> {
+        if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+            return Err("Invalid rational filter kernel byte length".into());
+        }
+        let texels = (bytes.len() / 4) as u32;
+        if texels <= 2048 {
+            return self.frame.upload(Rect::new(0, 0, texels, 1), bytes);
+        }
+        let width = 256u32;
+        let rows = texels.div_ceil(width);
+        let mut padded = Vec::with_capacity((width * rows * 4) as usize);
+        padded.extend_from_slice(bytes);
+        padded.resize((width * rows * 4) as usize, 0);
+        self.frame.upload(Rect::new(0, 0, width, rows), &padded)
+    }
     fn blur(&mut self, input: Surface, radius: f64, clamp_edges: bool) -> Result<Surface, String> {
         self.blur_mode(input,radius,clamp_edges,false)
     }
@@ -3274,25 +3291,42 @@ impl Compositor<'_, '_, '_> {
                     continue;
                 }
                 // The byte compute shader derives its integer denominator from r.
-                // Only the fragment path binds a coefficient texture.
-                let kernel = if gaussian && self.frame.byte_targets() {
-                    None
+                // Float targets bind both the exact rational packet (sourceB) and
+                // its register-resident CQ48 interval certificate (sourceC).
+                let (kernel, certified) = if gaussian && self.frame.byte_targets() {
+                    (None, None)
                 } else {
                     let key = BlurKernelKey::Box(r);
-                    if !self.blur_kernels.contains_key(&key) {
-                        let bytes =
-                            futureox_design_kernel::rational_filter::RationalKernel::uniform_box(r)?
-                                .encoded();
-                        let surface = self
-                            .frame
-                            .upload(Rect::new(0, 0, (bytes.len() / 4) as u32, 1), &bytes)?;
-                        self.blur_kernels.insert(key, surface);
+                    let need_certified = !self.frame.byte_targets()
+                        && !self.certified_blur_kernels.contains_key(&key);
+                    if !self.blur_kernels.contains_key(&key) || need_certified {
+                        let rational =
+                            futureox_design_kernel::rational_filter::RationalKernel::uniform_box(r)?;
+                        if !self.blur_kernels.contains_key(&key) {
+                            let surface = self.upload_kernel_packet(&rational.encoded())?;
+                            self.blur_kernels.insert(key, surface);
+                        }
+                        if need_certified {
+                            let surface =
+                                self.upload_kernel_packet(&rational.certified_encoded())?;
+                            self.certified_blur_kernels.insert(key, surface);
+                        }
                     }
-                    Some(self.blur_kernels[&key])
+                    (
+                        Some(self.blur_kernels[&key]),
+                        (!self.frame.byte_targets()).then(|| self.certified_blur_kernels[&key]),
+                    )
                 };
                 for axis in [0., 1.] {
                     let next = if let Some(kernel) = kernel {
-                        self.frame.run(22., input.rect, &[current, kernel], |u| {
+                        let mut pass_inputs = [current, kernel, current];
+                        let len = if let Some(cert) = certified {
+                            pass_inputs[2] = cert;
+                            3
+                        } else {
+                            2
+                        };
+                        self.frame.run(22., input.rect, &pass_inputs[..len], |u| {
                             u[36..40].copy_from_slice(&[r as f32, axis, f32::from(gaussian && clamp_edges), if gaussian { 2. } else { 1. }]);
                         })?
                     } else {
@@ -3312,28 +3346,41 @@ impl Compositor<'_, '_, '_> {
         } else {
             f64::from(radius as f32)
         };
-        let kernel = if managed || radius.fract() != 0. {
+        let (kernel, certified) = if managed || radius.fract() != 0. {
             let key = BlurKernelKey::Tent(radius.to_bits());
-            if !self.blur_kernels.contains_key(&key) {
-                let bytes = if managed {
-                    futureox_design_kernel::rational_filter::RationalKernel::tent(radius)?.encoded()
+            let need_certified = managed && !self.certified_blur_kernels.contains_key(&key);
+            if !self.blur_kernels.contains_key(&key) || need_certified {
+                if managed {
+                    let rational =
+                        futureox_design_kernel::rational_filter::RationalKernel::tent(radius)?;
+                    if !self.blur_kernels.contains_key(&key) {
+                        let surface = self.upload_kernel_packet(&rational.encoded())?;
+                        self.blur_kernels.insert(key, surface);
+                    }
+                    if need_certified {
+                        let surface = self.upload_kernel_packet(&rational.certified_encoded())?;
+                        self.certified_blur_kernels.insert(key, surface);
+                    }
                 } else {
-                    futureox_design_kernel::effects::quantized_tent_kernel(radius)?
-                        .into_iter()
-                        .flat_map(u32::to_le_bytes)
-                        .collect()
-                };
-                let surface = self
-                    .frame
-                    .upload(Rect::new(0, 0, (bytes.len() / 4) as u32, 1), &bytes)?;
-                self.blur_kernels.insert(key, surface);
+                    let bytes: Vec<u8> =
+                        futureox_design_kernel::effects::quantized_tent_kernel(radius)?
+                            .into_iter()
+                            .flat_map(u32::to_le_bytes)
+                            .collect();
+                    let surface = self.upload_kernel_packet(&bytes)?;
+                    self.blur_kernels.insert(key, surface);
+                }
             }
-            Some(self.blur_kernels[&key])
+            (
+                Some(self.blur_kernels[&key]),
+                managed.then(|| self.certified_blur_kernels[&key]),
+            )
         } else {
-            None
+            (None, None)
         };
         let mut inputs = vec![input];
         inputs.extend(kernel);
+        inputs.extend(certified);
         let h = self.frame.run(22., input.rect, &inputs, |u| {
             u[36..40].copy_from_slice(&[
                 radius as f32,

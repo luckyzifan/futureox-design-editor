@@ -1413,23 +1413,47 @@ fn linearGradient(p:vec2<f32>)->vec4<f32>{
 // END GENERATED MATERIAL MATH SOURCE
 
 @group(0) @binding(4) var<storage,read> curves:array<vec4<f32>>;
-fn curvePoint(kind:i32,a:vec4<f32>,b:vec4<f32>,t:f32)->vec2<f32>{
- if(kind==2){return a.xy+a.zw*cos(t)+b.xy*sin(t);}
- let ab=mix(a.xy,a.zw,t);let bc=mix(a.zw,b.xy,t);let cd=mix(b.xy,b.zw,t);
+fn curvePointX(kind:i32,a:vec4<f32>,b:vec4<f32>,t:f32)->f32{
+ if(kind==2){return a.x+a.z*cos(t)+b.x*sin(t);}
+ let ab=mix(a.x,a.z,t);let bc=mix(a.z,b.x,t);let cd=mix(b.x,b.z,t);
  return mix(mix(ab,bc,t),mix(bc,cd,t),t);
+}
+fn curvePointY(kind:i32,a:vec4<f32>,b:vec4<f32>,t:f32)->f32{
+ if(kind==2){return a.y+a.w*cos(t)+b.y*sin(t);}
+ let ab=mix(a.y,a.w,t);let bc=mix(a.w,b.y,t);let cd=mix(b.y,b.w,t);
+ return mix(mix(ab,bc,t),mix(bc,cd,t),t);
+}
+fn curvePoint(kind:i32,a:vec4<f32>,b:vec4<f32>,t:f32)->vec2<f32>{
+ return vec2<f32>(curvePointX(kind,a,b,t),curvePointY(kind,a,b,t));
 }
 fn windingFor(point:vec2<f32>,span:vec2<f32>,bands:vec2<f32>)->i32{
  var winding=0;var first=u32(span.x);var count=u32(span.y);
  if(bands.y>0.){let band=curves[u32(bands.x)+u32(clamp(floor(point.y/16.),0.,bands.y-1.))];first=u32(band.x);count=u32(band.y);}
  for(var i=0u;i<count;i=i+1u){var base=first+i*4u;if(bands.y>0.){base=u32(curves[first+i/4u][i%4u]);}
-  let segmentInfo=curves[base];let a=curves[base+1u];let b=curves[base+2u];let range=curves[base+3u];
+  let range=curves[base+3u];
   if(point.y<range.z||point.y>=range.w){continue;}
-  var x=0.;let kind=i32(segmentInfo.x);
-  if(kind==0){let dy=a.w-a.y;let side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;if((dy>0.&&side>0.)||(dy<0.&&side<0.)){winding=winding+i32(segmentInfo.y);}continue;}
-  else {var lo=0.;var hi=1.;for(var n=0;n<26;n=n+1){let mid=(lo+hi)*0.5;let t=mix(range.x,range.y,mid);let q=curvePoint(kind,a,b,t);
-    if((q.y<point.y)==(segmentInfo.y>0.)){lo=mid;}else{hi=mid;}}
-    x=curvePoint(kind,a,b,mix(range.x,range.y,(lo+hi)*0.5)).x;
+  let segmentInfo=curves[base];let a=curves[base+1u];
+  let kind=i32(segmentInfo.x);
+  if(kind==0){
+   let maxX=max(a.x,a.z);let guard=max(1e-4,(abs(a.x)+abs(maxX))*1.9073486e-6);
+   if(maxX+guard<=point.x){continue;}
+   let dy=a.w-a.y;let side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;
+   if((dy>0.&&side>0.)||(dy<0.&&side<0.)){winding=winding+i32(segmentInfo.y);}
+   continue;
   }
+  let b=curves[base+2u];
+  if(kind==1&&range.x>=0.&&range.y<=1.){
+   let minX=min(min(a.x,a.z),min(b.x,b.z));let maxX=max(max(a.x,a.z),max(b.x,b.z));
+   let guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);
+   if(maxX+guard<=point.x){continue;}
+   if(minX-guard>point.x){winding=winding+i32(segmentInfo.y);continue;}
+  }
+  var lo=0.;var hi=1.;
+  for(var n=0;n<26;n=n+1){
+   let mid=(lo+hi)*0.5;let qy=curvePointY(kind,a,b,mix(range.x,range.y,mid));
+   if((qy<point.y)==(segmentInfo.y>0.)){lo=mid;}else{hi=mid;}
+  }
+  let x=curvePointX(kind,a,b,mix(range.x,range.y,(lo+hi)*0.5));
   if(x>point.x){winding=winding+i32(segmentInfo.y);}
  }
  return winding;

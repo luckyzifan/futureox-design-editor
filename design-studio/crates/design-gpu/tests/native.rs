@@ -602,6 +602,7 @@ async fn translucent_batches_and_absolute_animation_frames() {
                 },
             ],
         }],
+        motion: None,
     }];
     let mut o = options();
     let mut engine = Engine::new();

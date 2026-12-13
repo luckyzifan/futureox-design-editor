@@ -99,9 +99,25 @@ inline void premul_pixel_to_rgba8_scalar(const float p[4], uint8_t out[4]) noexc
 }
 
 #if defined(FUTUREOX_PIXEL_X86_64)
+inline int atomic_load_relaxed_int(volatile long* slot) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return static_cast<int>(_InterlockedCompareExchange(slot, 0L, 0L));
+#else
+    return static_cast<int>(__atomic_load_n(slot, __ATOMIC_RELAXED));
+#endif
+}
+
+inline void atomic_store_relaxed_int(volatile long* slot, int value) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    _InterlockedExchange(slot, static_cast<long>(value));
+#else
+    __atomic_store_n(slot, static_cast<long>(value), __ATOMIC_RELAXED);
+#endif
+}
+
 inline bool cpu_has_avx2_and_sse41() noexcept {
-    static int cached = -1;
-    int state = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    static volatile long cached = -1L;
+    const int state = atomic_load_relaxed_int(&cached);
     if (state >= 0) {
         return state != 0;
     }
@@ -138,7 +154,7 @@ inline bool cpu_has_avx2_and_sse41() noexcept {
         }
     }
 #endif
-    __atomic_store_n(&cached, supported ? 1 : 0, __ATOMIC_RELAXED);
+    atomic_store_relaxed_int(&cached, supported ? 1 : 0);
     return supported;
 }
 

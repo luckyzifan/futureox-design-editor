@@ -1,0 +1,508 @@
+//! Cross-platform SIMD GPU buffer dirty-span diffing, 0-ULP `u8 -> f32` unorm8
+//! expansion, and padded GPU readback row packing.
+//!
+//! Backed by C++17 multi-ISA kernels (`csrc/gpu_buffer_simd.cpp`: ARM64 NEON,
+//! x86_64 AVX2/SSE2 runtime dispatch, portable C++17 fallback) on native hosts
+//! and `core::arch::wasm32` `simd128` intrinsics on WebAssembly.
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe extern "C" {
+    fn futureox_simd_diff_span_4b(
+        old_buf: *const u8,
+        old_len: usize,
+        new_buf: *const u8,
+        new_len: usize,
+        out_start: *mut usize,
+        out_end: *mut usize,
+    ) -> i32;
+    fn futureox_simd_diff_f32_words(
+        mirror: *const u32,
+        mirror_len: usize,
+        next: *const f32,
+        next_len: usize,
+        out_first: *mut usize,
+        out_end: *mut usize,
+    ) -> i32;
+    fn futureox_simd_unorm8_to_f32(src: *const u8, dst: *mut f32, count: usize);
+    fn futureox_simd_pack_strided_rows(
+        src: *const u8,
+        src_stride: usize,
+        row_bytes: usize,
+        rows: usize,
+        dst: *mut u8,
+    );
+}
+
+/// Scalar reference oracle for `diff_span_4b`.
+pub fn scalar_diff_span_4b(gpu: &[u8], next: &[u8]) -> Option<(usize, usize)> {
+    let shared = gpu.len().min(next.len());
+    let mut first = 0;
+    while first < shared && gpu[first] == next[first] {
+        first += 1;
+    }
+    if first == shared && next.len() <= gpu.len() {
+        return None;
+    }
+    let end = if next.len() > gpu.len() {
+        next.len()
+    } else {
+        let mut end = next.len();
+        while end > first && gpu[end - 1] == next[end - 1] {
+            end -= 1;
+        }
+        end
+    };
+    let first = first & !3;
+    let mut end = if end % 4 == 0 { end } else { (end + 3) & !3 };
+    if end > next.len() {
+        end = next.len();
+    }
+    (first < end).then_some((first, end))
+}
+
+/// Scalar reference oracle for `diff_f32_words`.
+pub fn scalar_diff_f32_words(mirror: &[u32], next: &[f32]) -> Option<(usize, usize)> {
+    let shared = mirror.len().min(next.len());
+    let mut first = 0;
+    while first < shared && mirror[first] == next[first].to_bits() {
+        first += 1;
+    }
+    if first == shared && next.len() <= mirror.len() {
+        return None;
+    }
+    let end = if next.len() > mirror.len() {
+        next.len()
+    } else {
+        let mut end = next.len();
+        while end > first && mirror[end - 1] == next[end - 1].to_bits() {
+            end -= 1;
+        }
+        end
+    };
+    (first < end).then_some((first, end))
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_simd {
+    use core::arch::wasm32::{
+        f32x4_convert_u32x4, f32x4_div, f32x4_splat, u16x8_extend_high_u8x16,
+        u16x8_extend_low_u8x16, u32x4_extend_high_u16x8, u32x4_extend_low_u16x8, v128_any_true,
+        v128_load, v128_or, v128_store, v128_xor,
+    };
+
+    #[inline]
+    pub fn diff_span_4b(gpu: &[u8], next: &[u8]) -> Option<(usize, usize)> {
+        let shared = gpu.len().min(next.len());
+        let mut first = 0;
+        while first + 64 <= shared {
+            // SAFETY: `first + 64 <= shared` guarantees 64 readable bytes in both slices.
+            let diff = unsafe {
+                let d0 = v128_xor(
+                    v128_load(gpu.as_ptr().add(first).cast()),
+                    v128_load(next.as_ptr().add(first).cast()),
+                );
+                let d1 = v128_xor(
+                    v128_load(gpu.as_ptr().add(first + 16).cast()),
+                    v128_load(next.as_ptr().add(first + 16).cast()),
+                );
+                let d2 = v128_xor(
+                    v128_load(gpu.as_ptr().add(first + 32).cast()),
+                    v128_load(next.as_ptr().add(first + 32).cast()),
+                );
+                let d3 = v128_xor(
+                    v128_load(gpu.as_ptr().add(first + 48).cast()),
+                    v128_load(next.as_ptr().add(first + 48).cast()),
+                );
+                v128_any_true(v128_or(v128_or(d0, d1), v128_or(d2, d3)))
+            };
+            if diff {
+                break;
+            }
+            first += 64;
+        }
+        while first < shared && gpu[first] == next[first] {
+            first += 1;
+        }
+        if first == shared && next.len() <= gpu.len() {
+            return None;
+        }
+        let end = if next.len() > gpu.len() {
+            next.len()
+        } else {
+            let mut end = next.len();
+            while end - first >= 64 {
+                let block = end - 64;
+                // SAFETY: `block >= first` and `block + 64 == end <= shared`.
+                let diff = unsafe {
+                    let d0 = v128_xor(
+                        v128_load(gpu.as_ptr().add(block).cast()),
+                        v128_load(next.as_ptr().add(block).cast()),
+                    );
+                    let d1 = v128_xor(
+                        v128_load(gpu.as_ptr().add(block + 16).cast()),
+                        v128_load(next.as_ptr().add(block + 16).cast()),
+                    );
+                    let d2 = v128_xor(
+                        v128_load(gpu.as_ptr().add(block + 32).cast()),
+                        v128_load(next.as_ptr().add(block + 32).cast()),
+                    );
+                    let d3 = v128_xor(
+                        v128_load(gpu.as_ptr().add(block + 48).cast()),
+                        v128_load(next.as_ptr().add(block + 48).cast()),
+                    );
+                    v128_any_true(v128_or(v128_or(d0, d1), v128_or(d2, d3)))
+                };
+                if diff {
+                    break;
+                }
+                end = block;
+            }
+            while end > first && gpu[end - 1] == next[end - 1] {
+                end -= 1;
+            }
+            end
+        };
+        let first = first & !3;
+        let mut end = if end % 4 == 0 { end } else { (end + 3) & !3 };
+        if end > next.len() {
+            end = next.len();
+        }
+        (first < end).then_some((first, end))
+    }
+
+    #[inline]
+    pub fn unorm8_to_f32_slice(src: &[u8], dst: &mut [f32]) {
+        assert_eq!(src.len(), dst.len());
+        let denom = f32x4_splat(255.0);
+        let mut i = 0;
+        while i + 16 <= src.len() {
+            // SAFETY: `i + 16 <= src.len() == dst.len()`.
+            unsafe {
+                let b = v128_load(src.as_ptr().add(i).cast());
+                let lo16 = u16x8_extend_low_u8x16(b);
+                let hi16 = u16x8_extend_high_u8x16(b);
+                let f0 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_low_u16x8(lo16)), denom);
+                let f1 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_high_u16x8(lo16)), denom);
+                let f2 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_low_u16x8(hi16)), denom);
+                let f3 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_high_u16x8(hi16)), denom);
+                v128_store(dst.as_mut_ptr().add(i).cast(), f0);
+                v128_store(dst.as_mut_ptr().add(i + 4).cast(), f1);
+                v128_store(dst.as_mut_ptr().add(i + 8).cast(), f2);
+                v128_store(dst.as_mut_ptr().add(i + 12).cast(), f3);
+            }
+            i += 16;
+        }
+        for k in i..src.len() {
+            dst[k] = f32::from(src[k]) / 255.0;
+        }
+    }
+}
+
+/// Find the minimal 4-byte-aligned dirty byte range `(start, end)` in `next`
+/// relative to `gpu` using 64-byte NEON / AVX2 / SSE2 / WASM `simd128` scans.
+#[inline]
+pub fn diff_span_4b(gpu: &[u8], next: &[u8]) -> Option<(usize, usize)> {
+    if next.is_empty() {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut start = 0usize;
+        let mut end = 0usize;
+        // SAFETY: `gpu` and `next` are valid slices and `start`/`end` are stack locals.
+        let changed = unsafe {
+            futureox_simd_diff_span_4b(
+                gpu.as_ptr(),
+                gpu.len(),
+                next.as_ptr(),
+                next.len(),
+                &mut start,
+                &mut end,
+            )
+        };
+        if changed != 0 {
+            Some((start, end))
+        } else {
+            None
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_simd::diff_span_4b(gpu, next)
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+    {
+        scalar_diff_span_4b(gpu, next)
+    }
+}
+
+/// Find the minimal dirty 32-bit word range `(first, end)` comparing IEEE-754
+/// bits in `mirror` against `next`.
+#[inline]
+pub fn diff_f32_words(mirror: &[u32], next: &[f32]) -> Option<(usize, usize)> {
+    if next.is_empty() {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut first = 0usize;
+        let mut end = 0usize;
+        // SAFETY: `mirror` (`u32`) and `next` (`f32`) are valid 4-byte-aligned slices.
+        let changed = unsafe {
+            futureox_simd_diff_f32_words(
+                mirror.as_ptr(),
+                mirror.len(),
+                next.as_ptr(),
+                next.len(),
+                &mut first,
+                &mut end,
+            )
+        };
+        if changed != 0 {
+            Some((first, end))
+        } else {
+            None
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `u32` and `f32` are plain 4-byte types on little-endian `wasm32`.
+        let gpu_bytes =
+            unsafe { core::slice::from_raw_parts(mirror.as_ptr().cast::<u8>(), mirror.len() * 4) };
+        let next_bytes =
+            unsafe { core::slice::from_raw_parts(next.as_ptr().cast::<u8>(), next.len() * 4) };
+        wasm_simd::diff_span_4b(gpu_bytes, next_bytes).map(|(s, e)| (s / 4, e / 4))
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+    {
+        scalar_diff_f32_words(mirror, next)
+    }
+}
+
+/// Copy `next`'s raw IEEE-754 `u32` bit patterns directly into `dst`.
+#[inline]
+pub fn copy_f32_bits_to_u32(src: &[f32], dst: &mut [u32]) {
+    assert_eq!(src.len(), dst.len());
+    if src.is_empty() {
+        return;
+    }
+    // SAFETY: `f32` and `u32` have identical size (4), alignment (4), and bit validity,
+    // and `src` and `dst` are non-overlapping Rust slices (`&[f32]` vs `&mut [u32]`).
+    unsafe {
+        core::ptr::copy_nonoverlapping(src.as_ptr().cast::<u32>(), dst.as_mut_ptr(), src.len());
+    }
+}
+
+/// Append raw little-endian bytes of `data: &[f32]` onto `out` in a single copy.
+#[inline]
+pub fn extend_f32_le_bytes(out: &mut Vec<u8>, data: &[f32]) {
+    if data.is_empty() {
+        return;
+    }
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: On little-endian hosts (x86_64, aarch64, wasm32), `f32` in memory is
+        // already its exact IEEE-754 little-endian 4-byte representation.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 4) };
+        out.extend_from_slice(bytes);
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        out.reserve(data.len() * 4);
+        for &v in data {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
+/// Convert `src: &[u8]` into `dst: &mut [f32]` via exact 0-ULP `f32::from(b) / 255.0`.
+#[inline]
+pub fn unorm8_to_f32_slice(src: &[u8], dst: &mut [f32]) {
+    assert_eq!(src.len(), dst.len());
+    if src.is_empty() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: `src` and `dst` have equal length `src.len()` and do not alias.
+        unsafe {
+            futureox_simd_unorm8_to_f32(src.as_ptr(), dst.as_mut_ptr(), src.len());
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_simd::unorm8_to_f32_slice(src, dst);
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+    {
+        for (o, &b) in dst.iter_mut().zip(src.iter()) {
+            *o = f32::from(b) / 255.0;
+        }
+    }
+}
+
+/// Allocate a `Vec<f32>` containing exact 0-ULP `f32::from(b) / 255.0` values.
+#[inline]
+pub fn unorm8_to_f32_vec(src: &[u8]) -> Vec<f32> {
+    let mut out = vec![0.0_f32; src.len()];
+    unorm8_to_f32_slice(src, &mut out);
+    out
+}
+
+/// Append `rows` strided rows (`row_bytes` bytes from each `src_stride`-byte row in `src`)
+/// onto `out`, reserving exact capacity once.
+pub fn append_strided_rows(
+    src: &[u8],
+    src_stride: usize,
+    row_bytes: usize,
+    rows: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    if rows == 0 || row_bytes == 0 {
+        return Ok(());
+    }
+    if row_bytes > src_stride {
+        return Err("GPU readback row_bytes exceeds padded stride".into());
+    }
+    let required_src = rows
+        .checked_mul(src_stride)
+        .ok_or_else(|| "GPU readback source stride overflow".to_string())?;
+    if src.len() < required_src {
+        return Err("GPU readback mapped buffer shorter than expected rows".into());
+    }
+    let total_out = rows
+        .checked_mul(row_bytes)
+        .ok_or_else(|| "GPU readback output size overflow".to_string())?;
+    let base = out.len();
+    out.try_reserve(total_out)
+        .map_err(|_| "Cannot allocate GPU readback output".to_string())?;
+    if row_bytes == src_stride {
+        out.extend_from_slice(&src[..total_out]);
+        return Ok(());
+    }
+    out.resize(base + total_out, 0);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: `src` has at least `rows * src_stride` readable bytes and
+        // `out[base..base + total_out]` has `rows * row_bytes` writable bytes.
+        unsafe {
+            futureox_simd_pack_strided_rows(
+                src.as_ptr(),
+                src_stride,
+                row_bytes,
+                rows,
+                out.as_mut_ptr().add(base),
+            );
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let dst = &mut out[base..base + total_out];
+        for r in 0..rows {
+            dst[r * row_bytes..(r + 1) * row_bytes]
+                .copy_from_slice(&src[r * src_stride..r * src_stride + row_bytes]);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simd_diff_span_4b_matches_scalar_across_block_boundaries_and_lengths() {
+        for len in [0usize, 4, 12, 16, 60, 64, 68, 128, 260, 1028] {
+            let base: Vec<u8> = (0..len).map(|i| ((i * 37 + 11) & 0xFF) as u8).collect();
+            assert_eq!(diff_span_4b(&base, &base), None);
+            if len >= 8 {
+                assert_eq!(diff_span_4b(&base, &base[..len - 4]), None);
+                assert_eq!(
+                    diff_span_4b(&base[..len - 4], &base),
+                    scalar_diff_span_4b(&base[..len - 4], &base)
+                );
+            }
+            for pos in (0..len).step_by(3) {
+                let mut edited = base.clone();
+                edited[pos] ^= 0x80;
+                assert_eq!(
+                    diff_span_4b(&base, &edited),
+                    scalar_diff_span_4b(&base, &edited),
+                    "single-byte edit len={len} pos={pos}"
+                );
+                for pos2 in [pos, (pos + 19).min(len - 1), len - 1] {
+                    let mut two = edited.clone();
+                    two[pos2] ^= 0x01;
+                    assert_eq!(
+                        diff_span_4b(&base, &two),
+                        scalar_diff_span_4b(&base, &two),
+                        "two-byte edit len={len} pos={pos}..{pos2}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simd_diff_f32_words_distinguishes_signed_zero_and_nan_payloads() {
+        let next = vec![0.0_f32, 1.5, -2.25, f32::from_bits(0x7fc0_0001), 42.0];
+        let mut mirror = vec![0_u32; next.len()];
+        copy_f32_bits_to_u32(&next, &mut mirror);
+        assert_eq!(diff_f32_words(&mirror, &next), None);
+
+        // -0.0f differs in IEEE bits from +0.0f and MUST be detected!
+        let mut neg_zero = next.clone();
+        neg_zero[0] = -0.0_f32;
+        assert_eq!(
+            diff_f32_words(&mirror, &neg_zero),
+            scalar_diff_f32_words(&mirror, &neg_zero)
+        );
+        assert_eq!(diff_f32_words(&mirror, &neg_zero), Some((0, 1)));
+
+        // Distinct NaN payload bits MUST be detected!
+        let mut nan_edit = next.clone();
+        nan_edit[3] = f32::from_bits(0x7fc0_0002);
+        assert_eq!(diff_f32_words(&mirror, &nan_edit), Some((3, 4)));
+    }
+
+    #[test]
+    fn simd_unorm8_to_f32_is_zero_ulp_for_every_byte_value_and_tail_length() {
+        let all_bytes: Vec<u8> = (0..=255u8).collect();
+        let got = unorm8_to_f32_vec(&all_bytes);
+        for b in 0..=255u8 {
+            let expected = (f32::from(b) / 255.0).to_bits();
+            assert_eq!(
+                got[b as usize].to_bits(),
+                expected,
+                "byte {b} differed by >= 1 ULP"
+            );
+        }
+        for len in 0..=71 {
+            let slice = &all_bytes[..len];
+            let actual = unorm8_to_f32_vec(slice);
+            for (i, &b) in slice.iter().enumerate() {
+                assert_eq!(actual[i].to_bits(), (f32::from(b) / 255.0).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn strided_rows_and_extend_f32_le_match_reference() {
+        let floats = [1.0_f32, -0.0, 3.5, f32::INFINITY, -123.456];
+        let mut fast = Vec::new();
+        extend_f32_le_bytes(&mut fast, &floats);
+        let reference: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+        assert_eq!(fast, reference);
+
+        let src: Vec<u8> = (0..(256 * 5)).map(|i| (i % 251) as u8).collect();
+        let mut packed = vec![9_u8, 8, 7];
+        append_strided_rows(&src, 256, 100, 5, &mut packed).unwrap();
+        let mut expected = vec![9_u8, 8, 7];
+        for row in src.chunks_exact(256).take(5) {
+            expected.extend_from_slice(&row[..100]);
+        }
+        assert_eq!(packed, expected);
+        assert!(append_strided_rows(&src, 64, 100, 1, &mut packed).is_err());
+    }
+}

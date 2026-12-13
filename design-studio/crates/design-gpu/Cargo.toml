@@ -37,7 +37,7 @@ wgpu = { workspace = true, features = ["vulkan"] }
 [dev-dependencies]
 # Hardware parity fixtures import Sketch documents.
 futureox-design-kernel = { path = "../design-kernel" }
-naga = { version = "=30.0.1", features = ["wgsl-in", "hlsl-out"] }
+naga = { version = "=30.0.1", features = ["wgsl-in", "hlsl-out", "msl-out", "spv-out"] }
 tokio.workspace = true
 
 [[bench]]

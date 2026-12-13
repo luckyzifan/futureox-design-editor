@@ -902,6 +902,7 @@ impl NativeGpu {
                 byte_source
             };
         let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
+        let filter_source = exact_filter_shader();
         let compile_journal = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
@@ -917,6 +918,7 @@ impl NativeGpu {
                         vector_source.as_ref(),
                         byte_source.as_ref(),
                         area_source.as_ref(),
+                        filter_source.as_str(),
                         SOLID_BATCH_SHADER,
                         slide_source,
                     ],
@@ -937,7 +939,7 @@ impl NativeGpu {
         });
         let float_filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Exact rational filter program"),
-            source: wgpu::ShaderSource::Wgsl(exact_filter_shader().into()),
+            source: wgpu::ShaderSource::Wgsl(filter_source.into()),
         });
         let area_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Analytic interval coverage"),
@@ -1643,31 +1645,32 @@ impl NativeGpu {
         let mut run_start: Option<usize> = None;
         let mut run_end = 0usize;
         let flush = |r_start: usize, r_end: usize, spans: &mut Vec<(usize, usize)>| {
-            let mut first = r_start;
-            while first < r_end && first < prev_len && resident[first] == words[first].to_bits() {
-                first += 1;
-            }
-            if first >= r_end {
+            if r_start >= r_end {
                 return;
             }
-            let mut end = r_end;
-            if end <= prev_len {
-                while end > first && resident[end - 1] == words[end - 1].to_bits() {
-                    end -= 1;
-                }
-            }
-            if end > first {
-                spans.push((first, end));
+            let mirror_slice = if r_start < prev_len {
+                &resident[r_start..r_end.min(prev_len)]
+            } else {
+                &[]
+            };
+            if let Some((rel_first, rel_end)) =
+                futureox_design_kernel::native_accel::diff_f32_words(
+                    mirror_slice,
+                    &words[r_start..r_end],
+                )
+            {
+                spans.push((r_start + rel_first, r_start + rel_end));
             }
         };
         let mut p_start = 0usize;
         while p_start < words.len() {
             let p_end = (p_start + step).min(words.len());
             let dirty = p_end > prev_len
-                || resident[p_start..p_end]
-                    .iter()
-                    .zip(&words[p_start..p_end])
-                    .any(|(&prev, &next)| prev != next.to_bits());
+                || futureox_design_kernel::native_accel::diff_f32_words(
+                    &resident[p_start..p_end],
+                    &words[p_start..p_end],
+                )
+                .is_some();
             if dirty {
                 if run_start.is_none() {
                     run_start = Some(p_start);
@@ -1708,10 +1711,12 @@ impl NativeGpu {
             });
             let bytes = floats(words);
             self.queue.write_buffer(&buffer, 0, &bytes);
+            let mut mirror = vec![0_u32; words.len()];
+            futureox_design_kernel::native_accel::copy_f32_bits_to_u32(words, &mut mirror);
             *resident = Some(ResidentWords {
                 buffer: buffer.clone(),
                 capacity,
-                words: words.iter().map(|word| word.to_bits()).collect(),
+                words: mirror,
             });
             return (buffer, capacity, logical);
         }
@@ -1719,8 +1724,8 @@ impl NativeGpu {
         if full_buffer_upload() {
             let bytes = floats(words);
             self.queue.write_buffer(&entry.buffer, 0, &bytes);
-            entry.words.clear();
-            entry.words.extend(words.iter().map(|word| word.to_bits()));
+            entry.words.resize(words.len(), 0);
+            futureox_design_kernel::native_accel::copy_f32_bits_to_u32(words, &mut entry.words);
             return (entry.buffer.clone(), entry.capacity, logical);
         }
         let spans = Self::diff_curve_word_pages(&entry.words, words, Self::CURVE_PAGE_WORDS);
@@ -1735,9 +1740,10 @@ impl NativeGpu {
             if entry.words.len() < end {
                 entry.words.resize(end, 0);
             }
-            for (slot, word) in entry.words[first..end].iter_mut().zip(&words[first..end]) {
-                *slot = word.to_bits();
-            }
+            futureox_design_kernel::native_accel::copy_f32_bits_to_u32(
+                &words[first..end],
+                &mut entry.words[first..end],
+            );
             uploaded += (end - first) * 4;
         }
         (entry.buffer.clone(), entry.capacity, uploaded)
@@ -1934,10 +1940,7 @@ impl Drop for LedgerBlob {
     }
 }
 pub(crate) fn extend_floats(out: &mut Vec<u8>, data: &[f32]) {
-    out.reserve(data.len() * 4);
-    for &v in data {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
+    futureox_design_kernel::native_accel::extend_f32_le_bytes(out, data);
 }
 pub(crate) fn floats(data: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() * 4);
@@ -1950,29 +1953,7 @@ pub(crate) fn floats(data: &[f32]) -> Vec<u8> {
 /// multiples of 4; the returned range is too. `None` means every index the
 /// next submission reads is already on the device.
 pub(crate) fn resident_upload_span(gpu: &[u8], next: &[u8]) -> Option<(usize, usize)> {
-    let shared = gpu.len().min(next.len());
-    let mut first = 0;
-    while first < shared && gpu[first] == next[first] {
-        first += 1;
-    }
-    if first == shared && next.len() <= gpu.len() {
-        return None;
-    }
-    let end = if next.len() > gpu.len() {
-        next.len()
-    } else {
-        let mut end = next.len();
-        while end > first && gpu[end - 1] == next[end - 1] {
-            end -= 1;
-        }
-        end
-    };
-    let first = first & !3;
-    let mut end = if end % 4 == 0 { end } else { (end + 3) & !3 };
-    if end > next.len() {
-        end = next.len();
-    }
-    (first < end).then_some((first, end))
+    futureox_design_kernel::native_accel::diff_span_4b(gpu, next)
 }
 
 fn full_buffer_upload() -> bool {
@@ -2023,35 +2004,23 @@ fn upload_f32(
     if full_buffer_upload() {
         let bytes = floats(next);
         queue.write_buffer(buffer, 0, &bytes);
-        mirror.clear();
-        mirror.extend(next.iter().map(|word| word.to_bits()));
+        mirror.resize(next.len(), 0);
+        futureox_design_kernel::native_accel::copy_f32_bits_to_u32(next, mirror);
         return bytes.len();
     }
-    let shared = mirror.len().min(next.len());
-    let mut first = 0;
-    while first < shared && mirror[first] == next[first].to_bits() {
-        first += 1;
-    }
-    if first == shared && next.len() <= mirror.len() {
+    let Some((first, end)) = futureox_design_kernel::native_accel::diff_f32_words(mirror, next)
+    else {
         return 0;
-    }
-    let end = if next.len() > mirror.len() {
-        next.len()
-    } else {
-        let mut end = next.len();
-        while end > first && mirror[end - 1] == next[end - 1].to_bits() {
-            end -= 1;
-        }
-        end
     };
     let bytes = floats(&next[first..end]);
     queue.write_buffer(buffer, (first * 4) as u64, &bytes);
     if mirror.len() < end {
         mirror.resize(end, 0);
     }
-    for (slot, word) in mirror[first..end].iter_mut().zip(&next[first..end]) {
-        *slot = word.to_bits();
-    }
+    futureox_design_kernel::native_accel::copy_f32_bits_to_u32(
+        &next[first..end],
+        &mut mirror[first..end],
+    );
     (end - first) * 4
 }
 /// Attachment for one coherent sample plane: preserve the destination content
@@ -2468,7 +2437,7 @@ impl<'a> Frame<'a> {
             return Err("Invalid image byte length".into());
         }
         if self.floating {
-            let values: Vec<f32> = bytes.iter().map(|v| f32::from(*v) / 255.).collect();
+            let values = futureox_design_kernel::native_accel::unorm8_to_f32_vec(bytes);
             return self.upload_linear(rect, &values);
         }
         // Queue writes happen before the whole encoded command buffer. A
@@ -3476,7 +3445,7 @@ impl<'a> Frame<'a> {
                 .map(|b| f32::from_le_bytes(b.try_into().expect("four-byte channel")))
                 .collect()
         } else {
-            bytes.into_iter().map(|b| f32::from(b) / 255.).collect()
+            futureox_design_kernel::native_accel::unorm8_to_f32_vec(&bytes)
         })
     }
     /// Read an absolute device-pixel rectangle out of a composited surface.
@@ -3604,13 +3573,13 @@ impl<'a> Frame<'a> {
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
-            if row_bytes == stride as usize {
-                rgba.extend_from_slice(&mapped);
-            } else {
-                for row in mapped.chunks_exact(stride as usize) {
-                    rgba.extend_from_slice(&row[..row_bytes]);
-                }
-            }
+            futureox_design_kernel::native_accel::append_strided_rows(
+                &mapped,
+                stride as usize,
+                row_bytes,
+                rows as usize,
+                &mut rgba,
+            )?;
             drop(mapped);
             buffer.unmap();
         }
@@ -3785,13 +3754,14 @@ impl<'a> Frame<'a> {
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
-            if row_bytes == stride as usize {
-                rgba.extend_from_slice(&mapped);
-            } else {
-                for row in mapped.chunks_exact(stride as usize) {
-                    rgba.extend_from_slice(&row[..row_bytes]);
-                }
-            }
+            let rows = (band_bytes / u64::from(stride)) as usize;
+            futureox_design_kernel::native_accel::append_strided_rows(
+                &mapped,
+                stride as usize,
+                row_bytes,
+                rows,
+                rgba,
+            )?;
             Ok(())
         });
         // Always drop the mapping: a timed-out callback may still arrive, and
@@ -3975,12 +3945,11 @@ pub(crate) fn present_bytes(
             .map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
             .collect()
     } else {
-        values
-            .chunks_exact(4)
-            .flat_map(|p| {
-                futureox_design_kernel::blend::Pixel([p[0], p[1], p[2], p[3]]).straight_rgba8()
-            })
-            .collect()
+        let (pixels, remainder) = values.as_chunks::<4>();
+        debug_assert!(remainder.is_empty());
+        let mut out = vec![0_u8; pixels.len() * 4];
+        futureox_design_kernel::native_accel::premul_f32_to_rgba8(pixels, &mut out);
+        out
     };
     Ok((rgba, None))
 }
@@ -4377,6 +4346,15 @@ mod tests {
                 2 * NativeGpu::CURVE_PAGE_WORDS + 100,
                 3 * NativeGpu::CURVE_PAGE_WORDS + 21
             )]
+        );
+
+        // Multi-page growth beyond resident.len() (r_start >= resident.len()) emits exact tail span.
+        let mut grown: Vec<f32> = resident.iter().map(|&b| f32::from_bits(b)).collect();
+        let old_len = grown.len();
+        grown.extend((0..2500).map(|i| i as f32 + 0.5));
+        assert_eq!(
+            NativeGpu::diff_curve_word_pages(&resident, &grown, NativeGpu::CURVE_PAGE_WORDS),
+            vec![(old_len, grown.len())]
         );
     }
 }
