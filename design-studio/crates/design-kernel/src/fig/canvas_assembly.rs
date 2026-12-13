@@ -620,11 +620,24 @@ pub fn document_from_canvas(
 
     for (position, canvas_id) in &canvases {
         let record = records.get(canvas_id);
-        let canvas_name = record
+        let divider = record
+            .and_then(|r| bool_of(r, "isPageDivider"))
+            .unwrap_or(false);
+        let named = record
             .and_then(|r| str_of(r, "name"))
             .filter(|n| !n.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("Page {}", position));
+            .map(String::from);
+        let divider_name = named.as_deref().is_some_and(|name| {
+            name.chars().all(|c| {
+                matches!(c, '*' | '-' | '–' | '—' | '_' | '=' | '~' | '·' | '•')
+                    || c.is_whitespace()
+            })
+        });
+        let canvas_name = if divider && !divider_name {
+            "---".to_string()
+        } else {
+            named.unwrap_or_else(|| format!("Page {}", position))
+        };
         let mut kids = attach_children(&mut nodes, &children_of, canvas_id)?;
         if !nodes.contains_key(canvas_id) {
             // a CANVAS record: children hang directly off the page

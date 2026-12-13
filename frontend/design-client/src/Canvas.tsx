@@ -35,6 +35,8 @@ import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, readoutAtPoint, spacingInteraction, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
+import { localMeasurementSpace } from './canvas-measurement-space'
+import { nearestGeometrySnap } from './snap-to-geometry'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 
@@ -119,8 +121,8 @@ import { apply, inverse, translate, multiply, worldMatrix, scene, SpatialIndex, 
 import { imageData } from './persistence'
 import { GIF_FIRST_FRAME_RULE } from './image-import'
 import { currentPreparedDocumentJson } from './prepared-document'
-import { cropImageNode, imageFrameSize, imageNaturalSize, materializedImageTransform } from './image-crop'
-import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
+import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, materializedImageTransform, rotateImageTransform } from './image-crop'
+import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
 import { BitmapEditOverlay } from './BitmapEditOverlay'
 import {
   bitmapEditSnapshot,
@@ -181,6 +183,8 @@ import { CanvasHighZoomSelectionChrome } from './CanvasHighZoomSelectionChrome'
 import { CanvasMaterialAndShapeHandlesSvg } from './CanvasMaterialAndShapeHandlesSvg'
 import { CanvasSceneAnnotationsSvg } from './CanvasSceneAnnotationsSvg'
 import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
+import { CanvasQuadTransform } from './CanvasQuadTransform'
+import { quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
 
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
   sketchPrototype?: boolean
@@ -1276,6 +1280,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return null
     }
   })()
+  const applyCropPlacement = (next: Matrix | null) => {
+    if (!activeCropNode || !cropTarget || !next) return
+    if (!previewImageCrop(editor, activeCropNode.id, cropTarget.paintId, next)) return
+    // One history entry per rotation/flip while the crop session stays open.
+    commitImageCropEdit(editor)
+  }
   useEffect(() => {
     if (!activeCropNode) return
     const onKey = (event: KeyboardEvent) => {
@@ -1942,6 +1952,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const metrics = kernelTextVerticalMeasurement(measurementText, measurementFonts)
     return metrics ? textMeasurementBounds(box, measurementText.width, measurementEntry.matrix, metrics) : box
   }, [measurementEntry, measurementText, measurementFonts, measurementDocument, measurementEpoch, geometryReady])
+  /** Rotated frames measure in their own axes. The world AABB path stays for
+   * page roots and unrelated layers where it is already exact. */
+  const measurementSpace = useMemo(() => {
+    if (!measurementTarget || measurementDocument !== state.doc || state.selection.length !== 1) return null
+    return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection[0], measurementTarget)
+  }, [editor, state.doc, state.selection, measurementTarget, measurementDocument])
   const transformHandles = useMemo(() => selectionHandles(selectionCorners, zoom), [selectionCorners, zoom])
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
@@ -2049,7 +2065,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     : activeTransformKind ?? undefined
   const sketchMoveHideChrome = uiMode === 'sketch' && liveTransformKind === 'move'
   const sketchRotateHideHandles = uiMode === 'sketch' && liveTransformKind === 'rotate'
-  const showSelectionChrome = !hideSelection && !hidePanChrome && !sketchMoveHideChrome && (uiMode !== 'figma' || !editingBlur)
+  const quadState = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
+  const quadTransformOpen = !!quadState && quadState.session === editor.sessionGeneration &&
+    quadState.document === state.doc.id && quadState.page === state.page
+  const showSelectionChrome = !quadTransformOpen && !hideSelection && !sketchMoveHideChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
@@ -2062,7 +2081,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
   const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
-  const showRotationOrigin = !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
+  const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
   const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
@@ -2074,11 +2093,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const overlay = useMemo(() => canvasOverlayCommands({
     document:interactionDocument,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
-    selectionCorners:spatialOutline ?? selectionCorners,selectionBox,measurementSelectionBounds:selectionMeasurementBounds,
-    orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
+    selectionCorners:spatialOutline ?? selectionCorners,selectionBox,measurementSelectionBounds:measurementSpace?.selection ?? selectionMeasurementBounds,
+    orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
+    measurementTransform:measurementSpace?.transform,
     directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionCorners,selectionBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -4736,15 +4756,26 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       const n = d.node,
         network = structuredClone(n.network)!
-      const pointer =
-        d.kind === 'vertex' && vectorPointSnaps(editor.state.snapPixels, e.ctrlKey, editor.state.view.zoom) ? kernelSnapPoint(p) : p
+      const geometrySnap = d.kind === 'vertex' && editor.state.snap && !e.metaKey && !e.ctrlKey && d.vertex
+        ? nearestGeometrySnap({
+            doc: editor.state.doc, pageId: editor.state.page, parents: editor.parentMap(),
+            excludeId: n.id, point: p, radius: 6 / Math.max(1e-6, editor.state.view.zoom),
+          })
+        : null
+      const pointer = geometrySnap?.point ?? (d.kind === 'vertex' && vectorPointSnaps(editor.state.snapPixels, e.ctrlKey, editor.state.view.zoom) ? kernelSnapPoint(p) : p)
       const matrix = worldMatrix(editor.state.doc, n.id, editor.parentMap())
       const localFromWorld = inverse(matrix)
       const local = apply(localFromWorld, pointer)
       if (d.kind === 'vertex') {
         const start = apply(localFromWorld, d.start)
         const delta = { x: local.x - start.x, y: local.y - start.y }
-        if (uiMode === 'sketch' && d.vertex) {
+        if (geometrySnap && d.vertex) {
+          const anchor = network.vertices.find(v => v.id === d.vertex)
+          if (!anchor) return
+          const target = local
+          delta.x = target.x - anchor.x
+          delta.y = target.y - anchor.y
+        } else if (uiMode === 'sketch' && d.vertex) {
           const anchor = network.vertices.find(v => v.id === d.vertex)
           if (!anchor) return
           const origin = apply(matrix, anchor)
@@ -6178,6 +6209,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             locale={locale}
             onApply={() => finishImageCropEdit(editor)}
             onCancel={() => cancelImageCropSession(editor)}
+            onRotate={clockwise => applyCropPlacement(cropImageTransform && activeCropNode
+              ? rotateImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, clockwise)
+              : null)}
+            onFlip={axis => applyCropPlacement(cropImageTransform && activeCropNode
+              ? flipImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, axis)
+              : null)}
           />
         </Suspense>
       )}
@@ -6306,6 +6343,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         })}
       {cameraLeaf((camera, display) => <>
       <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode}/>
+      <CanvasQuadTransform editor={editor} view={display}/>
       <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>

@@ -23,10 +23,14 @@
 //! - Layer opacity multiplies ancestor opacity, paint opacity and the color's
 //!   own alpha. Effects are still ignored here; the raster export multiplies
 //!   shadow opacity with the shadow color alpha and the layer opacity.
-//! - Sketch mask intervals use isolated transparency groups. Other mask
-//!   nodes and effects are ignored. Strokes with inside/outside
-//!   alignment, width profiles, markers, or non-solid paint export as the
-//!   kernel's expanded outline geometry instead of the `S` operator.
+//! - Sketch mask intervals use isolated transparency groups. Page-level and
+//!   ordered sibling masks clip only the layers above them; Luminance masks
+//!   emit `/S /Luminosity`. Other effects are ignored here; the raster export
+//!   multiplies shadow opacity with the shadow color alpha and the layer
+//!   opacity.
+//! - Strokes with inside/outside alignment, width profiles, markers, or
+//!   non-solid paint export as the kernel's expanded outline geometry instead
+//!   of the `S` operator.
 //! - `RenderOptions.view` is ignored; width/height become MediaBox points.
 
 use crate::{
@@ -469,12 +473,94 @@ fn visit_siblings(
     children: &[String],
     opacity: f64,
 ) -> Result<(), String> {
-    for (i, id) in children.iter().enumerate() {
+    let mut index = 0usize;
+    while index < children.len() {
+        let id = &children[index];
         let node = doc
             .nodes
             .get(id)
             .ok_or_else(|| format!("Missing node {id}"))?;
-        if node.mask || !node.visible {
+        if !node.visible {
+            index += 1;
+            continue;
+        }
+        if node.mask {
+            // Page-level and raw authored masks clip only the siblings above
+            // them, through the next mask or `Ignore Underlying Mask`.
+            let end = children
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .find(|(_, child)| {
+                    doc.nodes.get(*child).is_some_and(|next| {
+                        next.visible
+                            && (next.mask
+                                || next.mask_chain == Some(crate::scene::MaskChain::Break))
+                    })
+                })
+                .map_or(children.len(), |(at, _)| at);
+            let masked = &children[index + 1..end];
+            if !masked.is_empty() {
+                let mut union: Option<[f64; 4]> = None;
+                for child in masked.iter().chain(std::iter::once(id)) {
+                    let Some(source) = doc.nodes.get(child) else {
+                        continue;
+                    };
+                    let local = fade::local_box(doc, source, fonts)?;
+                    let corners = [
+                        (local[0], local[1]),
+                        (local[2], local[1]),
+                        (local[0], local[3]),
+                        (local[2], local[3]),
+                    ]
+                    .map(|(x, y)| source.transform.point(Point::new(x, y)));
+                    for point in corners {
+                        if !point.finite() {
+                            return Err("Invalid PDF mask bounds".into());
+                        }
+                        union = Some(match union {
+                            Some(area) => [
+                                area[0].min(point.x),
+                                area[1].min(point.y),
+                                area[2].max(point.x),
+                                area[3].max(point.y),
+                            ],
+                            None => [point.x, point.y, point.x, point.y],
+                        });
+                    }
+                }
+                if let Some([x0, y0, x1, y1]) = union.filter(|area| area[2] > area[0] && area[3] > area[1]) {
+                    let bounds = format!(
+                        "{} {} {} {}",
+                        num(x0)?,
+                        num(y0)?,
+                        num(x1)?,
+                        num(y1)?
+                    );
+                    let alpha = fade::capture(pdf, &bounds, |pdf| {
+                        visit_node(pdf, settings, fonts, doc, node, 1.)
+                    })?;
+                    let source = fade::capture(pdf, &bounds, |pdf| {
+                        visit_siblings(pdf, settings, fonts, doc, masked, 1.)
+                    })?;
+                    let mode = if node.mask_type.as_deref() == Some("luminance") {
+                        "Luminosity"
+                    } else {
+                        "Alpha"
+                    };
+                    fade::write_masked(
+                        pdf,
+                        Transform::default(),
+                        "normal",
+                        opacity,
+                        source,
+                        alpha,
+                        mode,
+                        false,
+                    )?;
+                }
+            }
+            index = end;
             continue;
         }
         if node.kind == "group"
@@ -483,16 +569,18 @@ fn visit_siblings(
         {
             // Recognize only kernel-owned intervals. An alpha mask is
             // their first child. A shape's own paint precedes its clip.
-            let previous = children[..i].last();
+            let previous = children[..index].last();
             if *id == crate::sketch_masks::group_id(&mask.id)
                 || previous.is_some_and(|paint| *id == crate::sketch_masks::group_id(paint))
                 || shared_mask_paint(node).is_some()
             {
                 fade::write_chain(pdf, settings, fonts, doc, node, opacity, mask)?;
+                index += 1;
                 continue;
             }
         }
         visit_node(pdf, settings, fonts, doc, node, opacity)?;
+        index += 1;
     }
     Ok(())
 }

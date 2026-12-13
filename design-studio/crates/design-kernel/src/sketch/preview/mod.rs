@@ -546,6 +546,7 @@ fn visit(
             capture_replay: None,
             texture_replay: None,
             tint: None,
+            tints: Vec::new(),
             fill: GpuPath {
                 opaque_rect: None,
                 area: Some(area),

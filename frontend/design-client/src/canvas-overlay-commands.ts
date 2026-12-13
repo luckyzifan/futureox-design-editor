@@ -36,6 +36,8 @@ export type CanvasOverlayInputs = {
   /** Multi-selection whose layers share one rotation. Size uses this box. */
   orientedFrame?: { box: Bounds; basis: Matrix } | null
   measurementTarget: { id: string; bounds: Bounds } | null
+  /** Rotated owner space for a target measurement; maps local redlines to world. */
+  measurementTransform?: Matrix
   /** Guide, anchor, or other diagrams that are not a second layer box. */
   directMeasurement?: { lines: Measurement[]; pills: SpacingPill[] } | null
   zoom?: number
@@ -50,6 +52,19 @@ export type CanvasOverlayInputs = {
  * scene. Its identity AND displayed bounds therefore belong to this contract.
  * Never infer that two targets are equivalent from their endpoints alone. */
 export { selectionChromeChipWidth } from './canvas-measurements'
+
+/** Map local redline points into world space. The distance label stays in the
+ * owner's design units, matching Figma's measurement inside a rotated frame. */
+function transformDiagram(
+  diagram: { lines: Measurement[]; pills: SpacingPill[] },
+  transform: Matrix | undefined,
+) {
+  if (!transform) return diagram
+  return {
+    lines: diagram.lines.map(line => ({ ...line, from: apply(transform, line.from), to: apply(transform, line.to) })),
+    pills: diagram.pills.map(pill => ({ ...pill, anchor: apply(transform, pill.anchor) })),
+  }
+}
 
 export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMembers?: ReturnType<typeof selectionOutlineMembers>): CanvasOverlayContext {
   const { document, selected, owners, frameTitles, localSelection, selectionCorners, selectionBox, measurementTarget } = input
@@ -84,7 +99,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     : null
   const selectionName = single?.name ?? ''
   const targetIdentity = measurementTarget ? [measurementTarget.id, measurementTarget.bounds.x, measurementTarget.bounds.y,
-    measurementTarget.bounds.width, measurementTarget.bounds.height] : null
+    measurementTarget.bounds.width, measurementTarget.bounds.height,
+    ...(input.measurementTransform ?? [1, 0, 0, 1, 0, 0])] : null
   const sizeLocal = input.orientedFrame?.box ?? localSelection
   const sizeBasis = input.orientedFrame?.basis ?? selected[0]?.matrix
   const restingSketchBox = uiMode === 'sketch' && !input.activeGesture && input.tool === 'select' &&
@@ -101,7 +117,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     direct.lines.map(line => [line.from.x, line.from.y, line.to.x, line.to.y, line.dash ? 1 : 0, line.role ?? '']),
     direct.pills.map(pill => [pill.text, pill.anchor.x, pill.anchor.y, pill.offset.x, pill.offset.y]),
   ] : null
-  const diagram = direct ?? (measurementTarget ? spacingDiagram(measurementSelectionBounds, measurementTarget.bounds, zoom) : { lines: [] as Measurement[], pills: [] })
+  const diagram = direct ?? (measurementTarget
+    ? transformDiagram(spacingDiagram(measurementSelectionBounds, measurementTarget.bounds, zoom), input.measurementTransform)
+    : { lines: [] as Measurement[], pills: [] as SpacingPill[] })
   const measurements = diagram.lines
   // Only Option/Dev-Mode target measurements depend on zoom outside fitted frame
   // titles (which already enter titleIdentity); keep selection geometry out of

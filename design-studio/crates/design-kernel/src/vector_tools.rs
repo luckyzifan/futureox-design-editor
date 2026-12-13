@@ -271,6 +271,259 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
     })
 }
 
+fn cross(a: Point, b: Point) -> f64 {
+    a.x * b.y - a.y * b.x
+}
+
+fn cubic_at(c: [Point; 4], t: f64) -> Point {
+    let u = 1. - t;
+    let a = u * u * u;
+    let b = 3. * u * u * t;
+    let c0 = 3. * u * t * t;
+    let d = t * t * t;
+    Point::new(
+        a * c[0].x + b * c[1].x + c0 * c[2].x + d * c[3].x,
+        a * c[0].y + b * c[1].y + c0 * c[2].y + d * c[3].y,
+    )
+}
+
+fn split_cubic(c: [Point; 4], t: f64) -> ([Point; 4], [Point; 4]) {
+    let p01 = c[0].lerp(c[1], t);
+    let p12 = c[1].lerp(c[2], t);
+    let p23 = c[2].lerp(c[3], t);
+    let p012 = p01.lerp(p12, t);
+    let p123 = p12.lerp(p23, t);
+    let p = p012.lerp(p123, t);
+    ([c[0], p01, p012, p], [p, p123, p23, c[3]])
+}
+
+/// Intersection parameter on two segments. Endpoints are excluded so shared
+/// vertices never create zero-length edges.
+fn segment_intersection(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64, Point)> {
+    let r = Point::new(b.x - a.x, b.y - a.y);
+    let s = Point::new(d.x - c.x, d.y - c.y);
+    let denominator = cross(r, s);
+    if denominator.abs() <= 1e-12 {
+        return None;
+    }
+    let q = Point::new(c.x - a.x, c.y - a.y);
+    let t = cross(q, s) / denominator;
+    let u = cross(q, r) / denominator;
+    if !(1e-9..=1. - 1e-9).contains(&t) || !(1e-9..=1. - 1e-9).contains(&u) {
+        return None;
+    }
+    Some((t, u, Point::new(a.x + r.x * t, a.y + r.y * t)))
+}
+
+/// Split every pair of crossing cubic edges into a shared planar vertex. The
+/// authored control handles are retained exactly through de Casteljau.
+fn split_crossings(mut network: Network) -> Result<Network, String> {
+    const STEP: usize = 16;
+    if network.edges.len() < 2 || network.edges.len() > 1024 {
+        return Ok(network);
+    }
+    let vertices: std::collections::HashMap<&str, Point> = network
+        .vertices
+        .iter()
+        .map(|vertex| (vertex.id.as_str(), Point::new(vertex.x, vertex.y)))
+        .collect();
+    let curves = network
+        .edges
+        .iter()
+        .map(|edge| controls_indexed(&vertices, edge))
+        .collect::<Result<Vec<_>, _>>()?;
+    let boxes = curves
+        .iter()
+        .map(|curve| {
+            let mut min = curve[0];
+            let mut max = curve[0];
+            for point in &curve[1..] {
+                min = Point::new(min.x.min(point.x), min.y.min(point.y));
+                max = Point::new(max.x.max(point.x), max.y.max(point.y));
+            }
+            (min, max)
+        })
+        .collect::<Vec<_>>();
+    let mut splits: std::collections::BTreeMap<usize, Vec<(f64, String)>> =
+        std::collections::BTreeMap::new();
+    let mut intersection_ids: std::collections::HashMap<(i64, i64), String> =
+        std::collections::HashMap::new();
+    let mut used: std::collections::HashSet<String> =
+        network.vertices.iter().map(|vertex| vertex.id.clone()).collect();
+    used.extend(network.edges.iter().map(|edge| edge.id.clone()));
+    let mut next_vertex = 0usize;
+    let vertex_at = |point: Point,
+                         network: &mut Network,
+                         intersection_ids: &mut std::collections::HashMap<(i64, i64), String>,
+                         used: &mut std::collections::HashSet<String>,
+                         next_vertex: &mut usize|
+     -> String {
+        let key = (
+            (point.x * 1_000_000.).round() as i64,
+            (point.y * 1_000_000.).round() as i64,
+        );
+        if let Some(id) = intersection_ids.get(&key) {
+            return id.clone();
+        }
+        let id = loop {
+            let candidate = format!("paint-split-{}", *next_vertex);
+            *next_vertex += 1;
+            if used.insert(candidate.clone()) {
+                break candidate;
+            }
+        };
+        network.vertices.push(Vertex {
+            id: id.clone(),
+            x: point.x,
+            y: point.y,
+        });
+        intersection_ids.insert(key, id.clone());
+        id
+    };
+    for left in 0..curves.len() {
+        for right in left + 1..curves.len() {
+            if network.edges[left].from == network.edges[right].from
+                || network.edges[left].from == network.edges[right].to
+                || network.edges[left].to == network.edges[right].from
+                || network.edges[left].to == network.edges[right].to
+            {
+                continue;
+            }
+            if boxes[left].0.x > boxes[right].1.x
+                || boxes[right].0.x > boxes[left].1.x
+                || boxes[left].0.y > boxes[right].1.y
+                || boxes[right].0.y > boxes[left].1.y
+            {
+                continue;
+            }
+            let straight = network.edges[left].c1.is_none()
+                && network.edges[left].c2.is_none()
+                && network.edges[right].c1.is_none()
+                && network.edges[right].c2.is_none();
+            let hit = if straight {
+                segment_intersection(
+                    curves[left][0],
+                    curves[left][3],
+                    curves[right][0],
+                    curves[right][3],
+                )
+                .map(|(t, u, point)| (t, u, point))
+            } else {
+                let mut found = None;
+                for a in 0..STEP {
+                    let a0 = a as f64 / STEP as f64;
+                    let a1 = (a + 1) as f64 / STEP as f64;
+                    let p0 = cubic_at(curves[left], a0);
+                    let p1 = cubic_at(curves[left], a1);
+                    for b in 0..STEP {
+                        let b0 = b as f64 / STEP as f64;
+                        let b1 = (b + 1) as f64 / STEP as f64;
+                        let q0 = cubic_at(curves[right], b0);
+                        let q1 = cubic_at(curves[right], b1);
+                        if let Some((local_a, local_b, point)) =
+                            segment_intersection(p0, p1, q0, q1)
+                        {
+                            found = Some((
+                                a0 + local_a * (a1 - a0),
+                                b0 + local_b * (b1 - b0),
+                                point,
+                            ));
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                found
+            };
+            let Some((t_left, t_right, point)) = hit else {
+                continue;
+            };
+            if !point.finite() {
+                continue;
+            }
+            let left_id = vertex_at(point, &mut network, &mut intersection_ids, &mut used, &mut next_vertex);
+            let right_id = vertex_at(point, &mut network, &mut intersection_ids, &mut used, &mut next_vertex);
+            splits.entry(left).or_default().push((t_left, left_id));
+            splits.entry(right).or_default().push((t_right, right_id));
+        }
+    }
+    if splits.is_empty() {
+        return Ok(network);
+    }
+    let mut edges = Vec::with_capacity(network.edges.len() + splits.values().map(Vec::len).sum::<usize>());
+    let mut next_edge = 0usize;
+    for (index, edge) in network.edges.iter().enumerate() {
+        let Some(planned) = splits.get(&index) else {
+            edges.push(edge.clone());
+            continue;
+        };
+        let mut planned = planned.clone();
+        planned.sort_by(|a, b| a.0.total_cmp(&b.0));
+        planned.dedup_by(|a, b| (a.0 - b.0).abs() <= 1e-9);
+        let straight = edge.c1.is_none() && edge.c2.is_none();
+        let mut curve = curves[index];
+        let mut from = edge.from.clone();
+        let mut start_t = 0f64;
+        let mut first = true;
+        for (t, vertex) in planned {
+            let local = ((t - start_t) / (1. - start_t)).clamp(0., 1.);
+            let (left, right) = split_cubic(curve, local);
+            let (c1, c2) = if straight {
+                (None, None)
+            } else {
+                (Some(left[1]), Some(left[2]))
+            };
+            let id = if first {
+                first = false;
+                edge.id.clone()
+            } else {
+                loop {
+                    let candidate = format!("paint-split-edge-{next_edge}");
+                    next_edge += 1;
+                    if used.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            };
+            edges.push(Edge {
+                id,
+                from: from.clone(),
+                to: vertex.clone(),
+                c1,
+                c2,
+            });
+            curve = right;
+            from = vertex;
+            start_t = t;
+        }
+        let (c1, c2) = if straight {
+            (None, None)
+        } else {
+            (Some(curve[1]), Some(curve[2]))
+        };
+        edges.push(Edge {
+            id: {
+                let id = loop {
+                    let candidate = format!("paint-split-edge-{next_edge}");
+                    next_edge += 1;
+                    if used.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                };
+                id
+            },
+            from,
+            to: edge.to.clone(),
+            c1,
+            c2,
+        });
+    }
+    network.edges = edges;
+    Ok(network)
+}
+
 pub fn fill_region(
     mut network: Network,
     point: Point,
@@ -279,6 +532,10 @@ pub fn fill_region(
     if !point.finite() || network.edges.len() > 10000 || network.vertices.len() > 10000 {
         return Err("Invalid fill selection".into());
     }
+    // Crossing strokes only form faces when the arrangement has vertices at
+    // every intersection. A paint-bucket click on an X otherwise produced a
+    // self-intersecting six-edge loop instead of four quadrants.
+    network = split_crossings(network)?;
     let faces = network.faces()?;
     let mut hits = Vec::new();
     for (key, path) in &faces {

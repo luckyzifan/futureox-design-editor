@@ -1449,6 +1449,27 @@ pub(super) fn import_sketch_parts(
     if let Some(ids) = document.pointer("/userInfo/com.futureox.design-kernel/sharedStyleIds") {
         sketch_containers.insert("sharedStyleIds".into(), ids.clone());
     }
+    let mut imported_sketch_datasets: crate::sketch_data::Catalog = BTreeMap::new();
+    if let Some(datasets) = document
+        .pointer("/userInfo/com.futureox.design-kernel/sketchDatasets")
+        .and_then(Value::as_array)
+    {
+        for entry in datasets {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Error::MalformedJson("Sketch Data dataset has no id".into()))?;
+            if imported_sketch_datasets.contains_key(id) {
+                return Err(Error::MalformedJson(format!(
+                    "duplicate Sketch Data dataset {id}"
+                )));
+            }
+            let dataset = serde_json::from_value::<crate::sketch_data::Dataset>(entry.clone())
+                .map_err(|e| Error::MalformedJson(e.to_string()))?;
+            imported_sketch_datasets.insert(id.to_string(), std::sync::Arc::new(dataset));
+        }
+    }
     if !style_aliases.is_empty() {
         sketch_containers.insert("sketchStyleAliases".into(), Value::Object(style_aliases));
     }
@@ -1553,13 +1574,16 @@ pub(super) fn import_sketch_parts(
         });
     }
 
+    let mut sketch_datasets = imported_sketch_datasets;
     if let Some(font_metadata) = doc.design_system.take() {
+        sketch_datasets.extend(font_metadata.sketch_datasets.clone());
         sketch_containers.extend(font_metadata.sketch_containers);
     }
-    if !styles.is_empty() || !sketch_containers.is_empty() {
+    if !styles.is_empty() || !sketch_containers.is_empty() || !sketch_datasets.is_empty() {
         doc.design_system = Some(crate::design_system::DesignSystem {
             styles,
             sketch_containers,
+            sketch_datasets,
             ..Default::default()
         });
     }

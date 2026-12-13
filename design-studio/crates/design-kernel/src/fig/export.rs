@@ -4149,6 +4149,12 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         root_pos += 1;
         canvas.insert("type".into(), json!("CANVAS"));
         canvas.insert("name".into(), json!(page.name));
+        // A page with a Figma divider name is a page-list separator. Keep the
+        // native flag alongside the name so round-trips do not turn it into a
+        // canvas.
+        if page.children.is_empty() && !page.name.is_empty() && page.name.chars().all(|c| matches!(c, '*' | '-' | '–' | '—' | '_' | '=' | '~' | '·' | '•') || c.is_whitespace()) {
+            canvas.insert("isPageDivider".into(), json!(true));
+        }
         canvas.insert("opacity".into(), json!(1.0));
         canvas.insert("transform".into(), matrix_json(Transform::default()));
         canvas.insert("strokeWeight".into(), json!(0.0));

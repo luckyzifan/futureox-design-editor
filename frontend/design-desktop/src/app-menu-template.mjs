@@ -170,7 +170,7 @@ export function buildApplicationMenuTemplate({
         ] },
         { label: 'Duplicate', submenu: [
           { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
-          { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
+          { label: 'Duplicate Behind', click: () => sendCommand('duplicate-behind') },
           { label: 'Duplicate Without Interactions', click: () => sendCommand('duplicate-without-interactions') },
         ] },
         // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.

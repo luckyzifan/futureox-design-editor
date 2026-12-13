@@ -2184,7 +2184,9 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     const deleteItem = edit.find(item => item.label === 'Delete')
     assert.equal(deleteItem.accelerator, 'Backspace')
     assert.equal(deleteItem.registerAccelerator, false)
-    assert.equal(edit.find(item => item.label === 'Duplicate').submenu.find(item => item.label === 'Duplicate Behind').accelerator, 'CmdOrCtrl+Shift+D')
+    assert.equal(edit.find(item => item.label === 'Duplicate').submenu.find(item => item.label === 'Duplicate Behind').accelerator, undefined)
+    const dataMenuItem = top('Layer').submenu.find(item => item.label === 'Data')
+    assert.equal(dataMenuItem.submenu.find(item => item.label === 'Refresh Data').accelerator, 'Shift+Command+D')
     assert.equal(edit.find(item => item.label === 'Rename').accelerator, 'CmdOrCtrl+R')
     const arrange = top('Arrange').submenu
     assert.equal(arrange.find(item => item.label === 'Align').submenu.find(item => item.label === 'Left').accelerator, 'Control+Command+Left')

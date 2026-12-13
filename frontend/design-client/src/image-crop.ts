@@ -1,5 +1,5 @@
 import { inverse, multiply, translate } from './commands/affine'
-import type { Bounds, Matrix, Paint } from './model'
+import type { Bounds, Matrix, Paint, Point } from './model'
 
 /**
  * Image crop math. The kernel maps image UV space through `paint.transform`
@@ -140,6 +140,57 @@ export function panImageTransform(
   pixels[5] += dy
   return finiteMatrix(transformFromImagePixels(pixels, width, height), transform)
 }
+
+/** Rotate the placed image a quarter turn inside the crop frame. Figma keeps
+ * the frame fixed and scales the turned image to cover it, so the transform
+ * composes a box rotation with a cover scale and stays representable as the
+ * fill's 2×3 matrix (no new schema field). */
+export function rotateImageTransform(
+  transform: Matrix,
+  width: number,
+  height: number,
+  clockwise = true,
+): Matrix {
+  if (!(width > 0) || !(height > 0)) return transform
+  const pixels = imagePixelMatrix(transform, width, height)
+  const cx = width / 2, cy = height / 2
+  const turn = (point: Point) => clockwise
+    ? { x: cx - (point.y - cy), y: cy + (point.x - cx) }
+    : { x: cx + (point.y - cy), y: cy - (point.x - cx) }
+  const corners = [0, 1].flatMap(u => [0, 1].map(v => turn(mapPixel(pixels, u, v))))
+  const left = Math.min(...corners.map(point => point.x)), right = Math.max(...corners.map(point => point.x))
+  const top = Math.min(...corners.map(point => point.y)), bottom = Math.max(...corners.map(point => point.y))
+  const spanX = right - left, spanY = bottom - top
+  if (!(spanX > 1e-8) || !(spanY > 1e-8)) return transform
+  const sx = width / spanX, sy = height / spanY
+  const centerX = (left + right) / 2, centerY = (top + bottom) / 2
+  const place = (point: Point) => ({ x: cx + (point.x - centerX) * sx, y: cy + (point.y - centerY) * sy })
+  const origin = place(turn(mapPixel(pixels, 0, 0)))
+  const alongU = place(turn(mapPixel(pixels, 1, 0)))
+  const alongV = place(turn(mapPixel(pixels, 0, 1)))
+  return finiteMatrix(transformFromImagePixels([
+    alongU.x - origin.x, alongU.y - origin.y,
+    alongV.x - origin.x, alongV.y - origin.y,
+    origin.x, origin.y,
+  ], width, height), transform)
+}
+
+/** Mirror the placed image across the crop frame. A reflection is affine and
+ * needs no scale, so the authored crop box and pixel count stay unchanged. */
+export function flipImageTransform(
+  transform: Matrix,
+  width: number,
+  height: number,
+  axis: 'horizontal' | 'vertical',
+): Matrix {
+  if (!(width > 0) || !(height > 0)) return transform
+  const mirror: Matrix = axis === 'horizontal'
+    ? [-1, 0, 0, 1, width, 0]
+    : [1, 0, 0, -1, 0, height]
+  const pixels = imagePixelMatrix(transform, width, height)
+  return finiteMatrix(transformFromImagePixels(multiply(mirror, pixels), width, height), transform)
+}
+
 
 const HANDLE_EDGE: Record<Exclude<CropHandleName, 'move'>, { u: -1 | 0 | 1; v: -1 | 0 | 1 }> = {
   e: { u: 1, v: 0 },

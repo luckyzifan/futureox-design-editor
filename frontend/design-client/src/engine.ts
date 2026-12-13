@@ -39,7 +39,7 @@ import { selectedTopLevelFrameId } from './canvas-navigation'
 import { canReparentRoots, pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference, type UiMode } from './interface-preference'
-import { sketchSourcePropertyFilter } from './sketch-source-overrides'
+import { sketchSourceDisabledFields, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
 import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
@@ -160,6 +160,47 @@ import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding,
 import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
+/** Text/image/visibility/instance fields whose native Sketch override can be
+ * disabled on a symbol. Geometry and paint colour are not part of this list. */
+const OVERRIDE_TEXT_FIELDS = [
+  'text', 'textRuns', 'fontSize', 'fontFamily', 'fontWeight', 'fontStyle', 'textStyle',
+  'textCase', 'textDecoration', 'textAlignHorizontal', 'textAlignVertical', 'textPath',
+] as const
+
+function overrideFieldSnapshot(node: DesignNode) {
+  const record = node as unknown as Record<string, unknown>
+  return {
+    text: OVERRIDE_TEXT_FIELDS.map(field => record[field]),
+    images: node.fills.map(fill => fill.kind === 'image' ? `${fill.id}\u0000${fill.image ?? ''}` : fill.id),
+    visible: node.visible,
+    instance: node.instance ? `${node.instance.componentId}\u0000${JSON.stringify(node.instance.propertyValues)}` : '',
+  }
+}
+
+function changedOverrideFields(node: DesignNode, before: ReturnType<typeof overrideFieldSnapshot>) {
+  const after = overrideFieldSnapshot(node)
+  const changed = new Set<string>()
+  if (after.text.some((value, index) => value !== before.text[index])) changed.add('stringValue')
+  if (after.images.length !== before.images.length || after.images.some((value, index) => value !== before.images[index]))
+    changed.add('image')
+  if (after.visible !== before.visible) changed.add('isVisible')
+  if (after.instance !== before.instance) changed.add('symbolID')
+  return changed
+}
+
+function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | null {
+  const node = doc.nodes[id]
+  if (!node) return null
+  const ownerId = node.instanceOrigin?.owner ?? (node.instance ? id : undefined)
+  if (!ownerId) return null
+  const owner = doc.nodes[ownerId]
+  const sourceRoot = owner?.instance ? doc.nodes[owner.instance.componentId] : undefined
+  if (!sourceRoot?.component) return null
+  const sourceNodeId = node.instanceOrigin?.source ?? sourceRoot.id
+  const fields = sketchSourceDisabledFields(doc, sourceRoot, sourceNodeId)
+  return fields.size ? fields : null
+}
+
 function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
   if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
   const n=doc.nodes[id]
@@ -2340,8 +2381,10 @@ export class Editor {
     const blocks = (id: string): boolean => {
       const cached = excluded.get(id)
       if (cached !== undefined) return cached
-      const a = rendered.nodes[id],
-        mask = maskChild(rendered, a)
+      const a = rendered.nodes[id]
+      const parentId = renderParents.get(id)
+      const parent = parentId ? rendered.nodes[parentId] : undefined
+      const mask = parent ? maskChild(rendered, parent) : undefined
       // Group/text constraints retain their existing bounding-shape proxy here;
       // full text/group mask alpha requires a separate compositing contract.
       const legacyShape = (n: DesignNode) => !n.network && (n.kind === 'group' || n.kind === 'text')
@@ -2353,14 +2396,24 @@ export class Editor {
               apply(inverse(matrixFor(id)), p),
             )
           : !kernelFillWorld(a, p, matrixFor(id), viewZoom))
+      // A mask owns only the siblings above it until `Ignore Underlying Mask`.
+      // The old whole-container test also clipped siblings below the mask.
+      const maskedByParent = (() => {
+        if (!parent || !mask) return false
+        const at = parent.children.indexOf(id), maskAt = parent.children.indexOf(mask.id)
+        if (at <= maskAt) return false
+        const breakAt = parent.children.findIndex((child, index) =>
+          index > maskAt && rendered.nodes[child]?.maskChain === 'break')
+        return breakAt < 0 || at < breakAt
+      })()
       const masked =
         !clipped &&
-        !!mask &&
-        (mask.opacity <= 0 ||
-          isEmptyLeafAlphaMask(mask) ||
-          (legacyShape(mask)
-            ? !pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
-            : !kernelFillWorld(mask, p, matrixFor(mask.id), viewZoom)))
+        maskedByParent &&
+        (mask!.opacity <= 0 ||
+          isEmptyLeafAlphaMask(mask!) ||
+          (legacyShape(mask!)
+            ? !pointInContours(apply(inverse(matrixFor(mask!.id)), p), contours(mask!))
+            : !kernelFillWorld(mask!, p, matrixFor(mask!.id), viewZoom)))
       const result = clipped || masked
       excluded.set(id, result)
       return result
@@ -2507,6 +2560,9 @@ export class Editor {
           const n = d.nodes[id]
           if (n) {
             if (checkLayerLock && isEffectivelyLocked(d, id, parents)) continue
+            const disabledOverrides = interfacePreference.getSnapshot().uiMode === 'sketch'
+              ? disabledOverrideFields(d, id) : null
+            const overrideBefore = disabledOverrides ? overrideFieldSnapshot(n) : undefined
             const drawBrush = n.vectorBrush ? {
               strokeWidth: n.strokes[0]?.width,
               brushWidth: n.vectorBrush.width,
@@ -2516,6 +2572,12 @@ export class Editor {
             } : undefined
             if (typeof patch === 'function') patch(n, d)
             else Object.assign(n, patch)
+            if (disabledOverrides && overrideBefore) {
+              const blocked = [...changedOverrideFields(n, overrideBefore)].filter(field => disabledOverrides.has(field))
+              if (blocked.length) throw new Error(interfacePreference.getSnapshot().locale === 'en'
+                ? 'This component property is disabled for overrides'
+                : '此组件属性已禁用覆写')
+            }
             if (drawBrush) reconcileDrawBrush(n, drawBrush)
             if (sketchProperties) keepSketchLayerStyleEdit(d, n, this.state.doc.nodes[id])
             if (!n.strokes.every(validStroke) || !validProfiles(n))
@@ -2530,7 +2592,10 @@ export class Editor {
       admitResolved,
       amendLast,
     )
-    if (result?.status === 'rejected') action?.result(ActionOutcome.rejected, ActionReason.validation)
+    if (result?.status === 'rejected') {
+      action?.result(ActionOutcome.rejected, ActionReason.validation)
+      if (result.message.includes('禁用覆写') || result.message.includes('disabled for overrides')) this.notify(result.message)
+    }
     } finally { action?.finish() }
   }
   /** The property panel can edit a layer selected explicitly in the layer tree.

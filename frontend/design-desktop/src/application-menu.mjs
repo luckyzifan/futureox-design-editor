@@ -317,6 +317,10 @@ export function buildSketchMenus({
         { label: 'Reduce Image Size…', click: () => sendCommand('sketch-image-reduce-size') },
         { label: 'Replace Image with Fill', click: () => sendCommand('sketch-image-replace-with-fill') },
       ] },
+      { label: 'Data', submenu: [
+        { label: 'Refresh Data', accelerator: crossPlatformAccelerator('Shift+Command+D', 'CmdOrCtrl+Shift+D', platform), registerAccelerator: false, click: () => sendCommand('sketch-refresh-data') },
+        { label: 'Data Source…', click: () => sendCommand('sketch-data-populate') },
+      ] },
       { type: 'separator' },
       { label: 'Edit Parent Component', accelerator: crossPlatformAccelerator('Shift+Command+Return', 'CmdOrCtrl+Shift+Enter', platform), registerAccelerator: false, click: () => sendCommand('edit-selection') },
       { label: 'Round to Pixel', accelerator: crossPlatformAccelerator('Shift+Command+P', 'CmdOrCtrl+Shift+P', platform), registerAccelerator: false, click: () => sendCommand('round-to-pixel') },
@@ -333,6 +337,7 @@ export function buildSketchMenus({
         { label: 'Reset Pins to Default', click: () => sendCommand('reset-pins') },
       ] },
       { label: 'Transform', submenu: [
+        { label: 'Transform', accelerator: crossPlatformAccelerator('Control+Command+T', 'CmdOrCtrl+Alt+T', platform), registerAccelerator: false, click: () => sendCommand('sketch-transform') },
         { label: 'Rotate', ...(platform === 'darwin' ? { accelerator: 'Control+Command+R' } : {}), registerAccelerator: false, click: () => sendCommand('toggle-rotation-origin') },
         { label: 'Scale…', click: () => sendCommand('set-tool-scale') },
         { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },

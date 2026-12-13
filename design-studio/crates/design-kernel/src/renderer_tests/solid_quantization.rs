@@ -86,6 +86,7 @@ impl Fixture {
             settled_cuts: std::sync::Arc::new(std::sync::Mutex::new(super::SettledCuts::default())),
             prefix_allocations: Vec::new(),
             false_half_fixes: Vec::new(),
+            inherited_tints: Vec::new(),
             prefix_view: PrefixView {
                 viewport: extent,
                 extent,

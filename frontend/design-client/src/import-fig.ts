@@ -1764,7 +1764,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const guides = figGuides(r, id)
       doc.pages.push({
         id,
-        name: r.name || '页面',
+        name: r.isPageDivider === true && !/^[\s\-–—_*=~·•]+$/.test(r.name ?? '')
+          ? '---' : (r.name || '页面'),
         children: [],
         background: pageBackground(r, colorSpace),
         ...(guides ? { guides } : {}),

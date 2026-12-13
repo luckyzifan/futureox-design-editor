@@ -40,6 +40,13 @@ export function rememberedPaintChannel(editor: Editor): PaintChannel {
   return entry.channel
 }
 
+/** Figma 126: Shift-click samples the layer's stroke instead of the remembered
+ * fill/border row. Without a visible stroke the sampled solid still replaces
+ * the fill rather than doing nothing. */
+export function sampledPaintChannel(editor: Editor, shiftKey: boolean): PaintChannel {
+  return shiftKey ? 'stroke' : rememberedPaintChannel(editor)
+}
+
 /** Remember the active gradient stop so canvas eyedropper updates that stop instead of clobbering the fill. */
 export function rememberGradientStop(editor: Editor | null | undefined, context: GradientStopContext | null) {
   if (!editor) return

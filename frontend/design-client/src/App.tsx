@@ -2047,6 +2047,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         if (name === 'sketch-toggle-agents') { openSketchAgentsToggle(); return }
         if (name === 'sketch-start-agent-session') { openSketchAgentsSession(); return }
+        if (name === 'sketch-data-populate') {
+          if (!editor.interactionActive && commitPendingEdits(editor)) setShowSketchData(true)
+          return
+        }
         if (name === 'sketch-show-prototyping') {
           if (canUseSketchSelectionCommand() && !hasPendingEdits(editor)) {
             interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })

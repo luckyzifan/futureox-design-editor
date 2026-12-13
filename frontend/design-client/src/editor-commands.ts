@@ -74,6 +74,8 @@ import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 import { internalPageIds } from './fig-document'
 import { commitPendingEdits } from './pending-edits'
+import { refreshSketchData } from './sketch-data'
+import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
 import { removePaintRow } from './paint-row-clipboard'
 import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, uid, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Edge, type Network, type Point } from './model'
@@ -258,6 +260,8 @@ const sketchMenuCommands = [
   'increase-line-height',
   'rename-all',
   'rename-with-last-format',
+  'sketch-refresh-data',
+  'sketch-transform',
   'sketch-grid-settings',
   'sketch-hide-grids',
   'sketch-layout-settings',
@@ -1156,6 +1160,34 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!allowSketchLayerRename(editor,editor.state.selection) || lockedSelectionIds(editor).length) break
         applyLastBatchRename(editor)
         break
+      case 'sketch-refresh-data': {
+        if (interfacePreference.getSnapshot().uiMode !== 'sketch') break
+        const locale = interfacePreference.getSnapshot().locale
+        try {
+          const { refreshed } = refreshSketchData(
+            editor,
+            editor.state.selection.length ? editor.state.selection : undefined,
+            Date.now(),
+            locale === 'en' ? 'en' : 'zh-CN',
+          )
+          editor.notify(refreshed > 0
+            ? (locale === 'en' ? `Refreshed ${refreshed} bound layers.` : `已刷新 ${refreshed} 个绑定图层的数据`)
+            : (locale === 'en' ? 'No bound Data layers found in scope.' : '当前范围内没有已绑定数据集的图层'))
+        } catch (error) {
+          editor.notify(error instanceof Error ? error.message : String(error))
+        }
+        break
+      }
+      case 'sketch-transform': {
+        if (interfacePreference.getSnapshot().uiMode !== 'sketch') break
+        const locale = interfacePreference.getSnapshot().locale
+        if (!requestQuadTransform(editor)) {
+          editor.notify(locale === 'en'
+            ? 'Select one unlocked layer to transform'
+            : '请选择一个未锁定的图层')
+        }
+        break
+      }
       case 'fit-frame-content': {
         const ids = editor.topSelection()
         const frame = ids.length === 1 ? before.nodes[ids[0]] : undefined

@@ -391,7 +391,7 @@ export function ViewControls({
               checked={s.snap}
               onChange={(e) => editor.set({ snap: e.target.checked })}
             />
-            {text.snap}
+            {sketch ? text.snap : label('吸附几何图形', 'Snap to geometry')}
           </label>
           <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}{shortcutLabel('toggle-rulers', shortcut) && <kbd>{shortcutLabel('toggle-rulers', shortcut)}</kbd>}</label>
           <label><input type="checkbox" checked={guidesLocked} onChange={e=>guidesLockedPreference.set(e.target.checked)}/>{label('锁定参考线', 'Lock guides')}</label>

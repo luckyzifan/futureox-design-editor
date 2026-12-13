@@ -1,15 +1,90 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
-import { multiply } from './geometry'
-import type { DesignDocument, DesignNode, Matrix } from './model'
+import { apply, multiply } from './geometry'
+import type { CurveCommand, DesignDocument, DesignNode, Matrix, Network, Point, VectorGeometry } from './model'
 import { interactivePath } from './selection-hierarchy'
 import { resizedNode } from './selection-properties'
 import { nearestPixel, stablePixelEdge as stableEdge } from './commands/affine'
 
+function snap(value: number) {
+  return Number.isFinite(value) ? nearestPixel(value) : value
+}
+
+/** Round authored vector points to whole pixels. Rounding the layer's scale
+ * instead would rescale every point proportionally and leave the fraction in
+ * the point coordinates; Sketch rounds the points themselves. */
+function snapCurveCommands(commands: readonly CurveCommand[]): { commands: CurveCommand[]; changed: boolean } {
+  let changed = false
+  const snapAt = (values: number[]) => values.map(value => {
+    const next = snap(value)
+    if (next !== value) changed = true
+    return next
+  })
+  const out = commands.map((command): CurveCommand => {
+    if (command === 'close') return command
+    if ('move' in command) return { move: snapAt(command.move) as [number, number] }
+    if ('line' in command) return { line: snapAt(command.line) as [number, number] }
+    if ('quad' in command) return { quad: snapAt(command.quad) as [number, number, number, number] }
+    return { cubic: snapAt(command.cubic) as [number, number, number, number, number, number] }
+  })
+  return { commands: out, changed }
+}
+
+function snapNetwork(network: Network): { network: Network; changed: boolean } {
+  let changed = false
+  const point = (value: { x: number; y: number }) => {
+    const x = snap(value.x), y = snap(value.y)
+    if (x !== value.x || y !== value.y) changed = true
+    return { ...value, x, y }
+  }
+  const next: Network = {
+    ...network,
+    vertices: network.vertices.map(vertex => point(vertex) as Network['vertices'][number]),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: point(edge.c1) } : {}),
+      ...(edge.c2 ? { c2: point(edge.c2) } : {}),
+    })),
+  }
+  return { network: next, changed }
+}
+
+function snappedVectorGeometry(geometry: VectorGeometry): { geometry: VectorGeometry; changed: boolean } {
+  const fill = snapCurveCommands(geometry.fill)
+  const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke) : undefined
+  const source = geometry.cornerSource ? snapNetwork(geometry.cornerSource.network) : undefined
+  if (!fill.changed && !stroke?.changed && !source?.changed) return { geometry, changed: false }
+  return {
+    changed: true,
+    geometry: {
+      ...geometry,
+      fill: fill.commands,
+      ...(stroke ? { stroke: stroke.commands } : {}),
+      ...(geometry.cornerSource && source
+        ? { cornerSource: { ...geometry.cornerSource, network: source.network } }
+        : {}),
+    },
+  }
+}
+
+/** Points snap in the layer's own coordinate space; the layer origin then
+ * snaps in the parent's space, matching Sketch's Round to Pixel. */
+function snapVectorLayer(layer: DesignNode): Partial<DesignNode> | undefined {
+  const geometry = layer.vectorGeometry ? snappedVectorGeometry(layer.vectorGeometry) : undefined
+  const network = layer.network ? snapNetwork(layer.network) : undefined
+  if (!geometry?.changed && !network?.changed) return undefined
+  return {
+    ...(geometry?.changed ? { vectorGeometry: geometry.geometry } : {}),
+    ...(network?.changed ? { network: network.network } : {}),
+  }
+}
+
+type PixelPatch = { transform: Matrix; patch?: Partial<DesignNode> }
+
 function applyPixelTransform(editor: Editor, label: string,
-  transformLayer: (doc: DesignDocument, id: string, matrix: Matrix) => Matrix | undefined) {
+  transformLayer: (doc: DesignDocument, id: string, matrix: Matrix) => Matrix | PixelPatch | undefined) {
   const { doc, page, tool } = editor.state
-  if (editor.interactionActive || editor.state.busy || !['select', 'scale'].includes(tool)) return
+  if (editor.interactionActive || editor.state.busy || !['select', 'scale', 'vector'].includes(tool)) return
   const parents = editor.parentMap(doc)
   const patches = new Map<string, Partial<DesignNode>>()
   let controlledByLayout = false
@@ -28,13 +103,15 @@ function applyPixelTransform(editor: Editor, label: string,
     const matrix = layer.transform
     const result = transformLayer(doc, id, matrix)
     if (!result) continue
-    const transform = result
+    const transform = Array.isArray(result) ? result : result.transform
+    const extra = Array.isArray(result) ? undefined : result.patch
     const axes = (['width', 'height'] as const).filter((_, i) => {
       const at = i * 2
       return Math.abs(Math.hypot(transform[at], transform[at + 1]) /
         Math.hypot(layer.transform[at], layer.transform[at + 1]) - 1) > 1e-10
     })
-    patches.set(id, axes.length ? resizedNode(layer, transform, axes, true) : { transform })
+    const base = axes.length ? resizedNode(layer, transform, axes, true) : { transform }
+    patches.set(id, extra ? { ...base, ...extra } : base)
   }
   if (patches.size)
     editor.update([...patches.keys()], layer => Object.assign(layer, patches.get(layer.id)), label)
@@ -55,9 +132,48 @@ export function fitSelectionToPixelBounds(editor: Editor) {
   })
 }
 
+const geometryMin = (patch: Partial<DesignNode>): Point => {
+  const points: Point[] = []
+  for (const vertex of patch.network?.vertices ?? []) points.push({ x: vertex.x, y: vertex.y })
+  for (const command of patch.vectorGeometry?.fill ?? []) {
+    if (command === 'close') continue
+    const values = 'move' in command ? command.move
+      : 'line' in command ? command.line
+        : 'quad' in command ? command.quad : command.cubic
+    for (let at = 0; at + 1 < values.length; at += 2) points.push({ x: values[at], y: values[at + 1] })
+  }
+  for (const command of patch.vectorGeometry?.stroke ?? []) {
+    if (command === 'close') continue
+    const values = 'move' in command ? command.move
+      : 'line' in command ? command.line
+        : 'quad' in command ? command.quad : command.cubic
+    for (let at = 0; at + 1 < values.length; at += 2) points.push({ x: values[at], y: values[at + 1] })
+  }
+  return {
+    x: points.length ? Math.min(...points.map(point => point.x)) : 0,
+    y: points.length ? Math.min(...points.map(point => point.y)) : 0,
+  }
+}
+
 export function roundSelectionToPixels(editor: Editor) {
   applyPixelTransform(editor, '四舍五入到像素', (doc, id, matrix) => {
     const layer = doc.nodes[id]
+    // Authored vector points round in layer space. Scaling the box to round
+    // its bounds multiplied the same fractional points and left them
+    // fractional after Sketch's ⇧⌘P.
+    if (layer && (layer.vectorGeometry || layer.network)) {
+      const geometry = snapVectorLayer(layer)
+      if (!geometry) return
+      const box = selectionParentBounds(doc, id, matrix)
+      const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
+      const min = geometryMin(geometry)
+      const placed = apply(matrix, min)
+      const dx = targetX - placed.x, dy = targetY - placed.y
+      const transform = Math.abs(dx) > 1e-10 || Math.abs(dy) > 1e-10
+        ? multiply([1, 0, 0, 1, dx, dy], matrix)
+        : matrix
+      return { transform, patch: geometry }
+    }
     // A group/frame must never gain a fractional scale just to round its
     // bounds: that turns integer children into subpixels and makes Sketch
     // export reject the container. Snap its origin and leave descendants.
