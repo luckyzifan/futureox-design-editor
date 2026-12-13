@@ -11,6 +11,10 @@ fn main() {
         "csrc/pixel_simd.cpp",
         "csrc/gpu_buffer_simd.hpp",
         "csrc/gpu_buffer_simd.cpp",
+        "csrc/android_font_ndk.h",
+        "csrc/android_font_ndk.c",
+        "csrc/apple_iosurface.h",
+        "csrc/apple_iosurface.c",
         "csrc/coretext_outline.c",
         "csrc/dwrite_outline.cpp",
     ] {
@@ -31,18 +35,21 @@ fn main() {
         .file("csrc/simd_scan.c")
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")
+        .file("csrc/android_font_ndk.c")
         .opt_level(3);
     if target_env != "msvc" {
         c_build.flag("-std=c11");
     }
 
-    if target_os == "macos" {
+    if target_os == "macos" || target_os == "ios" {
         c_build.file("csrc/coretext_outline.c");
+        c_build.file("csrc/apple_iosurface.c");
         println!("cargo::rustc-link-lib=framework=CoreText");
         println!("cargo::rustc-link-lib=framework=CoreGraphics");
         println!("cargo::rustc-link-lib=framework=CoreFoundation");
+        println!("cargo::rustc-link-lib=framework=IOSurface");
         // libcompression supplies the raw LZ4 block encoder used by the
-        // prepare role's pose transport (macos_lz4raw_compress).
+        // prepare role's pose transport (macos_lz4raw_compress) on macOS & iOS.
         println!("cargo::rustc-link-lib=dylib=compression");
     }
 

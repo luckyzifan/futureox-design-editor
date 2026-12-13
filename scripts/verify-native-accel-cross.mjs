@@ -26,6 +26,7 @@ export const PORTABLE_C11_UNITS = Object.freeze([
   'simd_scan.c',
   'sha256_hw.c',
   'platform_shm.c',
+  'android_font_ndk.c',
 ])
 
 export const PORTABLE_CPP17_UNITS = Object.freeze([
@@ -65,6 +66,15 @@ export function haveHostCxx(cxxBin = process.env.CXX || 'c++') {
   }
 }
 
+export function haveSwiftc(swiftcBin = process.env.SWIFTC || 'swiftc') {
+  try {
+    execFileSync(swiftcBin, ['-version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 function runCompile(cmd, args, label) {
   const proc = spawnSync(cmd, args, { encoding: 'utf8' })
   if (proc.error) {
@@ -86,7 +96,13 @@ export function verifyNativeAccelCross({
   includeZig = true,
 } = {}) {
   const csrcDir = path.join(repoRoot, 'design-studio/crates/design-native-accel/csrc')
+  const mobileFfiDir = path.join(repoRoot, 'design-studio/crates/design-mobile-ffi')
+  const mobileHeader = path.join(mobileFfiDir, 'include/futureox_mobile_ffi.h')
+  const mobileJniCpp = path.join(mobileFfiDir, 'bindings/android/futureox_jni_bridge.cpp')
+  const mobileSwift = path.join(mobileFfiDir, 'bindings/apple/FutureoxMobileEngine.swift')
+  const mobileKotlin = path.join(mobileFfiDir, 'bindings/android/FutureoxMobileEngine.kt')
   const coretextOutline = path.join(csrcDir, 'coretext_outline.c')
+  const appleIoSurface = path.join(csrcDir, 'apple_iosurface.c')
   const dwriteOutline = path.join(csrcDir, 'dwrite_outline.cpp')
 
   const requiredFiles = [
@@ -96,7 +112,14 @@ export function verifyNativeAccelCross({
     path.join(csrcDir, 'gpu_buffer_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
+    path.join(csrcDir, 'android_font_ndk.h'),
+    path.join(csrcDir, 'apple_iosurface.h'),
+    mobileHeader,
+    mobileJniCpp,
+    mobileSwift,
+    mobileKotlin,
     coretextOutline,
+    appleIoSurface,
     dwriteOutline,
   ]
   for (const unit of requiredFiles) {
@@ -127,16 +150,21 @@ export function verifyNativeAccelCross({
         }
 
         if (process.platform === 'darwin') {
-          const hostCoretextObj = path.join(scratch, 'host-coretext_outline.o')
-          runCompile(
-            ccBin,
-            ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-c', coretextOutline, '-o', hostCoretextObj],
-            'host cc coretext_outline.c',
-          )
-          if (!existsSync(hostCoretextObj) || statSync(hostCoretextObj).size <= 0) {
-            throw new Error('host cc coretext_outline.c produced no object output')
+          for (const [label, srcPath] of [
+            ['coretext_outline.c', coretextOutline],
+            ['apple_iosurface.c', appleIoSurface],
+          ]) {
+            const hostObj = path.join(scratch, `host-${label}.o`)
+            runCompile(
+              ccBin,
+              ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', srcPath, '-o', hostObj],
+              `host cc ${label}`,
+            )
+            if (!existsSync(hostObj) || statSync(hostObj).size <= 0) {
+              throw new Error(`host cc ${label} produced no object output`)
+            }
+            checked.push({ tool: ccBin, unit: label, target: 'darwin-host' })
           }
-          checked.push({ tool: ccBin, unit: 'coretext_outline.c', target: 'darwin-host' })
         }
       } else {
         skipped.push({ tool: ccBin, reason: 'host C compiler unavailable' })
@@ -156,8 +184,28 @@ export function verifyNativeAccelCross({
           }
           checked.push({ tool: cxxBin, unit, target: 'host' })
         }
+
+        const jniHostObj = path.join(scratch, 'host-futureox_jni_bridge.o')
+        runCompile(
+          cxxBin,
+          ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror', '-c', mobileJniCpp, '-o', jniHostObj],
+          'host c++ futureox_jni_bridge.cpp',
+        )
+        if (!existsSync(jniHostObj) || statSync(jniHostObj).size <= 0) {
+          throw new Error('host c++ futureox_jni_bridge.cpp produced no object output')
+        }
+        checked.push({ tool: cxxBin, unit: 'futureox_jni_bridge.cpp', target: 'host' })
       } else {
         skipped.push({ tool: cxxBin, reason: 'host C++ compiler unavailable' })
+      }
+
+      if (process.platform === 'darwin' && haveSwiftc()) {
+        runCompile(
+          'swiftc',
+          ['-typecheck', '-warnings-as-errors', '-import-objc-header', mobileHeader, mobileSwift],
+          'swiftc -typecheck FutureoxMobileEngine.swift',
+        )
+        checked.push({ tool: 'swiftc', unit: 'FutureoxMobileEngine.swift', target: 'darwin-host' })
       }
     }
 
@@ -193,6 +241,19 @@ export function verifyNativeAccelCross({
             }
             checked.push({ tool: `${zigBin} c++`, unit, target })
           }
+        }
+
+        for (const target of CROSS_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `futureox_jni_bridge-${target}.o`)
+          runCompile(
+            zigBin,
+            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror', '-c', mobileJniCpp, '-o', outObj],
+            `zig c++ (${target}) futureox_jni_bridge.cpp`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`zig c++ (${target}) futureox_jni_bridge.cpp produced no object output`)
+          }
+          checked.push({ tool: `${zigBin} c++`, unit: 'futureox_jni_bridge.cpp', target })
         }
 
         for (const target of DWRITE_ZIG_TARGETS) {

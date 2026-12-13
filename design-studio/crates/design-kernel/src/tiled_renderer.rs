@@ -1312,7 +1312,7 @@ impl TiledRenderer {
         // prevent each worker from spawning another set of scanline threads.
         let serial_bands =
             worker_count > 1 && std::env::var("CORE_TILE_SERIAL_SCANLINES").as_deref() == Ok("1");
-        std::thread::scope(|scope| {
+        crate::worker_pool::in_place_scope(|scope| {
             for mut worker in workers {
                 let next = &next;
                 let slots = &slots;

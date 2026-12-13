@@ -19,6 +19,7 @@ sha2.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 base64.workspace = true
+rayon = "1.11"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Windows has no safe in-process memory-status query in `std`; this crate is the

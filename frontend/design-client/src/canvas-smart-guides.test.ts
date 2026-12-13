@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest'
-import { flatRects, parseSmartSnap, smartGuideTargets, smartGuidesSnapWorld } from './canvas-smart-guides'
+import {
+  createSmartGuidesIndex,
+  decodeSmartSnapPacket,
+  flatRects,
+  parseSmartSnap,
+  smartGuideTargets,
+  smartGuidesSnapWorld,
+} from './canvas-smart-guides'
 import { movingSubtreeIds } from './geometry'
 import type { Bounds } from './model'
 // The shared test-setup.ts already initialized the real kernel module.
@@ -35,6 +42,78 @@ test('parseSmartSnap reads kernel JSON back into guide segments and fails closed
     null,
     null,
   ])
+})
+
+test('decodeSmartSnapPacket decodes zero-JSON 30-f64 packets and fails closed', () => {
+  expect(decodeSmartSnapPacket(new Float64Array(12))).toEqual({
+    dx: 0,
+    dy: 0,
+    guides: [null, null],
+  })
+  const packet = new Float64Array(30)
+  packet[0] = -2.5
+  packet[1] = 1.25
+  packet[2] = 1 // x guide
+  packet[3] = 90
+  packet[4] = 0
+  packet[5] = 60
+  packet[6] = 2 // y guide
+  packet[7] = 40
+  packet[8] = 10
+  packet[9] = 120
+  packet[10] = 1
+  packet[11] = 5
+  packet[12] = 55
+  packet[16] = 1
+  packet[17] = 20
+  packet[18] = 40
+  packet[19] = 15
+  packet[20] = 60
+  packet[21] = 80
+  packet[22] = 15
+  const decoded = decodeSmartSnapPacket(packet)
+  expect(decoded).toEqual({
+    dx: -2.5,
+    dy: 1.25,
+    guides: [
+      { axis: 'x', position: 90, start: 0, end: 60 },
+      { axis: 'y', position: 40, start: 10, end: 120 },
+    ],
+    targetSpans: [[5, 55], null],
+    gaps: [
+      [
+        { start: 20, end: 40, cross: 15 },
+        { start: 60, end: 80, cross: 15 },
+      ],
+      null,
+    ],
+  })
+  // Non-finite delta or degenerated gap line fails closed cleanly.
+  packet[0] = Number.NaN
+  packet[18] = 20 // end == start -> invalid gap
+  const degraded = decodeSmartSnapPacket(packet)
+  expect(degraded.dx).toBe(0)
+  expect(degraded.gaps).toBeUndefined()
+})
+
+test('createSmartGuidesIndex snaps alignment and equal-spacing targets via binary packet fast path', () => {
+  const siblings: Bounds[] = [
+    { x: 0, y: 10, width: 20, height: 20 },
+    { x: 40, y: 10, width: 20, height: 20 },
+  ]
+  const index = createSmartGuidesIndex(undefined, siblings, siblings)
+  expect(index).toBeDefined()
+  try {
+    // Equal-spacing target at x = 80 (gap 20 matching [20..40]): moving at x = 82 snaps by dx = -2.
+    const snap = index!.snap({ x: 82, y: 10, width: 20, height: 20 }, 5)
+    expect(snap.dx).toBe(-2)
+    expect(snap.gaps?.[0]).toEqual([
+      { start: 20, end: 40, cross: 20 },
+      { start: 60, end: 80, cross: 20 },
+    ])
+  } finally {
+    index?.free()
+  }
 })
 
 test('smartGuidesSnapWorld snaps through the real kernel with finite guide extents', () => {

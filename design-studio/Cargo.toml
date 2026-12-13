@@ -14,6 +14,7 @@ members = [
     "crates/design-gpu",
     "crates/design-desktop-backend",
     "crates/design-agent",
+    "crates/design-mobile-ffi",
     "crates/splash-glyph",
 ]
 

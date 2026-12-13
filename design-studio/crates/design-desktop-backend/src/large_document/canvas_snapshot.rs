@@ -125,24 +125,35 @@ fn build_inner(s: &Session, layout: &canvas_layout::Layout, cancel: &AtomicBool,
         append_batch(s,batch,cancel,&context,&mut document,&mut notes,render_only)?;
         Ok::<_,BackendError>((document.ok_or_else(||issue("Empty source batch"))?,notes))
     };
-    std::thread::scope(|scope| -> Result<()> {
-        let mut remaining=batches.iter();
-        let mut pending=std::collections::VecDeque::new();
-        for batch in remaining.by_ref().take(width) {
-            let convert=&convert;pending.push_back(scope.spawn(move||convert(batch)));
-        }
-        while let Some(next)=pending.pop_front() {
+    for chunk in batches.chunks(width.max(1)) {
+        check_cancel(cancel).map_err(issue)?;
+        let mut results: Vec<Option<Result<(Document, std::collections::BTreeSet<String>)>>> =
+            (0..chunk.len()).map(|_| None).collect();
+        futureox_design_runtime::worker_pool::in_place_scope(|scope| {
+            for (batch, slot) in chunk.iter().zip(&mut results) {
+                let convert = &convert;
+                scope.spawn(move || {
+                    *slot = Some(convert(batch));
+                });
+            }
+        });
+        for slot in results {
             check_cancel(cancel).map_err(issue)?;
-            let (mut document,notes)=next.join().unwrap_or_else(|_|Err(issue("Source conversion worker failed")))?;
+            let (mut document, notes) =
+                slot.unwrap_or_else(|| Err(issue("Source conversion worker failed")))?;
             warnings.extend(notes);
-            for node in document.nodes.values_mut(){if let Some(geometry)=&mut node.vector_geometry{geometry_pool.intern(geometry);}}
-            if let Some(full)=&mut full {scene::merge_window(full,document)?;} else {full=Some(document);}
-            if let Some(batch)=remaining.next() {
-                let convert=&convert;pending.push_back(scope.spawn(move||convert(batch)));
+            for node in document.nodes.values_mut() {
+                if let Some(geometry) = &mut node.vector_geometry {
+                    geometry_pool.intern(geometry);
+                }
+            }
+            if let Some(full) = &mut full {
+                scene::merge_window(full, document)?;
+            } else {
+                full = Some(document);
             }
         }
-        Ok(())
-    })?;
+    }
     let document = full.ok_or_else(||issue("The source has no drawable canvas objects"))?;
     let (document,id)=place_materials(document,&s.owner.document_id,&s.name,layout)?;
     Ok((document,id,warnings.into_iter().collect()))

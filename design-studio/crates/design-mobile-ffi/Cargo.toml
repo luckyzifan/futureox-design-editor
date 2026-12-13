@@ -1,0 +1,18 @@
+[package]
+name = "futureox-design-mobile-ffi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Zero-JSON C-ABI native mobile & cross-platform host bridge (iOS/iPadOS Swift+IOSurface, Android Kotlin+C++17 JNI/NDK) for Futureox Design."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-geometry = { path = "../design-geometry" }
+futureox-design-native-accel = { path = "../design-native-accel" }
+futureox-design-runtime = { path = "../design-runtime", default-features = false }
+futureox-design-kernel = { path = "../design-kernel", default-features = false }
+serde_json.workspace = true

@@ -9,6 +9,8 @@
 //! this crate remains `#![forbid(unsafe_code)]` while replacing per-frame
 //! `lseek` + `write` VFS syscalls with direct virtual memory copies and an
 //! atomic release fence before the control pipe reply.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use futureox_design_kernel::native_accel::AppleIoSurfaceSlot;
 use futureox_design_kernel::native_accel::MappedFrameBuffer;
 use std::fs::OpenOptions;
 use std::path::Path;
@@ -17,17 +19,26 @@ use std::path::Path;
 /// same budget `serve_protocol::MAX_RGBA_BYTES` enforces on a frame.
 pub const MIN_SLOT_BYTES: u64 = 48 * 1024 * 1024;
 
+enum FrameSlotStorage {
+    MappedFile(MappedFrameBuffer),
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    IoSurface(AppleIoSurfaceSlot),
+}
+
 pub struct FrameShm {
-    mapping: MappedFrameBuffer,
+    storage: FrameSlotStorage,
     len: u64,
 }
 
 impl FrameShm {
-    /// Open the host-owned slot read/write without creating or truncating it.
-    /// A missing, relative, non-regular or undersized path is a startup error
-    /// so a misconfigured transport fails closed instead of streaming pixels
-    /// nowhere.
+    /// Open either a host-created `iosurface://<u32>` GPU-shareable slot (on
+    /// macOS/iOS) or a host-preallocated file slot read/write without creating
+    /// or truncating it. Fails closed on missing, relative, non-regular,
+    /// undersized, or unsupported descriptors.
     pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(raw_id) = path.to_str().and_then(|s| s.strip_prefix("iosurface://")) {
+            return Self::open_iosurface_spec(raw_id);
+        }
         if !path.is_absolute() {
             return Err("Frame shared memory path must be absolute".into());
         }
@@ -51,7 +62,38 @@ impl FrameShm {
         let map_len = usize::try_from(len)
             .map_err(|_| "Frame shared memory exceeds process address space".to_string())?;
         let mapping = MappedFrameBuffer::map_read_write(&file, map_len)?;
-        Ok(Self { mapping, len })
+        Ok(Self {
+            storage: FrameSlotStorage::MappedFile(mapping),
+            len,
+        })
+    }
+
+    fn open_iosurface_spec(raw_id: &str) -> Result<Self, String> {
+        if raw_id.is_empty() || !raw_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Invalid IOSurface frame slot identifier".into());
+        }
+        let surface_id: u32 = raw_id
+            .parse()
+            .map_err(|_| "IOSurface frame slot ID out of u32 range".to_string())?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let slot = AppleIoSurfaceSlot::lookup_rgba8(surface_id)?;
+            let len = slot.logical_capacity() as u64;
+            if len < MIN_SLOT_BYTES {
+                return Err(format!(
+                    "IOSurface frame slot logical capacity ({len} B) must be at least {MIN_SLOT_BYTES} bytes"
+                ));
+            }
+            return Ok(Self {
+                storage: FrameSlotStorage::IoSurface(slot),
+                len,
+            });
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        {
+            let _ = surface_id;
+            Err("IOSurface frame slots are only supported on macOS and iOS".into())
+        }
     }
 
     /// Capacity of the host slot in bytes (never smaller than one 48 MiB frame).
@@ -69,7 +111,11 @@ impl FrameShm {
         if rgba.is_empty() || rgba.len() as u64 > self.len {
             return Err("Frame shared memory slot is too small".into());
         }
-        self.mapping.write_at(0, rgba)
+        match &mut self.storage {
+            FrameSlotStorage::MappedFile(mapping) => mapping.write_at(0, rgba),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            FrameSlotStorage::IoSurface(surface) => surface.write_linear_rgba8(rgba),
+        }
     }
 }
 
@@ -146,6 +192,30 @@ mod tests {
         assert!(FrameShm::open(directory.path()).is_err());
         // The failed opens never created the missing file.
         assert!(!missing.exists());
+        assert!(FrameShm::open(Path::new("iosurface://")).is_err());
+        assert!(FrameShm::open(Path::new("iosurface://0")).is_err());
+        assert!(FrameShm::open(Path::new("iosurface://abc")).is_err());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn iosurface_frame_shm_roundtrips_zero_vfs_frames_and_rejects_undersized_surfaces() {
+        let small = AppleIoSurfaceSlot::create_rgba8(64, 64).unwrap();
+        let small_uri = format!("iosurface://{}", small.surface_id());
+        assert!(FrameShm::open(Path::new(&small_uri)).is_err());
+
+        // 4096 x 3072 RGBA8 == 48 MiB == MIN_SLOT_BYTES
+        let host_surface = AppleIoSurfaceSlot::create_rgba8(4096, 3072).unwrap();
+        let uri = format!("iosurface://{}", host_surface.surface_id());
+        let mut renderer_shm = FrameShm::open(Path::new(&uri)).unwrap();
+        assert_eq!(renderer_shm.capacity(), MIN_SLOT_BYTES);
+
+        let frame = pixels(8192);
+        renderer_shm.write_frame(&frame).unwrap();
+
+        let mut readback = vec![0_u8; frame.len()];
+        host_surface.read_linear_rgba8(&mut readback).unwrap();
+        assert_eq!(readback, frame);
     }
 
     #[test]

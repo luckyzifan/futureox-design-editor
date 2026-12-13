@@ -58,6 +58,63 @@ pub fn global() -> &'static WorkerPool {
     &GLOBAL_POOL
 }
 
+enum ScopedSpawnerKind<'scope, 'env> {
+    Rayon(&'env rayon::Scope<'scope>),
+    Inline(core::marker::PhantomData<(&'scope (), &'env ())>),
+}
+
+/// Persistent bounded scoped thread pool for non-`'static` borrowed batch tasks
+/// (`TiledRenderer` tile batches, `canvas_snapshot` window conversions, etc.),
+/// eliminating per-frame `std::thread::scope` OS thread creation/teardown churn.
+pub struct ScopedSpawner<'scope, 'env>(ScopedSpawnerKind<'scope, 'env>);
+
+impl<'scope> ScopedSpawner<'scope, '_> {
+    #[inline]
+    pub fn spawn<F>(&self, task: F)
+    where
+        F: FnOnce() + Send + 'scope,
+    {
+        match self.0 {
+            ScopedSpawnerKind::Rayon(scope) => scope.spawn(move |_| task()),
+            ScopedSpawnerKind::Inline(_) => task(),
+        }
+    }
+}
+
+fn scoped_rayon_pool() -> Option<&'static rayon::ThreadPool> {
+    static SCOPED_POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    SCOPED_POOL
+        .get_or_init(|| {
+            let max_threads = if cfg!(windows) { 16 } else { 8 };
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .clamp(1, max_threads);
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|idx| format!("futureox-scoped-{idx}"))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+/// Run a non-`'static` scoped fan-out on the persistent bounded Rayon pool
+/// (degrading cleanly to inline execution if OS thread creation is unavailable).
+pub fn in_place_scope<'scope, F, R>(body: F) -> R
+where
+    F: FnOnce(&ScopedSpawner<'scope, '_>) -> R,
+{
+    if let Some(pool) = scoped_rayon_pool() {
+        return pool.in_place_scope(|scope| {
+            let spawner = ScopedSpawner(ScopedSpawnerKind::Rayon(scope));
+            body(&spawner)
+        });
+    }
+    let inline = ScopedSpawner(ScopedSpawnerKind::Inline(core::marker::PhantomData));
+    body(&inline)
+}
+
 impl WorkerPool {
     pub fn from_available_parallelism() -> Self {
         let total = std::thread::available_parallelism()
@@ -300,5 +357,29 @@ fn worker_loop(shared: Arc<(Mutex<QueueState>, Condvar)>) {
             (batch.work)(index, &batch.cancel);
         }
         helper_guard.completed_cleanly = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_place_scope_executes_borrowed_stack_tasks_on_persistent_pool() {
+        let counter = AtomicUsize::new(0);
+        let slots = Mutex::new(vec![0usize; 32]);
+        in_place_scope(|scope| {
+            for idx in 0..32usize {
+                let counter = &counter;
+                let slots = &slots;
+                scope.spawn(move || {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    slots.lock().unwrap_or_else(|e| e.into_inner())[idx] = idx + 1;
+                });
+            }
+        });
+        assert_eq!(counter.load(Ordering::Relaxed), 32);
+        let values = slots.into_inner().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(values, (1..=32).collect::<Vec<_>>());
     }
 }

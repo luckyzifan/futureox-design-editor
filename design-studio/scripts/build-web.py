@@ -151,9 +151,11 @@ def _atomic_write(path, data):
 
 
 def reject_unisolated_experiment(args):
-    """wasm-opt may not replace the production kernel. simd128 may."""
+    """wasm-opt and minimal-core builds may not overwrite the full desktop kernel."""
     if args.wasm_opt and args.output_dir is None:
         raise ValueError('wasm-opt experiments require --output-dir; they do not replace the production kernel')
+    if getattr(args, 'minimal_core', False) and args.output_dir is None:
+        raise ValueError('minimal-core Web builds require --output-dir so full desktop interop bindings stay intact')
 
 
 def optimizer_version(optimizer):
@@ -207,6 +209,7 @@ def kernel_input_fingerprint(args, root=ROOT):
         'simd': bool(args.simd),
         'wasmOpt': bool(args.wasm_opt),
         'keepNames': bool(args.keep_names),
+        'minimalCore': bool(getattr(args, 'minimal_core', False)),
     }
     digest.update(json.dumps(options, sort_keys=True).encode('utf-8'))
     digest.update(b'\0')
@@ -337,11 +340,14 @@ def build(args):
     # Preserve the WASM `target_features` custom section so wasm-bindgen keeps
     # `+simd128` metadata; strip_names() below removes only the optional `name` section.
     # Emit `cdylib` only for wasm32 so native builds never link an unused ~45 MiB dylib/dll.
-    subprocess.run(['cargo', 'rustc', '--locked', '--profile', args.profile,
-                    '--config', f'profile.{args.profile}.strip="none"',
-                    '--crate-type=cdylib',
-                    '--manifest-path', str(ROOT / 'design-studio/Cargo.toml'),
-                    '-p', 'futureox-design-kernel', '--lib', '--target', 'wasm32-unknown-unknown'], check=True, env=env)
+    cargo_cmd = ['cargo', 'rustc', '--locked', '--profile', args.profile,
+                 '--config', f'profile.{args.profile}.strip="none"',
+                 '--crate-type=cdylib',
+                 '--manifest-path', str(ROOT / 'design-studio/Cargo.toml'),
+                 '-p', 'futureox-design-kernel', '--lib', '--target', 'wasm32-unknown-unknown']
+    if getattr(args, 'minimal_core', False):
+        cargo_cmd.append('--no-default-features')
+    subprocess.run(cargo_cmd, check=True, env=env)
     with tempfile.TemporaryDirectory(prefix='design-kernel-bindings-') as directory:
         staged = Path(directory)
         subprocess.run([binder, str(target / 'wasm32-unknown-unknown' / profile_dir / 'futureox_design_kernel.wasm'),
@@ -389,6 +395,8 @@ def argument_parser():
                              'reference-types/multivalue/bulk-memory feature flags; isolated output required')
     parser.add_argument('--keep-names', action='store_true',
                         help='Retain function names for profiling (skips name stripping and keeps names through wasm-opt)')
+    parser.add_argument('--minimal-core', action='store_true',
+                        help='Build lightweight Web/Mobile-Web render core (--no-default-features, excluding PDF/Sketch-Plist/HEIC/video interop); requires --output-dir')
     parser.add_argument('--if-stale', action='store_true',
                         help='Skip cargo/wasm-bindgen when existing generated bindings match current Rust kernel inputs')
     return parser

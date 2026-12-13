@@ -46,6 +46,54 @@ pub struct Snap {
     pub target_spans: [Option<(f64, f64)>; 2],
 }
 
+/// Encode `Snap` + optional equal-spacing `GapPair`s into a fixed 30-`f64`
+/// zero-JSON binary packet shared across WebAssembly `Float64Array` and native
+/// mobile C-ABI (`futureox_mobile_snap_guides_f64`):
+/// - `[0..2]`: `dx, dy`
+/// - `[2..6]`: `guide0_tag (0=none, 1='x', 2='y'), position, start, end`
+/// - `[6..10]`: `guide1_tag, position, start, end`
+/// - `[10..13]`: `span0_present (0/1), min, max`
+/// - `[13..16]`: `span1_present (0/1), min, max`
+/// - `[16..23]`: `gap0_present (0/1), a.start, a.end, a.cross, b.start, b.end, b.cross`
+/// - `[23..30]`: `gap1_present (0/1), a.start, a.end, a.cross, b.start, b.end, b.cross`
+pub fn encode_snap_packet30(snap: &Snap, gaps: Option<[Option<GapPair>; 2]>) -> [f64; 30] {
+    let mut out = [0.0_f64; 30];
+    out[0] = snap.dx;
+    out[1] = snap.dy;
+    for (slot, base) in [(0usize, 2usize), (1usize, 6usize)] {
+        if let Some(g) = snap.guides[slot] {
+            out[base] = match g.axis {
+                Axis::X => 1.0,
+                Axis::Y => 2.0,
+            };
+            out[base + 1] = g.position;
+            out[base + 2] = g.start;
+            out[base + 3] = g.end;
+        }
+    }
+    for (slot, base) in [(0usize, 10usize), (1usize, 13usize)] {
+        if let Some((lo, hi)) = snap.target_spans[slot] {
+            out[base] = 1.0;
+            out[base + 1] = lo;
+            out[base + 2] = hi;
+        }
+    }
+    if let Some(lines) = gaps {
+        for (slot, base) in [(0usize, 16usize), (1usize, 23usize)] {
+            if let Some([a, b]) = lines[slot] {
+                out[base] = 1.0;
+                out[base + 1] = a.start;
+                out[base + 2] = a.end;
+                out[base + 3] = a.cross;
+                out[base + 4] = b.start;
+                out[base + 5] = b.end;
+                out[base + 6] = b.cross;
+            }
+        }
+    }
+    out
+}
+
 fn finite_rect(r: WorldRect) -> bool {
     [
         f64::from(r.x),
@@ -356,5 +404,10 @@ mod tests {
             // The guide spans the moving rect unioned with the PARENT extent.
             assert_eq!(guide.end, 100.);
         }
+        let packet = super::encode_snap_packet30(&result, None);
+        assert_eq!(packet[0], result.dx);
+        assert_eq!(packet[2], 1.0);
+        assert_eq!(packet[3], 50.0);
+        assert_eq!(packet[5], 100.0);
     }
 }

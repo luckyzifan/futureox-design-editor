@@ -1,3 +1,4 @@
+import * as designKernel from './generated/design-kernel/design_kernel'
 import { smart_guides_snap, SmartGuidesIndex } from './generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './kernel/module'
 import { movingSubtreeIds, type SceneEntry } from './geometry'
@@ -76,6 +77,54 @@ export function parseSmartSnap(json: string): SmartSnapResult {
   }
 }
 
+/** Decode the zero-JSON 30-`f64` binary snap packet emitted by
+ * `smart_guides_snap_f64` / `SmartGuidesIndex.snap_f64`, failing closed on
+ * short or non-finite words identically to `parseSmartSnap`. */
+export function decodeSmartSnapPacket(packet: ArrayLike<number>): SmartSnapResult {
+  if (!packet || packet.length < 30) return NO_SNAP
+  const dx = Number(packet[0])
+  const dy = Number(packet[1])
+  const guideAt = (base: number): SmartGuideSegment | null => {
+    const tag = packet[base]
+    if (tag !== 1 && tag !== 2) return null
+    const position = Number(packet[base + 1]),
+      start = Number(packet[base + 2]),
+      end = Number(packet[base + 3])
+    return [position, start, end].every(Number.isFinite)
+      ? { axis: tag === 1 ? 'x' : 'y', position, start, end }
+      : null
+  }
+  const spanAt = (base: number): readonly [number, number] | null => {
+    if (packet[base] !== 1) return null
+    const lo = Number(packet[base + 1]),
+      hi = Number(packet[base + 2])
+    return Number.isFinite(lo) && Number.isFinite(hi) && lo <= hi ? [lo, hi] : null
+  }
+  const gapLineAt = (base: number): SnapGapLine | null => {
+    const start = Number(packet[base]),
+      end = Number(packet[base + 1]),
+      cross = Number(packet[base + 2])
+    return Number.isFinite(end - start) && end > start && Number.isFinite(cross)
+      ? { start, end, cross }
+      : null
+  }
+  const gapPairAt = (base: number): SnapGapPair | null => {
+    if (packet[base] !== 1) return null
+    const first = gapLineAt(base + 1),
+      second = gapLineAt(base + 4)
+    return first && second ? [first, second] : null
+  }
+  const g0 = gapPairAt(16),
+    g1 = gapPairAt(23)
+  return {
+    dx: Number.isFinite(dx) ? dx : 0,
+    dy: Number.isFinite(dy) ? dy : 0,
+    guides: [guideAt(2), guideAt(6)],
+    ...(g0 || g1 ? { gaps: [g0, g1] as SmartSnapResult['gaps'] } : {}),
+    targetSpans: [spanAt(10), spanAt(13)],
+  }
+}
+
 /** Draw the solver's chosen targets against the final constrained rectangle.
  * This changes chrome extents only; Rust remains the alignment authority. */
 export function placedSmartGuides(result: SmartSnapResult | undefined, moving: Bounds, axes: {x:boolean;y:boolean}) {
@@ -138,14 +187,20 @@ export function smartGuidesSnapWorld(
   threshold: number,
 ): SmartSnapResult {
   if (!kernelModuleReady() || !Number.isFinite(threshold) || threshold <= 0) return NO_SNAP
-  const result = parseSmartSnap(
-    smart_guides_snap(
-      flatRects([moving]),
-      parent ? flatRects([parent]) : null,
-      flatRects(siblings),
-      threshold,
-    ),
-  )
+  const movingFlat = flatRects([moving])
+  const parentFlat = parent ? flatRects([parent]) : null
+  const siblingsFlat = flatRects(siblings)
+  const binarySnap = (designKernel as {
+    smart_guides_snap_f64?: (
+      moving: Float64Array,
+      parent: Float64Array | undefined | null,
+      siblings: Float64Array,
+      threshold: number,
+    ) => Float64Array
+  }).smart_guides_snap_f64
+  const result = typeof binarySnap === 'function'
+    ? decodeSmartSnapPacket(binarySnap(movingFlat, parentFlat, siblingsFlat, threshold))
+    : parseSmartSnap(smart_guides_snap(movingFlat, parentFlat, siblingsFlat, threshold))
   // The kernel admits |delta| <= threshold; the historical canvas behavior is
   // strictly exclusive, so boundary deltas snap to nothing.
   if (result.guides[0] && Math.abs(result.dx) >= threshold) {
@@ -163,10 +218,14 @@ export function smartGuidesSnapWorld(
 export function createSmartGuidesIndex(parent: Bounds | undefined, siblings: Bounds[], spacingTargets?: Bounds[]) {
   if (!kernelModuleReady()) return
   const index = new SmartGuidesIndex(parent ? flatRects([parent]) : null, flatRects(siblings), spacingTargets ? flatRects(spacingTargets) : null)
+  const indexWithBinary = index as SmartGuidesIndex & { snap_f64?: (moving: Float64Array, threshold: number) => Float64Array }
   return {
     free: () => index.free(),
     snap: (moving: Bounds, threshold: number): SmartSnapResult => {
-      const result = parseSmartSnap(index.snap(flatRects([moving]), threshold))
+      const movingFlat = flatRects([moving])
+      const result = typeof indexWithBinary.snap_f64 === 'function'
+        ? decodeSmartSnapPacket(indexWithBinary.snap_f64(movingFlat, threshold))
+        : parseSmartSnap(index.snap(movingFlat, threshold))
       if (result.guides[0] && Math.abs(result.dx) >= threshold) { result.guides[0] = null; result.dx = 0 }
       if (result.guides[1] && Math.abs(result.dy) >= threshold) { result.guides[1] = null; result.dy = 0 }
       return result

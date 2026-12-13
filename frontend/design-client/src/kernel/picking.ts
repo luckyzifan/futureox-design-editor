@@ -1,6 +1,7 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { documentPatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentTransition } from '../document-patch'
+import * as designKernel from '../generated/design-kernel/design_kernel'
 import {
   noise_fill_preset_json,
   hit_test_json,
@@ -1527,5 +1528,10 @@ export function kernelPrepareVectorOffset(node: DesignNode, amount: number, squa
 }
 export function kernelSnapPoint(p: Point): Point {
   if (!ready) throw new Error('矢量内核尚未就绪')
+  const binarySnap = (designKernel as { snap_pixel_f64?: (x: number, y: number) => Float64Array }).snap_pixel_f64
+  if (typeof binarySnap === 'function') {
+    const out = binarySnap(p.x, p.y)
+    return { x: out[0], y: out[1] }
+  }
   return JSON.parse(snap_pixel_json(JSON.stringify(p)))
 }

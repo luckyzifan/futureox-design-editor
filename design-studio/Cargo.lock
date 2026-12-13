@@ -775,6 +775,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-mobile-ffi"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-foundation",
+ "futureox-design-geometry",
+ "futureox-design-kernel",
+ "futureox-design-native-accel",
+ "futureox-design-runtime",
+ "serde_json",
+]
+
+[[package]]
 name = "futureox-design-native-accel"
 version = "0.1.0"
 dependencies = [
@@ -810,6 +822,7 @@ dependencies = [
  "futureox-design-foundation",
  "futureox-design-native-accel",
  "png",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

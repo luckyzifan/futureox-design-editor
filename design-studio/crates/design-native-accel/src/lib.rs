@@ -7,11 +7,16 @@
 //! to this crate and verified against pure-Rust scalar reference implementations.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod android_font;
+pub mod apple_iosurface;
 pub mod gpu_buffer_simd;
 pub mod pixel_simd;
 pub mod platform_shm;
 pub mod sha256_hw;
 
+pub use android_font::android_match_system_font_file;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use apple_iosurface::AppleIoSurfaceSlot;
 pub use gpu_buffer_simd::{
     append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
     scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice, unorm8_to_f32_vec,
@@ -624,7 +629,7 @@ mod readonly_mmap {
 /// only when the result fits strictly inside `destination`; incompressible
 /// input stays inline. Confining the FFI here keeps the kernel binary crates
 /// `#![forbid(unsafe_code)]`.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn macos_lz4raw_compress(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
     const LZ4_RAW: u32 = 0x101;
     #[link(name = "compression")]
@@ -663,7 +668,7 @@ pub enum OutlineSegment {
     Close,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod outline_abi {
     use super::OutlineSegment;
     use std::cell::RefCell;
@@ -730,7 +735,7 @@ mod outline_abi {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod macos_coretext {
     use super::OutlineSegment;
     use super::outline_abi::{RawOutlineCmd, with_scratch};
@@ -868,17 +873,17 @@ mod windows_dwrite {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn macos_pingfang_available() -> bool {
     macos_coretext::available()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn macos_pingfang_available() -> bool {
     false
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn macos_pingfang_outline(
     display: bool,
     glyph: u16,
@@ -887,7 +892,7 @@ pub fn macos_pingfang_outline(
     macos_coretext::outline(display, glyph, expected_units)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn macos_pingfang_outline(
     _display: bool,
     _glyph: u16,
@@ -896,7 +901,7 @@ pub fn macos_pingfang_outline(
     None
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn macos_system_font_outline(
     postscript: &str,
     optical_size: f64,
@@ -906,7 +911,7 @@ pub fn macos_system_font_outline(
     macos_coretext::system_font_outline(postscript, optical_size, glyph, expected_units)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn macos_system_font_outline(
     _postscript: &str,
     _optical_size: f64,
@@ -947,15 +952,15 @@ pub fn windows_system_font_outline(
 }
 
 /// Cross-platform in-process native system font glyph outline lookup:
-/// CoreText on macOS, DirectWrite on Windows, and `None` on Linux/WASM
-/// (where local SFNT files are unguarded on disk or supplied as font resources).
+/// CoreText on macOS & iOS/iPadOS, DirectWrite on Windows, and `None` on Linux/Android/WASM
+/// (where local SFNT files are `mmap`'d from disk via NDK/fontconfig or supplied as font resources).
 pub fn native_system_font_outline(
     name: &str,
     optical_size: f64,
     glyph: u16,
     expected_units: i32,
 ) -> Option<(Vec<OutlineSegment>, f64)> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         macos_system_font_outline(name, optical_size, glyph, expected_units)
     }
@@ -963,7 +968,7 @@ pub fn native_system_font_outline(
     {
         windows_system_font_outline(name, optical_size, glyph, expected_units)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
     {
         let _ = (name, optical_size, glyph, expected_units);
         None

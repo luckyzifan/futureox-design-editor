@@ -1037,6 +1037,13 @@ mod wasm {
         let result = editing::snap_pixel(point).map_err(|e| JsValue::from_str(&e))?;
         serde_json::to_string(&result).map_err(|e| JsValue::from_str(&format!("{e}")))
     }
+    /// Zero-JSON binary `Float64Array` fast path for `snap_pixel_json`.
+    #[wasm_bindgen]
+    pub fn snap_pixel_f64(x: f64, y: f64) -> Result<Vec<f64>, JsValue> {
+        let result =
+            editing::snap_pixel(math::Point::new(x, y)).map_err(|e| JsValue::from_str(&e))?;
+        Ok(vec![result.x, result.y])
+    }
     #[wasm_bindgen]
     pub fn geometry_bounds_json(node: &str, matrix: &str) -> Result<String, JsValue> {
         let n: scene::Node =
@@ -3675,6 +3682,23 @@ mod wasm {
         guide_json(snap, None)
     }
 
+    /// Zero-JSON binary 30-`f64` packet fast path for `smart_guides_snap`.
+    #[wasm_bindgen]
+    pub fn smart_guides_snap_f64(
+        moving: &[f64],
+        parent: Option<Vec<f64>>,
+        siblings: &[f64],
+        threshold: f64,
+    ) -> Vec<f64> {
+        let Some(moving) = guide_rect(moving) else {
+            return vec![0.0; 30];
+        };
+        let parent = parent.as_deref().and_then(guide_rect);
+        let targets: Vec<_> = siblings.chunks(4).filter_map(guide_rect).collect();
+        let snap = smart_guides::snap_world(moving, parent, &targets, threshold);
+        smart_guides::encode_snap_packet30(&snap, None).to_vec()
+    }
+
     fn guide_rect(flat: &[f64]) -> Option<smart_guides::WorldRect> {
         let v: [f64; 4] = flat.try_into().ok()?;
         if !v.iter().all(|n| n.is_finite()) || v[2] < 0. || v[3] < 0. {
@@ -3746,6 +3770,18 @@ mod wasm {
                 return guide_json(result, Some(gaps));
             }
             guide_json(edges, None)
+        }
+        /// Zero-JSON binary 30-`f64` packet fast path for 120Hz/240Hz drag snapping.
+        pub fn snap_f64(&self, moving: &[f64], threshold: f64) -> Vec<f64> {
+            let Some(moving) = guide_rect(moving) else {
+                return vec![0.0; 30];
+            };
+            let edges = self.inner.snap(moving, threshold);
+            if let Some(spacing) = &self.spacing {
+                let (result, gaps) = spacing.snap(moving, threshold, edges);
+                return smart_guides::encode_snap_packet30(&result, Some(gaps)).to_vec();
+            }
+            smart_guides::encode_snap_packet30(&edges, None).to_vec()
         }
     }
 

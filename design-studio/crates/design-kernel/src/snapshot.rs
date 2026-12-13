@@ -5,17 +5,21 @@
 //! primary undo chain plus redo entries, mirroring an editor where a live
 //! document always has an active undo buffer.
 use crate::scene::{Document, Node};
-use im::OrdMap;
+use im::{HashMap as ImHashMap, OrdMap};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 const HISTORY_LIMIT: usize = 128;
 
-/// Structurally shared node store: nodes are `Arc`d and the map is an
-/// ordered persistent B-tree, so snapshots share unchanged map structure.
+/// Structurally shared node store: nodes are `Arc`d in both a persistent
+/// ordered B-tree (`nodes`, preserving deterministic lexicographical `ids()`
+/// and ordered linear merges) and a persistent HAMT (`by_id`, accelerating
+/// point lookups `get` / `arc_ptr` from `O(log N)` string comparisons to `O(1)`
+/// hashed lookup while keeping `O(1)` structural snapshot clones).
 #[derive(Clone, Default)]
 pub struct NodeStore {
     nodes: OrdMap<String, Arc<Node>>,
+    by_id: ImHashMap<String, Arc<Node>>,
     // Clones keep this witness while they contain the same node IDs. Values
     // and sibling order may change without invalidating graph handles.
     node_ids: Arc<()>,
@@ -31,46 +35,68 @@ impl NodeStore {
     }
 
     pub fn from_document(document: &Document) -> Self {
+        let mut nodes = OrdMap::new();
+        let mut by_id = ImHashMap::new();
+        for (id, node) in &document.nodes {
+            let shared = Arc::new(node.clone());
+            nodes.insert(id.clone(), Arc::clone(&shared));
+            by_id.insert(id.clone(), shared);
+        }
         NodeStore {
             node_ids: Arc::default(),
-            nodes: document
-                .nodes
-                .iter()
-                .map(|(id, node)| (id.clone(), Arc::new(node.clone())))
-                .collect(),
+            nodes,
+            by_id,
             exact_float_equality_safe: false,
         }
     }
 
     /// Adopt a freshly parsed node map without cloning each owned node.
     pub(crate) fn from_owned_json_nodes(nodes: crate::scene::DocumentNodes, json: &str) -> Self {
+        let mut ordered = OrdMap::new();
+        let mut by_id = ImHashMap::new();
+        for (id, node) in nodes {
+            let shared = Arc::new(node);
+            by_id.insert(id.clone(), Arc::clone(&shared));
+            ordered.insert(id, shared);
+        }
         Self {
             node_ids: Arc::default(),
-            nodes: nodes.into_iter().map(|(id, node)| (id, Arc::new(node))).collect(),
+            nodes: ordered,
+            by_id,
             exact_float_equality_safe: json_supports_exact_float_equality(json),
         }
     }
 
     /// Replace a same-document projection, retaining equal immutable allocations.
     /// Ordered merge visits each old/new ID once and compares each matching Node
-    /// once; only changed/inserted/deleted entries update the persistent map.
+    /// once; only changed/inserted/deleted entries update the persistent maps.
     /// Cost is O(old + new + compared payload + changes * log N), not all-pairs.
     /// The caller owns document-identity checks; no process-global interning occurs.
     pub(crate) fn replacing_nodes(&self, nodes: crate::scene::DocumentNodes, json: &str) -> Self {
         let exact_float_equality_safe = json_supports_exact_float_equality(json);
         if !self.exact_float_equality_safe || !exact_float_equality_safe {
+            let mut ordered = OrdMap::new();
+            let mut by_id = ImHashMap::new();
+            for (id, node) in nodes {
+                let shared = Arc::new(node);
+                by_id.insert(id.clone(), Arc::clone(&shared));
+                ordered.insert(id, shared);
+            }
             return Self {
                 node_ids: Arc::default(),
-                nodes: nodes.into_iter().map(|(id, node)| (id, Arc::new(node))).collect(),
+                nodes: ordered,
+                by_id,
                 exact_float_equality_safe,
             };
         }
         let mut result = self.nodes.clone();
+        let mut result_by_id = self.by_id.clone();
         let mut previous = self.nodes.iter().peekable();
         for (id, node) in nodes {
             while previous.peek().is_some_and(|(old_id, _)| old_id.as_str() < id.as_str()) {
                 let (removed, _) = previous.next().expect("peeked previous node");
                 result.remove(removed);
+                result_by_id.remove(removed);
             }
             let unchanged = if previous.peek().is_some_and(|(old_id, _)| *old_id == &id) {
                 let (_, old_node) = previous.next().expect("peeked matching node");
@@ -78,14 +104,27 @@ impl NodeStore {
             } else {
                 false
             };
-            if !unchanged { result.insert(id, Arc::new(node)); }
+            if !unchanged {
+                let shared = Arc::new(node);
+                result_by_id.insert(id.clone(), Arc::clone(&shared));
+                result.insert(id, shared);
+            }
         }
-        for (removed, _) in previous { result.remove(removed); }
-        Self { nodes: result, node_ids: Arc::default(), exact_float_equality_safe }
+        for (removed, _) in previous {
+            result.remove(removed);
+            result_by_id.remove(removed);
+        }
+        Self {
+            nodes: result,
+            by_id: result_by_id,
+            node_ids: Arc::default(),
+            exact_float_equality_safe,
+        }
     }
 
+    #[inline]
     pub fn get(&self, id: &str) -> Option<&Node> {
-        self.nodes.get(id).map(|arc| arc.as_ref())
+        self.by_id.get(id).map(|arc| arc.as_ref())
     }
 
     /// Copy-on-write: mutates the stored Node in place when this handle is
@@ -94,19 +133,29 @@ impl NodeStore {
     where
         F: FnOnce(&mut Node) -> T,
     {
+        // Drop the secondary map's extra strong count for `id` first so an
+        // exclusively-owned snapshot keeps `Arc::strong_count == 1` in-place!
+        let _ = self.by_id.remove(id)?;
         let arc = self.nodes.get_mut(id)?;
         self.exact_float_equality_safe = false;
-        Some(f(Arc::make_mut(arc)))
+        let out = f(Arc::make_mut(arc));
+        let updated = Arc::clone(arc);
+        self.by_id.insert(id.to_owned(), updated);
+        Some(out)
     }
 
     pub fn insert(&mut self, node: Node) {
         self.exact_float_equality_safe = false;
-        if self.nodes.insert(node.id.clone(), Arc::new(node)).is_none() {
+        let id = node.id.clone();
+        let shared = Arc::new(node);
+        self.by_id.insert(id.clone(), Arc::clone(&shared));
+        if self.nodes.insert(id, shared).is_none() {
             Arc::make_mut(&mut self.node_ids);
         }
     }
 
     pub fn remove(&mut self, id: &str) -> Option<Arc<Node>> {
+        let _ = self.by_id.remove(id);
         let removed = self.nodes.remove(id)?;
         Arc::make_mut(&mut self.node_ids);
         Some(removed)
@@ -122,8 +171,9 @@ impl NodeStore {
     }
 
     /// Allocation address of a stored node, for structural-sharing tests.
+    #[inline]
     pub fn arc_ptr(&self, id: &str) -> Option<*const Node> {
-        self.nodes.get(id).map(Arc::as_ptr)
+        self.by_id.get(id).map(Arc::as_ptr)
     }
 
     pub fn len(&self) -> usize {
@@ -158,9 +208,19 @@ fn json_supports_exact_float_equality(json: &str) -> bool {
             b'"' => {
                 at += 1;
                 loop {
+                    // Skip plain unescaped ASCII runs at 64 B/iter via SIMD (NEON/AVX2/simd128).
+                    at += crate::native_accel::json_plain_ascii_prefix(&bytes[at..]);
                     match bytes.get(at) {
-                        Some(b'\\') => at += 2,
-                        Some(b'"') => { at += 1; break; }
+                        Some(b'\\') => {
+                            if at + 2 > bytes.len() {
+                                return false;
+                            }
+                            at += 2;
+                        }
+                        Some(b'"') => {
+                            at += 1;
+                            break;
+                        }
                         Some(_) => at += 1,
                         None => return false,
                     }
@@ -168,12 +228,27 @@ fn json_supports_exact_float_equality(json: &str) -> bool {
             }
             b'-' | b'0'..=b'9' => {
                 let start = at;
+                let mut has_exp = false;
                 at += 1;
-                while at < bytes.len() && matches!(bytes[at], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
-                    at += 1;
+                while at < bytes.len() {
+                    match bytes[at] {
+                        b'0'..=b'9' | b'.' | b'+' | b'-' => at += 1,
+                        b'e' | b'E' => {
+                            has_exp = true;
+                            at += 1;
+                        }
+                        _ => break,
+                    }
                 }
-                if bytes[start] != b'-' { continue; }
+                if bytes[start] != b'-' {
+                    continue;
+                }
                 let token = &bytes[start..at];
+                // Fast path: `-` followed by `1..=9` without exponent has magnitude >= 1.0
+                // and can never underflow to `-0.0` in f32 or f64.
+                if !has_exp && matches!(token.get(1), Some(b'1'..=b'9')) {
+                    continue;
+                }
                 // Use serde_json's own numeric conversion, including f32 fields:
                 // -1e-999 can become -0 even though it does not begin with -0.
                 let Ok(wide) = serde_json::from_slice::<f64>(token) else { return false; };
