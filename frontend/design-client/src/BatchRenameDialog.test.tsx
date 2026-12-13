@@ -62,11 +62,11 @@ test('cancel and reopen reset drafts, while Escape restores focus, inert and scr
   await open(true); await fill('前缀', 'discard ')
   expect(document.body.style.overflow).toBe('hidden'); expect(canvas.hasAttribute('inert')).toBe(true)
   const close = document.querySelector<HTMLButtonElement>('[aria-label="关闭批量重命名"]')!
-  await act(async () => { key(input('前缀'), 'Tab', { shiftKey: true }) }); expect(document.activeElement).toBe(input('前缀')) // prior header button remains reachable by native Tab
+  await act(async () => { key(input('重命名为'), 'Tab', { shiftKey: true }) }); expect(document.activeElement).toBe(input('重命名为')) // prior header button remains reachable by native Tab
   close.focus(); await act(async () => { key(close, 'Tab', { shiftKey: true }) }); expect(document.activeElement).toBe(button('应用重命名'))
   await act(async () => { key(button('应用重命名'), 'Tab') }); expect(document.activeElement).toBe(close)
-  canvas.focus(); expect(document.activeElement).toBe(input('前缀'))
-  await act(async () => { key(input('前缀'), 'Escape') })
+  canvas.focus(); expect(document.activeElement).toBe(input('重命名为'))
+  await act(async () => { key(input('重命名为'), 'Escape') })
   expect(dialog()).toBeNull(); expect(editor.state.doc).toBe(before); expect(document.body.style.overflow).toBe('clip'); expect(mount.getAttribute('inert')).toBe('prior'); expect(canvas.hasAttribute('inert')).toBe(false); expect(document.activeElement).toBe(canvas)
   await act(async () => dispatchEditorCommand(editor, 'rename')); expect(input('前缀').value).toBe(''); expect(button('应用重命名').disabled).toBe(true)
   await act(async () => button('取消').click()); expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
@@ -102,10 +102,13 @@ test('unmount dismisses pending request and leaves no inert background', async (
 test('Sketch tokens, case toggle and regex preview fail closed, then record the last format', async () => {
   await open()
   const token = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')].find(item => item.textContent === label)!
-  await act(async () => token('当前名称').click()); await act(async () => token('Number ↑').click())
-  expect(input('前缀').value).toBe('%*%n')
-  expect([...dialog().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(['Item B', 'Item B1Item B', 'Item A', 'Item A2Item A'])
-  await fill('前缀', '%nn_'); await fill('查找文字', 'item'); await fill('替换为', 'Card')
+  await act(async () => token('当前名称').click())
+  expect(input('重命名为').value).toBe('%*')
+  expect([...dialog().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(['Item B', 'Item B', 'Item A', 'Item A'])
+  await act(async () => token('升序编号 ↑').click())
+  expect(input('重命名为').value).toBe('%*%n')
+  expect([...dialog().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(['Item B', 'Item B1', 'Item A', 'Item A2'])
+  await fill('重命名为', ''); await fill('前缀', '%nn_'); await fill('查找文字', 'item'); await fill('替换为', 'Card')
   expect([...dialog().querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['01_Item B', '02_Item A'])
   await act(async () => toggle('区分大小写').click())
   expect([...dialog().querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['01_Card B', '02_Card A'])
@@ -117,5 +120,5 @@ test('Sketch tokens, case toggle and regex preview fail closed, then record the 
   expect([...dialog().querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['01_Card B', '02_Card A'])
   await act(async () => button('应用重命名').click())
   expect(editor.state.doc.nodes[b].name).toBe('01_Card B'); expect(editor.state.doc.nodes[a].name).toBe('02_Card A')
-  expect(lastBatchRenameFormat(editor)).toMatchObject({ prefix: '%nn_', find: 'Item (\\w)', replace: 'Card $1', matchCase: false, useRegex: true })
+  expect(lastBatchRenameFormat(editor)).toMatchObject({ renameTo: '', prefix: '%nn_', find: 'Item (\\w)', replace: 'Card $1', matchCase: false, useRegex: true })
 })

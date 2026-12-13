@@ -5,8 +5,9 @@
 //! v1 scope (explicit degradations, never silent masquerades):
 //! - filled printable ASCII in standard Helvetica becomes editable text
 //!   with the bundled substitute; other text encodings and modes are reported;
-//! - W/W* clipping is parsed as a no-op: clip geometry is dropped;
-//! - sh shadings and form XObjects are skipped; only image XObjects run;
+//! - W/W* clip paths paired with axial/radial `sh` shadings (FunctionType 2/3)
+//!   become editable gradient-filled paths; non-shading clips and other shading
+//!   types or form XObjects are skipped with a warning;
 //! - ExtGState blend modes and soft masks are dropped; ca/CA map into
 //!   node/paint opacity (when ca != CA the higher alpha is clamped);
 //! - image XObjects: DCTDecode JPEG passes through as a data URI,
@@ -18,7 +19,7 @@
 use crate::export::encode_rgba;
 use crate::font::{FontResource, Fonts, TextStyle};
 use crate::math::{Point, Transform};
-use crate::scene::{Document, Edge, Network, Node, Page, Paint, Stroke, Vertex};
+use crate::scene::{Document, Edge, MAX_GRADIENT_STOPS, Network, Node, Page, Paint, Stop, Stroke, Vertex};
 pub use futureox_design_formats::pdf::is_pdf_file;
 use futureox_design_formats::pdf::{
     MAX_STREAM_BYTES, Obj, PageSpec, Parser, PdfFile, PdfObject, SCENE_LIMIT,
@@ -43,6 +44,13 @@ enum Space {
 }
 
 #[derive(Clone)]
+struct ClipPath {
+    subpaths: Vec<Subpath>,
+    ctm: Transform,
+    evenodd: bool,
+}
+
+#[derive(Clone)]
 struct GraphicsState {
     ctm: Transform,
     fill: [f64; 3],
@@ -53,6 +61,7 @@ struct GraphicsState {
     fill_alpha: f64,
     stroke_alpha: f64,
     text: TextState,
+    clip: Option<ClipPath>,
 }
 
 impl Default for GraphicsState {
@@ -68,6 +77,7 @@ impl Default for GraphicsState {
             fill_alpha: 1.,
             stroke_alpha: 1.,
             text: TextState::default(),
+            clip: None,
         }
     }
 }
@@ -278,7 +288,7 @@ struct Runner<'a, 'f> {
     helvetica_fonts: HashMap<String, bool>,
     path: Vec<Subpath>,
     pen: Option<Point>,
-    last_c2: Option<Point>,
+    pending_clip: Option<bool>,
 }
 
 impl<'a, 'f> Runner<'a, 'f> {
@@ -301,7 +311,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             helvetica_fonts: HashMap::new(),
             path: Vec::new(),
             pen: None,
-            last_c2: None,
+            pending_clip: None,
         }
     }
 
@@ -424,13 +434,11 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "v" => {
+                // ISO 32000-1 §8.5.2.1 Table 59: `v` uses the current point as
+                // the first Bézier control point, never a reflected handle.
                 if let Some(n) = trailing_numbers(operands, 4) {
                     let pen = self.pen.unwrap_or_default();
-                    let c1 = self
-                        .last_c2
-                        .map(|c2| Point::new(2. * pen.x - c2.x, 2. * pen.y - c2.y))
-                        .unwrap_or(pen);
-                    self.op_cubic(c1, Point::new(n[0], n[1]), Point::new(n[2], n[3]))?;
+                    self.op_cubic(pen, Point::new(n[0], n[1]), Point::new(n[2], n[3]))?;
                 }
             }
             "y" => {
@@ -494,7 +502,31 @@ impl<'a, 'f> Runner<'a, 'f> {
                 close: true,
                 evenodd: false,
             })?,
-            "n" => self.path.clear(),
+            "W" => self.pending_clip = Some(false),
+            "W*" => self.pending_clip = Some(true),
+            "n" => {
+                if let Some(evenodd) = self.pending_clip.take() {
+                    let mut subpaths = std::mem::take(&mut self.path);
+                    for subpath in &mut subpaths {
+                        subpath.closed = true;
+                    }
+                    subpaths.retain(|s| !s.segments.is_empty());
+                    if !subpaths.is_empty() {
+                        self.state.clip = Some(ClipPath {
+                            subpaths,
+                            ctm: self.state.ctm,
+                            evenodd,
+                        });
+                    }
+                } else {
+                    self.path.clear();
+                }
+            }
+            "sh" => {
+                if let [.., Operand::Name(name)] = operands {
+                    self.draw_shading(name)?;
+                }
+            }
             "BT" => self.text = Some(TextObject::default()),
             "ET" => self.text = None,
             "Tf" => {
@@ -584,8 +616,10 @@ impl<'a, 'f> Runner<'a, 'f> {
         Ok(())
     }
 
-    fn resource_entry(&self, category: &str, name: &str) -> Option<Obj> {
-        self.resources.get(category)?.get(name).cloned()
+    fn resource_entry(&mut self, category: &str, name: &str) -> Option<Obj> {
+        let cat = self.resources.get(category)?;
+        let resolved = self.file.resolve(cat).ok()?;
+        resolved.get(name).cloned()
     }
 
     fn uses_standard_helvetica(&mut self, name: &str) -> bool {
@@ -737,14 +771,18 @@ impl<'a, 'f> Runner<'a, 'f> {
         let Some(entry) = self.resource_entry("ColorSpace", name) else {
             return Space::Unsupported;
         };
-        let Ok(resolved) = self.file.resolve(&entry) else {
+        self.resolve_color_space(&entry)
+    }
+
+    fn resolve_color_space(&mut self, entry: &Obj) -> Space {
+        let Ok(resolved) = self.file.resolve(entry) else {
             return Space::Unsupported;
         };
         match &resolved {
             Obj::Name(n) => match n.as_str() {
-                "DeviceGray" | "CalGray" => Space::Gray,
-                "DeviceRGB" | "CalRGB" => Space::Rgb,
-                "DeviceCMYK" => Space::Cmyk,
+                "DeviceGray" | "CalGray" | "G" => Space::Gray,
+                "DeviceRGB" | "CalRGB" | "RGB" => Space::Rgb,
+                "DeviceCMYK" | "CMYK" => Space::Cmyk,
                 _ => Space::Unsupported,
             },
             Obj::Array(items) if items.first().is_some_and(|o| o.is_name("ICCBased")) => {
@@ -821,7 +859,6 @@ impl<'a, 'f> Runner<'a, 'f> {
             closed: false,
         });
         self.pen = Some(p);
-        self.last_c2 = None;
         Ok(())
     }
 
@@ -840,7 +877,6 @@ impl<'a, 'f> Runner<'a, 'f> {
             });
         }
         self.pen = Some(p);
-        self.last_c2 = None;
         Ok(())
     }
 
@@ -854,7 +890,6 @@ impl<'a, 'f> Runner<'a, 'f> {
                 .is_some();
             if pushed {
                 self.pen = Some(to);
-                self.last_c2 = Some(c2);
             }
         }
         Ok(())
@@ -870,7 +905,6 @@ impl<'a, 'f> Runner<'a, 'f> {
             closed: true,
         });
         self.pen = Some(a);
-        self.last_c2 = None;
         Ok(())
     }
 
@@ -882,11 +916,24 @@ impl<'a, 'f> Runner<'a, 'f> {
         if let Some(start) = start {
             self.pen = Some(start);
         }
-        self.last_c2 = None;
     }
 
     fn emit_path(&mut self, op: PaintOp) -> Result<(), String> {
         let mut subpaths = std::mem::take(&mut self.path);
+        if let Some(evenodd) = self.pending_clip.take() {
+            let mut clip_paths = subpaths.clone();
+            for subpath in &mut clip_paths {
+                subpath.closed = true;
+            }
+            clip_paths.retain(|s| !s.segments.is_empty());
+            if !clip_paths.is_empty() {
+                self.state.clip = Some(ClipPath {
+                    subpaths: clip_paths,
+                    ctm: self.state.ctm,
+                    evenodd,
+                });
+            }
+        }
         // Fill (and the close-then-paint ops) implicitly close subpaths.
         if op.fill || op.close {
             for subpath in &mut subpaths {
@@ -1109,6 +1156,494 @@ impl<'a, 'f> Runner<'a, 'f> {
                 vertices,
                 edges,
                 fill_rule: if op.evenodd { "evenodd" } else { "nonzero" }.into(),
+            })
+            .into(),
+        );
+        self.builder.nodes.insert(id.clone(), node);
+        self.children.push(id);
+        Ok(())
+    }
+
+    fn resolve_numbers(&mut self, obj: &Obj) -> Option<Vec<f64>> {
+        let resolved = self.file.resolve(obj).ok()?;
+        let Obj::Array(items) = resolved else {
+            return None;
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in &items {
+            let v = self.file.resolve(item).ok()?.number()?;
+            if !v.is_finite() {
+                return None;
+            }
+            out.push(v);
+        }
+        Some(out)
+    }
+
+    fn color_from_space(space: Space, values: &[f64]) -> Option<[f64; 3]> {
+        match space {
+            Space::Gray if !values.is_empty() => Some(rgb_from_gray(clamp_unit(values[0]))),
+            Space::Rgb if values.len() >= 3 => Some([
+                clamp_unit(values[0]),
+                clamp_unit(values[1]),
+                clamp_unit(values[2]),
+            ]),
+            Space::Cmyk if values.len() >= 4 => {
+                Some(rgb_from_cmyk(values[0], values[1], values[2], values[3]))
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_shading_stops(
+        &mut self,
+        func_obj: &Obj,
+        space: Space,
+        depth: usize,
+    ) -> Option<Vec<Stop>> {
+        if depth > 8 {
+            return None;
+        }
+        let dict = self.file.resolve(func_obj).ok()?;
+        let ftype = dict.get("FunctionType").and_then(Obj::integer)?;
+        match ftype {
+            2 => {
+                let domain = dict
+                    .get("Domain")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .filter(|v| v.len() >= 2)
+                    .map(|v| [v[0], v[1]])
+                    .unwrap_or([0., 1.]);
+                let n = dict.get("N").and_then(Obj::number).unwrap_or(1.);
+                if !n.is_finite() || n <= 0. {
+                    return None;
+                }
+                let c0 = dict
+                    .get("C0")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_else(|| match space {
+                        Space::Gray => vec![0.],
+                        Space::Rgb => vec![0., 0., 0.],
+                        Space::Cmyk => vec![0., 0., 0., 0.],
+                        Space::Unsupported => Vec::new(),
+                    });
+                let c1 = dict
+                    .get("C1")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_else(|| match space {
+                        Space::Gray => vec![1.],
+                        Space::Rgb => vec![1., 1., 1.],
+                        Space::Cmyk => vec![1., 1., 1., 1.],
+                        Space::Unsupported => Vec::new(),
+                    });
+                let rgb0 = Self::color_from_space(space, &c0)?;
+                let rgb1 = Self::color_from_space(space, &c1)?;
+                Some(vec![
+                    Stop {
+                        offset: domain[0],
+                        color: color_hex(rgb0),
+                    },
+                    Stop {
+                        offset: domain[1],
+                        color: color_hex(rgb1),
+                    },
+                ])
+            }
+            3 => {
+                let domain = dict
+                    .get("Domain")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .filter(|v| v.len() >= 2)
+                    .map(|v| [v[0], v[1]])
+                    .unwrap_or([0., 1.]);
+                let funcs_obj = dict.get("Functions")?.clone();
+                let Obj::Array(funcs) = self.file.resolve(&funcs_obj).ok()? else {
+                    return None;
+                };
+                if funcs.is_empty() || funcs.len() > MAX_GRADIENT_STOPS {
+                    return None;
+                }
+                let bounds = dict
+                    .get("Bounds")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_default();
+                if bounds.len() + 1 != funcs.len() {
+                    return None;
+                }
+                let encode = dict
+                    .get("Encode")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_default();
+                let mut stops: Vec<Stop> = Vec::new();
+                for (i, sub_func) in funcs.iter().enumerate() {
+                    let lo = if i == 0 { domain[0] } else { bounds[i - 1] };
+                    let hi = if i + 1 == funcs.len() {
+                        domain[1]
+                    } else {
+                        bounds[i]
+                    };
+                    let mut sub = self.parse_shading_stops(sub_func, space, depth + 1)?;
+                    if sub.len() < 2 {
+                        return None;
+                    }
+                    let enc_lo = encode.get(i * 2).copied().unwrap_or(0.);
+                    let enc_hi = encode.get(i * 2 + 1).copied().unwrap_or(1.);
+                    let sub_min = sub.first().unwrap().offset;
+                    let sub_max = sub.last().unwrap().offset;
+                    let sub_span = sub_max - sub_min;
+                    let reverse = enc_lo > enc_hi;
+                    if reverse {
+                        sub.reverse();
+                    }
+                    for s in sub {
+                        let frac = if sub_span.abs() > 1e-12 {
+                            let raw = (s.offset - sub_min) / sub_span;
+                            if reverse { 1. - raw } else { raw }
+                        } else {
+                            0.
+                        };
+                        let offset = lo + frac * (hi - lo);
+                        if stops
+                            .last()
+                            .is_some_and(|prev| (prev.offset - offset).abs() <= 1e-9 && prev.color == s.color)
+                        {
+                            continue;
+                        }
+                        stops.push(Stop {
+                            offset,
+                            color: s.color,
+                        });
+                    }
+                }
+                if stops.len() < 2 || stops.len() > MAX_GRADIENT_STOPS {
+                    return None;
+                }
+                Some(stops)
+            }
+            _ => None,
+        }
+    }
+
+    fn draw_shading(&mut self, name: &str) -> Result<(), String> {
+        let Some(entry) = self.resource_entry("Shading", name) else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        };
+        let Ok(dict) = self.file.resolve(&entry) else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        };
+        let Some(clip) = self.state.clip.clone() else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        };
+        let shading_type = dict.get("ShadingType").and_then(Obj::integer);
+        if !matches!(shading_type, Some(2 | 3)) {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        }
+        let shading_type = shading_type.unwrap();
+        let Some(cs_obj) = dict.get("ColorSpace").cloned() else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        };
+        let space = self.resolve_color_space(&cs_obj);
+        if matches!(space, Space::Unsupported) {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        }
+        let Some(coords) = dict.get("Coords").and_then(|o| self.resolve_numbers(o)) else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        };
+        let expected_coords = if shading_type == 2 { 4 } else { 6 };
+        if coords.len() != expected_coords {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        }
+        let sh_matrix = match dict.get("Matrix") {
+            Some(m) => {
+                let Some(v) = self.resolve_numbers(m).filter(|v| v.len() == 6) else {
+                    self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                    return Ok(());
+                };
+                Transform([v[0], v[1], v[2], v[3], v[4], v[5]])
+            }
+            None => Transform::default(),
+        };
+        let sh_domain = dict
+            .get("Domain")
+            .and_then(|o| self.resolve_numbers(o))
+            .filter(|v| v.len() >= 2 && (v[1] - v[0]).abs() > 1e-12)
+            .map(|v| [v[0], v[1]])
+            .unwrap_or([0., 1.]);
+        let Some(func_obj) = dict.get("Function").cloned() else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        };
+        let Some(mut stops) = self.parse_shading_stops(&func_obj, space, 0) else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
+        };
+        let dom_span = sh_domain[1] - sh_domain[0];
+        for stop in &mut stops {
+            stop.offset = ((stop.offset - sh_domain[0]) / dom_span).clamp(0., 1.);
+        }
+        stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        if stops.len() > MAX_GRADIENT_STOPS {
+            stops.truncate(MAX_GRADIENT_STOPS);
+        }
+        let prev_ctm = self.state.ctm;
+        let sh_ctm = self.state.ctm;
+        let subpaths = clip.subpaths;
+        let mut index = 0;
+        while index < subpaths.len() {
+            let mut count = 0;
+            let mut vertices = 0usize;
+            while index + count < subpaths.len() {
+                let need = 1 + subpaths[index + count].segments.len();
+                if vertices + need > MAX_NETWORK_VERTICES {
+                    break;
+                }
+                vertices += need;
+                count += 1;
+            }
+            let take = count.max(1);
+            let chunk = subpaths[index..index + take].to_vec();
+            index += take;
+            self.emit_shading_chunk(
+                chunk,
+                clip.ctm,
+                clip.evenodd,
+                sh_ctm,
+                sh_matrix,
+                shading_type,
+                &coords,
+                &stops,
+            )?;
+        }
+        self.state.ctm = prev_ctm;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_shading_chunk(
+        &mut self,
+        chunk: Vec<Subpath>,
+        clip_ctm: Transform,
+        evenodd: bool,
+        sh_ctm: Transform,
+        sh_matrix: Transform,
+        shading_type: i64,
+        coords: &[f64],
+        stops: &[Stop],
+    ) -> Result<(), String> {
+        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let absorb = |p: Point, min: &mut Point, max: &mut Point| -> Result<(), String> {
+            if !p.finite() {
+                return Err("non-finite pdf path coordinates".into());
+            }
+            min.x = min.x.min(p.x);
+            min.y = min.y.min(p.y);
+            max.x = max.x.max(p.x);
+            max.y = max.y.max(p.y);
+            Ok(())
+        };
+        for subpath in &chunk {
+            absorb(subpath.start, &mut min, &mut max)?;
+            for segment in &subpath.segments {
+                match segment {
+                    Segment::Line(p) => absorb(*p, &mut min, &mut max)?,
+                    Segment::Cubic { c1, c2, to } => {
+                        absorb(*c1, &mut min, &mut max)?;
+                        absorb(*c2, &mut min, &mut max)?;
+                        absorb(*to, &mut min, &mut max)?;
+                    }
+                }
+            }
+        }
+        if !min.finite() || !max.finite() {
+            return Err("non-finite pdf path coordinates".into());
+        }
+        let total = self.flip.concat(clip_ctm);
+        let transform = total.concat(Transform([1., 0., 0., 1., min.x, min.y]));
+        if transform.0.iter().any(|v| !v.is_finite()) {
+            return Err("non-finite pdf transform".into());
+        }
+        if transform.0.iter().any(|v| v.abs() > SCENE_LIMIT) {
+            return Err("pdf transform exceeds scene limits".into());
+        }
+        if transform.inverse().is_err() {
+            return Ok(());
+        }
+        let width = (max.x - min.x).max(1e-3);
+        let height = (max.y - min.y).max(1e-3);
+        let node_uv_to_clip = Transform([width, 0., 0., height, min.x, min.y]);
+        let Ok(clip_to_node_uv) = clip_ctm.concat(node_uv_to_clip).inverse() else {
+            return Ok(());
+        };
+        let s_to_node_uv = clip_to_node_uv.concat(sh_ctm).concat(sh_matrix);
+        let mut paint_stops = stops.to_vec();
+        let (kind, g_to_sh) = if shading_type == 2 {
+            let (x0, y0, x1, y1) = (coords[0], coords[1], coords[2], coords[3]);
+            let (dx, dy) = (x1 - x0, y1 - y0);
+            if dx * dx + dy * dy <= 1e-18 {
+                ("solid", None)
+            } else {
+                ("linear", Some(Transform([dx, dy, -dy, dx, x0, y0])))
+            }
+        } else {
+            let (x0, y0, r0, x1, y1, r1) = (
+                coords[0], coords[1], coords[2], coords[3], coords[4], coords[5],
+            );
+            if (x0 - x1).hypot(y0 - y1) > 1e-6 {
+                self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            }
+            let r_max = r0.abs().max(r1.abs());
+            if r_max <= 1e-9 {
+                ("solid", None)
+            } else {
+                if r0.abs() > 1e-9 || r0 > r1 {
+                    for s in &mut paint_stops {
+                        s.offset = ((r0 + s.offset * (r1 - r0)) / r_max).clamp(0., 1.);
+                    }
+                    paint_stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+                }
+                (
+                    "radial",
+                    Some(Transform([
+                        2. * r_max,
+                        0.,
+                        0.,
+                        2. * r_max,
+                        x1 - r_max,
+                        y1 - r_max,
+                    ])),
+                )
+            }
+        };
+        let paint = if let Some(g_to_sh) = g_to_sh {
+            let paint_transform = s_to_node_uv.concat(g_to_sh);
+            if paint_transform
+                .0
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= SCENE_LIMIT)
+                && paint_transform.inverse().is_ok()
+            {
+                Paint {
+                    transform: Some(paint_transform),
+                    id: String::new(),
+                    kind: kind.into(),
+                    color: paint_stops
+                        .first()
+                        .map(|s| s.color.clone())
+                        .unwrap_or_else(|| "#000000".into()),
+                    opacity: 1.,
+                    visible: true,
+                    angle: 0.,
+                    stops: paint_stops,
+                    image: None,
+                    video: None,
+                    fit: "cover".into(),
+                    blend: "normal".into(),
+                    adjust: None,
+                    tile: None,
+                    color_interpolation: None,
+                    mesh: None,
+                }
+            } else {
+                self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                return Ok(());
+            }
+        } else {
+            let first_color = paint_stops
+                .first()
+                .map(|s| s.color.clone())
+                .unwrap_or_else(|| "#000000".into());
+            let mut p = solid_paint([0., 0., 0.], 1.);
+            p.color = first_color;
+            p
+        };
+        let local = |p: Point| -> Result<Point, String> {
+            let p = Point::new(p.x - min.x, p.y - min.y);
+            if !p.finite() || p.x.abs() > SCENE_LIMIT || p.y.abs() > SCENE_LIMIT {
+                return Err("pdf path coordinates exceed scene limits".into());
+            }
+            Ok(p)
+        };
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let mut edges: Vec<Edge> = Vec::new();
+        let mut next_vertex = 0usize;
+        for subpath in &chunk {
+            let start = local(subpath.start)?;
+            let start_id = format!("v{next_vertex}");
+            next_vertex += 1;
+            vertices.push(Vertex {
+                id: start_id.clone(),
+                x: start.x,
+                y: start.y,
+            });
+            let mut previous = start_id.clone();
+            for (index, segment) in subpath.segments.iter().enumerate() {
+                let (to, c1, c2) = match segment {
+                    Segment::Line(p) => (local(*p)?, None, None),
+                    Segment::Cubic { c1, c2, to } => {
+                        let (c1, c2) = (local(*c1)?, local(*c2)?);
+                        (local(*to)?, Some(c1), Some(c2))
+                    }
+                };
+                let id = if subpath.closed && index + 1 == subpath.segments.len() && to == start {
+                    start_id.clone()
+                } else {
+                    let id = format!("v{next_vertex}");
+                    next_vertex += 1;
+                    vertices.push(Vertex {
+                        id: id.clone(),
+                        x: to.x,
+                        y: to.y,
+                    });
+                    id
+                };
+                if previous != id || c1.is_some() || c2.is_some() {
+                    edges.push(Edge {
+                        id: format!("e{}", edges.len()),
+                        from: previous,
+                        to: id.clone(),
+                        c1,
+                        c2,
+                    });
+                }
+                previous = id;
+            }
+            if subpath.closed && previous != start_id {
+                edges.push(Edge {
+                    id: format!("e{}", edges.len()),
+                    from: previous,
+                    to: start_id,
+                    c1: None,
+                    c2: None,
+                });
+            }
+        }
+        if edges.is_empty() {
+            return Ok(());
+        }
+        let id = self.builder.fresh_id()?;
+        let mut node = crate::facet::sample_node(&id, "vector");
+        node.name = "path".into();
+        node.width = width;
+        node.height = height;
+        node.transform = transform;
+        node.opacity = clamp_unit(self.state.fill_alpha);
+        node.fills.push(paint);
+        node.network = Some(
+            (Network {
+                filled_faces: None,
+                curve_modes: None,
+                vertices,
+                edges,
+                fill_rule: if evenodd { "evenodd" } else { "nonzero" }.into(),
             })
             .into(),
         );

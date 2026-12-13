@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import { createPresetFrame, frameCategories, framePresets } from './frame-presets'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -9,7 +9,7 @@ import './sketch-variants.css'
 export function SketchTemplateBrowser({editor,graphic,children}:{editor:Editor;graphic:boolean;children:ReactNode}) {
   const {locale}=usePropertyText(), en=locale==='en'
   const [selected,setSelected]=useState('builtin')
-  const doc=editor.authoredDocument
+  const doc=useSyncExternalStore(editor.subscribe,()=>editor.authoredDocument)
   const items=sketchTemplates(doc,graphic)
   const catalogs=new Set(items.map(t=>t.library??'local'))
   const current=catalogs.has(selected)?selected:'builtin'

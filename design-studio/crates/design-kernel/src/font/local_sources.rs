@@ -125,6 +125,7 @@ impl Index {
         output
     }
 
+    #[cfg(test)]
     pub(super) fn name_bytes_read(&self) -> usize {
         self.name_bytes.load(Ordering::Relaxed)
     }
@@ -173,6 +174,18 @@ pub fn standard_system_font_roots() -> Vec<PathBuf> {
     {
         roots.push(PathBuf::from("/usr/local/share/fonts"));
         roots.push(PathBuf::from("/usr/share/fonts"));
+        for extra in [
+            "/usr/share/X11/fonts",
+            "/run/host/fonts",
+            "/run/host/user-fonts",
+            "/var/lib/flatpak/exports/share/fonts",
+            "/nix/var/nix/profiles/system/sw/share/X11/fonts",
+        ] {
+            let candidate = PathBuf::from(extra);
+            if candidate.is_dir() {
+                roots.push(candidate);
+            }
+        }
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
             let xdg = PathBuf::from(xdg);
             if xdg.is_absolute() {

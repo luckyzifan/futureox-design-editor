@@ -9,6 +9,7 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { selectionColors, replaceSelectionColor, selectionColorLayerIds, selectionColorOpacity, updateSelectionColorOpacity, type SelectionColor } from './selection-colors'
 
 export function SelectionColorsPanel({ editor }: { editor: Editor }) {
@@ -26,12 +27,14 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
     window.addEventListener('blur', clearHover)
     return () => { window.removeEventListener('blur', clearHover); clearHover() }
   }, [editor, sketch])
+  const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
+  const selectionLocked = sketch && selection.some(id => isEffectivelyLocked(doc, id, parents))
   const pathOf = (group: SelectionColor) => {
     const variable = group.variable && doc.designSystem?.variables[group.variable]
     return variable ? [doc.designSystem?.collections[variable.collection]?.name, variable.name].filter(Boolean).join(' / ') : ''
   }
   const groups = useMemo(() => {
-    const colors = selectionColors(doc, selection, sketch)
+    const colors = selectionColors(doc, selection, true)
     if (!sketch) return colors
     // Sketch shows the section for one container with colors inside it, or
     // for several layers. One plain layer edits its own colors in its style list.
@@ -97,7 +100,16 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
     </div>}
     {expanded && shown.map((group, index) => {
       const linked = group.uses.some(use => use.linked)
-      const opacity = sketch && !linked ? selectionColorOpacity(doc, group) : undefined
+      // When the selected layer itself is locked in Sketch mode, keep Sketch's
+      // wholesale lock block. When an unlocked container is selected, skip its
+      // locked descendants instead of failing the entire color batch.
+      const editableUses = sketch && !selectionLocked
+        ? group.uses.filter(use => !isEffectivelyLocked(doc, use.id, parents))
+        : group.uses
+      const editableIds = [...new Set(editableUses.map(use => use.id))]
+      const allLocked = sketch && !selectionLocked && editableIds.length === 0
+      const editableGroup = editableUses.length === group.uses.length ? group : { ...group, uses: editableUses }
+      const opacity = sketch && !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group) : undefined
       const count = group.uses.length
       const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
       return <div className="selection-color-row" data-selection-color={group.color} key={JSON.stringify([group.color, group.variable])}
@@ -106,17 +118,24 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
         {linked ? <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
           {!pathOf(group) && <GamutBadge color={group.color} />}
           {pathOf(group) || paintReadout(group.color)}
-        </span> :
-          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={color => editor.updateProperties(
-            [...new Set(group.uses.map(use => use.id))], node => replaceSelectionColor(node, group.uses, color), '修改选区颜色')} />}
+        </span> : allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
+          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={() => {}} />
+        </fieldset> :
+          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={color => {
+            if (!editableIds.length) return
+            editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, color), '修改选区颜色')
+          }} />}
         {opacity !== undefined && <label className="sketch-selection-opacity" title={references}>
-          <DraftInput aria-label={en ? 'Selection color opacity' : '选区颜色不透明度'} inputMode="decimal"
+          <DraftInput aria-label={en ? 'Selection color opacity' : '选区颜色不透明度'} inputMode="decimal" disabled={allLocked}
             placeholder={en ? 'Mixed' : '混合'} onFocus={event => event.currentTarget.select()}
             value={opacity === 'mixed' ? '' : String(Number((100 * opacity).toFixed(2)))}
             normalize={text => text.trim().replace(/%$/, '').trim()}
             validate={text => /^(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)$/.test(text) && Number(text) <= 100}
-            onCommit={text => editor.updateProperties(selectionColorLayerIds(group),
-              node => updateSelectionColorOpacity(node, group, Number(text) / 100), '修改选区颜色不透明度')} />
+            onCommit={text => {
+              if (!editableIds.length) return
+              editor.updateProperties(editableIds,
+                node => updateSelectionColorOpacity(node, editableGroup, Number(text) / 100), '修改选区颜色不透明度')
+            }} />
           <span aria-hidden="true">%</span>
         </label>}
         <span className={opacity === undefined ? "selection-color-count" : "sr-only selection-color-count"} title={references} aria-label={references}>{uiMode === 'figma' ? count : references}</span>
@@ -124,8 +143,10 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
           onClick={() => selectLayersUsingColor(editor, group)}>
           <ChevronRight size={13} />
         </button>
-        {linked && <button type="button" title={tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")} onClick={() => editor.updateProperties(
-          [...new Set(group.uses.map(use => use.id))], node => replaceSelectionColor(node, group.uses, group.color, true), '将选区颜色转为本地覆盖')}>{tr("转为本地颜色")}</button>}
+        {linked && <button type="button" disabled={allLocked} title={tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")} onClick={() => {
+          if (!editableIds.length) return
+          editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, group.color, true), '将选区颜色转为本地覆盖')
+        }}>{tr("转为本地颜色")}</button>}
       </div>
     })}
     {expanded && capped && !showAll && <button type="button" className="sketch-selection-colors-show-all"

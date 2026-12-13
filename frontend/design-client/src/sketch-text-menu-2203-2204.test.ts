@@ -6,13 +6,13 @@ import { dispatchEditorCommand } from './editor-commands'
 import { resolveShortcut, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { interfacePreference } from './interface-preference'
 import { commandSearchEntries } from './command-search'
-import { canvasGridSheetOpen, canvasGridSettings, closeCanvasGridSheet, DEFAULT_CANVAS_GRID_SETTINGS, updateCanvasGridSettings } from './canvas-grid-preference'
+import { canvasGridSettings, DEFAULT_CANVAS_GRID_SETTINGS, updateCanvasGridSettings } from './canvas-grid-preference'
+import { bindSketchGridDialog, type SketchGridDialog } from './sketch-canvas-grids'
 
 const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch' }
 const editors: Editor[] = []
 afterEach(() => {
   editors.splice(0).forEach(editor => editor.dispose())
-  closeCanvasGridSheet()
   interfacePreference.set({ uiMode: 'figma' })
   updateCanvasGridSettings(DEFAULT_CANVAS_GRID_SETTINGS)
 })
@@ -60,7 +60,7 @@ describe('Sketch 2026 typography chords', () => {
     expect(resolveShortcut(key('{', 'BracketLeft', { metaKey: true, shiftKey: true }), sketch)?.command).toBe('text-align-left')
     expect(resolveShortcut(key('|', 'Backslash', { metaKey: true, shiftKey: true }), sketch)?.command).toBe('text-align-center')
     expect(resolveShortcut(key('}', 'BracketRight', { metaKey: true, shiftKey: true }), sketch)?.command).toBe('text-align-right')
-    expect(resolveShortcut(key('[', 'BracketLeft', { metaKey: true }), sketch)).toBeNull()
+    expect(resolveShortcut(key('[', 'BracketLeft', { metaKey: true }), sketch)?.command).toBe('send-backward')
     expect(await press(editor, '{', 'BracketLeft', { metaKey: true, shiftKey: true })).toBe(true)
     expect(editor.state.doc.nodes[layer.id].textStyle?.align).toBe('start')
     expect(await press(editor, '|', 'Backslash', { metaKey: true, shiftKey: true })).toBe(true)
@@ -103,10 +103,16 @@ describe('Sketch view chords and grid sheet (#2204)', () => {
     expect(resolveShortcut(key('l', 'KeyL', { ctrlKey: true, metaKey: true }), sketch)?.command).toBe('sketch-layout-settings')
     const doc = blank('View chords'), editor = new Editor(doc)
     editors.push(editor)
+    const opened: SketchGridDialog[] = []
+    const unbind = bindSketchGridDialog(editor, request => { opened.push(request) })
     await dispatchEditorCommand(editor, 'sketch-grid-settings')
-    expect(canvasGridSheetOpen()).toBe(true)
-    closeCanvasGridSheet()
-    expect(canvasGridSheetOpen()).toBe(false)
+    expect(opened).toHaveLength(1)
+    expect(opened[0]?.kind).toBe('square')
+    expect(opened[0]?.target.id).toBe(doc.pages[0].id)
+    opened.length = 0
+    unbind()
+    await dispatchEditorCommand(editor, 'sketch-grid-settings')
+    expect(opened).toHaveLength(0)
     await dispatchEditorCommand(editor, 'toggle-overview')
     expect(editor.state.showOverview).toBe(true)
     await dispatchEditorCommand(editor, 'toggle-rulers')

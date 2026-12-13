@@ -408,51 +408,91 @@ fn size_text_cached<F: TextMetrics>(
     resize(n, width, height);
     Ok(constrained)
 }
-fn border_outset(n: &Node) -> f64 {
-    n.strokes.iter()
-        .filter(|s| s.visible && s.paint.visible && s.paint.opacity > 0.)
-        .map(|s| {
-            let width = crate::individual_stroke::node_max_stroke_width(n, s);
-            match s.align.as_str() {
-                "outside" => width,
-                "inside" => 0.,
-                _ => width / 2.,
-            }
-        })
-        .fold(0., f64::max)
+fn stroke_side_widths(n: &Node, s: &crate::scene::Stroke) -> [f64; 4] {
+    match crate::individual_stroke::weights_for(n, s) {
+        Some(ws) => ws,
+        None => [crate::stroke::maximum_width(s); 4],
+    }
 }
-fn projected_outset(n: &Node, border: f64) -> [f64; 2] {
-    if border == 0. {
+fn border_outset_sides(n: &Node) -> [f64; 4] {
+    let mut out = [0.0_f64; 4];
+    for s in &n.strokes {
+        if !s.visible || !s.paint.visible || s.paint.opacity <= 0. {
+            continue;
+        }
+        let factor = match s.align.as_str() {
+            "outside" => 1.,
+            "inside" => 0.,
+            _ => 0.5,
+        };
+        if factor == 0. {
+            continue;
+        }
+        let ws = stroke_side_widths(n, s);
+        for side in 0..4 {
+            out[side] = out[side].max(ws[side] * factor);
+        }
+    }
+    out
+}
+fn border_inset_sides(n: &Node) -> [f64; 4] {
+    let mut inn = [0.0_f64; 4];
+    for s in &n.strokes {
+        if !s.visible || !s.paint.visible || s.paint.opacity <= 0. {
+            continue;
+        }
+        let factor = match s.align.as_str() {
+            "inside" => 1.,
+            "outside" => 0.,
+            _ => 0.5,
+        };
+        if factor == 0. {
+            continue;
+        }
+        let ws = stroke_side_widths(n, s);
+        for side in 0..4 {
+            inn[side] = inn[side].max(ws[side] * factor);
+        }
+    }
+    inn
+}
+fn projected_outset_span(n: &Node, border: [f64; 4]) -> [f64; 2] {
+    let bh = border[3] + border[1];
+    let bv = border[0] + border[2];
+    if bh == 0. && bv == 0. {
         return [0., 0.];
     }
     let [a, b, c, d, _, _] = n.transform.0;
-    [border * (a.abs() + c.abs()), border * (b.abs() + d.abs())]
+    [a.abs() * bh + c.abs() * bv, b.abs() * bh + d.abs() * bv]
 }
-fn metrics(n: &Node, border: f64) -> [f64; 4] {
+fn metrics(n: &Node, border: [f64; 4]) -> [f64; 4] {
     let [a, b, c, d, _, _] = n.transform.0;
-    let [x, y] = projected_outset(n, border);
+    let [bt, br, bb, bl] = border;
+    let min_x = (a * -bl).min(a * (n.width + br)) + (c * -bt).min(c * (n.height + bb));
+    let min_y = (b * -bl).min(b * (n.width + br)) + (d * -bt).min(d * (n.height + bb));
+    let [ox, oy] = projected_outset_span(n, border);
     [
-        0f64.min(a * n.width) + 0f64.min(c * n.height) - x,
-        0f64.min(b * n.width) + 0f64.min(d * n.height) - y,
-        a.abs() * n.width + c.abs() * n.height + 2. * x,
-        b.abs() * n.width + d.abs() * n.height + 2. * y,
+        min_x,
+        min_y,
+        a.abs() * n.width + c.abs() * n.height + ox,
+        b.abs() * n.width + d.abs() * n.height + oy,
     ]
 }
 // Relative sizing sets the local dimension. Account for the transformed box
 // when reserving its place in the line, like the other stack size modes.
-fn relative_size(n: &Node, axis: usize, available: f64, border: f64) -> Option<(f64, f64)> {
+fn relative_size(n: &Node, axis: usize, available: f64, border: [f64; 4]) -> Option<(f64, f64)> {
     let s = n.sizing.as_ref()?;
-    let (ratio, min, max, a, b, other) = if axis == 0 && s.width == SizeMode::Relative {
-        (s.width_ratio?, s.min_width, s.max_width, n.transform.0[0], n.transform.0[2], n.height)
+    let (ratio, min, max, a, b, other, local_border) = if axis == 0 && s.width == SizeMode::Relative {
+        (s.width_ratio?, s.min_width, s.max_width, n.transform.0[0], n.transform.0[2], n.height, border[3] + border[1])
     } else if axis == 1 && s.height == SizeMode::Relative {
-        (s.height_ratio?, s.min_height, s.max_height, n.transform.0[3], n.transform.0[1], n.width)
+        (s.height_ratio?, s.min_height, s.max_height, n.transform.0[3], n.transform.0[1], n.width, border[0] + border[2])
     } else {
         return None;
     };
     // The ratio covers the whole layout box, while the stored size is the
     // content dimension the inspector and renderer use.
-    let size = (available * ratio - 2. * border).clamp(min, max);
-    Some((size, a.abs() * size + b.abs() * other + 2. * projected_outset(n, border)[axis]))
+    let size = (available * ratio - local_border).clamp(min, max);
+    Some((size, a.abs() * size + b.abs() * other + projected_outset_span(n, border)[axis]))
 }
 fn resize_axis(n: &mut Node, axis: usize, size: f64) {
     if axis == 0 {
@@ -461,22 +501,22 @@ fn resize_axis(n: &mut Node, axis: usize, size: f64) {
         resize(n, n.width, size)
     }
 }
-fn place(n: &mut Node, x: f64, y: f64, border: f64) {
+fn place(n: &mut Node, x: f64, y: f64, border: [f64; 4]) {
     let m = metrics(n, border);
     n.transform.0[4] = x - m[0];
     n.transform.0[5] = y - m[1];
 }
 // Project a local extent onto the stack axis as scale × size + cross + outset.
-fn axis_projection(n: &Node, axis: usize, border: f64) -> (f64, f64, f64) {
+fn axis_projection(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64, f64) {
     let [a, b, c, d, _, _] = n.transform.0;
-    let outset = 2. * projected_outset(n, border)[axis];
+    let outset = projected_outset_span(n, border)[axis];
     if axis == 0 {
         (a.abs(), c.abs() * n.height, outset)
     } else {
         (d.abs(), b.abs() * n.width, outset)
     }
 }
-fn fit_axis(n: &mut Node, axis: usize, extent: f64, border: f64) {
+fn fit_axis(n: &mut Node, axis: usize, extent: f64, border: [f64; 4]) {
     let (coeff, other, outset) = axis_projection(n, axis, border);
     if coeff > 1e-9 {
         let size = ((extent - other - outset) / coeff).max(0.01);
@@ -486,7 +526,7 @@ fn fit_axis(n: &mut Node, axis: usize, extent: f64, border: f64) {
 fn mode(s: &Sizing, axis: usize) -> SizeMode {
     if axis == 0 { s.width } else { s.height }
 }
-fn limits(n: &Node, axis: usize, border: f64) -> (f64, f64) {
+fn limits(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64) {
     let s = n.sizing_value();
     let (scale, cross, outset) = axis_projection(n, axis, border);
     let (min, max) = if axis == 0 { (s.min_width, s.max_width) } else { (s.min_height, s.max_height) };
@@ -521,7 +561,7 @@ fn fit_relative_line(
     axis: usize,
     capacity: f64,
     gap: f64,
-    outset: impl Fn(&str) -> f64,
+    outset: impl Fn(&str) -> [f64; 4],
 ) {
     let mut space = capacity - gap * ids.len().saturating_sub(1) as f64;
     let mut requested = 0.;
@@ -582,7 +622,7 @@ fn fill_sizes(
     axis: usize,
     available: f64,
     gap: f64,
-    outset: impl Fn(&str) -> f64,
+    outset: impl Fn(&str) -> [f64; 4],
 ) -> Vec<f64> {
     let mut active = Vec::new();
     let mut sizes: Vec<_> = ids
@@ -678,15 +718,20 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
     if l.reverses_flow() {
         ids.reverse();
     }
-    let borders: BTreeMap<_, _> = if l.borders_affect_layout {
+    let inset = if l.borders_affect_layout {
+        border_inset_sides(&doc.nodes[id])
+    } else {
+        [0.; 4]
+    };
+    let borders: BTreeMap<_, [f64; 4]> = if l.borders_affect_layout {
         ids.iter().filter_map(|id| {
-            let border = border_outset(&doc.nodes[id]);
-            (border > 0.).then(|| (id.clone(), border))
+            let border = border_outset_sides(&doc.nodes[id]);
+            border.iter().any(|&v| v > 0.).then(|| (id.clone(), border))
         }).collect()
     } else {
         BTreeMap::new()
     };
-    let outset = |id: &str| borders.get(id).copied().unwrap_or(0.);
+    let outset = |id: &str| borders.get(id).copied().unwrap_or([0.; 4]);
     // Resolve the hug/fill dependency explicitly, as a fixed parent axis for
     // this pass. Keep the authored Hug mode on the node: the inspector and
     // Sketch export must still see Hug, and the geometry is identical because
@@ -705,8 +750,8 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
             }
         }
     }
-    let pad_start = [l.padding[3], l.padding[0]];
-    let pad_end = [l.padding[1], l.padding[2]];
+    let pad_start = [l.padding[3] + inset[3], l.padding[0] + inset[0]];
+    let pad_end = [l.padding[1] + inset[1], l.padding[2] + inset[2]];
     if relative_axes[cross] {
         let parent = &doc.nodes[id];
         let cross_size = if cross == 0 { parent.width } else { parent.height };
@@ -756,9 +801,10 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
         .fold(0., f64::max);
     // A percentage needs a definite reference. Keep the current container
     // extent on that axis while it has relative children.
+    // Hug computes the container's local dimension directly (`resize` clamps to
+    // local min/max), never parent-space projected `limits()`.
     if mode(&sizing, axis) == SizeMode::Hug && !relative_axes[axis] {
-        let (lo, hi) = limits(&doc.nodes[id], axis, 0.);
-        let extent = (intrinsic_main + pad_start[axis] + pad_end[axis]).clamp(lo, hi);
+        let extent = intrinsic_main + pad_start[axis] + pad_end[axis];
         let p = doc.nodes.get_mut(id).unwrap();
         if axis == 0 {
             resize(p, extent, p.height)
@@ -825,8 +871,7 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
     let intrinsic_cross =
         line_cross.iter().sum::<f64>() + l.line_gap * lines.len().saturating_sub(1) as f64;
     if mode(&sizing, cross) == SizeMode::Hug && !relative_axes[cross] {
-        let (lo, hi) = limits(&doc.nodes[id], cross, 0.);
-        let extent = (intrinsic_cross + pad_start[cross] + pad_end[cross]).clamp(lo, hi);
+        let extent = intrinsic_cross + pad_start[cross] + pad_end[cross];
         let p = doc.nodes.get_mut(id).unwrap();
         if cross == 0 {
             resize(p, extent, p.height)
@@ -926,6 +971,7 @@ pub fn grid_tracks(doc: &Document, id: &str) -> Result<(Vec<f64>, Vec<f64>), Str
 
 /// A read-only grid projection has the frame and its direct layout boxes.
 /// The authored document and its resource graph are never installed here.
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn projected_grid_tracks(
     mut nodes: crate::scene::DocumentNodes,
     id: &str,
@@ -1107,7 +1153,30 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         })
         .collect();
 
+    let inset = if l.borders_affect_layout {
+        border_inset_sides(&nodes[id])
+    } else {
+        [0.; 4]
+    };
+    let pad = [
+        l.padding[0] + inset[0],
+        l.padding[1] + inset[1],
+        l.padding[2] + inset[2],
+        l.padding[3] + inset[3],
+    ];
+    let borders: BTreeMap<_, [f64; 4]> = if l.borders_affect_layout {
+        ids.iter().filter_map(|child| {
+            let border = border_outset_sides(&nodes[child]);
+            border.iter().any(|&v| v > 0.).then(|| (child.clone(), border))
+        }).collect()
+    } else {
+        BTreeMap::new()
+    };
+    let outset = |child: &str| borders.get(child).copied().unwrap_or([0.; 4]);
+
     let mut sizing = nodes[id].sizing_value();
+    // Resolve hug/fill dependencies locally for this pass without mutating
+    // the node's authored Hug sizing mode.
     if sizing.width == SizeMode::Hug
         && slots.iter().any(|(c_id, _, col, _, span)| {
             nodes[c_id].sizing_value().width == SizeMode::Fill
@@ -1117,7 +1186,6 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         })
     {
         sizing.width = SizeMode::Fixed;
-        nodes.get_mut(id).unwrap().sizing = Some(sizing.clone());
     }
     if sizing.height == SizeMode::Hug
         && (l.fill_rows
@@ -1130,7 +1198,6 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
             }))
     {
         sizing.height = SizeMode::Fixed;
-        nodes.get_mut(id).unwrap().sizing = Some(sizing.clone());
     }
 
     // Resolve column widths (Fixed -> Hug -> Flex).
@@ -1143,7 +1210,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         .collect();
     for (c_id, _, col, _, span) in &slots {
         if *span == 1 && matches!(col_tracks[*col], GridTrack::Hug) {
-            col_widths[*col] = col_widths[*col].max(grid_intrinsic_extent(&nodes[c_id], 0));
+            col_widths[*col] = col_widths[*col].max(grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)));
         }
     }
     for (c_id, _, col, _, span) in &slots {
@@ -1158,7 +1225,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
             if !hug_cols.is_empty() {
                 let current: f64 = col_widths[*col..*col + *span].iter().sum::<f64>()
                     + l.gap * (*span - 1) as f64;
-                let deficit = (grid_intrinsic_extent(&nodes[c_id], 0) - current).max(0.) / hug_cols.len() as f64;
+                let deficit = (grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)) - current).max(0.) / hug_cols.len() as f64;
                 for c in hug_cols {
                     col_widths[c] += deficit;
                 }
@@ -1177,7 +1244,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
                     .filter(|&c| !matches!(col_tracks[c], GridTrack::Flex { .. }))
                     .map(|c| col_widths[c])
                     .sum();
-                let need = ((grid_intrinsic_extent(&nodes[c_id], 0) - l.gap * (*span - 1) as f64 - non_fr)
+                let need = ((grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)) - l.gap * (*span - 1) as f64 - non_fr)
                     / fr_sum)
                     .max(0.);
                 unit_fr = unit_fr.max(need);
@@ -1190,8 +1257,8 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         }
         let total_w = col_widths.iter().sum::<f64>()
             + l.gap * (cols_count - 1) as f64
-            + l.padding[1]
-            + l.padding[3];
+            + pad[1]
+            + pad[3];
         let p = nodes.get_mut(id).unwrap();
         resize(p, total_w, p.height);
     } else {
@@ -1202,8 +1269,8 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         if total_fr > 0. {
             let fixed_hug_sum: f64 = col_widths.iter().sum();
             let avail = (nodes[id].width
-                - l.padding[1]
-                - l.padding[3]
+                - pad[1]
+                - pad[3]
                 - l.gap * (cols_count - 1) as f64
                 - fixed_hug_sum)
                 .max(0.);
@@ -1218,10 +1285,11 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
     // Resolve row heights (fit horizontal children first so wrapping text measures at column width).
     for (child, _, col, _, cols) in &slots {
         let w = col_widths[*col..*col + *cols].iter().sum::<f64>() + l.gap * (*cols - 1) as f64;
+        let border = outset(child);
         let n = nodes.get_mut(child).unwrap();
-        if n.sizing_value().width == SizeMode::Fill
-        {
-            fit_axis(n, 0, w, 0.);
+        let s = n.sizing_value();
+        if s.width == SizeMode::Fill || s.align_self.unwrap_or(l.align) == Align::Stretch {
+            fit_axis(n, 0, w, border);
         }
     }
     let mut heights: Vec<f64> = row_tracks
@@ -1233,7 +1301,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         .collect();
     for (child, row, _, span, _) in &slots {
         if *span == 1 && matches!(row_tracks[*row], GridTrack::Hug) {
-            heights[*row] = heights[*row].max(grid_intrinsic_extent(&nodes[child], 1));
+            heights[*row] = heights[*row].max(grid_intrinsic_extent(&nodes[child], 1, outset(child)));
         }
     }
     for (child, row, _, span, _) in &slots {
@@ -1249,7 +1317,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
                 let current: f64 = heights[*row..*row + *span].iter().sum::<f64>()
                     + l.line_gap * (*span - 1) as f64;
                 let deficit =
-                    (grid_intrinsic_extent(&nodes[child], 1) - current).max(0.) / hug_rows.len() as f64;
+                    (grid_intrinsic_extent(&nodes[child], 1, outset(child)) - current).max(0.) / hug_rows.len() as f64;
                 for r in hug_rows {
                     heights[r] += deficit;
                 }
@@ -1268,7 +1336,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
                     .filter(|&r| !matches!(row_tracks[r], GridTrack::Flex { .. }))
                     .map(|r| heights[r])
                     .sum();
-                let need = ((grid_intrinsic_extent(&nodes[child], 1)
+                let need = ((grid_intrinsic_extent(&nodes[child], 1, outset(child))
                     - l.line_gap * (*span - 1) as f64
                     - non_fr)
                     / fr_sum)
@@ -1283,8 +1351,8 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         }
         let natural = heights.iter().sum::<f64>()
             + l.line_gap * rows.saturating_sub(1) as f64
-            + l.padding[0]
-            + l.padding[2];
+            + pad[0]
+            + pad[2];
         let p = nodes.get_mut(id).unwrap();
         resize(p, p.width, natural);
     } else {
@@ -1298,8 +1366,8 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
                 .map(|r| heights[r])
                 .sum();
             let avail_h = (nodes[id].height
-                - l.padding[0]
-                - l.padding[2]
+                - pad[0]
+                - pad[2]
                 - l.line_gap * (rows - 1) as f64
                 - non_flex_h)
                 .max(0.);
@@ -1316,20 +1384,21 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
     for (child, row, col, span, cols) in slots {
         let w = col_widths[col..col + cols].iter().sum::<f64>() + l.gap * (cols - 1) as f64;
         let h = heights[row..row + span].iter().sum::<f64>() + l.line_gap * (span - 1) as f64;
+        let border = outset(&child);
         let n = nodes.get_mut(&child).unwrap();
         let s = n.sizing_value();
-        if s.height == SizeMode::Fill {
-            fit_axis(n, 1, h, 0.);
-        }
-        let m = metrics(n, 0.);
         let align = s.align_self.unwrap_or(l.align);
+        if s.height == SizeMode::Fill || align == Align::Stretch {
+            fit_axis(n, 1, h, border);
+        }
+        let m = metrics(n, border);
         let dx = align.offset(w - m[2]);
         let dy = align.offset(h - m[3]);
         place(
             n,
-            l.padding[3] + column_offsets[col] + col as f64 * l.gap + dx,
-            l.padding[0] + row_offsets[row] + row as f64 * l.line_gap + dy,
-            0.,
+            pad[3] + column_offsets[col] + col as f64 * l.gap + dx,
+            pad[0] + row_offsets[row] + row as f64 * l.line_gap + dy,
+            border,
         );
     }
     enforce_node_layout_invariants(nodes, id, &children_before)?;
@@ -1337,12 +1406,18 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
 }
 // A fill dimension is a result of track placement. Feeding the previous
 // resolved size back into hug measurement makes spanning tracks ratchet.
-fn grid_intrinsic_extent(node: &Node, axis: usize) -> f64 {
+fn grid_intrinsic_extent(node: &Node, axis: usize, border: [f64; 4]) -> f64 {
     let sizing = node.sizing_value();
     let w = if sizing.width == SizeMode::Fill { sizing.min_width } else { node.width };
     let h = if sizing.height == SizeMode::Fill { sizing.min_height } else { node.height };
     let [a, b, c, d, _, _] = node.transform.0;
-    if axis == 0 { a.abs() * w + c.abs() * h } else { b.abs() * w + d.abs() * h }
+    let bh = border[3] + border[1];
+    let bv = border[0] + border[2];
+    if axis == 0 {
+        a.abs() * (w + bh) + c.abs() * (h + bv)
+    } else {
+        b.abs() * (w + bh) + d.abs() * (h + bv)
+    }
 }
 
 fn track_offsets(sizes: &[f64]) -> Vec<f64> {
@@ -1402,14 +1477,35 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
             cursor += 1;
         }
     }
+    let inset = if l.borders_affect_layout {
+        border_inset_sides(&nodes[id])
+    } else {
+        [0.; 4]
+    };
+    let pad = [
+        l.padding[0] + inset[0],
+        l.padding[1] + inset[1],
+        l.padding[2] + inset[2],
+        l.padding[3] + inset[3],
+    ];
+    let borders: BTreeMap<_, [f64; 4]> = if l.borders_affect_layout {
+        slots.iter().filter_map(|(child, _, _, _, _)| {
+            let border = border_outset_sides(&nodes[child]);
+            border.iter().any(|&v| v > 0.).then(|| (child.clone(), border))
+        }).collect()
+    } else {
+        BTreeMap::new()
+    };
+    let outset = |child: &str| borders.get(child).copied().unwrap_or([0.; 4]);
     let mut sizing = nodes[id].sizing_value();
+    // Resolve hug/fill dependencies locally for this pass without mutating
+    // the node's authored Hug sizing mode.
     if sizing.width == SizeMode::Hug
         && slots
             .iter()
             .any(|(id, _, _, _, _)| nodes[id].sizing_value().width == SizeMode::Fill)
     {
         sizing.width = SizeMode::Fixed;
-        nodes.get_mut(id).unwrap().sizing = Some(sizing.clone());
     }
     if sizing.height == SizeMode::Hug
         && (l.fill_rows
@@ -1418,12 +1514,11 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
                 .any(|(id, _, _, _, _)| nodes[id].sizing_value().height == SizeMode::Fill))
     {
         sizing.height = SizeMode::Fixed;
-        nodes.get_mut(id).unwrap().sizing = Some(sizing.clone());
     }
     let intrinsic_col = slots
         .iter()
         .map(|(c, _, _, _, span)| {
-            ((metrics(&nodes[c], 0.)[2] - l.gap * (*span - 1) as f64) / *span as f64).max(0.)
+            ((metrics(&nodes[c], outset(c))[2] - l.gap * (*span - 1) as f64) / *span as f64).max(0.)
         })
         .fold(0., f64::max);
     if sizing.width == SizeMode::Hug {
@@ -1432,25 +1527,26 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
             p,
             intrinsic_col * l.columns as f64
                 + l.gap * (l.columns - 1) as f64
-                + l.padding[1]
-                + l.padding[3],
+                + pad[1]
+                + pad[3],
             p.height,
         )
     }
     let cell =
-        ((nodes[id].width - l.padding[1] - l.padding[3] - l.gap * (l.columns - 1) as f64)
+        ((nodes[id].width - pad[1] - pad[3] - l.gap * (l.columns - 1) as f64)
             / l.columns as f64)
             .max(0.);
     let rows = slots.iter().map(|(_, r, _, h, _)| r + h).max().unwrap_or(0);
     let mut heights = vec![0f64; rows];
     for (child, row, _, span, cols) in &slots {
+        let border = outset(child);
         let n = nodes.get_mut(child).unwrap();
         if n.sizing_value().width == SizeMode::Fill
             || n.sizing_value().align_self.unwrap_or(l.align) == Align::Stretch
         {
-            fit_axis(n, 0, cell * *cols as f64 + l.gap * (*cols - 1) as f64, 0.)
+            fit_axis(n, 0, cell * *cols as f64 + l.gap * (*cols - 1) as f64, border)
         }
-        let need = (metrics(n, 0.)[3]
+        let need = (metrics(n, border)[3]
             - l.line_gap * (*span - 1) as f64
             - heights[*row..row + span].iter().sum::<f64>())
         .max(0.)
@@ -1461,15 +1557,15 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
     }
     let natural = heights.iter().sum::<f64>()
         + l.line_gap * rows.saturating_sub(1) as f64
-        + l.padding[0]
-        + l.padding[2];
+        + pad[0]
+        + pad[2];
     if sizing.height == SizeMode::Hug {
         let p = nodes.get_mut(id).unwrap();
         resize(p, p.width, natural)
     }
     if l.fill_rows && rows > 0 {
         let h =
-            ((nodes[id].height - l.padding[0] - l.padding[2] - l.line_gap * (rows - 1) as f64)
+            ((nodes[id].height - pad[0] - pad[2] - l.line_gap * (rows - 1) as f64)
                 / rows as f64)
                 .max(0.);
         heights.fill(h);
@@ -1484,20 +1580,21 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
     for (child, row, col, span, cols) in slots {
         let w = cell * cols as f64 + l.gap * (cols - 1) as f64;
         let h = heights[row..row + span].iter().sum::<f64>() + l.line_gap * (span - 1) as f64;
+        let border = outset(&child);
         let n = nodes.get_mut(&child).unwrap();
         let s = n.sizing_value();
         if s.height == SizeMode::Fill || s.align_self.unwrap_or(l.align) == Align::Stretch {
-            fit_axis(n, 1, h, 0.)
+            fit_axis(n, 1, h, border)
         }
-        let m = metrics(n, 0.);
+        let m = metrics(n, border);
         let align = s.align_self.unwrap_or(l.align);
         let dx = align.offset(w - m[2]);
         let dy = align.offset(h - m[3]);
         place(
             n,
-            l.padding[3] + col as f64 * (cell + l.gap) + dx,
-            l.padding[0] + row_offsets[row] + row as f64 * l.line_gap + dy,
-            0.,
+            pad[3] + col as f64 * (cell + l.gap) + dx,
+            pad[0] + row_offsets[row] + row as f64 * l.line_gap + dy,
+            border,
         );
     }
     enforce_node_layout_invariants(nodes, id, &children_before)?;
@@ -1659,11 +1756,16 @@ fn authored_sketch_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, 
 /// Frame solved for a rotated or flipped layer. Identity stays on the
 /// translation path so the common pin does not pay for a trig round trip.
 fn rigid_pin_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
-    if node.constrain_proportions || node.transform.0[..4] == [1., 0., 0., 1.] {
+    if node.transform.0[..4] == [1., 0., 0., 1.] {
         return None;
     }
     authored_sketch_frame(doc, node)
         .or_else(|| crate::sketch::geometry::frame_placement(node.transform, node.width, node.height))
+}
+
+fn is_quarter_turn(t: Transform) -> bool {
+    let [a, b, c, d, _, _] = t.0;
+    a.abs() < 1e-6 && d.abs() < 1e-6 && (b.abs() - 1.).abs() < 1e-6 && (c.abs() - 1.).abs() < 1e-6
 }
 
 fn constrain(doc: &mut Document, parent: &str) {
@@ -1680,7 +1782,7 @@ fn constrain(doc: &mut Document, parent: &str) {
         return;
     }
     let flow = p.layout.as_ref().is_some_and(|l| l.mode != Flow::None);
-    let relative_in_frame = p.kind == "frame" && !flow;
+    let parent_is_frame = p.kind == "frame";
     let use_master_source = crate::interop::sketch_responsive_instance(doc, p);
     let children = p.children.clone();
     for id in children {
@@ -1699,41 +1801,84 @@ fn constrain(doc: &mut Document, parent: &str) {
             continue;
         }
         let child_ref = &doc.nodes[&id];
+        let in_flow = flow && !child_ref.sizing_value().absolute;
+        let relative_in_frame = parent_is_frame && !in_flow;
         if child_ref.constraints.is_none()
             && !(relative_in_frame && child_ref.sizing.as_ref().is_some_and(Sizing::has_relative_sizing))
         {
             continue;
         }
-        if flow
+        if in_flow
             && let Some(c) = &child_ref.constraints
             && c.reference_width == Some(w)
             && c.reference_height == Some(h)
         {
             continue;
         }
-        let [legacy_x, legacy_y] = if flow {
+        let [legacy_x, legacy_y] = if in_flow {
             [None; 2]
         } else {
             crate::interop::sketch_resize_axes(doc, child_ref, use_master_source)
         };
-        let rigid_frame = if flow {
+        let rigid_frame = if in_flow {
             None
         } else {
             rigid_pin_frame(doc, child_ref)
         };
         let n = doc.nodes.get_mut(&id).unwrap();
         let [relative_width, relative_height] = if relative_in_frame {
-            [relative_size(n, 0, w, 0.).map(|(size, _)| size), relative_size(n, 1, h, 0.).map(|(size, _)| size)]
+            [relative_size(n, 0, w, [0.; 4]).map(|(size, _)| size), relative_size(n, 1, h, [0.; 4]).map(|(size, _)| size)]
         } else {
             [None; 2]
         };
         if let Some(mut c) = n.constraints.clone() {
-            if !flow {
+            if !in_flow {
                 let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
                 let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
-                // Rotation and flips are around the frame center. Scaling the
-                // baked translation moves the pinned edge with the whole axis.
-                if let Some((frame, rotation, flip)) = rigid_frame {
+                // A 90°/270° rotated layer maps local Y onto parent X and local X
+                // onto parent Y; solve parent constraints on the visual box so
+                // horizontal stretch/scale never stretches the perpendicular axis.
+                if is_quarter_turn(n.transform) {
+                    let [_, b, c_m, _, tx, ty] = n.transform.0;
+                    let min_x = tx + (c_m * n.height).min(0.);
+                    let min_y = ty + (b * n.width).min(0.);
+                    let visual_w = c_m.abs() * n.height;
+                    let visual_h = b.abs() * n.width;
+                    let (nx, new_visual_w) = constrained_axis(
+                        min_x, visual_w, c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
+                    );
+                    let (ny, new_visual_h) = constrained_axis(
+                        min_y, visual_h, c.reference_height.unwrap_or(h), h, vertical, legacy_y, relative_height,
+                    );
+                    let moved = (nx - min_x).abs() > 1e-6
+                        || (ny - min_y).abs() > 1e-6
+                        || (new_visual_w - visual_w).abs() > 1e-6
+                        || (new_visual_h - visual_h).abs() > 1e-6;
+                    if moved {
+                        let nw = (new_visual_h / b.abs()).max(0.01);
+                        let nh = (new_visual_w / c_m.abs()).max(0.01);
+                        resize(n, nw, nh);
+                        n.transform.0[4] = nx - (c_m * n.height).min(0.);
+                        n.transform.0[5] = ny - (b * n.width).min(0.);
+                        if n.bindings.contains_key("sketchSourceTransform")
+                            && let Some((frame, rotation, flip)) =
+                                crate::sketch::geometry::frame_placement(n.transform, n.width, n.height)
+                        {
+                            n.bindings.insert(
+                                "sketchSourceTransform".into(),
+                                serde_json::json!({
+                                    "frame": frame,
+                                    "rotation": rotation,
+                                    "flip": flip,
+                                    "matrix": n.transform.0,
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                } else if let Some((frame, rotation, flip)) = rigid_frame {
+                    // Rotation and flips are around the frame center. Scaling the
+                    // baked translation moves the pinned edge with the whole axis.
                     let (x, nw) = constrained_axis(
                         frame[0], frame[2], c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
                     );
@@ -2300,7 +2445,7 @@ mod wrap_tests {
 
     fn place_of(doc: &Document, id: &str) -> (f64, f64) {
         // Placed origin lives in the transform's translation column.
-        let m = metrics(&doc.nodes[id], 0.);
+        let m = metrics(&doc.nodes[id], [0.; 4]);
         (
             doc.nodes[id].transform.0[4] + m[0],
             doc.nodes[id].transform.0[5] + m[1],
@@ -2675,7 +2820,9 @@ mod grid_tests {
             resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
             assert_eq!(grid_tracks(&doc, "f").unwrap().1, vec![54., 46.]);
             assert_eq!(doc.nodes["c0"].height, 54.);
-            assert_eq!((doc.nodes["c1"].width, doc.nodes["c1"].height), (20., 100.));
+            // Align::Stretch stretches c1 across its 200-wide column track while keeping
+            // its spanned Hug row height intrinsic at 100 across repeated resolves.
+            assert_eq!((doc.nodes["c1"].width, doc.nodes["c1"].height), (200., 100.));
         }
     }
 

@@ -15,17 +15,67 @@ function pngBytes(value, nativeImage) {
   if(image.isEmpty()||image.getSize().width!==width||image.getSize().height!==height)throw new Error('Invalid clipboard PNG pixels')
   return bytes
 }
-export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage, value, maxBytes) {
-  if(Object.values(value).some(v=>typeof v!=='string'))throw new Error('Invalid clipboard content')
-  if(Object.values(value).reduce((n,v)=>n+Buffer.byteLength(v),0)>maxBytes)throw fail()
-  const types={'text/plain':value.text||''}
-  if(value.forma)types[FORMA]=value.forma
-  else if(value.svg){types['image/svg+xml']=value.svg;types['text/html']=value.svg}
-  if(value.image){
-    const bytes=pngBytes(value.image,nativeImage)
-    types[PNG]=new Blob([bytes],{type:'image/png'})
-    types['image/png']=new Blob([bytes],{type:'image/png'})
+const FIGMA_BUFFER_RE = /(?:<!--|&lt;!--)\(figma\)([A-Za-z0-9+/=\s]+?)(?:\(\/figma\))?(?:-->|--&gt;)/
+const FIGMA_META_RE = /(?:<!--|&lt;!--)\(figmeta\)([A-Za-z0-9+/=\s]+?)(?:\(\/figmeta\))?(?:-->|--&gt;)/
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const RASTER_MIMES = ['image/png', 'image/jpeg', 'image/webp']
+
+function extractFigmaClipboard(html) {
+  const bufferMatch = FIGMA_BUFFER_RE.exec(html)
+  if (!bufferMatch) return null
+  const figma = bufferMatch[1].replace(/\s+/g, '')
+  if (!figma || figma.length % 4 === 1 || !BASE64_RE.test(figma)) return null
+  const metaMatch = FIGMA_META_RE.exec(html)
+  const figmaMeta = metaMatch?.[1].replace(/\s+/g, '')
+  return figmaMeta && figmaMeta.length % 4 !== 1 && BASE64_RE.test(figmaMeta)
+    ? { figma, figmaMeta }
+    : { figma }
+}
+
+function extractInlineSvg(html) {
+  const tokens = /<!--|<\/?svg(?=[ \t\n\f\r/>])/gi
+  let start = -1, depth = 0
+  for (let match; (match = tokens.exec(html));) {
+    if (match[0] === '<!--') {
+      const close = html.indexOf('-->', tokens.lastIndex)
+      if (close === -1) return null
+      tokens.lastIndex = close + 3
+      continue
+    }
+    const closing = match[0][1] === '/'
+    if (closing && !depth) continue
+    if (start === -1) start = match.index
+    let end = tokens.lastIndex, quote = ''
+    for (; end < html.length; end++) {
+      const ch = html[end]
+      if (quote) {
+        if (ch === quote) quote = ''
+      } else if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '>') break
+    }
+    if (end === html.length) return null
+    tokens.lastIndex = end + 1
+    if (closing) depth--
+    else if (html[end - 1] !== '/') depth++
+    if (!depth) return html.slice(start, end + 1)
   }
+  return null
+}
+
+export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage, value, maxBytes) {
+  const entries = Object.values(value)
+  if (!entries.length || entries.some(v => typeof v !== 'string')) throw new Error('Invalid clipboard content')
+  if (entries.reduce((n, v) => n + Buffer.byteLength(v), 0) > maxBytes) throw fail()
+  const types = {}
+  if (value.text !== undefined) types['text/plain'] = value.text
+  if (value.forma) types[FORMA] = value.forma
+  else if (value.svg) { types['image/svg+xml'] = value.svg; types['text/html'] = value.svg }
+  if (value.image) {
+    const bytes = pngBytes(value.image, nativeImage)
+    types[PNG] = new Blob([bytes], { type: 'image/png' })
+    types['image/png'] = new Blob([bytes], { type: 'image/png' })
+  }
+  if (!Object.keys(types).length) throw new Error('Invalid clipboard content')
   await clipboard.write([new ClipboardItem(types)])
 }
 export async function readDesignClipboard(clipboard,maxBytes) {
@@ -49,17 +99,26 @@ export async function readDesignClipboard(clipboard,maxBytes) {
       return {image:'data:image/png;base64,'+bytes.toString('base64'),pngScale:2}
     }
     if(item.types.includes('image/svg+xml'))return{svg:await text('image/svg+xml')}
-    if(item.types.includes('image/png')){
-      const bytes=Buffer.from(await(await read('image/png')).arrayBuffer())
-      if(bytes.length>24*1024*1024)throw fail()
-      return {image:'data:image/png;base64,'+bytes.toString('base64')}
-    }
-    // Legacy Forma HTML is a bounded data carrier, never rendered as HTML UI.
+    // Bounded HTML data carrier (Forma nodes, Figma clipboard, inline SVG, legacy PNG); never rendered as HTML UI.
+    let htmlPng
     if(item.types.includes('text/html')){
-      const html=await text('text/html'),graph=/data-forma-nodes=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1],png=/data-forma-png=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
+      const html=await text('text/html')
+      const graph=/data-forma-nodes=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
       if(graph)return{forma:Buffer.from(graph,'base64').toString('utf8')}
-      if(png)return{image:'data:image/png;base64,'+png}
+      const figma=extractFigmaClipboard(html)
+      if(figma)return figma
+      const inlineSvg=extractInlineSvg(html)
+      if(inlineSvg)return{svg:inlineSvg}
+      htmlPng=/data-forma-png=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
     }
+    for(const mime of RASTER_MIMES){
+      if(item.types.includes(mime)){
+        const bytes=Buffer.from(await(await read(mime)).arrayBuffer())
+        if(bytes.length>24*1024*1024)throw fail()
+        return {image:`data:${mime};base64,`+bytes.toString('base64')}
+      }
+    }
+    if(htmlPng)return{image:'data:image/png;base64,'+htmlPng}
     if(item.types.includes('text/plain'))return{text:await text('text/plain')}
   }
   return {}

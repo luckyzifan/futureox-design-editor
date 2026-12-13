@@ -544,6 +544,17 @@ pub(crate) fn gradient_paint(
                     x - dx - cross_x,
                     y - dy - cross_y,
                 ])
+            } else if kind == "angular" {
+                // Sketch `from` is the sweep center, `to` lies on the 0-angle ray.
+                // Paint's angular sweep is centered at (0.5, 0.5) starting along +x.
+                Transform([
+                    2. * dx,
+                    2. * dy,
+                    -2. * dy,
+                    2. * dx,
+                    x - dx + dy,
+                    y - dy - dx,
+                ])
             } else {
                 Transform([dx, dy, -dy, dx, x + dy * 0.5, y - dx * 0.5])
             });

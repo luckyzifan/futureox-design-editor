@@ -1,5 +1,6 @@
 import { font_faces_json } from './generated/design-kernel/design_kernel'
 import type { DesignDocument } from './model'
+import { base64ToBytes } from './shared/encoding'
 import { svgFontFaceCss, type SvgFaceMetrics } from './svg-font-face'
 
 export const EMBEDDED_FONT_WARNING = 'Caller-authorized local fonts are embedded whole, without subsetting. OS/2 flags are checked but do not establish a legal license. Hosts may ignore SVG embedded fonts; unavailable default/fallback fonts and shaping differences can still change appearance. Outlines remain the visual-fidelity default.'
@@ -7,9 +8,9 @@ export const SVG_FONT_BYTES = 4 * 1024 * 1024
 export function inspectSvgFont(data: string, index = 0, maxBytes = SVG_FONT_BYTES) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 24 * 1024 * 1024) throw new Error('Invalid SVG font byte budget')
   if (typeof data !== 'string' || !data.length || data.length > Math.ceil(maxBytes / 3) * 4 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error('SVG font exceeds its byte budget or has invalid base64')
-  const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
+  const bytes = base64ToBytes(data)
   if (bytes.length > maxBytes) throw new Error('SVG embedded fonts exceed their byte budget')
-  const view = new DataView(bytes.buffer)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const u16 = (at: number) => { if (at < 0 || at + 2 > bytes.length) throw new Error('Truncated SVG font'); return view.getUint16(at) }
   const u32 = (at: number) => { if (at < 0 || at + 4 > bytes.length) throw new Error('Truncated SVG font'); return view.getUint32(at) }
   const signature = u32(0)

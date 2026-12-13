@@ -12,7 +12,7 @@ import { nudgePreference } from './nudge-preference'
 import { selectionMetric } from './selection-properties'
 import { hasPendingEdits } from './pending-edits'
 import { Editor } from './engine'
-import { blank, node, uid, type DesignNode } from './model'
+import { blank, defaultLayout, defaultSizing, node, uid, type DesignNode } from './model'
 import { interfacePreference } from './interface-preference'
 
 vi.mock('./kernel/Surface', async () => {
@@ -220,4 +220,30 @@ test('Cmd+A selects entered siblings, and bracket keys reorder inside the parent
   expect(editor.state.doc.nodes[frame.id].children).toEqual([b.id, a.id])
   await act(async () => key('[', { code: 'BracketLeft' }))
   expect(editor.state.doc.nodes[frame.id].children).toEqual([a.id, b.id])
+})
+
+test('#2639 Figma mode arrow keys reorder Auto Layout flow children while absolute children still nudge', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const frame = node('frame', 0, 0, 300, 100)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 10, padding: [10, 10, 10, 10] }
+  const a = node('rectangle', 0, 0, 40, 40)
+  const b = node('rectangle', 0, 0, 40, 40)
+  const abs = node('rectangle', 20, 20, 30, 30)
+  abs.sizing = { ...defaultSizing(), absolute: true }
+  frame.children = [a.id, b.id, abs.id]
+  await render([frame, a, b, abs], [frame.id])
+
+  // Flow child reorders on ArrowRight / ArrowLeft in Figma mode
+  await act(async () => editor.select([a.id]))
+  await act(async () => { key('ArrowRight'); key('ArrowRight', {}, 'keyup') })
+  expect(editor.state.doc.nodes[frame.id].children).toEqual([b.id, a.id, abs.id])
+  await act(async () => { key('ArrowLeft'); key('ArrowLeft', {}, 'keyup') })
+  expect(editor.state.doc.nodes[frame.id].children).toEqual([a.id, b.id, abs.id])
+
+  // Absolute child still nudges instead of reordering
+  const beforeAbsX = editor.state.doc.nodes[abs.id].transform[4]
+  await act(async () => editor.select([abs.id]))
+  await act(async () => { key('ArrowRight'); key('ArrowRight', {}, 'keyup') })
+  expect(editor.state.doc.nodes[frame.id].children).toEqual([a.id, b.id, abs.id])
+  expect(editor.state.doc.nodes[abs.id].transform[4]).toBe(beforeAbsX + 1)
 })

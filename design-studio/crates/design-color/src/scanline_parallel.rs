@@ -5,7 +5,9 @@
 //! Native helpers are reused across frames without moving the caller to the pool.
 use std::cell::Cell;
 
+#[cfg(not(target_arch = "wasm32"))]
 const MIN_ROWS: u32 = 32;
+#[cfg(not(target_arch = "wasm32"))]
 const MIN_PIXELS: u64 = 262_144;
 
 std::thread_local! {

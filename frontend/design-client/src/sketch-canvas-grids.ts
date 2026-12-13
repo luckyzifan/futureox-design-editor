@@ -148,10 +148,11 @@ export function bindSketchGridDialog(editor: Editor, open: (request: SketchGridD
 }
 export function requestSketchGridDialog(editor: Editor, kind: SketchGridKind) {
   const open = openers.get(editor)
-  if (!open || typeof document === 'undefined') return false
+  if (!open) return false
   const target = sketchGridTarget(editor)
   if (!target) return false
-  const active = document.activeElement
-  open({ kind, target, opener: active instanceof HTMLElement && active !== document.body ? active : null })
+  const active = typeof document === 'undefined' ? null : document.activeElement
+  const opener = typeof HTMLElement !== 'undefined' && active instanceof HTMLElement && active !== document.body ? active : null
+  open({ kind, target, opener })
   return true
 }

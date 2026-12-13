@@ -4,8 +4,6 @@ use super::super::geo::*;
 use super::super::line::*;
 use super::super::consts::*;
 
-use std::f64;
-
 const SMALL_DIVISOR: f64 = 0.0000001;
 
 // See also "A Geometrical Characterization of Parametric Curves"

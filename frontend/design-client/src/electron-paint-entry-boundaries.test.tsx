@@ -114,15 +114,22 @@ test('P07 actual mixed stroke fields use each inherited scale, retain opacity is
   await type(field('描边 1粗细'),'invalid');await key(field('描边 1粗细'),'Escape');expect(editor.state.doc).toEqual(after)
   await act(async()=>editor.undo());expect(editor.state.doc).toEqual(alpha);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(widths);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);await act(async()=>{editor.redo();editor.redo();editor.redo()});expect(editor.state.doc).toEqual(after)
 })
-test('P08 actual multi stack controls preserve short lists and reject 16-limit addition atomically',async()=>{
+test('P08 actual multi stack controls add to under-limit layers without aborting and reject when all layers are at 16',async()=>{
   const a=node('rectangle'),b=node('rectangle');a.fills=Array.from({length:16},(_,i)=>paint(i%2?'#112233':'#445566'));b.fills=[paint('#abcdef')]
-  // Short list is first: its tentative push must be rolled back when the later full list rejects.
+  // Adding fills updates the under-limit layer while leaving the 16-item layer intact.
   start([b,a]);await render('fills');const before=editor.state.doc
-  await click(button('批量添加填充'));expect(editor.state.message).toContain('每层最多支持 16 项样式');expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
+  await click(button('批量添加填充'));expect(editor.state.doc.nodes[b.id].fills).toHaveLength(2);expect(editor.state.doc.nodes[a.id].fills).toHaveLength(16)
+  await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
   await click(button('隐藏填充 2'));const hidden=editor.state.doc;expect(hidden.nodes[a.id].fills[1].visible).toBe(false);expect(hidden.nodes[b.id]).toEqual(before.nodes[b.id])
   await click(button('下移填充 2'));const moved=editor.state.doc;expect(moved.nodes[a.id].fills[2].id).toBe(a.fills[1].id);expect(moved.nodes[b.id]).toEqual(before.nodes[b.id])
   await click(button('删除填充 2'));expect(editor.state.doc.nodes[a.id].fills).toHaveLength(15);expect(editor.state.doc.nodes[b.id]).toEqual(before.nodes[b.id])
   await act(async()=>editor.undo());expect(editor.state.doc).toEqual(moved);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(hidden);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before)
+  // When every eligible layer is already at the 16-item cap, reject without mutating.
+  const c=node('rectangle'),d=node('rectangle')
+  c.fills=Array.from({length:16},(_,i)=>paint(i%2?'#112233':'#445566'))
+  d.fills=Array.from({length:16},(_,i)=>paint(i%2?'#445566':'#112233'))
+  start([c,d]);await render('fills');const fullBefore=editor.state.doc
+  await click(button('批量添加填充'));expect(editor.state.message).toContain('每层最多支持 16 项样式');expect(editor.state.doc).toEqual(fullBefore);expect(editor.canUndo).toBe(false)
 })
 test('P10 explicitly selected locked and hidden property targets retain flags and isolate sibling paints',async()=>{
   // Internal explicit-property policy, not a statement about Figma canvas hit eligibility.

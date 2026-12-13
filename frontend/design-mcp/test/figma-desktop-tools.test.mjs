@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FIGMA_EXTENSION_TOOLS, FigmaFacade } from '../src/figma-facade.mjs'
+import { FIGMA_EXTENSION_TOOLS, FigmaFacade, spokenNodeId } from '../src/figma-facade.mjs'
 import {
   FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_TOOL_SPECS, FIGMA_DESKTOP_WRITE_TOOLS, isFigmaCloudNodeId,
 } from '../src/figma-desktop-tools.mjs'
@@ -50,6 +50,11 @@ test('desktop/Dev Mode names are advertised in read and write catalogs', () => {
   assert.equal(read.find(tool => tool.name === 'get_motion_context').annotations.readOnlyHint, true)
   assert.equal(write.find(tool => tool.name === 'add_code_connect_map').annotations.readOnlyHint, false)
   assert.equal(write.find(tool => tool.name === 'send_code_connect_mappings').annotations.readOnlyHint, false)
+  for (const spec of FIGMA_DESKTOP_TOOL_SPECS) {
+    for (const key of spec.required) {
+      assert.ok(spec.properties[key], `${spec.name} requires undeclared property ${key}`)
+    }
+  }
 })
 
 test('extension tools stay listed and labeled by default, and only tools/list changes in strict mode', async () => {
@@ -126,20 +131,21 @@ test('get_motion_context reads authored local clips and emits keyframes plus CSS
 test('get_motion_context reports empty motion honestly and validates its Figma-shaped arguments', async () => {
   const { api, calls } = facade({
     'node.get': () => ({ node: { id: 'node-1' } }),
+    'node.find': () => ({ nodes: [{ id: 'node-1' }], nextCursor: null }),
     'animation.list': () => ({ clips: [] }),
     'prototype.get': () => ({ interactions: {} }),
   })
   const empty = ok(await api.callTool('get_motion_context', { nodeId: 'node-1', fileKey: 'figma-file' }, {}))
   assert.deepEqual(empty.result.clips, [])
   assert.match(empty.result.modelText, /No authored animation tracks/)
-  const cloud = await api.callTool('get_motion_context', { nodeId: '1:2', fileKey: 'figma-file' }, {})
-  assert.equal(cloud.error.code, 'unsupported_figma_node_id')
+  assert.ok(calls.every(call => call.method !== 'node.find'))
+  const missingFigmaId = await api.callTool('get_motion_context', { nodeId: '1:2', fileKey: 'figma-file' }, {})
+  assert.equal(missingFigmaId.error.code, 'not_found')
   assert.equal((await api.callTool('get_motion_context', { nodeId: 'node-1' }, {})).error.code, 'invalid_params')
   assert.equal((await api.callTool('get_motion_context', { nodeId: 'node-1', fileKey: 'k', recursive: 'yes' }, {})).error.code, 'invalid_params')
   assert.equal((await api.callTool('get_motion_context', { nodeId: 'node-1', fileKey: 'k', cursor: 'x' }, {})).error.code, 'invalid_params')
   assert.equal(isFigmaCloudNodeId('1:2'), true)
   assert.equal(isFigmaCloudNodeId('node-1'), false)
-  assert.ok(calls.every(call => call.method !== 'node.find'))
 })
 
 test('get_motion_context returns a typed boundary when no motion API is exposed', async () => {
@@ -238,7 +244,10 @@ test('Code Connect reports the typed boundary when no local mapping exists', asy
 
 test('Code Connect writes enforce conflicts, replacement, revision, and idempotent mutation ids', async () => {
   const nodes = { 'comp-2': component('comp-2'), 'comp-3': component('comp-3') }
-  const { api, calls, setRevision } = facade({ 'node.get': request => ({ node: nodes[request.params.id] }) })
+  const { api, calls, setRevision } = facade({
+    'node.get': request => ({ node: nodes[request.params.id] }),
+    'node.find': () => ({ nodes: Object.values(nodes), nextCursor: null }),
+  })
   const base = { nodeId: 'comp-2', fileKey: 'figma-file', source: 'src/A.tsx', componentName: 'A', label: 'React' }
   const first = ok(await api.callTool('add_code_connect_map', { ...base, mutationId: 'add-1' }, {}))
   assert.equal(first.result.stored, true)
@@ -281,7 +290,13 @@ test('Code Connect writes enforce conflicts, replacement, revision, and idempote
   }, {})
   assert.equal(missing.error.code, 'not_found')
   assert.equal((await api.callTool('send_code_connect_mappings', { fileKey: 'figma-file', mappings: [] }, {})).error.code, 'invalid_params')
-  assert.equal((await api.callTool('add_code_connect_map', { ...base, nodeId: '1:2' }, {})).error.code, 'unsupported_figma_node_id')
+  assert.equal((await api.callTool('add_code_connect_map', { ...base, nodeId: '1:2' }, {})).error.code, 'not_found')
+  // Omitting Schema-required fileKey must fail closed before any Design API call.
+  const { fileKey: _omittedKey, ...withoutFileKey } = base
+  calls.length = 0
+  assert.equal((await api.callTool('add_code_connect_map', withoutFileKey, {})).error.code, 'invalid_params')
+  assert.equal((await api.callTool('send_code_connect_mappings', { mappings: [{ nodeId: 'comp-3', source: 'src/C.tsx', componentName: 'C', label: 'React' }] }, {})).error.code, 'invalid_params')
+  assert.deepEqual(calls, [])
 })
 
 test('Code Connect writes are rejected before the Design API in a read-only session', async () => {
@@ -323,4 +338,92 @@ test('every desktop tool asserts the transport sessionId before dispatch', async
     const accepted = await api.callTool(name, { ...args, sessionId: 'grant-1' }, {})
     assert.notEqual(accepted.error?.code, 'invalid_local_session', name)
   }
+})
+
+test('desktop tools resolve get_metadata session:local and hyphen nodeIds (#2634)', async () => {
+  const pages = [{ id: 'page-uuid-1', name: 'Page 1' }]
+  const nodes = {
+    '12:34': component('12:34', 'HeroButton'),
+    'comp-uuid-9': component('comp-uuid-9', 'Card'),
+    'inst-uuid-9': instance('inst-uuid-9', 'comp-uuid-9'),
+  }
+  const spokenCard = spokenNodeId('comp-uuid-9', pages)
+  const spokenInst = spokenNodeId('inst-uuid-9', pages)
+  const clip = {
+    id: 'clip-12', name: 'Hero Motion', pageId: 'page-uuid-1', durationMs: 500, delayMs: 0, repeat: 'once',
+    tracks: [
+      { nodeId: '12:34', keyframes: [{ timeMs: 0, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 0, 0], opacity: 1 } }] },
+      { nodeId: 'comp-uuid-9', keyframes: [{ timeMs: 0, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 10, 0], opacity: 0.8 } }] },
+    ],
+  }
+  const { api } = facade({
+    'page.list': () => ({ pages }),
+    'node.find': () => ({ nodes: Object.values(nodes), nextCursor: null }),
+    'node.get': request => ({ node: nodes[request.params.id] }),
+    'animation.list': () => ({ clips: [{ id: 'clip-12', name: 'Hero Motion', pageId: 'page-uuid-1', durationMs: 500, delayMs: 0, repeat: 'once' }] }),
+    'animation.get': () => clip,
+    'prototype.get': () => ({ startNode: '12:34', interactions: { '12:34': [{ trigger: 'click' }] } }),
+  }, { methods: [...METHODS, 'page.list'] })
+
+  // Native session:local and URL-hyphenated nodeId from get_metadata work in get_motion_context
+  const motionColon = ok(await api.callTool('get_motion_context', { nodeId: '12:34', fileKey: 'figma-file' }, {}))
+  assert.deepEqual(motionColon.result.clips[0].tracks.map(t => t.nodeId), ['12:34'])
+  const motionHyphen = ok(await api.callTool('get_motion_context', { nodeId: '12-34', fileKey: 'figma-file' }, {}))
+  assert.deepEqual(motionHyphen.result.clips[0].tracks.map(t => t.nodeId), ['12:34'])
+  const motionSynthetic = ok(await api.callTool('get_motion_context', { nodeId: spokenCard, fileKey: 'figma-file' }, {}))
+  assert.deepEqual(motionSynthetic.result.clips[0].tracks.map(t => t.nodeId), ['comp-uuid-9'])
+
+  // add_code_connect_map, get_code_connect_map, get_code_connect_suggestions, and send_code_connect_mappings accept both native and synthetic get_metadata IDs
+  const addColon = ok(await api.callTool('add_code_connect_map', {
+    nodeId: '12:34', fileKey: 'figma-file', source: 'src/HeroButton.tsx', componentName: 'HeroButton', label: 'React',
+  }, {}))
+  assert.equal(addColon.result.mapping.nodeId, '12:34')
+  const addSynthetic = ok(await api.callTool('add_code_connect_map', {
+    nodeId: spokenCard.replace(':', '-'), fileKey: 'figma-file', source: 'src/Card.tsx', componentName: 'Card', label: 'React',
+  }, {}))
+  assert.equal(addSynthetic.result.mapping.nodeId, 'comp-uuid-9')
+
+  const readByInstanceSpoken = ok(await api.callTool('get_code_connect_map', { nodeId: spokenInst }, {}))
+  assert.equal(readByInstanceSpoken.result.mappings[0].componentId, 'comp-uuid-9')
+  assert.equal(readByInstanceSpoken.result.mappings[0].source, 'src/Card.tsx')
+
+  const suggestionsSpoken = ok(await api.callTool('get_code_connect_suggestions', { nodeId: spokenCard }, {}))
+  assert.equal(suggestionsSpoken.result.suggestions[0].status, 'suggested')
+
+  const confirmed = ok(await api.callTool('send_code_connect_mappings', {
+    fileKey: 'figma-file',
+    mappings: [
+      { nodeId: '12-34', source: 'src/HeroButton.tsx', componentName: 'HeroButton', label: 'React' },
+      { nodeId: spokenCard, source: 'src/Card.tsx', componentName: 'Card', label: 'React' },
+    ],
+  }, {}))
+  assert.equal(confirmed.result.confirmed, 2)
+})
+
+test('Code Connect state is isolated per facade and per session, and cleared on close (#2634)', async () => {
+  const nodes = { 'comp-iso': component('comp-iso', 'Isolated') }
+  const handlers = { 'node.get': request => ({ node: nodes[request.params.id] }) }
+  const first = facade(handlers)
+  const second = facade(handlers)
+
+  ok(await first.api.callTool('add_code_connect_map', {
+    nodeId: 'comp-iso', fileKey: 'figma-file', source: 'src/Isolated.tsx', componentName: 'Isolated', label: 'React',
+  }, { localSessionId: 'session-a' }))
+
+  // Same facade, same session sees the mapping
+  assert.equal((await first.api.callTool('get_code_connect_map', { nodeId: 'comp-iso' }, { localSessionId: 'session-a' })).ok, true)
+  // Same facade, different session does NOT see session-a's mapping
+  assert.equal((await first.api.callTool('get_code_connect_map', { nodeId: 'comp-iso' }, { localSessionId: 'session-b' })).error.code, 'unsupported_remote_capability')
+  // Different facade instance for the same documentId does NOT see first's mapping
+  assert.equal((await second.api.callTool('get_code_connect_map', { nodeId: 'comp-iso' }, { localSessionId: 'session-a' })).error.code, 'unsupported_remote_capability')
+
+  // Clearing session state or closing the facade removes mappings cleanly
+  first.api.clearSessionState('session-a')
+  assert.equal((await first.api.callTool('get_code_connect_map', { nodeId: 'comp-iso' }, { localSessionId: 'session-a' })).error.code, 'unsupported_remote_capability')
+
+  ok(await first.api.callTool('add_code_connect_map', {
+    nodeId: 'comp-iso', fileKey: 'figma-file', source: 'src/Isolated.tsx', componentName: 'Isolated', label: 'React',
+  }, { localSessionId: 'session-a' }))
+  await first.api.close()
+  assert.equal((await first.api.callTool('get_code_connect_map', { nodeId: 'comp-iso' }, { localSessionId: 'session-a' })).error.code, 'unsupported_remote_capability')
 })

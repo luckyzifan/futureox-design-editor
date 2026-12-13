@@ -8,6 +8,7 @@ import { automationScopeLabel, automationText } from './automation-interface-mes
 import { createEditorDesignAutomation } from './automation'
 import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDesignSvg } from './automation/export'
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
+import { base64ToBytes, bytesToBase64 } from './shared/encoding'
 
 function download(name: string, bytes: BlobPart, type: string) {
   const url = URL.createObjectURL(new Blob([bytes], { type }))
@@ -24,7 +25,7 @@ export function codeExportZip(result: ReturnType<typeof exportDesignCode>): Uint
     if (!/^assets\/[a-zA-Z0-9._-]+$/.test(asset.path)) throw new Error('Invalid asset output path')
     const base64 = asset.dataUrl.split(',')[1]
     if (!base64) throw new Error('Invalid embedded asset')
-    files[asset.path] = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+    files[asset.path] = base64ToBytes(base64)
   }
   return zipSync(files)
 }
@@ -192,16 +193,16 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
             </select>
           </label>
           <div className="automation-copy-bar">
-            <button type="button" onClick={()=>void task(async()=>{const r=api.execute({method:'document.export',params:{format:'fd'}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;encoding?:string;filename?:string;mimeType?:string};if(out.encoding!=='base64')throw new Error(text.fdNotReady);const bytes=Uint8Array.from(atob(out.base64),c=>c.charCodeAt(0));await publishProduct('fd',out.filename??'design.fd',bytes)})}>{text.exportFd}</button>
-            <button type="button" onClick={()=>void task(()=>{const r=api.execute({method:'sketch.export',params:{}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;filename:string;mimeType:string;warnings:unknown[];lossless:boolean};const bytes=Uint8Array.from(atob(out.base64),c=>c.charCodeAt(0));download(out.filename,bytes,out.mimeType);setResult(JSON.stringify({lossless:out.lossless,warnings:out.warnings},null,2))})}>{text.exportSketch}</button>
-            <button type="button" onClick={()=>void task(()=>{const out=exportDesignSvg(editor.state.doc,{pageId:editor.state.page,maxNodes:500});download(out.filename,out.content ?? Uint8Array.from(atob(out.base64!), c => c.charCodeAt(0)),out.mimeType);setResult(JSON.stringify(out.warnings,null,2))})}>{text.exportSvg}</button>
+            <button type="button" onClick={()=>void task(async()=>{const r=api.execute({method:'document.export',params:{format:'fd'}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;encoding?:string;filename?:string;mimeType?:string};if(out.encoding!=='base64')throw new Error(text.fdNotReady);const bytes=base64ToBytes(out.base64);await publishProduct('fd',out.filename??'design.fd',bytes)})}>{text.exportFd}</button>
+            <button type="button" onClick={()=>void task(()=>{const r=api.execute({method:'sketch.export',params:{}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;filename:string;mimeType:string;warnings:unknown[];lossless:boolean};const bytes=base64ToBytes(out.base64);download(out.filename,bytes,out.mimeType);setResult(JSON.stringify({lossless:out.lossless,warnings:out.warnings},null,2))})}>{text.exportSketch}</button>
+            <button type="button" onClick={()=>void task(()=>{const out=exportDesignSvg(editor.state.doc,{pageId:editor.state.page,maxNodes:500});download(out.filename,out.content ?? base64ToBytes(out.base64!),out.mimeType);setResult(JSON.stringify(out.warnings,null,2))})}>{text.exportSvg}</button>
             <button type="button" onClick={()=>void task(()=>exportHtml(false))}>{text.exportHtml}</button>
             <button type="button" onClick={()=>void task(()=>exportHtml(true))}>{text.previewHtml}</button>
             <button type="button" onClick={()=>void task(saveNative)}>{text.exportJson}</button>
           </div>
           <label className="dialog-field">
             <span>{text.importLabel}</span>
-            <input type="file" accept=".fd,.sketch,.json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(!file)return;const revision=editor.state.version,session=editor.sessionGeneration;void task(async signal=>{const limit=Math.max(24*1024*1024,documentCapacity().documentBytes);if(file.size>limit)throw new Error(text.importTooLarge);const isFd=file.name.toLowerCase().endsWith('.fd'),isSketch=file.name.toLowerCase().endsWith('.sketch');let content:string;if(isFd||isSketch){const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));content=btoa(binary)}else content=await file.text();if(signal.aborted||!mounted.current||revision!==editor.state.version||session!==editor.sessionGeneration)throw new Error(text.importCancelled);if(isSketch)execute('sketch.import',{base64:content,name:file.name.slice(0,200),pageId:editor.state.page});else execute('document.import',{format:isFd?'fd':'native-json',...(isFd?{base64:content}:{content}),pageId:editor.state.page})})}}/>
+            <input type="file" accept=".fd,.sketch,.json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(!file)return;const revision=editor.state.version,session=editor.sessionGeneration;void task(async signal=>{const limit=Math.max(24*1024*1024,documentCapacity().documentBytes);if(file.size>limit)throw new Error(text.importTooLarge);const isFd=file.name.toLowerCase().endsWith('.fd'),isSketch=file.name.toLowerCase().endsWith('.sketch');const content=isFd||isSketch?bytesToBase64(new Uint8Array(await file.arrayBuffer())):await file.text();if(signal.aborted||!mounted.current||revision!==editor.state.version||session!==editor.sessionGeneration)throw new Error(text.importCancelled);if(isSketch)execute('sketch.import',{base64:content,name:file.name.slice(0,200),pageId:editor.state.page});else execute('document.import',{format:isFd?'fd':'native-json',...(isFd?{base64:content}:{content}),pageId:editor.state.page})})}}/>
           </label>
         </fieldset>
 

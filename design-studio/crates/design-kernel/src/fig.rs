@@ -1019,8 +1019,8 @@ impl FigImporter {
                         });
                     }
                 }
-                // FIG's linear transform maps node UV into gradient space.
-                // Paint stores gradient space → node UV, so invert once.
+                // FIG's gradient transform maps node UV into gradient space.
+                // Paint stores gradient space → node UV, so invert once for all gradient kinds.
                 if let Some(matrix) = p.get("transform") {
                     let transform = Transform([
                         f64_of(Some(matrix), "m00"),
@@ -1030,16 +1030,13 @@ impl FigImporter {
                         f64_of(Some(matrix), "m02"),
                         f64_of(Some(matrix), "m12"),
                     ]);
-                    paint.transform = if kind == "GRADIENT_LINEAR" {
-                        match transform.inverse() {
-                            Ok(value) => Some(value),
-                            Err(_) => {
-                                untranslated.push("singular linear gradient transform".into());
-                                return None;
-                            }
+                    paint.transform = match transform.inverse() {
+                        Ok(value) => Some(value),
+                        Err(_) => {
+                            untranslated
+                                .push(format!("singular {} gradient transform", paint.kind));
+                            return None;
                         }
-                    } else {
-                        Some(transform)
                     };
                 }
                 paint
@@ -1293,6 +1290,9 @@ impl FigImporter {
             node.mask_type = Some("luminance".into());
         } else if let Some(mt) = str_of(change, "maskType").filter(|mt| *mt != "ALPHA") {
             untranslated.push(format!("maskType={mt}"));
+        }
+        if matches!(kind, "frame" | "section") && change.get("guides").is_some() {
+            node.guides = document::page_guides(change, &id)?.into();
         }
         if kind == "frame" {
             node.clip = bool_of(change, "frameMaskDisabled").map_or_else(

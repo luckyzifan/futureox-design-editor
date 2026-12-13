@@ -5,6 +5,7 @@ import { emptySystem } from './design-system'
 import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
 import { paint, uid, type DesignDocument, type DesignNode } from './model'
+import { bytesToBase64 } from './shared/encoding'
 
 export type SketchDataKind = 'text' | 'json' | 'images'
 export type SketchDataOrder = 'sequential' | 'random'
@@ -71,14 +72,6 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
   return out
 }
 
-function toBase64(bytes: Uint8Array): string {
-  let bin = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  }
-  return btoa(bin)
-}
-
 /** Generate a valid 8x8 two-tone avatar PNG data URL completely offline without Canvas/network. */
 export function makeSolidAvatarPngDataUrl(primary: [number, number, number], accent: [number, number, number]): string {
   const w = 8
@@ -127,7 +120,7 @@ export function makeSolidAvatarPngDataUrl(primary: [number, number, number], acc
   png.set(c1, sig.length)
   png.set(c2, sig.length + c1.length)
   png.set(c3, sig.length + c1.length + c2.length)
-  return `data:image/png;base64,${toBase64(png)}`
+  return `data:image/png;base64,${bytesToBase64(png)}`
 }
 
 const BUILTIN_AVATARS = [
@@ -355,7 +348,7 @@ export async function mountLocalImageFiles(name: string, files: Iterable<File>):
     const bytes = new Uint8Array(await file.arrayBuffer())
     const mime = detectImageMime(bytes)
     if (!mime) throw new Error(`图片文件 ${file.name} 头签名不是有效的 PNG/JPEG/WebP`)
-    items.push(`data:${mime};base64,${toBase64(bytes)}`)
+    items.push(`data:${mime};base64,${bytesToBase64(bytes)}`)
   }
   const dataset: SketchDataset = {
     id: `img-${uid()}`,

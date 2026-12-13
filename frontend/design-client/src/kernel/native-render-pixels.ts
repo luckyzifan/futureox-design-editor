@@ -1,10 +1,11 @@
 import type { NativeRenderFramePayload } from '../desktop'
+import { base64ToBytes } from '../shared/encoding'
 
 /** Binary replies are explicit and owned; unknown encodings fail closed. */
 export function decodeNativeRenderPixels(frame: NativeRenderFramePayload & { width: number; height: number }): Uint8Array {
   let rgba: Uint8Array
   if (frame.encoding === undefined && typeof frame.rgba === 'string') {
-    rgba = Uint8Array.from(atob(frame.rgba), (c) => c.charCodeAt(0))
+    rgba = base64ToBytes(frame.rgba)
   } else if (frame.encoding === 'rgba8' && frame.rgba instanceof Uint8Array) {
     rgba = frame.rgba
   } else {

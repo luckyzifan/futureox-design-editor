@@ -242,7 +242,7 @@ mod pdf_import {
 
     #[test]
     fn curve_operators_map_to_network_control_points() {
-        // m, c, v (reflected first control), y (second control = endpoint), h.
+        // m, c, v (ISO 32000-1: first control = current point), y (second control = endpoint), h.
         let bytes = single_page(
             "10 10 m 20 10 30 40 40 40 c 55 45 70 30 v 65 20 80 25 y h f",
             "",
@@ -263,10 +263,10 @@ mod pdf_import {
         assert_close(c1.y, 0.);
         assert_close(c2.x, 20.);
         assert_close(c2.y, 30.);
-        // v reflects the previous c2 (30,40) around the pen (40,40) → (50,40).
+        // v uses the current pen (40,40) as its first control → local (30,30).
         let edge = &network.edges[1];
         let (c1, c2) = (edge.c1.unwrap(), edge.c2.unwrap());
-        assert_close(c1.x, 40.);
+        assert_close(c1.x, 30.);
         assert_close(c1.y, 30.);
         assert_close(c2.x, 45.);
         assert_close(c2.y, 35.);
@@ -697,5 +697,99 @@ mod pdf_import {
         assert_eq!(page_children(&doc).len(), 1);
         // Non-pdf, non-zip bytes still report the sniff error.
         assert!(futureox_design_kernel::interop::import_any(b"junk").is_err());
+    }
+
+    #[test]
+    fn iso_32000_v_operator_uses_current_point_without_doubling_height() {
+        let bytes = single_page(
+            "0 0 m 10 100 90 100 100 0 c 150 50 200 0 v S",
+            "",
+            false,
+        );
+        let doc = import_pdf(&bytes).unwrap();
+        doc.validate().unwrap();
+        let node = only_node(&doc);
+        assert_close(node.width, 200.);
+        assert_close(node.height, 100.);
+    }
+
+    #[test]
+    fn roundtrips_self_exported_linear_and_radial_gradient_vector_pdf() {
+        use futureox_design_kernel::pdf_export::{PdfBookPageSpec, encode_pdf_vector_pages};
+        let source: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 4,
+            "id": "grad-rt",
+            "name": "Gradients",
+            "pages": [{"id": "p", "name": "Page 1", "children": ["f"], "background": "#ffffff"}],
+            "nodes": {
+                "f": {
+                    "id": "f", "kind": "frame", "name": "Frame",
+                    "width": 200.0, "height": 120.0, "clip": true,
+                    "children": ["lin", "rad"]
+                },
+                "lin": {
+                    "id": "lin", "kind": "rectangle", "name": "Linear",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 10.0],
+                    "width": 180.0, "height": 40.0,
+                    "fills": [{
+                        "kind": "linear", "color": "#ff0000", "angle": 0.0,
+                        "stops": [
+                            {"offset": 0.0, "color": "#ff0000"},
+                            {"offset": 0.5, "color": "#00ff00"},
+                            {"offset": 1.0, "color": "#0000ff"}
+                        ]
+                    }]
+                },
+                "rad": {
+                    "id": "rad", "kind": "rectangle", "name": "Radial",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 65.0],
+                    "width": 180.0, "height": 40.0,
+                    "fills": [{
+                        "kind": "radial", "color": "#ffff00",
+                        "stops": [
+                            {"offset": 0.0, "color": "#ffff00"},
+                            {"offset": 1.0, "color": "#00ffff"}
+                        ]
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        let pdf = encode_pdf_vector_pages(
+            &source,
+            &[PdfBookPageSpec {
+                page_id: "p".into(),
+                node_ids: vec!["f".into()],
+                origin_x: 0.0,
+                origin_y: 0.0,
+                width: 200.0,
+                height: 120.0,
+                background: None,
+                raster_png_data_uri: None,
+                world_to_page: None,
+            }],
+        )
+        .unwrap();
+        let report = import_pdf_report(&pdf).unwrap();
+        report.document.validate().unwrap();
+        assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
+        let children = page_children(&report.document);
+        assert_eq!(children.len(), 2, "both gradient shapes must survive roundtrip");
+        let nodes: Vec<&Node> = children.iter().map(|id| &report.document.nodes[id]).collect();
+        let lin = nodes
+            .iter()
+            .find(|n| n.fills.first().is_some_and(|p| p.kind == "linear"))
+            .expect("linear gradient node");
+        assert_eq!(lin.fills[0].stops.len(), 3);
+        assert_eq!(lin.fills[0].stops[0].color, "#ff0000");
+        assert_eq!(lin.fills[0].stops[1].color, "#00ff00");
+        assert_eq!(lin.fills[0].stops[2].color, "#0000ff");
+        let rad = nodes
+            .iter()
+            .find(|n| n.fills.first().is_some_and(|p| p.kind == "radial"))
+            .expect("radial gradient node");
+        assert_eq!(rad.fills[0].stops.len(), 2);
+        assert_eq!(rad.fills[0].stops[0].color, "#ffff00");
+        assert_eq!(rad.fills[0].stops[1].color, "#00ffff");
     }
 }

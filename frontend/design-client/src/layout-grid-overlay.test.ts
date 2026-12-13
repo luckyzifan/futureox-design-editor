@@ -19,8 +19,9 @@ test('column grids lay lit bands through the kernel section predicate', () => {
   const track = (300 - 60 - 40) / 3
   expect(bands).toHaveLength(3)
   expect(bands[0].x).toBeCloseTo(30, 6)
+  expect(bands[0].y).toBeCloseTo(0, 6)
   expect(bands[0].width).toBeCloseTo(track, 6)
-  expect(bands[0].height).toBeCloseTo(200 - 60, 6)
+  expect(bands[0].height).toBeCloseTo(200, 6)
   expect(bands[1].x).toBeCloseTo(30 + track + 20, 6)
   expect(bands[2].x).toBeCloseTo(30 + 2 * (track + 20), 6)
 })
@@ -36,8 +37,10 @@ test('row and uniform grids cover both axis shapes', () => {
   frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', count: 5, gutter: 0, margin: 0 }
   const cells = layoutGridRectangles(frame.layoutGrid, frame.id, d)
   expect(cells).toHaveLength(25)
-  expect(cells[0].width).toBeCloseTo(40, 6)
-  expect(cells[24].x).toBeCloseTo(160, 6)
+  expect(cells[0].width).toBeCloseTo(24, 6)
+  expect(cells[0].height).toBeCloseTo(24, 6)
+  expect(cells[24].x).toBeCloseTo(96, 6)
+  expect(cells[24].y).toBeCloseTo(96, 6)
 })
 
 test('invisible grids render nothing', () => {

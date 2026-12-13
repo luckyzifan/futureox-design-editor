@@ -97,8 +97,8 @@ test('Figma workspace keeps one persistent library entry and Sketch, the file sh
   expect(location().title).toBe('打开本机文档库')
   expect(railFiles()).toBeNull()
   expect(document.querySelector('.workspace-rail-divider')).toBeNull()
-  expect(document.querySelector('.workspace-rail [title="页面与图层"]')).not.toBeNull()
-  const assets = document.querySelector<HTMLButtonElement>('.workspace-rail [title="组件与资源"]')!
+  expect(document.querySelector('.layer-tabs [id$="-layers-tab"]')).not.toBeNull()
+  const assets = document.querySelector<HTMLButtonElement>('.layer-tabs [id$="-assets-tab"]')!
   await act(async () => assets.click())
   expect(assets.getAttribute('aria-pressed')).toBe('true')
   await act(async () => { location().focus(); location().click() })
@@ -125,8 +125,9 @@ test('Figma workspace keeps one persistent library entry and Sketch, the file sh
   expect(document.querySelector('.document-location')).toBeNull()
   expect(railFiles()).toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!.click())
-  const sketchLibrary = document.querySelector<HTMLButtonElement>('.compact-library-entry')!
-  expect(sketchLibrary?.textContent).toBe('本机设计')
+  const sketchLibrary = [...document.querySelectorAll<HTMLButtonElement>('.file-menu button')]
+    .find(entry => entry.textContent?.trim() === '本机设计')!
+  expect(sketchLibrary).toBeDefined()
   await act(async () => sketchLibrary.click())
   expect(document.querySelector('.workspace-library')).not.toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="关闭本机文档库"]')!.click())

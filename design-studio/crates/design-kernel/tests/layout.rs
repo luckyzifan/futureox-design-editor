@@ -124,26 +124,47 @@ fn hidden_and_absolute_children_do_not_expand_hug() {
     solve(&mut d);
     close(d.nodes["p"].width, 50.);
     close(d.nodes["p"].height, 40.);
-    close(d.nodes["absolute"].transform.0[4], 85.);
+    // Hug shrinks p from 100 to 50 without including hidden/absolute children;
+    // absolute child honors its end constraint (85 + (50 - 100) = 35).
+    close(d.nodes["absolute"].transform.0[4], 35.);
 }
 #[test]
-fn absolute_stack_child_ignores_parent_resize_constraints() {
-    let mut absolute = shape("absolute", 50., 20.);
-    absolute["transform"] = json!([1, 0, 0, 1, 20, 0]);
-    absolute["sizing"] = json!({"absolute":true});
-    absolute["constraints"] = json!({"horizontal":"end","referenceWidth":400});
-    let mut d = doc(parent(400., 100., "horizontal"), vec![absolute]);
-    solve(&mut d);
-    close(d.nodes["absolute"].transform.0[4], 20.);
-    close(d.nodes["absolute"].width, 50.);
+fn absolute_stack_child_follows_parent_resize_constraints() {
+    let mut end_badge = shape("badge", 20., 20.);
+    end_badge["transform"] = json!([1, 0, 0, 1, 270, 10]);
+    end_badge["sizing"] = json!({"absolute":true});
+    end_badge["constraints"] = json!({"horizontal":"end","vertical":"start","referenceWidth":300,"referenceHeight":100});
 
-    d.nodes.get_mut("p").unwrap().width = 200.;
+    let mut scaled = shape("scaled", 60., 20.);
+    scaled["transform"] = json!([1, 0, 0, 1, 30, 10]);
+    scaled["sizing"] = json!({"absolute":true});
+    scaled["constraints"] = json!({"horizontal":"scale","vertical":"center","referenceWidth":300,"referenceHeight":100});
+
+    let mut stretched = shape("stretched", 260., 20.);
+    stretched["transform"] = json!([1, 0, 0, 1, 20, 10]);
+    stretched["sizing"] = json!({"absolute":true});
+    stretched["constraints"] = json!({"horizontal":"stretch","vertical":"end","referenceWidth":300,"referenceHeight":100});
+
+    let mut d = doc(parent(300., 100., "horizontal"), vec![shape("flow", 40., 20.), end_badge, scaled, stretched]);
     solve(&mut d);
-    close(d.nodes["absolute"].transform.0[4], 20.);
-    close(d.nodes["absolute"].width, 50.);
-    let constraints = d.nodes["absolute"].constraints.as_ref().unwrap();
-    assert_eq!(constraints.reference_width, Some(200.));
-    assert_eq!(constraints.reference_height, Some(100.));
+    close(d.nodes["badge"].transform.0[4], 270.);
+
+    d.nodes.get_mut("p").unwrap().width = 500.;
+    d.nodes.get_mut("p").unwrap().height = 200.;
+    solve(&mut d);
+    close(d.nodes["badge"].transform.0[4], 470.);
+    close(d.nodes["badge"].width, 20.);
+    close(d.nodes["scaled"].transform.0[4], 50.);
+    close(d.nodes["scaled"].width, 100.);
+    close(d.nodes["scaled"].transform.0[5], 60.);
+    close(d.nodes["stretched"].transform.0[4], 20.);
+    close(d.nodes["stretched"].width, 460.);
+    close(d.nodes["stretched"].transform.0[5], 110.);
+    for id in ["badge", "scaled", "stretched"] {
+        let constraints = d.nodes[id].constraints.as_ref().unwrap();
+        assert_eq!(constraints.reference_width, Some(500.));
+        assert_eq!(constraints.reference_height, Some(200.));
+    }
 }
 
 #[test]
@@ -377,4 +398,137 @@ fn fractional_grid_is_stable_across_json_roundtrips() {
         layout::changes(&serde_json::to_string(&d).unwrap(), &Fonts::new()).unwrap(),
         "{}"
     );
+}
+
+#[test]
+fn rotated_hug_frame_keeps_local_width_without_locking_to_height() {
+    let mut p = parent(60., 200., "horizontal");
+    p["layout"]["padding"] = json!([0, 0, 0, 0]);
+    p["layout"]["gap"] = json!(0);
+    p["sizing"] = json!({"width":"hug","height":"fixed"});
+    p["transform"] = json!([0, 1, -1, 0, 200, 0]);
+    let mut d = doc(p, vec![shape("a", 60., 40.)]);
+    solve(&mut d);
+    close(d.nodes["p"].width, 60.);
+    close(d.nodes["p"].height, 200.);
+}
+
+#[test]
+fn explicit_grid_tracks_honor_stretch_preserve_hug_and_include_borders() {
+    let mut p = parent(400., 300., "grid");
+    p["layout"]["columns"] = json!(2);
+    p["layout"]["padding"] = json!([0, 0, 0, 0]);
+    p["layout"]["gap"] = json!(10);
+    p["layout"]["align"] = json!("stretch");
+    p["layout"]["gridColumns"] = json!([{"mode":"flex","value":1},{"mode":"flex","value":1}]);
+    let mut d = doc(p, vec![shape("g1", 60., 40.), shape("g2", 60., 40.)]);
+    d.schema_version = 38;
+    solve(&mut d);
+    close(d.nodes["g1"].width, 195.);
+    close(d.nodes["g2"].width, 195.);
+    close(d.nodes["g2"].transform.0[4], 205.);
+
+    // Authored Hug must not be permanently overwritten to Fixed
+    d.nodes.get_mut("p").unwrap().sizing = Some(layout::Sizing {
+        width: SizeMode::Hug,
+        height: SizeMode::Hug,
+        ..Default::default()
+    });
+    d.nodes.get_mut("g1").unwrap().sizing = Some(layout::Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        ..Default::default()
+    });
+    solve(&mut d);
+    assert_eq!(d.nodes["p"].sizing.as_ref().unwrap().width, SizeMode::Hug);
+    assert_eq!(d.nodes["p"].sizing.as_ref().unwrap().height, SizeMode::Hug);
+
+    // bordersAffectLayout in explicit grid accounts for container inside stroke
+    let mut gp = parent(400., 300., "grid");
+    gp["layout"]["columns"] = json!(2);
+    gp["layout"]["padding"] = json!([0, 0, 0, 0]);
+    gp["layout"]["gap"] = json!(10);
+    gp["layout"]["align"] = json!("stretch");
+    gp["layout"]["bordersAffectLayout"] = json!(true);
+    gp["layout"]["gridColumns"] = json!([{"mode":"flex","value":1},{"mode":"flex","value":1}]);
+    gp["strokes"] = json!([{"width":12,"align":"inside","paint":{"kind":"solid","color":"#000000"}}]);
+    let mut gd = doc(gp, vec![shape("g1", 60., 40.), shape("g2", 60., 40.)]);
+    gd.schema_version = 38;
+    solve(&mut gd);
+    close(gd.nodes["g1"].transform.0[4], 12.);
+    close(gd.nodes["g1"].transform.0[5], 12.);
+    // (400 - 24 - 10) / 2 = 183
+    close(gd.nodes["g1"].width, 183.);
+    close(gd.nodes["g2"].width, 183.);
+}
+
+#[test]
+fn borders_affect_layout_accounts_for_container_inner_stroke_and_per_side_child_stroke() {
+    // Container 12px inside stroke -> child placed at (12, 12), Hug adds 24
+    let mut p = parent(200., 100., "horizontal");
+    p["layout"]["padding"] = json!([0, 0, 0, 0]);
+    p["layout"]["gap"] = json!(0);
+    p["layout"]["bordersAffectLayout"] = json!(true);
+    p["strokes"] = json!([{"width":12,"align":"inside","paint":{"kind":"solid","color":"#000000"}}]);
+    let mut d = doc(p, vec![shape("a", 50., 40.)]);
+    d.schema_version = 30;
+    solve(&mut d);
+    close(d.nodes["a"].transform.0[4], 12.);
+    close(d.nodes["a"].transform.0[5], 12.);
+
+    // Container 12px center stroke -> child placed at (6, 6)
+    d.nodes.get_mut("p").unwrap().strokes[0].align = "center".into();
+    solve(&mut d);
+    close(d.nodes["a"].transform.0[4], 6.);
+    close(d.nodes["a"].transform.0[5], 6.);
+
+    // Child with bottom-only 10px outside stroke does NOT inflate left/right/top
+    let mut p2 = parent(200., 100., "horizontal");
+    p2["layout"]["padding"] = json!([0, 0, 0, 0]);
+    p2["layout"]["gap"] = json!(10);
+    p2["layout"]["bordersAffectLayout"] = json!(true);
+    p2["sizing"] = json!({"width":"hug","height":"hug"});
+    let mut bottom_only = shape("b1", 50., 40.);
+    bottom_only["strokes"] = json!([{"width":10,"align":"outside","paint":{"kind":"solid","color":"#000000"}}]);
+    bottom_only["strokeWeights"] = json!([0, 0, 10, 0]);
+    let mut d2 = doc(p2, vec![bottom_only, shape("b2", 50., 40.)]);
+    d2.schema_version = 38;
+    solve(&mut d2);
+    close(d2.nodes["b1"].transform.0[4], 0.);
+    close(d2.nodes["b1"].transform.0[5], 0.);
+    // Next sibling in horizontal row is at 50 + 10 = 60 (NOT 50 + 20 + 10 = 80!)
+    close(d2.nodes["b2"].transform.0[4], 60.);
+    // Hug width = 50 + 10 + 50 = 110; Hug height = 40 + 10 (bottom stroke) = 50!
+    close(d2.nodes["p"].width, 110.);
+    close(d2.nodes["p"].height, 50.);
+}
+
+#[test]
+fn rotated_aspect_locked_child_stretches_along_parent_axis_not_perpendicular() {
+    let mut p = parent(200., 200., "none");
+    p.as_object_mut().unwrap().remove("layout");
+    let mut child = shape("r", 40., 20.);
+    // 90° CW rotation: local X points +Y (height 40), local Y points -X (width 20).
+    // Visual box is x: [90, 110] (width 20), y: [80, 120] (height 40).
+    child["transform"] = json!([0, 1, -1, 0, 110, 80]);
+    child["constrainProportions"] = json!(true);
+    child["constraints"] = json!({
+        "horizontal": "stretch",
+        "vertical": "start",
+        "referenceWidth": 200,
+        "referenceHeight": 200
+    });
+    let mut d = doc(p, vec![child]);
+    d.schema_version = 7;
+    solve(&mut d);
+    d.nodes.get_mut("p").unwrap().width = 300.;
+    solve(&mut d);
+    // Horizontal stretch (+100) grows visual horizontal span (local height: 20 -> 120),
+    // keeping visual vertical span (local width: 40) unchanged!
+    close(d.nodes["r"].width, 40.);
+    close(d.nodes["r"].height, 120.);
+    close(d.nodes["r"].transform.0[4], 210.);
+    close(d.nodes["r"].transform.0[5], 80.);
+    // Idempotent on re-solve
+    assert_eq!(layout::changes(&serde_json::to_string(&d).unwrap(), &Fonts::new()).unwrap(), "{}");
 }

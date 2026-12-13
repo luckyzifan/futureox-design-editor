@@ -116,7 +116,7 @@ function catalogValue(source: string): string | undefined {
 }
 const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => string }> = [
   { pattern: /^历史版本 r(\d+) 已不存在，请刷新列表$/, format: ([revision]) => `Version r${revision} no longer exists. Refresh the list.` },
-  { pattern: /^(前缀|后缀|查找文字|替换文字|图层名称|编号分隔符)无效，最多 200 个字符且不能含控制字符$/, format: ([label]) => `${catalogValue(label) ?? label} is invalid. Use at most 200 characters and no control characters.` },
+  { pattern: /^(重命名模板|前缀|后缀|查找文字|替换文字|图层名称|编号分隔符)无效，最多 200 个字符且不能含控制字符$/, format: ([label]) => `${catalogValue(label) ?? label} is invalid. Use at most 200 characters and no control characters.` },
   { pattern: /^仍有 (\d+) 处引用；请先移除或改用其他资源：([\s\S]*)$/, format: ([count, list]) => `Still referenced in ${count} places. Remove those references or switch to another resource first: ${list}` },
   { pattern: /^不可预览：([\s\S]*)$/, format: ([detail]) => `Cannot preview: ${translateProfessional(detail, 'en')}` },
   { pattern: /^面板载入失败：([\s\S]*)$/, format: ([detail]) => `The panel failed to load: ${translateProfessional(detail, 'en')}` },

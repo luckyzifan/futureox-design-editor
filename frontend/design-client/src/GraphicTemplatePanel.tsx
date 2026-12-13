@@ -1,6 +1,6 @@
 import { SketchTemplateBrowser } from './SketchTemplateBrowser'
 import { SquareDashed } from 'lucide-react'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { createPresetFrame } from './frame-presets'
 import { usePropertyText } from './property-interface-messages'
@@ -10,6 +10,7 @@ const iconSizes = [16, 32, 128, 180, 512] as const
 export function GraphicTemplatePanel({ editor }: { editor: Editor }) {
   const { tr } = usePropertyText()
   const [error, setError] = useState('')
+  useSyncExternalStore(editor.subscribe, () => editor.authoredDocument)
   return <aside className="inspector graphic-template-panel" aria-label={tr('图形模板')}>
     <div className="panel-tabs"><b>{tr('图形模板')}</b></div>
     <div className="inspector-scroll">

@@ -1677,3 +1677,120 @@ fn issue_2657_fig_round_trips_all_opentype_variant_and_toggled_features() {
         .expect("per-run clear override should survive .fig round-trip");
     assert_eq!(cleared_run.features.as_deref(), Some(&[][..]));
 }
+
+#[test]
+fn fig_non_linear_gradients_auto_grid_pdf_vector_and_frame_guides_roundtrip() {
+    // 1) Importing a FIG radial gradient centered at (0.25, 0.25) with m00=2, m11=2
+    //    must invert into Paint.transform [0.5, 0, 0, 0.5, 0, 0] and render RED at (25, 25), BLUE at (99, 99).
+    let radial_doc = import(json!({
+        "size": {"x": 100.0, "y": 100.0},
+        "fillPaints": [{
+            "type": "GRADIENT_RADIAL",
+            "opacity": 1.0,
+            "transform": {"m00": 2.0, "m01": 0.0, "m02": 0.0, "m10": 0.0, "m11": 2.0, "m12": 0.0},
+            "stops": [
+                {"position": 0.0, "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}},
+                {"position": 1.0, "color": {"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0}}
+            ]
+        }]
+    }));
+    let subj = radial_doc
+        .nodes
+        .values()
+        .find(|n| n.name == "Subject")
+        .unwrap();
+    let t = subj.fills[0].transform.expect("inverted radial transform");
+    assert!((t.0[0] - 0.5).abs() < 1e-6 && (t.0[3] - 0.5).abs() < 1e-6, "{t:?}");
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&radial_doc).unwrap())
+        .unwrap();
+    let pixels = engine
+        .render(&RenderOptions {
+            page_id: radial_doc.pages[0].id.clone(),
+            width: 100,
+            height: 100,
+            view: View { x: 0.0, y: 0.0, zoom: 1.0 },
+            transparent: true,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .unwrap();
+    let px = |x: usize, y: usize| {
+        let i = (y * 100 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    let center = px(25, 25);
+    let corner = px(99, 99);
+    assert!(center[0] > 240 && center[2] < 15, "center={center:?}");
+    assert!(corner[2] > 240 && corner[0] < 15, "corner={corner:?}");
+
+    // 2) Export angular/diamond gradients with angle, Auto column grid (count: 0),
+    //    pdf-vector preset, and frame-level guides.
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 12,
+        "id": "d2645",
+        "name": "Fig 2645",
+        "pages": [{"id": "p", "name": "Page 1", "background": "#ffffff", "children": ["frame", "ang", "dia"]}],
+        "nodes": {
+            "frame": {
+                "id": "frame", "kind": "frame", "name": "Card",
+                "width": 320.0, "height": 200.0, "clip": true,
+                "layoutGrids": [{
+                    "axis": "column", "count": 0, "gutter": 12.0, "margin": 16.0,
+                    "color": "#ff0000", "visible": true, "opacity": 0.1,
+                    "alignment": "start", "sectionSize": 40.0
+                }],
+                "exportSettings": [{"id": "e1", "format": "pdf-vector", "scale": 1.0, "suffix": ""}],
+                "guides": [
+                    {"id": "gx", "axis": "x", "position": 24.0},
+                    {"id": "gy", "axis": "y", "position": 64.0}
+                ]
+            },
+            "ang": {
+                "id": "ang", "kind": "rectangle", "name": "Angular",
+                "width": 80.0, "height": 80.0,
+                "fills": [{
+                    "kind": "angular", "color": "#ff0000", "angle": 90.0,
+                    "stops": [{"offset": 0.0, "color": "#ff0000"}, {"offset": 1.0, "color": "#0000ff"}]
+                }]
+            },
+            "dia": {
+                "id": "dia", "kind": "rectangle", "name": "Diamond",
+                "width": 80.0, "height": 80.0,
+                "fills": [{
+                    "kind": "diamond", "color": "#00ff00", "angle": 45.0,
+                    "stops": [{"offset": 0.0, "color": "#00ff00"}, {"offset": 1.0, "color": "#0000ff"}]
+                }]
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (canvas, _, _) = fig::read_fig(&bytes).unwrap();
+    let rows = canvas["nodeChanges"].as_array().unwrap();
+    let card_row = rows.iter().find(|r| r["name"] == "Card").unwrap();
+    assert_eq!(card_row["layoutGrids"][0]["numSections"], json!(0x7fff_ffff_i64));
+    assert_eq!(card_row["exportSettings"][0]["imageType"], json!("PDF"));
+    assert_eq!(card_row["guides"].as_array().unwrap().len(), 2);
+
+    let ang_row = rows.iter().find(|r| r["name"] == "Angular").unwrap();
+    let ang_m00 = ang_row["fillPaints"][0]["transform"]["m00"].as_f64().unwrap();
+    let ang_m10 = ang_row["fillPaints"][0]["transform"]["m10"].as_f64().unwrap();
+    assert!(ang_m00.abs() < 1e-5 && (ang_m10 + 1.0).abs() < 1e-5, "ang transform={}", ang_row["fillPaints"][0]["transform"]);
+
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let card = reopened.nodes.values().find(|n| n.name == "Card").unwrap();
+    assert_eq!(card.layout_grids.len(), 1);
+    assert_eq!(card.layout_grids[0].count, 0);
+    assert_eq!(card.export_settings[0].format, "pdf");
+    assert_eq!(card.guides.len(), 2);
+    assert_eq!((card.guides[0].axis.as_str(), card.guides[0].position), ("x", 24.0));
+    assert_eq!((card.guides[1].axis.as_str(), card.guides[1].position), ("y", 64.0));
+}

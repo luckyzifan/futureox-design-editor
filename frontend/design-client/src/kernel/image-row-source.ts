@@ -1,4 +1,5 @@
 import {sourceBitmap} from '../source-bitmap'
+import { base64ToBytes } from '../shared/encoding'
 import { ImageRowDecoder } from './generated-row-decoder'
 import { canRebuildImageDecoder } from './image-decode-recovery'
 
@@ -8,9 +9,9 @@ export function pngSourceDimensions(uri:string):[number,number]|undefined {
   const prefix='data:image/png;base64,'
   if(!uri.startsWith(prefix))return
   try {
-    const bytes=Uint8Array.from(atob(uri.slice(prefix.length,prefix.length+44)),c=>c.charCodeAt(0))
+    const bytes=base64ToBytes(uri.slice(prefix.length,prefix.length+44))
     if(bytes.length<29||![137,80,78,71,13,10,26,10].every((b,i)=>bytes[i]===b))return
-    const view=new DataView(bytes.buffer),width=view.getUint32(16),height=view.getUint32(20)
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),width=view.getUint32(16),height=view.getUint32(20)
     return width&&height?[width,height]:undefined
   }catch{return}
 }

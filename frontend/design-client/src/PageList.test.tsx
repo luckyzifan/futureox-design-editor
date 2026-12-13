@@ -86,7 +86,7 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(editor.state.doc).toEqual(before)
 })
 
-test.each(['current', 'inactive'] as const)('Figma duplicates the %s page, focuses the source and supports undo', async which => {
+test.each(['current', 'inactive'] as const)('Figma duplicates the %s page, stays on the active page with selection/view intact, and supports undo', async which => {
   interfacePreference.set({ uiMode: 'figma' })
   const [overview, secondary] = userPages(editor.state.doc)
   const overviewView = { x: 57, y: 63, zoom: 1.25 }
@@ -112,8 +112,8 @@ test.each(['current', 'inactive'] as const)('Figma duplicates the %s page, focus
   expect(pages.map(page => page.name)).toEqual(which === 'current'
     ? ['Overview', 'Overview 2', 'Secondary']
     : ['Overview', 'Secondary', 'Secondary 2'])
-  expect(editor.state.page).toBe(source)
-  expect(editor.state.view).toEqual(which === 'current' ? overviewView : secondaryView)
+  expect(editor.state.page).toBe(overview.id)
+  expect(editor.state.view).toEqual(overviewView)
   expect(document.activeElement).toBe(document.querySelector('[data-testid="canvas"]'))
   expect(document.querySelector('.page-menu')).toBeNull()
 
@@ -122,7 +122,7 @@ test.each(['current', 'inactive'] as const)('Figma duplicates the %s page, focus
   expect(editor.state.page).toBe(overview.id)
   await act(async () => { editor.redo() })
   expect(userPages(editor.state.doc)).toEqual(pages)
-  expect(editor.state.page).toBe(source)
+  expect(editor.state.page).toBe(overview.id)
 })
 
 test('Figma page copies continue a numeric suffix and skip occupied names', () => {
@@ -134,7 +134,7 @@ test('Figma page copies continue a numeric suffix and skip occupied names', () =
   expect(editor.duplicatePage(overview, 'figma')).toBe(true)
   expect(userPages(editor.state.doc)[1].name).toBe('Overview 3')
   expect(editor.duplicatePage(copy.id, 'figma')).toBe(true)
-  expect(editor.state.page).toBe(copy.id)
+  expect(editor.state.page).toBe(overview)
   expect(userPages(editor.state.doc).map(page => page.name).slice(0, 4))
     .toEqual(['Overview', 'Overview 3', 'Overview 2', 'Overview 4'])
 })

@@ -1000,24 +1000,29 @@ impl<'a> FigExporter<'a> {
                     }));
                 }
                 m.insert("stops".into(), Value::Array(stops));
-                let transform = if let Some(t) = p.transform {
-                    if kind == "GRADIENT_LINEAR" {
-                        t.inverse().unwrap_or_default()
-                    } else {
-                        t
-                    }
-                } else if kind == "GRADIENT_LINEAR" {
-                    let rad = p.angle.to_radians();
+                let angle_transform = |angle: f64| {
+                    let rad = angle.to_radians();
                     let (sin, cos) = rad.sin_cos();
-                    let uv = Transform([
+                    Transform([
                         cos,
                         sin,
                         -sin,
                         cos,
                         0.5 - 0.5 * cos + 0.5 * sin,
                         0.5 - 0.5 * sin - 0.5 * cos,
-                    ]);
+                    ])
+                };
+                let transform = if let Some(t) = p.transform {
+                    let uv = if matches!(p.kind.as_str(), "angular" | "diamond") && p.angle != 0. {
+                        t.concat(angle_transform(p.angle))
+                    } else {
+                        t
+                    };
                     uv.inverse().unwrap_or_default()
+                } else if matches!(p.kind.as_str(), "linear" | "angular" | "diamond")
+                    && p.angle != 0.
+                {
+                    angle_transform(p.angle).inverse().unwrap_or_default()
                 } else {
                     Transform::default()
                 };
@@ -2283,7 +2288,7 @@ impl<'a> FigExporter<'a> {
                         "axis": if g.axis == "row" { "Y" } else { "X" },
                         "type": align,
                         "visible": g.visible,
-                        "numSections": g.count as i64,
+                        "numSections": if g.count == 0 { 0x7fff_ffff_i64 } else { g.count as i64 },
                         "gutterSize": g.gutter,
                         "offset": g.margin,
                         "sectionSize": g.section_size.unwrap_or(8.),
@@ -2292,6 +2297,23 @@ impl<'a> FigExporter<'a> {
                 })
                 .collect::<Result<_, Error>>()?;
             m.insert("layoutGrids".into(), Value::Array(encoded_grids));
+        }
+
+        // Frame / Section Ruler Guides
+        if !n.guides.is_empty() {
+            let guides: Vec<Value> = n
+                .guides
+                .iter()
+                .map(|g| {
+                    let ggid = self.alloc_guid(2);
+                    json!({
+                        "axis": if g.axis == "y" { "Y" } else { "X" },
+                        "offset": g.position,
+                        "guid": guid_json(ggid),
+                    })
+                })
+                .collect();
+            m.insert("guides".into(), Value::Array(guides));
         }
 
         // Export Settings
@@ -2308,7 +2330,7 @@ impl<'a> FigExporter<'a> {
                         "png" => "PNG",
                         "jpg" | "jpeg" => "JPG",
                         "svg" => "SVG",
-                        "pdf" => "PDF",
+                        "pdf" | "pdf-vector" => "PDF",
                         _ => {
                             self.omitted_preset_formats
                                 .insert(es.format.to_ascii_uppercase());

@@ -10,6 +10,7 @@ import { catalogEntryFor, resolveListedFace } from './font-catalog'
 import { fontMatchKey, type FontResource } from './font-matching'
 import { initializeKernelModule } from './kernel/module'
 import { font_faces_json } from './generated/design-kernel/design_kernel'
+import { base64ToBytes, bytesToBase64, digestToHex, sha256HexBytes } from './shared/encoding'
 
 type BrowserFont = { family: string; style: string; postscriptName: string; blob(): Promise<Blob> }
 type SystemFont = { id: string; family: string; style: string; postscript: string; index: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default?: number }>; browserFont?: BrowserFont }
@@ -32,22 +33,18 @@ export async function browserFontResource(font: BrowserFont): Promise<FontResour
   const faces = JSON.parse(font_faces_json(bytes)) as Array<{ postscript: string; index: number }>
   const found = faces.filter(f => f.postscript === font.postscriptName)
   if (found.length !== 1) throw new Error(`字体文件没有唯一匹配的字形：${font.postscriptName}`)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
   return { family: `${font.family} ${font.style}`.trim().slice(0, 200), postscript: font.postscriptName,
-    data: btoa(binary), index: found[0].index }
+    data: bytesToBase64(bytes), index: found[0].index }
 }
 
 function resourceBytes(resource: FontResource) {
-  return Uint8Array.from(atob(resource.data), c => c.charCodeAt(0))
+  return base64ToBytes(resource.data)
 }
 async function resourceId(resource: FontResource) {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', resourceBytes(resource)))
-  return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') + `-${resource.index || 0}`
+  return `${await sha256HexBytes(resourceBytes(resource))}-${resource.index || 0}`
 }
 async function resourceSha1(resource: FontResource) {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', resourceBytes(resource)))
-  return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')
+  return digestToHex(await crypto.subtle.digest('SHA-1', resourceBytes(resource)))
 }
 /** read.index addresses the returned bytes; a collection's source index addresses different bytes. */
 export function nativeFontResource(read: DesktopFontData): NonNullable<DesignDocument['fonts']>[string] {

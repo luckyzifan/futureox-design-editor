@@ -7,13 +7,24 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { hashFiles, hashFilesNode, fastscanBinary, goFastscanEnabled } from './fastscan.mjs'
+import { hashFiles, hashFilesNode, fastscanBinary, goFastscanEnabled, sha256Hex } from './fastscan.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 function haveGo() {
   try { execFileSync('go', ['version'], { stdio: 'ignore' }); return true } catch { return false }
 }
+
+test('sha256Hex matches node:crypto across empty, UTF-8, and multi-MiB payloads', () => {
+  for (const buf of [
+    Buffer.alloc(0),
+    Buffer.from('futureox-design-kernel'),
+    Buffer.from(JSON.stringify({ locale: 'zh-CN', mode: 'sketch', title: '多语言架构' })),
+    Buffer.alloc(1024 * 1024 + 17, 0xa5),
+  ]) {
+    assert.equal(sha256Hex(buf), createHash('sha256').update(buf).digest('hex'))
+  }
+})
 
 test('hashFilesNode matches direct sha256 for real repository inputs', async () => {
   const files = [

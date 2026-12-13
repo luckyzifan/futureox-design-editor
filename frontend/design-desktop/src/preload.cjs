@@ -424,7 +424,7 @@ contextBridge.exposeInMainWorld(
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {
       const path = webUtils.getPathForFile(file)
-      if (!path) return Promise.reject(new Error(interfaceEnglish() ? 'Choose a local .fd file' : '请选择本机 .fd 文件'))
+      if (!path) return Promise.reject(Object.assign(new Error(interfaceEnglish() ? 'Choose a local .fd file' : '请选择本机 .fd 文件'), { code: 'LOCAL_FILE_PATH_UNAVAILABLE' }))
       return invoke('open-picked-fd', { path })
     },
     inspectSketch: () => invoke('sketch-inspect'),
@@ -435,7 +435,7 @@ contextBridge.exposeInMainWorld(
       // no native path; arbitrary path strings are never accepted by this API.
       openFile: file => {
         const path = webUtils.getPathForFile(file)
-        if (!path) return Promise.reject(new Error(interfaceEnglish() ? 'Choose a local JSON or Sketch file' : '请选择本机 JSON / Sketch 文件'))
+        if (!path) return Promise.reject(Object.assign(new Error(interfaceEnglish() ? 'Choose a local JSON or Sketch file' : '请选择本机 JSON / Sketch 文件'), { code: 'LOCAL_FILE_PATH_UNAVAILABLE' }))
         return invoke('large-document-open-file', { path })
       },
       read: value => invoke('large-document-read', value),
@@ -488,12 +488,24 @@ contextBridge.exposeInMainWorld(
     clearRecovery: (value) => invoke('recovery-clear', value),
     reclaimMemory: () => invoke('reclaim-memory'),
     setDirty: (value) => invoke('dirty', value),
+    acknowledgeClose: (value) => invoke('close-acknowledge', value),
     respondToClose: (value) => invoke('close-response', value),
     onCloseRequested: (callback) =>
       subscribe(
         'design-desktop:close-request',
         callback,
         (value) => value && typeof value.requestId === 'string' && (value.intent === undefined || value.intent === 'tab'),
+      ),
+    onDeepLink: (callback) =>
+      subscribe(
+        'design-desktop:deep-link',
+        callback,
+        (value) =>
+          !!value &&
+          typeof value === 'object' &&
+          typeof value.documentId === 'string' &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.documentId) &&
+          (value.nodeId === undefined || (typeof value.nodeId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.nodeId))),
       ),
     onSketchDownload: callback => subscribe('design-desktop:sketch-download', callback, value =>
       !!value && Object.keys(value).length === 2 && typeof value.url === 'string' &&
