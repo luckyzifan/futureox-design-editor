@@ -87,8 +87,14 @@ describe('FIG ZIP32 admission', () => {
     const a = archive([{ ...base, method: 8, descriptor }]); a.bytes[a.central - 1] ^= 1
     expect(() => figArchive(a.bytes)).toThrow(/描述符/)
   })
-  it.each(['/root', 'a\\b', 'C:drive', 'nul\0x', 'a//b', '.', '..', 'a/../b', './a'])('rejects unsafe path %j', name => {
+  it.each(['/root', 'a\\b', 'C:drive', 'nul\0x', 'a//b', '.', '..', 'a/../b', 'a/./b'])('rejects unsafe path %j', name => {
     expect(() => figArchive(archive([base, { name }]).bytes)).toThrow(/路径/)
+  })
+  it('normalizes a single leading ./ prefix and case-insensitive canvas.fig (#2817)', () => {
+    const a = archive([{ name: './Canvas.fig', data: canvas }, { name: './images/ABC.PNG', data: text('img') }])
+    const files = figArchive(a.bytes)
+    expect(files['canvas.fig']).toEqual(canvas)
+    expect(files['images/ABC.PNG']).toEqual(text('img'))
   })
   it.each([
     ['canvas.fig', 'canvas.fig'], ['images', 'images/x'], ['images/x', 'images'],
@@ -107,7 +113,10 @@ describe('FIG ZIP32 admission', () => {
     expect(() => figArchive(archive([{ ...base, flags }]).bytes)).toThrow(/标志/)
   })
   it('rejects unsupported compression methods', () => expect(() => figArchive(archive([{ ...base, method: 99 }]).bytes)).toThrow(/压缩方法/))
-  it('rejects ZIP64 extra fields', () => expect(() => figArchive(archive([{ ...base, extra: new Uint8Array([1, 0, 0, 0]) }]).bytes)).toThrow(/ZIP64/))
+  it('admits valid empty ZIP64 extra field and rejects malformed ZIP64 extra/sentinels (#2817)', () => {
+    expect(figArchive(archive([{ ...base, extra: new Uint8Array([1, 0, 0, 0]) }]).bytes)['canvas.fig']).toEqual(canvas)
+    expect(() => figArchive(archive([{ ...base, extra: new Uint8Array([1, 0, 4, 0, 0, 0, 0, 0]) }]).bytes)).toThrow(/ZIP64/)
+  })
   it.each([20, 24, 42])('rejects ZIP64 central sentinel %i', offset => {
     const a = archive(); put32(a.bytes, a.centrals[0] + offset, 0xffffffff)
     expect(() => figArchive(a.bytes)).toThrow(/ZIP64/)
@@ -127,9 +136,9 @@ describe('FIG ZIP32 admission', () => {
       expect(() => figArchive(a.bytes)).toThrow()
     }
   })
-  it('rejects more than 2048 entries', () => {
-    const a = archive(); put16(a.bytes, a.eocd + 8, 2049); put16(a.bytes, a.eocd + 10, 2049)
-    expect(() => figArchive(a.bytes)).toThrow(/2048/)
+  it('rejects more than 4096 entries (#2817)', () => {
+    const a = archive(); put16(a.bytes, a.eocd + 8, 4097); put16(a.bytes, a.eocd + 10, 4097)
+    expect(() => figArchive(a.bytes)).toThrow(/4096/)
   })
   it('applies the 1 GiB encoded input cap before accessing archive bytes', () => {
     const bytes = { length: 1024 ** 3 + 1 } as Uint8Array
@@ -170,11 +179,11 @@ describe('FIG ZIP32 admission', () => {
     expect(message.length).toBeGreaterThan(0)
     expect(() => figArchive(a.bytes, figArchiveBudget(64 * 1024 * 1024))).toThrow(/展开超过 64 MiB/)
   })
-  it('keeps the 64 MiB per-member ceiling on a large session', () => {
-    const a = archive([base])
-    put16(a.bytes, a.centrals[0] + 10, 8)
-    put32(a.bytes, a.centrals[0] + 20, 400_000)
-    put32(a.bytes, a.centrals[0] + 24, 64 * 1024 * 1024 + 1)
+  it('keeps the 64 MiB per-member ceiling for non-canvas entries on a large session (#2817)', () => {
+    const a = archive([base, { name: 'images/big.png', data: text('x') }])
+    put16(a.bytes, a.centrals[1] + 10, 8)
+    put32(a.bytes, a.centrals[1] + 20, 400_000)
+    put32(a.bytes, a.centrals[1] + 24, 64 * 1024 * 1024 + 1)
     expect(() => figArchive(a.bytes, figArchiveBudget(4 * 1024 * 1024 * 1024))).toThrow(/单个条目展开超过 64 MiB/)
   })
   it('retains bounded meta.json and unpacks a >64 MiB multi-image archive inside a 4 GiB session', () => {

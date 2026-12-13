@@ -341,7 +341,8 @@ impl VariableCatalog {
             if modes.len() > 32 {
                 modes.truncate(32);
             }
-            out.set_to_collection.insert(id.clone(), collection_id.clone());
+            out.set_to_collection
+                .insert(id.clone(), collection_id.clone());
             if let Some(guid) = record.get("guid").and_then(guid_text) {
                 out.set_to_collection.insert(guid, collection_id.clone());
             }
@@ -350,7 +351,8 @@ impl VariableCatalog {
                 .and_then(Value::as_str)
                 .filter(|k| !k.is_empty())
             {
-                out.set_to_collection.insert(key.to_string(), collection_id.clone());
+                out.set_to_collection
+                    .insert(key.to_string(), collection_id.clone());
             }
             out.collection_modes.insert(collection_id, modes);
         }
@@ -877,7 +879,7 @@ fn playable_set_variable(
     // Expression or variable alias -> prototype_logic::Expr
     if is_expr_or_alias_data(data) {
         let (expr, expr_kind) = map_variable_expr(data, ctx, 0, action_nodes)?;
-        if expr_kind != var_info.kind {
+        if expr_kind != var_info.kind && !(var_info.kind == "color" && expr_kind == "string") {
             return Err("variable expression type mismatch");
         }
         return Ok(Action {
@@ -903,7 +905,10 @@ fn playable_set_variable(
     })
 }
 
-fn playable_set_variable_mode(action: &Value, ctx: &MapContext<'_>) -> Result<Action, &'static str> {
+fn playable_set_variable_mode(
+    action: &Value,
+    ctx: &MapContext<'_>,
+) -> Result<Action, &'static str> {
     let set_val = action
         .get("targetVariableSetID")
         .or_else(|| action.get("targetVariableSetId"))
@@ -944,7 +949,9 @@ fn playable_conditional(
         .ok_or("missing conditionalActions")?;
     // Figma's final unconditional block shares the depth of the last then
     // branch. Only a condition introduces an if node in the native tree.
-    let has_else = blocks.last().is_some_and(|b| b.get("condition").is_none_or(Value::is_null));
+    let has_else = blocks
+        .last()
+        .is_some_and(|b| b.get("condition").is_none_or(Value::is_null));
     let arms = blocks.len() - usize::from(has_else);
     if depth + arms > 16 {
         return Err("conditional branch depth exceeded");
@@ -1021,10 +1028,7 @@ fn map_variable_expr(
     let dt = data.get("dataType").and_then(Value::as_str);
     let inner = data.get("value").unwrap_or(data);
 
-    if dt == Some("ALIAS")
-        || inner.get("alias").is_some()
-        || inner.get("variableAlias").is_some()
-    {
+    if dt == Some("ALIAS") || inner.get("alias").is_some() || inner.get("variableAlias").is_some() {
         let alias_ref = inner
             .get("alias")
             .or_else(|| inner.get("variableAlias"))
@@ -1037,6 +1041,7 @@ fn map_variable_expr(
             "number" => "number",
             "string" => "string",
             "boolean" => "boolean",
+            "color" => "color",
             _ => return Err("unsupported variable kind in expression"),
         };
         return Ok((Expr::Variable { id: var_id }, kind));
@@ -1053,11 +1058,23 @@ fn map_variable_expr(
             .and_then(Value::as_array)
             .ok_or("missing expressionArguments")?;
         return match func {
-            "NOT" | "NEGATE" => {
+            "NOT" | "NEGATE" | "STRINGIFY" => {
                 if args.len() != 1 {
                     return Err("unary expression arity mismatch");
                 }
                 let (arg, arg_kind) = map_variable_expr(&args[0], ctx, depth + 1, nodes)?;
+                if func == "STRINGIFY" {
+                    if !matches!(arg_kind, "number" | "string" | "boolean" | "color") {
+                        return Err("unary expression type mismatch");
+                    }
+                    return Ok((
+                        Expr::Unary {
+                            op: "stringify".into(),
+                            arg: Box::new(arg),
+                        },
+                        "string",
+                    ));
+                }
                 let (op, expected) = if func == "NOT" {
                     ("not", "boolean")
                 } else {
@@ -1072,6 +1089,35 @@ fn map_variable_expr(
                         arg: Box::new(arg),
                     },
                     expected,
+                ))
+            }
+            "TERNARY" => {
+                if args.len() != 3 {
+                    return Err("ternary expression arity mismatch");
+                }
+                let (cond, cond_kind) = map_variable_expr(&args[0], ctx, depth + 1, nodes)?;
+                if cond_kind != "boolean" {
+                    return Err("ternary condition requires boolean");
+                }
+                let (then_expr, then_kind) = map_variable_expr(&args[1], ctx, depth + 1, nodes)?;
+                let (else_expr, else_kind) = map_variable_expr(&args[2], ctx, depth + 1, nodes)?;
+                let out_kind = if then_kind == else_kind {
+                    then_kind
+                } else if matches!(
+                    (then_kind, else_kind),
+                    ("color", "string") | ("string", "color")
+                ) {
+                    "color"
+                } else {
+                    return Err("ternary branch type mismatch");
+                };
+                Ok((
+                    Expr::Ternary {
+                        cond: Box::new(cond),
+                        then_expr: Box::new(then_expr),
+                        else_expr: Box::new(else_expr),
+                    },
+                    out_kind,
                 ))
             }
             "ADDITION"
@@ -1144,6 +1190,11 @@ fn map_variable_expr(
             return Err("expression string exceeds 4096 bytes");
         }
         return Ok((Expr::Literal { value: json!(s) }, "string"));
+    }
+    if dt == Some("COLOR") || inner.get("colorValue").is_some() {
+        if let Some(color_lit) = extract_literal_for_kind(data, "color") {
+            return Ok((Expr::Literal { value: color_lit }, "color"));
+        }
     }
     Err("unsupported expression operand")
 }
@@ -1255,18 +1306,31 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         })
         .or_else(|| source.get("transition").and_then(Value::as_str));
     let style = match transition {
-        None | Some("SMART_ANIMATE" | "MAGIC_MOVE") => None,
+        None | Some("SMART_ANIMATE" | "MAGIC_MOVE" | "SCROLL_ANIMATE") => None,
         Some("INSTANT_TRANSITION" | "INSTANT") => Some("none"),
         Some("DISSOLVE" | "FADE") => Some("dissolve"),
-        Some("SLIDE_FROM_LEFT") => Some("slide-left"),
-        Some("SLIDE_FROM_RIGHT") => Some("slide-right"),
-        Some("SLIDE_FROM_TOP") => Some("slide-top"),
-        Some("SLIDE_FROM_BOTTOM") => Some("slide-bottom"),
+        Some(
+            "SLIDE_FROM_LEFT" | "PUSH_FROM_LEFT" | "MOVE_FROM_LEFT" | "SLIDE_OUT_TO_RIGHT"
+            | "MOVE_OUT_TO_RIGHT",
+        ) => Some("slide-left"),
+        Some(
+            "SLIDE_FROM_RIGHT" | "PUSH_FROM_RIGHT" | "MOVE_FROM_RIGHT" | "SLIDE_OUT_TO_LEFT"
+            | "MOVE_OUT_TO_LEFT",
+        ) => Some("slide-right"),
+        Some(
+            "SLIDE_FROM_TOP"
+            | "PUSH_FROM_TOP"
+            | "MOVE_FROM_TOP"
+            | "SLIDE_OUT_TO_BOTTOM"
+            | "MOVE_OUT_TO_BOTTOM",
+        ) => Some("slide-top"),
+        Some(
+            "SLIDE_FROM_BOTTOM" | "PUSH_FROM_BOTTOM" | "MOVE_FROM_BOTTOM" | "SLIDE_OUT_TO_TOP"
+            | "MOVE_OUT_TO_TOP",
+        ) => Some("slide-bottom"),
         Some(_) => return Err("unsupported transitionType"),
     };
-    if action.kind == "change-to"
-        && style.is_some_and(|s| !matches!(s, "none" | "dissolve"))
-    {
+    if action.kind == "change-to" && style.is_some_and(|s| !matches!(s, "none" | "dissolve")) {
         return Err("change-to only supports instant, dissolve, or smart animate");
     }
     let duration = source.get("transitionDuration").or_else(|| {
@@ -1278,12 +1342,13 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         None => 0,
         Some(seconds) => seconds_to_ms(seconds).ok_or("invalid transitionDuration")?,
     };
-    action.transition_style = matches!(
-        action.kind.as_str(),
-        "navigate" | "back" | "swap-overlay" | "change-to"
-    )
-    .then(|| style.map(str::to_string))
-    .flatten();
+    action.transition_style = match action.kind.as_str() {
+        "navigate" | "back" | "swap-overlay" | "change-to" => style.map(str::to_string),
+        "overlay" => style
+            .filter(|s| !matches!(*s, "none" | "dissolve"))
+            .map(str::to_string),
+        _ => None,
+    };
     action.duration_ms = if style == Some("none") {
         0
     } else {
@@ -1292,7 +1357,8 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
     if style != Some("none")
         && let Some(kind) = source.get("easingType").and_then(Value::as_str)
     {
-        action.easing_curve = Some(easing_curve(kind).ok_or("unsupported easingType")?.to_string());
+        action.easing_curve =
+            Some(easing_curve_for_source(kind, source).ok_or("unsupported easingType")?);
     }
     if let Some(flag) = source
         .get("transitionShouldSmartAnimate")
@@ -1321,10 +1387,7 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
     Ok(action)
 }
 
-fn playable_media_runtime(
-    action: &Value,
-    ctx: &MapContext<'_>,
-) -> Result<Action, &'static str> {
+fn playable_media_runtime(action: &Value, ctx: &MapContext<'_>) -> Result<Action, &'static str> {
     let raw_cmd = action
         .get("mediaAction")
         .and_then(Value::as_str)
@@ -1406,13 +1469,47 @@ fn seconds_to_ms(seconds: f64) -> Option<u32> {
 
 fn easing_curve(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "LINEAR" => "linear",
+        "LINEAR" | "HOLD" => "linear",
         "EASE_IN" | "IN_CUBIC" => "ease-in",
         "OUT_CUBIC" | "EASE_OUT" => "ease-out",
         "INOUT_CUBIC" | "EASE_IN_AND_OUT" | "EASE_IN_OUT" => "ease-in-out",
-        "SPRING" | "GENTLE_SPRING" => "spring",
+        "SPRING"
+        | "GENTLE_SPRING"
+        | "CUSTOM_SPRING"
+        | "SPRING_PRESET_ONE"
+        | "SPRING_PRESET_TWO"
+        | "SPRING_PRESET_THREE" => "spring",
+        "IN_BACK_CUBIC" => "cubic-bezier(0.3, -0.05, 0.7, -0.5)",
+        "OUT_BACK_CUBIC" => "cubic-bezier(0.45, 1.45, 0.8, 1)",
+        "INOUT_BACK_CUBIC" => "cubic-bezier(0.7, -0.4, 0.4, 1.4)",
         _ => return None,
     })
+}
+
+fn easing_curve_for_source(kind: &str, source: &Value) -> Option<String> {
+    if let Some(named) = easing_curve(kind) {
+        return Some(named.to_string());
+    }
+    if kind == "CUSTOM_CUBIC" {
+        if let Some(arr) = source.get("easingFunction").and_then(Value::as_array)
+            && arr.len() == 4
+            && let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                arr[0].as_f64(),
+                arr[1].as_f64(),
+                arr[2].as_f64(),
+                arr[3].as_f64(),
+            )
+            && [x1, y1, x2, y2].iter().all(|v| v.is_finite())
+            && (0. ..=1.).contains(&x1)
+            && (0. ..=1.).contains(&x2)
+            && (-10. ..=10.).contains(&y1)
+            && (-10. ..=10.).contains(&y2)
+        {
+            return Some(format!("cubic-bezier({x1}, {y1}, {x2}, {y2})"));
+        }
+        return Some("ease-in-out".into());
+    }
+    None
 }
 
 fn delay_ms(event: &Value) -> Option<u32> {
@@ -1484,7 +1581,10 @@ fn receipt_action(trigger: &str, action: &Value) -> Value {
         .filter(|c| *c != "INTERNAL_NODE")
         && let Some(obj) = entry.as_object_mut()
     {
-        obj.insert("connectionType".into(), Value::String(connection.to_string()));
+        obj.insert(
+            "connectionType".into(),
+            Value::String(connection.to_string()),
+        );
     }
     entry
 }
@@ -1685,91 +1785,121 @@ mod tests {
         .unwrap();
 
         let mut records = BTreeMap::new();
-        records.insert("fig-0-1".into(), json!({"guid": {"sessionID": 0, "localID": 1}, "type": "CANVAS"}));
+        records.insert(
+            "fig-0-1".into(),
+            json!({"guid": {"sessionID": 0, "localID": 1}, "type": "CANVAS"}),
+        );
         // Variable Set & Variables (simulating pre-import_variables ordering in fig.rs)
-        records.insert("fig-9-1".into(), json!({
-            "guid": {"sessionID": 9, "localID": 1},
-            "type": "VARIABLE_SET",
-            "key": "theme-set",
-            "name": "Theme",
-            "variableSetModes": [
-                {"id": {"sessionID": 9, "localID": 10}, "name": "Light"},
-                {"id": {"sessionID": 9, "localID": 11}, "name": "Dark"}
-            ]
-        }));
-        records.insert("fig-9-2".into(), json!({
-            "guid": {"sessionID": 9, "localID": 2},
-            "type": "VARIABLE",
-            "key": "var-count-key",
-            "name": "Count",
-            "variableResolvedType": "FLOAT",
-            "variableSetID": {"sessionID": 9, "localID": 1}
-        }));
-        records.insert("fig-9-3".into(), json!({
-            "guid": {"sessionID": 9, "localID": 3},
-            "type": "VARIABLE",
-            "name": "Unlocked",
-            "variableResolvedType": "BOOLEAN",
-            "variableSetID": {"sessionID": 9, "localID": 1}
-        }));
-        records.insert("fig-9-4".into(), json!({
-            "guid": {"sessionID": 9, "localID": 4},
-            "type": "VARIABLE",
-            "name": "Label",
-            "variableResolvedType": "STRING",
-            "variableSetID": {"sessionID": 9, "localID": 1}
-        }));
+        records.insert(
+            "fig-9-1".into(),
+            json!({
+                "guid": {"sessionID": 9, "localID": 1},
+                "type": "VARIABLE_SET",
+                "key": "theme-set",
+                "name": "Theme",
+                "variableSetModes": [
+                    {"id": {"sessionID": 9, "localID": 10}, "name": "Light"},
+                    {"id": {"sessionID": 9, "localID": 11}, "name": "Dark"}
+                ]
+            }),
+        );
+        records.insert(
+            "fig-9-2".into(),
+            json!({
+                "guid": {"sessionID": 9, "localID": 2},
+                "type": "VARIABLE",
+                "key": "var-count-key",
+                "name": "Count",
+                "variableResolvedType": "FLOAT",
+                "variableSetID": {"sessionID": 9, "localID": 1}
+            }),
+        );
+        records.insert(
+            "fig-9-3".into(),
+            json!({
+                "guid": {"sessionID": 9, "localID": 3},
+                "type": "VARIABLE",
+                "name": "Unlocked",
+                "variableResolvedType": "BOOLEAN",
+                "variableSetID": {"sessionID": 9, "localID": 1}
+            }),
+        );
+        records.insert(
+            "fig-9-4".into(),
+            json!({
+                "guid": {"sessionID": 9, "localID": 4},
+                "type": "VARIABLE",
+                "name": "Label",
+                "variableResolvedType": "STRING",
+                "variableSetID": {"sessionID": 9, "localID": 1}
+            }),
+        );
 
         // Interactive Component Set variants (SYMBOL records before components::import runs)
-        records.insert("fig-1-10".into(), json!({"guid": {"sessionID": 1, "localID": 10}, "type": "FRAME", "isStateGroup": true}));
-        records.insert("fig-1-11".into(), json!({
-            "guid": {"sessionID": 1, "localID": 11},
-            "type": "SYMBOL",
-            "prototypeInteractions": [
-                {
+        records.insert(
+            "fig-1-10".into(),
+            json!({"guid": {"sessionID": 1, "localID": 10}, "type": "FRAME", "isStateGroup": true}),
+        );
+        records.insert(
+            "fig-1-11".into(),
+            json!({
+                "guid": {"sessionID": 1, "localID": 11},
+                "type": "SYMBOL",
+                "prototypeInteractions": [
+                    {
+                        "event": {"interactionType": "ON_CLICK"},
+                        "actions": [{
+                            "connectionType": "INTERNAL_NODE",
+                            "navigationType": "SWAP_STATE",
+                            "transitionNodeID": {"sessionID": 1, "localID": 12},
+                            "transitionType": "SMART_ANIMATE",
+                            "transitionDuration": 0.25,
+                            "easingType": "EASE_OUT",
+                            "transitionShouldSmartAnimate": true
+                        }]
+                    },
+                    {
+                        "event": {"interactionType": "ON_HOVER", "interactionMaintained": true},
+                        "actions": [{
+                            "connectionType": "INTERNAL_NODE",
+                            "navigationType": "CHANGE_TO",
+                            "transitionNodeID": {"sessionID": 1, "localID": 13},
+                            "transitionType": "DISSOLVE",
+                            "transitionDuration": 0.15
+                        }]
+                    }
+                ]
+            }),
+        );
+        records.insert(
+            "fig-1-12".into(),
+            json!({
+                "guid": {"sessionID": 1, "localID": 12},
+                "type": "SYMBOL",
+                "prototypeInteractions": [{
                     "event": {"interactionType": "ON_CLICK"},
                     "actions": [{
-                        "connectionType": "INTERNAL_NODE",
                         "navigationType": "SWAP_STATE",
-                        "transitionNodeID": {"sessionID": 1, "localID": 12},
-                        "transitionType": "SMART_ANIMATE",
-                        "transitionDuration": 0.25,
-                        "easingType": "EASE_OUT",
-                        "transitionShouldSmartAnimate": true
+                        "transitionNodeID": {"sessionID": 1, "localID": 11},
+                        "transitionType": "INSTANT_TRANSITION"
                     }]
-                },
-                {
-                    "event": {"interactionType": "ON_HOVER", "interactionMaintained": true},
-                    "actions": [{
-                        "connectionType": "INTERNAL_NODE",
-                        "navigationType": "CHANGE_TO",
-                        "transitionNodeID": {"sessionID": 1, "localID": 13},
-                        "transitionType": "DISSOLVE",
-                        "transitionDuration": 0.15
-                    }]
-                }
-            ]
-        }));
-        records.insert("fig-1-12".into(), json!({
-            "guid": {"sessionID": 1, "localID": 12},
-            "type": "SYMBOL",
-            "prototypeInteractions": [{
-                "event": {"interactionType": "ON_CLICK"},
-                "actions": [{
-                    "navigationType": "SWAP_STATE",
-                    "transitionNodeID": {"sessionID": 1, "localID": 11},
-                    "transitionType": "INSTANT_TRANSITION"
                 }]
-            }]
-        }));
-        records.insert("fig-1-13".into(), json!({"guid": {"sessionID": 1, "localID": 13}, "type": "SYMBOL"}));
+            }),
+        );
+        records.insert(
+            "fig-1-13".into(),
+            json!({"guid": {"sessionID": 1, "localID": 13}, "type": "SYMBOL"}),
+        );
 
         // Screen 1 flow + CTA with SET_VARIABLE + SET_VARIABLE_MODE + CONDITIONAL
-        records.insert("fig-1-2".into(), json!({
-            "guid": {"sessionID": 1, "localID": 2},
-            "type": "FRAME",
-            "prototypeStartingPoint": {"name": "Main", "position": "!"}
-        }));
+        records.insert(
+            "fig-1-2".into(),
+            json!({
+                "guid": {"sessionID": 1, "localID": 2},
+                "type": "FRAME",
+                "prototypeStartingPoint": {"name": "Main", "position": "!"}
+            }),
+        );
         records.insert("fig-1-20".into(), json!({
             "guid": {"sessionID": 1, "localID": 20},
             "type": "FRAME",
@@ -1855,46 +1985,61 @@ mod tests {
         }));
 
         // Overlay A swaps to Overlay B; LinkBtn opens safe external URL
-        records.insert("fig-1-4".into(), json!({
-            "guid": {"sessionID": 1, "localID": 4},
-            "type": "FRAME",
-            "prototypeInteractions": [{
-                "event": {"interactionType": "ON_CLICK"},
-                "actions": [{
-                    "connectionType": "INTERNAL_NODE",
-                    "navigationType": "SWAP",
-                    "transitionNodeID": {"sessionID": 1, "localID": 5},
-                    "transitionType": "DISSOLVE",
-                    "transitionDuration": 0.2,
-                    "overlayRelativePosition": {"x": 16.0, "y": 24.0}
+        records.insert(
+            "fig-1-4".into(),
+            json!({
+                "guid": {"sessionID": 1, "localID": 4},
+                "type": "FRAME",
+                "prototypeInteractions": [{
+                    "event": {"interactionType": "ON_CLICK"},
+                    "actions": [{
+                        "connectionType": "INTERNAL_NODE",
+                        "navigationType": "SWAP",
+                        "transitionNodeID": {"sessionID": 1, "localID": 5},
+                        "transitionType": "DISSOLVE",
+                        "transitionDuration": 0.2,
+                        "overlayRelativePosition": {"x": 16.0, "y": 24.0}
+                    }]
                 }]
-            }]
-        }));
-        records.insert("fig-1-21".into(), json!({
-            "guid": {"sessionID": 1, "localID": 21},
-            "type": "FRAME",
-            "prototypeInteractions": [{
-                "event": {"interactionType": "ON_CLICK"},
-                "actions": [{
-                    "connectionType": "URL",
-                    "connectionURL": "https://figma.com/proto/1509?node-id=1-2",
-                    "openUrlInNewTab": true
+            }),
+        );
+        records.insert(
+            "fig-1-21".into(),
+            json!({
+                "guid": {"sessionID": 1, "localID": 21},
+                "type": "FRAME",
+                "prototypeInteractions": [{
+                    "event": {"interactionType": "ON_CLICK"},
+                    "actions": [{
+                        "connectionType": "URL",
+                        "connectionURL": "https://figma.com/proto/1509?node-id=1-2",
+                        "openUrlInNewTab": true
+                    }]
                 }]
-            }]
-        }));
+            }),
+        );
 
         let installed = install_fig_prototype(&mut doc, &records);
-        assert!(installed.notes.is_empty(), "unexpected fallback notes: {:?}", installed.notes);
+        assert!(
+            installed.notes.is_empty(),
+            "unexpected fallback notes: {:?}",
+            installed.notes
+        );
         assert_eq!(installed.schema_floor, 37);
 
         // Populate component set + designSystem variables just as fig.rs does after install_fig_prototype
         doc.nodes.get_mut("fig-1-10").unwrap().component_set = true;
-        for (vid, state_val) in [("fig-1-11", "Off"), ("fig-1-12", "On"), ("fig-1-13", "Hover")] {
-            doc.nodes.get_mut(vid).unwrap().component = Some(Box::new(crate::components::Component {
-                slots: Default::default(),
-                variants: BTreeMap::from([("State".into(), state_val.into())]),
-                properties: Default::default(),
-            }));
+        for (vid, state_val) in [
+            ("fig-1-11", "Off"),
+            ("fig-1-12", "On"),
+            ("fig-1-13", "Hover"),
+        ] {
+            doc.nodes.get_mut(vid).unwrap().component =
+                Some(Box::new(crate::components::Component {
+                    slots: Default::default(),
+                    variants: BTreeMap::from([("State".into(), state_val.into())]),
+                    properties: Default::default(),
+                }));
         }
         doc.design_system = Some(serde_json::from_value(json!({
             "collections": {"theme-set": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
@@ -1911,12 +2056,23 @@ mod tests {
         let v1_events = &proto.interactions["fig-1-11"];
         assert_eq!(v1_events[0].actions[0].kind, "change-to");
         assert_eq!(v1_events[0].actions[0].target.as_deref(), Some("fig-1-12"));
-        assert_eq!(v1_events[0].actions[0].transition_should_smart_animate, Some(true));
+        assert_eq!(
+            v1_events[0].actions[0].transition_should_smart_animate,
+            Some(true)
+        );
         assert_eq!(v1_events[1].trigger, "while-hovering");
         assert_eq!(v1_events[1].actions[0].kind, "change-to");
         assert_eq!(v1_events[1].actions[0].target.as_deref(), Some("fig-1-13"));
-        assert_eq!(v1_events[1].end_actions.as_ref().unwrap()[0].kind, "change-to");
-        assert_eq!(v1_events[1].end_actions.as_ref().unwrap()[0].target.as_deref(), Some("fig-1-11"));
+        assert_eq!(
+            v1_events[1].end_actions.as_ref().unwrap()[0].kind,
+            "change-to"
+        );
+        assert_eq!(
+            v1_events[1].end_actions.as_ref().unwrap()[0]
+                .target
+                .as_deref(),
+            Some("fig-1-11")
+        );
 
         let swap = &proto.interactions["fig-1-4"][0].actions[0];
         assert_eq!(swap.kind, "swap-overlay");
@@ -1926,7 +2082,10 @@ mod tests {
 
         let link = &proto.interactions["fig-1-21"][0].actions[0];
         assert_eq!(link.kind, "open-link");
-        assert_eq!(link.url.as_deref(), Some("https://figma.com/proto/1509?node-id=1-2"));
+        assert_eq!(
+            link.url.as_deref(),
+            Some("https://figma.com/proto/1509?node-id=1-2")
+        );
         assert_eq!(link.open_in_new_tab, Some(true));
 
         let cta_actions = &proto.interactions["fig-1-20"][0].actions;
@@ -1935,13 +2094,23 @@ mod tests {
         assert_eq!(cta_actions[2].kind, "if");
         let then_actions = cta_actions[2].then_actions.as_ref().unwrap();
         assert_eq!(then_actions[1].kind, "navigate");
-        assert_eq!(then_actions[1].transition_reset_interactive_components, Some(true));
+        assert_eq!(
+            then_actions[1].transition_reset_interactive_components,
+            Some(true)
+        );
         let else_actions = cta_actions[2].else_actions.as_ref().unwrap();
         assert_eq!(else_actions[0].kind, "set-variable");
-        assert_eq!(else_actions[0].target_variable_set_id.as_deref(), Some("theme-set"));
-        assert_eq!(else_actions[0].target_variable_mode_id.as_deref(), Some("Dark"));
+        assert_eq!(
+            else_actions[0].target_variable_set_id.as_deref(),
+            Some("theme-set")
+        );
+        assert_eq!(
+            else_actions[0].target_variable_mode_id.as_deref(),
+            Some("Dark")
+        );
 
-        let encoded = crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let encoded =
+            crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
         let reopened = crate::binfmt::decode(&encoded).unwrap();
         assert_eq!(reopened.prototype, doc.prototype);
     }
@@ -1964,9 +2133,24 @@ mod tests {
         assert!(doc.prototype.is_none());
         assert_eq!(installed.schema_floor, 1);
         assert!(!installed.notes.is_empty());
-        assert!(installed.notes.iter().any(|n| n.contains("unsafe or unsupported URL scheme")));
-        assert!(installed.notes.iter().any(|n| n.contains("media runtime action is unsupported")));
-        assert!(installed.notes.iter().any(|n| n.contains("change-to target is not a component variant")));
+        assert!(
+            installed
+                .notes
+                .iter()
+                .any(|n| n.contains("unsafe or unsupported URL scheme"))
+        );
+        assert!(
+            installed
+                .notes
+                .iter()
+                .any(|n| n.contains("media runtime action is unsupported"))
+        );
+        assert!(
+            installed
+                .notes
+                .iter()
+                .any(|n| n.contains("change-to target is not a component variant"))
+        );
         let stored: Vec<Value> =
             serde_json::from_str(doc.nodes["fig-1-2"].bindings.get("prototypeFlow").unwrap())
                 .unwrap();

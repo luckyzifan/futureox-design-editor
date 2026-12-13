@@ -20,10 +20,13 @@ export function scopesForKind(kind: VariableKind): readonly string[] {
 }
 const fillColorScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL']
 export function bindingScopeNames(path: string): readonly string[] | undefined {
-  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) return fillColorScopes
-  if (/^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/.test(path)) return ['STROKE_COLOR']
+  if (/^fills\.(?:[0-9]|1[0-5])(?:\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3]))?\.color$/.test(path)) return fillColorScopes
+  if (/^strokes\.(?:[0-9]|1[0-5])\.paint(?:\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3]))?\.color$/.test(path)) return ['STROKE_COLOR']
   if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path)) return ['STROKE_FLOAT']
-  if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path)) return ['COLOR_OPACITY']
+  if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.paint\.opacity$/.test(path)) return ['COLOR_OPACITY']
+  if (/^effects\.(?:[0-9]|1[0-5])\.color$/.test(path)) return ['EFFECT_COLOR']
+  if (/^effects\.(?:[0-9]|1[0-5])\.(?:radius|spread|x|y)$/.test(path)) return ['EFFECT_FLOAT']
+  if (/^textRuns\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/.test(path)) return fillColorScopes
   if (path === 'width' || path === 'height' || path.startsWith('sizing.')) return ['WIDTH_HEIGHT']
   if (path === 'opacity') return ['OPACITY']
   if (path === 'text') return ['TEXT_CONTENT']
@@ -40,7 +43,7 @@ export function bindingAccepts(path: string, kind: string) {
   if (path === 'text') return kind === 'string' || kind === 'number'
   if (path === 'visible') return kind === 'boolean'
   if (path.endsWith('.color') || path.endsWith('.paint.color')) return kind === 'color'
-  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|radii\.)/.test(path)) return kind === 'number'
+  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|effects\.|radii\.)/.test(path)) return kind === 'number'
   return false
 }
 /** The fill scope a concrete layer can actually consume. Frames and sections

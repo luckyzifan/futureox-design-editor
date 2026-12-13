@@ -18,12 +18,31 @@ pub(super) fn include_in_scene(record: &Value, records: &BTreeMap<String, Value>
     if kind == "CANVAS" {
         return true;
     }
-    // Variable and Code Connect library definitions live outside the visual layer tree.
-    if matches!(kind, "VARIABLE" | "VARIABLE_SET" | "CODE_LIBRARY") {
+    // Variable, extended variable override, and Code Connect library definitions
+    // live outside the visual layer tree.
+    if matches!(
+        kind,
+        "VARIABLE" | "VARIABLE_SET" | "VARIABLE_OVERRIDE" | "CODE_LIBRARY"
+    ) {
         return false;
     }
     if bool_of(record, "internalOnly").unwrap_or(false) {
         return false;
+    }
+    // Non-visual metadata/asset records parented directly to DOCUMENT stay out of the scene.
+    if matches!(
+        kind,
+        "CODE_FILE" | "BINARY_FILE" | "KEYFRAME" | "KEYFRAME_TRACK"
+    ) {
+        let parent_is_doc = record
+            .get("parentIndex")
+            .and_then(|parent| parent.get("guid"))
+            .map(guid_string)
+            .and_then(|pid| records.get(&pid))
+            .is_some_and(|p| str_of(p, "type") == Some("DOCUMENT"));
+        if parent_is_doc {
+            return false;
+        }
     }
     // Style definitions parented to the document, or to nothing, are library
     // entries. A style that already lives on a canvas stays a layer too.
@@ -304,15 +323,12 @@ pub(super) fn import_styles(
         if !is_shared_style(record) {
             continue;
         }
-        if let Some(asset_key) = str_of(record, "key")
-            .filter(|k| !k.is_empty())
-            .or_else(|| {
-                record
-                    .get("sharedStyleMasterData")
-                    .and_then(|m| str_of(m, "styleKey"))
-                    .filter(|k| !k.is_empty())
-            })
-        {
+        if let Some(asset_key) = str_of(record, "key").filter(|k| !k.is_empty()).or_else(|| {
+            record
+                .get("sharedStyleMasterData")
+                .and_then(|m| str_of(m, "styleKey"))
+                .filter(|k| !k.is_empty())
+        }) {
             key_to_style_id.insert(asset_key.to_string(), id.clone());
         }
         let style_type = str_of(record, "styleType").unwrap_or("");
@@ -368,14 +384,34 @@ pub(super) fn import_styles(
                 }
             }
         }
-        if guid_ref(record, "inheritFillStyleIDForStroke").is_some()
-            || guid_ref(record, "inheritStrokeStyleID").is_some()
-            || record.get("styleIdForStrokeFill").is_some_and(Value::is_object)
-        {
-            push_untranslated(
-                node,
-                "stroke style reference is preserved on the style, not applied to fills",
-            );
+        if let Some((source_key, style_id)) = style_link_ref(
+            record,
+            "inheritFillStyleIDForStroke",
+            "styleIdForStrokeFill",
+            &key_to_style_id,
+        )
+        .or_else(|| {
+            style_link_ref(
+                record,
+                "inheritStrokeStyleID",
+                "styleIdForStroke",
+                &key_to_style_id,
+            )
+        }) {
+            let valid_paint_style = style_ids.contains(&style_id)
+                && doc
+                    .design_system
+                    .as_ref()
+                    .and_then(|s| s.styles.get(&style_id))
+                    .is_some_and(|s| s.kind == "paint");
+            if valid_paint_style {
+                node.style_refs.insert("strokes".into(), style_id);
+            } else {
+                push_untranslated(
+                    node,
+                    &format!("unresolved shared style {source_key}={style_id}"),
+                );
+            }
         }
         if guid_ref(record, "inheritGridStyleID").is_some() {
             push_untranslated(node, "grid style reference is not executable");
@@ -516,9 +552,13 @@ fn authored_document_name(name: &str) -> Option<String> {
 /// Variable sets are not layers. Their modes and values become design-system
 /// collections. Aliases point at a local variable by publish key or guid.
 /// An alias this file cannot resolve keeps the mode fallback and is reported.
+pub(super) type PaintSlotMap =
+    BTreeMap<String, (Option<Vec<Option<usize>>>, Option<Vec<Option<usize>>>)>;
+
 pub(super) fn import_variables(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
+    paint_slots: &PaintSlotMap,
     notes: &mut Vec<String>,
 ) {
     use crate::design_system::{Collection, Variable};
@@ -727,7 +767,7 @@ pub(super) fn import_variables(
             .or_insert_with(|| collection.default_mode.clone());
     }
     bind_consumed_variables(doc, records, &key_to_id, &ids, notes);
-    bind_paint_variables(doc, records, &key_to_id, &ids);
+    bind_paint_variables(doc, records, paint_slots, &key_to_id, &ids);
     // FIG number variables used as opacity are percentages (`50` means 50%).
     // Scale a copy at this boundary only. The source variable stays unchanged
     // so a width binding of the same number is still 50, and ordinary
@@ -1042,7 +1082,9 @@ fn imported_scopes(record: &Value, kind: &str) -> Option<Vec<String>> {
     if !matches!(kind, "color" | "number" | "string") {
         return None;
     }
-    let raw = record.get("variableScopes").or_else(|| record.get("scopes"))?;
+    let raw = record
+        .get("variableScopes")
+        .or_else(|| record.get("scopes"))?;
     let list = raw.as_array()?;
     if list.iter().any(|item| item.as_str() == Some("ALL_SCOPES")) {
         return None;
@@ -1080,7 +1122,11 @@ fn timing_millis(value: &Value) -> Option<Value> {
         return None;
     }
     let rounded = millis.round();
-    let millis = if (millis - rounded).abs() < 1e-6 { rounded } else { millis };
+    let millis = if (millis - rounded).abs() < 1e-6 {
+        rounded
+    } else {
+        millis
+    };
     Some(serde_json::json!(millis))
 }
 
@@ -1145,8 +1191,15 @@ fn named_easing(kind: &str) -> Option<String> {
         "IN_CUBIC" | "EASE_IN" => "ease-in",
         "OUT_CUBIC" | "EASE_OUT" => "ease-out",
         "INOUT_CUBIC" | "EASE_IN_AND_OUT" | "EASE_IN_OUT" => "ease-in-out",
-        "SPRING" | "GENTLE" | "GENTLE_SPRING" | "QUICK" | "BOUNCY" | "SLOW"
-        | "CUSTOM_SPRING" | "SPRING_PRESET_ONE" | "SPRING_PRESET_TWO"
+        "SPRING"
+        | "GENTLE"
+        | "GENTLE_SPRING"
+        | "QUICK"
+        | "BOUNCY"
+        | "SLOW"
+        | "CUSTOM_SPRING"
+        | "SPRING_PRESET_ONE"
+        | "SPRING_PRESET_TWO"
         | "SPRING_PRESET_THREE" => "spring",
         _ => return None,
     };
@@ -1209,7 +1262,10 @@ fn alias_id(
 /// to the underlying `VariableData` when targeting `text`.
 pub(super) fn unwrap_consumption_data(mut data: &Value, allow_stringify: bool) -> &Value {
     for _ in 0..4 {
-        let Some(expr) = data.get("value").and_then(|value| value.get("expressionValue")) else {
+        let Some(expr) = data
+            .get("value")
+            .and_then(|value| value.get("expressionValue"))
+        else {
             break;
         };
         if !allow_stringify || str_of(expr, "expressionFunction") != Some("STRINGIFY") {
@@ -1295,8 +1351,8 @@ fn executable_variable_field(field: &str) -> Option<&'static str> {
         "VISIBLE" => "visible",
         "TEXT_DATA" | "CHARACTERS" => "text",
         "FONT_SIZE" => "fontSize",
-        "STACK_SPACING" | "ITEM_SPACING" => "layout.gap",
-        "STACK_COUNTER_SPACING" => "layout.lineGap",
+        "STACK_SPACING" | "ITEM_SPACING" | "GRID_COLUMN_GAP" => "layout.gap",
+        "STACK_COUNTER_SPACING" | "GRID_ROW_GAP" => "layout.lineGap",
         "LINE_HEIGHT" => "textStyle.lineHeight",
         "LETTER_SPACING" => "textStyle.letterSpacing",
         "FONT_WEIGHT" => "textStyle.weight",
@@ -1308,11 +1364,17 @@ fn executable_variable_field(field: &str) -> Option<&'static str> {
     })
 }
 
-fn executable_variable_paths(field: &str, node: Option<&crate::scene::Node>) -> Option<Vec<String>> {
+fn executable_variable_paths(
+    field: &str,
+    node: Option<&crate::scene::Node>,
+) -> Option<Vec<String>> {
     if field == "STROKE_WEIGHT" {
         let count = node.map(|n| n.strokes.len().min(16)).unwrap_or(0);
-        return (count > 0)
-            .then(|| (0..count).map(|index| format!("strokes.{index}.width")).collect());
+        return (count > 0).then(|| {
+            (0..count)
+                .map(|index| format!("strokes.{index}.width"))
+                .collect()
+        });
     }
     let path = executable_variable_field(field)?;
     if path.starts_with("strokeWeights.") {
@@ -1382,9 +1444,9 @@ fn bind_map_entries(
             .as_ref()
             .and_then(|system| system.variables.get(&target))
             .is_some_and(|variable| {
-                paths.iter().all(|path| {
-                    crate::design_system::binding_accepts(path, variable.kind.as_str())
-                })
+                paths
+                    .iter()
+                    .all(|path| crate::design_system::binding_accepts(path, variable.kind.as_str()))
             });
         if !kind_matches {
             *unsupported = true;
@@ -1452,6 +1514,18 @@ fn bind_consumed_variables(
     }
 }
 
+fn var_alias_target(
+    data: &Value,
+    key_to_id: &BTreeMap<String, String>,
+    ids: &BTreeSet<String>,
+) -> Option<String> {
+    let value = data.get("value").unwrap_or(data);
+    alias_id(value, key_to_id, ids).or_else(|| {
+        let id = super::reference_guid(value);
+        (id != "fig-0-0" && ids.contains(&id)).then_some(id)
+    })
+}
+
 fn paint_color_target(
     paint: &Value,
     key_to_id: &BTreeMap<String, String>,
@@ -1462,18 +1536,29 @@ fn paint_color_target(
             .get("boundVariables")
             .and_then(|bindings| bindings.get("color"))
     })?;
-    let value = data.get("value").unwrap_or(data);
-    alias_id(value, key_to_id, ids).or_else(|| {
-        let id = super::reference_guid(value);
-        (id != "fig-0-0" && ids.contains(&id)).then_some(id)
-    })
+    var_alias_target(data, key_to_id, ids)
 }
 
-/// Paint color variables live on `fillPaints` / `strokePaints`, not the
-/// scalar consumption map. Stroke color is `strokes.N.paint.color`.
+fn paint_opacity_target(
+    paint: &Value,
+    key_to_id: &BTreeMap<String, String>,
+    ids: &BTreeSet<String>,
+) -> Option<String> {
+    let data = paint.get("opacityVar").or_else(|| {
+        paint
+            .get("boundVariables")
+            .and_then(|bindings| bindings.get("opacity"))
+    })?;
+    var_alias_target(data, key_to_id, ids)
+}
+
+/// Paint, gradient-stop, effect, and inline text-run variables.
+/// Uses the exact source->output paint index mapping recorded during paint
+/// import so `PATTERN` or skipped hidden missing images never shift slot indices.
 fn bind_paint_variables(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
+    paint_slots: &PaintSlotMap,
     key_to_id: &BTreeMap<String, String>,
     ids: &BTreeSet<String>,
 ) {
@@ -1482,46 +1567,191 @@ fn bind_paint_variables(
         let Some(node) = doc.nodes.get(id) else {
             continue;
         };
-        for (key, stroke) in [("fillPaints", false), ("strokePaints", true)] {
+        let is_var_kind = |target: &str, want: &str| {
+            doc.design_system
+                .as_ref()
+                .and_then(|system| system.variables.get(target))
+                .is_some_and(|variable| variable.kind == want)
+        };
+        let fill_source_key = if record
+            .get("fillPaints")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        {
+            "fillPaints"
+        } else {
+            "backgroundPaints"
+        };
+        let node_slots = paint_slots.get(id);
+        for (key, stroke) in [(fill_source_key, false), ("strokePaints", true)] {
             let Some(paints) = record.get(key).and_then(Value::as_array) else {
                 continue;
             };
-            let mut index = 0usize;
-            for paint in paints {
-                let kind = str_of(paint, "type").unwrap_or("SOLID");
-                if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI") {
+            let recorded_map = node_slots.and_then(|(fills, strokes)| {
+                if stroke {
+                    strokes.as_ref()
+                } else {
+                    fills.as_ref()
+                }
+            });
+            let mut fallback_index = 0usize;
+            for (src_idx, paint) in paints.iter().enumerate() {
+                let current_index = if let Some(map) = recorded_map {
+                    match map.get(src_idx).copied().flatten() {
+                        Some(idx) => idx,
+                        None => continue,
+                    }
+                } else {
+                    let kind = str_of(paint, "type").unwrap_or("SOLID");
+                    if matches!(kind, "VIDEO" | "EMOJI" | "NOISE" | "CUSTOM") {
+                        continue;
+                    }
+                    let idx = fallback_index;
+                    fallback_index += 1;
+                    idx
+                };
+                if current_index >= 16 {
                     continue;
                 }
-                if index >= 16 {
+                let produced = if stroke {
+                    node.strokes.get(current_index).map(|s| &s.paint)
+                } else {
+                    node.fills.get(current_index)
+                };
+                let Some(produced_paint) = produced else {
+                    continue;
+                };
+                if let Some(target) = paint_color_target(paint, key_to_id, ids)
+                    && is_var_kind(&target, "color")
+                {
+                    let path = if stroke {
+                        format!("strokes.{current_index}.paint.color")
+                    } else {
+                        format!("fills.{current_index}.color")
+                    };
+                    updates.push((id.clone(), path, target));
+                }
+                if let Some(target) = paint_opacity_target(paint, key_to_id, ids)
+                    && is_var_kind(&target, "number")
+                {
+                    let path = if stroke {
+                        format!("strokes.{current_index}.paint.opacity")
+                    } else {
+                        format!("fills.{current_index}.opacity")
+                    };
+                    updates.push((id.clone(), path, target));
+                }
+                if let Some(stops_var) = paint.get("stopsVar").and_then(Value::as_array) {
+                    for (stop_idx, stop) in stops_var.iter().enumerate() {
+                        if stop_idx >= produced_paint.stops.len() || stop_idx >= 64 {
+                            break;
+                        }
+                        if let Some(cvar) = stop.get("colorVar")
+                            && let Some(target) = var_alias_target(cvar, key_to_id, ids)
+                            && is_var_kind(&target, "color")
+                        {
+                            let path = if stroke {
+                                format!("strokes.{current_index}.paint.stops.{stop_idx}.color")
+                            } else {
+                                format!("fills.{current_index}.stops.{stop_idx}.color")
+                            };
+                            updates.push((id.clone(), path, target));
+                        }
+                    }
+                }
+            }
+        }
+        // Effect variables: colorVar, radiusVar, spreadVar, offsetVar / xVar / yVar.
+        if let Some(effects) = record.get("effects").and_then(Value::as_array) {
+            let mut out_idx = 0usize;
+            for eff in effects {
+                let kind = str_of(eff, "type").unwrap_or("");
+                if !matches!(
+                    kind,
+                    "DROP_SHADOW"
+                        | "INNER_SHADOW"
+                        | "FOREGROUND_BLUR"
+                        | "LAYER_BLUR"
+                        | "BACKGROUND_BLUR"
+                        | "GLASS"
+                        | "GRAIN"
+                        | "NOISE"
+                ) {
+                    continue;
+                }
+                if out_idx >= node.effects.len() || out_idx >= 16 {
                     break;
                 }
-                let current_index = index;
-                index += 1;
-                let present = if stroke {
-                    node.strokes.len() > current_index
-                } else {
-                    node.fills.len() > current_index
-                };
-                if !present {
-                    continue;
+                let eff_idx = out_idx;
+                out_idx += 1;
+                if let Some(cvar) = eff
+                    .get("colorVar")
+                    .or_else(|| eff.get("boundVariables").and_then(|b| b.get("color")))
+                    && let Some(target) = var_alias_target(cvar, key_to_id, ids)
+                    && is_var_kind(&target, "color")
+                {
+                    updates.push((id.clone(), format!("effects.{eff_idx}.color"), target));
                 }
-                let Some(target) = paint_color_target(paint, key_to_id, ids) else {
-                    continue;
-                };
-                let color = doc
-                    .design_system
-                    .as_ref()
-                    .and_then(|system| system.variables.get(&target))
-                    .is_some_and(|variable| variable.kind == "color");
-                if !color {
-                    continue;
+                for (fig_key, bv_key, out_field) in [
+                    ("radiusVar", "radius", "radius"),
+                    ("spreadVar", "spread", "spread"),
+                    ("xVar", "offsetX", "x"),
+                    ("yVar", "offsetY", "y"),
+                ] {
+                    if let Some(v) = eff
+                        .get(fig_key)
+                        .or_else(|| eff.get("boundVariables").and_then(|b| b.get(bv_key)))
+                        && let Some(target) = var_alias_target(v, key_to_id, ids)
+                        && is_var_kind(&target, "number")
+                    {
+                        updates.push((
+                            id.clone(),
+                            format!("effects.{eff_idx}.{out_field}"),
+                            target,
+                        ));
+                    }
                 }
-                let path = if stroke {
-                    format!("strokes.{current_index}.paint.color")
-                } else {
-                    format!("fills.{current_index}.color")
+            }
+        }
+        // Inline text run `fillPaints[].colorVar` -> `textRuns.{i}.color`.
+        if let Some(td) = record.get("textData")
+            && let Some(style_ids) = td.get("characterStyleIDs").and_then(Value::as_array)
+            && let Some(table) = td.get("styleOverrideTable").and_then(Value::as_array)
+            && !node.text_runs.is_empty()
+        {
+            let mut style_color_var = BTreeMap::new();
+            for entry in table {
+                let Some(sid) = entry.get("styleID").and_then(Value::as_u64) else {
+                    continue;
                 };
-                updates.push((id.clone(), path, target));
+                if let Some(p) = entry
+                    .get("fillPaints")
+                    .and_then(Value::as_array)
+                    .and_then(|ps| {
+                        ps.iter()
+                            .find(|p| p.get("visible").and_then(Value::as_bool).unwrap_or(true))
+                    })
+                    && let Some(target) = paint_color_target(p, key_to_id, ids)
+                    && is_var_kind(&target, "color")
+                {
+                    style_color_var.insert(sid, target);
+                }
+            }
+            if !style_color_var.is_empty() {
+                for (run_idx, run) in node.text_runs.iter().enumerate() {
+                    if run_idx >= 64 {
+                        break;
+                    }
+                    if let Some(sid) = style_ids.get(run.start).and_then(Value::as_u64)
+                        && let Some(target) = style_color_var.get(&sid)
+                    {
+                        updates.push((
+                            id.clone(),
+                            format!("textRuns.{run_idx}.color"),
+                            target.clone(),
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1786,7 +2016,11 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     }) {
         *version = (*version).max(36);
     }
-    if doc.nodes.values().any(|node| node.effects.iter().any(|effect| effect.gradient_blur.is_some())) {
+    if doc.nodes.values().any(|node| {
+        node.effects
+            .iter()
+            .any(|effect| effect.gradient_blur.is_some())
+    }) {
         *version = (*version).max(9);
     }
     let mut spatial_band = 0;
@@ -1808,11 +2042,11 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     if doc.requires_schema20() {
         *version = (*version).max(20);
     }
-    if doc
-        .nodes
-        .values()
-        .any(|node| node.layout.as_ref().is_some_and(|l| l.borders_affect_layout))
-    {
+    if doc.nodes.values().any(|node| {
+        node.layout
+            .as_ref()
+            .is_some_and(|l| l.borders_affect_layout)
+    }) {
         *version = (*version).max(30);
     }
     if doc.requires_schema33() {

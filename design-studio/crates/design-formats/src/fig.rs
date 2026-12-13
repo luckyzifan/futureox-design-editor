@@ -444,9 +444,36 @@ fn decode_message(
     Ok(Value::Object(map))
 }
 
+/// Recognized 8-byte Figma Kiwi canvas stream headers across the Figma product family.
+pub const FIG_CANVAS_HEADERS: [&[u8; 8]; 5] = [
+    b"fig-kiwi",
+    b"fig-jam.",
+    b"fig-deck",
+    b"fig-buzz",
+    b"fig-site",
+];
+
+/// Returns true when `data` begins with a recognized Figma Kiwi canvas stream header.
+pub fn is_fig_canvas_header(data: &[u8]) -> bool {
+    data.len() >= 8 && FIG_CANVAS_HEADERS.iter().any(|h| &data[..8] == *h)
+}
+
+fn is_zstd_stream(raw: &[u8]) -> bool {
+    raw.len() >= 4
+        && (raw.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
+            || ((raw[0] & 0xF0) == 0x50 && raw[1] == 0x2A && raw[2] == 0x4D && raw[3] == 0x18))
+}
+
+fn looks_like_zlib_header(raw: &[u8]) -> bool {
+    raw.len() >= 6
+        && (raw[0] & 0x0F) == 8
+        && (raw[0] >> 4) <= 7
+        && (((u16::from(raw[0]) << 8) | u16::from(raw[1])) % 31 == 0)
+}
+
 /// Decode `canvas.fig` bytes (Kiwi stream) into a JSON value tree.
 pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
-    if data.len() < 16 || &data[..8] != b"fig-kiwi" {
+    if data.len() < 16 || !is_fig_canvas_header(data) {
         return Err(Error::NotAFig("canvas.fig magic missing".into()));
     }
     let version = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
@@ -473,7 +500,7 @@ pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
             .ok_or(Error::Malformed("segment body".into()))?
             .to_vec();
         *p += size;
-        if raw.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        if is_zstd_stream(&raw) {
             zstd_decompress(&raw)
         } else {
             zlib_inflate(&raw)
@@ -503,17 +530,41 @@ fn zlib_inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
     const LIMIT: usize = 256 << 20;
     #[cfg(target_arch = "wasm32")]
     {
-        miniz_oxide::inflate::decompress_to_vec_with_limit(raw, LIMIT)
-            .map_err(|error| Error::Io(format!("inflate: {error:?}")))
+        match miniz_oxide::inflate::decompress_to_vec_with_limit(raw, LIMIT) {
+            Ok(bytes) => Ok(bytes),
+            Err(raw_err) if looks_like_zlib_header(raw) => {
+                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, LIMIT)
+                    .map_err(|error| Error::Io(format!("inflate: {error:?} (raw: {raw_err:?})")))
+            }
+            Err(error) => Err(Error::Io(format!("inflate: {error:?}"))),
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        // Kiwi chunks are raw DEFLATE. The output ceiling and writer stay fixed.
+        // Kiwi chunks are normally raw DEFLATE, though third-party exporters occasionally wrap
+        // them in an RFC 1950 zlib envelope. Try raw DEFLATE first, then zlib if header matches.
         let mut decoder = libdeflater::Decompressor::new();
+        let mut capacity = raw.len().saturating_mul(4).clamp(1 << 16, LIMIT);
+        let raw_err = loop {
+            let mut bytes = vec![0; capacity];
+            match decoder.deflate_decompress(raw, &mut bytes) {
+                Ok(written) => {
+                    bytes.truncate(written);
+                    return Ok(bytes);
+                }
+                Err(libdeflater::DecompressionError::InsufficientSpace) if capacity < LIMIT => {
+                    capacity = (capacity * 2).min(LIMIT);
+                }
+                Err(error) => break error,
+            }
+        };
+        if !looks_like_zlib_header(raw) {
+            return Err(Error::Io(format!("inflate: {raw_err:?}")));
+        }
         let mut capacity = raw.len().saturating_mul(4).clamp(1 << 16, LIMIT);
         loop {
             let mut bytes = vec![0; capacity];
-            match decoder.deflate_decompress(raw, &mut bytes) {
+            match decoder.zlib_decompress(raw, &mut bytes) {
                 Ok(written) => {
                     bytes.truncate(written);
                     return Ok(bytes);
@@ -548,11 +599,39 @@ fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
     {
         use ruzstd::decoding::FrameDecoder;
         const LIMIT: usize = 256 << 20;
+        const MAX_SKIPPABLE_FRAMES: usize = 1024;
+        // Skip leading skippable frames with an explicit count cap so adversarial
+        // streams cannot spin through millions of 8-byte empty skippable headers.
+        let mut slice = raw;
+        let mut skipped = 0usize;
+        while slice.len() >= 4
+            && (slice[0] & 0xF0) == 0x50
+            && slice[1] == 0x2A
+            && slice[2] == 0x4D
+            && slice[3] == 0x18
+        {
+            skipped += 1;
+            if skipped > MAX_SKIPPABLE_FRAMES {
+                return Err(Error::Malformed("too many zstd skippable frames".into()));
+            }
+            if slice.len() < 8 {
+                return Err(Error::Io("zstd: truncated skippable frame header".into()));
+            }
+            let len = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]) as usize;
+            let end = 8usize
+                .checked_add(len)
+                .filter(|&e| e <= slice.len())
+                .ok_or_else(|| Error::Io("zstd: truncated skippable frame payload".into()))?;
+            slice = &slice[end..];
+        }
+        if slice.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut decoder = FrameDecoder::new();
         let mut capacity = 1usize << 20;
         loop {
             let mut out = vec![0u8; capacity];
-            match decoder.decode_all(raw, &mut out) {
+            match decoder.decode_all(slice, &mut out) {
                 Ok(written) => {
                     out.truncate(written);
                     return Ok(out);
@@ -767,9 +846,10 @@ pub fn encode_canvas_message(types: &[TypeDef], tree: &Value) -> Result<Vec<u8>,
 /// Re-encode `tree` into a canvas.fig binary that keeps the source file's
 /// embedded schema chunk byte-for-byte. Trailing chunks pass through.
 pub fn rewrite_canvas(original: &[u8], tree: &Value) -> Result<Vec<u8>, Error> {
-    if original.len() < 16 || &original[..8] != b"fig-kiwi" {
+    if original.len() < 16 || !is_fig_canvas_header(original) {
         return Err(Error::NotAFig("canvas.fig magic missing".into()));
     }
+    let header = &original[..8];
     let version = u32::from_le_bytes([original[8], original[9], original[10], original[11]]);
     let segment = |p: &mut usize| -> Result<&[u8], Error> {
         let size = u32::from_le_bytes(
@@ -788,7 +868,7 @@ pub fn rewrite_canvas(original: &[u8], tree: &Value) -> Result<Vec<u8>, Error> {
     let mut p = 12usize;
     let schema_raw = segment(&mut p)?.to_vec();
     let _message_raw = segment(&mut p)?;
-    let schema_data = if schema_raw.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+    let schema_data = if is_zstd_stream(&schema_raw) {
         zstd_decompress(&schema_raw)?
     } else {
         zlib_inflate(&schema_raw)?
@@ -799,7 +879,7 @@ pub fn rewrite_canvas(original: &[u8], tree: &Value) -> Result<Vec<u8>, Error> {
     }
     let message = encode_canvas_message(&types, tree)?;
     let mut out = Vec::with_capacity(original.len());
-    out.extend_from_slice(b"fig-kiwi");
+    out.extend_from_slice(header);
     out.extend_from_slice(&version.to_le_bytes());
     out.extend_from_slice(&(schema_raw.len() as u32).to_le_bytes());
     out.extend_from_slice(&schema_raw);
@@ -1112,6 +1192,56 @@ mod tests {
                 matches!(err, Error::Malformed(_)),
                 "expected Malformed for encoded type id {encoded}, got {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn issue_2817_2818_ecosystem_headers_zlib_and_skippable_zstd() {
+        let types = item_message_types();
+        let schema = encode_schema(&types);
+        let tree = serde_json::json!({ "items": [{ "values": [1, 2, 3] }] });
+        let message = encode_canvas_message(&types, &tree).unwrap();
+        let schema_zlib = miniz_oxide::deflate::compress_to_vec_zlib(&schema, 6);
+        let msg_zlib = miniz_oxide::deflate::compress_to_vec_zlib(&message, 6);
+        for header in FIG_CANVAS_HEADERS {
+            let mut canvas = Vec::new();
+            canvas.extend_from_slice(header);
+            canvas.extend_from_slice(&106u32.to_le_bytes());
+            canvas.extend_from_slice(&(schema_zlib.len() as u32).to_le_bytes());
+            canvas.extend_from_slice(&schema_zlib);
+            canvas.extend_from_slice(&(msg_zlib.len() as u32).to_le_bytes());
+            canvas.extend_from_slice(&msg_zlib);
+            let decoded = decode_canvas(&canvas).expect("ecosystem header + zlib must decode");
+            assert_eq!(decoded, tree);
+            let rewritten = rewrite_canvas(&canvas, &tree).expect("rewrite must preserve header");
+            assert_eq!(&rewritten[..8], header);
+            assert_eq!(decode_canvas(&rewritten).unwrap(), tree);
+        }
+
+        // Skippable Zstd frame (0x184D2A50) followed by raw-block Zstd frame.
+        #[cfg(feature = "fig-zstd")]
+        {
+            fn zstd_raw_frame(payload: &[u8]) -> Vec<u8> {
+                let mut f = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, payload.len() as u8];
+                let block_hdr = ((payload.len() as u32) << 3) | 1; // last=1, type=0 (raw)
+                f.push((block_hdr & 0xff) as u8);
+                f.push(((block_hdr >> 8) & 0xff) as u8);
+                f.push(((block_hdr >> 16) & 0xff) as u8);
+                f.extend_from_slice(payload);
+                f
+            }
+            let mut stream = Vec::new();
+            stream.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+            stream.extend_from_slice(&3u32.to_le_bytes());
+            stream.extend_from_slice(b"abc");
+            stream.extend_from_slice(&zstd_raw_frame(&schema));
+            assert!(is_zstd_stream(&stream));
+            assert_eq!(zstd_decompress(&stream).unwrap(), schema);
+
+            // Multi-frame concatenated Zstd stream.
+            let mut multi = zstd_raw_frame(&message[..2]);
+            multi.extend_from_slice(&zstd_raw_frame(&message[2..]));
+            assert_eq!(zstd_decompress(&multi).unwrap(), message);
         }
     }
 }

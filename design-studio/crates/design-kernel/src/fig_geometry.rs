@@ -4,10 +4,11 @@
 use crate::{
     math::Point,
     path::{Command, Path},
-    scene::{Edge, Network, Vertex},
+    scene::{CurveMode, Edge, Network, Vertex},
     vector_geometry::{CornerSource, MAX_COMMANDS, VectorGeometry},
 };
 use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -55,99 +56,817 @@ pub struct Decoded {
     pub region_windings: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_skip: Option<String>,
-    /// FIG vertex style `strokeCap`, when every styled vertex agrees.
+    /// FIG vertex style `strokeCap`, when every styled vertex agrees on a line cap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke_cap: Option<String>,
+    /// FIG open-path start vertex `strokeCap` marker (in `Network::paths` stroke order).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_stroke_cap: Option<String>,
+    /// FIG open-path end vertex `strokeCap` marker (in `Network::paths` stroke order).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_stroke_cap: Option<String>,
     /// FIG vertex style `strokeJoin`, when every styled vertex agrees.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke_join: Option<String>,
+    /// FIG vertex style `handleMirroring` translated to anchor curve modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve_modes: Option<BTreeMap<String, CurveMode>>,
 }
 
 /// Visible FIG mask indices in descending source order. Each reader scopes
 /// the range from a mask to the next visible mask or the parent's end.
-pub fn mask_suffixes(flags:&[u8])->Result<Vec<u32>,String>{
-    if flags.len()>u32::MAX as usize||flags.iter().any(|v|*v>1){return Err("Invalid FIG mask flags".into());}
-    Ok(flags.iter().enumerate().rev().filter_map(|(i,v)|(*v==1).then_some(i as u32)).collect())
+pub fn mask_suffixes(flags: &[u8]) -> Result<Vec<u32>, String> {
+    if flags.len() > u32::MAX as usize || flags.iter().any(|v| *v > 1) {
+        return Err("Invalid FIG mask flags".into());
+    }
+    Ok(flags
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, v)| (*v == 1).then_some(i as u32))
+        .collect())
 }
 
-fn uniform_style(ids: &[u32], values: &std::collections::HashMap<u32, String>) -> Option<String> {
+fn uniform_style(ids: &[u32], values: &HashMap<u32, String>) -> Option<String> {
     let mut chosen: Option<&str> = None;
     for id in ids {
-        if *id == 0 { continue; }
-        let Some(value) = values.get(id) else { continue };
-        if chosen.is_some_and(|previous| previous != value) { return None; }
+        if *id == 0 {
+            continue;
+        }
+        let Some(value) = values.get(id) else {
+            continue;
+        };
+        if chosen.is_some_and(|previous| previous != value) {
+            return None;
+        }
         chosen = Some(value);
     }
     chosen.map(str::to_string)
 }
 
-/// Bake known circular corners on a single closed straight contour.
-/// Handle mirroring is already stored on the edge tangents. A vertex style
-/// that only carries that mirroring, a zero radius, or one shared stroke
-/// cap/join is consumed instead of left as an untranslated override.
-/// Paint keys and a non-zero radius on a curve or branch stay untranslated.
-pub fn round_network(decoded:&mut Decoded,radius:f64,smoothing:f64,styles:&serde_json::Value)->Result<bool,String>{
-    if !radius.is_finite()||radius<0.||!smoothing.is_finite(){return Err("Invalid FIG corner radius".into());}
-    let mut overrides=std::collections::HashMap::new();
-    let mut caps=std::collections::HashMap::new();
-    let mut joins=std::collections::HashMap::new();
-    if let Some(styles)=styles.as_array(){
-        for style in styles{
-            let Some(map)=style.as_object() else{decoded.corner_skip=Some("style-shape".into());return Ok(false)};
-            if map.keys().any(|key|!matches!(key.as_str(),"styleID"|"cornerRadius"|"cornerSmoothing"|"handleMirroring"|"strokeCap"|"strokeJoin")){
-                decoded.corner_skip=Some("paint-style".into());return Ok(false);
+fn is_line_cap(cap: &str) -> bool {
+    matches!(cap, "NONE" | "ROUND" | "SQUARE")
+}
+
+/// Find the `(start_vertex_index, end_vertex_index)` of a single connected open chain
+/// in the exact traversal order produced by `Network::paths()`.
+fn single_open_chain_endpoints(network: &Network) -> Option<(usize, usize)> {
+    let nv = network.vertices.len();
+    if nv < 2 || network.edges.is_empty() {
+        return None;
+    }
+    let mut degree = vec![0usize; nv];
+    let mut edges_idx = Vec::with_capacity(network.edges.len());
+    for e in &network.edges {
+        let a = e.from.strip_prefix('v')?.parse::<usize>().ok()?;
+        let b = e.to.strip_prefix('v')?.parse::<usize>().ok()?;
+        if a >= nv || b >= nv {
+            return None;
+        }
+        degree[a] += 1;
+        degree[b] += 1;
+        edges_idx.push((a, b));
+    }
+    let deg1: Vec<usize> = (0..nv).filter(|&i| degree[i] == 1).collect();
+    if deg1.len() != 2 || degree.iter().any(|&d| d > 2) {
+        return None;
+    }
+    // Match `Network::paths()` (`scene.rs`): first edge whose `from` has degree != 2,
+    // else first edge whose `to` has degree != 2.
+    let start = edges_idx
+        .iter()
+        .find_map(|&(a, _)| (degree[a] != 2).then_some(a))
+        .or_else(|| {
+            edges_idx
+                .iter()
+                .find_map(|&(_, b)| (degree[b] != 2).then_some(b))
+        })?;
+    // Verify the chain reaches the other degree-1 vertex using all edges.
+    let mut used = vec![false; edges_idx.len()];
+    let mut cur = start;
+    let mut steps = 0usize;
+    loop {
+        let next = edges_idx.iter().enumerate().find_map(|(ei, &(a, b))| {
+            if used[ei] {
+                None
+            } else if a == cur {
+                Some((ei, b))
+            } else if b == cur {
+                Some((ei, a))
+            } else {
+                None
             }
-            let Some(id)=style.get("styleID").and_then(serde_json::Value::as_u64).and_then(|n|u32::try_from(n).ok()) else{decoded.corner_skip=Some("style-id".into());return Ok(false)};
-            let r=style.get("cornerRadius").and_then(serde_json::Value::as_f64).unwrap_or(radius);
-            if !r.is_finite()||r<0.{return Err("Invalid FIG vertex radius".into());}
-            if overrides.insert(id,r).is_some(){decoded.corner_skip=Some("duplicate-style".into());return Ok(false);}
-            if let Some(cap)=style.get("strokeCap").and_then(serde_json::Value::as_str){caps.insert(id,cap.to_string());}
-            if let Some(join)=style.get("strokeJoin").and_then(serde_json::Value::as_str){joins.insert(id,join.to_string());}
+        });
+        let Some((ei, other)) = next else { break };
+        used[ei] = true;
+        cur = other;
+        steps += 1;
+    }
+    if steps != edges_idx.len() || cur == start || degree[cur] != 1 {
+        return None;
+    }
+    Some((start, cur))
+}
+
+struct ResolvedCaps {
+    stroke_cap: Option<String>,
+    start_stroke_cap: Option<String>,
+    end_stroke_cap: Option<String>,
+    conflict: bool,
+}
+
+fn resolve_vertex_caps(
+    network: &Network,
+    vertex_styles: &[u32],
+    caps: &HashMap<u32, String>,
+) -> ResolvedCaps {
+    if caps.is_empty() {
+        return ResolvedCaps {
+            stroke_cap: None,
+            start_stroke_cap: None,
+            end_stroke_cap: None,
+            conflict: false,
+        };
+    }
+    if let Some((start_v, end_v)) = single_open_chain_endpoints(network) {
+        let cap_at = |idx: usize| -> Option<&str> {
+            let sid = *vertex_styles.get(idx)?;
+            if sid == 0 {
+                return None;
+            }
+            caps.get(&sid).map(String::as_str)
+        };
+        let c_start = cap_at(start_v);
+        let c_end = cap_at(end_v);
+        let start_marker = c_start.filter(|c| !is_line_cap(c)).map(str::to_string);
+        let end_marker = c_end.filter(|c| !is_line_cap(c)).map(str::to_string);
+        // Line cap applies to the stroke if endpoints carry a line cap (ROUND/SQUARE).
+        let line_caps: Vec<&str> = [c_start, c_end]
+            .into_iter()
+            .flatten()
+            .filter(|c| matches!(*c, "ROUND" | "SQUARE"))
+            .collect();
+        let line_cap = if line_caps.is_empty() {
+            None
+        } else if line_caps.iter().all(|c| *c == line_caps[0]) {
+            Some(line_caps[0].to_string())
+        } else {
+            return ResolvedCaps {
+                stroke_cap: None,
+                start_stroke_cap: None,
+                end_stroke_cap: None,
+                conflict: true,
+            };
+        };
+        if start_marker.is_some()
+            || end_marker.is_some()
+            || line_cap.is_some()
+            || matches!(c_start, Some("NONE"))
+            || matches!(c_end, Some("NONE"))
+        {
+            return ResolvedCaps {
+                stroke_cap: line_cap,
+                start_stroke_cap: start_marker,
+                end_stroke_cap: end_marker,
+                conflict: false,
+            };
         }
     }
-    let Some(network)=decoded.network.as_ref() else{decoded.corner_skip=Some("no-network".into());return Ok(false);};
-    let mut vertex_radii=Vec::with_capacity(decoded.vertex_styles.len());
-    for style in &decoded.vertex_styles{
-        let r=if *style==0{radius}else{let Some(r)=overrides.get(style) else{decoded.corner_skip=Some("missing-style".into());return Ok(false)};*r};
-        vertex_radii.push(r);
+    let uniform = uniform_style(vertex_styles, caps);
+    let conflict = uniform.is_none();
+    ResolvedCaps {
+        stroke_cap: uniform,
+        start_stroke_cap: None,
+        end_stroke_cap: None,
+        conflict,
     }
-    let metadata=||{
-        (uniform_style(&decoded.vertex_styles,&caps), uniform_style(&decoded.vertex_styles,&joins))
+}
+
+fn is_straight_edge(a: Point, b: Point, c1: Option<Point>, c2: Option<Point>) -> bool {
+    if c1.is_none() && c2.is_none() {
+        return true;
+    }
+    let ab = b - a;
+    let len_sq = ab.x * ab.x + ab.y * ab.y;
+    if len_sq <= 1e-12 {
+        return true;
+    }
+    let len = len_sq.sqrt();
+    let on_segment = |p: Point| {
+        let ap = p - a;
+        let cross = (ap.x * ab.y - ap.y * ab.x).abs() / len;
+        let t = (ap.x * ab.x + ap.y * ab.y) / len_sq;
+        cross <= 1e-4 && (-1e-4..=1. + 1e-4).contains(&t)
     };
-    let region_styled=decoded.region_styles.iter().any(|id|*id!=0);
-    let straight_loop=network.vertices.len()>=3 && network.vertices.len()==network.edges.len()
-        && network.edges.iter().all(|edge|edge.c1.is_none()&&edge.c2.is_none());
-    if region_styled || !straight_loop {
-        if !region_styled && vertex_radii.iter().all(|r|*r==0.) {
-            let (cap,join)=metadata();
-            if caps.len()>0 && cap.is_none() || joins.len()>0 && join.is_none() {
-                decoded.corner_skip=Some("mixed-stroke-style".into());
+    c1.is_none_or(on_segment) && c2.is_none_or(on_segment)
+}
+
+#[derive(Clone, Copy)]
+struct ContourSeg {
+    from: usize,
+    to: usize,
+    c1: Option<Point>,
+    c2: Option<Point>,
+    straight: bool,
+}
+
+struct RoundedContour {
+    closed: bool,
+    commands: Vec<Command>,
+}
+
+/// Decompose `network` into simple contours and fillet every degree-2 straight-to-straight
+/// corner with `vertex_radii[v] > 0`. Works on open polylines, closed loops, multi-contour
+/// networks, and mixed straight+curved contours (leaving curved incident edges untouched).
+fn round_contours_internal(
+    network: &Network,
+    vertex_radii: &[f64],
+) -> Result<Option<(Vec<RoundedContour>, bool)>, String> {
+    let nv = network.vertices.len();
+    if nv < 2 || network.edges.is_empty() || vertex_radii.len() != nv {
+        return Ok(None);
+    }
+    let mut index_by_id = HashMap::with_capacity(nv);
+    for (i, v) in network.vertices.iter().enumerate() {
+        index_by_id.insert(v.id.as_str(), i);
+    }
+    let mut degree = vec![0usize; nv];
+    let mut incident: Vec<Vec<(usize, usize, bool)>> = vec![Vec::new(); nv];
+    let mut edge_endpoints = Vec::with_capacity(network.edges.len());
+    for (ei, e) in network.edges.iter().enumerate() {
+        let Some(&a) = index_by_id.get(e.from.as_str()) else {
+            return Err("Missing vector vertex".into());
+        };
+        let Some(&b) = index_by_id.get(e.to.as_str()) else {
+            return Err("Missing vector vertex".into());
+        };
+        degree[a] += 1;
+        degree[b] += 1;
+        incident[a].push((ei, b, false));
+        incident[b].push((ei, a, true));
+        edge_endpoints.push((a, b));
+    }
+    // Extract chains matching `Network::paths()` start ordering: degree != 2 first, then cycles.
+    let mut used = vec![false; network.edges.len()];
+    let mut starts: Vec<(usize, usize, bool)> = Vec::new();
+    for (ei, &(a, _)) in edge_endpoints.iter().enumerate() {
+        if degree[a] != 2 {
+            starts.push((a, ei, false));
+        }
+    }
+    for (ei, &(_, b)) in edge_endpoints.iter().enumerate() {
+        if degree[b] != 2 {
+            starts.push((b, ei, true));
+        }
+    }
+    for (ei, &(a, _)) in edge_endpoints.iter().enumerate() {
+        starts.push((a, ei, false));
+    }
+    let mut contours: Vec<(Vec<ContourSeg>, bool)> = Vec::new();
+    for (start_v, first_ei, first_rev) in starts {
+        if used[first_ei] {
+            continue;
+        }
+        let mut segs = Vec::new();
+        let mut cur_ei = first_ei;
+        let mut cur_rev = first_rev;
+        let mut cur_v = start_v;
+        loop {
+            if used[cur_ei] {
+                break;
+            }
+            used[cur_ei] = true;
+            let e = &network.edges[cur_ei];
+            let (a, b) = edge_endpoints[cur_ei];
+            let (from, to, c1, c2) = if cur_rev {
+                (b, a, e.c2, e.c1)
+            } else {
+                (a, b, e.c1, e.c2)
+            };
+            let pa = network.vertices[from].point();
+            let pb = network.vertices[to].point();
+            let straight = is_straight_edge(pa, pb, c1, c2);
+            segs.push(ContourSeg {
+                from,
+                to,
+                c1: (!straight).then_some(c1).flatten(),
+                c2: (!straight).then_some(c2).flatten(),
+                straight,
+            });
+            cur_v = to;
+            if cur_v == start_v || degree[cur_v] != 2 {
+                break;
+            }
+            let next = incident[cur_v]
+                .iter()
+                .find(|&&(ei, _, _)| !used[ei])
+                .copied();
+            let Some((next_ei, _, next_rev)) = next else {
+                break;
+            };
+            cur_ei = next_ei;
+            cur_rev = next_rev;
+        }
+        if !segs.is_empty() {
+            let closed = cur_v == start_v && segs.len() >= 2;
+            contours.push((segs, closed));
+        }
+    }
+    if contours.is_empty() {
+        return Ok(None);
+    }
+
+    let mut any_rounded = false;
+    let mut out = Vec::with_capacity(contours.len());
+    for (segs, closed) in contours {
+        let m = segs.len();
+        // Corner `i` is the junction between incoming segment `prev` and outgoing segment `i`.
+        // For closed contours: i in 0..m (prev = (i + m - 1) % m).
+        // For open contours: i in 1..m (prev = i - 1); vertex 0 and final vertex m are endpoints.
+        let mut fillet: Vec<Option<(Point, Point, Point, Point)>> = vec![None; m];
+        // Precompute desired tangent distances and clamp per-edge so adjacent fillets never overlap.
+        let mut desired_d = vec![0.0f64; m];
+        let mut corner_geom: Vec<Option<(Point, Point, Point, f64)>> = vec![None; m]; // (pv, u_in, u_out, theta)
+        let mut edge_len = vec![0.0f64; m];
+        for (i, s) in segs.iter().enumerate() {
+            let pa = network.vertices[s.from].point();
+            let pb = network.vertices[s.to].point();
+            edge_len[i] = (pb - pa).length();
+        }
+        let start_corner = if closed { 0 } else { 1 };
+        for i in start_corner..m {
+            let prev = if i == 0 { m - 1 } else { i - 1 };
+            let v_idx = segs[i].from;
+            let r = vertex_radii[v_idx];
+            if r <= 1e-6 || degree[v_idx] != 2 || !segs[prev].straight || !segs[i].straight {
+                continue;
+            }
+            if edge_len[prev] <= 1e-6 || edge_len[i] <= 1e-6 {
+                continue;
+            }
+            let pv = network.vertices[v_idx].point();
+            let p_prev = network.vertices[segs[prev].from].point();
+            let p_next = network.vertices[segs[i].to].point();
+            let u_in = (p_prev - pv) * (1.0 / edge_len[prev]);
+            let u_out = (p_next - pv) * (1.0 / edge_len[i]);
+            let cross = (u_in.x * u_out.y - u_in.y * u_out.x).abs();
+            if cross <= 1e-6 {
+                continue;
+            }
+            let dot = (u_in.x * u_out.x + u_in.y * u_out.y).clamp(-1.0, 1.0);
+            let theta = dot.acos();
+            let half_tan = (theta * 0.5).tan();
+            if !half_tan.is_finite() || half_tan <= 1e-6 {
+                continue;
+            }
+            desired_d[i] = r / half_tan;
+            corner_geom[i] = Some((pv, u_in, u_out, theta));
+        }
+        // Per-edge available length cap: if both endpoints of edge `e` are rounded, cap each
+        // side proportionally (or half length) so `d_start + d_end <= edge_len[e]`.
+        let mut edge_start_cap = edge_len.clone();
+        let mut edge_end_cap = edge_len.clone();
+        for e in 0..m {
+            let c_start = (closed || e > 0)
+                .then_some(e)
+                .filter(|&ci| corner_geom[ci].is_some());
+            let c_end = if e + 1 < m {
+                Some(e + 1).filter(|&ci| corner_geom[ci].is_some())
+            } else if closed {
+                Some(0).filter(|&ci| corner_geom[ci].is_some())
+            } else {
+                None
+            };
+            if let (Some(a), Some(b)) = (c_start, c_end) {
+                let sum = desired_d[a] + desired_d[b];
+                if sum > edge_len[e] && sum > 1e-12 {
+                    let scale = edge_len[e] / sum;
+                    edge_start_cap[e] = desired_d[a] * scale;
+                    edge_end_cap[e] = desired_d[b] * scale;
+                }
+            }
+        }
+        for i in start_corner..m {
+            let Some((pv, u_in, u_out, theta)) = corner_geom[i] else {
+                continue;
+            };
+            let prev = if i == 0 { m - 1 } else { i - 1 };
+            let d = desired_d[i].min(edge_end_cap[prev]).min(edge_start_cap[i]);
+            if d <= 1e-6 {
+                continue;
+            }
+            let r_eff = d * (theta * 0.5).tan();
+            let p_in = pv + u_in * d;
+            let p_out = pv + u_out * d;
+            let sweep = std::f64::consts::PI - theta;
+            let k = r_eff * (4.0 / 3.0) * (sweep * 0.25).tan();
+            let c1 = p_in - u_in * k;
+            let c2 = p_out - u_out * k;
+            fillet[i] = Some((p_in, c1, c2, p_out));
+            any_rounded = true;
+        }
+
+        let mut cmds = Vec::new();
+        let start_pt = if let Some((_, _, _, p_out)) = fillet[0] {
+            p_out
+        } else {
+            network.vertices[segs[0].from].point()
+        };
+        cmds.push(Command::Move(start_pt));
+        for (i, s) in segs.iter().enumerate() {
+            let next_corner = if i + 1 < m {
+                Some(i + 1)
+            } else if closed {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(ci) = next_corner
+                && let Some((p_in, c1, c2, p_out)) = fillet[ci]
+            {
+                cmds.push(Command::Line(p_in));
+                cmds.push(Command::Cubic(c1, c2, p_out));
+            } else {
+                let pa = network.vertices[s.from].point();
+                let pb = network.vertices[s.to].point();
+                if s.straight {
+                    cmds.push(Command::Line(pb));
+                } else {
+                    cmds.push(Command::Cubic(s.c1.unwrap_or(pa), s.c2.unwrap_or(pb), pb));
+                }
+            }
+        }
+        if closed {
+            cmds.push(Command::Close);
+        }
+        out.push(RoundedContour {
+            closed,
+            commands: cmds,
+        });
+    }
+    Ok(Some((out, any_rounded)))
+}
+
+/// Round straight-to-straight corners on any editable `Network` (open, closed, multi-contour,
+/// or mixed curved+straight), returning a `VectorGeometry` with aligned fill & stroke paths.
+pub(crate) fn round_network_contours(
+    network: &Network,
+    vertex_radii: &[f64],
+) -> Result<Option<VectorGeometry>, String> {
+    let Some((contours, any_rounded)) = round_contours_internal(network, vertex_radii)? else {
+        return Ok(None);
+    };
+    if !any_rounded {
+        return Ok(None);
+    }
+    let mut fill = Path::default();
+    let mut stroke = Path::default();
+    let has_filled_faces = network.filled_faces.as_ref().is_none_or(|f| !f.is_empty());
+    for c in contours {
+        if c.closed && has_filled_faces {
+            fill.commands.extend(c.commands.iter().cloned());
+        }
+        stroke.commands.extend(c.commands);
+    }
+    Ok(Some(VectorGeometry::from_paths(
+        &fill,
+        &stroke,
+        &network.fill_rule,
+    )?))
+}
+
+/// Round straight-to-straight corners of a resolved `Network` (such as a live Boolean
+/// operation result) back into a `Network` so any document schema version renders it.
+pub(crate) fn round_network_to_network(
+    network: &Network,
+    radius: f64,
+) -> Result<Option<Network>, String> {
+    if !radius.is_finite() || radius <= 1e-6 || network.vertices.is_empty() {
+        return Ok(None);
+    }
+    let radii = vec![radius; network.vertices.len()];
+    let Some((contours, any_rounded)) = round_contours_internal(network, &radii)? else {
+        return Ok(None);
+    };
+    if !any_rounded {
+        return Ok(None);
+    }
+    let mut vertices: Vec<Vertex> = Vec::new();
+    let mut edges: Vec<Edge> = Vec::new();
+    for contour in contours {
+        let mut first_v: Option<usize> = None;
+        let mut prev_v: Option<usize> = None;
+        let mut prev_pt = Point::new(0., 0.);
+        let cmds = &contour.commands;
+        for (idx, cmd) in cmds.iter().enumerate() {
+            match cmd {
+                &Command::Move(p) => {
+                    let vi = vertices.len();
+                    vertices.push(Vertex {
+                        id: format!("v{vi}"),
+                        x: p.x,
+                        y: p.y,
+                    });
+                    first_v = Some(vi);
+                    prev_v = Some(vi);
+                    prev_pt = p;
+                }
+                &Command::Line(p) => {
+                    if (p - prev_pt).length() <= 1e-7 {
+                        continue;
+                    }
+                    let closing = contour.closed
+                        && matches!(cmds.get(idx + 1), Some(Command::Close))
+                        && first_v.is_some_and(|fi| {
+                            (Point::new(vertices[fi].x, vertices[fi].y) - p).length() <= 1e-6
+                        });
+                    let to = if closing {
+                        first_v.unwrap()
+                    } else {
+                        let vi = vertices.len();
+                        vertices.push(Vertex {
+                            id: format!("v{vi}"),
+                            x: p.x,
+                            y: p.y,
+                        });
+                        vi
+                    };
+                    if let Some(from) = prev_v
+                        && from != to
+                    {
+                        let ei = edges.len();
+                        edges.push(Edge {
+                            id: format!("e{ei}"),
+                            from: format!("v{from}"),
+                            to: format!("v{to}"),
+                            c1: None,
+                            c2: None,
+                        });
+                    }
+                    prev_v = Some(to);
+                    prev_pt = p;
+                }
+                &Command::Cubic(c1, c2, p) => {
+                    let closing = contour.closed
+                        && matches!(cmds.get(idx + 1), Some(Command::Close))
+                        && first_v.is_some_and(|fi| {
+                            (Point::new(vertices[fi].x, vertices[fi].y) - p).length() <= 1e-6
+                        });
+                    let to = if closing {
+                        first_v.unwrap()
+                    } else {
+                        let vi = vertices.len();
+                        vertices.push(Vertex {
+                            id: format!("v{vi}"),
+                            x: p.x,
+                            y: p.y,
+                        });
+                        vi
+                    };
+                    if let Some(from) = prev_v
+                        && from != to
+                    {
+                        let ei = edges.len();
+                        edges.push(Edge {
+                            id: format!("e{ei}"),
+                            from: format!("v{from}"),
+                            to: format!("v{to}"),
+                            c1: Some(c1),
+                            c2: Some(c2),
+                        });
+                    }
+                    prev_v = Some(to);
+                    prev_pt = p;
+                }
+                Command::Close => {
+                    if let (Some(from), Some(to)) = (prev_v, first_v)
+                        && from != to
+                    {
+                        let ei = edges.len();
+                        edges.push(Edge {
+                            id: format!("e{ei}"),
+                            from: format!("v{from}"),
+                            to: format!("v{to}"),
+                            c1: None,
+                            c2: None,
+                        });
+                    }
+                }
+                Command::Quad(_, _) | Command::Arc { .. } | Command::SmoothCorner(_) => {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    if vertices.len() > 10000 || edges.len() > 20000 {
+        return Ok(None);
+    }
+    Ok(Some(Network {
+        filled_faces: None,
+        curve_modes: None,
+        vertices,
+        edges,
+        fill_rule: network.fill_rule.clone(),
+    }))
+}
+
+fn collect_curve_modes(
+    network: &Network,
+    vertex_styles: &[u32],
+    mirroring: &HashMap<u32, String>,
+) -> Option<BTreeMap<String, CurveMode>> {
+    if mirroring.is_empty() {
+        return None;
+    }
+    let mut curved_vertex = vec![false; network.vertices.len()];
+    for e in &network.edges {
+        if e.c1.is_some() || e.c2.is_some() {
+            if let Some(a) = e
+                .from
+                .strip_prefix('v')
+                .and_then(|s| s.parse::<usize>().ok())
+                && a < curved_vertex.len()
+            {
+                curved_vertex[a] = true;
+            }
+            if let Some(b) = e.to.strip_prefix('v').and_then(|s| s.parse::<usize>().ok())
+                && b < curved_vertex.len()
+            {
+                curved_vertex[b] = true;
+            }
+        }
+    }
+    let mut modes = BTreeMap::new();
+    for (i, &sid) in vertex_styles.iter().enumerate() {
+        if sid == 0 || i >= network.vertices.len() {
+            continue;
+        }
+        let Some(kind) = mirroring.get(&sid) else {
+            continue;
+        };
+        let mode = match kind.as_str() {
+            "ANGLE_AND_LENGTH" => CurveMode::Mirrored,
+            "ANGLE" => CurveMode::Asymmetric,
+            "NONE" => {
+                if curved_vertex[i] {
+                    CurveMode::Independent
+                } else {
+                    CurveMode::Straight
+                }
+            }
+            _ => continue,
+        };
+        modes.insert(network.vertices[i].id.clone(), mode);
+    }
+    (!modes.is_empty()).then_some(modes)
+}
+
+/// Bake known circular corners on closed, open, multi-contour, or mixed curved+straight
+/// contours. Handle mirroring is preserved in `curve_modes` when an editable network is kept.
+/// Per-vertex `strokeCap` resolves open-path start/end markers in stroke traversal order.
+pub fn round_network(
+    decoded: &mut Decoded,
+    radius: f64,
+    smoothing: f64,
+    styles: &serde_json::Value,
+) -> Result<bool, String> {
+    if !radius.is_finite() || radius < 0. || !smoothing.is_finite() {
+        return Err("Invalid FIG corner radius".into());
+    }
+    let mut overrides = HashMap::new();
+    let mut caps = HashMap::new();
+    let mut joins = HashMap::new();
+    let mut mirroring = HashMap::new();
+    if let Some(styles) = styles.as_array() {
+        for style in styles {
+            let Some(map) = style.as_object() else {
+                decoded.corner_skip = Some("style-shape".into());
+                return Ok(false);
+            };
+            if map.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "styleID"
+                        | "cornerRadius"
+                        | "cornerSmoothing"
+                        | "handleMirroring"
+                        | "strokeCap"
+                        | "strokeJoin"
+                )
+            }) {
+                decoded.corner_skip = Some("paint-style".into());
                 return Ok(false);
             }
-            decoded.stroke_cap=cap;
-            decoded.stroke_join=join;
-            decoded.vertex_styles.fill(0);
-            return Ok(true);
+            let Some(id) = style
+                .get("styleID")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+            else {
+                decoded.corner_skip = Some("style-id".into());
+                return Ok(false);
+            };
+            let r = style
+                .get("cornerRadius")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(radius);
+            if !r.is_finite() || r < 0. {
+                return Err("Invalid FIG vertex radius".into());
+            }
+            if overrides.insert(id, r).is_some() {
+                decoded.corner_skip = Some("duplicate-style".into());
+                return Ok(false);
+            }
+            if let Some(cap) = style.get("strokeCap").and_then(serde_json::Value::as_str) {
+                caps.insert(id, cap.to_string());
+            }
+            if let Some(join) = style.get("strokeJoin").and_then(serde_json::Value::as_str) {
+                joins.insert(id, join.to_string());
+            }
+            if let Some(m) = style
+                .get("handleMirroring")
+                .and_then(serde_json::Value::as_str)
+            {
+                mirroring.insert(id, m.to_string());
+            }
         }
-        decoded.corner_skip=Some(if region_styled{"region-style"}else{"contour"}.into());
-        return Ok(false);
     }
-    let Some(mut geometry) = corner_geometry(network, &vertex_radii, smoothing)? else {
+    let Some(network) = decoded.network.as_ref() else {
+        decoded.corner_skip = Some("no-network".into());
         return Ok(false);
     };
-    let (stroke_cap, stroke_join) = metadata();
-    geometry.corner_source = Some(CornerSource {
-        network: network.clone(),
-        radii: vertex_radii,
-        smoothing: smoothing.clamp(0., 1.),
-        scale: [1., 1.],
-    }.into());
-    decoded.vector_geometry = Some(geometry.into());
-    decoded.network=None;
-    decoded.stroke_cap=stroke_cap;
-    decoded.stroke_join=stroke_join;
-    decoded.vertex_styles.fill(0);
-    Ok(true)
+    let mut vertex_radii = Vec::with_capacity(decoded.vertex_styles.len());
+    for style in &decoded.vertex_styles {
+        let r = if *style == 0 {
+            radius
+        } else {
+            let Some(r) = overrides.get(style) else {
+                decoded.corner_skip = Some("missing-style".into());
+                return Ok(false);
+            };
+            *r
+        };
+        vertex_radii.push(r);
+    }
+    let resolved_caps = resolve_vertex_caps(network, &decoded.vertex_styles, &caps);
+    let resolved_join = uniform_style(&decoded.vertex_styles, &joins);
+    let curve_modes = collect_curve_modes(network, &decoded.vertex_styles, &mirroring);
+    let region_styled = decoded.region_styles.iter().any(|id| *id != 0);
+    let straight_loop = network.vertices.len() >= 3
+        && network.vertices.len() == network.edges.len()
+        && network
+            .edges
+            .iter()
+            .all(|edge| edge.c1.is_none() && edge.c2.is_none());
+    let any_radius = vertex_radii.iter().any(|r| *r > 0.);
+    if !region_styled && !any_radius {
+        if resolved_caps.conflict || (!joins.is_empty() && resolved_join.is_none()) {
+            decoded.corner_skip = Some("mixed-stroke-style".into());
+            return Ok(false);
+        }
+        decoded.stroke_cap = resolved_caps.stroke_cap;
+        decoded.start_stroke_cap = resolved_caps.start_stroke_cap;
+        decoded.end_stroke_cap = resolved_caps.end_stroke_cap;
+        decoded.stroke_join = resolved_join;
+        decoded.curve_modes = curve_modes;
+        decoded.vertex_styles.fill(0);
+        return Ok(true);
+    }
+    if region_styled {
+        decoded.corner_skip = Some("region-style".into());
+        return Ok(false);
+    }
+    if straight_loop && let Some(mut geometry) = corner_geometry(network, &vertex_radii, smoothing)?
+    {
+        geometry.corner_source = Some(
+            CornerSource {
+                network: network.clone(),
+                radii: vertex_radii,
+                smoothing: smoothing.clamp(0., 1.),
+                scale: [1., 1.],
+            }
+            .into(),
+        );
+        decoded.vector_geometry = Some(geometry.into());
+        decoded.network = None;
+        decoded.stroke_cap = resolved_caps.stroke_cap;
+        decoded.start_stroke_cap = resolved_caps.start_stroke_cap;
+        decoded.end_stroke_cap = resolved_caps.end_stroke_cap;
+        decoded.stroke_join = resolved_join;
+        decoded.vertex_styles.fill(0);
+        return Ok(true);
+    }
+    if let Some(geometry) = round_network_contours(network, &vertex_radii)? {
+        decoded.vector_geometry = Some(geometry.into());
+        decoded.network = None;
+        decoded.stroke_cap = resolved_caps.stroke_cap;
+        decoded.start_stroke_cap = resolved_caps.start_stroke_cap;
+        decoded.end_stroke_cap = resolved_caps.end_stroke_cap;
+        decoded.stroke_join = resolved_join;
+        decoded.vertex_styles.fill(0);
+        return Ok(true);
+    }
+    decoded.corner_skip = Some("contour".into());
+    Ok(false)
 }
 
 pub(crate) fn corner_geometry(
@@ -155,57 +874,101 @@ pub(crate) fn corner_geometry(
     vertex_radii: &[f64],
     smoothing: f64,
 ) -> Result<Option<VectorGeometry>, String> {
-    if network.vertices.len() < 3 || network.vertices.len() != network.edges.len()
+    if network.vertices.len() < 3
+        || network.vertices.len() != network.edges.len()
         || vertex_radii.len() != network.vertices.len()
-        || network.edges.iter().any(|edge| edge.c1.is_some() || edge.c2.is_some())
+        || network
+            .edges
+            .iter()
+            .any(|edge| edge.c1.is_some() || edge.c2.is_some())
     {
         return Ok(None);
     }
-    let mut corners=std::collections::HashMap::new();
-    for (vertex,r) in network.vertices.iter().zip(vertex_radii){
-        if corners.insert((vertex.x.to_bits(),vertex.y.to_bits()),*r).is_some(){return Ok(None);}
-    }
-    if let Some(faces)=&network.filled_faces{
-        if faces.len()!=1||faces[0].len()!=network.edges.len()||
-            faces[0].iter().collect::<std::collections::HashSet<_>>().len()!=network.edges.len(){return Ok(None);}
-    }
-    let (fill,_)=network.paths()?;
-    let mut points=Vec::new();let mut closed=false;
-    for command in &fill.commands{
-        match command{
-            Command::Move(p) if points.is_empty()=>points.push(*p),
-            Command::Line(p) if !closed=>points.push(*p),
-            Command::Close if !closed=>closed=true,
-            _=>return Ok(None),
+    let mut corners = std::collections::HashMap::new();
+    for (vertex, r) in network.vertices.iter().zip(vertex_radii) {
+        if corners
+            .insert((vertex.x.to_bits(), vertex.y.to_bits()), *r)
+            .is_some()
+        {
+            return Ok(None);
         }
     }
-    if points.first()==points.last(){points.pop();}
-    if !closed||points.len()!=network.vertices.len(){return Ok(None);}
-    let radii:Option<Vec<_>>=points.iter().map(|p|corners.get(&(p.x.to_bits(),p.y.to_bits())).copied()).collect();
-    let Some(radii)=radii else{return Ok(None)};
-    let circular=crate::authoring_shapes::rounded_polygon_radii_smoothed(&points,&radii,smoothing.clamp(0.,1.))?;
+    if let Some(faces) = &network.filled_faces {
+        if faces.len() != 1
+            || faces[0].len() != network.edges.len()
+            || faces[0]
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != network.edges.len()
+        {
+            return Ok(None);
+        }
+    }
+    let (fill, _) = network.paths()?;
+    let mut points = Vec::new();
+    let mut closed = false;
+    for command in &fill.commands {
+        match command {
+            Command::Move(p) if points.is_empty() => points.push(*p),
+            Command::Line(p) if !closed => points.push(*p),
+            Command::Close if !closed => closed = true,
+            _ => return Ok(None),
+        }
+    }
+    if points.first() == points.last() {
+        points.pop();
+    }
+    if !closed || points.len() != network.vertices.len() {
+        return Ok(None);
+    }
+    let radii: Option<Vec<_>> = points
+        .iter()
+        .map(|p| corners.get(&(p.x.to_bits(), p.y.to_bits())).copied())
+        .collect();
+    let Some(radii) = radii else { return Ok(None) };
+    let circular = crate::authoring_shapes::rounded_polygon_radii_smoothed(
+        &points,
+        &radii,
+        smoothing.clamp(0., 1.),
+    )?;
     // Native Figma circular vector corners export as cubic Beziers (the
     // quarter-circle control length is radius * 4/3*tan(pi/8)). Convert only
     // these imported corner commands explicitly; generic native Arc encoding
     // retains its existing refusal to approximate parametric authored arcs.
-    let mut path=Path::default();
-    for command in circular.commands{
-        match command{
-            Command::Arc{center,radius,start,sweep}=>{
-                let steps=(sweep.abs()/std::f64::consts::FRAC_PI_2).ceil().max(1.) as usize;
-                for step in 0..steps{
-                    let a=start+sweep*step as f64/steps as f64;
-                    let b=start+sweep*(step+1) as f64/steps as f64;
-                    let k=4./3.*((b-a)/4.).tan();
-                    let p=|t:f64|Point::new(center.x+radius.x*t.cos(),center.y+radius.y*t.sin());
-                    let tangent=|t:f64|Point::new(-radius.x*t.sin(),radius.y*t.cos());
-                    path.commands.push(Command::Cubic(p(a)+tangent(a)*k,p(b)-tangent(b)*k,p(b)));
+    let mut path = Path::default();
+    for command in circular.commands {
+        match command {
+            Command::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                let steps = (sweep.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.) as usize;
+                for step in 0..steps {
+                    let a = start + sweep * step as f64 / steps as f64;
+                    let b = start + sweep * (step + 1) as f64 / steps as f64;
+                    let k = 4. / 3. * ((b - a) / 4.).tan();
+                    let p = |t: f64| {
+                        Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin())
+                    };
+                    let tangent = |t: f64| Point::new(-radius.x * t.sin(), radius.y * t.cos());
+                    path.commands.push(Command::Cubic(
+                        p(a) + tangent(a) * k,
+                        p(b) - tangent(b) * k,
+                        p(b),
+                    ));
                 }
-            },
-            command=>path.commands.push(command),
+            }
+            command => path.commands.push(command),
         }
     }
-    Ok(Some(VectorGeometry::from_paths(&path, &path, &network.fill_rule)?))
+    Ok(Some(VectorGeometry::from_paths(
+        &path,
+        &path,
+        &network.fill_rule,
+    )?))
 }
 fn emit(
     path: &mut Path,
@@ -296,7 +1059,12 @@ pub fn decode_network_stroke(bytes: &[u8], sx: f64, sy: f64) -> Result<Decoded, 
     decode_network_geometry(bytes, sx, sy, true)
 }
 
-fn decode_network_geometry(bytes: &[u8], sx: f64, sy: f64, stroke_only: bool) -> Result<Decoded, String> {
+fn decode_network_geometry(
+    bytes: &[u8],
+    sx: f64,
+    sy: f64,
+    stroke_only: bool,
+) -> Result<Decoded, String> {
     if bytes.len() > 16 * 1024 * 1024 || ![sx, sy].iter().all(|s| s.is_finite() && *s > 0.) {
         return Err("Invalid FIG geometry input/scale".into());
     }
@@ -411,7 +1179,10 @@ fn decode_network_geometry(bytes: &[u8], sx: f64, sy: f64, stroke_only: bool) ->
             region_windings,
             corner_skip: None,
             stroke_cap: None,
+            start_stroke_cap: None,
+            end_stroke_cap: None,
             stroke_join: None,
+            curve_modes: None,
         });
     }
     // Large, nonbranching contours have a linear render representation. Branch
@@ -429,9 +1200,17 @@ fn decode_network_geometry(bytes: &[u8], sx: f64, sy: f64, stroke_only: bool) ->
     let faces = network.filled_faces.take();
     let (automatic, stroke) = network.paths()?;
     let geometry = VectorGeometry::from_paths(
-        if nr == 0 && !stroke_only { &automatic } else { &fill },
+        if nr == 0 && !stroke_only {
+            &automatic
+        } else {
+            &fill
+        },
         &stroke,
-        if stroke_only { "nonzero" } else { &network.fill_rule },
+        if stroke_only {
+            "nonzero"
+        } else {
+            &network.fill_rule
+        },
     )?;
     drop(faces);
     Ok(Decoded {
@@ -442,7 +1221,10 @@ fn decode_network_geometry(bytes: &[u8], sx: f64, sy: f64, stroke_only: bool) ->
         region_windings,
         corner_skip: None,
         stroke_cap: None,
+        start_stroke_cap: None,
+        end_stroke_cap: None,
         stroke_join: None,
+        curve_modes: None,
     })
 }
 
@@ -496,11 +1278,21 @@ pub fn decode_fill_commands(bytes: &[u8]) -> Result<Path, String> {
         if matches!(command, Command::Move(_)) && open {
             path.commands.push(Command::Close);
         }
-        match command { Command::Move(_) => open = true, Command::Close => open = false, _ => {} }
+        match command {
+            Command::Move(_) => open = true,
+            Command::Close => open = false,
+            _ => {}
+        }
         path.commands.push(command);
-        if path.commands.len() > MAX_COMMANDS { return Err("FIG fill commands exceed count allowance".into()); }
+        if path.commands.len() > MAX_COMMANDS {
+            return Err("FIG fill commands exceed count allowance".into());
+        }
     }
-    if open { path.commands.push(Command::Close); }
-    if path.commands.len() > MAX_COMMANDS { return Err("FIG fill commands exceed count allowance".into()); }
+    if open {
+        path.commands.push(Command::Close);
+    }
+    if path.commands.len() > MAX_COMMANDS {
+        return Err("FIG fill commands exceed count allowance".into());
+    }
     Ok(path)
 }

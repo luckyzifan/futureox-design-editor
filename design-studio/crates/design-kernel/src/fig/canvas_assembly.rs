@@ -177,8 +177,8 @@ pub(super) fn import_fig_annotations(doc: &mut Document, records: &BTreeMap<Stri
                 else {
                     continue;
                 };
-                let Some(label) =
-                    str_of(item, "label").filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 200)
+                let Some(label) = str_of(item, "label")
+                    .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 200)
                 else {
                     continue;
                 };
@@ -207,7 +207,9 @@ pub(super) fn import_fig_annotations(doc: &mut Document, records: &BTreeMap<Stri
     for page in &doc.pages {
         let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
         while let Some(nid) = stack.pop() {
-            if node_to_page.insert(nid.to_string(), page.id.clone()).is_none()
+            if node_to_page
+                .insert(nid.to_string(), page.id.clone())
+                .is_none()
                 && let Some(node) = doc.nodes.get(nid)
             {
                 for child in &node.children {
@@ -373,14 +375,19 @@ pub fn document_from_canvas(
         images,
         kiwi_blobs,
         display_p3,
+        records: records.clone(),
     };
+    let mut document_notes: Vec<String> = Vec::new();
+    let mut mixed_srgb_in_p3 = false;
     for record in records
         .values()
         .filter(|r| !bool_of(r, "internalOnly").unwrap_or(false))
     {
         for key in ["documentColorProfile", "colorProfile"] {
             if let Some(profile) = str_of(record, key) {
-                if (display_p3 && profile != "DISPLAY_P3")
+                if display_p3 && matches!(profile, "SRGB" | "LEGACY") {
+                    mixed_srgb_in_p3 = true;
+                } else if (display_p3 && profile != "DISPLAY_P3")
                     || (!display_p3 && !matches!(profile, "LEGACY" | "SRGB"))
                 {
                     return Err(Error::Unsupported(format!("{key}={profile}")));
@@ -389,14 +396,104 @@ pub fn document_from_canvas(
         }
         importer.validate_record(record)?;
     }
+    if mixed_srgb_in_p3 {
+        document_notes.push(
+            "DISPLAY_P3 document contains SRGB/LEGACY node colorProfile entries; imported in document color space"
+                .into(),
+        );
+    }
+
+    // Filter out orphaned records whose ancestor was REMOVED or marked internalOnly
+    // (or excluded non-scene metadata) while failing closed on parent cycles or
+    // trees exceeding the kernel's 64-level nesting limit.
+    let mut orphan_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    {
+        let mut parent_cache: std::collections::HashMap<String, Option<String>> =
+            std::collections::HashMap::with_capacity(records.len());
+        for (id, r) in &records {
+            let pid = r
+                .get("parentIndex")
+                .and_then(|pi| pi.get("guid"))
+                .map(guid_string)
+                .filter(|g| !g.is_empty());
+            parent_cache.insert(id.clone(), pid);
+        }
+        // 0 = unvisited, 1 = on current path, 2 = active scene, 3 = orphaned/excluded
+        let mut state: std::collections::HashMap<&str, u8> =
+            std::collections::HashMap::with_capacity(records.len());
+        for (id, r) in &records {
+            if !document::include_in_scene(r, &records) {
+                state.insert(id.as_str(), 3);
+                continue;
+            }
+            if str_of(r, "type") == Some("CANVAS") {
+                state.insert(id.as_str(), 2);
+                continue;
+            }
+            if state.contains_key(id.as_str()) {
+                continue;
+            }
+            let mut chain: Vec<&str> = Vec::new();
+            let mut cur = id.as_str();
+            let outcome: u8 = loop {
+                if let Some(&st) = state.get(cur) {
+                    if st == 1 {
+                        return Err(Error::Malformed("FIG parent cycle detected".into()));
+                    }
+                    break st;
+                }
+                if chain.len() > 128 {
+                    return Err(Error::Malformed(
+                        "FIG layer hierarchy exceeds maximum supported depth (64)".into(),
+                    ));
+                }
+                state.insert(cur, 1);
+                chain.push(cur);
+                let Some(parent_id) = parent_cache.get(cur).and_then(|p| p.as_deref()) else {
+                    // Stray top-level root with no parentIndex stays active.
+                    break 2;
+                };
+                let Some(parent_rec) = records.get(parent_id) else {
+                    // Parent was REMOVED or absent -> orphan subtree.
+                    break 3;
+                };
+                let ptype = str_of(parent_rec, "type").unwrap_or("");
+                if ptype == "CANVAS" {
+                    break 2;
+                }
+                if ptype == "DOCUMENT" {
+                    break 2;
+                }
+                if !document::include_in_scene(parent_rec, &records) {
+                    break 3;
+                }
+                cur = records
+                    .get_key_value(parent_id)
+                    .map(|(k, _)| k.as_str())
+                    .unwrap();
+            };
+            for node_id in chain {
+                state.insert(node_id, outcome);
+                if outcome == 3 {
+                    orphan_ids.insert(node_id.to_string());
+                }
+            }
+        }
+    }
+    if !orphan_ids.is_empty() {
+        document_notes.push(format!(
+            "skipped {} orphaned layer(s) under removed or internal-only parents",
+            orphan_ids.len()
+        ));
+    }
 
     // Classification pass: unknown node types are collected and rejected by
     // name — never silently coerced (ledger red line). Conditionally mapped
     // types (whiteboard shapes, tables) are validated against their payload
     // here so unsupported variants fail loudly with the offending value.
     let mut unknown: Vec<String> = Vec::new();
-    for record in records.values() {
-        if !document::include_in_scene(record, &records) {
+    for (id, record) in &records {
+        if orphan_ids.contains(id) || !document::include_in_scene(record, &records) {
             continue;
         }
         let Some(fig_type) = str_of(record, "type") else {
@@ -409,15 +506,8 @@ pub fn document_from_canvas(
         if kind_of(fig_type).is_none() {
             rejected = Some(fig_type.to_string());
         } else if fig_type == "SHAPE_WITH_TEXT"
-            && !matches!(
-                str_of(record, "shapeWithTextType"),
-                Some("SQUARE")
-                    | Some("ELLIPSE")
-                    | Some("DIAMOND")
-                    | Some("TRIANGLE_UP")
-                    | Some("TRIANGLE_DOWN")
-                    | Some("ROUNDED_RECTANGLE")
-            )
+            && str_of(record, "shapeWithTextType")
+                .is_none_or(|s| whiteboard_shape_kind(s).is_none())
         {
             rejected = Some(format!(
                 "SHAPE_WITH_TEXT(shapeWithTextType={})",
@@ -461,7 +551,7 @@ pub fn document_from_canvas(
     let mut internal_pages = Vec::new();
 
     for (id, record) in &records {
-        if !document::include_in_scene(record, &records) {
+        if orphan_ids.contains(id) || !document::include_in_scene(record, &records) {
             continue;
         }
         let fig_type = str_of(record, "type").unwrap_or("");
@@ -535,7 +625,7 @@ pub fn document_from_canvas(
             .filter(|n| !n.is_empty())
             .map(String::from)
             .unwrap_or_else(|| format!("Page {}", position));
-        let mut kids = attach_children(&mut nodes, &children_of, canvas_id);
+        let mut kids = attach_children(&mut nodes, &children_of, canvas_id)?;
         if !nodes.contains_key(canvas_id) {
             // a CANVAS record: children hang directly off the page
         } else {
@@ -588,15 +678,8 @@ pub fn document_from_canvas(
         let Some(parent) = nodes.get(&parent_id).cloned() else {
             continue;
         };
-        let board_kind = parent
-            .board
-            .as_ref()
-            .map(|b| b.kind.as_str())
-            .unwrap_or("");
-        let board_lang = parent
-            .board
-            .as_ref()
-            .and_then(|b| b.language.as_deref());
+        let board_kind = parent.board.as_ref().map(|b| b.kind.as_str()).unwrap_or("");
+        let board_lang = parent.board.as_ref().and_then(|b| b.language.as_deref());
         let base_id = format!("{parent_id}:board-text");
         let mut child_id = base_id.clone();
         let mut nonce = 0usize;
@@ -617,13 +700,18 @@ pub fn document_from_canvas(
         text_node.height = (parent.height - inset_y * 2.).max(1.);
         text_node.text = parent.text.clone();
         text_node.font_size = parent.font_size.max(1.);
-        let mut style = crate::font::TextStyle::default();
+        let mut style = parent.text_style.as_deref().cloned().unwrap_or_default();
         style.wrap = true;
-        if board_kind.starts_with("shape-whiteboard-") {
+        if board_kind.starts_with("shape-whiteboard-")
+            && records
+                .get(&parent_id)
+                .and_then(|r| str_of(r, "textAlignHorizontal"))
+                .is_none()
+        {
             style.align = "center".into();
         }
         text_node.text_style = Some(style.into());
-        text_node.text_runs = if board_kind == "code-block" {
+        text_node.text_runs = if board_kind == "code-block" && parent.text_runs.is_empty() {
             board_lang
                 .and_then(|lang| crate::code_blocks::highlight(&parent.text, lang).ok())
                 .unwrap_or_default()
@@ -636,15 +724,16 @@ pub fn document_from_canvas(
             .iter()
             .find(|p| p.visible && p.kind == "solid")
             .and_then(|p| crate::color::parse(&p.color, crate::color::ColorSpace::Srgb).ok())
-            .is_some_and(|(_, rgb, _)| {
-                0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] < 0.45
-            });
+            .is_some_and(|(_, rgb, _)| 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] < 0.45);
+        let authored_text_color = parent.text_runs.iter().find_map(|r| r.color.clone());
         let mut text_fill = blank_paint("solid");
-        text_fill.color = if dark_bg || (board_kind == "code-block" && parent.fills.is_empty()) {
-            "#e6edf3".into()
-        } else {
-            "#242424".into()
-        };
+        text_fill.color = authored_text_color.unwrap_or_else(|| {
+            if dark_bg || (board_kind == "code-block" && parent.fills.is_empty()) {
+                "#e6edf3".into()
+            } else {
+                "#242424".into()
+            }
+        });
         text_node.fills = vec![text_fill];
         text_node.strokes.clear();
         text_node.constraints = Some(
@@ -659,6 +748,337 @@ pub fn document_from_canvas(
         nodes.insert(child_id.clone(), text_node);
         if let Some(parent_mut) = nodes.get_mut(&parent_id) {
             parent_mut.children.push(child_id);
+        }
+    }
+    // Position and size FigJam TABLE_CELL children using tableRowHeights,
+    // tableColumnWidths, and tableMergedCells so table geometry matches Figma.
+    let table_ids: Vec<String> = nodes
+        .iter()
+        .filter(|(_, n)| n.board.as_ref().is_some_and(|b| b.kind == "table"))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for table_id in table_ids {
+        let Some(rec) = records.get(&table_id) else {
+            continue;
+        };
+        let read_tracks = |field: &str| -> Vec<(String, f64)> {
+            let mut entries: Vec<(String, String, f64)> = rec
+                .get(field)
+                .and_then(|m| m.get("entries"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    let id = e
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| e.get("id").map(guid_string))
+                        .unwrap_or_default();
+                    let pos = str_of(e, "position").unwrap_or("").to_string();
+                    let size = e
+                        .get("size")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite() && *v > 0.)
+                        .unwrap_or(40.);
+                    Some((pos, id, size))
+                })
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries
+                .into_iter()
+                .map(|(_, id, size)| (id, size))
+                .collect()
+        };
+        let rows = read_tracks("tableRowHeights");
+        let cols = read_tracks("tableColumnWidths");
+        if rows.is_empty() || cols.is_empty() {
+            continue;
+        }
+        let mut row_y = Vec::with_capacity(rows.len());
+        let mut y_acc = 0.0;
+        for (_, h) in &rows {
+            row_y.push(y_acc);
+            y_acc += *h;
+        }
+        let mut col_x = Vec::with_capacity(cols.len());
+        let mut x_acc = 0.0;
+        for (_, w) in &cols {
+            col_x.push(x_acc);
+            x_acc += *w;
+        }
+        let mut merges: Vec<(usize, usize, usize, usize)> = Vec::new();
+        if let Some(arr) = rec.get("tableMergedCells").and_then(Value::as_array) {
+            for m in arr {
+                let r0 = m
+                    .get("rowIndex")
+                    .or_else(|| m.get("row"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let c0 = m
+                    .get("columnIndex")
+                    .or_else(|| m.get("column"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let rs = m.get("rowSpan").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+                let cs = m
+                    .get("columnSpan")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .max(1) as usize;
+                merges.push((r0, c0, rs, cs));
+            }
+        }
+        let kids = nodes
+            .get(&table_id)
+            .map(|t| t.children.clone())
+            .unwrap_or_default();
+        for (idx, cid) in kids.iter().enumerate() {
+            let cell_rec = records.get(cid);
+            let r_idx = cell_rec
+                .and_then(|cr| {
+                    cr.get("tableRowIndex")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize)
+                        .or_else(|| {
+                            let rid = cr.get("rowID").or_else(|| cr.get("tableRowID"))?;
+                            let key = rid
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| guid_string(rid));
+                            rows.iter().position(|(id, _)| id == &key)
+                        })
+                })
+                .unwrap_or(idx / cols.len());
+            let c_idx = cell_rec
+                .and_then(|cr| {
+                    cr.get("tableColumnIndex")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize)
+                        .or_else(|| {
+                            let col_id = cr.get("columnID").or_else(|| cr.get("tableColumnID"))?;
+                            let key = col_id
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| guid_string(col_id));
+                            cols.iter().position(|(id, _)| id == &key)
+                        })
+                })
+                .unwrap_or(idx % cols.len());
+            if r_idx >= rows.len() || c_idx >= cols.len() {
+                continue;
+            }
+            let (row_span, col_span) = merges
+                .iter()
+                .find(|&&(r0, c0, _, _)| r0 == r_idx && c0 == c_idx)
+                .map(|&(_, _, rs, cs)| (rs, cs))
+                .unwrap_or((1, 1));
+            let cell_x = col_x[c_idx];
+            let cell_y = row_y[r_idx];
+            let cell_w: f64 = cols[c_idx..(c_idx + col_span).min(cols.len())]
+                .iter()
+                .map(|(_, w)| *w)
+                .sum();
+            let cell_h: f64 = rows[r_idx..(r_idx + row_span).min(rows.len())]
+                .iter()
+                .map(|(_, h)| *h)
+                .sum();
+            if let Some(cell) = nodes.get_mut(cid) {
+                cell.transform = Transform([1., 0., 0., 1., cell_x, cell_y]);
+                cell.width = cell_w.max(0.01);
+                cell.height = cell_h.max(0.01);
+            }
+        }
+    }
+    // Apply Figma Draw TRANSFORM repeat modifiers (mirroring TS import-fig.ts).
+    {
+        let mut boolean_descendants = std::collections::HashSet::new();
+        for node in nodes.values() {
+            if node.boolean_operation.is_none() {
+                continue;
+            }
+            let mut stack: Vec<String> = node.children.clone();
+            while let Some(cid) = stack.pop() {
+                if boolean_descendants.insert(cid.clone())
+                    && let Some(child) = nodes.get(&cid)
+                {
+                    stack.extend(child.children.iter().cloned());
+                }
+            }
+        }
+        let repeat_from_modifier =
+            |m: &Value, bw: f64, bh: f64, cw: f64, ch: f64| -> Option<crate::repeat::Repeat> {
+                if str_of(m, "type") != Some("REPEAT") || bool_of(m, "visible") == Some(false) {
+                    return None;
+                }
+                let count = m
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .filter(|&c| (2..=256).contains(&c))? as u32;
+                let reverse = if str_of(m, "order") == Some("REVERSE") {
+                    -1.
+                } else {
+                    1.
+                };
+                match str_of(m, "repeatType") {
+                    Some("RADIAL") => {
+                        let angle = (std::f64::consts::TAU / f64::from(count)) * reverse;
+                        let cx = if bw.is_finite() { bw / 2. } else { 0. };
+                        let cy = if bh.is_finite() { bh / 2. } else { 0. };
+                        if !cx.is_finite() || !cy.is_finite() || cx.abs() > 1e7 || cy.abs() > 1e7 {
+                            return None;
+                        }
+                        Some(crate::repeat::Repeat {
+                            count,
+                            translation: crate::math::Point::new(0., 0.),
+                            pivot: crate::math::Point::new(cx, cy),
+                            rotation: angle,
+                            scale: crate::math::Point::new(1., 1.),
+                        })
+                    }
+                    Some("LINEAR") => {
+                        let offset = m.get("offset");
+                        let (raw_x, raw_y) = if let Some(n) = offset.and_then(Value::as_f64) {
+                            if str_of(m, "axis") == Some("Y") {
+                                (0., n)
+                            } else {
+                                (n, 0.)
+                            }
+                        } else {
+                            (f64_of(offset, "x"), f64_of(offset, "y"))
+                        };
+                        let relative = str_of(m, "unitType") == Some("RELATIVE");
+                        let dx = (if relative {
+                            raw_x * cw.max(0.01)
+                        } else {
+                            raw_x
+                        }) * reverse;
+                        let dy = (if relative {
+                            raw_y * ch.max(0.01)
+                        } else {
+                            raw_y
+                        }) * reverse;
+                        if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1e7 || dy.abs() > 1e7 {
+                            return None;
+                        }
+                        Some(crate::repeat::Repeat {
+                            count,
+                            translation: crate::math::Point::new(dx, dy),
+                            pivot: crate::math::Point::new(0., 0.),
+                            rotation: 0.,
+                            scale: crate::math::Point::new(1., 1.),
+                        })
+                    }
+                    _ => None,
+                }
+            };
+        let mut repeat_expanded = 0usize;
+        let transform_ids: Vec<String> = records
+            .iter()
+            .filter(|(_, r)| {
+                str_of(r, "type") == Some("TRANSFORM")
+                    && r.get("transformModifiers")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for tid in transform_ids {
+            let Some(rec) = records.get(&tid) else {
+                continue;
+            };
+            let Some(layer_snapshot) = nodes.get(&tid).cloned() else {
+                continue;
+            };
+            if layer_snapshot.children.is_empty()
+                || layer_snapshot.mask
+                || boolean_descendants.contains(&tid)
+            {
+                continue;
+            }
+            let visible_mods: Vec<&Value> = rec["transformModifiers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| bool_of(m, "visible") != Some(false))
+                .collect();
+            if visible_mods.is_empty() {
+                continue;
+            }
+            let first_cid = layer_snapshot.children[0].clone();
+            let Some(first_child) = nodes.get(&first_cid).cloned() else {
+                continue;
+            };
+            let mapped: Vec<crate::repeat::Repeat> = visible_mods
+                .iter()
+                .filter_map(|m| {
+                    repeat_from_modifier(
+                        m,
+                        layer_snapshot.width,
+                        layer_snapshot.height,
+                        first_child.width,
+                        first_child.height,
+                    )
+                })
+                .collect();
+            if mapped.len() != visible_mods.len() || mapped.len() > 2 {
+                continue;
+            }
+            let factor: usize = mapped.iter().map(|r| r.count as usize).product();
+            if repeat_expanded + factor * layer_snapshot.children.len().max(1) > 8192 {
+                continue;
+            }
+            let [a, b, c, d, tx, ty] = layer_snapshot.transform.0;
+            let lift = |spec: &crate::repeat::Repeat| -> Option<crate::repeat::Repeat> {
+                let px = a * spec.pivot.x + c * spec.pivot.y + tx;
+                let py = b * spec.pivot.x + d * spec.pivot.y + ty;
+                let dx = a * spec.translation.x + c * spec.translation.y;
+                let dy = b * spec.translation.x + d * spec.translation.y;
+                if ![px, py, dx, dy]
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= 1e7)
+                {
+                    return None;
+                }
+                let mut out = spec.clone();
+                out.pivot = crate::math::Point::new(px, py);
+                out.translation = crate::math::Point::new(dx, dy);
+                Some(out)
+            };
+            let single_child = layer_snapshot.children.len() == 1
+                && !first_child.mask
+                && first_child.kind != "slice"
+                && first_child.repeat.is_none();
+            if mapped.len() == 1 {
+                if single_child && mapped[0].validate().is_ok() {
+                    if let Some(child) = nodes.get_mut(&first_cid) {
+                        child.repeat = Some(Box::new(mapped[0].clone()));
+                    }
+                    repeat_expanded += factor;
+                } else if let Some(lifted) = lift(&mapped[0])
+                    && layer_snapshot.repeat.is_none()
+                    && lifted.validate().is_ok()
+                {
+                    if let Some(layer) = nodes.get_mut(&tid) {
+                        layer.repeat = Some(Box::new(lifted));
+                    }
+                    repeat_expanded += factor * layer_snapshot.children.len();
+                }
+            } else if mapped.len() == 2
+                && single_child
+                && layer_snapshot.repeat.is_none()
+                && mapped[0].validate().is_ok()
+                && let Some(outer) = lift(&mapped[1])
+                && outer.validate().is_ok()
+            {
+                if let Some(child) = nodes.get_mut(&first_cid) {
+                    child.repeat = Some(Box::new(mapped[0].clone()));
+                }
+                if let Some(layer) = nodes.get_mut(&tid) {
+                    layer.repeat = Some(Box::new(outer));
+                }
+                repeat_expanded += factor;
+            }
         }
     }
     let brush_targets: Vec<(String, Value)> = records
@@ -848,7 +1268,7 @@ pub fn document_from_canvas(
     singular::admit(&mut nodes, &doc.pages, &records);
     doc.nodes = nodes.into();
     let prototype = crate::fig_prototype::install_fig_prototype(&mut doc, &records);
-    let mut document_notes = prototype.notes;
+    document_notes.extend(prototype.notes);
     let prototype_floor = prototype.schema_floor;
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
@@ -971,9 +1391,36 @@ pub fn document_from_canvas(
     }) {
         version = version.max(13);
     }
+    let mut paint_slots: document::PaintSlotMap = BTreeMap::new();
     // Source receipts are inert metadata, never executable variable bindings.
     let mut metadata = serde_json::Map::new();
     for node in doc.nodes.values_mut() {
+        let fill_map = node
+            .bindings
+            .remove("figFillSlotMap")
+            .and_then(|raw| serde_json::from_str::<Vec<Option<usize>>>(&raw).ok());
+        let stroke_map = node
+            .bindings
+            .remove("figStrokeSlotMap")
+            .and_then(|raw| serde_json::from_str::<Vec<Option<usize>>>(&raw).ok());
+        if fill_map.is_some() || stroke_map.is_some() {
+            paint_slots.insert(node.id.clone(), (fill_map, stroke_map));
+        }
+        if node
+            .network
+            .as_ref()
+            .is_some_and(|net| net.curve_modes.is_some())
+        {
+            version = version.max(28);
+        }
+        if node
+            .fills
+            .iter()
+            .chain(node.strokes.iter().map(|s| &s.paint))
+            .any(|p| p.color_interpolation.is_some())
+        {
+            version = version.max(38);
+        }
         if node
             .layout
             .as_ref()
@@ -1004,7 +1451,7 @@ pub fn document_from_canvas(
     }
     // Receipts above stay inert. import_variables then adds only bindings
     // whose property and variable kind the design system can execute.
-    document::import_variables(&mut doc, &records, &mut document_notes);
+    document::import_variables(&mut doc, &records, &paint_slots, &mut document_notes);
     document::write_receipt(&mut doc, &records, tree, &internal_pages, &document_notes);
     let text_layouts: serde_json::Map<_, _> = doc
         .nodes
@@ -1040,22 +1487,50 @@ pub fn document_from_canvas(
     Ok(doc)
 }
 
+/// Iteratively attach children without recursion so flat documents with 60,000+
+/// siblings succeed in O(N) time and O(1) stack frames, while cycles or trees
+/// deeper than 64 levels fail closed without overflowing the process stack.
 pub(super) fn attach_children(
     nodes: &mut BTreeMap<String, Node>,
     children_of: &BTreeMap<String, Vec<(String, String)>>,
     root: &str,
-) -> Vec<String> {
-    let mut ordered: Vec<String> = Vec::new();
-    if let Some(kids) = children_of.get(root) {
-        ordered = kids.iter().map(|(_, id)| id.clone()).collect();
-    }
-    for id in &ordered {
-        attach_children(nodes, children_of, id);
-    }
+) -> Result<Vec<String>, Error> {
+    const MAX_DEPTH: usize = 64;
+    let root_ordered: Vec<String> = children_of
+        .get(root)
+        .map(|kids| kids.iter().map(|(_, id)| id.clone()).collect())
+        .unwrap_or_default();
     if let Some(n) = nodes.get_mut(root) {
-        n.children = ordered.clone();
+        n.children = root_ordered.clone();
     }
-    ordered
+    let mut visited = std::collections::HashSet::with_capacity(root_ordered.len() + 1);
+    visited.insert(root.to_string());
+    let mut stack: Vec<(String, usize)> = Vec::with_capacity(root_ordered.len());
+    for id in root_ordered.iter().rev() {
+        stack.push((id.clone(), 1));
+    }
+    while let Some((current, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err(Error::Malformed(
+                "FIG layer hierarchy exceeds maximum supported depth (64)".into(),
+            ));
+        }
+        if !visited.insert(current.clone()) {
+            return Err(Error::Malformed(
+                "FIG layer hierarchy cycle detected".into(),
+            ));
+        }
+        if let Some(kids) = children_of.get(&current) {
+            let ordered: Vec<String> = kids.iter().map(|(_, id)| id.clone()).collect();
+            if let Some(n) = nodes.get_mut(&current) {
+                n.children = ordered.clone();
+            }
+            for cid in ordered.iter().rev() {
+                stack.push((cid.clone(), depth + 1));
+            }
+        }
+    }
+    Ok(root_ordered)
 }
 
 /// Native `.fig` import into the kernel document model.
@@ -1069,4 +1544,3 @@ pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
     }
     Ok(doc)
 }
-

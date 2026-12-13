@@ -59,6 +59,9 @@ mod figma_software_profile_gap;
 #[path = "figma_strict_parity_180.rs"]
 mod figma_strict_parity_180;
 
+#[path = "fig_issues_2817_2820.rs"]
+mod fig_issues_2817_2820;
+
 #[path = "figma_viewport_backdrop.rs"]
 mod figma_viewport_backdrop;
 

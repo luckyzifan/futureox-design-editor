@@ -28,8 +28,12 @@ pub struct Flow {
 }
 impl Prototype {
     pub fn default_start(&self) -> Option<&str> {
-        self.start_node.as_deref()
-            .or_else(|| self.flows.as_ref()?.first().map(|flow| flow.start_node.as_str()))
+        self.start_node.as_deref().or_else(|| {
+            self.flows
+                .as_ref()?
+                .first()
+                .map(|flow| flow.start_node.as_str())
+        })
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,10 +66,25 @@ fn valid_trigger(trigger: &str) -> bool {
 pub fn valid_prototype_key(key: &str) -> bool {
     matches!(
         key,
-        "Enter" | "Space" | "Escape" | "Tab" | "Backspace" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-    ) || (key.len() == 1 && key.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        "Enter"
+            | "Space"
+            | "Escape"
+            | "Tab"
+            | "Backspace"
+            | "ArrowLeft"
+            | "ArrowRight"
+            | "ArrowUp"
+            | "ArrowDown"
+    ) || (key.len() == 1
+        && key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
         || key.strip_prefix("Gamepad:").is_some_and(|suffix| {
-            suffix.parse::<u8>().ok().is_some_and(|button| button <= 16 && suffix == button.to_string())
+            suffix
+                .parse::<u8>()
+                .ok()
+                .is_some_and(|button| button <= 16 && suffix == button.to_string())
         })
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,7 +126,6 @@ pub struct Action {
     )]
     pub open_in_new_tab: Option<bool>,
     // --- Figma action-schema fields. ---
-
     /// `targetVariable`: id of the variable an action binds. Schema
     /// passthrough only — `set-variable` still reads `target`/`value`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,18 +265,30 @@ pub struct OverlayPosition {
 }
 fn valid_overlay_color(color: &str) -> bool {
     let bytes = color.as_bytes();
-    bytes.len() == 7
-        && bytes[0] == b'#'
-        && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
 }
 fn valid_bezier_easing(curve: &str) -> bool {
-    let Some(parts) = curve.strip_prefix("cubic-bezier(").and_then(|s| s.strip_suffix(')')) else { return false; };
+    let Some(parts) = curve
+        .strip_prefix("cubic-bezier(")
+        .and_then(|s| s.strip_suffix(')'))
+    else {
+        return false;
+    };
     let mut components = parts.split(',');
     for axis in 0..4 {
-        let Some(value) = components.next().and_then(|part| part.trim().parse::<f64>().ok()) else { return false; };
+        let Some(value) = components
+            .next()
+            .and_then(|part| part.trim().parse::<f64>().ok())
+        else {
+            return false;
+        };
         if axis % 2 == 0 {
-            if !(0. ..=1.).contains(&value) { return false; }
-        } else if !(-10. ..=10.).contains(&value) { return false; }
+            if !(0. ..=1.).contains(&value) {
+                return false;
+            }
+        } else if !(-10. ..=10.).contains(&value) {
+            return false;
+        }
     }
     components.next().is_none()
 }
@@ -368,7 +398,11 @@ fn valid_http_authority(authority: &str) -> bool {
             return false;
         }
     }
-    if host.is_empty() || host.starts_with('.') || host.contains("..") || host.chars().all(|c| c == '.') {
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.contains("..")
+        || host.chars().all(|c| c == '.')
+    {
         return false;
     }
     if host.chars().any(|c| {
@@ -376,9 +410,34 @@ fn valid_http_authority(authority: &str) -> bool {
             || c.is_ascii_whitespace()
             || matches!(
                 c,
-                '!' | '"' | '#' | '$' | '%' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | '/'
-                    | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '`'
-                    | '{' | '|' | '}' | '~'
+                '!' | '"'
+                    | '#'
+                    | '$'
+                    | '%'
+                    | '&'
+                    | '\''
+                    | '('
+                    | ')'
+                    | '*'
+                    | '+'
+                    | ','
+                    | '/'
+                    | ':'
+                    | ';'
+                    | '<'
+                    | '='
+                    | '>'
+                    | '?'
+                    | '@'
+                    | '['
+                    | '\\'
+                    | ']'
+                    | '^'
+                    | '`'
+                    | '{'
+                    | '|'
+                    | '}'
+                    | '~'
             )
     }) {
         return false;
@@ -388,14 +447,15 @@ fn valid_http_authority(authority: &str) -> bool {
         return false;
     }
     let labels: Vec<&str> = trimmed_host.split('.').collect();
-    if labels
-        .iter()
-        .any(|label| label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-'))
-    {
+    if labels.iter().any(|label| {
+        label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-')
+    }) {
         return false;
     }
     // If the final label is all ASCII digits (IPv4-like host), require strict IPv4.
-    if labels.last().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
+    if labels
+        .last()
+        .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
         && trimmed_host.parse::<std::net::Ipv4Addr>().is_err()
     {
         return false;
@@ -460,7 +520,10 @@ pub fn valid_prototype_link_url(url: &str) -> bool {
             .any(|c| is_forbidden_url_char(c) || c.is_ascii_whitespace())
         && normalize_safe_prototype_url(url).is_some()
 }
-fn resolved_variable<'a>(doc: &'a Document, id: &str) -> Option<&'a crate::design_system::Variable> {
+fn resolved_variable<'a>(
+    doc: &'a Document,
+    id: &str,
+) -> Option<&'a crate::design_system::Variable> {
     doc.design_system.as_ref()?.variables.get(id)
 }
 fn validate_schema_extras(doc: &Document, a: &Action) -> Result<(), String> {
@@ -515,8 +578,10 @@ fn validate_schema_extras(doc: &Document, a: &Action) -> Result<(), String> {
         return Err("Unknown prototype variable mode".into());
     }
     if let Some(data) = &a.target_variable_data {
-        let str_field =
-            |k: &str| data.get(k).map_or(true, |v| v.as_str().is_some_and(|s| !s.is_empty()));
+        let str_field = |k: &str| {
+            data.get(k)
+                .map_or(true, |v| v.as_str().is_some_and(|s| !s.is_empty()))
+        };
         if !data.is_object() || !str_field("id") || !str_field("modeId") {
             return Err("Invalid prototype variable data".into());
         }
@@ -526,7 +591,10 @@ fn validate_schema_extras(doc: &Document, a: &Action) -> Result<(), String> {
     {
         return Err("Invalid prototype media action".into());
     }
-    for t in [a.media_skip_by_amount, a.media_skip_to_time].into_iter().flatten() {
+    for t in [a.media_skip_by_amount, a.media_skip_to_time]
+        .into_iter()
+        .flatten()
+    {
         if !t.is_finite() || !(0. ..=1e6).contains(&t) {
             return Err("Invalid prototype media time".into());
         }
@@ -557,10 +625,16 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         let mut ids = BTreeSet::new();
         let mut starts = BTreeSet::new();
         for flow in flows {
-            if flow.id.trim().is_empty() || flow.id.len() > 128 || !ids.insert(&flow.id)
-                || flow.name.trim().is_empty() || flow.name.chars().count() > 200
+            if flow.id.trim().is_empty()
+                || flow.id.len() > 128
+                || !ids.insert(&flow.id)
+                || flow.name.trim().is_empty()
+                || flow.name.chars().count() > 200
                 || !starts.insert(&flow.start_node)
-                || !doc.nodes.get(&flow.start_node).is_some_and(|node| node.kind == "frame" && node.instance_origin.is_none())
+                || !doc
+                    .nodes
+                    .get(&flow.start_node)
+                    .is_some_and(|node| node.kind == "frame" && node.instance_origin.is_none())
             {
                 return Err("Invalid or duplicate prototype flow".into());
             }
@@ -574,7 +648,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             if !valid_trigger(&e.trigger)
                 || e.delay_ms > 3600000
                 || e.actions.len() > 32
-                || e.end_actions.as_ref().is_some_and(|actions| actions.len() > 32)
+                || e.end_actions
+                    .as_ref()
+                    .is_some_and(|actions| actions.len() > 32)
             {
                 return Err("Invalid prototype trigger".into());
             }
@@ -590,7 +666,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             } else if e.key.is_some() {
                 return Err("Prototype key requires a key trigger".into());
             }
-            if e.end_actions.is_some() && !matches!(e.trigger.as_str(), "while-hovering" | "while-pressing") {
+            if e.end_actions.is_some()
+                && !matches!(e.trigger.as_str(), "while-hovering" | "while-pressing")
+            {
                 return Err("Prototype end actions require a maintained trigger".into());
             }
             if let Some(c) = &e.condition
@@ -605,13 +683,21 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             if let Some(end) = &e.end_actions {
                 crate::prototype_logic::validate_actions(doc, end, 0, &mut 0)?;
             }
-            let mut pending: Vec<&Action> = e.actions.iter().chain(e.end_actions.iter().flatten()).collect();
+            let mut pending: Vec<&Action> = e
+                .actions
+                .iter()
+                .chain(e.end_actions.iter().flatten())
+                .collect();
             while let Some(a) = pending.pop() {
-                if let Some(branch) = &a.then_actions { pending.extend(branch); }
-                if let Some(branch) = &a.else_actions { pending.extend(branch); }
+                if let Some(branch) = &a.then_actions {
+                    pending.extend(branch);
+                }
+                if let Some(branch) = &a.else_actions {
+                    pending.extend(branch);
+                }
                 if let Some(v) = a.transition_style.as_deref() {
                     let valid_for_kind = match a.kind.as_str() {
-                        "navigate" | "back" | "swap-overlay" => [
+                        "navigate" | "back" | "overlay" | "swap-overlay" => [
                             "none",
                             "dissolve",
                             "slide-left",
@@ -650,8 +736,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                             .flatten()
                             .any(|v| !v.is_finite() || v.abs() > 1e7)
                         || (p.origin == "manual" && (p.x.is_none() || p.y.is_none()))
-                        || p.background_color.as_deref().is_some_and(|c| !valid_overlay_color(c))
-                        || p.background_opacity.is_some_and(|v| !v.is_finite() || !(0. ..=1.).contains(&v))
+                        || p.background_color
+                            .as_deref()
+                            .is_some_and(|c| !valid_overlay_color(c))
+                        || p.background_opacity
+                            .is_some_and(|v| !v.is_finite() || !(0. ..=1.).contains(&v))
                         || (extras && doc.schema_version < 39)
                     {
                         return Err(if extras && doc.schema_version < 39 {
@@ -672,11 +761,14 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         }
                     }
                     "change-to" => {
-                        let Some(target) = a.target.as_deref().and_then(|t| doc.nodes.get(t)) else {
+                        let Some(target) = a.target.as_deref().and_then(|t| doc.nodes.get(t))
+                        else {
                             return Err("Missing prototype destination".into());
                         };
                         if target.component.is_none() {
-                            return Err("Prototype change-to destination must be a component".into());
+                            return Err(
+                                "Prototype change-to destination must be a component".into()
+                            );
                         }
                     }
                     "open-link" => {
@@ -701,12 +793,16 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                             && a.media_skip_by_amount.is_none()
                             && a.media_skip_to_time.is_none()
                         {
-                            return Err("Prototype media action requires media command or seek time".into());
+                            return Err(
+                                "Prototype media action requires media command or seek time".into(),
+                            );
                         }
                     }
                     "set-visibility" => {
                         if doc.schema_version < 38 {
-                            return Err("Prototype visibility action requires document schema 38".into());
+                            return Err(
+                                "Prototype visibility action requires document schema 38".into()
+                            );
                         }
                         if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
                             return Err("Missing prototype visibility target".into());
@@ -729,12 +825,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         if var_id.is_none()
                             && a.value.is_none()
                             && a.expression.is_none()
-                            && let Some(mode) = a
-                                .target_variable_mode_id
-                                .as_deref()
-                                .or_else(|| {
-                                    a.target_variable_data.as_ref()?.get("modeId")?.as_str()
-                                })
+                            && let Some(mode) = a.target_variable_mode_id.as_deref().or_else(|| {
+                                a.target_variable_data.as_ref()?.get("modeId")?.as_str()
+                            })
                         {
                             let col_id = a
                                 .target_variable_set_id
@@ -754,11 +847,15 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         let v = var_id
                             .and_then(|id| doc.design_system.as_ref()?.variables.get(id))
                             .ok_or("Missing prototype variable")?;
-                        if a.expression.is_some() { continue; }
+                        if a.expression.is_some() {
+                            continue;
+                        }
                         let x = a.value.as_ref().ok_or("Missing prototype value")?;
                         if !match v.kind.as_str() {
                             "number" => x.as_f64().is_some_and(f64::is_finite),
-                            "timing" => x.as_f64().is_some_and(|value| (0. ..=1e7).contains(&value)),
+                            "timing" => {
+                                x.as_f64().is_some_and(|value| (0. ..=1e7).contains(&value))
+                            }
                             "easing" => x.as_str().is_some_and(valid_variable_easing),
                             "boolean" => x.is_boolean(),
                             "color" => x.as_str().is_some_and(|c| {
@@ -807,29 +904,66 @@ mod tests {
     #[test]
     fn sticky_scroll_and_overlay_backdrop_require_schema_39() {
         let mut d = doc(38);
-        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0].easing_curve = None;
+        d.prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()[0]
+            .actions[0]
+            .easing_curve = None;
         d.nodes.get_mut("a").unwrap().sticky_scroll = Some(true);
-        assert_eq!(d.validate().unwrap_err(), "Sticky scrolling requires document schema 39");
+        assert_eq!(
+            d.validate().unwrap_err(),
+            "Sticky scrolling requires document schema 39"
+        );
         d.schema_version = 39;
         assert!(d.validate().is_ok(), "{:?}", d.validate().err());
         d.nodes.get_mut("a").unwrap().fixed_to_viewport = Some(true);
-        assert_eq!(d.validate().unwrap_err(), "Sticky scrolling cannot also be fixed");
+        assert_eq!(
+            d.validate().unwrap_err(),
+            "Sticky scrolling cannot also be fixed"
+        );
         d.nodes.get_mut("a").unwrap().fixed_to_viewport = None;
         d.nodes.get_mut("a").unwrap().sticky_scroll = None;
         {
-            let position = d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0]
-                .overlay_position.as_mut().unwrap();
+            let position = d
+                .prototype
+                .as_mut()
+                .unwrap()
+                .interactions
+                .get_mut("a")
+                .unwrap()[0]
+                .actions[0]
+                .overlay_position
+                .as_mut()
+                .unwrap();
             position.background_color = Some("#112233".into());
             position.background_opacity = Some(0.5);
             position.close_on_outside_click = Some(true);
         }
         d.schema_version = 38;
-        assert_eq!(validate(&d).unwrap_err(), "Overlay backdrop settings require document schema 39");
+        assert_eq!(
+            validate(&d).unwrap_err(),
+            "Overlay backdrop settings require document schema 39"
+        );
         d.schema_version = 39;
         assert!(validate(&d).is_ok(), "{:?}", validate(&d).err());
-        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0]
-            .overlay_position.as_mut().unwrap().background_color = Some("red".into());
-        assert_eq!(validate(&d).unwrap_err(), "Invalid prototype overlay position");
+        d.prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()[0]
+            .actions[0]
+            .overlay_position
+            .as_mut()
+            .unwrap()
+            .background_color = Some("red".into());
+        assert_eq!(
+            validate(&d).unwrap_err(),
+            "Invalid prototype overlay position"
+        );
     }
 
     #[test]
@@ -843,21 +977,37 @@ mod tests {
     fn named_flows_require_schema_35_and_keep_distinct_starts() {
         let mut d = doc(34);
         d.prototype.as_mut().unwrap().flows = Some(vec![
-            Flow { id: "one".into(), name: "Onboarding".into(), start_node: "a".into() },
-            Flow { id: "two".into(), name: "Checkout".into(), start_node: "o".into() },
+            Flow {
+                id: "one".into(),
+                name: "Onboarding".into(),
+                start_node: "a".into(),
+            },
+            Flow {
+                id: "two".into(),
+                name: "Checkout".into(),
+                start_node: "o".into(),
+            },
         ]);
         assert!(validate(&d).unwrap_err().contains("schema 35"));
         d.schema_version = 35;
-        let round_trip = crate::binfmt::decode(&crate::binfmt::encode_authored_json(&serde_json::to_string(&d).unwrap()).unwrap())
-            .unwrap();
+        let round_trip = crate::binfmt::decode(
+            &crate::binfmt::encode_authored_json(&serde_json::to_string(&d).unwrap()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(round_trip.prototype, d.prototype);
         assert!(d.validate().is_ok(), "{:?}", d.validate());
         assert_eq!(d.prototype.as_ref().unwrap().default_start(), Some("a"));
         let flows = d.prototype.as_mut().unwrap().flows.as_mut().unwrap();
         flows[1].start_node = "a".into();
-        assert_eq!(validate(&d).unwrap_err(), "Invalid or duplicate prototype flow");
+        assert_eq!(
+            validate(&d).unwrap_err(),
+            "Invalid or duplicate prototype flow"
+        );
         d.prototype.as_mut().unwrap().flows.as_mut().unwrap()[1].start_node = "deleted".into();
-        assert_eq!(validate(&d).unwrap_err(), "Invalid or duplicate prototype flow");
+        assert_eq!(
+            validate(&d).unwrap_err(),
+            "Invalid or duplicate prototype flow"
+        );
     }
 
     #[test]
@@ -964,27 +1114,56 @@ mod tests {
     #[test]
     fn maintained_triggers_keep_end_actions_apart_from_one_shot_pointer_events() {
         let mut d = doc(36);
-        let events = &mut d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0];
+        let events = &mut d
+            .prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()[0];
         events.trigger = "while-hovering".into();
-        events.end_actions = Some(vec![Action { kind: "back".into(), ..Action::default() }]);
+        events.end_actions = Some(vec![Action {
+            kind: "back".into(),
+            ..Action::default()
+        }]);
         assert!(validate(&d).unwrap_err().contains("schema 37"));
         d.schema_version = 37;
-        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap().push(Interaction {
-            trigger: "leave".into(),
-            actions: vec![Action { kind: "close-overlay".into(), ..Action::default() }],
-            delay_ms: 0,
-            condition: None,
-            key: None,
-            end_actions: None,
-        });
-        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap().push(Interaction {
-            trigger: "key".into(),
-            actions: vec![Action { kind: "navigate".into(), target: Some("o".into()), transition_style: Some("none".into()), ..Action::default() }],
-            delay_ms: 0,
-            condition: None,
-            key: Some("Enter".into()),
-            end_actions: None,
-        });
+        d.prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()
+            .push(Interaction {
+                trigger: "leave".into(),
+                actions: vec![Action {
+                    kind: "close-overlay".into(),
+                    ..Action::default()
+                }],
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+            });
+        d.prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()
+            .push(Interaction {
+                trigger: "key".into(),
+                actions: vec![Action {
+                    kind: "navigate".into(),
+                    target: Some("o".into()),
+                    transition_style: Some("none".into()),
+                    ..Action::default()
+                }],
+                delay_ms: 0,
+                condition: None,
+                key: Some("Enter".into()),
+                end_actions: None,
+            });
         assert!(validate(&d).is_ok(), "{:?}", validate(&d));
         let events = &d.prototype.as_ref().unwrap().interactions["a"];
         assert_eq!(events[0].trigger, "while-hovering");
@@ -996,9 +1175,18 @@ mod tests {
     }
 
     fn events_must_reject_key_on_click(d: &mut Document) {
-        let click = &mut d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[1];
+        let click = &mut d
+            .prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()[1];
         click.key = Some("Enter".into());
-        assert_eq!(validate(d).unwrap_err(), "Prototype key requires a key trigger");
+        assert_eq!(
+            validate(d).unwrap_err(),
+            "Prototype key requires a key trigger"
+        );
     }
 
     #[test]
@@ -1043,7 +1231,8 @@ mod tests {
         }))
         .unwrap();
         assert!(d.validate().is_ok(), "{:?}", d.validate());
-        let encoded = crate::binfmt::encode_authored_json(&serde_json::to_string(&d).unwrap()).unwrap();
+        let encoded =
+            crate::binfmt::encode_authored_json(&serde_json::to_string(&d).unwrap()).unwrap();
         let reopened = crate::binfmt::decode(&encoded).unwrap();
         assert_eq!(reopened.prototype, d.prototype);
 

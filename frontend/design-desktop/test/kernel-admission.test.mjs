@@ -11,6 +11,8 @@ test('native file formats select adapters inside the shared design kernel', () =
   assert.equal(formatForNativePath('/tmp/design.FD'), 'fd')
   assert.equal(formatForNativePath('/tmp/design.SKETCH'), 'sketch')
   assert.equal(formatForNativePath('/tmp/design.FIG'), 'fig')
+  assert.equal(formatForNativePath('/tmp/board.jam'), 'fig')
+  assert.equal(formatForNativePath('/tmp/slides.DECK'), 'fig')
   for (const path of ['/tmp/design.forma', '/tmp/design.FORMA', '/tmp/design.json', '/tmp/a.sketch.fd.exe', '../a.sketch', '/tmp/\0a.sketch'])
     assert.throws(() => formatForNativePath(path))
 })
@@ -20,6 +22,8 @@ test('#2825: pending native queue admits fd/sketch/fig/svg/svgz/pdf/json and rej
     ['/tmp/design.fd', 'fd'],
     ['/tmp/design.SKETCH', 'sketch'],
     ['/tmp/design.fig', 'fig'],
+    ['/tmp/board.jam', 'fig'],
+    ['/tmp/slides.DECK', 'fig'],
     ['/tmp/icon.svg', 'svg'],
     ['/tmp/icon.SVGZ', 'svgz'],
     ['/tmp/page.pdf', 'pdf'],

@@ -14,7 +14,9 @@ export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'>
 export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
 
 export function preparedImportFormat(name: string): PreparedImportFormat | undefined {
-  return /\.(fig|sketch|pdf|fd|json|svg|svgz)$/i.exec(name)?.[1].toLowerCase() as PreparedImportFormat | undefined
+  const ext = /\.(fig|jam|deck|sketch|pdf|fd|json|svg|svgz)$/i.exec(name)?.[1].toLowerCase()
+  if (ext === 'jam' || ext === 'deck') return 'fig'
+  return ext as PreparedImportFormat | undefined
 }
 
 function checkImportWarnings(result: ImportedDesign, fig: boolean) {

@@ -626,6 +626,22 @@ fn looks_like_heic(bytes: &[u8]) -> bool {
         )
 }
 
+pub(crate) fn try_sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
+        Some("image/tiff")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn sniff_image_mime(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         "image/png"
@@ -655,6 +671,15 @@ pub(crate) fn is_embedded_raster_mime(mime: &str) -> bool {
         mime,
         "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/tiff"
     )
+}
+
+pub(crate) fn try_image_data_uri(bytes: &[u8]) -> Option<String> {
+    use base64::Engine;
+    let mime = try_sniff_image_mime(bytes)?;
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 pub(crate) fn image_data_uri(bytes: &[u8]) -> String {

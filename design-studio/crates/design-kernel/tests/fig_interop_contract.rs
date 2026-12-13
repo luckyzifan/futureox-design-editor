@@ -1,18 +1,23 @@
 //! Format semantics checked independently of the importer's private Kiwi writer.
-use futureox_design_kernel::{fidelity::RasterProfile, fig, scene::Document, Engine, RenderOptions, View};
-use serde_json::{json, Value};
+use futureox_design_kernel::{
+    Engine, RenderOptions, View, fidelity::RasterProfile, fig, scene::Document,
+};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 fn tree(layer: Value) -> Value {
     let mut node = json!({"guid":{"sessionID":1,"localID":3},"type":"RECTANGLE","name":"Subject",
         "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},"size":{"x":40,"y":24},
         "fillPaints":[{"type":"SOLID","color":{"r":1,"g":0,"b":0,"a":1}}]});
-    node.as_object_mut().unwrap().extend(layer.as_object().unwrap().clone());
+    node.as_object_mut()
+        .unwrap()
+        .extend(layer.as_object().unwrap().clone());
     json!({"nodeChanges":[{"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","documentColorProfile":"SRGB"},
         {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},node]})
 }
 fn import(layer: Value) -> Document {
-    let doc=fig::document_from_canvas(&tree(layer),BTreeMap::new(),vec![]).unwrap();
-    doc.validate().unwrap(); doc
+    let doc = fig::document_from_canvas(&tree(layer), BTreeMap::new(), vec![]).unwrap();
+    doc.validate().unwrap();
+    doc
 }
 
 #[test]
@@ -26,20 +31,22 @@ fn internal_fig_canvas_keeps_its_master_without_hiding_a_namesake() {
         json!({"type":"SYMBOL","name":"Master","guid":id(5),"size":{"x":40,"y":24},
             "parentIndex":{"guid":id(4),"position":"a"}}),
     ]);
-    let doc=fig::document_from_canvas(&source,BTreeMap::new(),vec![]).unwrap();
-    let bytes=fig::export_fig(&doc).unwrap();
-    let (tree,_,_)=fig::read_fig(&bytes).unwrap();
-    let rows=tree["nodeChanges"].as_array().unwrap();
-    let row=|n| rows.iter().find(|row|row["guid"]==id(n)).unwrap();
-    assert_eq!(row(4)["internalOnly"],true);
-    assert_eq!(row(4)["visible"],false);
+    let doc = fig::document_from_canvas(&source, BTreeMap::new(), vec![]).unwrap();
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (tree, _, _) = fig::read_fig(&bytes).unwrap();
+    let rows = tree["nodeChanges"].as_array().unwrap();
+    let row = |n| rows.iter().find(|row| row["guid"] == id(n)).unwrap();
+    assert_eq!(row(4)["internalOnly"], true);
+    assert_eq!(row(4)["visible"], false);
     assert!(row(2).get("internalOnly").is_none());
-    assert_eq!(row(5)["parentIndex"]["guid"],id(4));
-    assert_eq!(row(3)["symbolData"]["symbolID"],id(5));
-    let reopened=fig::import_fig_native(&bytes).unwrap();
-    assert_eq!(reopened.pages.len(),2);
-    assert_eq!(reopened.design_system.as_ref().unwrap().sketch_containers["figDocument"]["internalPages"],
-        json!(["fig-1-4"]));
+    assert_eq!(row(5)["parentIndex"]["guid"], id(4));
+    assert_eq!(row(3)["symbolData"]["symbolID"], id(5));
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    assert_eq!(reopened.pages.len(), 2);
+    assert_eq!(
+        reopened.design_system.as_ref().unwrap().sketch_containers["figDocument"]["internalPages"],
+        json!(["fig-1-4"])
+    );
 }
 
 #[test]
@@ -56,10 +63,17 @@ fn exported_fig_uses_a_node_changes_snapshot_and_retains_layer_guids() {
     let tree = fig::decode_canvas(canvas).unwrap();
     assert_eq!(tree["type"], "NODE_CHANGES");
     assert_eq!(tree["sessionID"], 0);
-    let layer = tree["nodeChanges"].as_array().unwrap().iter()
-        .find(|n| n["type"] == "RECTANGLE").unwrap();
+    let layer = tree["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["type"] == "RECTANGLE")
+        .unwrap();
     assert_eq!(layer["guid"], json!({"sessionID":1,"localID":3}));
-    assert_eq!(fig::import_fig_native(&archive).unwrap().nodes["fig-1-3"].name, "Subject");
+    assert_eq!(
+        fig::import_fig_native(&archive).unwrap().nodes["fig-1-3"].name,
+        "Subject"
+    );
 
     // A previous local export with the same schema and JOIN_START header
     // must still decode without changing a single layer.
@@ -92,39 +106,95 @@ fn a_singular_outline_mask_in_a_zero_extent_group_retains_empty_coverage() {
         ]);
         let document = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
         let mask = &document.nodes["fig-1-5"];
-        assert_eq!(mask.mask_type.as_deref(), Some(if empty { "alpha" } else { "outline" }));
+        assert_eq!(
+            mask.mask_type.as_deref(),
+            Some(if empty { "alpha" } else { "outline" })
+        );
         assert_eq!(mask.opacity, if empty { 0. } else { 1. });
         let mut engine = Engine::new();
-        engine.load_document(&serde_json::to_string(&document).unwrap()).unwrap();
-        let options = serde_json::from_value(json!({"pageId":document.pages[0].id,"width":120,"height":80,
-            "view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
+        engine
+            .load_document(&serde_json::to_string(&document).unwrap())
+            .unwrap();
+        let options = serde_json::from_value(
+            json!({"pageId":document.pages[0].id,"width":120,"height":80,
+            "view":{"x":0,"y":0,"zoom":1},"transparent":true}),
+        )
+        .unwrap();
         let pixels = engine.render(&options).unwrap();
-        assert_eq!(pixels.chunks_exact(4).filter(|pixel| pixel[3] != 0).count(), if empty { 0 } else { 4800 });
+        assert_eq!(
+            pixels.chunks_exact(4).filter(|pixel| pixel[3] != 0).count(),
+            if empty { 0 } else { 4800 }
+        );
     }
 }
 
 #[test]
 fn fig_export_keeps_only_representable_whole_layer_opentype_toggles() {
     let mut doc = import(json!({"type":"TEXT","fontSize":16,"textData":{"characters":"office"}}));
-    let style = doc.nodes.get_mut("fig-1-3").unwrap().text_style.as_mut().unwrap();
+    let style = doc
+        .nodes
+        .get_mut("fig-1-3")
+        .unwrap()
+        .text_style
+        .as_mut()
+        .unwrap();
     style.features = [
-        "pcap", "+kern", "ss20=1", "cv99", "liga=0", "-cv01", "pcap",
+        "pcap",
+        "+kern",
+        "ss20=1",
+        "cv99",
+        "liga=0",
+        "-cv01",
+        "pcap",
         // Unknown, numeric, conflicting, ranged and case-sensitive tags
         // must not acquire a new ordinal or become boolean switches.
-        "zzzz", "aalt=2", "calt", "-calt", "clig", "clig[0:2]=0", "DLIG",
-    ].map(String::from).to_vec();
+        "zzzz",
+        "aalt=2",
+        "calt",
+        "-calt",
+        "clig",
+        "clig[0:2]=0",
+        "DLIG",
+    ]
+    .map(String::from)
+    .to_vec();
     let bytes = fig::export_fig(&doc).unwrap();
     let (raw, _, _) = fig::read_fig(&bytes).unwrap();
-    let layer = raw["nodeChanges"].as_array().unwrap().iter().find(|n| n["type"] == "TEXT").unwrap();
-    assert_eq!(layer["toggledOnOTFeatures"], json!(["PCAP","KERN","SS20","CV99"]));
-    assert_eq!(layer["toggledOffOTFeatures"], json!(["LIGA","CV01"]));
+    let layer = raw["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["type"] == "TEXT")
+        .unwrap();
+    assert_eq!(
+        layer["toggledOnOTFeatures"],
+        json!(["PCAP", "KERN", "SS20", "CV99"])
+    );
+    assert_eq!(layer["toggledOffOTFeatures"], json!(["LIGA", "CV01"]));
     let reopened = fig::import_fig_native(&bytes).unwrap();
-    assert_eq!(reopened.nodes["fig-1-3"].text_style.as_ref().unwrap().features,
-        ["pcap", "kern", "ss20", "cv99", "-liga", "-cv01"]);
+    assert_eq!(
+        reopened.nodes["fig-1-3"]
+            .text_style
+            .as_ref()
+            .unwrap()
+            .features,
+        ["pcap", "kern", "ss20", "cv99", "-liga", "-cv01"]
+    );
 
-    doc.nodes.get_mut("fig-1-3").unwrap().text_style.as_mut().unwrap().features = vec!["-liga".into()];
+    doc.nodes
+        .get_mut("fig-1-3")
+        .unwrap()
+        .text_style
+        .as_mut()
+        .unwrap()
+        .features = vec!["-liga".into()];
     let (raw, _, _) = fig::read_fig(&fig::export_fig(&doc).unwrap()).unwrap();
-    let layer = raw["nodeChanges"].as_array().unwrap().iter().find(|n| n["type"] == "TEXT").unwrap();
+    let layer = raw["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["type"] == "TEXT")
+        .unwrap();
     assert!(layer.get("toggledOnOTFeatures").is_none());
     assert_eq!(layer["toggledOffOTFeatures"], json!(["LIGA"]));
 }
@@ -145,51 +215,84 @@ fn fig_export_keeps_overflow_pixels_when_frame_clipping_is_disabled() {
         let reopened = fig::import_fig_native(&bytes).unwrap();
         for document in [&doc, &reopened] {
             let mut engine = Engine::new();
-            engine.load_document(&serde_json::to_string(document).unwrap()).unwrap();
-            let options = serde_json::from_value(json!({"pageId": document.pages[0].id, "width": 64,
-                "height": 32, "view": {"x": 0, "y": 0, "zoom": 1}, "transparent": true})).unwrap();
+            engine
+                .load_document(&serde_json::to_string(document).unwrap())
+                .unwrap();
+            let options =
+                serde_json::from_value(json!({"pageId": document.pages[0].id, "width": 64,
+                "height": 32, "view": {"x": 0, "y": 0, "zoom": 1}, "transparent": true}))
+                .unwrap();
             let pixels = engine.render(&options).unwrap();
             assert_eq!(pixels[(10 * 64 + 35) * 4 + 3], 255, "inside frame");
-            assert_eq!(pixels[(10 * 64 + 45) * 4 + 3], alpha, "outside frame with clip={clip}");
+            assert_eq!(
+                pixels[(10 * 64 + 45) * 4 + 3],
+                alpha,
+                "outside frame with clip={clip}"
+            );
         }
         let (raw, _, _) = fig::read_fig(&bytes).unwrap();
-        let frame = raw["nodeChanges"].as_array().unwrap().iter().find(|n| n["name"] == "Subject").unwrap();
+        let frame = raw["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "Subject")
+            .unwrap();
         assert_eq!(frame["frameMaskDisabled"], !clip);
     }
 }
 
 #[test]
 fn desktop_fig_scrolling_frames_and_fixed_child_survive_edit_export_and_reopen() {
-    let original = include_bytes!("../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/prototyping.fig");
+    let original = include_bytes!(
+        "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/prototyping.fig"
+    );
     let mut doc = fig::import_fig_native(original).unwrap();
-    let expected: Vec<_> = doc.nodes.values().filter_map(|n| n.prototype_overflow.map(|mode| (n.id.clone(), mode))).collect();
+    let expected: Vec<_> = doc
+        .nodes
+        .values()
+        .filter_map(|n| n.prototype_overflow.map(|mode| (n.id.clone(), mode)))
+        .collect();
     assert_eq!(expected.len(), 3);
     for pinned in [true, false] {
         let child = doc.nodes.get_mut("fig-2-5").unwrap();
         if pinned {
-            assert_eq!(child.fixed_to_viewport, Some(true), "fixed child from desktop Figma");
+            assert_eq!(
+                child.fixed_to_viewport,
+                Some(true),
+                "fixed child from desktop Figma"
+            );
         } else {
             child.fixed_to_viewport = None;
         }
         let bytes = fig::export_fig(&doc).unwrap();
         let reopened = fig::import_fig_native(&bytes).unwrap();
-        assert_eq!(reopened.nodes["fig-2-5"].fixed_to_viewport, pinned.then_some(true));
+        assert_eq!(
+            reopened.nodes["fig-2-5"].fixed_to_viewport,
+            pinned.then_some(true)
+        );
         for (id, mode) in &expected {
             assert_eq!(reopened.nodes[id].prototype_overflow, Some(*mode));
         }
     }
     // Older local copies used these names in their embedded Kiwi schema.
-    let old = import(json!({"type": "FRAME", "clipsContent": false, "scrollDirection": "BOTH_DIRECTIONS",
-        "scrollBehavior": "FIXED_WHEN_SCROLLING"}));
+    let old = import(
+        json!({"type": "FRAME", "clipsContent": false, "scrollDirection": "BOTH_DIRECTIONS",
+        "scrollBehavior": "FIXED_WHEN_SCROLLING"}),
+    );
     let frame = &old.nodes["fig-1-3"];
     assert!(!frame.clip);
-    assert_eq!(frame.prototype_overflow, Some(futureox_design_kernel::prototype::Overflow::Both));
+    assert_eq!(
+        frame.prototype_overflow,
+        Some(futureox_design_kernel::prototype::Overflow::Both)
+    );
     assert_eq!(frame.fixed_to_viewport, Some(true));
 }
 
 #[test]
 fn fig_component_names_survive_native_export_of_a_real_design_file() {
-    let input = include_bytes!("../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/structure.fig");
+    let input = include_bytes!(
+        "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/structure.fig"
+    );
     let mut doc = fig::import_fig_native(input).unwrap();
     let mut edited = Vec::new();
     for node in doc.nodes.values_mut() {
@@ -208,7 +311,10 @@ fn fig_component_names_survive_native_export_of_a_real_design_file() {
     assert_eq!(reopened.pages.len(), doc.pages.len());
     assert_eq!(reopened.nodes.len(), doc.nodes.len());
     for (id, path, name) in edited {
-        assert_eq!(reopened.nodes[&id].instance.as_ref().unwrap().overrides[&path]["name"], name);
+        assert_eq!(
+            reopened.nodes[&id].instance.as_ref().unwrap().overrides[&path]["name"],
+            name
+        );
     }
 }
 
@@ -217,8 +323,18 @@ fn fig_tiled_image_exports_keep_the_image_and_editable_pattern_geometry() {
     use futureox_design_kernel::pattern_fill::{GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL};
     let input = include_bytes!("../../../../testing/fixtures/design/fig-interop-v106.fig");
     let mut doc = fig::import_fig_native(input).unwrap();
-    let id = doc.nodes.values().find(|n| n.fills.iter().any(|p| p.tile.is_some())).unwrap().id.clone();
-    let index = doc.nodes[&id].fills.iter().position(|p| p.tile.is_some()).unwrap();
+    let id = doc
+        .nodes
+        .values()
+        .find(|n| n.fills.iter().any(|p| p.tile.is_some()))
+        .unwrap()
+        .id
+        .clone();
+    let index = doc.nodes[&id]
+        .fills
+        .iter()
+        .position(|p| p.tile.is_some())
+        .unwrap();
     let original = doc.nodes[&id].fills[index].tile.clone().unwrap();
     for mode in [GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL] {
         let mut expected = original.clone();
@@ -234,24 +350,46 @@ fn fig_tiled_image_exports_keep_the_image_and_editable_pattern_geometry() {
         let reopened = fig::import_fig_native(&bytes).unwrap();
         assert_eq!(reopened.pages.len(), doc.pages.len());
         assert_eq!(reopened.nodes.len(), doc.nodes.len());
-        assert_eq!(reopened.nodes[&id].fills[index].tile.as_ref(), Some(&expected));
-        assert_eq!(reopened.nodes[&id].fills[index].image, doc.nodes[&id].fills[index].image);
+        assert_eq!(
+            reopened.nodes[&id].fills[index].tile.as_ref(),
+            Some(&expected)
+        );
+        assert_eq!(
+            reopened.nodes[&id].fills[index].image,
+            doc.nodes[&id].fills[index].image
+        );
     }
-    doc.nodes.get_mut(&id).unwrap().fills[index].tile.as_mut().unwrap().offset = [5., 0.];
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("tile"));
+    doc.nodes.get_mut(&id).unwrap().fills[index]
+        .tile
+        .as_mut()
+        .unwrap()
+        .offset = [5., 0.];
+    assert!(
+        fig::export_fig(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("tile")
+    );
 }
 
 #[test]
 fn public_fig_corpus_keeps_pages_editable_layers_and_frame_clipping_after_export() {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fixtures");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fixtures");
     let public = fixtures.join("fig-tools-public-20261106/fig2sketch/tests/data");
     let design = fixtures.join("design");
     let cases = [
-        (&design, "fig-interop-v106.fig", 12), (&design, "figma-materials-native-2026-10-08.fig", 381),
-        (&public, "corners.fig", 10), (&public, "noise_and_grain.fig", 3),
-        (&public, "prototyping.fig", 63), (&public, "prototyping_components.fig", 7),
-        (&public, "prototyping_swaps_and_instances.fig", 20), (&public, "sections.fig", 18),
-        (&public, "stacks_wrap.fig", 54), (&public, "structure.fig", 23), (&public, "vector.fig", 9),
+        (&design, "fig-interop-v106.fig", 12),
+        (&design, "figma-materials-native-2026-10-08.fig", 381),
+        (&public, "corners.fig", 10),
+        (&public, "noise_and_grain.fig", 3),
+        (&public, "prototyping.fig", 63),
+        (&public, "prototyping_components.fig", 7),
+        (&public, "prototyping_swaps_and_instances.fig", 20),
+        (&public, "sections.fig", 18),
+        (&public, "stacks_wrap.fig", 54),
+        (&public, "structure.fig", 23),
+        (&public, "vector.fig", 9),
     ];
     for (directory, file, node_count) in cases {
         let bytes = std::fs::read(directory.join(file)).unwrap();
@@ -262,13 +400,29 @@ fn public_fig_corpus_keeps_pages_editable_layers_and_frame_clipping_after_export
         let reopened = fig::import_fig_native(&bytes).unwrap();
         assert_eq!(reopened.name, doc.name);
         assert_eq!(reopened.nodes.len(), node_count, "{file}");
-        assert!(reopened.pages.iter().map(|p| &p.name).eq(doc.pages.iter().map(|p| &p.name)), "{file}");
+        assert!(
+            reopened
+                .pages
+                .iter()
+                .map(|p| &p.name)
+                .eq(doc.pages.iter().map(|p| &p.name)),
+            "{file}"
+        );
         for frame in doc.nodes.values().filter(|n| n.kind == "frame") {
-            assert_eq!(reopened.nodes[&frame.id].clip, frame.clip, "{file}: {}", frame.name);
+            assert_eq!(
+                reopened.nodes[&frame.id].clip, frame.clip,
+                "{file}: {}",
+                frame.name
+            );
         }
     }
     let missing_image = std::fs::read(public.join("broken_images.fig")).unwrap();
-    assert!(fig::import_fig_native(&missing_image).unwrap_err().to_string().contains("image resource missing"));
+    assert!(
+        fig::import_fig_native(&missing_image)
+            .unwrap_err()
+            .to_string()
+            .contains("image resource missing")
+    );
 }
 
 #[test]
@@ -280,13 +434,19 @@ fn sticky_scrolls_stays_executable_and_round_trips() {
     assert_eq!(doc.schema_version, 39);
     let value = serde_json::to_value(&doc).unwrap();
     assert_eq!(
-        value.pointer("/designSystem/sketchContainers/nodeMetadata/fig-1-3/bindings/figScrollBehavior"),
+        value.pointer(
+            "/designSystem/sketchContainers/nodeMetadata/fig-1-3/bindings/figScrollBehavior"
+        ),
         Some(&json!("STICKY_SCROLLS"))
     );
     assert!(!node.bindings.contains_key("figScrollBehavior"));
     let bytes = fig::export_fig(&doc).unwrap();
     let reopened = fig::import_fig_native(&bytes).unwrap();
-    let again = reopened.nodes.values().find(|n| n.name == "Subject").unwrap();
+    let again = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Subject")
+        .unwrap();
     assert_eq!(again.sticky_scroll, Some(true));
     assert_eq!(again.fixed_to_viewport, None);
 }
@@ -299,18 +459,34 @@ fn fig_scroll_behavior_survives_fd_round_trip_as_inert_receipt() {
     let doc = fig::import_fig_native(input).unwrap();
     let path = "/designSystem/sketchContainers/nodeMetadata/fig-2-5/bindings/figScrollBehavior";
     let value = serde_json::to_value(&doc).unwrap();
-    assert_eq!(value.pointer(path), Some(&json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME")));
-    assert!(!doc.nodes["fig-2-5"].bindings.contains_key("figScrollBehavior"));
+    assert_eq!(
+        value.pointer(path),
+        Some(&json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"))
+    );
+    assert!(
+        !doc.nodes["fig-2-5"]
+            .bindings
+            .contains_key("figScrollBehavior")
+    );
     let encoded = futureox_design_kernel::binfmt::encode_authored_json(&value.to_string()).unwrap();
     let restored: Document = serde_json::from_str(
         &futureox_design_kernel::binfmt::decode_authored_json(&encoded).unwrap(),
-    ).unwrap();
+    )
+    .unwrap();
     restored.validate().unwrap();
-    assert_eq!(serde_json::to_value(restored).unwrap().pointer(path),
-        Some(&json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME")));
+    assert_eq!(
+        serde_json::to_value(restored).unwrap().pointer(path),
+        Some(&json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"))
+    );
     let from_default = import(json!({"scrollBehavior":"SCROLLS"}));
-    assert!(serde_json::to_value(from_default).unwrap()
-        .pointer("/designSystem/sketchContainers/nodeMetadata/fig-1-3/bindings/figScrollBehavior").is_none());
+    assert!(
+        serde_json::to_value(from_default)
+            .unwrap()
+            .pointer(
+                "/designSystem/sketchContainers/nodeMetadata/fig-1-3/bindings/figScrollBehavior"
+            )
+            .is_none()
+    );
 }
 
 #[test]
@@ -337,7 +513,10 @@ fn list_sample(line_type: &str, bullet: &str) -> Document {
     }))
 }
 
-fn measure_list(node: &futureox_design_kernel::scene::Node, fonts: &futureox_design_kernel::font::Fonts) -> (f64, usize) {
+fn measure_list(
+    node: &futureox_design_kernel::scene::Node,
+    fonts: &futureox_design_kernel::font::Fonts,
+) -> (f64, usize) {
     let layout = fonts.node_layout(node, None).unwrap();
     (layout.width, layout.glyphs.len())
 }
@@ -348,7 +527,11 @@ fn measure_list(node: &futureox_design_kernel::scene::Node, fonts: &futureox_des
 #[test]
 fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     let mut fonts = futureox_design_kernel::font::Fonts::new();
-    fonts.load(include_bytes!("../../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+    fonts
+        .load(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        ))
+        .unwrap();
     let plain = list_sample("PLAIN", "NO_LIST");
     let ordered = list_sample("ORDERED_LIST", "ORDERED");
     let bullet = list_sample("UNORDERED_LIST", "UNORDERED");
@@ -366,17 +549,34 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     let ordered_layout = measure_list(ordered_node, &fonts);
     let bullet_layout = measure_list(bullet_node, &fonts);
     let check_layout = measure_list(check_node, &fonts);
-    eprintln!("PLAIN {plain_layout:?} ORDERED {ordered_layout:?} BULLET {bullet_layout:?} CHECK {check_layout:?}");
+    eprintln!(
+        "PLAIN {plain_layout:?} ORDERED {ordered_layout:?} BULLET {bullet_layout:?} CHECK {check_layout:?}"
+    );
     assert_eq!(plain_layout.0, 42.912);
-    assert!((ordered_layout.0 - 64.240).abs() < 1e-6, "ordered width {}", ordered_layout.0);
-    assert!((bullet_layout.0 - 66.912).abs() < 1e-6, "bullet width {}", bullet_layout.0);
+    assert!(
+        (ordered_layout.0 - 64.240).abs() < 1e-6,
+        "ordered width {}",
+        ordered_layout.0
+    );
+    assert!(
+        (bullet_layout.0 - 66.912).abs() < 1e-6,
+        "bullet width {}",
+        bullet_layout.0
+    );
     assert!((check_layout.0 - plain_layout.0).abs() < 1e-6);
     assert_eq!(ordered_layout.1, plain_layout.1);
     assert_eq!(bullet_layout.1, 9);
-    assert!(untranslated(&ordered, "fig-1-3").is_empty(), "{}", untranslated(&ordered, "fig-1-3"));
+    assert!(
+        untranslated(&ordered, "fig-1-3").is_empty(),
+        "{}",
+        untranslated(&ordered, "fig-1-3")
+    );
     assert!(untranslated(&bullet, "fig-1-3").is_empty());
     let check_notes = untranslated(&check, "fig-1-3");
-    assert!(check_notes.contains("CHECKLIST") && check_notes.contains("not drawn"), "{check_notes}");
+    assert!(
+        check_notes.contains("CHECKLIST") && check_notes.contains("not drawn"),
+        "{check_notes}"
+    );
     let mut cleared = ordered_node.clone();
     cleared.text_style.as_mut().unwrap().list.clear();
     let cleared_layout = measure_list(&cleared, &fonts);
@@ -391,15 +591,26 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     let encoded = futureox_design_kernel::binfmt::encode(&ordered);
     let reopened = futureox_design_kernel::binfmt::decode(&encoded).unwrap();
     reopened.validate().unwrap();
-    assert_eq!(reopened.nodes["fig-1-3"].text_style.as_ref().unwrap().list, "ordered");
+    assert_eq!(
+        reopened.nodes["fig-1-3"].text_style.as_ref().unwrap().list,
+        "ordered"
+    );
     let mut editor = futureox_design_kernel::editing::DocumentEditor::new(ordered.clone()).unwrap();
     let mut edited = editor.document().clone();
     edited.nodes.get_mut("fig-1-3").unwrap().text = "Gamma\nBeta".into();
-    let patch = futureox_design_kernel::editing::DocumentPatch::between(editor.document(), &edited).unwrap();
+    let patch = futureox_design_kernel::editing::DocumentPatch::between(editor.document(), &edited)
+        .unwrap();
     editor.apply(editor.revision(), patch).unwrap();
     editor.undo().unwrap();
     assert_eq!(editor.document().nodes["fig-1-3"].text, "Alpha\nBeta");
-    assert_eq!(editor.document().nodes["fig-1-3"].text_style.as_ref().unwrap().list, "ordered");
+    assert_eq!(
+        editor.document().nodes["fig-1-3"]
+            .text_style
+            .as_ref()
+            .unwrap()
+            .list,
+        "ordered"
+    );
 
     let link = import(json!({
         "type":"TEXT", "fontSize":16,
@@ -409,13 +620,23 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
         "textData":{"characters":"Spec"},
     }));
     let link_node = &link.nodes["fig-1-3"];
-    assert_eq!(link_node.text_runs[0].link.as_deref(), Some("https://example.com/spec"));
+    assert_eq!(
+        link_node.text_runs[0].link.as_deref(),
+        Some("https://example.com/spec")
+    );
     let link_notes = untranslated(&link, "fig-1-3");
-    assert!(link_notes.contains("maxLines=1") && link_notes.contains("hangingList"), "{link_notes}");
-    assert!(serde_json::to_string(link_node).unwrap().contains("https://example.com/spec"));
-    let reopened_link = futureox_design_kernel::binfmt::decode(
-        &futureox_design_kernel::binfmt::encode(&link),
-    ).unwrap();
+    assert!(
+        link_notes.contains("maxLines=1") && link_notes.contains("hangingList"),
+        "{link_notes}"
+    );
+    assert!(
+        serde_json::to_string(link_node)
+            .unwrap()
+            .contains("https://example.com/spec")
+    );
+    let reopened_link =
+        futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&link))
+            .unwrap();
     assert_eq!(
         reopened_link.nodes["fig-1-3"].text_runs[0].link.as_deref(),
         Some("https://example.com/spec")
@@ -445,11 +666,31 @@ fn fig_text_list_data_and_mixed_levels_follow_the_line_records() {
     let node = &mixed.nodes["fig-1-3"];
     assert!(node.text_style.as_ref().unwrap().list.is_empty());
     assert_eq!(node.text_runs.len(), 2);
-    assert_eq!(node.text_runs[0].paragraph.as_ref().unwrap().list, "ordered");
-    assert!(node.text_runs[0].paragraph.as_ref().unwrap().list_level.is_none());
-    assert_eq!(node.text_runs[1].paragraph.as_ref().unwrap().list, "ordered");
-    assert_eq!(node.text_runs[1].paragraph.as_ref().unwrap().list_level, Some(1));
-    assert!(untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"), "{}", untranslated(&mixed, "fig-1-3"));
+    assert_eq!(
+        node.text_runs[0].paragraph.as_ref().unwrap().list,
+        "ordered"
+    );
+    assert!(
+        node.text_runs[0]
+            .paragraph
+            .as_ref()
+            .unwrap()
+            .list_level
+            .is_none()
+    );
+    assert_eq!(
+        node.text_runs[1].paragraph.as_ref().unwrap().list,
+        "ordered"
+    );
+    assert_eq!(
+        node.text_runs[1].paragraph.as_ref().unwrap().list_level,
+        Some(1)
+    );
+    assert!(
+        untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"),
+        "{}",
+        untranslated(&mixed, "fig-1-3")
+    );
     mixed.validate().unwrap();
 }
 
@@ -474,13 +715,23 @@ fn fig_instance_list_override_is_executable_and_checklist_is_named() {
     assert!(doc.schema_version >= 33, "schema {}", doc.schema_version);
     let fields = &doc.nodes["fig-1-5"].instance.as_ref().unwrap().overrides["fig-1-4"];
     assert!(
-        fields.get("textStyle").and_then(|style| style.get("list")).is_none(),
+        fields
+            .get("textStyle")
+            .and_then(|style| style.get("list"))
+            .is_none(),
         "mixed lines are not one layer list: {fields:?}"
     );
-    assert!(fields.get("textRuns").is_some(), "list runs missing: {fields:?}");
+    assert!(
+        fields.get("textRuns").is_some(),
+        "list runs missing: {fields:?}"
+    );
     assert_eq!(fields["textRuns"][0]["paragraph"]["list"], "ordered");
-    let notes = doc.design_system.as_ref().unwrap().sketch_containers["figDocument"]["notes"].to_string();
-    assert!(notes.contains("CHECKLIST") && notes.contains("not drawn"), "{notes}");
+    let notes =
+        doc.design_system.as_ref().unwrap().sketch_containers["figDocument"]["notes"].to_string();
+    assert!(
+        notes.contains("CHECKLIST") && notes.contains("not drawn"),
+        "{notes}"
+    );
     assert!(!notes.contains("textData.lines"), "{notes}");
 }
 
@@ -492,16 +743,31 @@ fn fig_unrendered_noise_remains_readable_and_does_not_reject_the_archive() {
     let report = futureox_design_kernel::interop::import_fig_report(input).unwrap();
     assert_eq!(report.backend, "rust-native-fig");
     report.document.validate().unwrap();
-    let noisy_effect = report.document.nodes.values()
+    let noisy_effect = report
+        .document
+        .nodes
+        .values()
         .flat_map(|node| node.effects.iter())
         .find(|effect| effect.kind == "noise")
         .expect("native NOISE effect imported onto node.effects");
-    let noise = noisy_effect.noise.as_ref().expect("noise parameters populated");
+    let noise = noisy_effect
+        .noise
+        .as_ref()
+        .expect("noise parameters populated");
     assert_eq!(noise.seed, Some(3426));
-    assert!(!report.warnings.iter().any(|warning|
-        warning.contains("NOISE") && warning.contains("not rendered")));
-    assert!(report.document.nodes.values().any(|node|
-        node.effects.iter().any(|effect| effect.kind == "texture")));
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("NOISE") && warning.contains("not rendered"))
+    );
+    assert!(
+        report
+            .document
+            .nodes
+            .values()
+            .any(|node| node.effects.iter().any(|effect| effect.kind == "texture"))
+    );
 }
 
 #[test]
@@ -510,7 +776,11 @@ fn actual_fig_vector_keeps_each_styled_region_and_the_stroke() {
         "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/vector.fig"
     );
     let report = futureox_design_kernel::interop::import_fig_report(input).unwrap();
-    assert_eq!(report.backend, "rust-native-fig", "{:?}", report.native_error);
+    assert_eq!(
+        report.backend, "rust-native-fig",
+        "{:?}",
+        report.native_error
+    );
     let layer = &report.document.nodes["fig-0-5"];
     assert_eq!(layer.kind, "group");
     assert_eq!(layer.children.len(), 7, "six fills and one shared stroke");
@@ -518,7 +788,10 @@ fn actual_fig_vector_keeps_each_styled_region_and_the_stroke() {
     for (index, id) in regions.iter().enumerate() {
         let region = &report.document.nodes[id];
         let geometry = region.vector_geometry.as_ref().unwrap();
-        assert_eq!(geometry.fill_rule, if index == 0 { "evenodd" } else { "nonzero" });
+        assert_eq!(
+            geometry.fill_rule,
+            if index == 0 { "evenodd" } else { "nonzero" }
+        );
         assert!(!geometry.fill.is_empty());
         assert_eq!(region.fills.len(), 1);
         assert!(region.strokes.is_empty());
@@ -530,8 +803,15 @@ fn actual_fig_vector_keeps_each_styled_region_and_the_stroke() {
     assert!(stroke.fills.is_empty());
     assert_eq!(stroke.strokes.len(), 1);
     assert!(stroke.vector_geometry.as_ref().unwrap().fill.is_empty());
-    assert!(stroke.vector_geometry.as_ref().unwrap().stroke.as_ref()
-        .is_some_and(|path| !path.is_empty()));
+    assert!(
+        stroke
+            .vector_geometry
+            .as_ref()
+            .unwrap()
+            .stroke
+            .as_ref()
+            .is_some_and(|path| !path.is_empty())
+    );
     report.document.validate().unwrap();
 }
 
@@ -543,24 +823,41 @@ fn legacy_percent_auto_uses_both_intrinsic_and_rounded_measured_advances() {
     let doc = fig::import_fig_native(input).unwrap();
     for id in ["fig-2-21", "fig-2-22", "fig-4-30"] {
         let style = doc.nodes[id].text_style.as_ref().unwrap();
-        assert!(style.line_height_auto, "{id} has a measured 15 px Auto line box");
+        assert!(
+            style.line_height_auto,
+            "{id} has a measured 15 px Auto line box"
+        );
         assert_eq!(style.line_box_baseline, "figma-font-metrics");
     }
 }
 #[test]
 fn rectangle_is_renderable_and_native_fixture_passes_admission() {
-    let doc=import(json!({}));let n=&doc.nodes["fig-1-3"];
-    assert_eq!(n.kind,"rectangle"); assert!(!n.paths().unwrap().0.commands.is_empty());
-    let bytes=include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
-    let doc=fig::import_fig_native(bytes).unwrap(); doc.validate().unwrap();
-    assert_eq!(doc.nodes.len(),381);assert!(doc.nodes.values().all(|n| !matches!(n.kind.as_str(),"rect"|"path")));
+    let doc = import(json!({}));
+    let n = &doc.nodes["fig-1-3"];
+    assert_eq!(n.kind, "rectangle");
+    assert!(!n.paths().unwrap().0.commands.is_empty());
+    let bytes =
+        include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
+    let doc = fig::import_fig_native(bytes).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes.len(), 381);
+    assert!(
+        doc.nodes
+            .values()
+            .all(|n| !matches!(n.kind.as_str(), "rect" | "path"))
+    );
 }
 
 #[test]
 fn brush_definitions_and_baked_stroke_contours_use_separate_paints() {
     let commands = |left: f32, right: f32| {
         let mut bytes = Vec::new();
-        for (op, x, y) in [(1, left, 2f32), (2, right, 2.), (2, right, 18.), (2, left, 18.)] {
+        for (op, x, y) in [
+            (1, left, 2f32),
+            (2, right, 2.),
+            (2, right, 18.),
+            (2, left, 18.),
+        ] {
             bytes.push(op);
             bytes.extend(x.to_le_bytes());
             bytes.extend(y.to_le_bytes());
@@ -569,15 +866,22 @@ fn brush_definitions_and_baked_stroke_contours_use_separate_paints() {
         bytes
     };
     let outline = |index| json!([{"commandsBlob":index,"windingRule":"NONZERO","styleID":0}]);
-    let mut input = tree(json!({"type":"VECTOR","fillGeometry":outline(0),"strokeBrushGuid":{"sessionID":1,"localID":5},
-        "strokeGeometry":outline(1),"strokeWeight":9,"strokePaints":[{"type":"SOLID","color":{"r":0,"g":0,"b":1,"a":1}}]}));
+    let mut input = tree(
+        json!({"type":"VECTOR","fillGeometry":outline(0),"strokeBrushGuid":{"sessionID":1,"localID":5},
+        "strokeGeometry":outline(1),"strokeWeight":9,"strokePaints":[{"type":"SOLID","color":{"r":0,"g":0,"b":1,"a":1}}]}),
+    );
     input["nodeChanges"].as_array_mut().unwrap().extend([
         json!({"guid":{"sessionID":1,"localID":4},"type":"CANVAS","internalOnly":true,
             "parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"b"}}),
         json!({"guid":{"sessionID":1,"localID":5},"type":"BRUSH","brushType":"STRETCH","fillGeometry":outline(0),
             "parentIndex":{"guid":{"sessionID":1,"localID":4},"position":"a"}}),
     ]);
-    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![commands(2., 20.), commands(12., 32.)]).unwrap();
+    let doc = fig::document_from_canvas(
+        &input,
+        BTreeMap::new(),
+        vec![commands(2., 20.), commands(12., 32.)],
+    )
+    .unwrap();
     doc.validate().unwrap();
     let group = &doc.nodes["fig-1-3"];
     assert_eq!(group.kind, "group");
@@ -588,51 +892,89 @@ fn brush_definitions_and_baked_stroke_contours_use_separate_paints() {
     assert_eq!(brush.fills[0].color, "#0000ff");
     assert!(brush.strokes.is_empty());
     assert_ne!(fill.vector_geometry, brush.vector_geometry);
-    assert_eq!(doc.nodes["fig-1-5"].vector_geometry.as_ref().unwrap().fill.len(), 5);
+    assert_eq!(
+        doc.nodes["fig-1-5"]
+            .vector_geometry
+            .as_ref()
+            .unwrap()
+            .fill
+            .len(),
+        5
+    );
 }
 #[test]
 fn disabled_paint_blend_and_stop_alpha_are_authored_data() {
-    let doc=import(json!({"blendMode":"PASS_THROUGH","fillPaints":[{"type":"GRADIENT_LINEAR","visible":false,"blendMode":"LINEAR_BURN","opacity":0.4,
-        "stops":[{"position":0,"color":{"r":0.125,"g":0.25,"b":0.5,"a":0.125}},{"position":1,"color":{"r":1,"g":1,"b":1,"a":0.75}}]}]}));
-    let n=&doc.nodes["fig-1-3"];assert_eq!(n.blend,"pass-through");assert_eq!(n.fills.len(),1);
-    let p=&n.fills[0];assert!(!p.visible);assert_eq!(p.blend,"linear-burn");assert_eq!(p.opacity,0.4);
-    assert_eq!(p.stops[0].color,"color(srgb 0.125 0.25 0.5 / 0.125)");
+    let doc = import(
+        json!({"blendMode":"PASS_THROUGH","fillPaints":[{"type":"GRADIENT_LINEAR","visible":false,"blendMode":"LINEAR_BURN","opacity":0.4,
+        "stops":[{"position":0,"color":{"r":0.125,"g":0.25,"b":0.5,"a":0.125}},{"position":1,"color":{"r":1,"g":1,"b":1,"a":0.75}}]}]}),
+    );
+    let n = &doc.nodes["fig-1-3"];
+    assert_eq!(n.blend, "pass-through");
+    assert_eq!(n.fills.len(), 1);
+    let p = &n.fills[0];
+    assert!(!p.visible);
+    assert_eq!(p.blend, "linear-burn");
+    assert_eq!(p.opacity, 0.4);
+    assert_eq!(p.stops[0].color, "color(srgb 0.125 0.25 0.5 / 0.125)");
 }
 #[test]
 fn image_v106_hash_and_blob_use_the_real_scale_modes() {
     use base64::Engine;
     let png=base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==").unwrap();
-    for (mode,fit) in [("STRETCH","stretch"),("FIT","contain"),("FILL","cover")] {
-        for image in [json!({"dataBlob":0}),json!({"hash":[10,255]})] {
-            let doc=fig::document_from_canvas(&tree(json!({"fillPaints":[{"type":"IMAGE","image":image,"imageScaleMode":mode}]})),
-                BTreeMap::from([("0aff".into(),png.clone())]),vec![png.clone()]).unwrap();
-            doc.validate().unwrap();let p=&doc.nodes["fig-1-3"].fills[0];assert!(p.image.is_some());assert_eq!(p.fit,fit);
+    for (mode, fit) in [
+        ("STRETCH", "stretch"),
+        ("FIT", "contain"),
+        ("FILL", "cover"),
+    ] {
+        for image in [json!({"dataBlob":0}), json!({"hash":[10,255]})] {
+            let doc = fig::document_from_canvas(
+                &tree(json!({"fillPaints":[{"type":"IMAGE","image":image,"imageScaleMode":mode}]})),
+                BTreeMap::from([("0aff".into(), png.clone())]),
+                vec![png.clone()],
+            )
+            .unwrap();
+            doc.validate().unwrap();
+            let p = &doc.nodes["fig-1-3"].fills[0];
+            assert!(p.image.is_some());
+            assert_eq!(p.fit, fit);
         }
     }
 }
 #[test]
 fn unsupported_active_semantics_never_return_silent_success() {
-    for layer in [json!({"fillPaints":[{"type":"IMAGE","image":{"dataBlob":5}}]}),
-        json!({"effects":[{"type":"REPEAT"}]}),json!({"blendMode":"FUTURE_BLEND"}),
-        json!({"mask":true,"maskType":"FUTURE_MASK"}),json!({"type":"BOOLEAN_OPERATION","booleanOperation":"FUTURE_OP"}),
-        json!({"colorProfile":"DISPLAY_P3"}),json!({"fillPaints":[{"type":"GRADIENT_LINEAR","interpolationColorSpace":"OKLAB"}]})] {
-        assert!(fig::document_from_canvas(&tree(layer.clone()),BTreeMap::new(),vec![]).is_err(),"{layer}");
+    for layer in [
+        json!({"fillPaints":[{"type":"IMAGE","image":{"dataBlob":5}}]}),
+        json!({"effects":[{"type":"FUTURE_EFFECT"}]}),
+        json!({"blendMode":"FUTURE_BLEND"}),
+        json!({"mask":true,"maskType":"FUTURE_MASK"}),
+        json!({"type":"BOOLEAN_OPERATION","booleanOperation":"FUTURE_OP"}),
+        json!({"colorProfile":"DISPLAY_P3"}),
+        json!({"fillPaints":[{"type":"GRADIENT_LINEAR","interpolationColorSpace":"FUTURE_SPACE"}]}),
+    ] {
+        assert!(
+            fig::document_from_canvas(&tree(layer.clone()), BTreeMap::new(), vec![]).is_err(),
+            "{layer}"
+        );
     }
 }
 #[test]
 fn zero_dimension_line_keeps_endpoints_and_zero_stroke() {
-    let doc=import(json!({"type":"LINE","size":{"x":40,"y":0},"fillPaints":[],"strokeWeight":0,
-        "strokePaints":[{"type":"SOLID","color":{"r":0,"g":0,"b":0,"a":1}}]}));
-    let n=&doc.nodes["fig-1-3"];assert_eq!(n.kind,"vector");assert_eq!(n.network.as_ref().unwrap().vertices[1].y,0.);
-    assert_eq!(n.strokes[0].width,0.);
+    let doc = import(
+        json!({"type":"LINE","size":{"x":40,"y":0},"fillPaints":[],"strokeWeight":0,
+        "strokePaints":[{"type":"SOLID","color":{"r":0,"g":0,"b":0,"a":1}}]}),
+    );
+    let n = &doc.nodes["fig-1-3"];
+    assert_eq!(n.kind, "vector");
+    assert_eq!(n.network.as_ref().unwrap().vertices[1].y, 0.);
+    assert_eq!(n.strokes[0].width, 0.);
 }
 
 #[test]
 fn component_properties_target_real_layers_and_execute_assigned_literals() {
-    let mut input=tree(json!({"type":"SYMBOL","componentPropDefs":[
+    let mut input = tree(json!({"type":"SYMBOL","componentPropDefs":[
         {"id":{"sessionID":9,"localID":1},"name":"Shown","type":"BOOL","initialValue":{"boolValue":true}},
         {"id":{"sessionID":9,"localID":2},"name":"Label","type":"TEXT","initialValue":{"textValue":{"characters":"Default"}}}]}));
-    let changes=input["nodeChanges"].as_array_mut().unwrap();
+    let changes = input["nodeChanges"].as_array_mut().unwrap();
     changes.push(json!({"guid":{"sessionID":1,"localID":4},"type":"TEXT","parentIndex":{"guid":{"sessionID":1,"localID":3},"position":"a"},
         "size":{"x":30,"y":20},"textData":{"characters":"Original"},"componentPropRefs":[
         {"defID":{"sessionID":9,"localID":1},"componentPropNodeField":"VISIBLE"},
@@ -641,54 +983,106 @@ fn component_properties_target_real_layers_and_execute_assigned_literals() {
         "size":{"x":40,"y":24},"symbolData":{"symbolID":{"sessionID":1,"localID":3}},"componentPropAssignments":[
         {"defID":{"sessionID":9,"localID":1},"value":{"boolValue":false}},
         {"defID":{"sessionID":9,"localID":2},"value":{"textValue":{"characters":"Edited"}}}]}));
-    let mut doc=fig::document_from_canvas(&input,BTreeMap::new(),vec![]).unwrap();doc.validate().unwrap();
-    let prop=&doc.nodes["fig-1-3"].component.as_ref().unwrap().properties["fig-9-2"];
-    assert_eq!(prop.target_key,"fig-1-4");assert_eq!(prop.default_value,"Default");
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+    doc.validate().unwrap();
+    let prop = &doc.nodes["fig-1-3"].component.as_ref().unwrap().properties["fig-9-2"];
+    assert_eq!(prop.target_key, "fig-1-4");
+    assert_eq!(prop.default_value, "Default");
     futureox_design_kernel::components::resolve(&mut doc).unwrap();
-    let rendered=doc.nodes.values().find(|n|n.instance_origin.as_ref().is_some_and(|o|o.owner=="fig-1-5") && n.kind=="text").unwrap();
-    assert_eq!(rendered.text,"Edited");assert!(!rendered.visible);doc.validate().unwrap();
+    let rendered = doc
+        .nodes
+        .values()
+        .find(|n| {
+            n.instance_origin
+                .as_ref()
+                .is_some_and(|o| o.owner == "fig-1-5")
+                && n.kind == "text"
+        })
+        .unwrap();
+    assert_eq!(rendered.text, "Edited");
+    assert!(!rendered.visible);
+    doc.validate().unwrap();
 }
 
 #[test]
 fn shared_native_schema_corpus_passes_import_validation_resolution_and_render() {
-    let bytes=include_bytes!("../../../../testing/fixtures/design/fig-interop-v106.fig");
-    let report=futureox_design_kernel::interop::import_fig_report(bytes).unwrap();
-    assert_eq!(report.backend,"rust-native-fig");assert!(report.native_error.is_none());
-    let mut doc=report.document;doc.validate().unwrap();
-    let named=|name:&str|doc.nodes.values().find(|n|n.name==name).unwrap();
-    assert_eq!(named("XOR").boolean_operation,Some(futureox_design_kernel::boolean::Operation::Exclude));
-    for (name,fit) in [("STRETCH","stretch"),("FIT","contain"),("FILL","cover"),("TILE","cover")] {
-        let p=&named(name).fills[0];assert_eq!(p.fit,fit);assert!(p.image.is_some());assert_eq!(p.tile.is_some(),name=="TILE");
+    let bytes = include_bytes!("../../../../testing/fixtures/design/fig-interop-v106.fig");
+    let report = futureox_design_kernel::interop::import_fig_report(bytes).unwrap();
+    assert_eq!(report.backend, "rust-native-fig");
+    assert!(report.native_error.is_none());
+    let mut doc = report.document;
+    doc.validate().unwrap();
+    let named = |name: &str| doc.nodes.values().find(|n| n.name == name).unwrap();
+    assert_eq!(
+        named("XOR").boolean_operation,
+        Some(futureox_design_kernel::boolean::Operation::Exclude)
+    );
+    for (name, fit) in [
+        ("STRETCH", "stretch"),
+        ("FIT", "contain"),
+        ("FILL", "cover"),
+        ("TILE", "cover"),
+    ] {
+        let p = &named(name).fills[0];
+        assert_eq!(p.fit, fit);
+        assert!(p.image.is_some());
+        assert_eq!(p.tile.is_some(), name == "TILE");
     }
-    futureox_design_kernel::components::resolve(&mut doc).unwrap();doc.validate().unwrap();
-    assert!(doc.nodes.values().any(|n|n.text=="Edited" && !n.visible && n.instance_origin.is_some()));
-    let mut engine=futureox_design_kernel::renderer::Engine::new();
-    engine.load_font(include_bytes!("../../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    futureox_design_kernel::components::resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    assert!(
+        doc.nodes
+            .values()
+            .any(|n| n.text == "Edited" && !n.visible && n.instance_origin.is_some())
+    );
+    let mut engine = futureox_design_kernel::renderer::Engine::new();
+    engine
+        .load_font(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        ))
+        .unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let options=serde_json::from_value(json!({"pageId":doc.pages[0].id,"width":64,"height":32,"view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
-    let pixels=engine.render(&options).unwrap();assert_eq!(pixels.len(),64*32*4);assert!(pixels.chunks_exact(4).any(|p|p[3]>0));
+    let pixels = engine.render(&options).unwrap();
+    assert_eq!(pixels.len(), 64 * 32 * 4);
+    assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
 }
 
 #[test]
 fn native_arc_data_preserves_sweep_and_donut_hole_in_actual_pixels() {
-    let doc=import(json!({"type":"ELLIPSE","arcData":{"startingAngle":0.25,"endingAngle":1.75,"innerRadius":0.4}}));
-    let arc=doc.nodes["fig-1-3"].arc.unwrap();assert_eq!(arc.start_angle,0.25);assert_eq!(arc.sweep_angle,1.5);assert_eq!(arc.inner_radius,0.4);
-    let mut engine=futureox_design_kernel::renderer::Engine::new();engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let doc = import(
+        json!({"type":"ELLIPSE","arcData":{"startingAngle":0.25,"endingAngle":1.75,"innerRadius":0.4}}),
+    );
+    let arc = doc.nodes["fig-1-3"].arc.unwrap();
+    assert_eq!(arc.start_angle, 0.25);
+    assert_eq!(arc.sweep_angle, 1.5);
+    assert_eq!(arc.inner_radius, 0.4);
+    let mut engine = futureox_design_kernel::renderer::Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let options=serde_json::from_value(json!({"pageId":doc.pages[0].id,"width":40,"height":24,"view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
-    let pixels=engine.render(&options).unwrap();let alpha=|x:usize,y:usize|pixels[(y*40+x)*4+3];
-    assert_eq!(alpha(20,12),0);assert_eq!(alpha(30,18),255);assert_eq!(alpha(20,2),0);
+    let pixels = engine.render(&options).unwrap();
+    let alpha = |x: usize, y: usize| pixels[(y * 40 + x) * 4 + 3];
+    assert_eq!(alpha(20, 12), 0);
+    assert_eq!(alpha(30, 18), 255);
+    assert_eq!(alpha(20, 2), 0);
 }
 
 #[test]
 fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
-    let tag = |name: &str, value: f64| json!({
-        "axisTag": u32::from_be_bytes(name.as_bytes().try_into().unwrap()),
-        "axisName": name, "value": value,
-    });
+    let tag = |name: &str, value: f64| {
+        json!({
+            "axisTag": u32::from_be_bytes(name.as_bytes().try_into().unwrap()),
+            "axisName": name, "value": value,
+        })
+    };
     // The emoji and the combining sequence each occupy two UTF-16 slots.
     let ids = json!([0, 1, 1, 2, 2, 3]);
-    let axes = json!([tag("slnt",-7.25),tag("GRAD",0.5)]);
-    for base in [None, Some(vec![tag("wdth",92.5)])] {
+    let axes = json!([tag("slnt", -7.25), tag("GRAD", 0.5)]);
+    for base in [None, Some(vec![tag("wdth", 92.5)])] {
         let mut layer = json!({"type":"TEXT","fontSize":16,"textData":{
             "characters":"A🙂e\u{301}Z", "characterStyleIDs": ids,
             "styleOverrideTable":[
@@ -697,129 +1091,223 @@ fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
                 {"styleID":3,"fontSize":20}
             ]
         }});
-        if let Some(base) = &base { layer["fontVariations"] = json!(base); }
+        if let Some(base) = &base {
+            layer["fontVariations"] = json!(base);
+        }
         let doc = import(layer);
         assert_eq!(doc.schema_version, 38);
         let original = &doc.nodes["fig-1-3"];
         let runs = &original.text_runs;
-        assert_eq!(runs.iter().map(|r|(r.start,r.end)).collect::<Vec<_>>(), [(1,3),(3,5),(5,6)]);
+        assert_eq!(
+            runs.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>(),
+            [(1, 3), (3, 5), (5, 6)]
+        );
         assert_eq!(runs[0].variations.as_ref().unwrap()[1].tag, "GRAD");
         assert_eq!(runs[1].variations, Some(vec![]));
         assert!(runs[2].variations.is_none());
         let bytes = fig::export_fig(&doc).unwrap();
         let (raw, _, _) = fig::read_fig(&bytes).unwrap();
-        let text = raw["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap();
-        assert_eq!(text["fontVariations"],json!(base));
+        let text = raw["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["type"] == "TEXT")
+            .unwrap();
+        assert_eq!(text["fontVariations"], json!(base));
         // The input above exercises old Futureox UTF-16 exports. Figma
         // Desktop 126.12.8 writes five IDs for these six UTF-16 units.
-        assert_eq!(text["textData"]["characterStyleIDs"], json!([0,1,2,2,3]));
+        assert_eq!(
+            text["textData"]["characterStyleIDs"],
+            json!([0, 1, 2, 2, 3])
+        );
         let table = &text["textData"]["styleOverrideTable"];
-        assert_eq!(table[0]["fontVariations"],axes);
-        assert_eq!(table[1]["fontVariations"],json!([]));
+        assert_eq!(table[0]["fontVariations"], axes);
+        assert_eq!(table[1]["fontVariations"], json!([]));
         assert!(table[2].get("fontVariations").is_none());
         let reopened = fig::import_fig_native(&bytes).unwrap();
-        assert_eq!(reopened.nodes["fig-1-3"].text_runs,original.text_runs);
+        assert_eq!(reopened.nodes["fig-1-3"].text_runs, original.text_runs);
     }
 }
 
 #[test]
 fn fig_source_faces_survive_default_font_fallback_and_sketch_exchange() {
     let kefa = json!({"family":"Kefa III","style":"Regular","postscript":"KefaIII-Regular"});
-    let times = json!({"family":"Times New Roman","style":"Bold","postscript":"TimesNewRomanPS-BoldMT"});
-    let doc = import(json!({"type":"TEXT","fontSize":17,"fontName":kefa,"textData":{
-        "characters":"A🙂BC", "characterStyleIDs":[0,1,1,2,0],
-        "styleOverrideTable":[{"styleID":1,"fontName":times},{"styleID":2,"fontSize":23}]
-    }}));
-    let exported = |doc:&Document| {
+    let times =
+        json!({"family":"Times New Roman","style":"Bold","postscript":"TimesNewRomanPS-BoldMT"});
+    let doc = import(
+        json!({"type":"TEXT","fontSize":17,"fontName":kefa,"textData":{
+            "characters":"A🙂BC", "characterStyleIDs":[0,1,1,2,0],
+            "styleOverrideTable":[{"styleID":1,"fontName":times},{"styleID":2,"fontSize":23}]
+        }}),
+    );
+    let exported = |doc: &Document| {
         let (tree, _, _) = fig::read_fig(&fig::export_fig(doc).unwrap()).unwrap();
-        tree["nodeChanges"].as_array().unwrap().iter().find(|n| n["type"] == "TEXT").unwrap().clone()
+        tree["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["type"] == "TEXT")
+            .unwrap()
+            .clone()
     };
-    let row=exported(&doc);
-    assert_eq!(row["fontName"],kefa);
-    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],times);
-    assert!(row["textData"]["styleOverrideTable"][1].get("fontName").is_none());
+    let row = exported(&doc);
+    assert_eq!(row["fontName"], kefa);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"], times);
+    assert!(
+        row["textData"]["styleOverrideTable"][1]
+            .get("fontName")
+            .is_none()
+    );
     let original_ids = row["textData"]["characterStyleIDs"].clone();
-    let sketch=futureox_design_kernel::interop::export_sketch(&doc).unwrap();
-    let opened=futureox_design_kernel::interop::import_sketch_report(&sketch).unwrap().document;
-    let row=exported(&opened);
-    assert_eq!(row["fontName"],kefa);
-    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],times);
-    assert_eq!(row["textData"]["characterStyleIDs"],original_ids);
+    let sketch = futureox_design_kernel::interop::export_sketch(&doc).unwrap();
+    let opened = futureox_design_kernel::interop::import_sketch_report(&sketch)
+        .unwrap()
+        .document;
+    let row = exported(&opened);
+    assert_eq!(row["fontName"], kefa);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"], times);
+    assert_eq!(row["textData"]["characterStyleIDs"], original_ids);
 
     // An explicit replacement has a resource key, not a family name.
     // This face's metadata deliberately has no host-supplied PS name.
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let mut replaced=doc.clone();
-    let data=std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../../../frontend/design-client/public/fonts/poppins/Poppins-Bold.ttf")).unwrap();
-    let key="opaque-resource-key";
-    replaced.fonts.insert(key.into(),futureox_design_kernel::font::FontResource {
-        family:"Poppins".into(),postscript:None,index:0,data:STANDARD.encode(data).into(),
-    });
-    let text=replaced.nodes.get_mut("fig-1-3").unwrap();
-    text.text_style.as_mut().unwrap().font_id=key.into();
-    let row=exported(&replaced);
-    let current=json!({"family":"Poppins","style":"Bold","postscript":"Poppins-Bold"});
-    assert_eq!(row["fontName"],current);
-    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],current);
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut replaced = doc.clone();
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/poppins/Poppins-Bold.ttf"
+    ))
+    .unwrap();
+    let key = "opaque-resource-key";
+    replaced.fonts.insert(
+        key.into(),
+        futureox_design_kernel::font::FontResource {
+            family: "Poppins".into(),
+            postscript: None,
+            index: 0,
+            data: STANDARD.encode(data).into(),
+        },
+    );
+    let text = replaced.nodes.get_mut("fig-1-3").unwrap();
+    text.text_style.as_mut().unwrap().font_id = key.into();
+    let row = exported(&replaced);
+    let current = json!({"family":"Poppins","style":"Bold","postscript":"Poppins-Bold"});
+    assert_eq!(row["fontName"], current);
+    assert_eq!(
+        row["textData"]["styleOverrideTable"][0]["fontName"],
+        current
+    );
 }
 
 #[test]
 fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
-    let axis = |tag: &str, value:f64| json!({ "axisTag":u32::from_be_bytes(tag.as_bytes().try_into().unwrap()),
-        "axisName":tag, "value":value });
-    let base = json!([axis("wght",510.25),axis("wdth",97.25)]);
-    let custom = json!([axis("GRAD",0.25),axis("wght",675.5)]);
+    let axis = |tag: &str, value: f64| {
+        json!({ "axisTag":u32::from_be_bytes(tag.as_bytes().try_into().unwrap()),
+        "axisName":tag, "value":value })
+    };
+    let base = json!([axis("wght", 510.25), axis("wdth", 97.25)]);
+    let custom = json!([axis("GRAD", 0.25), axis("wght", 675.5)]);
     let bold = json!({"family":"Example","style":"Bold","postscript":"Example-Bold"});
     let mut doc = import(json!({"type":"TEXT", "fontSize":20,"fontVariations":base,
-        "fontName":{"family":"Example","style":"Regular","postscript":"Example-Regular"},
-        "textData":{"characters":"A🙂e\u{301}BCD","characterStyleIDs":[0,1,1,2,2,3,4,5],
-            "styleOverrideTable":[
-                {"styleID":1,"fontName":bold,"fontVariations":custom},
-                {"styleID":2,"fontVariations":[]},
-                {"styleID":3,"fontSize":18},
-                {"styleID":4,"fontName":bold},
-                {"styleID":5,"fontVariations":[axis("wght",700.)]}
-            ]}}));
-    let text=&doc.nodes["fig-1-3"];
-    let style=text.text_style.as_ref().unwrap();
-    assert_eq!(style.weight,510.25);
-    assert_eq!(style.variations.len(),1);
-    assert_eq!(text.text_runs.iter().map(|r| (r.start,r.end,r.weight)).collect::<Vec<_>>(),
-        [(1,3,Some(675.5)),(3,5,Some(400.)),(5,6,None),(6,7,Some(700.)),(7,8,Some(700.))]);
-    let download=|doc:&Document| {
-        let bytes=fig::export_fig(doc).unwrap();
-        let reopened=fig::import_fig_native(&bytes).unwrap();
-        assert_eq!(reopened.nodes["fig-1-3"].text_runs,doc.nodes["fig-1-3"].text_runs);
-        let (data,_,_)=fig::read_fig(&bytes).unwrap();
-        data["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap().clone()
+    "fontName":{"family":"Example","style":"Regular","postscript":"Example-Regular"},
+    "textData":{"characters":"A🙂e\u{301}BCD","characterStyleIDs":[0,1,1,2,2,3,4,5],
+        "styleOverrideTable":[
+            {"styleID":1,"fontName":bold,"fontVariations":custom},
+            {"styleID":2,"fontVariations":[]},
+            {"styleID":3,"fontSize":18},
+            {"styleID":4,"fontName":bold},
+            {"styleID":5,"fontVariations":[axis("wght",700.)]}
+        ]}}));
+    let text = &doc.nodes["fig-1-3"];
+    let style = text.text_style.as_ref().unwrap();
+    assert_eq!(style.weight, 510.25);
+    assert_eq!(style.variations.len(), 1);
+    assert_eq!(
+        text.text_runs
+            .iter()
+            .map(|r| (r.start, r.end, r.weight))
+            .collect::<Vec<_>>(),
+        [
+            (1, 3, Some(675.5)),
+            (3, 5, Some(400.)),
+            (5, 6, None),
+            (6, 7, Some(700.)),
+            (7, 8, Some(700.))
+        ]
+    );
+    let download = |doc: &Document| {
+        let bytes = fig::export_fig(doc).unwrap();
+        let reopened = fig::import_fig_native(&bytes).unwrap();
+        assert_eq!(
+            reopened.nodes["fig-1-3"].text_runs,
+            doc.nodes["fig-1-3"].text_runs
+        );
+        let (data, _, _) = fig::read_fig(&bytes).unwrap();
+        data["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["type"] == "TEXT")
+            .unwrap()
+            .clone()
     };
-    let row=download(&doc);
-    assert_eq!(row["fontVariations"],base);
-    let list=&row["textData"]["styleOverrideTable"];
-    assert_eq!(list[0]["fontVariations"],custom);
-    assert_eq!(list[1]["fontVariations"],json!([]));
+    let row = download(&doc);
+    assert_eq!(row["fontVariations"], base);
+    let list = &row["textData"]["styleOverrideTable"];
+    assert_eq!(list[0]["fontVariations"], custom);
+    assert_eq!(list[1]["fontVariations"], json!([]));
     assert!(list[2].get("fontVariations").is_none());
     assert!(list[3].get("fontVariations").is_none()); // Fixed Bold.
-    assert_eq!(list[4]["fontVariations"],json!([axis("wght",700.)]));
+    assert_eq!(list[4]["fontVariations"], json!([axis("wght", 700.)]));
     let sketch = futureox_design_kernel::interop::export_sketch(&doc).unwrap();
-    let opened = futureox_design_kernel::interop::import_sketch_report(&sketch).unwrap().document;
+    let opened = futureox_design_kernel::interop::import_sketch_report(&sketch)
+        .unwrap()
+        .document;
     // Sketch may represent an inherited fallback as an explicit "default".
     // The second FIG read must match the *original* model and wire names.
     let transferred = fig::export_fig(&opened).unwrap();
     let reread = fig::import_fig_native(&transferred).unwrap();
-    assert_eq!(reread.nodes["fig-1-3"].text_runs,doc.nodes["fig-1-3"].text_runs);
-    let (values,_,_) = fig::read_fig(&transferred).unwrap();
-    let exchanged = values["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap();
-    assert_eq!(exchanged["fontName"],row["fontName"]);
-    assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontName"],bold);
-    assert_eq!(exchanged["textData"]["styleOverrideTable"][3]["fontName"],bold);
-    assert_eq!(exchanged["fontVariations"],base);
-    assert_eq!(row["textData"]["characterStyleIDs"],json!([0,1,2,2,3,4,5]));
-    assert_eq!(exchanged["textData"]["characterStyleIDs"],row["textData"]["characterStyleIDs"]);
-    assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontVariations"],custom);
-    assert!(exchanged["textData"]["styleOverrideTable"][3].get("fontVariations").is_none());
-    assert_eq!(exchanged["textData"]["styleOverrideTable"][4]["fontVariations"],json!([axis("wght",700.)]));
+    assert_eq!(
+        reread.nodes["fig-1-3"].text_runs,
+        doc.nodes["fig-1-3"].text_runs
+    );
+    let (values, _, _) = fig::read_fig(&transferred).unwrap();
+    let exchanged = values["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["type"] == "TEXT")
+        .unwrap();
+    assert_eq!(exchanged["fontName"], row["fontName"]);
+    assert_eq!(
+        exchanged["textData"]["styleOverrideTable"][0]["fontName"],
+        bold
+    );
+    assert_eq!(
+        exchanged["textData"]["styleOverrideTable"][3]["fontName"],
+        bold
+    );
+    assert_eq!(exchanged["fontVariations"], base);
+    assert_eq!(
+        row["textData"]["characterStyleIDs"],
+        json!([0, 1, 2, 2, 3, 4, 5])
+    );
+    assert_eq!(
+        exchanged["textData"]["characterStyleIDs"],
+        row["textData"]["characterStyleIDs"]
+    );
+    assert_eq!(
+        exchanged["textData"]["styleOverrideTable"][0]["fontVariations"],
+        custom
+    );
+    assert!(
+        exchanged["textData"]["styleOverrideTable"][3]
+            .get("fontVariations")
+            .is_none()
+    );
+    assert_eq!(
+        exchanged["textData"]["styleOverrideTable"][4]["fontVariations"],
+        json!([axis("wght", 700.)])
+    );
     // Keep the private receipt but change a real native descriptor.
     // The current number must win even if text and range bounds match.
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -831,76 +1319,115 @@ fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
                 ["attributes"]["variation"]["2003265652"] = json!(621.25);
             data = serde_json::to_vec(&page).unwrap();
         }
-        zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
-        std::io::Write::write_all(&mut zip,&data).unwrap();
+        zip.start_file(path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, &data).unwrap();
     }
-    let adjusted = futureox_design_kernel::interop::import_sketch_report(&zip.finish().unwrap().into_inner()).unwrap();
+    let adjusted =
+        futureox_design_kernel::interop::import_sketch_report(&zip.finish().unwrap().into_inner())
+            .unwrap();
     let changed = &adjusted.document.nodes["fig-1-3"];
-    let run = changed.text_runs.iter().find(|r|r.start==1).unwrap();
-    assert_eq!(run.weight,Some(621.25));
-    doc.nodes.get_mut("fig-1-3").unwrap().text_runs[0].weight=Some(435.25);
-    assert_eq!(download(&doc)["textData"]["styleOverrideTable"][0]["fontVariations"][1],axis("wght",435.25));
+    let run = changed.text_runs.iter().find(|r| r.start == 1).unwrap();
+    assert_eq!(run.weight, Some(621.25));
+    doc.nodes.get_mut("fig-1-3").unwrap().text_runs[0].weight = Some(435.25);
+    assert_eq!(
+        download(&doc)["textData"]["styleOverrideTable"][0]["fontVariations"][1],
+        axis("wght", 435.25)
+    );
 
     // A different string with identical offsets must not borrow an old
     // numeric marker. The layer weight is independent of text content.
-    let raw = |doc:&Document| {
-        let (data,_,_)=fig::read_fig(&fig::export_fig(doc).unwrap()).unwrap();
-        data["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap().clone()
+    let raw = |doc: &Document| {
+        let (data, _, _) = fig::read_fig(&fig::export_fig(doc).unwrap()).unwrap();
+        data["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["type"] == "TEXT")
+            .unwrap()
+            .clone()
     };
-    let mut replaced=doc.clone();
-    replaced.nodes.get_mut("fig-1-3").unwrap().text="X🙂e\u{301}BCD".into();
-    let changed=raw(&replaced);
-    assert_eq!(changed["fontVariations"],base);
-    assert_eq!(changed["textData"]["styleOverrideTable"][4]["fontVariations"],json!([]));
+    let mut replaced = doc.clone();
+    replaced.nodes.get_mut("fig-1-3").unwrap().text = "X🙂e\u{301}BCD".into();
+    let changed = raw(&replaced);
+    assert_eq!(changed["fontVariations"], base);
+    assert_eq!(
+        changed["textData"]["styleOverrideTable"][4]["fontVariations"],
+        json!([])
+    );
 
-    let mut moved=doc.clone();
-    moved.nodes.get_mut("fig-1-3").unwrap().text_runs[0].start=0;
-    assert_eq!(raw(&moved)["textData"]["styleOverrideTable"][0]["fontVariations"],json!([axis("GRAD",0.25)]));
+    let mut moved = doc.clone();
+    moved.nodes.get_mut("fig-1-3").unwrap().text_runs[0].start = 0;
+    assert_eq!(
+        raw(&moved)["textData"]["styleOverrideTable"][0]["fontVariations"],
+        json!([axis("GRAD", 0.25)])
+    );
 
     // Replacing the source face with a fixed font invalidates the marker.
-    let sources=&mut doc.design_system.as_mut().unwrap().font_sources;
-    sources.entry("fig-1-3".to_owned()).or_default().style=Some("Times-Roman".into());
-    assert_eq!(raw(&doc)["fontVariations"],json!([axis("wdth",97.25)]));
+    let sources = &mut doc.design_system.as_mut().unwrap().font_sources;
+    sources.entry("fig-1-3".to_owned()).or_default().style = Some("Times-Roman".into());
+    assert_eq!(raw(&doc)["fontVariations"], json!([axis("wdth", 97.25)]));
 }
 
 #[test]
 fn variable_weight_from_a_fig_range_shapes_with_the_actual_bundled_font() {
-    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
-    let face = ttf_parser::Face::parse(&data,0).unwrap();
-    let wght = face.variation_axes().into_iter()
-        .find(|axis|axis.tag == ttf_parser::Tag::from_bytes(b"wght")).unwrap();
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ))
+    .unwrap();
+    let face = ttf_parser::Face::parse(&data, 0).unwrap();
+    let wght = face
+        .variation_axes()
+        .into_iter()
+        .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
+        .unwrap();
     assert!(wght.min_value <= 510.25 && wght.max_value >= 675.5);
     let mut fonts = futureox_design_kernel::font::Fonts::new();
     fonts.load(&data).unwrap();
-    let shape = |weight:f32| {
-        let doc=import(json!({"type":"TEXT","fontSize":20,"textData":{
-            "characters":"W","characterStyleIDs":[1],"styleOverrideTable":[
-                {"styleID":1,"fontName":{"style":"Bold"},
-                 "fontVariations":[{"axisTag":0x77676874u32,"value":weight}]}
-            ]}}));
+    let shape = |weight: f32| {
+        let doc = import(json!({"type":"TEXT","fontSize":20,"textData":{
+        "characters":"W","characterStyleIDs":[1],"styleOverrideTable":[
+            {"styleID":1,"fontName":{"style":"Bold"},
+             "fontVariations":[{"axisTag":0x77676874u32,"value":weight}]}
+        ]}}));
         fonts.node_path(&doc.nodes["fig-1-3"]).unwrap().svg_data()
     };
-    assert_ne!(shape(510.25),shape(675.5));
-    assert_ne!(shape(675.5),shape(700.));
+    assert_ne!(shape(510.25), shape(675.5));
+    assert_ne!(shape(675.5), shape(700.));
 }
-
 
 #[test]
 fn resized_group_frames_preserve_overflow_pixels_and_do_not_become_auto_layout_frames() {
-    let mut input=tree(json!({"type":"FRAME","resizeToFit":true,"frameMaskDisabled":false,"fillPaints":[]}));
-    input["nodeChanges"].as_array_mut().unwrap().push(json!({"guid":{"sessionID":1,"localID":4},"type":"RECTANGLE",
+    let mut input =
+        tree(json!({"type":"FRAME","resizeToFit":true,"frameMaskDisabled":false,"fillPaints":[]}));
+    input["nodeChanges"].as_array_mut().unwrap().push(
+        json!({"guid":{"sessionID":1,"localID":4},"type":"RECTANGLE",
       "parentIndex":{"guid":{"sessionID":1,"localID":3},"position":"a"},"size":{"x":20,"y":20},
       "transform":{"m00":1,"m01":0,"m02":30,"m10":0,"m11":1,"m12":0},
-      "fillPaints":[{"type":"SOLID","color":{"r":1,"g":0,"b":0,"a":1}}]}));
-    let doc=fig::document_from_canvas(&input,BTreeMap::new(),vec![]).unwrap();
-    assert_eq!(doc.nodes["fig-1-3"].kind,"group");assert!(!doc.nodes["fig-1-3"].clip);
-    let mut engine=futureox_design_kernel::renderer::Engine::new();engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+      "fillPaints":[{"type":"SOLID","color":{"r":1,"g":0,"b":0,"a":1}}]}),
+    );
+    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+    assert_eq!(doc.nodes["fig-1-3"].kind, "group");
+    assert!(!doc.nodes["fig-1-3"].clip);
+    let mut engine = futureox_design_kernel::renderer::Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let options=serde_json::from_value(json!({"pageId":doc.pages[0].id,"width":64,"height":32,"view":{"x":0,"y":0,"zoom":1},"transparent":true})).unwrap();
-    let pixels=engine.render(&options).unwrap();assert_eq!(pixels[(10*64+45)*4+3],255);
-    for fields in [json!({"stackMode":"HORIZONTAL"}),json!({"isStateGroup":true}),json!({"resizeToFit":false})] {
-      let mut record=json!({"type":"FRAME","resizeToFit":true});record.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-      assert_eq!(import(record).nodes["fig-1-3"].kind,"frame");
+    let pixels = engine.render(&options).unwrap();
+    assert_eq!(pixels[(10 * 64 + 45) * 4 + 3], 255);
+    for fields in [
+        json!({"stackMode":"HORIZONTAL"}),
+        json!({"isStateGroup":true}),
+        json!({"resizeToFit":false}),
+    ] {
+        let mut record = json!({"type":"FRAME","resizeToFit":true});
+        record
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(import(record).nodes["fig-1-3"].kind, "frame");
     }
 }
 
@@ -930,21 +1457,46 @@ fn figma_document_pages_styles_component_set_and_save_open() {
     ]});
     let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
     assert_eq!(doc.name, "Brand kit");
-    assert_eq!(doc.pages.iter().map(|page| page.name.as_str()).collect::<Vec<_>>(), ["Cover", "Components"]);
+    assert_eq!(
+        doc.pages
+            .iter()
+            .map(|page| page.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Cover", "Components"]
+    );
     assert_eq!(doc.pages[0].guides.len(), 2);
     assert_eq!(doc.pages[0].guides[0].axis, "x");
     assert!((doc.pages[0].guides[0].position - 12.).abs() < 1e-9);
     assert_eq!(doc.pages[0].guides[1].axis, "y");
     assert!(doc.pages[1].children.iter().any(|id| id == "fig-2-4"));
     assert!(doc.nodes["fig-2-4"].component_set);
-    assert_eq!(doc.nodes["fig-2-5"].component.as_ref().unwrap().variants["Size"], "Small");
-    assert_eq!(doc.nodes["fig-2-6"].component.as_ref().unwrap().variants["Size"], "Large");
-    assert!(!doc.nodes.contains_key("fig-2-7"), "library styles are not layers");
+    assert_eq!(
+        doc.nodes["fig-2-5"].component.as_ref().unwrap().variants["Size"],
+        "Small"
+    );
+    assert_eq!(
+        doc.nodes["fig-2-6"].component.as_ref().unwrap().variants["Size"],
+        "Large"
+    );
+    assert!(
+        !doc.nodes.contains_key("fig-2-7"),
+        "library styles are not layers"
+    );
     assert!(!doc.nodes.contains_key("fig-2-12"));
-    assert!(!doc.nodes.contains_key("fig-2-13"), "internal helpers on a user page stay out of the scene");
+    assert!(
+        !doc.nodes.contains_key("fig-2-13"),
+        "internal helpers on a user page stay out of the scene"
+    );
     assert_eq!(doc.nodes["fig-2-8"].style_refs["fills"], "fig-2-7");
     assert_eq!(doc.nodes["fig-2-10"].style_refs["textStyle"], "fig-2-9");
-    assert_eq!(doc.nodes["fig-2-11"].instance.as_ref().unwrap().component_id, "fig-2-5");
+    assert_eq!(
+        doc.nodes["fig-2-11"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .component_id,
+        "fig-2-5"
+    );
     let system = doc.design_system.as_ref().unwrap();
     assert_eq!(system.styles["fig-2-7"].kind, "paint");
     assert_eq!(system.styles["fig-2-7"].name, "Swatch");
@@ -956,30 +1508,64 @@ fn figma_document_pages_styles_component_set_and_save_open() {
     assert_eq!(receipt["documentId"], "fig-2-1");
     assert_eq!(receipt["colorProfile"], "SRGB");
     assert_eq!(receipt["internalPages"][0], "fig-2-3");
-    assert_eq!(receipt["variables"]["variableCollections"][0]["name"], "Theme");
+    assert_eq!(
+        receipt["variables"]["variableCollections"][0]["name"],
+        "Theme"
+    );
     let metadata = system.sketch_containers.get("nodeMetadata").unwrap();
-    assert_eq!(metadata["fig-2-5"]["bindings"]["figComponentKey"], "pub-small");
-    assert!(metadata["fig-2-8"]["bindings"]["figBoundVariables"].as_str().unwrap().contains("collection/color"));
-    assert!(receipt["notes"].as_array().unwrap().iter().any(|note| note.as_str().unwrap_or("").contains("GRID")));
+    assert_eq!(
+        metadata["fig-2-5"]["bindings"]["figComponentKey"],
+        "pub-small"
+    );
+    assert!(
+        metadata["fig-2-8"]["bindings"]["figBoundVariables"]
+            .as_str()
+            .unwrap()
+            .contains("collection/color")
+    );
+    assert!(
+        receipt["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap_or("").contains("GRID"))
+    );
     let reopened: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
     assert_eq!(reopened, doc);
-    let opened = futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc)).unwrap();
+    let opened =
+        futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc))
+            .unwrap();
     assert_eq!(opened.name, doc.name);
     assert_eq!(opened.pages, doc.pages);
     assert_eq!(opened.design_system, doc.design_system);
     assert_eq!(opened.nodes["fig-2-4"].component_set, true);
-    assert_eq!(opened.nodes["fig-2-8"].style_refs, doc.nodes["fig-2-8"].style_refs);
+    assert_eq!(
+        opened.nodes["fig-2-8"].style_refs,
+        doc.nodes["fig-2-8"].style_refs
+    );
     opened.validate().unwrap();
 }
 
 #[test]
 fn fig_rewrite_round_trips_the_message_against_the_embedded_schema() {
-    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testing/fixtures/design/fig-interop-v106.fig")).unwrap();
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../testing/fixtures/design/fig-interop-v106.fig"
+    ))
+    .unwrap();
     let (before, images_before, _) = futureox_design_kernel::fig::read_fig(&bytes).unwrap();
     let rewritten = futureox_design_kernel::fig::rewrite_fig(&bytes).unwrap();
     let (after, images_after, _) = futureox_design_kernel::fig::read_fig(&rewritten).unwrap();
-    assert_eq!(serde_json::to_string(&before).unwrap(), serde_json::to_string(&after).unwrap(), "decoded tree must be identical");
-    assert_eq!(images_before.len(), images_after.len(), "image blobs survive the rebuild");
+    assert_eq!(
+        serde_json::to_string(&before).unwrap(),
+        serde_json::to_string(&after).unwrap(),
+        "decoded tree must be identical"
+    );
+    assert_eq!(
+        images_before.len(),
+        images_after.len(),
+        "image blobs survive the rebuild"
+    );
     let doc_before = futureox_design_kernel::fig::import_fig_native(&bytes).unwrap();
     let doc_after = futureox_design_kernel::fig::import_fig_native(&rewritten).unwrap();
     assert_eq!(
@@ -990,7 +1576,8 @@ fn fig_rewrite_round_trips_the_message_against_the_embedded_schema() {
 }
 
 fn untranslated(doc: &Document, id: &str) -> String {
-    doc.design_system.as_ref()
+    doc.design_system
+        .as_ref()
         .and_then(|system| system.sketch_containers.get("nodeMetadata"))
         .and_then(|metadata| metadata.get(id))
         .and_then(|entry| entry.get("bindings"))
@@ -1033,10 +1620,15 @@ fn svg_outline_text_and_bicubic_export_presets_stay_incomplete() {
     }]}));
     assert!(!untranslated(&document_png, "fig-1-3").contains("exportSettings"));
 
-    let bytes = include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
+    let bytes =
+        include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
     let materials = fig::import_fig_native(bytes).unwrap();
     materials.validate().unwrap();
-    let partial = materials.nodes.values().filter(|node| untranslated(&materials, &node.id).contains("exportSettings(partial)")).count();
+    let partial = materials
+        .nodes
+        .values()
+        .filter(|node| untranslated(&materials, &node.id).contains("exportSettings(partial)"))
+        .count();
     // 53 sRGB PNG presets were already partial. The fixture also has one
     // DOCUMENT PNG with bicubic sampling and one SVG preset that outlines text.
     assert_eq!(partial, 55);
@@ -1314,28 +1906,42 @@ fn parametric_fig_stretch_and_scatter_brushes_import_direction_profile_and_dynam
     assert!(!untranslated(&doc, "fig-1-11").contains("brushType"));
 
     let stretch = &doc.nodes["fig-1-3"];
-    let vb = stretch.vector_brush.as_ref().expect("parametric stretch vectorBrush");
+    let vb = stretch
+        .vector_brush
+        .as_ref()
+        .expect("parametric stretch vectorBrush");
     assert_eq!(vb.mode, "stretch");
     assert_eq!(vb.direction.as_deref(), Some("backward"));
     assert!((vb.width - 12.).abs() < 1e-9);
     assert!(!stretch.strokes[0].visible);
     assert_eq!(stretch.strokes[0].width_profile.len(), 3);
     assert!((stretch.strokes[0].width_profile[1].left - 2.0).abs() < 1e-9);
-    let ds = stretch.dynamic_stroke.as_deref().copied().expect("dynamicStroke imported");
+    let ds = stretch
+        .dynamic_stroke
+        .as_deref()
+        .copied()
+        .expect("dynamicStroke imported");
     assert!((ds.frequency - 1.5).abs() < 1e-9);
     assert!((ds.wiggle - 0.8).abs() < 1e-9);
     assert!((ds.smoothen - 0.5).abs() < 1e-9);
 
     let scatter = &doc.nodes["fig-1-4"];
-    let svb = scatter.vector_brush.as_ref().expect("parametric scatter vectorBrush");
+    let svb = scatter
+        .vector_brush
+        .as_ref()
+        .expect("parametric scatter vectorBrush");
     assert_eq!(svb.mode, "scatter");
     assert!((svb.spacing - 5.0).abs() < 1e-6);
     assert!((svb.scatter - 1.0).abs() < 1e-6);
     assert!((svb.scale_variance - 0.2).abs() < 1e-6);
 
     // Also verify complexStrokeProperties fallback array maps DynamicStroke cleanly.
-    input["nodeChanges"][5].as_object_mut().unwrap().remove("dynamicStrokeSettings");
-    input["nodeChanges"][5]["complexStrokeProperties"] = json!([{"type":"DYNAMIC","frequency":2.2,"wiggle":1.1,"smoothen":0.75}]);
+    input["nodeChanges"][5]
+        .as_object_mut()
+        .unwrap()
+        .remove("dynamicStrokeSettings");
+    input["nodeChanges"][5]["complexStrokeProperties"] =
+        json!([{"type":"DYNAMIC","frequency":2.2,"wiggle":1.1,"smoothen":0.75}]);
     let doc2 = fig::document_from_canvas(
         &input,
         BTreeMap::new(),
@@ -1346,7 +1952,11 @@ fn parametric_fig_stretch_and_scatter_brushes_import_direction_profile_and_dynam
     )
     .unwrap();
     doc2.validate().unwrap();
-    let ds2 = doc2.nodes["fig-1-3"].dynamic_stroke.as_deref().copied().expect("complexStrokeProperties DYNAMIC");
+    let ds2 = doc2.nodes["fig-1-3"]
+        .dynamic_stroke
+        .as_deref()
+        .copied()
+        .expect("complexStrokeProperties DYNAMIC");
     assert!((ds2.frequency - 2.2).abs() < 1e-6);
     assert!((ds2.wiggle - 1.1).abs() < 1e-6);
     assert!((ds2.smoothen - 0.75).abs() < 1e-6);
@@ -1356,7 +1966,10 @@ fn parametric_fig_stretch_and_scatter_brushes_import_direction_profile_and_dynam
 fn bake_brush_stroke_preserves_clipped_frames_and_nonzero_style_ids() {
     let commands = |left: f32, top: f32, right: f32, bottom: f32| {
         let mut bytes = Vec::new();
-        for (i, (x, y)) in [(left, top), (right, top), (right, bottom), (left, bottom)].into_iter().enumerate() {
+        for (i, (x, y)) in [(left, top), (right, top), (right, bottom), (left, bottom)]
+            .into_iter()
+            .enumerate()
+        {
             bytes.push(if i == 0 { 1 } else { 2 });
             bytes.extend(x.to_le_bytes());
             bytes.extend(y.to_le_bytes());
@@ -1379,18 +1992,30 @@ fn bake_brush_stroke_preserves_clipped_frames_and_nonzero_style_ids() {
                 "vectorData":{"styleOverrideTable":[{"styleID":7,"strokePaints":[{"type":"SOLID","color":{"r":1,"g":0,"b":0.5,"a":1}}]}]}}
         ]
     });
-    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![commands(-8., -8., 88., 68.)]).unwrap();
+    let doc =
+        fig::document_from_canvas(&input, BTreeMap::new(), vec![commands(-8., -8., 88., 68.)])
+            .unwrap();
     doc.validate().unwrap();
     let frame = &doc.nodes["fig-1-3"];
     assert!(frame.clip, "frame keeps clip=true");
     assert!(
-        doc.pages[0].children.iter().any(|id| id.starts_with("fig-1-3:brush")),
+        doc.pages[0]
+            .children
+            .iter()
+            .any(|id| id.starts_with("fig-1-3:brush")),
         "outer brush outline on clip=true frame attaches as unclipped sibling in parent page: {:?}",
         doc.pages[0].children
     );
-    let outline_id = doc.pages[0].children.iter().find(|id| id.starts_with("fig-1-3:brush")).unwrap();
+    let outline_id = doc.pages[0]
+        .children
+        .iter()
+        .find(|id| id.starts_with("fig-1-3:brush"))
+        .unwrap();
     let outline = &doc.nodes[outline_id];
-    assert_eq!(outline.fills[0].color, "color(srgb 1 0 0.5 / 1)", "styleID != 0 resolved from styleOverrideTable");
+    assert_eq!(
+        outline.fills[0].color, "color(srgb 1 0 0.5 / 1)",
+        "styleID != 0 resolved from styleOverrideTable"
+    );
     assert_eq!(outline.transform.0, [1., 0., 0., 1., 20., 10.]);
 }
 
@@ -1452,9 +2077,21 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     }))
     .unwrap();
     stroke.width_profile = vec![
-        WidthPoint { position: 0., left: 0.4, right: 0.4 },
-        WidthPoint { position: 0.5, left: 2.0, right: 1.6 },
-        WidthPoint { position: 1., left: 0.6, right: 0.6 },
+        WidthPoint {
+            position: 0.,
+            left: 0.4,
+            right: 0.4,
+        },
+        WidthPoint {
+            position: 0.5,
+            left: 2.0,
+            right: 1.6,
+        },
+        WidthPoint {
+            position: 1.,
+            left: 0.6,
+            right: 0.6,
+        },
     ];
     draw.strokes = vec![stroke];
     draw.dynamic_stroke = Some(Box::new(DynamicStroke {
@@ -1499,14 +2136,37 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     let reopened = fig::import_fig_native(&exported).expect("reopened FIG imports cleanly");
     reopened.validate().unwrap();
 
-    let re_card = reopened.nodes.values().find(|n| n.name == "GlassCard").expect("GlassCard");
-    let gb = re_card.effects[0].gradient_blur.as_ref().expect("progressive blur round-trips");
-    assert!((gb.start[0] - 20.).abs() < 1e-3 && (gb.start[1] - 50.).abs() < 1e-3, "{gb:?}");
-    assert!((gb.end[0] - 180.).abs() < 1e-3 && (gb.end[1] - 50.).abs() < 1e-3, "{gb:?}");
-    assert!((gb.start_count - 2.).abs() < 1e-3 && (gb.end_count - 18.).abs() < 1e-3, "{gb:?}");
+    let re_card = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "GlassCard")
+        .expect("GlassCard");
+    let gb = re_card.effects[0]
+        .gradient_blur
+        .as_ref()
+        .expect("progressive blur round-trips");
+    assert!(
+        (gb.start[0] - 20.).abs() < 1e-3 && (gb.start[1] - 50.).abs() < 1e-3,
+        "{gb:?}"
+    );
+    assert!(
+        (gb.end[0] - 180.).abs() < 1e-3 && (gb.end[1] - 50.).abs() < 1e-3,
+        "{gb:?}"
+    );
+    assert!(
+        (gb.start_count - 2.).abs() < 1e-3 && (gb.end_count - 18.).abs() < 1e-3,
+        "{gb:?}"
+    );
 
-    let re_draw = reopened.nodes.values().find(|n| n.name == "WiggleStroke").expect("WiggleStroke");
-    let ds = re_draw.dynamic_stroke.as_deref().expect("dynamicStroke round-trips");
+    let re_draw = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "WiggleStroke")
+        .expect("WiggleStroke");
+    let ds = re_draw
+        .dynamic_stroke
+        .as_deref()
+        .expect("dynamicStroke round-trips");
     assert!((ds.frequency - 1.75).abs() < 1e-4);
     assert!((ds.wiggle - 0.65).abs() < 1e-4);
     assert!((ds.smoothen - 0.4).abs() < 1e-4);
@@ -1515,9 +2175,17 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     assert!((re_draw.strokes[0].width_profile[1].left - 2.0).abs() < 1e-3);
     assert!((re_draw.strokes[0].width_profile[1].right - 1.6).abs() < 1e-3);
 
-    let re_comp = reopened.nodes.values().find(|n| n.name == "SlotCard").expect("SlotCard");
+    let re_comp = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "SlotCard")
+        .expect("SlotCard");
     let re_slots = &re_comp.component.as_ref().expect("component").slots;
-    assert_eq!(re_slots.len(), 1, "component slot round-trips: {re_slots:?}");
+    assert_eq!(
+        re_slots.len(),
+        1,
+        "component slot round-trips: {re_slots:?}"
+    );
     assert_eq!(re_slots.values().next().unwrap().name, "Body");
 
     // Negative controls: fail closed on non-background progressive blur and populated instance slot_contents
@@ -1551,7 +2219,9 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
         .into(),
     );
     bad_slot_inst.nodes.insert("payload".into(), payload);
-    bad_slot_inst.nodes.insert("inst-slot-host".into(), inst_host);
+    bad_slot_inst
+        .nodes
+        .insert("inst-slot-host".into(), inst_host);
     bad_slot_inst.nodes.insert("inst1".into(), inst);
     bad_slot_inst.pages[0].children.push("inst1".into());
     assert!(fig::export_fig(&bad_slot_inst).is_err());
@@ -1583,14 +2253,24 @@ fn vertical_and_diagonal_lines_keep_their_authored_endpoints_through_fig_export(
         ("Vertical arrow", [[0., 0.], [0., 200.]]),
         ("Diagonal arrow", [[0., 0.], [120., 90.]]),
     ] {
-        let layer = reopened.nodes.values().find(|node| node.name == name).unwrap();
-        let network = layer.network.as_ref().expect("authored endpoints round-trip");
+        let layer = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == name)
+            .unwrap();
+        let network = layer
+            .network
+            .as_ref()
+            .expect("authored endpoints round-trip");
         assert_eq!(network.vertices.len(), 2);
         for (vertex, point) in network.vertices.iter().zip(expected) {
             assert!((vertex.x - point[0]).abs() < 1e-3, "{name} x={}", vertex.x);
             assert!((vertex.y - point[1]).abs() < 1e-3, "{name} y={}", vertex.y);
         }
-        assert_eq!(layer.strokes[0].end_marker, futureox_design_kernel::stroke::Marker::Arrow);
+        assert_eq!(
+            layer.strokes[0].end_marker,
+            futureox_design_kernel::stroke::Marker::Arrow
+        );
     }
 }
 
@@ -1632,7 +2312,10 @@ fn fig_non_linear_gradients_auto_grid_pdf_vector_and_frame_guides_roundtrip() {
         .find(|n| n.name == "Subject")
         .unwrap();
     let t = subj.fills[0].transform.expect("inverted radial transform");
-    assert!((t.0[0] - 0.5).abs() < 1e-6 && (t.0[3] - 0.5).abs() < 1e-6, "{t:?}");
+    assert!(
+        (t.0[0] - 0.5).abs() < 1e-6 && (t.0[3] - 0.5).abs() < 1e-6,
+        "{t:?}"
+    );
     let mut engine = Engine::new();
     engine
         .load_document(&serde_json::to_string(&radial_doc).unwrap())
@@ -1642,7 +2325,11 @@ fn fig_non_linear_gradients_auto_grid_pdf_vector_and_frame_guides_roundtrip() {
             page_id: radial_doc.pages[0].id.clone(),
             width: 100,
             height: 100,
-            view: View { x: 0.0, y: 0.0, zoom: 1.0 },
+            view: View {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
             transparent: true,
             grid: false,
             pixel_preview: None,
@@ -1707,14 +2394,25 @@ fn fig_non_linear_gradients_auto_grid_pdf_vector_and_frame_guides_roundtrip() {
     let (canvas, _, _) = fig::read_fig(&bytes).unwrap();
     let rows = canvas["nodeChanges"].as_array().unwrap();
     let card_row = rows.iter().find(|r| r["name"] == "Card").unwrap();
-    assert_eq!(card_row["layoutGrids"][0]["numSections"], json!(0x7fff_ffff_i64));
+    assert_eq!(
+        card_row["layoutGrids"][0]["numSections"],
+        json!(0x7fff_ffff_i64)
+    );
     assert_eq!(card_row["exportSettings"][0]["imageType"], json!("PDF"));
     assert_eq!(card_row["guides"].as_array().unwrap().len(), 2);
 
     let ang_row = rows.iter().find(|r| r["name"] == "Angular").unwrap();
-    let ang_m00 = ang_row["fillPaints"][0]["transform"]["m00"].as_f64().unwrap();
-    let ang_m10 = ang_row["fillPaints"][0]["transform"]["m10"].as_f64().unwrap();
-    assert!(ang_m00.abs() < 1e-5 && (ang_m10 + 1.0).abs() < 1e-5, "ang transform={}", ang_row["fillPaints"][0]["transform"]);
+    let ang_m00 = ang_row["fillPaints"][0]["transform"]["m00"]
+        .as_f64()
+        .unwrap();
+    let ang_m10 = ang_row["fillPaints"][0]["transform"]["m10"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        ang_m00.abs() < 1e-5 && (ang_m10 + 1.0).abs() < 1e-5,
+        "ang transform={}",
+        ang_row["fillPaints"][0]["transform"]
+    );
 
     let reopened = fig::import_fig_native(&bytes).unwrap();
     reopened.validate().unwrap();
@@ -1723,15 +2421,29 @@ fn fig_non_linear_gradients_auto_grid_pdf_vector_and_frame_guides_roundtrip() {
     assert_eq!(card.layout_grids[0].count, 0);
     assert_eq!(card.export_settings[0].format, "pdf");
     assert_eq!(card.guides.len(), 2);
-    assert_eq!((card.guides[0].axis.as_str(), card.guides[0].position), ("x", 24.0));
-    assert_eq!((card.guides[1].axis.as_str(), card.guides[1].position), ("y", 64.0));
+    assert_eq!(
+        (card.guides[0].axis.as_str(), card.guides[0].position),
+        ("x", 24.0)
+    );
+    assert_eq!(
+        (card.guides[1].axis.as_str(), card.guides[1].position),
+        ("y", 64.0)
+    );
 }
 
 #[test]
 fn issue_2657_fig_round_trips_all_opentype_variant_and_toggled_features() {
     let cases: &[(&str, &[&str])] = &[
-        ("tabular_oldstyle_frac", &["tnum", "onum", "zero", "frac", "ss01", "-liga"]),
-        ("proportional_lining_caps", &["pnum", "lnum", "smcp", "c2sc", "sups", "dlig", "clig", "-kern"]),
+        (
+            "tabular_oldstyle_frac",
+            &["tnum", "onum", "zero", "frac", "ss01", "-liga"],
+        ),
+        (
+            "proportional_lining_caps",
+            &[
+                "pnum", "lnum", "smcp", "c2sc", "sups", "dlig", "clig", "-kern",
+            ],
+        ),
         ("subscript_sets", &["subs", "ss02", "ss03", "ss04"]),
     ];
     for (name, expected) in cases {

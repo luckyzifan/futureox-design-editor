@@ -907,15 +907,21 @@ mod conversion_tests {
     #[test]
     fn unknown_node_type_is_rejected_by_name() {
         let mut changes = canvas_only();
-        changes.push(base_change("WIDGET", 1, 10));
-        let err = doc_with(changes).unwrap_err();
+        changes.push(base_change("FUTURE_UNKNOWN_NODE_XYZ", 1, 10));
+        let err = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), vec![])
+            .unwrap_err();
         match &err {
             Error::Unsupported(msg) => assert!(
-                msg.contains("WIDGET"),
+                msg.contains("FUTURE_UNKNOWN_NODE_XYZ"),
                 "error must name the unknown type: {msg}"
             ),
             other => panic!("expected Unsupported, got {other:?}"),
         }
+        // Known v106 node types (e.g. WIDGET) degrade cleanly instead of rejecting the file.
+        let mut widget_changes = canvas_only();
+        widget_changes.push(base_change("WIDGET", 1, 10));
+        let doc = doc_with(widget_changes).unwrap();
+        assert_eq!(node_of(&doc, 1, 10).kind, "frame");
     }
 
     #[test]
@@ -1064,10 +1070,23 @@ mod conversion_tests {
 
     #[test]
     fn legacy_non_neutral_stack_fields_reject() {
+        // Legacy uniform stackPadding maps cleanly as padding fallback (#2818).
+        let mut pad_changes = canvas_only();
+        let mut padded = base_change("FRAME", 1, 2);
+        padded["stackMode"] = json!("VERTICAL");
+        padded["stackPadding"] = json!(5);
+        pad_changes.push(padded);
+        let doc = doc_with(pad_changes).unwrap();
+        assert_eq!(
+            node_of(&doc, 1, 2).layout.as_ref().unwrap().padding,
+            [5., 5., 5., 5.]
+        );
+
+        // Other non-neutral legacy stack fields still reject fail-closed.
         let mut changes = canvas_only();
         let mut frame = base_change("FRAME", 1, 2);
         frame["stackMode"] = json!("VERTICAL");
-        frame["stackPadding"] = json!(5);
+        frame["stackJustify"] = json!("CENTER");
         changes.push(frame);
         let err = doc_with(changes).unwrap_err();
         assert!(matches!(err, Error::Unsupported(_)), "{err:?}");
@@ -2298,14 +2317,23 @@ mod conversion_tests {
         assert_eq!(n.text, "decision");
         assert!(doc.validate().is_ok(), "{:?}", doc.validate().err());
 
-        // unsupported shape variants reject by name with the payload
+        // v106 FigJam shape variants (e.g. PARALLELOGRAM_RIGHT) now map cleanly (#2818).
+        let mut para_changes = canvas_only();
+        let mut para = base_change("SHAPE_WITH_TEXT", 1, 2);
+        para["shapeWithTextType"] = json!("PARALLELOGRAM_RIGHT");
+        para_changes.push(para);
+        let para_doc = doc_with(para_changes).unwrap();
+        assert!(para_doc.validate().is_ok());
+
+        // truly unknown shape variants still reject by name with the payload
         let mut changes = canvas_only();
         let mut bad = base_change("SHAPE_WITH_TEXT", 1, 2);
-        bad["shapeWithTextType"] = json!("PARALLELOGRAM_RIGHT");
+        bad["shapeWithTextType"] = json!("FUTURE_UNKNOWN_SHAPE");
         changes.push(bad);
-        let err = doc_with(changes).unwrap_err();
+        let err = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), vec![])
+            .unwrap_err();
         match err {
-            Error::Unsupported(msg) => assert!(msg.contains("PARALLELOGRAM_RIGHT"), "{msg}"),
+            Error::Unsupported(msg) => assert!(msg.contains("FUTURE_UNKNOWN_SHAPE"), "{msg}"),
             other => panic!("{other:?}"),
         }
     }
@@ -2489,10 +2517,18 @@ mod conversion_tests {
 
     #[test]
     fn tile_authored_tiling_parameters_map() {
+        let png_1x1: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
         let importer = FigImporter {
             display_p3: false,
-            images: BTreeMap::from([("test".into(), vec![137])]),
+            images: BTreeMap::from([("test".into(), png_1x1)]),
             kiwi_blobs: vec![],
+            records: BTreeMap::new(),
         };
         let value = json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","spacing":96.,"scale":2.5,"rotation":90.,"horizontalAlignment":"CENTER","verticalAlignment":"END"}]});
         importer
@@ -2550,6 +2586,7 @@ mod conversion_tests {
             display_p3: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
+            records: BTreeMap::new(),
         };
         let mut notes = Vec::new();
         let paint = importer
@@ -2577,6 +2614,7 @@ mod conversion_tests {
             display_p3: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
+            records: BTreeMap::new(),
         };
         let cases = [
             ("TITLE", crate::font::TextCase::Title),
@@ -2610,6 +2648,7 @@ mod conversion_tests {
             display_p3: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
+            records: BTreeMap::new(),
         };
         let mut untranslated = Vec::new();
         let paint=importer.paint(&json!({"type":"IMAGE","paintFilter":{
@@ -2964,6 +3003,7 @@ mod conversion_tests {
             display_p3: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
+            records: BTreeMap::new(),
         };
         let raw = json!({
             "type": "RECTANGLE",
@@ -3190,6 +3230,7 @@ mod conversion_tests {
             display_p3: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![vec![1, 2, 3]],
+            records: BTreeMap::new(),
         };
         assert_eq!(imp.kiwi_blob(0), Some(&[1u8, 2, 3][..]));
         assert_eq!(imp.kiwi_blob(u64::from(u32::MAX) + 1), None);
@@ -3207,7 +3248,8 @@ mod conversion_tests {
         let mut sticky = base_change("STICKY", 1, 3);
         sticky["size"] = json!({"x": 200.0, "y": 120.0});
         sticky["textData"] = json!({"characters": "Hello sticky"});
-        sticky["fillPaints"] = json!([{"type": "SOLID", "color": {"r": 1.0, "g": 0.95, "b": 0.64, "a": 1.0}}]);
+        sticky["fillPaints"] =
+            json!([{"type": "SOLID", "color": {"r": 1.0, "g": 0.95, "b": 0.64, "a": 1.0}}]);
         changes.push(sticky);
         let mut shape = base_change("SHAPE_WITH_TEXT", 1, 4);
         shape["size"] = json!({"x": 160.0, "y": 100.0});
@@ -3217,7 +3259,11 @@ mod conversion_tests {
 
         let doc = doc_with(changes).unwrap();
         doc.validate().unwrap();
-        for (local_id, expected_text) in [(2, "fn main() { let x = 42; }"), (3, "Hello sticky"), (4, "Step 1")] {
+        for (local_id, expected_text) in [
+            (2, "fn main() { let x = 42; }"),
+            (3, "Hello sticky"),
+            (4, "Step 1"),
+        ] {
             let parent = node_of(&doc, 1, local_id);
             let text_child = parent
                 .children
@@ -3233,7 +3279,10 @@ mod conversion_tests {
         assert_eq!(code_parent.kind, "frame");
         let code_child = doc.nodes[&code_parent.children[0]].clone();
         assert!(
-            code_child.text_runs.iter().any(|r| r.color.as_deref() == Some("#ff7b72")),
+            code_child
+                .text_runs
+                .iter()
+                .any(|r| r.color.as_deref() == Some("#ff7b72")),
             "code block child must receive Rust syntax highlighting: {:?}",
             code_child.text_runs
         );

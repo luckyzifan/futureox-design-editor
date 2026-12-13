@@ -118,7 +118,10 @@ pub(crate) fn styled_text_runs(
         if let Some(paint) = entry
             .get("fillPaints")
             .and_then(Value::as_array)
-            .and_then(|ps| ps.first())
+            .and_then(|ps| {
+                ps.iter()
+                    .find(|p| p.get("visible").and_then(Value::as_bool).unwrap_or(true))
+            })
             && let Some(color) = paint.get("color")
         {
             let mut color = color.clone();
@@ -127,10 +130,39 @@ pub(crate) fn styled_text_runs(
             );
             run.color = Some(fig_color(&color, display_p3, alpha_of(Some(&color))));
         }
+        if let Some(link) = entry.get("hyperlink").filter(|v| !v.is_null()) {
+            if let Some(url) = str_of(link, "url").filter(|u| !u.is_empty()) {
+                if valid_text_link(url) {
+                    run.link = Some(url.to_owned());
+                } else {
+                    dropped.push(format!("hyperlink.url={url}"));
+                }
+            }
+        }
         match str_of(entry, "textDecoration").or(base_decoration) {
             Some("UNDERLINE") => run.underline = true,
             Some("STRIKETHROUGH") => run.strikethrough = true,
             _ => {}
+        }
+        if let Some(dec_style) =
+            str_of(entry, "textDecorationStyle").filter(|s| !matches!(*s, "SOLID" | "NONE"))
+        {
+            dropped.push(format!("textDecorationStyle={dec_style}"));
+        }
+        if bool_of(entry, "textDecorationSkipInk") == Some(false) {
+            dropped.push("textDecorationSkipInk=false".into());
+        }
+        if entry
+            .get("textDecorationThickness")
+            .is_some_and(|v| !v.is_null())
+        {
+            dropped.push("textDecorationThickness".into());
+        }
+        if entry
+            .get("textDecorationOffset")
+            .is_some_and(|v| !v.is_null())
+        {
+            dropped.push("textDecorationOffset".into());
         }
         let metric_size = run.font_size.unwrap_or(font_size).max(1.);
         if let Some(v) = entry.get("lineHeight").filter(|v| !v.is_null()) {
@@ -495,7 +527,10 @@ pub(super) fn attach_paragraph(
     }
 }
 
-pub(super) fn paragraph_coverage(text: &str, range: std::ops::Range<usize>) -> Option<(usize, usize)> {
+pub(super) fn paragraph_coverage(
+    text: &str,
+    range: std::ops::Range<usize>,
+) -> Option<(usize, usize)> {
     let start = utf16_prefix(text, range.start);
     if range.end > range.start {
         let end = utf16_prefix(text, range.end);
@@ -519,20 +554,39 @@ pub(super) fn apply_line_lists(
         push_note(notes, "textData.lines is not an array and was not applied");
     }
     if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
+        // Detect RTL directionality from Figma 2025 `lines[].directionality` or `sourceDirectionality`.
+        let mut rtl_count = 0usize;
+        let mut ltr_count = 0usize;
+        for line in lines {
+            match str_of(line, "directionality").or_else(|| str_of(line, "sourceDirectionality")) {
+                Some("RTL") => rtl_count += 1,
+                Some("LTR") => ltr_count += 1,
+                _ => {}
+            }
+        }
+        if rtl_count > 0 {
+            style.direction = "rtl".into();
+            if ltr_count > 0 {
+                push_note(
+                    notes,
+                    "textData.lines contains mixed LTR/RTL paragraphs; applied rtl direction to layer",
+                );
+            }
+        }
         let paragraphs = paragraph_byte_ranges(characters);
+        let apply_count = lines.len().min(paragraphs.len());
         if lines.len() != paragraphs.len() {
             push_note(
                 notes,
                 &format!(
-                    "textData.lines ({}) does not match paragraphs ({}); list styles were not applied",
+                    "textData.lines ({}) does not match paragraphs ({}); applied list styles to {apply_count} overlapping paragraphs",
                     lines.len(),
                     paragraphs.len()
                 ),
             );
-            return;
         }
-        let mut items = Vec::with_capacity(lines.len());
-        for (index, line) in lines.iter().enumerate() {
+        let mut items = Vec::with_capacity(apply_count);
+        for (index, line) in lines.iter().take(apply_count).enumerate() {
             let kind = line_list_kind(str_of(line, "lineType").unwrap_or("PLAIN"), notes);
             if kind == FigListKind::Ordered
                 && line
@@ -571,6 +625,7 @@ pub(super) fn apply_line_lists(
             .collect();
         let listed: Vec<(&str, u8)> = executable.iter().copied().flatten().collect();
         if !listed.is_empty()
+            && apply_count == paragraphs.len()
             && executable.iter().all(Option::is_some)
             && listed.iter().all(|item| *item == listed[0])
         {
@@ -910,4 +965,3 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
         row_ids,
     }))
 }
-

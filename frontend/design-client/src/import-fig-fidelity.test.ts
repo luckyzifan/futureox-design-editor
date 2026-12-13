@@ -602,10 +602,12 @@ test('FIG showShadowBehindNode survives import and WASM reopening', () => {
   expect(plain.node.effects[0].showShadowBehindNode).toBe(false)
 })
 
-test('unsupported FIG gradient interpolation is rejected before returning a document', () => {
-  expect(() => importFig(encoded({ fillPaints: [{ type: 'GRADIENT_LINEAR', interpolationColorSpace: 'OKLAB',
-    stops: [{ position: 0, color: { r: 0, g: 0, b: 0, a: 1 } }, { position: 1, color: { r: 1, g: 1, b: 1, a: 1 } }] }] })))
-    .toThrow(/插值/)
+test('OKLAB/OKLCH gradient interpolation imports natively and HSL/SRGB_LINEAR warn cleanly (#2818)', () => {
+  const stops = [{ position: 0, color: { r: 0, g: 0, b: 0, a: 1 } }, { position: 1, color: { r: 1, g: 1, b: 1, a: 1 } }]
+  expect(subject({ fillPaints: [{ type: 'GRADIENT_LINEAR', interpolationColorSpace: 'OKLCH', stops }] }).node.fills[0].colorInterpolation).toBe('oklch')
+  expect(subject({ fillPaints: [{ type: 'GRADIENT_LINEAR', interpolationColorSpace: 'OKLAB', stops }] }).node.fills[0].colorInterpolation).toBe('oklab')
+  const hsl = importFig(encoded({ fillPaints: [{ type: 'GRADIENT_LINEAR', interpolationColorSpace: 'HSL', stops }] }))
+  expect(hsl.warnings.some((w) => w.includes('HSL'))).toBe(true)
 })
 
 test('non-uniform FIG border weights import per-side strokeWeights on rectangles and report on ellipses', () => {
@@ -654,14 +656,16 @@ test('native resizeToFit frames without a stack are un-clipped groups, while aut
  expect(subject({type:'FRAME',resizeToFit:true,isStateGroup:true}).node.kind).toBe('frame')
 })
 
-test('empty slices import and painted slices or unknown nodes stay rejected', () => {
+test('empty slices and v106 WIDGET import while painted slices or unknown nodes stay rejected', () => {
   const slice = importFig(encoded({ type: 'SLICE', fillPaints: [] }))
   validateDocument(slice.document)
   const layer = Object.values(slice.document.nodes).find((n) => n.name === 'Subject')!
   expect(layer.kind).toBe('slice')
   expect(slice.document.schemaVersion).toBeGreaterThanOrEqual(10)
+  const widget = importFig(encoded({ type: 'WIDGET', fillPaints: [] }))
+  validateDocument(widget.document)
   expect(() => importFig(encoded({ type: 'SLICE' }))).toThrow(/切片/)
-  expect(() => importFig(encoded({ type: 'WIDGET', fillPaints: [] }))).toThrow(/WIDGET/)
+  expect(() => importFig(encoded({ type: 'FUTURE_UNKNOWN_NODE', fillPaints: [] }))).toThrow(/FUTURE_UNKNOWN_NODE/)
 })
 
 test('connectors, stickies and text style extras use the native schema', () => {

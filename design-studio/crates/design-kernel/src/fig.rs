@@ -39,17 +39,20 @@ pub use futureox_design_formats::fig::{
 /// document-model mapping; `import_fig_native` on the output must reproduce
 /// the same document.
 pub fn rewrite_fig(bytes: &[u8]) -> Result<Vec<u8>, Error> {
-    if bytes.starts_with(b"fig-kiwi") {
+    if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
         return rewrite_canvas(bytes, &decode_canvas(bytes)?);
     }
-    let files = crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
-    let canvas = files
-        .get("canvas.fig")
+    let files = crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
+    let canvas_key = files
+        .keys()
+        .find(|name| name.eq_ignore_ascii_case("canvas.fig"))
+        .cloned()
         .ok_or_else(|| Error::NotAFig("canvas.fig missing".into()))?;
+    let canvas = &files[&canvas_key];
     let rewritten = rewrite_canvas(canvas, &decode_canvas(canvas)?)?;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in &files {
-        let payload = if name == "canvas.fig" {
+        let payload = if name == &canvas_key {
             &rewritten
         } else {
             data
@@ -82,20 +85,49 @@ type FigArchive = (
     Vec<Vec<u8>>,
     Option<String>,
 );
+fn strip_image_ext(name: &str) -> &str {
+    for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff"] {
+        if name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
+}
+
 fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
-    files
-        .into_iter()
-        .filter_map(|(name, data)| name.strip_prefix("images/").map(|id| (id.to_owned(), data)))
-        .collect()
+    let mut out = BTreeMap::new();
+    for (name, data) in files {
+        let rest = if name.len() > 7 && name[..7].eq_ignore_ascii_case("images/") {
+            &name[7..]
+        } else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        let lower = rest.to_ascii_lowercase();
+        let stem = strip_image_ext(&lower).to_string();
+        if stem != lower {
+            out.entry(stem).or_insert_with(|| data.clone());
+        }
+        if lower != rest {
+            out.entry(lower).or_insert_with(|| data.clone());
+        }
+        out.insert(rest.to_owned(), data);
+    }
+    out
 }
 
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
-    let (tree, images, name) = if bytes.starts_with(b"fig-kiwi") {
+    let (tree, images, name) = if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
         (decode_canvas(bytes)?, BTreeMap::new(), None)
     } else {
-        let files = crate::interop::read_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
+        let files =
+            crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
         let name = files
-            .get("meta.json")
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
+            .map(|(_, bytes)| bytes)
             .filter(|bytes| bytes.len() <= 64 * 1024)
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
             .and_then(|meta| {
@@ -105,7 +137,9 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
                     .map(str::to_owned)
             });
         let canvas = files
-            .get("canvas.fig")
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
+            .map(|(_, bytes)| bytes)
             .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
         (decode_canvas(canvas)?, take_archive_images(files), name)
     };
@@ -140,21 +174,22 @@ use crate::layout::{
 use futureox_design_formats::fig::{f64_of, f64_value};
 
 mod paints_and_typography;
+use paints_and_typography::*;
 pub(crate) use paints_and_typography::{
     authored_miter_limit, progressive_background_import, style_italic, style_weight,
 };
-use paints_and_typography::*;
 mod rich_text_and_grids;
-pub(crate) use rich_text_and_grids::{apply_fig_text_lists, styled_text_runs};
 use rich_text_and_grids::*;
+pub(crate) use rich_text_and_grids::{apply_fig_text_lists, styled_text_runs};
 mod canvas_assembly;
+use canvas_assembly::*;
 pub use canvas_assembly::{document_from_canvas, import_fig_native};
 pub(crate) use canvas_assembly::{fig_collection_modes, reference_guid};
-use canvas_assembly::*;
 struct FigImporter {
     display_p3: bool,
     images: BTreeMap<String, Vec<u8>>,
     kiwi_blobs: Vec<Vec<u8>>,
+    records: BTreeMap<String, Value>,
 }
 
 impl FigImporter {
@@ -181,7 +216,11 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
 
 impl FigImporter {
     pub(super) fn image_bytes<'a>(&'a self, paint: &Value) -> Result<&'a [u8], Error> {
-        let image = &paint["image"];
+        let image = paint
+            .get("image")
+            .filter(|v| !v.is_null())
+            .or_else(|| paint.get("animatedImage").filter(|v| !v.is_null()))
+            .unwrap_or(&Value::Null);
         let hash = image
             .get("hash")
             .and_then(Value::as_array)
@@ -200,6 +239,15 @@ impl FigImporter {
         .flatten()
         {
             if let Some(bytes) = self.images.get(name) {
+                return Ok(bytes);
+            }
+            let normalized = name.strip_prefix("images/").unwrap_or(name);
+            let lower = normalized.to_ascii_lowercase();
+            if let Some(bytes) = self.images.get(&lower) {
+                return Ok(bytes);
+            }
+            let stem = strip_image_ext(&lower);
+            if let Some(bytes) = self.images.get(stem) {
                 return Ok(bytes);
             }
         }
@@ -227,7 +275,7 @@ impl FigImporter {
             }
             Value::Object(fields) => {
                 if let Some(space) = str_of(value, "interpolationColorSpace") {
-                    if space != "DEFAULT" {
+                    if !matches!(space, "DEFAULT" | "OKLCH" | "OKLAB" | "HSL" | "SRGB_LINEAR") {
                         return Err(Error::Unsupported(format!(
                             "interpolationColorSpace={space}"
                         )));
@@ -239,7 +287,9 @@ impl FigImporter {
                         "PLUS_LIGHTER" => "plus-lighter".to_string(),
                         _ => mode.to_ascii_lowercase().replace('_', "-"),
                     };
-                    if mode != "PASS_THROUGH" && !crate::blend::valid_mode(&mapped) {
+                    if !matches!(mode, "PASS_THROUGH" | "UNSET")
+                        && !crate::blend::valid_mode(&mapped)
+                    {
                         return Err(Error::Unsupported(format!("blendMode={mode}")));
                     }
                 }
@@ -258,7 +308,7 @@ impl FigImporter {
                         .flatten()
                     {
                         let kind = str_of(paint, "type").unwrap_or("SOLID");
-                        if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI") {
+                        if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI" | "NOISE" | "CUSTOM") {
                             continue;
                         }
                         if !matches!(
@@ -273,8 +323,22 @@ impl FigImporter {
                             return Err(Error::Unsupported(format!("paintType={kind}")));
                         }
                         if kind == "IMAGE" {
+                            let visible = paint
+                                .get("visible")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
                             if !in_symbol_data {
-                                self.image_bytes(paint)?;
+                                match self.image_bytes(paint) {
+                                    Ok(bytes) => {
+                                        crate::scene::validate_embedded_image_bytes(
+                                            bytes,
+                                            self.display_p3,
+                                        )
+                                        .map_err(Error::Unsupported)?;
+                                    }
+                                    Err(err) if visible => return Err(err),
+                                    Err(_) => {}
+                                }
                             }
                             reject_unrepresentable_tile(paint)?;
                         }
@@ -297,6 +361,9 @@ impl FigImporter {
                                     "tint",
                                     "highlights",
                                     "shadows",
+                                    "detail",
+                                    "vignette",
+                                    "brightness",
                                 ]
                                 .contains(&key.as_str())
                                     && value.as_f64() != Some(0.)
@@ -331,6 +398,9 @@ impl FigImporter {
                             | "GLASS"
                             | "GRAIN"
                             | "NOISE"
+                            | "REPEAT"
+                            | "SYMMETRY"
+                            | "CUSTOM"
                     ) {
                         return Err(Error::Unsupported(format!("effectType={kind}")));
                     }
@@ -344,7 +414,116 @@ impl FigImporter {
         Ok(())
     }
 
+    fn image_rotation_transform(
+        rot_deg: f64,
+        node_size: Option<[f64; 2]>,
+        fit: &str,
+        img_bytes: Option<&[u8]>,
+    ) -> Option<Transform> {
+        let theta = rot_deg.to_radians();
+        let (sin, cos) = theta.sin_cos();
+        let inv_uv = if let Some([nw, nh]) = node_size.filter(|&[w, h]| w > 0. && h > 0.)
+            && fit != "stretch"
+            && let Some((iw, ih)) = img_bytes
+                .and_then(|b| {
+                    image::ImageReader::new(std::io::Cursor::new(b))
+                        .with_guessed_format()
+                        .ok()?
+                        .into_dimensions()
+                        .ok()
+                })
+                .filter(|&(w, h)| w > 0 && h > 0)
+        {
+            let (iw, ih) = (iw as f64, ih as f64);
+            let rw = (iw * cos.abs() + ih * sin.abs()).max(1e-6);
+            let rh = (iw * sin.abs() + ih * cos.abs()).max(1e-6);
+            let ratio = if fit == "contain" {
+                (nw / rw).min(nh / rh)
+            } else {
+                (nw / rw).max(nh / rh)
+            };
+            let m00 = (cos * nw) / (ratio * iw);
+            let m01 = (sin * nh) / (ratio * iw);
+            let m10 = (-sin * nw) / (ratio * ih);
+            let m11 = (cos * nh) / (ratio * ih);
+            let m02 = 0.5 - 0.5 * m00 - 0.5 * m01;
+            let m12 = 0.5 - 0.5 * m10 - 0.5 * m11;
+            Transform([m00, m10, m01, m11, m02, m12])
+        } else {
+            Transform([
+                cos,
+                -sin,
+                sin,
+                cos,
+                0.5 - 0.5 * cos - 0.5 * sin,
+                0.5 + 0.5 * sin - 0.5 * cos,
+            ])
+        };
+        inv_uv
+            .inverse()
+            .ok()
+            .filter(|t| t.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7))
+    }
+
+    fn pattern_tile_from_paint(
+        p: &Value,
+        default_scale: f64,
+        untranslated: &mut Vec<String>,
+    ) -> crate::pattern_fill::PatternTile {
+        let mut tile = crate::pattern_fill::PatternTile::native();
+        if let Some(mode) = str_of(p, "patternTileType") {
+            tile.mode = match mode {
+                "RECTANGULAR" => crate::pattern_fill::GRID.into(),
+                "HORIZONTAL_HEXAGONAL" => crate::pattern_fill::STAGGER_HORIZONTAL.into(),
+                "VERTICAL_HEXAGONAL" => crate::pattern_fill::STAGGER_VERTICAL.into(),
+                other => {
+                    untranslated.push(format!("patternTileType={other}"));
+                    crate::pattern_fill::GRID.into()
+                }
+            };
+        }
+        tile.scale = p
+            .get("scale")
+            .or_else(|| p.get("tileScale"))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.)
+            .unwrap_or(default_scale);
+        tile.rotation = f64_of(Some(p), "rotation");
+        let (gap_x, gap_y) = tile_gap(p).unwrap_or_else(|error| {
+            untranslated.push(error.to_string());
+            (0., 0.)
+        });
+        tile.spacing = [gap_x, gap_y];
+        let mut alignment_of = |key: &str| {
+            str_of(p, key)
+                .map(|v| match v {
+                    "START" => crate::pattern_fill::ALIGN_START.to_string(),
+                    "CENTER" => crate::pattern_fill::ALIGN_CENTER.to_string(),
+                    "END" => crate::pattern_fill::ALIGN_END.to_string(),
+                    other => {
+                        untranslated.push(format!("{key}={other}"));
+                        crate::pattern_fill::ALIGN_START.to_string()
+                    }
+                })
+                .unwrap_or_else(|| crate::pattern_fill::ALIGN_START.into())
+        };
+        tile.alignment = [
+            alignment_of("horizontalAlignment"),
+            alignment_of("verticalAlignment"),
+        ];
+        tile
+    }
+
     fn paint(&self, p: &Value, untranslated: &mut Vec<String>) -> Option<Paint> {
+        self.paint_for_node(p, None, untranslated)
+    }
+
+    fn paint_for_node(
+        &self,
+        p: &Value,
+        node_size: Option<[f64; 2]>,
+        untranslated: &mut Vec<String>,
+    ) -> Option<Paint> {
         let visible = p.get("visible").and_then(Value::as_bool).unwrap_or(true);
         let opacity = p.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
         let blend = p
@@ -369,6 +548,21 @@ impl FigImporter {
                     "GRADIENT_DIAMOND" => "diamond",
                     _ => "linear",
                 });
+                match str_of(p, "interpolationColorSpace") {
+                    Some("OKLCH") => {
+                        paint.color_interpolation = Some(crate::scene::GradientInterpolation::Oklch)
+                    }
+                    Some("OKLAB") => {
+                        paint.color_interpolation = Some(crate::scene::GradientInterpolation::Oklab)
+                    }
+                    Some("HSL" | "SRGB_LINEAR") => {
+                        untranslated.push(format!(
+                            "interpolationColorSpace={} degraded to rgb",
+                            str_of(p, "interpolationColorSpace").unwrap_or_default()
+                        ));
+                    }
+                    _ => {}
+                }
                 if let Some(stops) = p.get("stops").and_then(Value::as_array) {
                     for s in stops {
                         paint.stops.push(crate::scene::Stop {
@@ -404,8 +598,21 @@ impl FigImporter {
             }
             "IMAGE" => {
                 let mut paint = blank_paint("image");
-                if let Ok(bytes) = self.image_bytes(p) {
-                    paint.image = Some(crate::interop::image_data_uri_public(bytes).into());
+                let mut img_bytes: Option<&[u8]> = None;
+                match self.image_bytes(p) {
+                    Ok(bytes) => {
+                        let Some(uri) = crate::interop::try_image_data_uri(bytes) else {
+                            untranslated.push("unsupported embedded image format".into());
+                            return None;
+                        };
+                        paint.image = Some(uri.into());
+                        img_bytes = Some(bytes);
+                    }
+                    Err(_) if !visible => {
+                        untranslated.push("skipped hidden missing image paint".into());
+                        return None;
+                    }
+                    Err(_) => {}
                 }
                 // v106 has STRETCH=0, FIT=1, FILL=2, TILE=3. Older writers also named CROP.
                 let scale_mode = str_of(p, "imageScaleMode");
@@ -413,82 +620,46 @@ impl FigImporter {
                     Some("STRETCH" | "CROP") => "stretch".into(),
                     Some("FIT") => "contain".into(),
                     Some("TILE") => {
-                        // TILE renders through the pattern-fill pipeline.
-                        // scale multiplies the image's native cell, rotation
-                        // is degrees about the alignment pin, and
-                        // spacing/patternSpacing is the transparent gap after
-                        // the image. Alignment pins that image box to the fill.
-                        let mut tile = crate::pattern_fill::PatternTile::native();
-                        if let Some(mode) = str_of(p, "patternTileType") {
-                            tile.mode = match mode {
-                                "RECTANGULAR" => crate::pattern_fill::GRID.into(),
-                                "HORIZONTAL_HEXAGONAL" => {
-                                    crate::pattern_fill::STAGGER_HORIZONTAL.into()
-                                }
-                                "VERTICAL_HEXAGONAL" => {
-                                    crate::pattern_fill::STAGGER_VERTICAL.into()
-                                }
-                                other => {
-                                    untranslated.push(format!("patternTileType={other}"));
-                                    crate::pattern_fill::GRID.into()
-                                }
-                            };
-                        }
-                        tile.scale = p.get("scale").and_then(Value::as_f64).unwrap_or(1.);
-                        tile.rotation = f64_of(Some(p), "rotation");
-                        let (gap_x, gap_y) = tile_gap(p).unwrap_or_else(|error| {
-                            untranslated.push(error.to_string());
-                            (0., 0.)
-                        });
-                        tile.spacing = [gap_x, gap_y];
-                        let mut alignment_of = |key: &str| {
-                            str_of(p, key)
-                                .map(|v| match v {
-                                    "START" => crate::pattern_fill::ALIGN_START.to_string(),
-                                    "CENTER" => crate::pattern_fill::ALIGN_CENTER.to_string(),
-                                    "END" => crate::pattern_fill::ALIGN_END.to_string(),
-                                    other => {
-                                        untranslated.push(format!("{key}={other}"));
-                                        crate::pattern_fill::ALIGN_START.to_string()
-                                    }
-                                })
-                                .unwrap_or_else(|| crate::pattern_fill::ALIGN_START.into())
-                        };
-                        tile.alignment = [
-                            alignment_of("horizontalAlignment"),
-                            alignment_of("verticalAlignment"),
-                        ];
-                        paint.tile = Some(tile);
+                        paint.tile = Some(Self::pattern_tile_from_paint(p, 1., untranslated));
                         "cover".into()
                     }
                     _ => "cover".into(),
                 };
                 // FIG's IMAGE transform maps normalized node [0,1]^2 -> image UV [0,1]^2;
                 // kernel Paint.transform stores image UV [0,1]^2 -> normalized node [0,1]^2.
-                if matches!(scale_mode, Some("CROP" | "STRETCH"))
-                    && let Some(matrix) = p.get("transform")
-                {
-                    let transform = Transform([
-                        f64_of(Some(matrix), "m00"),
-                        f64_of(Some(matrix), "m10"),
-                        f64_of(Some(matrix), "m01"),
-                        f64_of(Some(matrix), "m11"),
-                        f64_of(Some(matrix), "m02"),
-                        f64_of(Some(matrix), "m12"),
-                    ]);
-                    match transform.inverse() {
-                        Ok(inv)
-                            if inv.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
-                                && inv.inverse().is_ok() =>
-                        {
-                            if scale_mode == Some("CROP") || inv != Transform::default() {
-                                paint.transform = Some(inv);
+                if scale_mode != Some("TILE") {
+                    if let Some(matrix) = p.get("transform") {
+                        let transform = Transform([
+                            f64_of(Some(matrix), "m00"),
+                            f64_of(Some(matrix), "m10"),
+                            f64_of(Some(matrix), "m01"),
+                            f64_of(Some(matrix), "m11"),
+                            f64_of(Some(matrix), "m02"),
+                            f64_of(Some(matrix), "m12"),
+                        ]);
+                        match transform.inverse() {
+                            Ok(inv)
+                                if inv.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                                    && inv.inverse().is_ok() =>
+                            {
+                                if scale_mode == Some("CROP") || inv != Transform::default() {
+                                    paint.transform = Some(inv);
+                                }
+                            }
+                            _ => {
+                                untranslated.push("singular image crop transform".into());
+                                return None;
                             }
                         }
-                        _ => {
-                            untranslated.push("singular image crop transform".into());
-                            return None;
-                        }
+                    }
+                    let rot = f64_of(Some(p), "rotation");
+                    if paint.transform.is_none()
+                        && rot.is_finite()
+                        && rot.rem_euclid(360.).abs() > 1e-6
+                        && (360. - rot.rem_euclid(360.)).abs() > 1e-6
+                    {
+                        paint.transform =
+                            Self::image_rotation_transform(rot, node_size, &paint.fit, img_bytes);
                     }
                 }
                 // Verified by plugin -> native FIG -> exported pixel centers.
@@ -539,10 +710,98 @@ impl FigImporter {
                 }
                 paint
             }
-            // EMOJI paints carry code points rendered glyph-wise, VIDEO
-            // paints are animated fills — the kernel has neither entity, so
-            // the paint is dropped WITH a report instead of masquerading as
-            // a solid color.
+            "PATTERN" => {
+                // Resolve source node: image-filled source becomes a tiled image paint
+                // carrying the PATTERN paint's OWN tile geometry/rotation/spacing/alignment
+                // (never letting the source image's rotation overwrite the pattern's!).
+                let src_id = p
+                    .get("sourceNodeId")
+                    .or_else(|| p.get("sourceNodeID"))
+                    .map(reference_guid);
+                let source = src_id.as_deref().and_then(|sid| self.records.get(sid));
+                let source_fills = source.and_then(|s| {
+                    s.get("fillPaints")
+                        .and_then(Value::as_array)
+                        .filter(|a| !a.is_empty())
+                        .or_else(|| s.get("backgroundPaints").and_then(Value::as_array))
+                });
+                let source_img = source_fills.and_then(|fills| {
+                    fills.iter().find(|f| {
+                        str_of(f, "type") == Some("IMAGE")
+                            && f.get("visible").and_then(Value::as_bool).unwrap_or(true)
+                    })
+                });
+                if let Some(img_paint) = source_img
+                    && let Ok(bytes) = self.image_bytes(img_paint)
+                    && let Some(uri) = crate::interop::try_image_data_uri(bytes)
+                {
+                    let mut paint = blank_paint("image");
+                    paint.image = Some(uri.into());
+                    paint.fit = "cover".into();
+                    paint.tile = Some(Self::pattern_tile_from_paint(p, 1., untranslated));
+                    paint
+                } else {
+                    // Vector/frame pattern source without an image fill: fall back to the
+                    // source node's (or direct child's) first visible solid/gradient fill
+                    // with an explicit compatibility note so `fills` is never silently wiped.
+                    let fallback_source = source_fills
+                        .and_then(|fills| {
+                            fills.iter().find(|f| {
+                                f.get("visible").and_then(Value::as_bool).unwrap_or(true)
+                                    && matches!(
+                                        str_of(f, "type").unwrap_or("SOLID"),
+                                        "SOLID"
+                                            | "GRADIENT_LINEAR"
+                                            | "GRADIENT_RADIAL"
+                                            | "GRADIENT_ANGULAR"
+                                            | "GRADIENT_DIAMOND"
+                                    )
+                            })
+                        })
+                        .or_else(|| {
+                            let sid = src_id.as_deref()?;
+                            self.records.values().find_map(|child| {
+                                let pid = child
+                                    .get("parentIndex")
+                                    .and_then(|pi| pi.get("guid"))
+                                    .map(guid_string)?;
+                                if pid != sid {
+                                    return None;
+                                }
+                                child
+                                    .get("fillPaints")
+                                    .and_then(Value::as_array)?
+                                    .iter()
+                                    .find(|f| {
+                                        f.get("visible").and_then(Value::as_bool).unwrap_or(true)
+                                            && matches!(
+                                                str_of(f, "type").unwrap_or("SOLID"),
+                                                "SOLID"
+                                                    | "GRADIENT_LINEAR"
+                                                    | "GRADIENT_RADIAL"
+                                                    | "GRADIENT_ANGULAR"
+                                                    | "GRADIENT_DIAMOND"
+                                            )
+                                    })
+                            })
+                        });
+                    untranslated.push(
+                        "paintType=PATTERN(vector/frame source degraded to representative fill)"
+                            .into(),
+                    );
+                    if let Some(fb) = fallback_source
+                        && let Some(mut resolved) = self.paint_for_node(fb, node_size, untranslated)
+                    {
+                        resolved.opacity *= opacity;
+                        resolved.visible = visible;
+                        resolved.blend = blend;
+                        return Some(resolved);
+                    }
+                    return None;
+                }
+            }
+            // EMOJI/VIDEO/NOISE/CUSTOM paints have no native paint primitive —
+            // record a report instead of rejecting the whole document.
             other => {
                 untranslated.push(format!("paintType={other}"));
                 return None;
@@ -644,6 +903,13 @@ impl FigImporter {
                 ]);
             }
         }
+        if is_lossy_v106_kind(fig_type) {
+            node.bindings
+                .insert("figSourceType".into(), fig_type.to_string());
+            untranslated.push(format!(
+                "FIG node type {fig_type} imported as stand-in {kind}"
+            ));
+        }
         node.mask = bool_of(change, "mask").unwrap_or(false);
         if str_of(change, "maskType") == Some("OUTLINE") {
             node.mask_type = Some("outline".into());
@@ -651,6 +917,10 @@ impl FigImporter {
             node.mask_type = Some("luminance".into());
         } else if let Some(mt) = str_of(change, "maskType").filter(|mt| *mt != "ALPHA") {
             untranslated.push(format!("maskType={mt}"));
+        } else if str_of(change, "maskType").is_none()
+            && bool_of(change, "maskIsOutline") == Some(true)
+        {
+            node.mask_type = Some("outline".into());
         }
         if matches!(kind, "frame" | "section") && change.get("guides").is_some() {
             node.guides = document::page_guides(change, &id)?.into();
@@ -750,11 +1020,29 @@ impl FigImporter {
             .and_then(Value::as_f64)
             .unwrap_or(0.);
 
-        if let Some(paints) = change.get("fillPaints").and_then(Value::as_array) {
+        let node_size = Some([node.width, node.height]);
+        let fill_paints_arr = change
+            .get("fillPaints")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+            .or_else(|| change.get("backgroundPaints").and_then(Value::as_array));
+        if let Some(paints) = fill_paints_arr {
+            let mut slot_map: Vec<Option<usize>> = Vec::with_capacity(paints.len());
             for p in paints {
-                if let Some(paint) = self.paint(p, untranslated) {
+                if let Some(paint) = self.paint_for_node(p, node_size, untranslated) {
+                    slot_map.push(Some(node.fills.len()));
                     node.fills.push(paint);
+                } else {
+                    slot_map.push(None);
                 }
+            }
+            if slot_map.iter().any(Option::is_none)
+                || paints.iter().any(|p| str_of(p, "type") == Some("PATTERN"))
+            {
+                node.bindings.insert(
+                    "figFillSlotMap".into(),
+                    serde_json::to_string(&slot_map).unwrap_or_default(),
+                );
             }
         }
         if let Some(paints) = change.get("strokePaints").and_then(Value::as_array) {
@@ -842,8 +1130,19 @@ impl FigImporter {
                     }
                 })
                 .unwrap_or_default();
+            let stroke_align = match str_of(change, "strokeAlign") {
+                Some("INSIDE") => "inside",
+                Some("OUTSIDE") => "outside",
+                Some("OFFSET") => {
+                    untranslated.push("strokeAlign=OFFSET->center".into());
+                    "center"
+                }
+                _ => "center",
+            };
+            let mut stroke_slot_map: Vec<Option<usize>> = Vec::with_capacity(paints.len());
             for p in paints {
-                if let Some(paint) = self.paint(p, untranslated) {
+                if let Some(paint) = self.paint_for_node(p, node_size, untranslated) {
+                    stroke_slot_map.push(Some(node.strokes.len()));
                     node.strokes.push(Stroke {
                         side_weights: None,
                         start_marker: Default::default(),
@@ -851,12 +1150,7 @@ impl FigImporter {
                         id: String::new(),
                         paint,
                         width: weight,
-                        align: match str_of(change, "strokeAlign") {
-                            Some("INSIDE") => "inside",
-                            Some("OUTSIDE") => "outside",
-                            _ => "center",
-                        }
-                        .into(),
+                        align: stroke_align.into(),
                         cap: cap.0.into(),
                         join: join.into(),
                         miter_limit,
@@ -866,12 +1160,26 @@ impl FigImporter {
                         visible: true,
                         width_profile: Vec::new(),
                     });
+                } else {
+                    stroke_slot_map.push(None);
                 }
+            }
+            if stroke_slot_map.iter().any(Option::is_none)
+                || paints.iter().any(|p| str_of(p, "type") == Some("PATTERN"))
+            {
+                node.bindings.insert(
+                    "figStrokeSlotMap".into(),
+                    serde_json::to_string(&stroke_slot_map).unwrap_or_default(),
+                );
             }
         }
         if let Some(effects) = change.get("effects").and_then(Value::as_array) {
             for e in effects {
                 let etype = str_of(e, "type").unwrap_or("");
+                if matches!(etype, "REPEAT" | "SYMMETRY" | "CUSTOM") {
+                    untranslated.push(format!("effectType={etype}"));
+                    continue;
+                }
                 // Native FOREGROUND_BLUR is the layer blur. Older kiwi schemas
                 // and the REST/plugin name LAYER_BLUR are the same kernel blur.
                 // Other effect types must be modeled or rejected by validate_record.
@@ -1155,7 +1463,7 @@ impl FigImporter {
             }
             "STICKY" => {
                 // Whiteboard sticky: frame + BoardContent{sticky}; the
-                // characters survive as node text.
+                // characters, authored typography, and rich runs survive.
                 node.board = Some(
                     (crate::scene::BoardContent {
                         language: None,
@@ -1165,31 +1473,7 @@ impl FigImporter {
                     })
                     .into(),
                 );
-                let td = change.get("textData").cloned().unwrap_or(Value::Null);
-                if let Some(text) = str_of(&td, "characters") {
-                    node.text = text.into();
-                }
-                if let Some(size) = change.get("fontSize").and_then(Value::as_f64) {
-                    node.font_size = size.max(1.);
-                }
-                // Per-segment styles (21 号 gap list): the sticky textData
-                // carries the same characterStyleIDs/styleOverrideTable the
-                // TEXT pipeline decodes, so runs import verbatim; without a
-                // style table the whole string keeps the node-level style
-                // (整段回退). Rendering v1 still draws the whole string —
-                // storage stays faithful for the per-run renderer.
-                if !node.text.is_empty() {
-                    node.text_runs = styled_text_runs(
-                        &td,
-                        &node.text,
-                        self.display_p3,
-                        node.font_size,
-                        str_of(change, "textDecoration"),
-                        untranslated,
-                        &mut weight::WeightSlots::default(),
-                    )
-                    .into();
-                }
+                self.import_text(&mut node, change, untranslated);
             }
             "CODE_BLOCK" => {
                 // Code block: language maps onto the kernel board language
@@ -1222,26 +1506,15 @@ impl FigImporter {
                     node.fills.push(bg);
                 }
                 node.clip = true;
-                let td = change.get("textData").cloned().unwrap_or(Value::Null);
-                if let Some(text) = str_of(&td, "characters") {
-                    node.text = text.into();
-                }
-                if let Some(size) = change.get("fontSize").and_then(Value::as_f64) {
-                    node.font_size = size.max(1.);
-                }
+                self.import_text(&mut node, change, untranslated);
             }
             "SHAPE_WITH_TEXT" => {
-                // Six whiteboard shapes have kernel board kinds; the rest of
-                // the fig shape family is rejected by name upstream.
-                let kind = match str_of(change, "shapeWithTextType") {
-                    Some("SQUARE") => "shape-whiteboard-square",
-                    Some("ELLIPSE") => "shape-whiteboard-ellipse",
-                    Some("DIAMOND") => "shape-whiteboard-diamond",
-                    Some("TRIANGLE_UP") => "shape-whiteboard-triangle-up",
-                    Some("TRIANGLE_DOWN") => "shape-whiteboard-triangle-down",
-                    Some("ROUNDED_RECTANGLE") => "shape-whiteboard-rounded-rectangle",
-                    _ => unreachable!("classification pass filters unsupported shapes"),
-                };
+                let raw_shape = str_of(change, "shapeWithTextType").unwrap_or("SQUARE");
+                let (kind, degraded) =
+                    whiteboard_shape_kind(raw_shape).unwrap_or(("shape-whiteboard-square", true));
+                if degraded {
+                    untranslated.push(format!("shapeWithTextType={raw_shape}->{kind}"));
+                }
                 node.board = Some(
                     (crate::scene::BoardContent {
                         language: None,
@@ -1251,10 +1524,7 @@ impl FigImporter {
                     })
                     .into(),
                 );
-                let td = change.get("textData").cloned().unwrap_or(Value::Null);
-                if let Some(text) = str_of(&td, "characters") {
-                    node.text = text.into();
-                }
+                self.import_text(&mut node, change, untranslated);
             }
             "TABLE" => {
                 // Table dimensions come from the row/column size maps; the
@@ -1277,6 +1547,14 @@ impl FigImporter {
                     })
                     .into(),
                 );
+                if let Some(merged) = change.get("tableMergedCells")
+                    && !merged.is_null()
+                {
+                    node.bindings.insert(
+                        "figTableMergedCells".into(),
+                        serde_json::to_string(merged).unwrap_or_default(),
+                    );
+                }
             }
             "CONNECTOR" => {
                 // Connector endpoints: fig ConnectorEndpoint{endpointNodeID,
@@ -1348,11 +1626,81 @@ impl FigImporter {
                     })
                     .into(),
                 );
+                // Preserve connector label characters cleanly (never leave placeholder text).
+                node.text = change
+                    .get("textData")
+                    .and_then(|td| str_of(td, "characters"))
+                    .unwrap_or("")
+                    .into();
+                if let Some(cps) = change
+                    .get("connectorControlPoints")
+                    .and_then(Value::as_array)
+                    .filter(|a| !a.is_empty())
+                {
+                    node.bindings.insert(
+                        "figConnectorControlPoints".into(),
+                        serde_json::to_string(cps).unwrap_or_default(),
+                    );
+                    untranslated.push(format!("connectorControlPoints={}", cps.len()));
+                }
+                let start_cap = str_of(change, "connectorStartCap");
+                let end_cap = str_of(change, "connectorEndCap");
+                if start_cap.is_some() || end_cap.is_some() {
+                    if node.strokes.is_empty() {
+                        let mut p = blank_paint("solid");
+                        p.color = "#000000".into();
+                        node.strokes.push(Stroke {
+                            side_weights: None,
+                            start_marker: Marker::None,
+                            end_marker: Marker::None,
+                            id: String::new(),
+                            paint: p,
+                            width: change
+                                .get("strokeWeight")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v > 0.)
+                                .unwrap_or(2.),
+                            align: "center".into(),
+                            cap: "butt".into(),
+                            join: "miter".into(),
+                            miter_limit: 4.,
+                            dash: String::new(),
+                            dash_offset: 0.,
+                            center_dashes: false,
+                            visible: true,
+                            width_profile: Vec::new(),
+                        });
+                    }
+                    if let Some(sc) = start_cap {
+                        let mapped = Self::stroke_cap(Some(sc));
+                        if let Some(unknown) = mapped.2 {
+                            untranslated.push(format!("connectorStartCap={unknown}"));
+                        }
+                        for stroke in &mut node.strokes {
+                            stroke.start_marker = mapped.1;
+                            if mapped.0 != "butt" {
+                                stroke.cap = mapped.0.into();
+                            }
+                        }
+                    }
+                    if let Some(ec) = end_cap {
+                        let mapped = Self::stroke_cap(Some(ec));
+                        if let Some(unknown) = mapped.2 {
+                            untranslated.push(format!("connectorEndCap={unknown}"));
+                        }
+                        for stroke in &mut node.strokes {
+                            stroke.end_marker = mapped.1;
+                            if mapped.0 != "butt" {
+                                stroke.cap = mapped.0.into();
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
         // vector networks: blob index → binary network → kernel geometry
-        if matches!(fig_type, "VECTOR" | "BRUSH")
+        if matches!(fig_type, "VECTOR" | "BRUSH" | "TEXT_PATH")
             && let Some(vd) = change.get("vectorData")
             && let Some(blob_id) = vd.get("vectorNetworkBlob").and_then(Value::as_u64)
         {
@@ -1381,6 +1729,7 @@ impl FigImporter {
                     Ok(stroke)
                 })
                 .map_err(Error::Malformed)?;
+            let mut corner_round_failed = false;
             if scalar_radius > 0. || vd.get("styleOverrideTable").is_some() {
                 if !crate::fig_geometry::round_network(
                     &mut decoded,
@@ -1390,6 +1739,7 @@ impl FigImporter {
                 )
                 .map_err(Error::Malformed)?
                 {
+                    corner_round_failed = scalar_radius > 0.;
                     untranslated.push(
                         "vector corner styles require unsupported contour/smoothing semantics"
                             .into(),
@@ -1406,13 +1756,45 @@ impl FigImporter {
                     "vector vertex/region style overrides require source style mapping".into(),
                 );
             }
+            if let Some(modes) = decoded.curve_modes
+                && let Some(ref mut net) = decoded.network
+            {
+                net.curve_modes = Some(Box::new(modes));
+            }
             node.network = decoded.network.map(Into::into);
             node.vector_geometry = decoded.vector_geometry;
+            let has_endpoint_caps =
+                decoded.start_stroke_cap.is_some() || decoded.end_stroke_cap.is_some();
             if let Some(name) = decoded.stroke_cap.as_deref() {
                 let cap = Self::stroke_cap(Some(name));
+                if let Some(unknown) = cap.2 {
+                    untranslated.push(format!("strokeCap={unknown}"));
+                }
                 for stroke in &mut node.strokes {
                     stroke.cap = cap.0.into();
-                    stroke.end_marker = cap.1;
+                    if !has_endpoint_caps {
+                        stroke.end_marker = cap.1;
+                    }
+                }
+            }
+            if has_endpoint_caps {
+                let start_mapped = decoded
+                    .start_stroke_cap
+                    .as_deref()
+                    .map(|n| Self::stroke_cap(Some(n)));
+                let end_mapped = decoded
+                    .end_stroke_cap
+                    .as_deref()
+                    .map(|n| Self::stroke_cap(Some(n)));
+                if let Some((_, _, Some(ref u))) = start_mapped {
+                    untranslated.push(format!("startStrokeCap={u}"));
+                }
+                if let Some((_, _, Some(ref u))) = end_mapped {
+                    untranslated.push(format!("endStrokeCap={u}"));
+                }
+                for stroke in &mut node.strokes {
+                    stroke.start_marker = start_mapped.as_ref().map_or(Marker::None, |m| m.1);
+                    stroke.end_marker = end_mapped.as_ref().map_or(Marker::None, |m| m.1);
                 }
             }
             if let Some(name) = decoded.stroke_join.as_deref() {
@@ -1425,6 +1807,10 @@ impl FigImporter {
                     stroke.join = join.into();
                 }
             }
+            if corner_round_failed {
+                node.bindings
+                    .insert("figCornerRoundFallback".into(), "true".into());
+            }
         }
         if matches!(fig_type, "VECTOR" | "BRUSH")
             && let Some(entries) = change
@@ -1433,8 +1819,10 @@ impl FigImporter {
                 .filter(|v| !v.is_empty())
         {
             let (fill, rule) = self.baked_geometry(entries)?;
+            let corner_fallback = node.bindings.remove("figCornerRoundFallback").is_some();
             let stroke = if change.get("strokeBrushGuid").is_some()
                 || fig_type == "BRUSH" && node.strokes.is_empty()
+                || corner_fallback
             {
                 fill.clone()
             } else if let Some(geometry) = &node.vector_geometry {
@@ -1460,6 +1848,7 @@ impl FigImporter {
             node.vector_geometry = Some(geometry.into());
             node.network = None;
         }
+        node.bindings.remove("figCornerRoundFallback");
         if fig_type == "BRUSH" {
             let btype = str_of(change, "brushType").unwrap_or("unknown");
             if !matches!(btype, "STRETCH" | "SCATTER") {
@@ -1533,13 +1922,27 @@ impl FigImporter {
         record: &Value,
         notes: &mut Vec<String>,
     ) -> Result<Option<(Node, Vec<Node>)>, Error> {
+        let style_table = record["vectorData"]["styleOverrideTable"].as_array();
+        let style_has_fill = |sid: u64| -> bool {
+            sid != 0
+                && style_table.is_some_and(|table| {
+                    table.iter().any(|entry| {
+                        entry["styleID"].as_u64() == Some(sid) && entry.get("fillPaints").is_some()
+                    })
+                })
+        };
         let Some(entries) = record["fillGeometry"].as_array().filter(|entries| {
-            entries
+            let mixed_winding = entries
                 .iter()
                 .any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
                 && entries
                     .iter()
-                    .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"))
+                    .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"));
+            let styled_multi_region = entries.len() > 1
+                && entries
+                    .iter()
+                    .any(|entry| style_has_fill(entry["styleID"].as_u64().unwrap_or(0)));
+            mixed_winding || styled_multi_region
         }) else {
             return Ok(None);
         };
@@ -1551,13 +1954,21 @@ impl FigImporter {
                 "Mixed FIG fill geometry requires an ordinary vector layer".into(),
             ));
         }
+        let mixed_winding = entries
+            .iter()
+            .any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
+            && entries
+                .iter()
+                .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"));
         let source = &record["vectorData"];
         let blob = source["vectorNetworkBlob"]
             .as_u64()
-            .and_then(|id| self.kiwi_blob(id))
-            .ok_or_else(|| {
-                Error::Malformed("Mixed FIG fill geometry has no source network".into())
-            })?;
+            .and_then(|id| self.kiwi_blob(id));
+        if mixed_winding && blob.is_none() {
+            return Err(Error::Malformed(
+                "Mixed FIG fill geometry has no source network".into(),
+            ));
+        }
         let mut without_geometry = record.clone();
         if let Some(fields) = without_geometry.as_object_mut() {
             fields.remove("fillGeometry");
@@ -1573,9 +1984,18 @@ impl FigImporter {
                 )
             })
             .unwrap_or((1., 1.));
-        let decoded = crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)
-            .map_err(Error::Malformed)?;
-        if decoded.region_styles.len() != entries.len() {
+        let decoded = match blob {
+            Some(blob) => Some(
+                crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)
+                    .map_err(Error::Malformed)?,
+            ),
+            None => None,
+        };
+        if mixed_winding
+            && decoded
+                .as_ref()
+                .is_some_and(|d| d.region_styles.len() != entries.len())
+        {
             return Err(Error::Unsupported(
                 "Mixed FIG fill geometry does not cover every source region".into(),
             ));
@@ -1585,8 +2005,9 @@ impl FigImporter {
         for (index, entry) in entries.iter().enumerate() {
             let style = entry["styleID"].as_u64().unwrap_or(0);
             let (path, rule) = self.baked_geometry(std::slice::from_ref(entry))?;
-            if u64::from(decoded.region_styles[index]) != style
-                || decoded.region_windings[index] != rule
+            if mixed_winding
+                && let Some(ref d) = decoded
+                && (u64::from(d.region_styles[index]) != style || d.region_windings[index] != rule)
             {
                 return Err(Error::Unsupported(
                     "Mixed FIG baked fill does not match its source region".into(),
@@ -1626,7 +2047,9 @@ impl FigImporter {
                     })?;
                     let paints: Vec<_> = source_paints
                         .iter()
-                        .filter_map(|paint| self.paint(paint, notes))
+                        .filter_map(|paint| {
+                            self.paint_for_node(paint, Some([layer.width, layer.height]), notes)
+                        })
                         .collect();
                     if paints.len() != source_paints.len() {
                         return Err(Error::Unsupported(
@@ -1651,14 +2074,16 @@ impl FigImporter {
             );
             children.push(fill);
         }
-        if !layer.strokes.is_empty() {
+        if !layer.strokes.is_empty()
+            && let Some(d) = decoded
+        {
             let mut stroke =
                 crate::facet::sample_node(&format!("{}:region-stroke", layer.id), "vector");
             stroke.name = "Source stroke".into();
             stroke.width = layer.width;
             stroke.height = layer.height;
             stroke.strokes = std::mem::take(&mut layer.strokes);
-            stroke.vector_geometry = decoded.vector_geometry;
+            stroke.vector_geometry = d.vector_geometry;
             children.push(stroke);
         }
         layer.kind = "group".into();
@@ -2574,6 +2999,26 @@ impl FigImporter {
             }
             _ => {}
         }
+        if let Some(dec_style) =
+            str_of(change, "textDecorationStyle").filter(|s| !matches!(*s, "SOLID" | "NONE"))
+        {
+            untranslated.push(format!("textDecorationStyle={dec_style}"));
+        }
+        if bool_of(change, "textDecorationSkipInk") == Some(false) {
+            untranslated.push("textDecorationSkipInk=false".into());
+        }
+        if change
+            .get("textDecorationThickness")
+            .is_some_and(|v| !v.is_null())
+        {
+            untranslated.push("textDecorationThickness".into());
+        }
+        if change
+            .get("textDecorationOffset")
+            .is_some_and(|v| !v.is_null())
+        {
+            untranslated.push("textDecorationOffset".into());
+        }
         // TOP is the kernel default. CENTER/BOTTOM are schema 20 and already drawn.
         match str_of(change, "textAlignVertical") {
             None | Some("TOP") => {}
@@ -2785,7 +3230,7 @@ impl FigImporter {
             }
             // Older layout generations have different contracts; only the
             // neutral legacy values (or absence) may be ignored (TS :279-290).
-            let legacy_neutral: [(&str, bool); 7] = [
+            let legacy_neutral: [(&str, bool); 5] = [
                 (
                     "stackCounterAlign",
                     matches!(str_of(record, "stackCounterAlign"), None | Some("MIN")),
@@ -2806,23 +3251,6 @@ impl FigImporter {
                     "stackHeight",
                     matches!(str_of(record, "stackHeight"), None | Some("FIXED")),
                 ),
-                (
-                    "stackCounterAlignContent",
-                    matches!(
-                        str_of(record, "stackCounterAlignContent"),
-                        None | Some("AUTO")
-                    ) || (mode != Flow::Grid
-                        && enum_str(record, "stackWrap") == Some("WRAP")
-                        && str_of(record, "stackCounterAlignContent") == Some("SPACE_BETWEEN")),
-                ),
-                (
-                    "stackPadding",
-                    record
-                        .get("stackPadding")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.)
-                        == 0.,
-                ),
             ];
             for (field, neutral) in legacy_neutral {
                 if !neutral {
@@ -2836,8 +3264,43 @@ impl FigImporter {
                     ));
                 }
             }
-            let horizontal = distance(record, "stackHorizontalPadding")?;
-            let vertical = distance(record, "stackVerticalPadding")?;
+            if let Some(cac) = str_of(record, "stackCounterAlignContent")
+                && cac != "AUTO"
+                && !(mode != Flow::Grid
+                    && enum_str(record, "stackWrap") == Some("WRAP")
+                    && cac == "SPACE_BETWEEN")
+            {
+                if cac == "SPACE_BETWEEN" {
+                    // Dormant SPACE_BETWEEN retained by Figma when wrap is off.
+                    untranslated
+                        .push("dormant stackCounterAlignContent=SPACE_BETWEEN ignored".into());
+                } else {
+                    return Err(layout_unsupported("stackCounterAlignContent", cac));
+                }
+            }
+            let legacy_pad = match record.get("stackPadding") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let p = v
+                        .as_f64()
+                        .filter(|p| p.is_finite() && (0. ..=1e5).contains(p));
+                    match p {
+                        Some(p) => Some(p),
+                        None => return Err(layout_unsupported("stackPadding", &v.to_string())),
+                    }
+                }
+            };
+            let fallback_pad = legacy_pad.unwrap_or(0.);
+            let horizontal = if record.get("stackHorizontalPadding").is_some() {
+                distance(record, "stackHorizontalPadding")?
+            } else {
+                fallback_pad
+            };
+            let vertical = if record.get("stackVerticalPadding").is_some() {
+                distance(record, "stackVerticalPadding")?
+            } else {
+                fallback_pad
+            };
             let padding = [
                 vertical,
                 record
@@ -3014,11 +3477,14 @@ impl FigImporter {
                 Some("AUTO") | None => None,
                 Some(other) => return Err(layout_unsupported("stackChildAlignSelf", other)),
             };
-            if grow != 0. && grow != 1. {
+            if !grow.is_finite() || grow < 0. || grow > 1e5 {
                 return Err(layout_unsupported(
                     "stackChildPrimaryGrow",
                     &grow.to_string(),
                 ));
+            }
+            if grow > 0. && (grow - 1.).abs() > 1e-9 {
+                untranslated.push(format!("stackChildPrimaryGrow={grow}->fill"));
             }
             if grow != 0. || self_align.is_some() {
                 if parent_mode == Some("HORIZONTAL") {
@@ -3115,13 +3581,10 @@ impl FigImporter {
             if let (Some(h), Some(v)) = (non_stretch_h, non_stretch_v)
                 && h != v
             {
-                return Err(layout_unsupported(
-                    "gridChildHorizontalAlign",
-                    &format!(
-                        "{},{}",
-                        str_of(record, "gridChildHorizontalAlign").unwrap_or("MIN"),
-                        str_of(record, "gridChildVerticalAlign").unwrap_or("MIN")
-                    ),
+                untranslated.push(format!(
+                    "gridChildAlign={},{}(degraded to horizontal)",
+                    str_of(record, "gridChildHorizontalAlign").unwrap_or("MIN"),
+                    str_of(record, "gridChildVerticalAlign").unwrap_or("MIN")
                 ));
             }
             if let Some(cell_align) = non_stretch_h.or(non_stretch_v)
@@ -3143,8 +3606,8 @@ impl FigImporter {
                 if maximum && component.is_infinite() && component.is_sign_positive() {
                     return Ok(1e7);
                 }
-                // An explicit zero minimum is below the editable floor.
-                if !maximum && component == 0. {
+                // An explicit zero or f32(0.01) round-off minimum clamps to 0.01.
+                if !maximum && component >= 0. && component < 0.01 {
                     return Ok(0.01);
                 }
                 if !component.is_finite() || !(0.01..=1e7).contains(&component) {

@@ -55,11 +55,14 @@ fn variable_sets_aliases_and_hairline_vectors_do_not_reject_the_file() {
             ]}},
         {"guid":{"sessionID":1,"localID":7},"type":"VECTOR","name":"Rule","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"b"},
             "size":{"x":14,"y":0},"vectorData":{"normalizedSize":{"x":14,"y":0},"vectorNetworkBlob":0}},
-        {"guid":{"sessionID":1,"localID":8},"type":"WIDGET","name":"Not a layer","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"c"}}
+        {"guid":{"sessionID":1,"localID":8},"type":"FUTURE_UNKNOWN_WIDGET","name":"Not a layer","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"c"}}
     ]});
     let rejected = fig::document_from_canvas(&input, BTreeMap::new(), vec![hairline_network()]);
     assert!(
-        rejected.unwrap_err().to_string().contains("WIDGET"),
+        rejected
+            .unwrap_err()
+            .to_string()
+            .contains("FUTURE_UNKNOWN_WIDGET"),
         "unknown nodes still reject the file"
     );
     input_without_widget(&input);
@@ -758,7 +761,7 @@ fn variable_fidelity_report() -> Value {
 
     let mut unknown = input.clone();
     unknown["nodeChanges"].as_array_mut().unwrap().push(json!({
-        "guid": guid(1, 20), "type": "WIDGET", "name": "Not a layer",
+        "guid": guid(1, 20), "type": "FUTURE_UNKNOWN_WIDGET", "name": "Not a layer",
         "parentIndex": {"guid": guid(1, 2), "position": "d"}
     }));
     report["unknown_node_error"] = json!(
@@ -868,7 +871,7 @@ fn variable_modes_bindings_and_edits_match_the_fig_source() {
         report["unknown_node_error"]
             .as_str()
             .unwrap_or("")
-            .contains("WIDGET"),
+            .contains("FUTURE_UNKNOWN_WIDGET"),
         "{report}"
     );
     assert_eq!(report["nested_same_collection"], json!(true), "{report}");
@@ -949,36 +952,81 @@ fn stroke_text_timing_and_easing_variables_stay_bound() {
     assert_eq!(doc.schema_version, 36);
     let system = doc.design_system.as_ref().unwrap();
     let stroke = &system.variables["fig-1-6"];
-    assert_eq!(stroke.scopes.as_deref(), Some(["STROKE_COLOR".to_string()].as_slice()));
-    assert!(!futureox_design_kernel::design_system::scope_allows(stroke.scopes.as_deref(), "fills.0.color"));
-    assert!(futureox_design_kernel::design_system::scope_allows(stroke.scopes.as_deref(), "strokes.0.paint.color"));
-    assert_eq!(system.variables["fig-1-5"].scopes.as_deref(), Some(["ALL_FILLS".to_string()].as_slice()));
-    assert!(futureox_design_kernel::design_system::scope_allows(system.variables["fig-1-5"].scopes.as_deref(), "fills.0.color"));
-    assert!(!futureox_design_kernel::design_system::scope_allows(system.variables["fig-1-5"].scopes.as_deref(), "strokes.0.paint.color"));
+    assert_eq!(
+        stroke.scopes.as_deref(),
+        Some(["STROKE_COLOR".to_string()].as_slice())
+    );
+    assert!(!futureox_design_kernel::design_system::scope_allows(
+        stroke.scopes.as_deref(),
+        "fills.0.color"
+    ));
+    assert!(futureox_design_kernel::design_system::scope_allows(
+        stroke.scopes.as_deref(),
+        "strokes.0.paint.color"
+    ));
+    assert_eq!(
+        system.variables["fig-1-5"].scopes.as_deref(),
+        Some(["ALL_FILLS".to_string()].as_slice())
+    );
+    assert!(futureox_design_kernel::design_system::scope_allows(
+        system.variables["fig-1-5"].scopes.as_deref(),
+        "fills.0.color"
+    ));
+    assert!(!futureox_design_kernel::design_system::scope_allows(
+        system.variables["fig-1-5"].scopes.as_deref(),
+        "strokes.0.paint.color"
+    ));
     assert_eq!(system.variables["fig-1-7"].kind, "timing");
     assert_eq!(system.variables["fig-1-7"].values["Mode 1"], json!(200.));
     assert_eq!(system.variables["fig-1-7"].values["Mode 2"], json!(420.));
     assert_eq!(system.variables["fig-1-8"].kind, "easing");
-    assert_eq!(system.variables["fig-1-8"].values["Mode 1"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
-    assert_eq!(system.variables["fig-1-8"].values["Mode 2"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
-    assert!(!futureox_design_kernel::design_system::binding_accepts("width", "timing"));
-    assert_eq!(doc.nodes["fig-1-9"].bindings["strokes.0.paint.color"], "fig-1-6");
+    assert_eq!(
+        system.variables["fig-1-8"].values["Mode 1"],
+        json!("cubic-bezier(0.5, 0, 0.5, 1)")
+    );
+    assert_eq!(
+        system.variables["fig-1-8"].values["Mode 2"],
+        json!("cubic-bezier(0.5, 0, 0.5, 1)")
+    );
+    assert!(!futureox_design_kernel::design_system::binding_accepts(
+        "width", "timing"
+    ));
+    assert_eq!(
+        doc.nodes["fig-1-9"].bindings["strokes.0.paint.color"],
+        "fig-1-6"
+    );
     assert_eq!(doc.nodes["fig-1-9"].bindings["fills.0.color"], "fig-1-5");
     assert_eq!(doc.nodes["fig-1-9"].strokes[0].width, 1.);
     assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
     futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
     assert_eq!(doc.nodes["fig-1-10"].text, "73");
     assert_eq!(doc.nodes["fig-1-9"].strokes[0].paint.color, "#112233");
-    doc.nodes.get_mut("fig-1-10").unwrap().variable_modes.clear();
+    doc.nodes
+        .get_mut("fig-1-10")
+        .unwrap()
+        .variable_modes
+        .clear();
     doc.nodes.get_mut("fig-1-9").unwrap().variable_modes.clear();
-    doc.design_system.as_mut().unwrap().active_modes.insert("qa".into(), "Mode 1".into());
+    doc.design_system
+        .as_mut()
+        .unwrap()
+        .active_modes
+        .insert("qa".into(), "Mode 1".into());
     futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
     assert_eq!(doc.nodes["fig-1-10"].text, "42.50");
     assert_eq!(doc.nodes["fig-1-9"].strokes[0].paint.color, "#ffffff");
     assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
-    let opened = futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc)).unwrap();
-    assert_eq!(opened.design_system.as_ref().unwrap().variables["fig-1-8"].values["Mode 1"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
-    assert_eq!(opened.nodes["fig-1-9"].bindings["strokes.0.paint.color"], "fig-1-6");
+    let opened =
+        futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc))
+            .unwrap();
+    assert_eq!(
+        opened.design_system.as_ref().unwrap().variables["fig-1-8"].values["Mode 1"],
+        json!("cubic-bezier(0.5, 0, 0.5, 1)")
+    );
+    assert_eq!(
+        opened.nodes["fig-1-9"].bindings["strokes.0.paint.color"],
+        "fig-1-6"
+    );
     opened.validate().unwrap();
 }
 
@@ -1371,27 +1419,56 @@ fn stringify_expression_number_text_binding_follows_mode_switches_edits_undo_and
     let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
     doc.validate().unwrap();
     assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
-    assert_eq!(doc.nodes["fig-1-10"].bindings["textStyle.lineHeight"], "fig-1-5");
+    assert_eq!(
+        doc.nodes["fig-1-10"].bindings["textStyle.lineHeight"],
+        "fig-1-5"
+    );
     assert!(!doc.nodes["fig-1-11"].bindings.contains_key("text"));
     assert!(!doc.nodes["fig-1-12"].bindings.contains_key("layout.gap"));
 
     futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
     doc.validate().unwrap();
     assert_eq!(doc.nodes["fig-1-10"].text, "73");
-    assert_eq!(doc.nodes["fig-1-10"].text_style.as_ref().unwrap().line_height_pixels, Some(24.0));
+    assert_eq!(
+        doc.nodes["fig-1-10"]
+            .text_style
+            .as_ref()
+            .unwrap()
+            .line_height_pixels,
+        Some(24.0)
+    );
 
     let mut editor = DocumentEditor::new(doc).unwrap();
     let mut auto_mode = editor.document().clone();
-    auto_mode.nodes.get_mut("fig-1-10").unwrap().variable_modes.clear();
+    auto_mode
+        .nodes
+        .get_mut("fig-1-10")
+        .unwrap()
+        .variable_modes
+        .clear();
     futureox_design_kernel::design_system::resolve(&mut auto_mode).unwrap();
     let patch = DocumentPatch::between(editor.document(), &auto_mode).unwrap();
     editor.apply(editor.revision(), patch).unwrap();
     assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50");
-    assert_eq!(editor.document().nodes["fig-1-10"].text_style.as_ref().unwrap().line_height_pixels, Some(16.0));
+    assert_eq!(
+        editor.document().nodes["fig-1-10"]
+            .text_style
+            .as_ref()
+            .unwrap()
+            .line_height_pixels,
+        Some(16.0)
+    );
 
     let mut edited = editor.document().clone();
-    edited.design_system.as_mut().unwrap().variables.get_mut("fig-1-4").unwrap()
-        .values.insert("Mode 1".into(), json!(99.25));
+    edited
+        .design_system
+        .as_mut()
+        .unwrap()
+        .variables
+        .get_mut("fig-1-4")
+        .unwrap()
+        .values
+        .insert("Mode 1".into(), json!(99.25));
     futureox_design_kernel::design_system::resolve(&mut edited).unwrap();
     let patch = DocumentPatch::between(editor.document(), &edited).unwrap();
     editor.apply(editor.revision(), patch).unwrap();
@@ -1413,13 +1490,15 @@ fn stringify_expression_number_text_binding_follows_mode_switches_edits_undo_and
 #[test]
 fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
     let guid = |session, local| json!({"sessionID": session, "localID": local});
-    let flex_track = |id| json!({
-        "id": id,
-        "trackSize": {
-            "minSizing": {"type": "FLEX", "value": 1.0},
-            "maxSizing": {"type": "FLEX", "value": 1.0}
-        }
-    });
+    let flex_track = |id| {
+        json!({
+            "id": id,
+            "trackSize": {
+                "minSizing": {"type": "FLEX", "value": 1.0},
+                "maxSizing": {"type": "FLEX", "value": 1.0}
+            }
+        })
+    };
     let input = json!({"nodeChanges":[
         {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Figma Draw"},
         {"guid": guid(1, 2), "type": "CANVAS", "name": "Page 1", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
@@ -1478,12 +1557,22 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
     doc.validate().unwrap();
     assert_eq!(doc.nodes["fig-1-10"].kind, "group");
     assert_eq!(doc.nodes["fig-1-11"].kind, "text");
-    assert_eq!(doc.nodes["fig-1-11"].text_style.as_ref().unwrap().line_height, 0.1);
+    assert_eq!(
+        doc.nodes["fig-1-11"]
+            .text_style
+            .as_ref()
+            .unwrap()
+            .line_height,
+        0.1
+    );
     assert_eq!(doc.nodes["fig-1-12"].radii, [1e7; 4]);
     assert_eq!(doc.nodes["fig-1-12"].fills.len(), 1);
     assert_eq!(doc.nodes["fig-1-12"].bindings["fills.0.color"], "fig-1-4");
     assert!(doc.nodes["fig-1-13"].boolean_operation.is_none());
-    assert_eq!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().mode, futureox_design_kernel::layout::Flow::Grid);
+    assert_eq!(
+        doc.nodes["fig-1-14"].layout.as_ref().unwrap().mode,
+        futureox_design_kernel::layout::Flow::Grid
+    );
     assert_eq!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().columns, 1);
     assert!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().fill_rows);
 
@@ -1497,10 +1586,14 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
         flex_track(guid(8, 1)),
         {"id": guid(8, 3), "trackSize": {"minSizing": {"type": "FLEX", "value": 2.0}, "maxSizing": {"type": "FLEX", "value": 2.0}}}
     ]);
-    let mut non_uniform_doc = fig::document_from_canvas(&non_uniform, BTreeMap::new(), Vec::new()).unwrap();
+    let mut non_uniform_doc =
+        fig::document_from_canvas(&non_uniform, BTreeMap::new(), Vec::new()).unwrap();
     futureox_design_kernel::design_system::resolve(&mut non_uniform_doc).unwrap();
     non_uniform_doc.validate().unwrap();
-    let grid_layout = non_uniform_doc.nodes["fig-1-14"].layout.as_ref().expect("heterogeneous grid layout");
+    let grid_layout = non_uniform_doc.nodes["fig-1-14"]
+        .layout
+        .as_ref()
+        .expect("heterogeneous grid layout");
     assert_eq!(grid_layout.columns, 2);
     assert_eq!(
         grid_layout.grid_columns,
@@ -1509,9 +1602,13 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
             futureox_design_kernel::layout::GridTrack::Flex { value: 2.0 },
         ]
     );
-    let (col_widths, _) = futureox_design_kernel::layout::grid_tracks(&non_uniform_doc, "fig-1-14").unwrap();
+    let (col_widths, _) =
+        futureox_design_kernel::layout::grid_tracks(&non_uniform_doc, "fig-1-14").unwrap();
     assert_eq!(col_widths.len(), 2);
-    assert!((col_widths[1] - col_widths[0] * 2.0).abs() < 1e-6, "{col_widths:?}");
+    assert!(
+        (col_widths[1] - col_widths[0] * 2.0).abs() < 1e-6,
+        "{col_widths:?}"
+    );
 
     // Unequal minmax(FIXED 100, FIXED 300) tracks preserve authored child geometry with an explicit note.
     let mut minmax_grid = input.clone();
@@ -1522,7 +1619,11 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
     let grid_note = minmax_doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["fig-1-14"]["bindings"]["figUntranslated"]
         .as_str()
         .unwrap_or_default();
-    assert!(grid_note.contains("stackMode=GRID(non-uniform tracks retained with authored child geometry)"), "{grid_note}");
+    assert!(
+        grid_note
+            .contains("stackMode=GRID(non-uniform tracks retained with authored child geometry)"),
+        "{grid_note}"
+    );
 
     // Malformed GRID without track definitions still rejects cleanly.
     let mut malformed = input.clone();
@@ -1532,15 +1633,24 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
 }
 
 #[test]
-fn fig_code_library_f32_dash_wrapped_space_between_and_over64_baked_booleans_import_and_roundtrip() {
+fn fig_code_library_f32_dash_wrapped_space_between_and_over64_baked_booleans_import_and_roundtrip()
+{
     let guid = |s: u32, l: u32| json!({"sessionID": s, "localID": l});
     // Baked command blob for a 20x20 rectangle: MoveTo(0,0), LineTo(20,0), LineTo(20,20), LineTo(0,20), Close.
     let mut baked_blob = Vec::new();
     let push_f32 = |buf: &mut Vec<u8>, v: f32| buf.extend_from_slice(&v.to_le_bytes());
-    baked_blob.push(1); push_f32(&mut baked_blob, 0.); push_f32(&mut baked_blob, 0.);
-    baked_blob.push(2); push_f32(&mut baked_blob, 20.); push_f32(&mut baked_blob, 0.);
-    baked_blob.push(2); push_f32(&mut baked_blob, 20.); push_f32(&mut baked_blob, 20.);
-    baked_blob.push(2); push_f32(&mut baked_blob, 0.); push_f32(&mut baked_blob, 20.);
+    baked_blob.push(1);
+    push_f32(&mut baked_blob, 0.);
+    push_f32(&mut baked_blob, 0.);
+    baked_blob.push(2);
+    push_f32(&mut baked_blob, 20.);
+    push_f32(&mut baked_blob, 0.);
+    baked_blob.push(2);
+    push_f32(&mut baked_blob, 20.);
+    push_f32(&mut baked_blob, 20.);
+    baked_blob.push(2);
+    push_f32(&mut baked_blob, 0.);
+    push_f32(&mut baked_blob, 20.);
     baked_blob.push(0);
 
     let mut changes = vec![
@@ -1581,7 +1691,10 @@ fn fig_code_library_f32_dash_wrapped_space_between_and_over64_baked_booleans_imp
     }
     let input = json!({"nodeChanges": changes});
     let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![baked_blob]).unwrap();
-    assert!(!doc.nodes.contains_key("fig-9-1"), "CODE_LIBRARY stays out of visual layer map");
+    assert!(
+        !doc.nodes.contains_key("fig-9-1"),
+        "CODE_LIBRARY stays out of visual layer map"
+    );
     assert!(doc.schema_version >= 38);
     doc.validate().unwrap();
     futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
@@ -1598,6 +1711,7 @@ fn fig_code_library_f32_dash_wrapped_space_between_and_over64_baked_booleans_imp
     let reopened = binfmt::decode(&binfmt::encode(&doc)).unwrap();
     reopened.validate().unwrap();
     let sketch_bytes = futureox_design_kernel::interop::export_sketch(&reopened).unwrap();
-    let sketch_reopened = futureox_design_kernel::interop::import_sketch_report(&sketch_bytes).unwrap();
+    let sketch_reopened =
+        futureox_design_kernel::interop::import_sketch_report(&sketch_bytes).unwrap();
     sketch_reopened.document.validate().unwrap();
 }

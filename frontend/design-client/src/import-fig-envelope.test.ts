@@ -9,8 +9,12 @@ function raw(parts: number[][]) {
   for (const part of parts) { view.setUint32(at, part.length, true); out.set(part, at + 4); at += 4 + part.length }
   return out
 }
-test('raw FIG rejects extra segments before attempting decompression', () => {
-  expect(() => decodeFig(raw([[255], [255], [255]]))).toThrow('尾随数据')
+test('raw FIG rejects >16 segments and trailing partial bytes before attempting decompression', () => {
+  expect(() => decodeFig(raw(Array.from({ length: 17 }, () => [255])))).toThrow('分段过多')
+  const two = raw([[255], [255]])
+  const trailing = new Uint8Array(two.length + 2)
+  trailing.set(two)
+  expect(() => decodeFig(trailing)).toThrow('分段长度缺失')
 })
 test('raw FIG rejects incomplete second segment before attempting decompression', () => {
   const bytes = raw([[255], [255]])
@@ -36,10 +40,14 @@ test('raw FIG rejects trailing bytes inside deflated schema segment', () => {
 })
 
 
-test('raw FIG applies actual 200:1 ratio limit to each DEFLATE segment', () => {
-  expect(() => decodeFig(raw([schema(), Array.from(deflateSync(new Uint8Array(10000)))]))).toThrow('展开比例超过 200')
-})
-test('raw FIG rejects excessive declared Zstd ratio before decompression', () => {
+test('raw FIG admits legitimate high-ratio DEFLATE/Zstd segments within byte budget (#2817)', () => {
+  expect(decodeFig(raw([schema(), Array.from(deflateSync(new Uint8Array(10000)))])).data).toEqual({})
+  // 2-byte frame content size (flags 0x60 => singleSegment + FCS=2 => +256 => 256 + 1 + 15*256 = 4097 bytes)
   const rle = [0x28, 0xb5, 0x2f, 0xfd, 0x60, 1, 15, 11, 128, 0, 0]
-  expect(() => decodeFig(raw([schema(), rle]))).toThrow('声明展开比例超过 200')
+  expect(decodeFig(raw([schema(), rle])).data).toEqual({})
+})
+test('raw FIG rejects Zstd declared content size exceeding byte limit before decompression', () => {
+  // 8-byte FCS declaring 0x1_0000_0000 (4 GiB) exceeds kiwiData budget before fzstd allocates.
+  const huge = [0x28, 0xb5, 0x2f, 0xfd, 0xe0, 0, 0, 0, 0, 1, 0, 0, 0, 0x01, 0x00, 0x00]
+  expect(() => decodeFig(raw([schema(), huge]))).toThrow('内容长度超限')
 })

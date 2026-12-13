@@ -2094,16 +2094,31 @@ impl<'a> FigExporter<'a> {
         if fig_type == "VECTOR" {
             // Legacy diagonal line nodes without a network still need their
             // real box diagonal instead of becoming a horizontal 0-height line.
-            let synthetic_line = (n.kind == "line" && n.network.is_none() && n.height > 0.01).then(|| Network {
-                filled_faces: None,
-                curve_modes: None,
-                vertices: vec![
-                    Vertex { id: "v0".into(), x: 0., y: 0. },
-                    Vertex { id: "v1".into(), x: n.width.max(0.), y: n.height.max(0.) },
-                ],
-                edges: vec![Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None }],
-                fill_rule: "evenodd".into(),
-            });
+            let synthetic_line =
+                (n.kind == "line" && n.network.is_none() && n.height > 0.01).then(|| Network {
+                    filled_faces: None,
+                    curve_modes: None,
+                    vertices: vec![
+                        Vertex {
+                            id: "v0".into(),
+                            x: 0.,
+                            y: 0.,
+                        },
+                        Vertex {
+                            id: "v1".into(),
+                            x: n.width.max(0.),
+                            y: n.height.max(0.),
+                        },
+                    ],
+                    edges: vec![Edge {
+                        id: "e0".into(),
+                        from: "v0".into(),
+                        to: "v1".into(),
+                        c1: None,
+                        c2: None,
+                    }],
+                    fill_rule: "evenodd".into(),
+                });
             if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
                 let blob_id = self.push_blob(encode_network_blob(net)?);
                 m.insert(
@@ -2922,10 +2937,7 @@ impl<'a> FigExporter<'a> {
                     );
                 }
                 if let Some(lh) = run.line_height {
-                    entry.insert(
-                        "lineHeight".into(),
-                        json!({ "units": "RAW", "value": lh }),
-                    );
+                    entry.insert("lineHeight".into(), json!({ "units": "RAW", "value": lh }));
                 }
                 if let Some(tc) = &run.text_case {
                     use crate::font::TextCase;
@@ -3575,6 +3587,7 @@ impl<'a> FigExporter<'a> {
                     "number" => "FLOAT",
                     "string" => "STRING",
                     "boolean" => "BOOLEAN",
+                    "color" => "COLOR",
                     _ => return Err(invalid()),
                 };
                 return Ok(
@@ -3585,6 +3598,7 @@ impl<'a> FigExporter<'a> {
                 let (name, kind) = match op.as_str() {
                     "not" => ("NOT", "BOOLEAN"),
                     "negate" => ("NEGATE", "FLOAT"),
+                    "stringify" => ("STRINGIFY", "STRING"),
                     _ => return Err(invalid()),
                 };
                 (name, kind, vec![self.prototype_expr(arg)?])
@@ -3610,6 +3624,32 @@ impl<'a> FigExporter<'a> {
                     name,
                     kind,
                     vec![self.prototype_expr(left)?, self.prototype_expr(right)?],
+                )
+            }
+            Expr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let then_v = self.prototype_expr(then_expr)?;
+                let kind = then_v
+                    .get("resolvedDataType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("STRING");
+                let kind = match kind {
+                    "FLOAT" => "FLOAT",
+                    "BOOLEAN" => "BOOLEAN",
+                    "COLOR" => "COLOR",
+                    _ => "STRING",
+                };
+                (
+                    "TERNARY",
+                    kind,
+                    vec![
+                        self.prototype_expr(cond)?,
+                        then_v,
+                        self.prototype_expr(else_expr)?,
+                    ],
                 )
             }
         };
