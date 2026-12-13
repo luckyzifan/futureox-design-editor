@@ -1,7 +1,6 @@
 //! Derived page working sets. Original JSON and assets remain in source storage;
 //! conversion windows and ordinary live-scene admission are independent bounds.
 use super::*;
-use base64::Engine as _;
 use futureox_design_kernel::{capacity, fidelity::RasterProfile, scene::Document};
 
 pub(super) struct Scene {
@@ -459,7 +458,7 @@ pub(super) fn read(s: &Session, request: Request) -> Result<Value> {
         .read_to_end(&mut bytes)
         .map_err(issue)?;
     Ok(
-        json!({"owner":s.owner,"revision":s.revision,"key":scene.key,"offset":offset,"bytes":scene.bytes,"hash":scene.hash,"data":base64::engine::general_purpose::STANDARD.encode(&bytes)}),
+        json!({"owner":s.owner,"revision":s.revision,"key":scene.key,"offset":offset,"bytes":scene.bytes,"hash":scene.hash,"data":futureox_design_runtime::native_accel::base64_encode(&bytes)}),
     )
 }
 

@@ -77,6 +77,7 @@ function harness() {
     beginEditorAction, CanvasAction, ActionSource, ActionOutcome, ActionReason, desktopPet,
     request: { current: null }, kind: 'selection', format: 'png', gamut: 'srgb', figmaTarget: 'document',
     producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
+    pngDepth: 8, exportArtboards: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
     compression: 'none', textMode: 'outlines', embedFonts: false,
     tx: zh => zh,
     padding: '40', region: { x: '0', y: '0', width: '10', height: '10' }, scales: [1],

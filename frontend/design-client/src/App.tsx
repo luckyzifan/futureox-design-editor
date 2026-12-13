@@ -109,9 +109,6 @@ import { resetSketchLayerStyle } from './sketch-layer-style'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { bindTypographyInspector } from './sketch-typography'
 import { canvasStatusLabel } from './canvas-status-label'
-import { attachDesktopAutomation } from './automation/bridge'
-import { createWorkspaceAutomationRenderer } from './automation/workspace-bridge'
-import { createAutomationSettingsAdapter } from './automation/settings-adapter'
 import { activateTool, cancelToolActivation } from './tool-activation'
 import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
@@ -1586,21 +1583,35 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     else void openLocalFiles()
   }
   useEffect(() => {
-    if (!ready || !desktop?.automation || source || largeDocument) return
-    const preferences = createAutomationSettingsAdapter(editor)
-    const host = createWorkspaceAutomationRenderer(editor, {
-      inspect: () => ({ storageRevision: desktopSession?.status.revision ?? null,
-        dirty: desktopSession?.dirty ?? true, busy: desktopSession?.status.busy ?? false }),
-      execute: (method, params, guard, signal) => {
-        if (method === 'settings.get') return preferences.get()
-        if (method === 'settings.update') return preferences.update(params, guard, signal)
-        if (!desktopSession) throw Object.assign(new Error('Local workspace session is unavailable'), { code: 'WORKSPACE_UNAVAILABLE' })
-        return desktopSession.automationWorkspace(method, params, guard, signal)
-      },
-    })
-    const detach = attachDesktopAutomation(editor, desktop.automation, { host })
-    return () => { detach(); preferences.dispose() }
-  }, [ready, desktop, editor, desktopSession, largeDocument])
+    const automation = desktop?.automation
+    if (!ready || !automation || source || largeDocument) return
+    let cancelled = false
+    let cleanup: (() => void) | undefined
+    void Promise.all([
+      import('./automation/bridge'),
+      import('./automation/workspace-bridge'),
+      import('./automation/settings-adapter'),
+    ]).then(([{ attachDesktopAutomation }, { createWorkspaceAutomationRenderer }, { createAutomationSettingsAdapter }]) => {
+      if (cancelled) return
+      const preferences = createAutomationSettingsAdapter(editor)
+      const host = createWorkspaceAutomationRenderer(editor, {
+        inspect: () => ({ storageRevision: desktopSession?.status.revision ?? null,
+          dirty: desktopSession?.dirty ?? true, busy: desktopSession?.status.busy ?? false }),
+        execute: (method, params, guard, signal) => {
+          if (method === 'settings.get') return preferences.get()
+          if (method === 'settings.update') return preferences.update(params, guard, signal)
+          if (!desktopSession) throw Object.assign(new Error('Local workspace session is unavailable'), { code: 'WORKSPACE_UNAVAILABLE' })
+          return desktopSession.automationWorkspace(method, params, guard, signal)
+        },
+      })
+      const detach = attachDesktopAutomation(editor, automation, { host })
+      cleanup = () => { detach(); preferences.dispose() }
+    }).catch(error => console.warn('Local automation bootstrap failed:', String(error)))
+    return () => {
+      cancelled = true
+      cleanup?.()
+    }
+  }, [ready, desktop, editor, desktopSession, source, largeDocument])
   useEffect(() => {
     if (ready && desktop?.rendererReady) void desktop.rendererReady().then(result => {
       if (result.status === 'error' || result.status === 'conflict') editor.notify(result.message)

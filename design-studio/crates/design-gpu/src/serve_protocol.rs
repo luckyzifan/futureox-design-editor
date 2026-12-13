@@ -355,7 +355,8 @@ pub fn emit(
 ) -> Result<(), String> {
     if protocol == Protocol::Json {
         if let Some(rgba) = reply.rgba {
-            reply.metadata["rgba"] = json!(base64::engine::general_purpose::STANDARD.encode(rgba));
+            reply.metadata["rgba"] =
+                json!(futureox_design_kernel::native_accel::base64_encode(&rgba));
         }
         let line = serde_json::to_string(&reply.metadata).map_err(|e| e.to_string())?;
         return out

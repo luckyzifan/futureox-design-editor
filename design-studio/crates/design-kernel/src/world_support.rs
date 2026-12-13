@@ -134,6 +134,7 @@ fn world_entry(doc:&Document,n:&Node,m:Transform,absolute:Transform,depth:u32,fo
         },other=>other,
     };entry
 }
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn eval_subtree_output(
     doc: &Document,
     root_id: &str,
@@ -323,6 +324,7 @@ impl WorldSupport {
     /// without retaining a transient map of every descendant. Each root entry
     /// is bit-identical to `build_output(doc, &[stage], ...)` followed by
     /// `retain_roots(roots)`.
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn build_output_roots(
         doc: &crate::renderer::SharedDocument,
         stage: &str,
@@ -507,6 +509,7 @@ impl WorldSupport {
     }
     /// The same directed-error support used to reject optical output can
     /// certify page background. Unknown is distinct from an empty subtree.
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn paint_bounds(&self,id:&str,camera:Transform)->Option<Option<[f64;4]>> {
         match self.device_bounds(id,camera) {
             Bounds::Unknown=>None,Bounds::Empty=>Some(None),Bounds::Box(b)=>

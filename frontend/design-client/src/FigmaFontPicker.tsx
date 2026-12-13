@@ -34,6 +34,7 @@ import { importStep, ImportOwner, type ImportRequest } from './import-ownership'
 import type { DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { propertyStatusText, usePropertyText, type PropertyStatus } from './property-interface-messages'
+import { base64ToBytes, sha256HexBytes } from './shared/encoding'
 import { browserFontResource, nativeFontResource } from './SystemFontPicker'
 
 const queryLocalFontsFn = () =>
@@ -66,10 +67,7 @@ function readCachedLocalFonts(nativeObj: object | undefined): LocalFontItem[] {
 }
 
 async function computeResourceDigestId(resource: FontResource): Promise<string> {
-  const bytes = Uint8Array.from(atob(resource.data), (c) => c.charCodeAt(0))
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
-  const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')
-  return `${hex}-${resource.index || 0}`
+  return `${await sha256HexBytes(base64ToBytes(resource.data))}-${resource.index || 0}`
 }
 
 function localErrorStatus(error: unknown): PropertyStatus {

@@ -33,6 +33,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32> {
     ]))
 }
 
+#[cfg(test)]
 pub(crate) fn checksum(bytes: &[u8]) -> u32 {
     sfnt::sfnt_checksum(bytes)
 }

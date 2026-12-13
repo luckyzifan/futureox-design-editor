@@ -498,6 +498,7 @@ pub(crate) fn sketch_container_corners(
     Some(sketch_corner_receipt(corners))
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn sketch_smoothing_rejected(kind: &str, smoothing: f64) -> bool {
     smoothing != 0.
         && match kind {
