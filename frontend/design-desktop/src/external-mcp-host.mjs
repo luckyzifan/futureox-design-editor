@@ -691,6 +691,15 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
   /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
   const runtimes = new Map()
   let serversCache = null
+  let lastBackedUpCorruptRaw = null
+
+  async function quarantineCorruptConfig(file, raw) {
+    if (lastBackedUpCorruptRaw === raw) return
+    lastBackedUpCorruptRaw = raw
+    try {
+      await writeFileAtomic(`${file}.corrupt-${Date.now()}.bak`, raw, { mode: 0o600 })
+    } catch {}
+  }
 
   async function loadConfig() {
     if (serversCache) return serversCache
@@ -709,16 +718,20 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       try {
         parsed = JSON.parse(raw)
       } catch {
-        throw Object.assign(new Error('本机外部 MCP 配置文件已损坏，未覆盖或清空现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
+        await quarantineCorruptConfig(file, raw)
+        throw Object.assign(new Error('本机外部 MCP 配置文件已损坏，已保留原文件与备份，未覆盖或清空现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
       }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw Object.assign(new Error('本机外部 MCP 配置文件格式无效，未覆盖现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          (parsed.mcpServers !== undefined && (!parsed.mcpServers || typeof parsed.mcpServers !== 'object' || Array.isArray(parsed.mcpServers)))) {
+        await quarantineCorruptConfig(file, raw)
+        throw Object.assign(new Error('本机外部 MCP 配置文件格式无效，已保留原文件与备份，未覆盖现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
       }
-      const bag = parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers) ? parsed.mcpServers : {}
+      const bag = parsed.mcpServers ?? {}
       for (const [name, cfg] of Object.entries(bag)) {
         try { map.set(name, normalizeServerEntry(name, cfg, { allowLoopback })) } catch {}
       }
     }
+    lastBackedUpCorruptRaw = null
     serversCache = map
     return serversCache
   }

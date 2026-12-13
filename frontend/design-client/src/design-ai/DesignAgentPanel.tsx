@@ -1035,9 +1035,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     if (text.startsWith('/') && !options?.useLocalRules) {
-      const handled = await executeSlashCommand(text)
-      if (handled) {
-        setInput('')
+      try {
+        const handled = await executeSlashCommand(text)
+        if (handled) {
+          setInput('')
+          return
+        }
+      } catch (slashErr) {
+        setError(slashErr instanceof Error ? slashErr.message : String(slashErr))
         return
       }
     }
@@ -2234,7 +2239,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 autoCompactTokens={autoCompactTokens}
                 canCompact={!busy && llmMessages.current.length > 4}
                 active={active}
-                onCompact={() => void executeSlashCommand('/compact')}
+                onCompact={() => void executeSlashCommand('/compact').catch(err => setError(err instanceof Error ? err.message : String(err)))}
               />
               {busy ? (
                 <>

@@ -27,8 +27,14 @@ class WorkspaceSqliteWorker {
         }
       } else pending.resolve(message)
     })
-    this.worker.on('error', (error) => this.fail(error))
+    this.worker.on('error', (error) => this.failAndTerminate(error))
+    this.worker.on('messageerror', () => this.failAndTerminate(new Error('SQLite worker message deserialization failed')))
     this.worker.on('exit', (code) => this.fail(new Error(`SQLite worker exited (${code})`)))
+  }
+
+  failAndTerminate(error) {
+    this.fail(error)
+    return this.worker.terminate().catch(() => 0)
   }
 
   fail(error) {

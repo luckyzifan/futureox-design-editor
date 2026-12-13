@@ -92,6 +92,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   let starting = null
   let tail = Promise.resolve()
   let generation = 0
+  let lastCorruptConfigRaw = null
   const activeStreams = new Map()
   const root = () => `http://127.0.0.1:${port}`
   const authHeaders = (extra = {}, tokenOverride = authToken) => (
@@ -426,11 +427,22 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     if (!raw.trim()) return {}
     let parsed
     try { parsed = JSON.parse(raw) }
-    catch { throw Object.assign(new Error('本机隐私配置已损坏，没有继续更改。'), { code: 'AGENT_CONFIG_CORRUPT' }) }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw Object.assign(new Error('本机隐私配置格式无效，没有继续更改。'), { code: 'AGENT_CONFIG_CORRUPT' })
+    catch {
+      await quarantineCorruptConfig(file, raw)
+      throw Object.assign(new Error('本机隐私配置已损坏，已保留原文件与备份，没有继续更改。'), { code: 'AGENT_CONFIG_CORRUPT' })
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      await quarantineCorruptConfig(file, raw)
+      throw Object.assign(new Error('本机隐私配置格式无效，已保留原文件与备份，没有继续更改。'), { code: 'AGENT_CONFIG_CORRUPT' })
+    }
+    lastCorruptConfigRaw = null
     return parsed
+  }
+
+  async function quarantineCorruptConfig(file, raw) {
+    if (lastCorruptConfigRaw === raw) return
+    lastCorruptConfigRaw = raw
+    try { await writeFileAtomic(`${file}.corrupt-${Date.now()}.bak`, raw, { mode: 0o600 }) } catch {}
   }
 
   async function writeSaved(file, saved) {

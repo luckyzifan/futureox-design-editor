@@ -3,6 +3,8 @@ use std::path::Path;
 mod preparation_protocol_source;
 
 fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=src/preparation_protocol_source.rs");
     generate_preparation_methods();
     let manifest = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../..");
     let card = manifest.join("testing/fixtures/design/fig-card-corners.bin");
