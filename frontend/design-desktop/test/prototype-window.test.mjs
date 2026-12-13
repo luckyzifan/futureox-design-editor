@@ -8,7 +8,7 @@ import { APP_URL } from '../src/security.mjs'
 import { createPrototypeWindow } from '../src/prototype-window.mjs'
 
 test('Preview receives one current document and tears down without closing a newer owner', async () => {
-  const received = [], handlers = new Map()
+  const received = [], opened = [], handlers = new Map()
   let child
   const parent = {
     isDestroyed: () => false, show() {},
@@ -20,6 +20,7 @@ test('Preview receives one current document and tears down without closing a new
       protocol: { handle() {} }, webRequest: { onBeforeRequest() {} },
     }) },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    shell: { async openExternal(url) { opened.push(url) } },
     BrowserWindow: class extends EventEmitter {
       constructor() {
         super()
@@ -77,6 +78,11 @@ test('Preview receives one current document and tears down without closing a new
   assert.equal(received.length, 0)
   action(sender, { kind: 'flag', id: 'a', revision: 3, page: 'p', enabled: true })
   assert.deepEqual(received.pop(), { kind: 'flag', id: 'a', revision: 3, page: 'p', enabled: true, owner: input.owner })
+  await action(sender, { kind: 'open-external-link', url: 'https://example.com/proto' })
+  assert.deepEqual(opened, ['https://example.com/proto'])
+  await assert.rejects(action(sender, { kind: 'open-external-link', url: 'https://evil.com/\u202emoc.elgoog' }), /Unsupported external URL/)
+  await assert.rejects(action(sender, { kind: 'open-external-link', url: 'javascript:alert(1)' }), /Unsupported external URL/)
+  assert.deepEqual(opened, ['https://example.com/proto'])
   const previous = child
   await host.open({ ...input, owner: randomUUID() })
   assert.equal(previous.isDestroyed(), true)

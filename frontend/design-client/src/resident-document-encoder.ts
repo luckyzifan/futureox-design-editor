@@ -353,7 +353,7 @@ export class ResidentDocumentEncoder {
     this.text = undefined
   }
   retainedTextBytes() {
-    return (this.text?.json.length ?? 0) + (this.installJson?.length ?? 0)
+    return (this.text ? documentEncodedByteHint(this.text) : 0) + (this.installJson?.length ?? 0)
   }
   async encode(document: DesignDocument): Promise<string> {
     return materializeDocumentJson(await this.encodeText(document))

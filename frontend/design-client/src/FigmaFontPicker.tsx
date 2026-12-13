@@ -35,6 +35,12 @@ import type { DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { propertyStatusText, usePropertyText, type PropertyStatus } from './property-interface-messages'
 import { browserFontResource, nativeFontResource } from './SystemFontPicker'
+import {
+  invalidateDesktopHostFontCache,
+  isStaleDesktopFontError,
+  listAllDesktopFonts,
+  onDesktopFontCatalogInvalidated,
+} from './kernel/host-font-resolver'
 
 const queryLocalFontsFn = () =>
   (typeof window !== 'undefined'
@@ -52,6 +58,13 @@ function bumpCatalogEpoch() {
   catalogEpoch++
   catalogListeners.forEach((listener) => listener())
 }
+
+onDesktopFontCatalogInvalidated((bridge) => {
+  if (bridge) {
+    nativeCatalogCache.delete(bridge)
+    bumpCatalogEpoch()
+  }
+})
 
 function subscribeCatalog(listener: () => void) {
   catalogListeners.add(listener)
@@ -116,6 +129,7 @@ export async function resolveFontStyleResource(
       if (!native) throw new Error('本机字体访问已不可用')
       const result = await step(() => native.read({ id: local.id }))
       if (result.status !== 'ok') {
+        if (isStaleDesktopFontError(result)) invalidateDesktopHostFontCache(native)
         throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
       }
       if (result.data.length > Math.ceil((20 * 1024 * 1024) / 3) * 4) {
@@ -330,25 +344,27 @@ export function FigmaFontPicker({
       setStatus('正在读取本机字体…')
       try {
         if (native) {
+          if (forceRefresh) invalidateDesktopHostFontCache(native)
           // A cold scan is chunked so it cannot block saves or hit the sidecar
           // deadline. Keep requesting bounded pages until the host reports the
           // enumeration complete; refresh restarts it from the first root.
-          let result = await importStep(request, () =>
-            forceRefresh && native.refresh ? native.refresh() : native.list(),
-          )
+          const result = await listAllDesktopFonts(native, {
+            fresh: forceRefresh,
+            runStep: (work) => importStep(request, work),
+            onProgress: (found) => {
+              if (request.isCurrent()) {
+                setStatus({
+                  zh: `正在读取本机字体…已发现 ${found.length} 款`,
+                  en: `Reading local fonts… ${found.length} found`,
+                })
+              }
+            },
+          })
           if (result.status !== 'ok') {
             throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
           }
-          for (let pages = 0; result.complete === false; pages++) {
-            if (pages >= 64) throw new Error('字体扫描耗时过长，请重新刷新本机字体')
-            setStatus({
-              zh: `正在读取本机字体…已发现 ${result.fonts.length} 款`,
-              en: `Reading local fonts… ${result.fonts.length} found`,
-            })
-            result = await importStep(request, () => native.list())
-            if (result.status !== 'ok') {
-              throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
-            }
+          if (result.complete === false) {
+            throw new Error('字体扫描耗时过长，请重新刷新本机字体')
           }
           nativeCatalogCache.set(native, result.fonts)
           bumpCatalogEpoch()

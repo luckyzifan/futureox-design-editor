@@ -286,8 +286,20 @@ impl PlanTree {
         root.width = (old_root.width + (new_root.width - old_root.width) * progress).clamp(0.01, 1e7);
         root.height = (old_root.height + (new_root.height - old_root.height) * progress).clamp(0.01, 1e7);
         // Solved child transforms are authoritative during the transition.
+        // Normalize non-text Hug sizing to Fixed whenever auto layout is cleared
+        // so unrelated Hug auto-layout frames elsewhere in the document stay valid.
         for n in output.nodes.values_mut() {
             n.layout = None;
+            if n.kind != "text"
+                && let Some(sizing) = n.sizing.as_mut()
+            {
+                if sizing.width == crate::layout::SizeMode::Hug {
+                    sizing.width = crate::layout::SizeMode::Fixed;
+                }
+                if sizing.height == crate::layout::SizeMode::Hug {
+                    sizing.height = crate::layout::SizeMode::Fixed;
+                }
+            }
         }
         output.validate()?;
         Ok(output)
@@ -671,6 +683,84 @@ mod tests {
         assert!((mid.nodes["c"].opacity - 1.).abs() < 1e-9);
         assert!((mid.nodes["blob"].transform.0[5] - 40.).abs() < 1e-9);
         assert!((mid.nodes["blob"].opacity - 0.5).abs() < 1e-9, "different kinds dissolve");
+    }
+
+    #[test]
+    fn sample_document_succeeds_with_hug_auto_layout_frame_on_another_page() {
+        let mut doc = Document {
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            fd_compatibility: None,
+            schema_version: 34,
+            color_management: None,
+            raster_profile: None,
+            id: "d".into(),
+            name: "d".into(),
+            pages: Vec::new(),
+            nodes: Default::default(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        };
+        let mut old = sample_node("old", "frame");
+        old.children = vec!["a".into()];
+        let mut new = sample_node("new", "frame");
+        new.children = vec!["b".into()];
+        let mut a = node_at("a", 0., 0.);
+        a.name = "Card".into();
+        let mut b = node_at("b", 40., 20.);
+        b.name = "Card".into();
+        doc.nodes.insert("old".into(), old);
+        doc.nodes.insert("new".into(), new);
+        doc.nodes.insert("a".into(), a);
+        doc.nodes.insert("b".into(), b);
+        doc.pages.push(crate::scene::Page {
+            guides: vec![],
+            id: "page_1".into(),
+            name: "Main".into(),
+            children: vec!["old".into(), "new".into()],
+            background: "#ffffff".into(),
+        });
+
+        let mut hug = sample_node("hug_banner", "frame");
+        hug.layout = Some(
+            serde_json::from_value(serde_json::json!({
+                "mode": "horizontal",
+                "gap": 8.0,
+                "lineGap": 0.0,
+                "padding": [4.0, 4.0, 4.0, 4.0],
+                "align": "center",
+                "justify": "start",
+                "wrap": false,
+                "columns": 1,
+                "fillRows": false
+            }))
+            .unwrap(),
+        );
+        hug.sizing = Some(crate::layout::Sizing {
+            width: crate::layout::SizeMode::Hug,
+            height: crate::layout::SizeMode::Hug,
+            ..Default::default()
+        });
+        hug.children = vec!["hug_child".into()];
+        doc.nodes.insert("hug_banner".into(), hug);
+        doc.nodes
+            .insert("hug_child".into(), node_at("hug_child", 0., 0.));
+        doc.pages.push(crate::scene::Page {
+            guides: vec![],
+            id: "page_2".into(),
+            name: "Components".into(),
+            children: vec!["hug_banner".into()],
+            background: "#ffffff".into(),
+        });
+
+        let sampled = PlanTree::sample_document(&doc, "old", "new", 0.5)
+            .expect("Hug Auto Layout frame on another page must not crash Smart Animate");
+        let sampled_hug = &sampled.nodes["hug_banner"];
+        assert!(sampled_hug.layout.is_none());
+        let sizing = sampled_hug.sizing.as_ref().expect("sizing retained");
+        assert_eq!(sizing.width, crate::layout::SizeMode::Fixed);
+        assert_eq!(sizing.height, crate::layout::SizeMode::Fixed);
     }
 }
 

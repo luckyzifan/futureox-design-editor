@@ -611,3 +611,37 @@ test('flag on: preparation trace keeps content-free ids and counts overlapped di
   pair.port2.postMessage({ id: received[0], value: packetBytes('a') })
   await Promise.all([first, second])
 })
+
+test('flag on: overlapped interaction compile falls back from terminalPort to generic port and cancel follows the routed port (#2664)', async () => {
+  const pair = new MessageChannel(), client = new (await channelFor('1'))(pair.port1)
+  close.push(() => { client.close(); pair.port2.close() })
+  const direct = new MessageChannel()
+  pair.port2.start(); pair.port2.postMessage({ terminalPort: direct.port1 }, [direct.port1]); direct.port2.start()
+  direct.port2.postMessage({ terminalReady: true })
+  await vi.waitFor(() => expect(Reflect.get(client, 'terminalReady')).toBe(true))
+  const terminalIds: number[] = [], genericIds: number[] = [], cancels: string[] = []
+  const nextTerminal = () => new Promise<MessageEvent>(resolve => direct.port2.addEventListener('message', resolve, { once: true }))
+  pair.port2.onmessage = event => { if (event.data.cancel) cancels.push('generic'); else genericIds.push(event.data.id) }
+  direct.port2.onmessage = event => { if (event.data.cancel) cancels.push('terminal'); else terminalIds.push(event.data.id) }
+  const firstController = new AbortController()
+  let first!: ReturnType<typeof client.request>, second!: ReturnType<typeof client.request>
+  const scope = client.withPoseTransport(async () => {
+    first = client.request('interaction', 'compile_gpu_packet', ['pose-a'], firstController.signal)
+    second = client.request('interaction', 'compile_gpu_packet', ['pose-b'], new AbortController().signal)
+    await Promise.allSettled([first, second])
+  })
+  await settle()
+  // The single-flight terminalPort must hold only the first request; the overlapped second falls back to generic port.
+  expect(terminalIds).toHaveLength(1)
+  expect(genericIds).toHaveLength(1)
+  pair.port2.postMessage({ id: genericIds[0], value: packetBytes('pose-b') })
+  expect(byteDigest((await second).value)).toBe(byteDigest(packetBytes('pose-b')))
+  const cancelArrival = nextTerminal()
+  firstController.abort()
+  await expect(first).rejects.toThrow('PREVIEW_CANCELLED')
+  const cancelEvent = await cancelArrival
+  expect(cancels).toEqual(['terminal'])
+  expect(cancelEvent.data.cancel).toBe(terminalIds[0])
+  await scope
+  direct.port2.close()
+})

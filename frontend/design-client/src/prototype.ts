@@ -131,15 +131,20 @@ export type PrototypeAction = {
   /** `transitionEasingVar`: variable supplying the easing curve. */
   transitionEasingVar?: string
 }
+const FORBIDDEN_PROTOTYPE_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const FORBIDDEN_PROTOTYPE_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
+
 /** Normalize and validate an external prototype URL. Only `https://`, `http://`,
  * and `mailto:` are allowed; `javascript:`, `data:`, `file:`, `blob:`, `vbscript:`,
- * and custom OS protocol handlers are rejected. */
+ * custom OS protocol handlers, userinfo (`@`), invalid host/port, and Unicode BiDi/
+ * control characters are rejected fail-closed (identical to Rust & Electron host). */
 export function normalizeSafePrototypeUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return undefined
+  if (!trimmed || trimmed.length > 2048 || FORBIDDEN_PROTOTYPE_URL_RE.test(trimmed)) return undefined
   const encoded = trimmed.includes(' ') ? trimmed.replaceAll(' ', '%20') : trimmed
-  if (encoded.length > 2048 || /[\u0000-\u0020\u007f-\u009f]/.test(encoded)) return undefined
+  if (encoded.length > 2048 || FORBIDDEN_PROTOTYPE_URL_WS_RE.test(encoded)) return undefined
   const colon = encoded.indexOf(':')
   if (colon <= 0) return undefined
   const scheme = encoded.slice(0, colon).toLowerCase()
@@ -149,11 +154,26 @@ export function normalizeSafePrototypeUrl(raw: unknown): string | undefined {
     const afterSlashes = rest.slice(2)
     const end = afterSlashes.search(/[/?#]/)
     const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end)
-    if (!authority || authority.startsWith(':') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
+    if (!authority || authority.includes('@') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
+    if (authority.startsWith('[')) {
+      const close = authority.indexOf(']')
+      if (close < 0) return undefined
+      const tail = authority.slice(close + 1)
+      if (tail && (!/^:\d{1,5}$/.test(tail) || Number(tail.slice(1)) > 65535)) return undefined
+    } else {
+      const colonIdx = authority.indexOf(':')
+      const host = colonIdx === -1 ? authority : authority.slice(0, colonIdx)
+      const port = colonIdx === -1 ? undefined : authority.slice(colonIdx + 1)
+      if (port !== undefined && (!/^\d{1,5}$/.test(port) || Number(port) > 65535)) return undefined
+      if (!host || host.startsWith('.') || host.includes('..') || FORBIDDEN_HOST_CHAR_RE.test(host)) return undefined
+      const trimmedHost = host.endsWith('.') ? host.slice(0, -1) : host
+      const labels = trimmedHost.split('.')
+      if (!trimmedHost || labels.some(l => !l || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) return undefined
+    }
     const candidate = `${scheme}://${afterSlashes}`
     try {
       const parsed = new URL(candidate)
-      if (parsed.protocol !== `${scheme}:` || !parsed.hostname) return undefined
+      if (parsed.protocol !== `${scheme}:` || !parsed.hostname || parsed.username || parsed.password) return undefined
       return candidate
     } catch {
       return undefined
@@ -169,7 +189,7 @@ export function normalizeSafePrototypeUrl(raw: unknown): string | undefined {
   return undefined
 }
 export function isSafePrototypeUrl(raw: unknown): raw is string {
-  return typeof raw === 'string' && !/[\u0000-\u0020\u007f-\u009f]/.test(raw) && normalizeSafePrototypeUrl(raw) !== undefined
+  return typeof raw === 'string' && !FORBIDDEN_PROTOTYPE_URL_WS_RE.test(raw) && normalizeSafePrototypeUrl(raw) !== undefined
 }
 export function hasSchemaExtras(a: PrototypeAction): boolean {
   return !!(
@@ -334,7 +354,16 @@ export type PrototypeState = {
     serial: number
   }
   /** Active `while-hovering` / `while-pressing` end actions keyed by hotspot node id. */
-  maintainedInteractions?: Record<string, { trigger: PrototypeTrigger; endActions: PrototypeAction[] }[]>
+  maintainedInteractions?: Record<string, {
+    trigger: PrototypeTrigger
+    endActions: PrototypeAction[]
+    /** Component instance owner key for matching child hotspots across variant rematerialization. */
+    ownerKey?: string
+    /** Synthesized `change-to` revert baselines keyed by instance `stateKey`. */
+    changeToReverts?: Array<{ stateKey: string; revertTo: string }>
+    /** Synthesized `set-visibility` revert baselines for clean navigation unwind. */
+    visibilityReverts?: Array<{ targetId: string; visible: boolean }>
+  }[]>
   /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
   pendingLink?: PrototypePendingLink
   overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion
@@ -344,6 +373,8 @@ export type PrototypeState = {
   scrollRequest?: number
   /** Set when a smart-animate plan could not be built. The player crossfades opacity instead of sampling. */
   transitionFallback?: 'opacity'
+  /** Whether the in-flight transition targets the base screen or an overlay. */
+  transitionTarget?: 'screen' | 'overlay'
   transitionStyle?: PrototypeTransitionStyle
   transitionFrom?: string
   transitionSerial?: number
@@ -794,6 +825,21 @@ function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState,
   }
 }
 
+function resolveNodeInstanceOwnerKey(doc: DesignDocument, nodeId: string, parents = parentMapOf(doc)): string | undefined {
+  let at: string | undefined = nodeId
+  while (at && doc.nodes[at]) {
+    const candidate = doc.nodes[at]
+    if (candidate.instance) {
+      if (candidate.instanceOrigin) {
+        return `${candidate.instanceOrigin.owner}::${candidate.instanceOrigin.key}`
+      }
+      return candidate.id
+    }
+    at = parents.get(at)
+  }
+  return undefined
+}
+
 function resolveChangeToTargetInstance(
   doc: DesignDocument,
   triggeredId: string,
@@ -824,6 +870,107 @@ function resolveChangeToTargetInstance(
   throw new Error('当前图层不属于目标变体所在的组件集实例')
 }
 
+function collectSubtreeIds(doc: DesignDocument, roots: readonly string[]): Set<string> {
+  const out = new Set<string>()
+  const walk = (id: string) => {
+    if (!id || out.has(id) || !doc.nodes[id]) return
+    out.add(id)
+    for (const child of doc.nodes[id].children) walk(child)
+  }
+  for (const r of roots) walk(r)
+  return out
+}
+
+/** Upgrade active hold-trigger baselines when a permanent (non-hold) `change-to`
+ * commits a new variant on `stateKey`, so releasing/leaving never clobbers a click toggle. */
+function upgradeMaintainedChangeToBaseline(
+  doc: DesignDocument,
+  state: PrototypeState,
+  stateKey: string,
+  targetVariantId: string,
+) {
+  const maintained = state.maintainedInteractions
+  if (!maintained) return
+  const parents = parentMapOf(doc)
+  for (const [hotspotId, entries] of Object.entries(maintained)) {
+    const kept: typeof entries = []
+    for (const entry of entries) {
+      const hadSynth = entry.changeToReverts?.some(r => r.stateKey === stateKey) ?? false
+      const nextReverts = entry.changeToReverts?.filter(r => r.stateKey !== stateKey)
+      const nextActions = entry.endActions.filter(act => {
+        if (act.kind !== 'change-to' || !act.target) return true
+        if (hadSynth && entry.changeToReverts?.some(r => r.stateKey === stateKey && r.revertTo === act.target)) {
+          return false
+        }
+        // Also suppress any authored hold-revert targeting the same component family on the same instance.
+        if (entry.ownerKey === stateKey && sameComponentFamily(doc, act.target, targetVariantId, parents)) {
+          return false
+        }
+        return true
+      })
+      if (nextActions.length) {
+        kept.push({
+          ...entry,
+          endActions: nextActions,
+          ...(nextReverts?.length ? { changeToReverts: nextReverts } : { changeToReverts: undefined }),
+        })
+      }
+    }
+    if (kept.length) maintained[hotspotId] = kept
+    else delete maintained[hotspotId]
+  }
+  if (!Object.keys(maintained).length) delete state.maintainedInteractions
+}
+
+/** Unwind active transient hold overrides (`while-hovering` / `while-pressing`)
+ * when navigating away from a frame or closing an overlay, so hover/press states
+ * never leak across navigation or stay stuck when returning. */
+function unwindMaintainedInteractions(
+  doc: DesignDocument,
+  state: PrototypeState,
+  scopeRootIds?: readonly string[],
+) {
+  const maintained = state.maintainedInteractions
+  if (!maintained) return
+  const scope = scopeRootIds ? collectSubtreeIds(doc, scopeRootIds) : undefined
+  const ownerIdOfKey = (key: string) => {
+    const sep = key.indexOf('::')
+    return sep === -1 ? key : key.slice(0, sep)
+  }
+  const toUnwind: Array<{ hotspotId: string; entry: NonNullable<PrototypeState['maintainedInteractions']>[string][number] }> = []
+  for (const [hotspotId, entries] of Object.entries(maintained)) {
+    const remaining: typeof entries = []
+    for (const entry of entries) {
+      const inScope = !scope ||
+        scope.has(hotspotId) ||
+        (entry.ownerKey !== undefined && scope.has(ownerIdOfKey(entry.ownerKey))) ||
+        (entry.changeToReverts?.some(r => scope.has(ownerIdOfKey(r.stateKey))) ?? false)
+      if (inScope) toUnwind.push({ hotspotId, entry })
+      else remaining.push(entry)
+    }
+    if (remaining.length) maintained[hotspotId] = remaining
+    else delete maintained[hotspotId]
+  }
+  if (!Object.keys(maintained).length) delete state.maintainedInteractions
+  // Unwind inner holds (`while-pressing`) before outer holds (`while-hovering`)
+  // so the deepest original baseline wins cleanly.
+  toUnwind.sort((a, b) => (a.entry.trigger === 'while-pressing' ? -1 : b.entry.trigger === 'while-pressing' ? 1 : 0))
+  for (const { entry } of toUnwind) {
+    if (entry.changeToReverts?.length && state.instanceStates) {
+      for (const revert of entry.changeToReverts) {
+        if (Object.hasOwn(state.instanceStates, revert.stateKey)) {
+          state.instanceStates[revert.stateKey] = revert.revertTo
+        }
+      }
+    }
+    if (entry.visibilityReverts?.length && state.layerVisibility) {
+      for (const revert of entry.visibilityReverts) {
+        state.layerVisibility[revert.targetId] = revert.visible
+      }
+    }
+  }
+}
+
 export function endPrototypeMaintainedTrigger(
   doc: DesignDocument,
   state: PrototypeState,
@@ -837,23 +984,95 @@ export function endPrototypeMaintainedTrigger(
     if (slot >= 0) state = { ...state, overlays: state.overlays.filter((_, i) => i !== slot),
       overlayPositions: state.overlayPositions!.filter((_, i) => i !== slot) }
   }
-  const recorded = state.maintainedInteractions?.[id]?.filter(entry => entry.trigger === trigger)
-  const fallback = !recorded?.length
-    ? effectivePrototypeInteractions(prototypeDocument(doc, state), id)
+  const liveDoc = prototypeDocument(doc, state)
+  const targetOwnerKey = resolveNodeInstanceOwnerKey(liveDoc, id)
+  type MatchedRecord = {
+    key: string
+    entry: NonNullable<PrototypeState['maintainedInteractions']>[string][number]
+  }
+  const matched: MatchedRecord[] = []
+  if (state.maintainedInteractions) {
+    for (const [key, list] of Object.entries(state.maintainedInteractions)) {
+      for (const entry of list) {
+        if (entry.trigger !== trigger) continue
+        const directMatch = key === id
+        const ownerMatch = !!targetOwnerKey && (
+          entry.ownerKey === targetOwnerKey ||
+          (entry.changeToReverts?.some(r => r.stateKey === targetOwnerKey) ?? false)
+        )
+        if (directMatch || ownerMatch) {
+          matched.push({ key, entry })
+        }
+      }
+    }
+  }
+  const fallback: Array<{ key: string; entry: NonNullable<PrototypeState['maintainedInteractions']>[string][number] }> | undefined = !matched.length
+    ? effectivePrototypeInteractions(liveDoc, id)
         .filter(interaction => interaction.trigger === trigger && interaction.endActions?.length)
-        .map(interaction => ({ trigger, endActions: interaction.endActions! }))
+        .map(interaction => ({ key: id, entry: { trigger, endActions: interaction.endActions! } }))
     : undefined
-  const entries = recorded?.length ? recorded : fallback
+  const entries = matched.length ? matched : fallback
   if (!entries?.length) return state
   let current = structuredClone(state)
-  if (current.maintainedInteractions?.[id]) {
-    const remaining = current.maintainedInteractions[id].filter(entry => entry.trigger !== trigger)
-    if (remaining.length) current.maintainedInteractions[id] = remaining
-    else delete current.maintainedInteractions[id]
+  // Remove matched entries from `current.maintainedInteractions`.
+  if (current.maintainedInteractions) {
+    const matchedKeys = new Set(entries.map(item => item.key))
+    for (const key of matchedKeys) {
+      const list = current.maintainedInteractions[key]
+      if (!list) continue
+      const remaining = list.filter(entry => entry.trigger !== trigger)
+      if (remaining.length) current.maintainedInteractions[key] = remaining
+      else delete current.maintainedInteractions[key]
+    }
     if (!Object.keys(current.maintainedInteractions).length) delete current.maintainedInteractions
   }
-  for (const entry of entries) {
-    current = prototypeEvent(doc, current, id, trigger, { trigger, actions: entry.endActions })
+  // If `while-hovering` ends while `while-pressing` is still active on the same
+  // instance stateKey (drag-out while pressed), hand off the hover baseline to
+  // the active `while-pressing` entry instead of reverting now and later letting
+  // `pointerup` snap back into a deadlocked Hover state.
+  const actionsToRun: Array<{ execId: string; actions: PrototypeAction[] }> = []
+  for (const { key, entry } of entries) {
+    let remainingActions = entry.endActions
+    if (trigger === 'while-hovering' && entry.changeToReverts?.length && current.maintainedInteractions) {
+      const handedOffTargets = new Set<string>()
+      for (const revert of entry.changeToReverts) {
+        let handedOff = false
+        for (const list of Object.values(current.maintainedInteractions)) {
+          for (const other of list) {
+            if (other.trigger !== 'while-pressing' || !other.changeToReverts?.length) continue
+            for (const otherRev of other.changeToReverts) {
+              if (otherRev.stateKey !== revert.stateKey) continue
+              const oldTarget = otherRev.revertTo
+              otherRev.revertTo = revert.revertTo
+              for (const act of other.endActions) {
+                if (act.kind === 'change-to' && act.target === oldTarget) {
+                  act.target = revert.revertTo
+                }
+              }
+              handedOff = true
+            }
+          }
+        }
+        if (handedOff) handedOffTargets.add(revert.revertTo)
+      }
+      if (handedOffTargets.size) {
+        remainingActions = remainingActions.filter(act =>
+          !(act.kind === 'change-to' && act.target && handedOffTargets.has(act.target)),
+        )
+      }
+    }
+    if (!remainingActions.length) continue
+    // If a variant rematerialization replaced the original child node `key`,
+    // dispatch the revert against the current hotspot `id` (or the owning instance root).
+    const execId = liveDoc.nodes[key]
+      ? key
+      : liveDoc.nodes[id]
+        ? id
+        : (entry.ownerKey && liveDoc.nodes[entry.ownerKey] ? entry.ownerKey : key)
+    actionsToRun.push({ execId, actions: remainingActions })
+  }
+  for (const { execId, actions } of actionsToRun) {
+    current = prototypeEvent(doc, current, execId, trigger, { trigger, actions })
   }
   return current
 }
@@ -905,11 +1124,15 @@ export function prototypeEvent(
       next.transitionMs = 0
       next.transitionEasing = undefined
       next.transitionStyle = undefined
+      next.transitionTarget = undefined
       next.transitionFrom = undefined
       next.changeToTransition = undefined
       applied = true
     }
     const synthesizedEndActions: PrototypeAction[] = []
+    const synthesizedChangeToReverts: Array<{ stateKey: string; revertTo: string }> = []
+    const synthesizedVisibilityReverts: Array<{ targetId: string; visible: boolean }> = []
+    const ownerKeyForHold = resolveNodeInstanceOwnerKey(initialLiveDoc, id)
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
       const read = (id: string) => variableValue(prototypeDocument(doc, next).designSystem!, id)
@@ -944,12 +1167,16 @@ export function prototypeEvent(
       }
       const navigate = (target: string, style = a.transitionStyle) => {
         const departing = next.current
+        // Unwind any active transient hover/press holds before leaving so they
+        // never leak onto the departing screen when returning via Back.
+        unwindMaintainedInteractions(doc, next)
         if (a.transitionResetInteractiveComponents === true) {
           resetFrameInteractiveStates(doc, next, [departing, target])
         }
         next.transitionFrom = departing
         next.changeToTransition = undefined
         next.transitionStyle = style
+        next.transitionTarget = 'screen'
         next.transitionSerial = (next.transitionSerial ?? 0) + 1
         if (style === 'none') next.transitionMs = 0
         next.transitionFallback = undefined
@@ -1010,6 +1237,7 @@ export function prototypeEvent(
           ;(next.layerVisibility ??= {})[targetId] = nextVisible
           if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && nextVisible !== currentVisible) {
             synthesizedEndActions.push({ kind: 'set-visibility', target: targetId, value: currentVisible })
+            synthesizedVisibilityReverts.push({ targetId, visible: currentVisible })
           }
           break
         }
@@ -1029,8 +1257,9 @@ export function prototypeEvent(
         case 'back':
           // Browser-style back peels the top overlay before leaving the page.
           if (next.overlays.length) {
-            next.overlays.pop()
+            const removedOverlay = next.overlays.pop()
             next.overlayPositions?.pop()
+            if (removedOverlay) unwindMaintainedInteractions(doc, next, [removedOverlay])
             break
           }
           if (next.history.length) {
@@ -1044,7 +1273,7 @@ export function prototypeEvent(
           next.overlays = []
           next.overlayPositions = []
           break
-        case 'overlay':
+        case 'overlay': {
           if (next.sketch && !a.overlayPosition &&
               (sketchOverlay(doc, doc.nodes[a.target!]) || sketchFlowOverlay(doc, doc.nodes[id])?.settings)) {
             openSketchOverlay()
@@ -1052,34 +1281,66 @@ export function prototypeEvent(
           }
           if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
           if (a.transitionResetInteractiveComponents === true) resetFrameInteractiveStates(doc, next, [a.target!])
+          const overlayStyle = a.transitionStyle ?? (next.transitionMs > 0 ? 'dissolve' : 'none')
+          const overlayDuration = overlayStyle === 'none' ? 0 : next.transitionMs
+          const serial = (next.transitionSerial ?? 0) + 1
+          const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle !== 'none'
+            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
+            : undefined
           next.overlays.push(a.target!)
-          ;(next.overlayPositions ??= []).push(a.overlayPosition)
+          ;(next.overlayPositions ??= []).push(
+            a.overlayPosition
+              ? (motion ? { ...a.overlayPosition, motion } : a.overlayPosition)
+              : motion
+                ? { origin: 'center', padding: 0, background: true, motion }
+                : undefined,
+          )
+          next.transitionTarget = 'overlay'
+          next.transitionSerial = serial
           break
+        }
         case 'swap-overlay': {
           const previousTop = next.overlays[next.overlays.length - 1]
+          if (previousTop) unwindMaintainedInteractions(doc, next, [previousTop])
           if (a.transitionResetInteractiveComponents === true) {
             resetFrameInteractiveStates(doc, next, previousTop ? [previousTop, a.target!] : [a.target!])
           }
+          const overlayStyle = a.transitionStyle ?? (next.transitionMs > 0 ? 'dissolve' : 'none')
+          const overlayDuration = overlayStyle === 'none' ? 0 : next.transitionMs
+          const serial = (next.transitionSerial ?? 0) + 1
+          const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle !== 'none'
+            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
+            : undefined
+          const withMotion = (base: NonNullable<PrototypeState['overlayPositions']>[number]) =>
+            base
+              ? (motion ? { ...base, motion } : { ...base, motion: undefined })
+              : motion
+                ? { origin: 'center' as const, padding: 0, background: true, motion }
+                : undefined
           if (next.overlays.length > 0) {
             const topIndex = next.overlays.length - 1
             const inheritedPosition = next.overlayPositions?.[topIndex]
             next.overlays[topIndex] = a.target!
             const positions = (next.overlayPositions ??= Array.from({ length: next.overlays.length }, () => undefined))
             while (positions.length < next.overlays.length) positions.push(undefined)
-            positions[topIndex] = a.overlayPosition ?? inheritedPosition
+            positions[topIndex] = withMotion(a.overlayPosition ?? inheritedPosition)
           } else {
             next.overlays.push(a.target!)
-            ;(next.overlayPositions ??= []).push(a.overlayPosition)
+            ;(next.overlayPositions ??= []).push(withMotion(a.overlayPosition))
           }
+          // Scope swap-overlay animation strictly to the overlay, never the base screen.
+          next.transitionTarget = 'overlay'
           next.transitionStyle = a.transitionStyle
           if (a.transitionStyle === 'none') next.transitionMs = 0
-          next.transitionSerial = (next.transitionSerial ?? 0) + 1
+          next.transitionSerial = serial
           break
         }
-        case 'close-overlay':
-          next.overlays.pop()
+        case 'close-overlay': {
+          const removedOverlay = next.overlays.pop()
           next.overlayPositions?.pop()
+          if (removedOverlay) unwindMaintainedInteractions(doc, next, [removedOverlay])
           break
+        }
         case 'change-to': {
           const beforeStates = next.instanceStates ? structuredClone(next.instanceStates) : undefined
           const beforeDoc = prototypeDocument(doc, next)
@@ -1112,6 +1373,11 @@ export function prototypeEvent(
               ...(a.easingCurve ? { easingCurve: a.easingCurve } : {}),
               ...(a.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: a.transitionShouldSmartAnimate } : {}),
             })
+            synthesizedChangeToReverts.push({ stateKey: resolved.stateKey, revertTo: resolved.previousVariantId })
+          } else if (trigger !== 'while-hovering' && trigger !== 'while-pressing') {
+            // Permanent (e.g. click/key/after-delay) `change-to` upgrades the
+            // baseline so any currently active hold revert cannot overwrite it.
+            upgradeMaintainedChangeToBaseline(doc, next, resolved.stateKey, a.target!)
           }
           const style = a.transitionStyle
           next.transitionStyle = style
@@ -1184,7 +1450,13 @@ export function prototypeEvent(
       if (endActions.length) {
         const list = ((next.maintainedInteractions ??= {})[id] ??= [])
         const filtered = list.filter(entry => entry.trigger !== trigger)
-        filtered.push({ trigger, endActions: structuredClone(endActions) })
+        filtered.push({
+          trigger,
+          endActions: structuredClone(endActions),
+          ...(ownerKeyForHold ? { ownerKey: ownerKeyForHold } : {}),
+          ...(synthesizedChangeToReverts.length ? { changeToReverts: structuredClone(synthesizedChangeToReverts) } : {}),
+          ...(synthesizedVisibilityReverts.length ? { visibilityReverts: structuredClone(synthesizedVisibilityReverts) } : {}),
+        })
         next.maintainedInteractions[id] = filtered
       }
     }

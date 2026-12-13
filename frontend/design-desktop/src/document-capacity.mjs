@@ -127,7 +127,10 @@ export function jsonStringBytes(value, limit = DOCUMENT_BYTE_LIMIT) {
     }
     for (; j < n; j++) acc += UTF16_JSON_TABLE[ucs2Units[j]]
     count += acc & 0xfffff
-    if ((acc >>> 20) !== 0) {
+    // Use numeric comparison instead of `acc >>> 20`: 4096 high surrogates in a
+    // 32 KiB block accumulate 4096 * (1 << 20) === 2^32, which wraps to 0 under
+    // 32-bit unsigned right shift and skips surrogate-pair byte adjustment.
+    if (acc >= 0x100000) {
       for (let k = startK; k < n; k++) {
         const unit = ucs2Units[k]
         if (unit >= 0xd800 && unit <= 0xdbff) {

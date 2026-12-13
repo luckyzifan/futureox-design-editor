@@ -102,12 +102,16 @@ test('teardown destroys idle staging and refuses late repooling', () => {
 
   f.pool.destroy()
   expect(fake(idle.buffer).destroyed).toBe(true)
+  expect(fake(inFlight.buffer).destroyed).toBe(true)
   expect(f.pool.pooledBuffers).toBe(0)
   expect(f.pool.pooledBytes).toBe(0)
+  expect(f.pool.leasedBuffers).toBe(0)
 
   f.pool.release(inFlight, true)
   expect(fake(inFlight.buffer).destroyed).toBe(true)
   expect(f.pool.pooledBuffers).toBe(0)
+  expect(f.pool.leasedBuffers).toBe(0)
+  expect(() => f.pool.release(inFlight, true)).toThrow('released twice')
 
   const revived = f.pool.acquire(f.device as unknown as GPUDevice, 4096)
   expect(f.pool.pooledBuffers).toBe(0)

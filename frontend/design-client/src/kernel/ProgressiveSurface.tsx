@@ -1511,6 +1511,10 @@ export function ProgressiveSurfaceImpl(
     x: view.x, y: view.y, zoom: view.zoom,
   })
   useEffect(() => {
+    navigationScheduleMounted.current = true
+    return () => { navigationScheduleMounted.current = false }
+  }, [])
+  useEffect(() => {
     const publishCounts = () => {
       const node = tilesHost.current
       if (!node) return
@@ -4029,10 +4033,6 @@ export function ProgressiveSurfaceImpl(
     props.progressiveBlurRepair,
     props.progressiveBlurWarm,
   ])
-  useEffect(() => {
-    navigationScheduleMounted.current = true
-    return () => { navigationScheduleMounted.current = false }
-  }, [])
   useEffect(() => {
     if (!residentDisplay || !complete || !displayed || hdrCompositing || navigationZoom.suspended ||
         cameraMoving || props.panGestureActive || props.interaction?.active || props.interactionPreview ||

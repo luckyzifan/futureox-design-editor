@@ -76,3 +76,16 @@ test('plain JSON preflight counts escaping/UTF-8 exactly and rejects oversize be
  }
  const cyclic={};cyclic.self=cyclic;assert.throws(()=>assertDocumentSerialization(cyclic))
 })
+
+test('jsonStringBytes handles 4096*k high surrogate pairs without 32-bit shift wraparound (#2664)', async () => {
+  const { jsonStringBytes, assertDocumentSerialization } = await import('../src/document-capacity.mjs')
+  for (const count of [4095, 4096, 4097, 8192, 16384]) {
+    const emoji = '😀'.repeat(count)
+    const expected = Buffer.byteLength(JSON.stringify(emoji), 'utf8')
+    assert.equal(jsonStringBytes(emoji, 1e9), expected, `count=${count}`)
+  }
+  const largeDoc = JSON.stringify({ text: '😀'.repeat(4096), pad: 'a'.repeat(4 * 1024 * 1024) })
+  const request = { id: 1, lane: 'canvas', method: 'load_document', args: [largeDoc] }
+  const expectedWire = Buffer.byteLength(JSON.stringify(request), 'utf8')
+  assert.equal(assertDocumentSerialization(request, expectedWire + 1024), expectedWire)
+})

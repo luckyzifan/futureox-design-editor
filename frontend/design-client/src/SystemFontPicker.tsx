@@ -9,6 +9,7 @@ import { commitPendingEdits } from './pending-edits'
 import { catalogEntryFor, resolveListedFace } from './font-catalog'
 import { fontMatchKey, type FontResource } from './font-matching'
 import { initializeKernelModule } from './kernel/module'
+import { invalidateDesktopHostFontCache, isStaleDesktopFontError, listAllDesktopFonts } from './kernel/host-font-resolver'
 import { font_faces_json } from './generated/design-kernel/design_kernel'
 
 type BrowserFont = { family: string; style: string; postscriptName: string; blob(): Promise<Blob> }
@@ -70,10 +71,24 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
   const session = useSyncExternalStore(editor.subscribe, () => editor.sessionGeneration)
   useEffect(() => { owner.invalidate(); setBusy(false) }, [owner, editor, targetsKey, session])
   const available = !!native || typeof window !== 'undefined' && !!queryFonts()
-  const list = async (): Promise<{ fonts: SystemFont[]; notice: string; noticeEnglish: string }> => {
+  const list = async (
+    request?: { isCurrent(): boolean },
+    options?: { fresh?: boolean },
+  ): Promise<{ fonts: SystemFont[]; notice: string; noticeEnglish: string }> => {
     if (native) {
-      const result = await native.list()
+      const result = await listAllDesktopFonts(native, {
+        fresh: options?.fresh,
+        onProgress: (found) => {
+          if (!request || request.isCurrent()) {
+            setMessage({
+              zh: `正在读取本机字体…已发现 ${found.length} 款`,
+              en: `Reading local fonts… ${found.length} found`,
+            })
+          }
+        },
+      })
       if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+      if (result.complete === false) throw new Error('字体扫描耗时过长，请重新刷新本机字体')
       const noticeParts: string[] = []
       const noticeEnglishParts: string[] = []
       if (result.truncated) {
@@ -100,16 +115,20 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
     if (font.browserFont) return browserFontResource(font.browserFont)
     if (!native) throw new Error('本机字体访问已不可用')
     const result = await native.read({ id: font.id })
-    if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+    if (result.status !== 'ok') {
+      if (isStaleDesktopFontError(result)) invalidateDesktopHostFontCache(native)
+      throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+    }
     if (result.data.length > Math.ceil(20 * 1024 * 1024 / 3) * 4) throw new Error('字体资源超过 20 MiB')
     return nativeFontResource(result)
   }
-  const load = async () => {
+  const load = async (fresh = false) => {
     if (!commitPendingEdits(editor)) return
     setOpen(true); setBusy(true); setMessage('正在读取本机字体…')
+    if (fresh && native) invalidateDesktopHostFontCache(native)
     const request = owner.begin(editor)
     try {
-      const result = await importStep(request, list)
+      const result = await importStep(request, () => list(request, { fresh }))
       setFonts(result.fonts); setPageIndex(0)
       setMessage({ zh: `${result.fonts.length} 个字体${result.notice ? `；${result.notice}` : ''}`, en: `${result.fonts.length} fonts${result.noticeEnglish ? `; ${result.noticeEnglish}` : ''}` })
     } catch (e) { if (request.isCurrent()) setMessage(fontAccessStatus(e)) }
@@ -132,7 +151,7 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
     if (!commitPendingEdits(editor)) return
     const request = owner.begin(editor); setBusy(true); setMessage('正在匹配原字体…')
     try {
-      const { fonts } = await importStep(request, list)
+      const { fonts } = await importStep(request, () => list(request))
       const requests = unmatchedEditableSourceFontRequests(editor.state.doc)
       const matched = new Map<string, { id: string; resource: FontResource }>(), missing: string[] = []
       const loaded = new Map<string, { id: string; resource: FontResource }>(), faces = new Map<string, { id: string; resource: FontResource }>()

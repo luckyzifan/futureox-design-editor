@@ -1,6 +1,6 @@
 import { expect,test } from 'vitest'
 import { deflateSync, inflateSync } from 'node:zlib'
-import { ResidentDocumentEncoder, sameDocumentText, type CodecDelta } from './resident-document-encoder'
+import { ResidentDocumentEncoder, hasMaterializedDocumentJson, sameDocumentText, type CodecDelta } from './resident-document-encoder'
 import { blank,node } from './model'
 import { applyDocumentPatch } from './document-patch'
 // @ts-expect-error The actual desktop codec is an ESM host module.
@@ -82,4 +82,21 @@ test('compares exact snapshot text across chunk boundaries and plain saved basel
   await expect(sameDocumentText(chunked, { json })).resolves.toBe(true)
   await expect(sameDocumentText(chunked, { json, chunks: [text, '🧪a'] })).resolves.toBe(true)
   await expect(sameDocumentText(chunked, { json: text + '🧪b' })).resolves.toBe(false)
+})
+
+test('retainedTextBytes reads lazy deflated receipt size without inflating JSON (#2686)', async () => {
+  const codec = new ResidentDocumentCodec(2 ** 20)
+  const doc = { ...blank('lazy-deflate'), name: '压缩文档'.repeat(1000) }
+  let compressedBytes = 0
+  const encoder = new ResidentDocumentEncoder(async request => {
+    const { owner, sequence, json } = codec.encode(request)
+    const deflated = new Uint8Array(deflateSync(json))
+    compressedBytes = deflated.byteLength
+    return { owner, sequence, documentDeflate: deflated }
+  })
+  const text = await encoder.encodeText(doc)
+  expect(hasMaterializedDocumentJson(text)).toBe(false)
+  expect(encoder.retainedTextBytes()).toBe(compressedBytes)
+  // Reading memory metrics must NOT synchronously inflate the deflated buffer
+  expect(hasMaterializedDocumentJson(text)).toBe(false)
 })

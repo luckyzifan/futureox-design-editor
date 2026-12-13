@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
-import { APP_URL, CSP, isAppResource, record, resourcePath, MAX_DOCUMENT_BYTES } from './security.mjs'
+import { APP_URL, CSP, isAppResource, normalizeSafeExternalUrl, record, resourcePath, MAX_DOCUMENT_BYTES } from './security.mjs'
 
 const previewUrl = new URL('prototype.html', APP_URL).href
 const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 512
@@ -37,7 +37,7 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWindow, isSketch, root, preload, mime }) {
+export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, getWindow, isSketch, root, preload, mime }) {
   let active, partition
   function configureSession() {
     if (partition) return partition
@@ -98,9 +98,9 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
     return { locale, frameOrder:state.frameOrder ?? 'ltr', revision: current, start, page, selection, follow, floating,
       playbackRequest: state.playbackRequest, ...(last !== current ? { snapshot: state.snapshot } : {}) }
   })
-  ipcMain.handle('design-prototype:action', (event, value) => {
+  ipcMain.handle('design-prototype:action', async (event, value) => {
     const state = source(event)
-    record(value, ['kind', 'enabled', 'id', 'revision', 'page'])
+    record(value, ['kind', 'enabled', 'id', 'revision', 'page', 'url'])
     if (value.kind === 'follow' || value.kind === 'floating') {
       if (typeof value.enabled !== 'boolean') throw new Error('Invalid prototype preference')
       if (value.kind === 'floating') state.child.setAlwaysOnTop(value.enabled)
@@ -115,6 +115,11 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
       if (value.revision !== state.revision || !identifier(value.id)) return
       ownerEvent(state, { kind: 'reveal', id: value.id, revision: state.revision })
       state.parent.show()
+    } else if (value.kind === 'open-external-link') {
+      const safe = normalizeSafeExternalUrl(value.url)
+      if (!safe) throw Object.assign(new Error('Unsupported external URL'), { code: 'INVALID_EXTERNAL_URL' })
+      if (!shell?.openExternal) throw new Error('External link handler unavailable')
+      await shell.openExternal(safe)
     } else if (value.kind === 'close') close(state.owner)
     else throw new Error('Unknown prototype action')
   })

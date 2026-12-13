@@ -1,4 +1,4 @@
-import type { DesktopBridge, DesktopFont, DesktopFontData } from '../desktop'
+import type { DesktopBridge, DesktopFont, DesktopFontData, DesktopFontListing, DesktopResult } from '../desktop'
 import type { DesignDocument } from '../model'
 
 export type HostFontSource = (
@@ -185,8 +185,85 @@ type IndexedCatalog = {
   latinFallback?: DesktopFont
   cjkFallback?: DesktopFont
 }
+const MAX_FONT_LIST_PAGES = 64
+const STALE_FONT_ERROR_CODES = new Set(['FONT_CHANGED', 'FONT_NOT_FOUND'])
 const listedFontsCache = new WeakMap<FontBridge, Promise<readonly DesktopFont[]>>()
 const indexedCatalogCache = new WeakMap<readonly DesktopFont[], IndexedCatalog>()
+const invalidationListeners = new Set<(bridge?: FontBridge) => void>()
+
+export function isStaleDesktopFontError(result: DesktopResult<unknown> | undefined): boolean {
+  return !!result && result.status === 'error' && STALE_FONT_ERROR_CODES.has(result.code)
+}
+
+export function onDesktopFontCatalogInvalidated(
+  listener: (bridge?: FontBridge) => void,
+): () => void {
+  invalidationListeners.add(listener)
+  return () => {
+    invalidationListeners.delete(listener)
+  }
+}
+
+export function invalidateDesktopHostFontCache(bridge?: FontBridge): void {
+  if (bridge) listedFontsCache.delete(bridge)
+  for (const listener of invalidationListeners) listener(bridge)
+}
+
+export function mergePagedDesktopFonts(
+  previous: readonly DesktopFont[],
+  next: readonly DesktopFont[],
+): DesktopFont[] {
+  if (previous.length === 0) return next.slice()
+  const nextIds = new Set<string>()
+  for (const font of next) nextIds.add(font.id)
+  // Real Rust backend returns cumulative pages (and sorts the final page).
+  // Preserve that exact order when every previous font is already present.
+  let cumulative = true
+  for (const font of previous) {
+    if (!nextIds.has(font.id)) {
+      cumulative = false
+      break
+    }
+  }
+  if (cumulative) return next.slice()
+  // Delta-paged mocks emit only new fonts per page: combine without duplicates.
+  const merged = new Map<string, DesktopFont>()
+  for (const font of previous) merged.set(font.id, font)
+  for (const font of next) merged.set(font.id, font)
+  return [...merged.values()]
+}
+
+export async function listAllDesktopFonts(
+  bridge: FontBridge,
+  options?: {
+    fresh?: boolean
+    maxPages?: number
+    onProgress?: (fonts: readonly DesktopFont[]) => void
+    runStep?: <T>(work: () => Promise<T>) => Promise<T>
+  },
+): Promise<DesktopResult<DesktopFontListing>> {
+  const step = options?.runStep ?? (<T,>(work: () => Promise<T>) => work())
+  const maxPages = options?.maxPages ?? MAX_FONT_LIST_PAGES
+  let result = await step(() =>
+    options?.fresh && bridge.refresh ? bridge.refresh() : bridge.list(),
+  )
+  if (result.status !== 'ok') return result
+  let fonts = Array.isArray(result.fonts) ? result.fonts.slice() : []
+  let pages = 0
+  while (result.complete === false && pages < maxPages) {
+    pages++
+    options?.onProgress?.(fonts)
+    result = await step(() => bridge.list())
+    if (result.status !== 'ok') return result
+    if (Array.isArray(result.fonts)) {
+      fonts = mergePagedDesktopFonts(fonts, result.fonts)
+    }
+  }
+  return {
+    ...result,
+    fonts,
+  }
+}
 
 function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
   let cached = indexedCatalogCache.get(catalog)
@@ -232,20 +309,30 @@ function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
   return cached
 }
 
-function listDesktopFontsOnce(bridge: FontBridge): Promise<readonly DesktopFont[]> {
+function listDesktopFontsOnce(
+  bridge: FontBridge,
+  fresh = false,
+): Promise<readonly DesktopFont[]> {
+  if (fresh) listedFontsCache.delete(bridge)
   let pending = listedFontsCache.get(bridge)
   if (!pending) {
-    pending = bridge.list().then(
-      result => {
-        if (result.status === 'ok' && Array.isArray(result.fonts)) return result.fonts
-        listedFontsCache.delete(bridge)
+    const requestPromise = listAllDesktopFonts(bridge, { fresh }).then(
+      (result) => {
+        if (result.status === 'ok' && Array.isArray(result.fonts)) {
+          if (result.complete === false) {
+            if (listedFontsCache.get(bridge) === requestPromise) listedFontsCache.delete(bridge)
+          }
+          return result.fonts
+        }
+        if (listedFontsCache.get(bridge) === requestPromise) listedFontsCache.delete(bridge)
         return []
       },
       () => {
-        listedFontsCache.delete(bridge)
+        if (listedFontsCache.get(bridge) === requestPromise) listedFontsCache.delete(bridge)
         return []
       },
     )
+    pending = requestPromise
     listedFontsCache.set(bridge, pending)
   }
   return pending
@@ -275,13 +362,8 @@ async function readFontsConcurrent(
 /** Build a `HostFontSource` backed by `DesktopBridge.fonts` (`list` + `read`)
  * for WASM lanes running without native `design-prepare`. */
 export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource {
-  return async (documentJson: string, document?: DesignDocument) => {
-    const names = extractSketchSourceFontNames(document ?? documentJson)
-    if (!names.length) return '[]'
-    const catalog = await listDesktopFontsOnce(bridge)
-    if (!catalog.length) return '[]'
+  const selectIdsFromCatalog = (names: readonly string[], catalog: readonly DesktopFont[]) => {
     const indexed = indexDesktopFonts(catalog)
-
     const selectedIds: string[] = []
     const seenIds = new Set<string>()
     const fallbackIds = new Set<string>()
@@ -316,10 +398,30 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
         selectedIds.push(fallback.id)
       }
     }
+    return { selectedIds, fallbackIds }
+  }
 
+  return async (documentJson: string, document?: DesignDocument) => {
+    const names = extractSketchSourceFontNames(document ?? documentJson)
+    if (!names.length) return '[]'
+    let catalog = await listDesktopFontsOnce(bridge)
+    if (!catalog.length) return '[]'
+    let { selectedIds, fallbackIds } = selectIdsFromCatalog(names, catalog)
     if (!selectedIds.length) return '[]'
 
-    const replies = await readFontsConcurrent(bridge, selectedIds, 4)
+    let replies = await readFontsConcurrent(bridge, selectedIds, 4)
+    if (replies.some((reply) => isStaleDesktopFontError(reply))) {
+      invalidateDesktopHostFontCache(bridge)
+      catalog = await listDesktopFontsOnce(bridge, true)
+      if (!catalog.length) return '[]'
+      ;({ selectedIds, fallbackIds } = selectIdsFromCatalog(names, catalog))
+      if (!selectedIds.length) return '[]'
+      replies = await readFontsConcurrent(bridge, selectedIds, 4)
+      if (replies.some((reply) => isStaleDesktopFontError(reply))) {
+        invalidateDesktopHostFontCache(bridge)
+      }
+    }
+
     const items: Array<{
       family: string
       postscript?: string

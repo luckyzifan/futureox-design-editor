@@ -31,7 +31,18 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
         nodes[id] = { ...frame, clip: true }
         if (offset.x || offset.y) {
           // Keep solved child positions including fixed items during playback.
+          // Normalize non-text Hug sizing to Fixed so the projected document stays valid.
           delete nodes[id].layout
+          if (nodes[id].kind !== 'text' && nodes[id].sizing) {
+            const { width, height } = nodes[id].sizing
+            if (width === 'hug' || height === 'hug') {
+              nodes[id].sizing = {
+                ...nodes[id].sizing,
+                width: width === 'hug' ? 'fixed' : width,
+                height: height === 'hug' ? 'fixed' : height,
+              }
+            }
+          }
           for (const child of frame.children) {
             const layer = nodes[child]
             if (!layer.fixedToViewport) nodes[child] = {

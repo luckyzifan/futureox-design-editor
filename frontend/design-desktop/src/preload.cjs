@@ -295,6 +295,7 @@ contextBridge.exposeInMainWorld(
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     rendererReady: () => invoke('renderer-ready'),
+    openExternalLink: (value) => invoke('open-external-link', value),
     performTextCommand: (value) => invoke('text-command', value),
     fonts: Object.freeze({ list: (value) => invoke('fonts-list', value), refresh: () => invoke('fonts-refresh'), read: (value) => invoke('fonts-read', value) }),
     workspaceRoot: Object.freeze({

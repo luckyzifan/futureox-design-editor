@@ -32,4 +32,5 @@ export type PrototypeWindowBridge = {
   floating(enabled: boolean): Promise<void>
   flag(id: string, page: string, revision: number, enabled: boolean): Promise<void>
   reveal(id: string, revision: number): Promise<void>
+  openExternalLink?(url: string): Promise<void>
 }

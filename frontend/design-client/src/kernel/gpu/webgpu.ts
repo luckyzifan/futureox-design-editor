@@ -4225,11 +4225,12 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     }
     let buffer: GPUBuffer | undefined, output: Texture | undefined
-    // Pooled staging leases that still need a release on an early throw.
+    let timingRead: GPUBuffer | undefined, timingResolve: GPUBuffer | undefined
+    // Pooled staging leases and temporary finish resources that must be retired
+    // on every early throw or rejection path.
     let readbackLease: ReadbackStagingLease | undefined, timingLease: ReadbackStagingLease | undefined
     let readbackLeaseSettled = false, timingLeaseSettled = false
-    // A fence/validation throw before the map blocks must still retire the
-    // staging leases (destroyed, never pooled) instead of leaking them.
+    let outputDestroyed = false, timingResolveDestroyed = false
     const releasePendingStaging = () => {
       if (readbackLease && !readbackLeaseSettled) {
         this.readbackStaging.release(readbackLease, false)
@@ -4239,9 +4240,22 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.readbackStaging.release(timingLease, false)
         timingLeaseSettled = true
       }
+      if (timingResolve && !timingResolveDestroyed) {
+        timingResolve.destroy()
+        timingResolveDestroyed = true
+      }
+      if (output && !outputDestroyed) {
+        this.destroy(output)
+        outputDestroyed = true
+      }
     }
     const bpp = formatBytesPerPixel(this.layerFormat)
     const stride = Math.ceil((width * bpp) / 256) * 256
+    let rgba: Uint8Array | undefined,
+      linear: Float32Array | undefined,
+      straightRgba: Uint8Array | undefined
+    let queuedPose = false
+    try {
     if (readback) {
       output = this.create(width, height)
       const copy = parameters(outputRect || { x: 0, y: 0, w: width, h: height }, r)
@@ -4261,7 +4275,6 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // target and the MAP_READ staging buffer coexist at this peak. Pure
     // bookkeeping — no allocation or command changes.
     this.finishTransientBytes = Math.max(this.finishTransientBytes, finishTransient)
-    let timingRead: GPUBuffer | undefined, timingResolve: GPUBuffer | undefined
     if (this.timingQueries && this.timingRows.length) {
       const size = this.timingRows.length * 16
       timingResolve = this.device.createBuffer({ size, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
@@ -4281,7 +4294,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // that queue. The atomic display waits for completion before transfer.
     // Clipped motion uses the same bounded completion rule. Keep the periodic
     // fence and all scratch, readback and transfer fences.
-    const queuedPose = (this.queuedNativeInteractionPresentation || this.queuedInteractionPresentation) &&
+    queuedPose = (this.queuedNativeInteractionPresentation || this.queuedInteractionPresentation) &&
       !!captured && !transfer && !preview &&
       !samples && !this.linearCapture && !this.transientTargets.length && !this.transient.length && !this.transientBytes
     // Keep the existing interaction/periodic backpressure. Only per-tile waits
@@ -4383,12 +4396,12 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       } finally {
         this.readbackStaging.release(timingLease!, unmapped)
         timingLeaseSettled = true
-        timingResolve?.destroy()
+        if (timingResolve && !timingResolveDestroyed) {
+          timingResolve.destroy()
+          timingResolveDestroyed = true
+        }
       }
     }
-    let rgba: Uint8Array | undefined,
-      linear: Float32Array | undefined,
-      straightRgba: Uint8Array | undefined
     if (buffer) {
       let unmapped = false
       try {
@@ -4407,7 +4420,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.readbackStaging.release(readbackLease!, unmapped)
         readbackLeaseSettled = true
       }
-      if (output) this.destroy(output)
+      if (output && !outputDestroyed) {
+        this.destroy(output)
+        outputDestroyed = true
+      }
+    }
+    } finally {
+      releasePendingStaging()
     }
     for (const t of this.transientTargets) this.destroy(t)
     this.transientTargets = []

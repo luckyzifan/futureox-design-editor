@@ -569,16 +569,15 @@ impl Paint {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let validate = |payload: &str, valid: fn(&[u8]) -> bool| {
             const MAX_BYTES: usize = 8 * 1024 * 1024;
-            let padding = if payload.ends_with("==") {
-                2
-            } else if payload.ends_with('=') {
-                1
-            } else {
-                0
+            if payload.len() < 12 || payload.len() > MAX_BYTES.div_ceil(3) * 4 {
+                return false;
+            }
+            let Some(decoded_len) =
+                futureox_design_native_accel::canonical_base64_decoded_len(payload.as_bytes())
+            else {
+                return false;
             };
-            payload.len() <= MAX_BYTES.div_ceil(3) * 4
-                && payload.len().is_multiple_of(4)
-                && (payload.len() / 4 * 3).saturating_sub(padding) <= MAX_BYTES
+            decoded_len <= MAX_BYTES
                 && payload
                     .get(..12)
                     .and_then(|header| STANDARD.decode(header).ok())
@@ -3267,5 +3266,43 @@ mod storage_layout_tests {
         let points = &flat[0].points;
         assert!(points.iter().any(|point| point.x < 8. && point.y < 8.));
         assert!(points.iter().all(|point| point.x > 1. || point.y > 1.));
+    }
+
+    #[test]
+    fn validate_video_fill_checks_full_canonical_base64_payload() {
+        let make_paint = |video: &str| -> Paint {
+            serde_json::from_value(serde_json::json!({
+                "id": "p1",
+                "kind": "image",
+                "color": "#000000",
+                "opacity": 1.0,
+                "visible": true,
+                "blend": "normal",
+                "stops": [],
+                "angle": 0.0,
+                "image": "data:image/png;base64,iVBORw0KGgo=",
+                "video": video,
+                "fit": "cover"
+            }))
+            .unwrap()
+        };
+        // Valid MP4 header + valid canonical base64 body
+        assert!(
+            make_paint("data:video/mp4;base64,AAAAGGZ0eXBpc29tAAAA")
+                .validate_video_fill(34)
+                .is_ok()
+        );
+        // Valid 12-char header followed by corrupt base64 characters must fail closed
+        assert!(
+            make_paint("data:video/mp4;base64,AAAAGGZ0eXBp!!!!")
+                .validate_video_fill(34)
+                .is_err()
+        );
+        // Non-canonical trailing padding bits before '==' must fail closed
+        assert!(
+            make_paint("data:video/mp4;base64,AAAAGGZ0eXBpAB==")
+                .validate_video_fill(34)
+                .is_err()
+        );
     }
 }

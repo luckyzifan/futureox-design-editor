@@ -662,15 +662,19 @@ fn dispatch(
             // Additive chunked enumeration: `{}` resumes (or starts) a bounded
             // scan and reports the accumulated page plus `complete`. `fresh`
             // restarts from the first root for an explicit refresh action.
+            // Passing `scanId` binds continuation to that specific scan session.
             #[derive(Deserialize, Default)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct ListFonts {
                 fresh: Option<bool>,
+                scan_id: Option<String>,
             }
             let request = parse_params::<ListFonts>(params)?;
-            output(backend
-                .fonts
-                .list_page(request.fresh.unwrap_or(false), cancel)?)
+            output(backend.fonts.list_page(
+                request.fresh.unwrap_or(false),
+                request.scan_id.as_deref(),
+                cancel,
+            )?)
         }
         "fonts.read" => {
             #[derive(Deserialize)]

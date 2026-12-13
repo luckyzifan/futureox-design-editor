@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { decodeNativeRenderPixels, nativeRenderFailure } from './native-render-session'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 describe('native render pixel protocol', () => {
  it('preserves every byte for legacy and explicit raw pixels', () => {
   const raw = Uint8Array.from({length:256},(_,i)=>i)
@@ -24,6 +29,29 @@ describe('native render pixel protocol', () => {
    {width:2,height:1,rgba:raw,encoding:'rgba8'},
    {width:0,height:1,rgba:raw,encoding:'rgba8'},
    {width:1.5,height:1,rgba:raw,encoding:'rgba8'},
-  ]) expect(()=>decodeNativeRenderPixels(frame as never)).toThrow()
+   ]) expect(()=>decodeNativeRenderPixels(frame as never)).toThrow()
+  })
+  it('never auto-runs native render probe or logs at module import (Rule 4 / #2664)', async () => {
+   const load = vi.fn(async () => ({ ok: true as const }))
+   const frame = vi.fn(async () => ({ ok: true as const, width: 1, height: 1, rgba: new Uint8Array(4), encoding: 'rgba8' as const, stats: {} }))
+   const stats = vi.fn(async () => ({ ok: true as const, stats: {} }))
+   const stubWindow: Record<string, unknown> = {
+    coreDesktop: { version: 1, nativeRender: { load, frame, stats } },
+   }
+   vi.stubGlobal('window', stubWindow)
+   const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
+   const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+   vi.resetModules()
+   await import('../desktop')
+   const mod = await import('./native-render-session')
+   await new Promise(resolve => setTimeout(resolve, 10))
+   expect(load).not.toHaveBeenCalled()
+   expect(frame).not.toHaveBeenCalled()
+   expect(infoSpy).not.toHaveBeenCalled()
+   expect(warnSpy).not.toHaveBeenCalled()
+   expect(stubWindow.__nativeRenderProbe).toBeUndefined()
+   mod.installNativeRenderProbe()
+   expect(typeof stubWindow.__nativeRenderProbe).toBe('function')
+   expect(load).not.toHaveBeenCalled()
+  })
  })
-})

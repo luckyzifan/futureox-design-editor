@@ -27,16 +27,34 @@ function writeSourceFloats(raw:Uint8Array,out:Float32Array,offset:number,lut:Flo
  }
 }
 
+// Server enforces POST body <= 65,544 bytes = (2 + 16384) * 4 uint32s.
+const MAX_SOURCE_INDEX_WORDS = 16384
+const MAX_SOURCE_GRID_COLS = MAX_SOURCE_INDEX_WORDS - 1
+const MAX_SOURCE_PAIR_CELLS = MAX_SOURCE_INDEX_WORDS / 2
+
 export function readSourceGrid(uri:string,xs:number[],ys:number[],lut:Float32Array){
  const width=xs.length,height=ys.length,out=new Float32Array(width*height*4)
- // Bound each local response independently of the source image and view.
- const rows=Math.max(1,Math.floor(524288/width))
- for(let y=0;y<height;y+=rows){
-  const band=ys.slice(y,y+rows),payload=new Uint32Array(2+width+band.length)
-  payload.set([width,band.length]);payload.set(xs,2);payload.set(band,2+width)
-  const xhr=new XMLHttpRequest();xhr.open('POST',uri,false);xhr.responseType='arraybuffer';xhr.send(payload)
-  if(xhr.status!==200||!(xhr.response instanceof ArrayBuffer)||xhr.response.byteLength!==width*band.length*4)throw Error('无法读取原图采样区域')
-  writeSourceFloats(new Uint8Array(xhr.response),out,y*width*4,lut)
+ // Bound both the local pixel response (<= 524,288 pixels) and the POST index
+ // payload ((2 + colBand.length + rowBand.length) * 4 <= 65,544 bytes).
+ const maxCols=width<=MAX_SOURCE_GRID_COLS?width:MAX_SOURCE_PAIR_CELLS
+ for(let x=0;x<width;x+=maxCols){
+  const colBand=maxCols===width?xs:xs.slice(x,x+maxCols)
+  const colWidth=colBand.length
+  const rows=Math.max(1,Math.min(Math.floor(524288/colWidth),MAX_SOURCE_INDEX_WORDS-colWidth))
+  for(let y=0;y<height;y+=rows){
+   const band=ys.slice(y,y+rows),payload=new Uint32Array(2+colWidth+band.length)
+   payload.set([colWidth,band.length]);payload.set(colBand,2);payload.set(band,2+colWidth)
+   const xhr=new XMLHttpRequest();xhr.open('POST',uri,false);xhr.responseType='arraybuffer';xhr.send(payload)
+   if(xhr.status!==200||!(xhr.response instanceof ArrayBuffer)||xhr.response.byteLength!==colWidth*band.length*4)throw Error('无法读取原图采样区域')
+   const raw=new Uint8Array(xhr.response)
+   if(colWidth===width){
+    writeSourceFloats(raw,out,y*width*4,lut)
+   }else{
+    for(let r=0;r<band.length;r++){
+     writeSourceFloats(raw.subarray(r*colWidth*4,(r+1)*colWidth*4),out,((y+r)*width+x)*4,lut)
+    }
+   }
+  }
  }
  return out
 }
@@ -139,20 +157,26 @@ function readDenseTaps(uri:string,field:Float32Array,b:Rect,iw:number,ih:number,
  const strips=spanStrips(field,b,iw,ih)
  const read:DenseSourceRead={mode:strips?'span':'pairs',requests:0,sourceBytes:0,residentBytes:0,inFlightBytes:0}
  const pairs=(left:number,top:number,width:number,height:number)=>{
-  const bandRows=Math.max(1,Math.floor(8192/width))
-  for(let y=top;y<top+height;y+=bandRows){
-   const h=Math.min(bandRows,top+height-y),data=new Uint32Array(2+width*h*2);data.set([width,h])
-   for(let row=0;row<h;row++)for(let col=0;col<width;col++){
-    const i=row*width+col,index=(y+row)*b.w+left+col,cell=cellAt(field,index,iw,ih)
-    if(!cell)continue
-    data[2+i*2]=cell[0];data[3+i*2]=cell[1]
-    field[index*4]=2*(left+col);field[index*4+1]=2*(y+row)
-   }
-   const xhr=new XMLHttpRequest();xhr.open('POST',uri+'&pairs=1',false);xhr.responseType='arraybuffer';xhr.send(data)
-   if(xhr.status!==200||!(xhr.response instanceof ArrayBuffer)||xhr.response.byteLength!==width*h*16)throw Error('无法读取旋转图片的原始采样区域')
-   const raw=new Uint8Array(xhr.response);noteRead(read,raw.byteLength)
-   for(let row=0;row<2*h;row++)for(let col=0;col<2*width;col++){
-    tap((y*2+row)*b.w*2+left*2+col,raw,(row*width*2+col)*4)
+  // Bound POST pair payload to (2 + w * h * 2) * 4 <= 65,544 bytes (w * h <= 8192),
+  // splitting wide spans horizontally when width > 8192.
+  for(let xOff=0;xOff<width;xOff+=MAX_SOURCE_PAIR_CELLS){
+   const w=Math.min(MAX_SOURCE_PAIR_CELLS,width-xOff)
+   const xLeft=left+xOff
+   const bandRows=Math.max(1,Math.floor(MAX_SOURCE_PAIR_CELLS/w))
+   for(let y=top;y<top+height;y+=bandRows){
+    const h=Math.min(bandRows,top+height-y),data=new Uint32Array(2+w*h*2);data.set([w,h])
+    for(let row=0;row<h;row++)for(let col=0;col<w;col++){
+     const i=row*w+col,index=(y+row)*b.w+xLeft+col,cell=cellAt(field,index,iw,ih)
+     if(!cell)continue
+     data[2+i*2]=cell[0];data[3+i*2]=cell[1]
+     field[index*4]=2*(xLeft+col);field[index*4+1]=2*(y+row)
+    }
+    const xhr=new XMLHttpRequest();xhr.open('POST',uri+'&pairs=1',false);xhr.responseType='arraybuffer';xhr.send(data)
+    if(xhr.status!==200||!(xhr.response instanceof ArrayBuffer)||xhr.response.byteLength!==w*h*16)throw Error('无法读取旋转图片的原始采样区域')
+    const raw=new Uint8Array(xhr.response);noteRead(read,raw.byteLength)
+    for(let row=0;row<2*h;row++)for(let col=0;col<2*w;col++){
+     tap((y*2+row)*b.w*2+xLeft*2+col,raw,(row*w*2+col)*4)
+    }
    }
   }
  }

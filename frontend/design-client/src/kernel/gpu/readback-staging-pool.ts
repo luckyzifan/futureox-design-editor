@@ -11,7 +11,7 @@ export interface ReadbackStagingLease {
   readonly buffer: GPUBuffer
   readonly bytes: number
 }
-type LeaseRecord = ReadbackStagingLease & { epoch: number; released: boolean }
+type LeaseRecord = ReadbackStagingLease & { epoch: number; released: boolean; destroyedByPool?: boolean }
 
 export class ReadbackStagingPool {
   private idle = new Map<number, GPUBuffer[]>()
@@ -54,7 +54,12 @@ export class ReadbackStagingPool {
    * read); reusable=true returns it to the bounded idle pool. */
   release(lease: ReadbackStagingLease, reusable: boolean) {
     const record = lease as LeaseRecord
-    if (record.released || !this.leased.delete(record)) throw new Error('readback staging lease released twice')
+    if (record.released) throw new Error('readback staging lease released twice')
+    if (record.destroyedByPool) {
+      record.released = true
+      return
+    }
+    if (!this.leased.delete(record)) throw new Error('readback staging lease released twice')
     record.released = true
     if (!reusable || !this.enabled || record.epoch !== this.epoch) {
       lease.buffer.destroy()
@@ -76,14 +81,20 @@ export class ReadbackStagingPool {
     this.idleBuffers++
     this.idleBytes += lease.bytes
   }
-  /** Device loss / driver teardown: destroy idle staging and refuse to repool
-   * leases acquired before this generation. Later acquires pool normally. */
+  /** Device loss / driver teardown: destroy both idle and currently leased
+   * staging buffers and refuse to repool pre-teardown leases. Later acquires
+   * pool normally. */
   destroy() {
     this.epoch++
     for (const list of this.idle.values()) for (const buffer of list) buffer.destroy()
     this.idle.clear()
     this.idleBuffers = 0
     this.idleBytes = 0
+    for (const record of this.leased) {
+      record.destroyedByPool = true
+      record.buffer.destroy()
+    }
+    this.leased.clear()
   }
   private track(buffer: GPUBuffer, bytes: number): LeaseRecord {
     const record: LeaseRecord = { buffer, bytes, epoch: this.epoch, released: false }

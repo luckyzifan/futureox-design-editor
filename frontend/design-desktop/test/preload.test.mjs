@@ -65,6 +65,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setFigmaKeyboardLayout',
       'setFigmaPropertyLabels',
       'rendererReady',
+      'openExternalLink',
       'workspace',
       'workspaceRoot',
       'source',
@@ -489,6 +490,7 @@ test('workspace, font and clipboard APIs are frozen fixed-method bridges', async
   await api.clipboard.write({ text: 'hello' }); assert.deepEqual(calls.at(-1), ['design-desktop:clipboard-write', {text:'hello'}])
   await api.fonts.list(); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-list', undefined])
   await api.fonts.refresh(); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-refresh', undefined])
+  await api.openExternalLink({ url: 'https://example.com' }); assert.deepEqual(calls.at(-1), ['design-desktop:open-external-link', { url: 'https://example.com' }])
   await api.fonts.read({id:'font'}); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-read', {id:'font'}])
   await api.workspace.reveal('/tmp/secret')
   assert.deepEqual(calls.at(-1), ['design-desktop:workspace-reveal', undefined])

@@ -10,16 +10,34 @@ function container(bytes: Uint8Array) {
   return undefined
 }
 
+const BASE64_BODY_RE = /^[A-Za-z0-9+/]+$/
+const BASE64_PAD1_VALID = new Set('AEIMQUYcgkosw048')
+const BASE64_PAD2_VALID = new Set('AQgw')
+
+function canonicalBase64DecodedLen(payload: string): number | undefined {
+  const len = payload.length
+  if (len < 4 || len % 4 !== 0) return undefined
+  let pad = 0
+  if (payload.charCodeAt(len - 1) === 0x3d) {
+    pad = payload.charCodeAt(len - 2) === 0x3d ? 2 : 1
+  }
+  const bodyLen = len - pad
+  if (bodyLen < 2 || !BASE64_BODY_RE.test(payload.slice(0, bodyLen))) return undefined
+  if (pad === 1 && !BASE64_PAD1_VALID.has(payload[len - 2])) return undefined
+  if (pad === 2 && !BASE64_PAD2_VALID.has(payload[len - 3])) return undefined
+  return (len / 4) * 3 - pad
+}
+
 export function isLocalVideoData(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const prefix = prefixes.find(prefix => value.startsWith(prefix))
   if (!prefix) return false
-  const length = value.length - prefix.length
-  if (length < 12 || length % 4 || length > Math.ceil(maxVideoBytes / 3) * 4) return false
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
-  if (length / 4 * 3 - padding > maxVideoBytes) return false
+  const payload = value.slice(prefix.length)
+  if (payload.length < 12 || payload.length > Math.ceil(maxVideoBytes / 3) * 4) return false
+  const decodedLen = canonicalBase64DecodedLen(payload)
+  if (decodedLen === undefined || decodedLen > maxVideoBytes) return false
   try {
-    const header = Uint8Array.from(atob(value.slice(prefix.length, prefix.length + 12)), char => char.charCodeAt(0))
+    const header = Uint8Array.from(atob(payload.slice(0, 12)), char => char.charCodeAt(0))
     return prefix === `data:${container(header)};base64,`
   } catch { return false }
 }

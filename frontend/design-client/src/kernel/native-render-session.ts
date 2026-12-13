@@ -73,16 +73,14 @@ const PROBE_OPTIONS: NativeRenderFrameOptions = {
 }
 
 export async function runNativeRenderProbe(): Promise<NativeRenderProbeResult> {
-  const result = await probeNativeRender(PROBE_DOCUMENT, PROBE_OPTIONS)
-  console.info('[native-render] frame', `${result.width}x${result.height}`,
-    `backend=${result.stats.backend}`, 'gpu_memory=', result.gpuMemory)
-  return result
+  return probeNativeRender(PROBE_DOCUMENT, PROBE_OPTIONS)
 }
 
-// 桌面进程内显式启用时自动跑一次探针,并把入口暴露给 dev 控制台手动调用。
-if (typeof window !== 'undefined' && nativeRenderAvailable()) {
-  ;(window as unknown as { __nativeRenderProbe?: typeof runNativeRenderProbe }).__nativeRenderProbe = runNativeRenderProbe
-  if (nativeBackendPreferred()) {
-    void runNativeRenderProbe().catch((error) => console.warn('[native-render] probe failed:', error))
+/** Explicit opt-in registration for manual dev-console probing. Never runs
+ * automatically at module load so the dummy probe document cannot clobber the
+ * singleton design-render sidecar or emit unconditional diagnostic logs. */
+export function installNativeRenderProbe(): void {
+  if (typeof window !== 'undefined' && nativeRenderAvailable()) {
+    ;(window as unknown as { __nativeRenderProbe?: typeof runNativeRenderProbe }).__nativeRenderProbe = runNativeRenderProbe
   }
 }
