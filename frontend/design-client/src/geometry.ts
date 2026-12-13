@@ -309,6 +309,23 @@ export function contours(n: DesignNode): Point[][] {
       ? []
       : [primitivePoints(n)]
 }
+/** Authored silhouette for hover chrome. Rounded rectangles, booleans and
+ * corner-styled vectors use their authored contour; plain rectangles keep the
+ * crisp pixel box because the outline renderer snaps those edges. */
+export function authoredContours(n: DesignNode): Point[][] {
+  if (n.kind === 'line') return []
+  if (n.network) return filledWalks(n.network).map(w => walkPoints(n.network!, w))
+  if (n.vectorGeometry || n.cornerStyle || n.cornerStyles) {
+    try {
+      const network = toNetwork(n)
+      return filledWalks(network).map(w => walkPoints(network, w))
+    } catch {
+      // The kernel may not be ready; the caller falls back to the box outline.
+      return []
+    }
+  }
+  return [primitivePoints(n)]
+}
 export function toNetwork(n: DesignNode): Network {
   if (n.network) return structuredClone(n.network)
   if (n.vectorGeometry) return kernelGeometryNetwork(n.vectorGeometry)

@@ -57,6 +57,39 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
 }
+/// True when the outer shadow may be knocked out by authored fill geometry
+/// instead of the rendered layer alpha. Mirrors the CPU `geometric_knockout`
+/// gate in `renderer.rs`, including its "no layer filter first" restriction.
+fn geometric_shadow(n: &GpuNode, fx: &Effect, inner: bool, silhouette_blurred: bool) -> bool {
+    geometric_shadow_gate(
+        inner,
+        &fx.kind,
+        fx.shadow_knockout,
+        fx.show_shadow_behind_node,
+        silhouette_blurred,
+        n.shadow_paint_alpha.is_some(),
+        n.fills
+            .iter()
+            .any(|paint| paint.visible && paint.opacity > 0.),
+    )
+}
+fn geometric_shadow_gate(
+    inner: bool,
+    kind: &str,
+    shadow_knockout: bool,
+    show_shadow_behind_node: Option<bool>,
+    silhouette_blurred: bool,
+    paint_alpha_recovered: bool,
+    has_visible_fill: bool,
+) -> bool {
+    !inner
+        && kind == "shadow"
+        && shadow_knockout
+        && show_shadow_behind_node == Some(false)
+        && !silhouette_blurred
+        && !paint_alpha_recovered
+        && has_visible_fill
+}
 fn has_blended_outer_shadow(n: &GpuNode) -> bool {
     if n.mask {
         return false;
@@ -410,7 +443,7 @@ pub(crate) fn render(
     // allocate residency once: float scenes may shelf-pack small levels into
     // zero-padded atlas pages (byte scenes keep standalone textures because
     // their inline-coordinate branches address textures directly).
-    let mut wanted: Vec<(String, u32)> = Vec::new();
+    let mut wanted: Vec<(String, u32, String, Option<futureox_design_kernel::image_adjust::ImageAdjust>)> = Vec::new();
     let mut seen = HashSet::new();
     for n in scene.nodes.values() {
         for p in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)) {
@@ -422,14 +455,15 @@ pub(crate) fn render(
             let dims = [base.rect.w, base.rect.h];
             c.image_dims.insert(uri, dims);
             let level = c.paint_level(n, p, dims);
-            if seen.insert((uri, level)) {
-                wanted.push((image_key(uri, level).into_owned(), level));
+            let adjust = image_adjust_tag(p.adjust.as_ref());
+            let key = image_key(uri, level, adjust.as_deref()).into_owned();
+            if seen.insert(key.clone()) {
+                wanted.push((key, level, uri.to_owned(), p.adjust));
             }
         }
     }
     drop(seen);
-    for (key, level) in &wanted {
-        let uri = key.split('#').next().unwrap_or(key);
+    for (key, level, uri, adjust) in &wanted {
         // Device-resident images skip both the decode and the CPU→GPU upload
         // on every subsequent compose (IOSurface-style asset residency).
         if let Some(resident) = c.frame.persistent_surface(key) {
@@ -437,20 +471,26 @@ pub(crate) fn render(
             continue;
         }
         let source = decoder.image_at_selected_level(uri, *level)?;
+        // Apply authored image adjustments to the decoded storage domain before
+        // upload, exactly like the hosted renderer's texture bake. The CPU
+        // adjusts premultiplied samples with the same ImageAdjust core.
+        let baked = adjust.filter(|a| !a.is_identity()).map(|a| {
+            adjusted_image_pixels(&source, &a, scene.color_management.is_some_and(|s| !s.uses_encoded_p3()))
+        });
+        let pixels: &[Pixel] = baked.as_deref().unwrap_or(source.pixels.as_slice());
         let small = source.rect.w <= ATLAS_MAX_IMAGE && source.rect.h <= ATLAS_MAX_IMAGE;
         if atlas && scene.float_compositing && small {
             continue;
         }
         if scene.float_compositing {
-            let mut bytes = Vec::with_capacity(source.pixels.len() * 16);
-            for pixel in &source.pixels {
+            let mut bytes = Vec::with_capacity(pixels.len() * 16);
+            for pixel in pixels {
                 crate::device::extend_floats(&mut bytes, &pixel.0);
             }
             let out = c.frame.upload_persistent(key, source.rect, &bytes, true)?;
             c.images.insert(key.clone(), out);
         } else {
-            let bytes: Vec<u8> = source
-                .pixels
+            let bytes: Vec<u8> = pixels
                 .iter()
                 .flat_map(|p| {
                     p.rgba8_quantized()
@@ -463,26 +503,26 @@ pub(crate) fn render(
         }
     }
     if atlas && scene.float_compositing {
-        let packable: Vec<String> = wanted
+        let packable: Vec<(String, Option<futureox_design_kernel::image_adjust::ImageAdjust>)> = wanted
             .iter()
-            .filter(|(key, _)| {
-                let uri = key.split('#').next().unwrap_or(key);
+            .filter(|(key, _, _, _)| {
+                let (uri, level) = image_key_parts(key);
                 let dims = decoder
                     .image(uri)
                     .map(|s| [s.rect.w, s.rect.h])
                     .unwrap_or([u32::MAX, u32::MAX]);
-                let level = key
-                    .rsplit('#')
-                    .next()
-                    .and_then(|l| l.parse::<u32>().ok())
-                    .unwrap_or(0);
                 let level_dims =
                     futureox_design_kernel::image_mipmap::level_dimensions(dims, level);
                 level_dims[0] <= ATLAS_MAX_IMAGE && level_dims[1] <= ATLAS_MAX_IMAGE
             })
-            .map(|(key, _)| key.clone())
+            .map(|(key, _, _, adjust)| (key.clone(), *adjust))
             .collect();
-        pack_atlas_pages(&mut c, decoder, &packable)?;
+        pack_atlas_pages(
+            &mut c,
+            decoder,
+            &packable,
+            scene.color_management.is_some_and(|s| !s.uses_encoded_p3()),
+        )?;
     }
     let color = rgb(scene, &scene.background)?;
     let checker = rgb(scene, "#eeeeee")?;
@@ -647,21 +687,22 @@ const ATLAS_PAD: u32 = 1;
 fn pack_atlas_pages(
     c: &mut Compositor<'_, '_, '_>,
     decoder: &mut Images,
-    keys: &[String],
+    keys: &[(String, Option<futureox_design_kernel::image_adjust::ImageAdjust>)],
+    linear: bool,
 ) -> Result<(), String> {
     let sources: Vec<(
         String,
+        Option<futureox_design_kernel::image_adjust::ImageAdjust>,
         std::sync::Arc<futureox_design_kernel::blend::Surface>,
     )> = keys
         .iter()
-        .map(|key| {
-            let uri = key.split('#').next().unwrap_or(key);
-            let level = key
-                .rsplit('#')
-                .next()
-                .and_then(|l| l.parse::<u32>().ok())
-                .unwrap_or(0);
-            Ok((key.clone(), decoder.image_at_selected_level(uri, level)?))
+        .map(|(key, adjust)| {
+            let (uri, level) = image_key_parts(key);
+            Ok((
+                key.clone(),
+                *adjust,
+                decoder.image_at_selected_level(uri, level)?,
+            ))
         })
         .collect::<Result<_, String>>()?;
     struct Page {
@@ -677,7 +718,7 @@ fn pack_atlas_pages(
             || (page.y + page.row_height + slot_h <= side)
     };
     let mut pages: Vec<Page> = Vec::new();
-    for (key, source) in &sources {
+    for (key, adjust, source) in &sources {
         let slot_w = source.rect.w + ATLAS_PAD * 2;
         let slot_h = source.rect.h + ATLAS_PAD * 2;
         let index = pages.iter().rposition(|p| fits(p, slot_w, slot_h));
@@ -700,10 +741,14 @@ fn pack_atlas_pages(
             page.row_height = 0;
         }
         let origin = [(page.x + ATLAS_PAD) as i32, (page.y + ATLAS_PAD) as i32];
+        let baked = adjust
+            .filter(|a| !a.is_identity())
+            .map(|a| adjusted_image_pixels(source, &a, linear));
+        let pixels: &[Pixel] = baked.as_deref().unwrap_or(source.pixels.as_slice());
         for row in 0..source.rect.h {
             let dst = ((page.y + row + ATLAS_PAD) * side + page.x + ATLAS_PAD) as usize * 4;
             for column in 0..source.rect.w {
-                let pixel = source.pixels[(row * source.rect.w + column) as usize].0;
+                let pixel = pixels[(row * source.rect.w + column) as usize].0;
                 page.buffer[dst + (column as usize) * 4..dst + (column as usize) * 4 + 4]
                     .copy_from_slice(&pixel);
             }
@@ -722,14 +767,64 @@ fn pack_atlas_pages(
     }
     Ok(())
 }
-/// Level-qualified texture key; level 0 keeps the plain URI so existing
-/// lookups stay stable when mips are disabled.
-fn image_key(uri: &str, level: u32) -> Cow<'_, str> {
-    if level == 0 {
-        Cow::Borrowed(uri)
-    } else {
-        Cow::Owned(format!("{uri}#{level}"))
+/// Level-qualified texture key; level 0 with no adjustment keeps the plain URI
+/// so existing lookups stay stable when mips and image adjustments are absent.
+fn image_key<'a>(uri: &'a str, level: u32, adjust: Option<&'a str>) -> Cow<'a, str> {
+    match (level, adjust) {
+        (0, None) => Cow::Borrowed(uri),
+        (_, None) => Cow::Owned(format!("{uri}#{level}")),
+        (level, Some(adjust)) => Cow::Owned(format!("{uri}#{level}@{adjust}")),
     }
+}
+/// Inverse of `image_key` for the residency and atlas planners.
+fn image_key_parts(key: &str) -> (&str, u32) {
+    let Some((uri, tail)) = key.split_once('#') else {
+        return (key, 0);
+    };
+    let (level, _) = tail.split_once('@').unwrap_or((tail, ""));
+    (uri, level.parse().unwrap_or(0))
+}
+/// Stable cache tag for an authored image adjustment. Identity and absent both
+/// share the unadjusted texture.
+fn image_adjust_tag(adjust: Option<&futureox_design_kernel::image_adjust::ImageAdjust>) -> Option<String> {
+    let adjust = adjust.filter(|a| !a.is_identity())?;
+    serde_json::to_string(adjust).ok()
+}
+/// Bake image adjustments into the decoded, premultiplied storage domain.
+/// `linear` selects the managed working-space core; encoded sRGB (including
+/// Display P3 without colour management) uses the sRGB bookends, matching the
+/// CPU sampler and the hosted texture bake.
+fn adjusted_image_pixels(
+    source: &futureox_design_kernel::blend::Surface,
+    adjust: &futureox_design_kernel::image_adjust::ImageAdjust,
+    linear: bool,
+) -> Vec<Pixel> {
+    source
+        .pixels
+        .iter()
+        .map(|pixel| {
+            let alpha = pixel.0[3];
+            if alpha <= 0. {
+                return *pixel;
+            }
+            let straight = [
+                pixel.0[0] / alpha,
+                pixel.0[1] / alpha,
+                pixel.0[2] / alpha,
+            ];
+            let straight = if linear {
+                adjust.apply_linear(straight)
+            } else {
+                adjust.apply_srgb(straight)
+            };
+            Pixel([
+                straight[0] * alpha,
+                straight[1] * alpha,
+                straight[2] * alpha,
+                alpha,
+            ])
+        })
+        .collect()
 }
 impl Compositor<'_, '_, '_> {
     fn paint_level(&self, n: &GpuNode, p: &GpuPaint, dims: [u32; 2]) -> u32 {
@@ -1069,6 +1164,10 @@ impl Compositor<'_, '_, '_> {
                 .count()
                 == 2;
         let mut shadow_basis = None;
+        // A layer filter replaces the shape a later shadow could knock out.
+        // The CPU keeps its authored fill contour as the geometric knockout
+        // source in that case only.
+        let mut silhouette_blurred = false;
         for fx in &n.effects {
             if !fx.visible || matches!(fx.kind.as_str(), "background-blur" | "glass") {
                 continue;
@@ -1089,9 +1188,13 @@ impl Compositor<'_, '_, '_> {
                 if next.id != layer.id { self.frame.release(&[layer]); }
                 layer = next;
             } else if matches!(fx.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur") {
+                silhouette_blurred = true;
                 let next=self.spatial_blur(layer,n,fx,false)?;
                 if next.id!=layer.id {self.frame.release(&[layer]);} layer=next;
             } else if fx.kind == "blur" {
+                if fx.blur_radius() > 0. {
+                    silhouette_blurred = true;
+                }
                 let next = if fx.gradient_blur.is_some() {
                     self.progressive_layer_blur(layer, n, fx, sc)?
                 } else {
@@ -1107,15 +1210,32 @@ impl Compositor<'_, '_, '_> {
                 let spread_key =
                     futureox_design_kernel::sketch_shadow_optics::spread_path_key(&n.id, fx);
                 let spread_path = self.scene.shadow_spread_paths.get(&spread_key);
-                let blurred = self.filtered_shadow_alpha(basis, n, fx, spread_path, sc)?;
+                // `showShadowBehindNode: false` knocks the shadow out with the
+                // authored fill geometry, not the rendered layer alpha. That
+                // keeps clipped frames, translucent fills and stroked shapes
+                // at the CPU's full-strength outer shadow.
+                let geometric = geometric_shadow(n, fx, inner, silhouette_blurred);
+                let cast = if geometric { self.mask(&n.fill, 4)? } else { basis };
+                let blurred = self.filtered_shadow_alpha(cast, n, fx, spread_path, sc)?;
                 let color = rgb(self.scene, &fx.color)?;
-                let shape = if inner || fx.shadow_knockout { basis } else { layer };
+                let shape = if geometric {
+                    cast
+                } else if inner || fx.shadow_knockout {
+                    basis
+                } else {
+                    layer
+                };
                 let offset = n.matrix.shadow_offset(fx.x, fx.y);
                 let shadow = self.frame.run(6., n.rect, &[shape, blurred], |u| {
                     u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
                     u[32] =
                         fx.opacity as f32 * self.scene.colors.get(&fx.color).map_or(1., |c| c[3]);
-                    if fx.shadow_knockout { u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.); }
+                    if geometric {
+                        // Coverage input is already the knockout silhouette.
+                        u[41] = 1.;
+                    } else if fx.shadow_knockout {
+                        u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.);
+                    }
                     u[36..40].copy_from_slice(&[
                         1.,
                         offset.x as f32,
@@ -2110,7 +2230,7 @@ impl Compositor<'_, '_, '_> {
                 &futureox_design_kernel::paint::solid_rgba8(&p.color, p.opacity as f32)?.0,
             );
         }
-        if kind == 3 && (p.adjust.is_some() || p.tile.as_ref().is_some_and(|tile| tile.is_active())) {
+        if kind == 3 && (p.adjust.as_ref().is_some_and(|a| !a.is_identity()) || p.tile.as_ref().is_some_and(|tile| tile.is_active())) {
             u[186] = 1.;
         } else if kind == 3 && p.sketch_cover_fill_footprint {
             u[186] = -1.;
@@ -2183,13 +2303,15 @@ impl Compositor<'_, '_, '_> {
             let uri = p.image.as_deref().unwrap_or("");
             let dims = self.image_dims.get(uri).copied().ok_or("Missing image")?;
             let level = self.paint_level(n, p, dims);
-            let key = image_key(uri, level);
+            let adjust = image_adjust_tag(p.adjust.as_ref());
+            let key = image_key(uri, level, adjust.as_deref());
             let image = *self.images.get(key.as_ref()).ok_or("Missing image texture")?;
             let origin = self.image_slots.get(key.as_ref()).copied().unwrap_or([0, 0]);
             atlased_image = origin != [0, 0];
             inputs.push(image);
             if self.scene.float_compositing || sample < 4 {
-                let sketch_bitmap = !self.mips && p.sketch_bitmap_sampling && p.adjust.is_none();
+                let sketch_bitmap = !self.mips && p.sketch_bitmap_sampling
+                    && p.adjust.as_ref().is_none_or(|adjust| adjust.is_identity());
                 let motion_axis = sketch_bitmap.then_some(n.sketch_motion_phase_axis).flatten();
                 let key = ImageGridKey {
                     node: n.id.clone(),
@@ -3950,6 +4072,7 @@ impl Compositor<'_, '_, '_> {
                 .count()
                 == 2;
         let mut shadow_basis = None;
+        let mut silhouette_blurred = false;
         for (effect_index, fx) in n.effects.iter().enumerate() {
             if !fx.visible
                 || fx.kind == "background-blur"
@@ -3987,6 +4110,7 @@ impl Compositor<'_, '_, '_> {
             // Filter each shadow from the shape at the start of its chain.
             // Compose the resulting shadow with the current stack of planes.
             if matches!(fx.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur") {
+                silhouette_blurred = true;
                 let resolved = self.frame.run(23., n.rect, &planes, |_| {})?;
                 let filtered=self.spatial_blur(resolved,n,fx,false)?;
                 self.frame.release(&planes);if filtered.id!=resolved.id {self.frame.release(&[resolved]);}
@@ -3997,6 +4121,7 @@ impl Compositor<'_, '_, '_> {
                     self.frame.release(old);if filtered.id!=mask.id {self.frame.release(&[mask]);}*old=vec![filtered;4];
                 }
             } else if fx.kind == "blur" {
+                silhouette_blurred = true;
                 let resolved = self.frame.run(23., n.rect, &planes, |_| {})?;
                 let blurred = if fx.gradient_blur.is_some() {
                     self.progressive_layer_blur(resolved, n, fx, sc)?
@@ -4041,7 +4166,14 @@ impl Compositor<'_, '_, '_> {
                 let inner = fx.kind == "inner-shadow";
                 let offset = n.matrix.shadow_offset(fx.x, fx.y);
                 let (dx, dy) = (offset.x, offset.y);
-                let pointwise = !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
+                let geometric = geometric_shadow(n, fx, inner, silhouette_blurred);
+                let knockout_coverage = if geometric {
+                    Some(self.mask(&n.fill, 4)?)
+                } else {
+                    None
+                };
+                let pointwise = !geometric
+                    && !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
                     && fx.radius == 0. && fx.spread == 0. && dx.fract() == 0. && dy.fract() == 0.;
                 let spread_key =
                     futureox_design_kernel::sketch_shadow_optics::spread_path_key(&n.id, fx);
@@ -4050,9 +4182,15 @@ impl Compositor<'_, '_, '_> {
                 // materialize a mean when a filter or explicit spread plan needs it.
                 let mut filtered = None;
                 if !pointwise || spread_path.is_some() || !sc.is_finite() {
-                    let resolved = self.frame.run(23., n.rect, basis, |_| {})?;
+                    let resolved = if let Some(coverage) = knockout_coverage {
+                        coverage
+                    } else {
+                        self.frame.run(23., n.rect, basis, |_| {})?
+                    };
                     let blurred = self.filtered_shadow_alpha(resolved, n, fx, spread_path, sc)?;
-                    self.release_except([resolved], &[blurred]);
+                    if knockout_coverage.is_none() {
+                        self.release_except([resolved], &[blurred]);
+                    }
                     if pointwise {
                         self.frame.release(&[blurred]);
                     } else {
@@ -4067,18 +4205,24 @@ impl Compositor<'_, '_, '_> {
                     let next = if let Some(next) = shared.get(&key) {
                         *next
                     } else {
+                        let shape_input = knockout_coverage
+                            .unwrap_or(if inner || fx.shadow_knockout { *shape } else { *plane });
                         let shadow = self.frame.run(
                             6.,
                             n.rect,
                             &[
-                                if inner || fx.shadow_knockout { *shape } else { *plane },
-                                filtered.unwrap_or(*shape),
+                                shape_input,
+                                filtered.or(knockout_coverage).unwrap_or(*shape),
                             ],
                             |u| {
                                 u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
                                 u[32] = fx.opacity as f32
                                     * self.scene.colors.get(&fx.color).map_or(1., |c| c[3]);
-                                if fx.shadow_knockout { u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.); }
+                                if geometric {
+                                    u[41] = 1.;
+                                } else if fx.shadow_knockout {
+                                    u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.);
+                                }
                                 u[36..40].copy_from_slice(&[
                                     1.,
                                     dx as f32,
@@ -4397,5 +4541,72 @@ mod solid_batch_admission_tests {
         let mut mono = [0_f32; 256];
         configure_noise_uniforms(&scene, &fx, &mut mono).unwrap();
         assert_eq!(mono[32], 0.0, "monotone still multiplies fx.color alpha");
+    }
+
+    #[test]
+    fn image_keys_separate_adjusted_textures_without_changing_plain_uris() {
+        assert_eq!(image_key("data:image/png;base64,AA", 0, None), "data:image/png;base64,AA");
+        assert_eq!(image_key("u", 2, None), "u#2");
+        assert_eq!(image_key("u", 0, Some("a")), "u#0@a");
+        assert_eq!(image_key("u", 3, Some("a")), "u#3@a");
+        assert_ne!(image_key("u", 0, Some("a")), image_key("u", 0, Some("b")));
+        assert_eq!(image_adjust_tag(None), None);
+        assert_eq!(
+            image_adjust_tag(Some(&futureox_design_kernel::image_adjust::ImageAdjust::default())),
+            None
+        );
+        let adjust = futureox_design_kernel::image_adjust::ImageAdjust {
+            exposure: 0.4,
+            ..Default::default()
+        };
+        assert_ne!(image_adjust_tag(Some(&adjust)), None);
+        for key in ["data:image/png;base64,AA", "u#2", "u#0@a", "u#3@a"] {
+            let (uri, level) = image_key_parts(key);
+            assert_eq!(image_key(uri, level, if key.contains('@') { Some("a") } else { None }), key);
+        }
+    }
+
+    #[test]
+    fn adjusted_image_pixels_match_the_cpu_srgb_core_and_keep_premultiplication() {
+        let adjust = futureox_design_kernel::image_adjust::ImageAdjust {
+            exposure: 0.8,
+            contrast: 0.3,
+            color: 0.4,
+            temperature: 0.2,
+            ..Default::default()
+        };
+        let straight = [128. / 255., 77. / 255., 51. / 255.];
+        let expected = adjust.apply_srgb(straight);
+        let mut source = futureox_design_kernel::blend::Surface::new(Rect::new(0, 0, 2, 1)).unwrap();
+        source.pixels = vec![
+            Pixel([straight[0], straight[1], straight[2], 1.]),
+            Pixel([straight[0] * 0.5, straight[1] * 0.5, straight[2] * 0.5, 0.5]),
+        ];
+        let adjusted = adjusted_image_pixels(&source, &adjust, false);
+        for (got, expected) in adjusted[0].0.iter().zip(expected.iter()) {
+            assert!((got - expected).abs() < 1e-6);
+        }
+        // Premultiplied half-alpha input round-trips through straight alpha.
+        for (got, expected) in adjusted[1].0.iter().zip(expected.iter()) {
+            assert!((got - expected * 0.5).abs() < 1e-6);
+        }
+        // Zero alpha is never unpremultiplied.
+        let mut transparent = futureox_design_kernel::blend::Surface::new(Rect::new(0, 0, 1, 1)).unwrap();
+        transparent.pixels = vec![Pixel([0., 0., 0., 0.])];
+        assert_eq!(adjusted_image_pixels(&transparent, &adjust, true), transparent.pixels);
+    }
+
+    #[test]
+    fn geometric_shadow_gate_matches_the_cpu_knockout_conditions() {
+        let ok = || geometric_shadow_gate(false, "shadow", true, Some(false), false, false, true);
+        assert!(ok());
+        assert!(!geometric_shadow_gate(true, "shadow", true, Some(false), false, false, true));
+        assert!(!geometric_shadow_gate(false, "inner-shadow", true, Some(false), false, false, true));
+        assert!(!geometric_shadow_gate(false, "shadow", false, Some(false), false, false, true));
+        assert!(!geometric_shadow_gate(false, "shadow", true, Some(true), false, false, true));
+        assert!(!geometric_shadow_gate(false, "shadow", true, None, false, false, true));
+        assert!(!geometric_shadow_gate(false, "shadow", true, Some(false), true, false, true));
+        assert!(!geometric_shadow_gate(false, "shadow", true, Some(false), false, true, true));
+        assert!(!geometric_shadow_gate(false, "shadow", true, Some(false), false, false, false));
     }
 }

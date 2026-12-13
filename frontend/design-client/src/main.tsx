@@ -6,6 +6,7 @@ import { desktopBridge } from './desktop'
 import { GpuMemoryPanel } from './GpuMemoryPanel'
 import { FrameRateHud } from './FrameRateHud'
 import { RenderProfilePanel } from './RenderProfilePanel'
+import { SharedTooltipHost } from './shared-tooltip'
 import './styles.css'
 import './chrome-polish.css'
 import './figma-editor-workspace.css'
@@ -30,5 +31,6 @@ createRoot(document.getElementById('root')!, {
     <ErrorBoundary variant="panel" label="帧节奏">
       <FrameRateHud />
     </ErrorBoundary>
+    <SharedTooltipHost />
   </>
 ) : <main>Futureox Design 桌面渲染器 · 请通过 Electron 启动。</main>)

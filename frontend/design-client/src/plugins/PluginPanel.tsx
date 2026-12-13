@@ -56,6 +56,7 @@ const copy = {
     cancel: '取消',
     cancelCommands: '取消',
     none: '未找到本机插件。放入插件文件夹后重新打开此面板。',
+    rescan: '重新扫描',
     missing: '当前编辑模式无法运行这个本机插件。',
   },
   en: {
@@ -90,6 +91,7 @@ const copy = {
     cancel: 'Cancel',
     cancelCommands: 'Cancel',
     none: 'No local plugins found. Add a plugin folder and reopen this panel.',
+    rescan: 'Rescan',
     missing: 'That local plugin is unavailable in this editor mode.',
   },
 } as const
@@ -147,6 +149,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const promptResolveRef = useRef<((result: PluginPromptResult) => void) | null>(null)
   const [codegen, setCodegen] = useState<PluginCodegenOutput[]>([])
   const [enabled, setEnabled] = useState<DeclaredPlugin[] | null>(null)
+  const [rescan, setRescan] = useState(0)
   // The panel lists the plugins this editor context can launch. Every granted
   // declaration stays in the catalog so a menu launch can still explain a
   // FigJam, Slides, or Buzz manifest.
@@ -311,7 +314,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     refresh()
     const off = desktop.plugins?.onChanged?.(refresh)
     return () => { live = false; off?.() }
-  }, [desktop, editorType, open])
+  }, [desktop, editorType, open, rescan])
 
   async function run(manifestText: string, mainSource: string, uiHtml: string, notes: string[], command?: string) {
     try {
@@ -791,7 +794,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 ))}
               </ul>
             </div>
-          ) : visible ? <div className="dialog-card"><p>{text.none}</p></div> : null}
+          ) : visible ? <div className="dialog-card plugin-empty-state">
+            <p>{text.none}</p>
+            <div className="plugin-empty-actions">
+              <button type="button" onClick={() => setRescan(value => value + 1)}>{text.rescan}</button>
+              <button type="button" disabled={running} onClick={() => void pickDesktopArchive()}>{text.archive}</button>
+            </div>
+          </div> : null}
           {warnings.map(warning => <p key={warning}>{warning}</p>)}
           {codegen.length ? <section className="dialog-card plugin-codegen" aria-label={text.codegen}>
             <h3>{text.codegen}</h3>

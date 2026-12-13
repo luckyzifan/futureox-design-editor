@@ -261,3 +261,28 @@ test('#2619 bend prefers the selected editable vector when the pointer reports n
   expect(editor.state.doc.nodes[line.id].network!.edges[0].c1).toBeDefined()
   expect(outcomes(CanvasAction.bend).at(-1)?.actionOutcome).toBe(ActionOutcome.committed)
 })
+
+test('#2743 hovering a smart gap handle previews the whole axis before dragging', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  const shapes = [node('rectangle', 20, 20, 40, 40), node('rectangle', 100, 20, 40, 40), node('rectangle', 180, 20, 40, 40)]
+  editor.change('row fixture', doc => {
+    for (const shape of shapes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  editor.select(shapes.map(shape => shape.id))
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(80, 40)
+  const handle = host.querySelector('[data-testid="smart-gap-x"]')!
+  expect(host.querySelectorAll('[data-testid="smart-gap-preview-x"]')).toHaveLength(0)
+  await act(async () => {
+    handle.dispatchEvent(new dom.window.MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body }))
+  })
+  expect(host.querySelectorAll('[data-testid="smart-gap-preview-x"]')).toHaveLength(2)
+  expect(host.querySelector('[data-testid="smart-gap-band-x"]')).toBeNull()
+  await act(async () => {
+    handle.dispatchEvent(new dom.window.MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+  })
+  expect(host.querySelectorAll('[data-testid="smart-gap-preview-x"]')).toHaveLength(0)
+})

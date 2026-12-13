@@ -13,6 +13,7 @@ import {
   type PrototypeMediaRuntime, type SketchOverlayMotion,
 } from './prototype'
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleArrowRight,
@@ -186,6 +187,66 @@ function computeVideoLocalClipPath(
     const local = apply(invLocal, p)
     return `${local.x}px ${local.y}px`
   }).join(',') + ')'
+}
+
+type SketchFrameGroups = ReturnType<typeof sketchPreviewFrames>
+
+/** Sketch's preview frame menu keeps the current page directly selectable and
+ * nests every other page under one "Other pages" disclosure. A native select
+ * cannot express that second level, so this disclosure menu owns the picker. */
+function SketchFramePicker({ picker, current, locale, className, onSelect }: {
+  picker: SketchFrameGroups
+  current: string
+  locale: 'zh-CN' | 'en'
+  className?: string
+  onSelect: (id: string) => void
+}) {
+  const root = useRef<HTMLDetailsElement>(null)
+  const en = locale === 'en'
+  const currentPage = picker.pages[0]
+  const otherPages = picker.pages.slice(1)
+  const label = en ? 'Preview frame' : '预览画框'
+  const frame = picker.pages.flatMap(group => group.frames).find(node => node.id === current)
+  const choose = (id: string) => {
+    const details = root.current
+    details?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(nested => { nested.open = false })
+    if (details) details.open = false
+    const more = details?.closest<HTMLDetailsElement>('.prototype-window-more')
+    if (more) more.open = false
+    onSelect(id)
+  }
+  const item = (node: DesignNode) => (
+    <button key={node.id} type="button" role="menuitem" data-frame-id={node.id}
+      aria-current={node.id === current ? 'true' : undefined}
+      className={node.id === current ? 'is-current' : undefined}
+      onClick={() => choose(node.id)}>{node.name || node.id}</button>
+  )
+  return <details ref={root} className={`prototype-frame-picker${className ? ` ${className}` : ''}`}
+    data-testid="prototype-frame-picker" data-current={current}>
+    <summary aria-label={label} title={label}>
+      <span>{frame?.name || current}</span><ChevronDown size={13} aria-hidden="true" />
+    </summary>
+    <div className="prototype-frame-picker-menu" role="menu" aria-label={label}>
+      {!!picker.starts.length && <div className="prototype-frame-picker-group" role="group" aria-label={en ? 'Start Points' : '起点'}>
+        <span className="prototype-frame-picker-heading">{en ? 'Start Points' : '起点'}</span>
+        {picker.starts.map(item)}
+      </div>}
+      {!!currentPage?.frames.length && <div className="prototype-frame-picker-group" role="group"
+        aria-label={en ? `Current Page · ${currentPage.page.name}` : `当前页 · ${currentPage.page.name}`}>
+        <span className="prototype-frame-picker-heading">{en ? 'Current Page' : '当前页'} · {currentPage.page.name}</span>
+        {currentPage.frames.map(item)}
+      </div>}
+      {!!otherPages.length && <details className="prototype-frame-picker-pages"
+        onPointerEnter={event => { if (event.currentTarget instanceof HTMLDetailsElement) event.currentTarget.open = true }}>
+        <summary aria-haspopup="menu">{en ? 'Other Pages' : '其他页面'}</summary>
+        {otherPages.map(group => <details key={group.page.id} className="prototype-frame-picker-page"
+          onPointerEnter={event => { if (event.currentTarget instanceof HTMLDetailsElement) event.currentTarget.open = true }}>
+          <summary>{group.page.name}</summary>
+          {group.frames.map(item)}
+        </details>)}
+      </details>}
+    </div>
+  </details>
 }
 
 export function PrototypePlayer({
@@ -1173,6 +1234,7 @@ export function PrototypePlayer({
     // is the next layer before overlays or the preview window itself.
     const disclosure = backdrop.current?.querySelector<HTMLDetailsElement>('details[open]')
     if (disclosure) {
+      disclosure.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(nested => { nested.open = false })
       disclosure.open = false
       disclosure.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
       return
@@ -2019,27 +2081,18 @@ export function PrototypePlayer({
               aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
               title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
               onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
-            {picker && <>
-              <select className="prototype-frame-select prototype-narrow-toolbar" aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
-                onChange={event => restartFrom(event.currentTarget.value)}>
-                {!!picker.starts.length && <optgroup label={locale === 'en' ? 'Start Points' : '起点'}>
-                  {picker.starts.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-                </optgroup>}
-                {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.id === editorPage ? (locale === 'en' ? `Current Page · ${page.name}` : `当前页 · ${page.name}`) : (locale === 'en' ? `Other Pages · ${page.name}` : `其他页面 · ${page.name}`)}>
-                  {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-                </optgroup>)}
-              </select>
-              {nativePreview && <button type="button" data-testid="prototype-reveal" className="prototype-narrow-toolbar"
-                aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
-                title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
-                onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16} /></button>}
-              <select className="prototype-display-select prototype-narrow-toolbar" aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
-                onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
-                <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　{formatShortcutCombo('Shift+0', shortcutPlatform())}</option>
-                <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　{formatShortcutCombo('Shift+1', shortcutPlatform())}</option>
-                <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
-              </select>
-            </>}
+            {picker && <SketchFramePicker className="prototype-narrow-toolbar" picker={picker} current={current}
+              locale={locale} onSelect={id => restartFrom(id)} />}
+            {nativePreview && <button type="button" data-testid="prototype-reveal" className="prototype-narrow-toolbar"
+              aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+              title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+              onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16} /></button>}
+            {picker && <select className="prototype-display-select prototype-narrow-toolbar" aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
+              onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
+              <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　{formatShortcutCombo('Shift+0', shortcutPlatform())}</option>
+              <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　{formatShortcutCombo('Shift+1', shortcutPlatform())}</option>
+              <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
+            </select>}
             {nativePreview && <details ref={optionsRef} className="prototype-window-settings">
               <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17} /></summary>
               <div>
@@ -2068,15 +2121,7 @@ export function PrototypePlayer({
                 {nativePreview && <button type="button" aria-pressed={isStart}
                   disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
                   onClick={() => nativePreview.onFlag(current, !isStart)}>{locale === 'en' ? 'Use as Start Point' : '设为起点'}</button>}
-                {picker && <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
-                  onChange={event => { restartFrom(event.currentTarget.value); event.currentTarget.closest('details')!.open = false }}>
-                  {!!picker.starts.length && <optgroup label={locale === 'en' ? 'Start Points' : '起点'}>
-                    {picker.starts.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-                  </optgroup>}
-                  {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.id === editorPage ? (locale === 'en' ? `Current Page · ${page.name}` : `当前页 · ${page.name}`) : (locale === 'en' ? `Other Pages · ${page.name}` : `其他页面 · ${page.name}`)}>
-                    {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
-                  </optgroup>)}
-                </select>}
+                {picker && <SketchFramePicker picker={picker} current={current} locale={locale} onSelect={id => restartFrom(id)} />}
                 {nativePreview && <button type="button" onClick={() => { nativePreview.onReveal(current); }}>{locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}</button>}
                 <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
                   onChange={event => { setDisplayMode(event.currentTarget.value); event.currentTarget.closest('details')!.open = false; closeButton.current?.focus() }}>

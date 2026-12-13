@@ -39,7 +39,13 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderResetValue, placeholder, testId, onSubmit }: {
+export function sliderDisplayValue(value: number, scale: number) {
+  return scale === 1 ? value : Number((value * scale).toPrecision(12))
+}
+export function sliderEditedValue(value: number, scale: number) {
+  return scale === 1 ? value : Number((value / scale).toPrecision(12))
+}
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, testId, onSubmit }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -65,6 +71,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   caption?: string
   sliderLabel?: string
   sliderStep?: number | 'any'
+  /** Display-only multiplier for the range track. The authored number and its
+   * spinbutton keep full precision; only the slider's visible scale changes. */
+  sliderScale?: number
   /** Double-click reset in the displayed slider's units. */
   sliderResetValue?: number
   placeholder?: string
@@ -382,8 +391,15 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     )}
   </label>
   if (!sliderLabel) return field
+  // The slider may present a friendlier 0–100 scale while the authored value
+  // keeps its original units. Conversion is exact only on actual edits.
+  const sliderValue = (v: number) => sliderDisplayValue(v, sliderScale)
+  const authoredValue = (v: number) => sliderEditedValue(v, sliderScale)
+  const sliderStepValue = typeof sliderStep === 'number' && sliderScale !== 1
+    ? Number((sliderStep * sliderScale).toPrecision(12))
+    : sliderStep
   return <div className="number-field-with-slider">
-    <input type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={min} max={max} step={sliderStep} value={value}
+    <input type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={sliderValue(min)} max={sliderValue(max)} step={sliderStepValue} value={sliderValue(value)}
       onPointerDown={event => {
         if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
         event.stopPropagation()
@@ -394,7 +410,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       onChange={event => {
         if (editor?.interactionActive && scrub.current?.session !== editor.sessionGeneration) return
         const next = Number(event.target.value)
-        if (!dirty.current && Number.isFinite(next)) onChange(next)
+        if (!dirty.current && Number.isFinite(next)) onChange(authoredValue(next))
       }}
       onPointerUp={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(false) }}
       onPointerCancel={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(true) }}

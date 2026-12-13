@@ -254,6 +254,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
   const [pinnedProps, setPinnedProps] = useState<string[]>([])
   const [replyTarget, setReplyTarget] = useState<string | null>(null)
   const [replyText, setReplyText] = useState('')
+  const composer = useRef<HTMLTextAreaElement>(null)
   const categories = useMemo(() => {
     const custom = document.designSystem?.annotationCategories ?? []
     const seen = new Set(custom.map(c => c.id))
@@ -311,7 +312,12 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
   return <section aria-label={en ? 'Annotations' : '标注'} data-testid="dev-annotations" className="dev-annotations">
     <h3>{en ? 'Annotations' : '标注'}</h3>
     {annotations.length === 0 ? (
-      <p className="muted">{en ? 'No annotations on this selection.' : '当前选中图层暂无标注。'}</p>
+      <div className="dev-annotations-empty">
+        <p className="muted">{en ? 'No annotations on this selection.' : '当前选中图层暂无标注。'}</p>
+        <button type="button" onClick={() => composer.current?.focus({ preventScroll: true })}>
+          {en ? 'Add annotation' : '添加标注'}
+        </button>
+      </div>
     ) : (
       <ul className="dev-annotation-list">
         {annotations.map(ann => {
@@ -387,7 +393,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
           ))}
         </div>
       )}
-      <textarea aria-label={en ? 'Annotation text' : '标注正文'}
+      <textarea ref={composer} aria-label={en ? 'Annotation text' : '标注正文'}
         placeholder={en ? 'Add annotation…' : '添加标注…'}
         value={draftText} onChange={e => setDraftText(e.target.value)} maxLength={10000} />
       <button type="submit" disabled={!draftText.trim()}>{en ? 'Add annotation' : '添加标注'}</button>

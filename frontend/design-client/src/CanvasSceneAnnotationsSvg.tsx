@@ -4,7 +4,7 @@ import type { canvasOverlayCommands } from './canvas-overlay-commands'
 import type { Drag, FrameTitleEditState } from './canvas-types'
 import type { Editor, EditorState } from './engine'
 import type { CanvasSceneSnapshots } from './canvas-scene-snapshots'
-import { apply, contours, matrixString, type scene, worldMatrix } from './geometry'
+import { apply, authoredContours, matrixString, type scene, worldMatrix } from './geometry'
 import { layoutGridRectangles } from './grid-overlay'
 import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-overlay'
 import type { StrokeHandle } from './kernel/picking'
@@ -447,8 +447,15 @@ export function CanvasSceneAnnotationsSvg({
                 d={`M${a.x} ${a.y} L${b.x} ${b.y}`} stroke={color} strokeWidth={2 / zoom}
                 fill="none" pointerEvents="none" />
             }
-            const authored = ['ellipse', 'polygon', 'star', 'vector'].includes(node.kind) && !node.mask
-              ? contours(node).filter(ring => ring.length > 2)
+            const authored = !node.mask && (
+              ['ellipse', 'polygon', 'star', 'vector'].includes(node.kind) ||
+              node.kind === 'rectangle' && (
+                node.radii.some(radius => radius > 0) || node.smoothing > 0 ||
+                !!node.cornerStyle || !!node.cornerStyles
+              ) ||
+              !!node.booleanOperation || !!node.network
+            )
+              ? authoredContours(node).filter(ring => ring.length > 2)
               : []
             if (authored.length) {
               const d = authored.map(ring => ring.map((point, index) => {

@@ -5,6 +5,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, ty
 import { createPortal } from 'react-dom'
 import { ChevronDown, FolderOpen, Layers, Shapes, SlidersHorizontal, Variable } from 'lucide-react'
 import { clampAnchoredMenu } from './anchored-menu'
+import { TooltipBubble } from './shared-tooltip'
 
 type F6Region = { root: HTMLElement; target: HTMLElement }
 const F6_FOCUSABLE = 'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]:not([tabindex="-1"])'
@@ -317,7 +318,7 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       } else if (['ArrowUp', 'ArrowDown', 'Delete', 'Backspace'].includes(event.key)) event.preventDefault()
     }}>
     {children}
-    {hint && createPortal(<div ref={tooltip} id={id} role="tooltip" className="toolbar-tooltip" style={position}>{hint.text}</div>, document.body)}
+    {hint && createPortal(<TooltipBubble id={id} text={hint.text} bubbleRef={tooltip} style={position} />, document.body)}
   </div>
 }
 

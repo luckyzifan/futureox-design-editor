@@ -11,6 +11,18 @@
   --workspace-selected: #e7eefb;
   --workspace-field: #f6f1ea;
   --workspace-danger: #b63a42;
+  /* Semantic status badges. Components map their own surfaces to these so a
+     dark override stays legible without re-deriving every hue. */
+  --badge-neutral-fg: #4b5563;
+  --badge-neutral-bg: #eef0f3;
+  --badge-ok-fg: #1f6b45;
+  --badge-ok-bg: #e7f5ee;
+  --badge-warn-fg: #7a4a00;
+  --badge-warn-bg: #fff3d6;
+  --badge-danger-fg: #a11622;
+  --badge-danger-bg: #ffe8ea;
+  --badge-info-fg: #0b5cab;
+  --badge-info-bg: #e7f3ff;
   --workspace-inspector-width: 241px;
   /* Semantic aliases used by panels and portals. Defining them once keeps
      dark-mode overrides scoped to the tokens rather than per component. */
@@ -1960,6 +1972,8 @@ footer button {
 .floating-toolbar button:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 .floating-toolbar button[aria-expanded=true] { background: var(--workspace-selected); color: var(--workspace-accent); }
 .toolbar-tooltip { position: fixed; z-index: 90; max-width: min(280px, calc(100vw - 16px)); padding: 7px 9px; border: 1px solid var(--workspace-text); border-radius: 6px; background: var(--workspace-text); color: var(--workspace-panel); font-size: 11px; line-height: 16px; white-space: normal; pointer-events: none; box-shadow: 0 3px 10px #0002; }
+.toolbar-tooltip.shared-tooltip { display: inline-flex; align-items: center; gap: 6px; }
+.toolbar-tooltip kbd { flex: none; padding: 0 4px; min-width: 16px; border: 1px solid color-mix(in srgb, currentColor 38%, transparent); border-radius: 4px; background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; font: inherit; font-size: 10px; line-height: 14px; text-align: center; }
 .floating-toolbar .tool-group > button.active:hover,
 .floating-toolbar .tool-popover > button.active:hover { color: var(--workspace-selected-ink, var(--workspace-accent)); background: var(--workspace-selected); }
 .tool-popover { position: relative; display: flex; }
@@ -4901,3 +4915,74 @@ html[data-reduced-motion="true"] :is(
   line-height: 1.35;
   max-width: 280px;
 }
+
+/* Per-component semantic badge palettes. Each audited surface maps its own
+   status/error slots onto the shared tokens, so the dark appearance overrides
+   only the palette and never the component layout. */
+:root[data-sketch-appearance="dark"] {
+  --badge-neutral-fg: #d6d6dc;
+  --badge-neutral-bg: #2b2b2f;
+  --badge-ok-fg: #86efac;
+  --badge-ok-bg: #16351f;
+  --badge-warn-fg: #fde68a;
+  --badge-warn-bg: #3a2c0f;
+  --badge-danger-fg: #fca5a5;
+  --badge-danger-bg: #3b1619;
+  --badge-info-fg: #bfdbfe;
+  --badge-info-bg: #12263a;
+}
+.settings-dialog :is(.settings-status, [role="status"]),
+.shape-builder-dialog [role="status"],
+.shape-builder-canvas-hud [role="status"],
+.sketch-edit-variants [role="status"] {
+  color: var(--badge-neutral-fg);
+}
+.settings-dialog [role="alert"],
+.shape-builder-dialog [role="alert"],
+.shape-builder-canvas-hud [role="alert"],
+.sketch-edit-variants [role="alert"],
+.color-picker-popover [role="alert"],
+.property-color-popover [role="alert"],
+.color-input > [role="alert"] {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--badge-danger-bg);
+  color: var(--badge-danger-fg);
+}
+.shape-builder-canvas-warnings,
+.sketch-edit-variants-grid td[role="status"] {
+  color: var(--badge-warn-fg);
+}
+.color-gamut-badge {
+  background: var(--badge-info-bg);
+  color: var(--badge-info-fg);
+}
+.color-gamut-badge[data-gamut="hdr"] {
+  background: color-mix(in srgb, #9333ea 16%, var(--workspace-panel));
+  color: color-mix(in srgb, #9333ea 72%, var(--workspace-text));
+}
+.color-gamut-badge[data-out-of-srgb] {
+  background: var(--badge-warn-bg);
+  color: var(--badge-warn-fg);
+}
+.design-agent-dock :is(.nomi-sys-badge, .nomi-nav-badge) {
+  background: var(--badge-info-bg);
+  color: var(--badge-info-fg);
+}
+.design-agent-dock .nomi-badge-ok { background: var(--badge-ok-bg); color: var(--badge-ok-fg); }
+.design-agent-dock .nomi-badge-info { background: var(--badge-info-bg); color: var(--badge-info-fg); }
+.design-agent-dock .nomi-badge-warn { background: var(--badge-warn-bg); color: var(--badge-warn-fg); }
+.design-agent-dock .nomi-badge-danger { background: var(--badge-danger-bg); color: var(--badge-danger-fg); }
+:root[data-sketch-appearance="dark"] .color-gamut-badge[data-gamut="hdr"] {
+  background: #2c1b45;
+  color: #e9d5ff;
+}
+/* Empty-state hand-offs keep one visible action instead of bare copy. */
+.dev-annotations-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dev-annotations-empty p { margin: 0; }
+.dev-annotations-empty button { height: 26px; padding: 0 10px; font-size: 11px; }
+.assets-empty { display: grid; gap: 8px; justify-items: start; padding: 4px 0; }
+.assets-empty p { margin: 0; }
+.assets-empty-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.assets-empty-actions button { min-height: 26px; padding: 0 10px; font-size: 11px; }
+.assets-empty-actions button:disabled { cursor: default; opacity: .55; }

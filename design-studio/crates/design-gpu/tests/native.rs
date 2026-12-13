@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use futureox_design_gpu::{Backends, NativeGpu, encode_png};
 use futureox_design_kernel::{Engine, RenderOptions};
 use serde_json::{Value, json};
@@ -2231,5 +2232,76 @@ async fn desktop_serve_color_managed_frames_stay_on_the_full_path() {
         );
         assert!(served.frame.linear.is_some(), "{label}: managed frames keep linear samples");
         assert_eq!(cache.stats.scene_compiles, 1, "{label}: managed fallback must compile");
+    }
+}
+
+/// #2838: the native compositor must knock a `showShadowBehindNode: false`
+/// shadow out with the authored fill contour, not the rendered layer alpha.
+/// A clipped 20% fill keeps `shadow_paint_alpha == None`, so only the
+/// geometric contour path can recover the full-strength outer shadow.
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn geometric_shadow_knockout_matches_cpu_for_clipped_translucent_frames() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let document = doc(
+        json!({"frame": {
+            "id": "frame", "kind": "frame", "transform": [1, 0, 0, 1, 20, 12],
+            "width": 50, "height": 40, "clip": true,
+            "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.2}],
+            "effects": [{
+                "kind": "shadow", "color": "#ff0000", "radius": 0, "x": 0, "y": 20,
+                "showShadowBehindNode": false
+            }]
+        }}),
+        json!(["frame"]),
+    );
+    for profile in ["analytic", "figmaSubpixel", "figma", "figmaSoftware"] {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 97, "height": 73, "transparent": true,
+            "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
+        })).unwrap();
+        assert_parity(&mut gpu, &document, &options);
+    }
+}
+
+/// #2839: authored image adjustments are baked into the decoded texture in the
+/// same storage domain as the CPU sampler, on every native backend.
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn image_adjust_bakes_into_native_texture_uploads() {
+    let mut pixels = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut pixels, 4, 4);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let row = [0x80u8, 0x4d, 0x33].repeat(4);
+        writer.write_image_data(&row.repeat(4)).unwrap();
+    }
+    let uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&pixels)
+    );
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let document = doc(
+        json!({"image": {
+            "id": "image", "kind": "rectangle", "transform": [1, 0, 0, 1, 12, 8],
+            "width": 40, "height": 40,
+            "fills": [{
+                "kind": "image", "image": uri, "fit": "stretch",
+                "adjust": {
+                    "exposure": 0.8, "contrast": 0.3, "temperature": 0.2,
+                    "tint": 0, "highlights": 0, "shadows": 0, "color": 0.4
+                }
+            }]
+        }}),
+        json!(["image"]),
+    );
+    for profile in ["analytic", "figmaSubpixel", "figma", "figmaSoftware"] {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 97, "height": 73, "transparent": true,
+            "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
+        })).unwrap();
+        assert_parity(&mut gpu, &document, &options);
     }
 }
