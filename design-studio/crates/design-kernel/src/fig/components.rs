@@ -2340,6 +2340,7 @@ pub(super) fn import(
                         target_key: String::new(),
                         also_targets: Vec::new(),
                         unbound: true,
+                        preferred_values: Vec::new(),
                         default_value,
                     },
                 );
@@ -2385,6 +2386,7 @@ pub(super) fn import(
                     target_key: primary_key,
                     also_targets,
                     unbound: false,
+                    preferred_values: Vec::new(),
                     default_value,
                 },
             );

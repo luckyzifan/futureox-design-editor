@@ -680,6 +680,7 @@ pub fn document_from_canvas(
         }
         doc.pages.push(Page {
             guides: document::page_guides(record.unwrap_or(&Value::Null), canvas_id)?,
+            variable_modes: Default::default(),
             id: canvas_id.clone(),
             name: canvas_name,
             children: kids,

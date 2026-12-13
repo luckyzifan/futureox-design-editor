@@ -183,7 +183,7 @@ fn components_and_connectors_promote_dependencies_to_whole_owning_units() {
         children: vec!["b".into()],
         background: "#ffffff".into(),
         guides: vec![],
-    });
+     variable_modes: Default::default() });
     let f = Fixture::new(d);
     let loaded = f.load(&["a"]);
     assert!(matches!(loaded.lookup("b"), Lookup::Loaded(_)));

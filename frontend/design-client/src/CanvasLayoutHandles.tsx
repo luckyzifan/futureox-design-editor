@@ -48,7 +48,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
     }
   }, [panel.doc, id, parentId, gridParent, selectedGridChild])
   if (panel.tool !== 'select') return null
-  if (!id || !n || n.locked) return null
+  if (!id || !n) return null
+  if (n.locked) return null
   if (parentMap) {
     for (let parent = parentMap.get(id); parent; parent = parentMap.get(parent)) {
       if (panel.doc.nodes[parent]?.locked) return null

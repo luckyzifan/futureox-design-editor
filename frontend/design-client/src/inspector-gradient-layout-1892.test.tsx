@@ -135,7 +135,7 @@ test('a full ellipse shows 360 sweep and compact arc captions', () => {
   editor.select([ellipse.id])
   const container = mount(editor)
   const sweep = container.querySelector<HTMLInputElement>('input[aria-label="圆弧扫过 °"]')!
-  expect(sweep.value).toBe('360.00')
+  expect(sweep.value).toBe('360')
   const fields = container.querySelector('.ellipse-arc-fields')!
   expect(fields.querySelector('input[aria-label="圆弧起始 °"]')).not.toBeNull()
   expect(fields.querySelector('input[aria-label="圆环内径 %"]')).not.toBeNull()

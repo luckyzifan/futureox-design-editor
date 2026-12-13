@@ -2463,7 +2463,7 @@ mod hug_clamp_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         doc
     }
 
@@ -2566,7 +2566,7 @@ mod wrap_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         doc
     }
 
@@ -2745,7 +2745,7 @@ mod stack_invariant_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         doc
     }
 
@@ -2859,7 +2859,7 @@ mod grid_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         doc
     }
 
@@ -3059,6 +3059,7 @@ mod measured_truth_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
+            variable_modes: Default::default(),
         });
         resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         for (id, expect_y) in [("c0", 16.), ("c1", 79.), ("c2", 142.)] {

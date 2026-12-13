@@ -459,8 +459,50 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   />
 }
 
+/** Split a color string (including `color(<space> r g b / a)`) into an opaque base
+ * color for editing and an opacity percentage string (`0`–`100`). */
+export function splitColorAlpha(value: string): { color: string; opacity: string } {
+  const trimmed = value.trim()
+  if (trimmed.startsWith('color(') && trimmed.endsWith(')')) {
+    const parts = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
+    if (parts.length === 6 && parts[4] === '/') {
+      const alpha = Number(parts[5])
+      if (Number.isFinite(alpha)) {
+        const pct = Math.round(Math.min(1, Math.max(0, alpha)) * 1000) / 10
+        return { color: `color(${parts[0]} ${parts[1]} ${parts[2]} ${parts[3]})`, opacity: String(pct) }
+      }
+    }
+  }
+  return { color: trimmed, opacity: '100' }
+}
+
+/** Combine an edited color string and opacity percentage (`0`–`100`) into a valid
+ * CSS/kernel color string, encoding sub-100% alpha as `color(<space> r g b / a)`. */
+export function combineColorAlpha(color: string, opacityText: string): string {
+  const trimmed = color.trim()
+  const rawOpacity = Number(opacityText)
+  if (!Number.isFinite(rawOpacity)) return trimmed
+  const alpha = Math.min(1, Math.max(0, rawOpacity / 100))
+  const cleanAlpha = Number(alpha.toFixed(4))
+  if (trimmed.startsWith('color(') && trimmed.endsWith(')')) {
+    const parts = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
+    if (parts.length >= 4) {
+      const base = `${parts[0]} ${parts[1]} ${parts[2]} ${parts[3]}`
+      return cleanAlpha >= 1 ? `color(${base})` : `color(${base} / ${cleanAlpha})`
+    }
+  }
+  if (cleanAlpha >= 1) return trimmed
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+    const r = Number((parseInt(trimmed.slice(1, 3), 16) / 255).toFixed(6))
+    const g = Number((parseInt(trimmed.slice(3, 5), 16) / 255).toFixed(6))
+    const b = Number((parseInt(trimmed.slice(5, 7), 16) / 255).toFixed(6))
+    return `color(srgb ${r} ${g} ${b} / ${cleanAlpha})`
+  }
+  return trimmed
+}
+
 /** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
- * shadows, page background) so clicking a swatch inside the right inspector never
+ * shadows, page background, gradient stops) so clicking a swatch inside the right inspector never
  * triggers an unpositioned native picker clipped by the right window edge. */
 export function InlineColorDialog({ trigger, color, opacity, portalContainer, onCommit, onCancel, onSample }: {
   trigger: RefObject<HTMLElement | null>

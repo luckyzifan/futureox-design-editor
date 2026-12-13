@@ -790,6 +790,7 @@ fn sample_document() -> Document {
         name: "Interop".into(),
         pages: vec![Page {
             guides: vec![],
+            variable_modes: Default::default(),
             id: "p1".into(),
             name: "Page 1".into(),
             children: vec!["n1".into(), "n2".into()],
@@ -1972,6 +1973,8 @@ fn layer_blur_round_trips_and_glass_reports_loss() {
             dispersion: 0.2,
             light_angle: 45.,
             light_intensity: 0.8,
+            material: None,
+            tint_color: None,
         }),
         ..shadow_like()
     });
@@ -2059,6 +2062,7 @@ fn symbol_master_and_instance_round_trip() {
             slots: Default::default(),
             variants: [("Size".into(), "M".into())].into_iter().collect(),
             properties: BTreeMap::new(),
+            ..Default::default()
         })
         .into(),
     );

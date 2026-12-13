@@ -1162,6 +1162,7 @@ pub(super) fn import_sketch_parts(
         importer.nodes.insert(kernel_id.clone(), page_node);
         doc.pages.push(Page {
             guides,
+            variable_modes: Default::default(),
             id: kernel_id,
             name: page_name,
             children,
@@ -1571,6 +1572,7 @@ pub(super) fn import_sketch_parts(
             children: foreign_roots,
             background: "#ffffff".into(),
             guides: vec![],
+            variable_modes: Default::default(),
         });
     }
 

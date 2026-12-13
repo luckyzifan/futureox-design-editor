@@ -1254,7 +1254,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!altPage && !hideAll) return
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
           event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target) ||
-          document.querySelector('[role="menu"], .file-menu, .workspace-actions[open], .view-menu[open]') ||
+          document.querySelector('.file-menu, .workspace-actions[open], .view-menu[open]') ||
+          [...document.querySelectorAll('[role="menu"]')].some(el => !el.closest('details:not([open])')) ||
           showHome || !ready || switching || desktopStatus.transitioning || largeDocument ||
           source?.openingPreview || source?.nativeCanvas || editor.interactionActive || editor.state.busy ||
           editor.propertyPreviewActive || hasPendingEdits(editor)) return

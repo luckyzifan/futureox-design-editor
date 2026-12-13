@@ -27,6 +27,7 @@ import { FontFaceOptions } from './FontFaceOptions'
 import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type TextParagraph } from './model'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 import type { ReactNode } from 'react'
 import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
@@ -390,7 +391,7 @@ export function TextStylePanel({
   </>
   const [letterSpacingUnit, setLetterSpacingUnit] = useState<'px' | 'percent'>('px')
   const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
-  const weightField = (
+  const rawWeightField = (
     <NumberField historyLabel="字重" diagnosticFamily={2} unit="number"
       label={tr("字重")}
       caption={uiMode === 'figma' ? (locale === 'en' ? 'Wt' : '字重') : undefined}
@@ -400,10 +401,17 @@ export function TextStylePanel({
       onChange={(weight) => update({ weight })}
     />
   )
+  const weightField = uiMode === 'figma' ? (
+    <PropertyVariableSlot editor={editor} nodeId={node.id} path="textStyle.weight" kinds={['number']}
+      applyLabel="应用字重变量" boundPrefix={{ zh: '字重变量', en: 'Font weight variable' }} unbindLabel="解除字重变量"
+      searchLabel="搜索字重变量" filterLabel="字重变量集合" listLabel="字重变量" emptyLabel="没有匹配的数值变量">
+      {rawWeightField}
+    </PropertyVariableSlot>
+  ) : rawWeightField
   const letterSpacingDisplay = letterSpacingUnit === 'percent'
     ? Math.round(((style.letterSpacing / Math.max(1, node.fontSize)) * 100) * 100) / 100
     : style.letterSpacing
-  const letterSpacingField = (
+  const rawLetterSpacingField = (
     <div className="letter-spacing-field-group">
       {letterSpacingUnit === 'percent' ? (
         <NumberField
@@ -438,6 +446,13 @@ export function TextStylePanel({
       </select>
     </div>
   )
+  const letterSpacingField = uiMode === 'figma' ? (
+    <PropertyVariableSlot editor={editor} nodeId={node.id} path="textStyle.letterSpacing" kinds={['number']}
+      applyLabel="应用字间距变量" boundPrefix={{ zh: '字间距变量', en: 'Letter spacing variable' }} unbindLabel="解除字间距变量"
+      searchLabel="搜索字间距变量" filterLabel="字间距变量集合" listLabel="字间距变量" emptyLabel="没有匹配的数值变量">
+      {rawLetterSpacingField}
+    </PropertyVariableSlot>
+  ) : rawLetterSpacingField
   const activeFontMeta = doc.fonts?.[style.fontId]
   const resolvedHostFont = useMemo(() => {
     if (style.fontId !== 'default' || localFonts.length === 0) return undefined
@@ -524,24 +539,35 @@ export function TextStylePanel({
         </div>
       )}
       <div className="field-grid figma-type-metrics">
-        <div className="figma-line-height-cell">
-          <select aria-label={tr('行高模式')} value={lineHeightMode}
-            onChange={event => {
-              const mode = event.currentTarget.value as LineHeightMode
-              if (commitPendingEdits(editor)) updateLineHeight(mode)
-            }}>
-            <option value="auto">{tr('自动')}</option>
-            <option value="percent">%</option>
-            <option value="pixels">px</option>
-          </select>
-          {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
-            unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
-            label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
-            caption="↕"
-            value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
-            min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
-            onChange={value => updateLineHeight(lineHeightMode, value)} />}
-        </div>
+        {(() => {
+          const lineHeightCell = (
+            <div className="figma-line-height-cell">
+              <select aria-label={tr('行高模式')} value={lineHeightMode}
+                onChange={event => {
+                  const mode = event.currentTarget.value as LineHeightMode
+                  if (commitPendingEdits(editor)) updateLineHeight(mode)
+                }}>
+                <option value="auto">{tr('自动')}</option>
+                <option value="percent">%</option>
+                <option value="pixels">px</option>
+              </select>
+              {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
+                unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
+                label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
+                caption="↕"
+                value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
+                min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
+                onChange={value => updateLineHeight(lineHeightMode, value)} />}
+            </div>
+          )
+          return uiMode === 'figma' ? (
+            <PropertyVariableSlot editor={editor} nodeId={node.id} path="textStyle.lineHeight" kinds={['number']}
+              applyLabel="应用行高变量" boundPrefix={{ zh: '行高变量', en: 'Line height variable' }} unbindLabel="解除行高变量"
+              searchLabel="搜索行高变量" filterLabel="行高变量集合" listLabel="行高变量" emptyLabel="没有匹配的数值变量">
+              {lineHeightCell}
+            </PropertyVariableSlot>
+          ) : lineHeightCell
+        })()}
         {letterSpacingField}
       </div>
       <div className="figma-type-align-row">

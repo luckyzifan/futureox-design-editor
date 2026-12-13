@@ -3708,6 +3708,7 @@ pub fn import_pdf_report(bytes: &[u8]) -> Result<PdfImportReport, String> {
         );
         doc.pages.push(Page {
             guides: vec![],
+            variable_modes: Default::default(),
             id: format!("pdf-page-{}", index + 1),
             name: page_name,
             children: vec![frame_id],

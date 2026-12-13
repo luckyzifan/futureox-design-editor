@@ -22,17 +22,32 @@ export function scopesForKind(kind: VariableKind): readonly string[] {
   return []
 }
 const fillColorScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL']
-export function bindingScopeNames(path: string): readonly string[] | undefined {
-  if (/^fills\.(?:[0-9]|1[0-5])(?:\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3]))?\.color$/.test(path)) return fillColorScopes
-  if (/^strokes\.(?:[0-9]|1[0-5])\.paint(?:\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3]))?\.color$/.test(path)) return ['STROKE_COLOR']
+function fillScopesForNodeKind(nodeKind?: DesignNode['kind']): readonly string[] {
+  if (!nodeKind) return fillColorScopes
+  if (nodeKind === 'frame' || nodeKind === 'section' || nodeKind === 'group') return ['ALL_FILLS', 'FRAME_FILL']
+  if (nodeKind === 'text') return ['ALL_FILLS', 'TEXT_FILL']
+  return ['ALL_FILLS', 'SHAPE_FILL']
+}
+const FILL_COLOR_RE = /^fills\.(?:[0-9]|1[0-5])\.color$/
+const FILL_STOP_COLOR_RE = /^fills\.(?:[0-9]|1[0-5])\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
+const STROKE_COLOR_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/
+const STROKE_STOP_COLOR_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
+const STROKE_OPACITY_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.opacity$/
+const EFFECT_COLOR_RE = /^effects\.(?:[0-9]|1[0-5])\.color$/
+const EFFECT_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.(?:radius|x|y|spread)$/
+const TEXT_RUN_COLOR_RE = /^textRuns\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
+const COMPONENT_OVERRIDE_RE = /^componentOverrides\.[^\u0000-\u001f\u007f.]{1,128}$/
+export function bindingScopeNames(path: string, nodeKind?: DesignNode['kind']): readonly string[] | undefined {
+  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path)) return fillScopesForNodeKind(nodeKind)
+  if (STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path)) return ['STROKE_COLOR']
+  if (EFFECT_COLOR_RE.test(path)) return ['EFFECT_COLOR']
+  if (EFFECT_FLOAT_RE.test(path)) return ['EFFECT_FLOAT']
   if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path)) return ['STROKE_FLOAT']
-  if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.paint\.opacity$/.test(path)) return ['COLOR_OPACITY']
-  if (/^effects\.(?:[0-9]|1[0-5])\.color$/.test(path)) return ['EFFECT_COLOR']
-  if (/^effects\.(?:[0-9]|1[0-5])\.(?:radius|spread|x|y)$/.test(path)) return ['EFFECT_FLOAT']
-  if (/^textRuns\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/.test(path)) return fillColorScopes
+  if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path)) return ['COLOR_OPACITY']
   if (path === 'width' || path === 'height' || path.startsWith('sizing.')) return ['WIDTH_HEIGHT']
   if (path === 'opacity') return ['OPACITY']
-  if (path === 'text') return ['TEXT_CONTENT']
+  if (path === 'text' || COMPONENT_OVERRIDE_RE.test(path)) return ['TEXT_CONTENT']
+  if (path === 'textStyle.fontId') return ['FONT_FAMILY', 'FONT_STYLE']
   if (path === 'fontSize') return ['FONT_SIZE']
   if (path === 'layout.gap' || path === 'layout.lineGap' || /^layout\.padding\.[0-3]$/.test(path)) return ['GAP']
   if (path === 'textStyle.weight') return ['FONT_WEIGHT']
@@ -44,18 +59,20 @@ export function bindingScopeNames(path: string): readonly string[] | undefined {
 }
 export function bindingAccepts(path: string, kind: string) {
   if (path === 'text') return kind === 'string' || kind === 'number'
+  if (path === 'textStyle.fontId') return kind === 'string'
+  if (COMPONENT_OVERRIDE_RE.test(path)) return kind === 'string' || kind === 'boolean' || kind === 'number'
   if (path === 'visible') return kind === 'boolean'
-  if (path.endsWith('.color') || path.endsWith('.paint.color')) return kind === 'color'
-  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|effects\.|radii\.)/.test(path)) return kind === 'number'
+  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path)) return kind === 'color'
+  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|effects\.|radii\.|strokeWeights\.)/.test(path)) return kind === 'number'
   return false
 }
 /** The fill scope a concrete layer can actually consume. Frames and sections
  * use Frame fill; text uses Text fill; every shape uses Shape fill. */
 function fillScopeForKind(kind: DesignNode['kind']) {
-  return kind === 'text' ? 'TEXT_FILL' : kind === 'frame' || kind === 'section' ? 'FRAME_FILL' : 'SHAPE_FILL'
+  return kind === 'text' ? 'TEXT_FILL' : kind === 'frame' || kind === 'section' || kind === 'group' ? 'FRAME_FILL' : 'SHAPE_FILL'
 }
 function layerAcceptsPath(kind: DesignNode['kind'], path: string) {
-  if (path === 'text' || path === 'fontSize' || path.startsWith('textStyle.')) return kind === 'text'
+  if (path === 'text' || path === 'fontSize' || path.startsWith('textStyle.') || TEXT_RUN_COLOR_RE.test(path)) return kind === 'text'
   if (path === 'layout.gap' || path === 'layout.lineGap' || path.startsWith('layout.padding.'))
     return kind === 'frame' || kind === 'group' || kind === 'section'
   return true
@@ -67,7 +84,8 @@ export function variableVisibleForBinding(variable: { kind: string; scopes?: str
   if (!bindingAccepts(path, variable.kind)) return false
   if (nodeKind !== undefined && !layerAcceptsPath(nodeKind, path)) return false
   if (variable.scopes === undefined || variable.scopes.includes('ALL_SCOPES')) return true
-  const needed = bindingScopeNames(path)
+  if (variable.kind === 'boolean') return true
+  const needed = bindingScopeNames(path, nodeKind)
   if (!needed) return false
   if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) {
     // Without a concrete layer only a truly universal fill scope is safe.
@@ -149,6 +167,9 @@ export function collectionReferences(doc: DesignDocument, id: string, locale: 'z
   const result: string[] = []
   for (const v of Object.values(doc.designSystem?.variables || {}))
     if (v.collection === id) result.push(locale === 'en' ? `Variable “${v.name}”` : `变量「${v.name}」`)
+  for (const page of doc.pages)
+    if (Object.hasOwn(page.variableModes || {}, id))
+      result.push(locale === 'en' ? `Page “${page.name}” · Page mode` : `页面「${page.name}」· 页面模式`)
   for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
     if (Object.hasOwn(value.variableModes || {}, id))
       result.push(locale === 'en' ? `${label} · Local mode` : `${label} · 局部模式`)
@@ -163,6 +184,9 @@ export function modeReferences(doc: DesignDocument, id: string, mode: string, lo
     result.push(locale === 'en' ? 'Collection default mode: choose another default mode first' : '集合默认模式：请先选择其他默认模式')
   if (doc.designSystem!.activeModes[id] === mode)
     result.push(locale === 'en' ? 'Document active mode: switch to another mode first' : '文档当前模式：请先切换其他模式')
+  for (const page of doc.pages)
+    if (page.variableModes?.[id] === mode)
+      result.push(locale === 'en' ? `Page “${page.name}” · Page mode` : `页面「${page.name}」· 页面模式`)
   for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
     if (value.variableModes?.[id] === mode)
       result.push(locale === 'en' ? `${label} · Local mode` : `${label} · 局部模式`)
@@ -268,6 +292,8 @@ export function renameVariableMode(doc: DesignDocument, id: string, mode: string
 /** Shared by UI edits and the atomic automation API; never evaluates or renders. */
 export function remapVariableModeReferences(doc: DesignDocument, id: string, mode: string, next: string) {
   const s = doc.designSystem!
+  for (const page of doc.pages)
+    if (page.variableModes?.[id] === mode) page.variableModes[id] = next
   // Keep materialized copies valid for admission too. captureOverrides
   // recognizes a provably equivalent unique mode rename without freezing inheritance.
   for (const n of Object.values(doc.nodes)) for (const { value } of refs(n))
@@ -352,10 +378,12 @@ export function variableGroup(value: string) { const at = value.lastIndexOf('/')
 export const NUMBER_BINDING_PATHS = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight'] as const
 /** Kinds a property can bind. Text content accepts string and number variables. */
 export function bindingKindsForProperty(path: string): VariableKind[] {
-  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/.test(path)) return ['color']
+  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path)) return ['color']
   if (path === 'text') return ['string', 'number']
+  if (path === 'textStyle.fontId') return ['string']
+  if (COMPONENT_OVERRIDE_RE.test(path)) return ['string', 'boolean', 'number']
   if (path === 'visible') return ['boolean']
-  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
+  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path) || EFFECT_FLOAT_RE.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
   throw new Error(`Unsupported variable binding path: ${path}`)
 }
 export function validVariableDescription(value: string) {

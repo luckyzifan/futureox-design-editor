@@ -66,7 +66,7 @@ fn kernel_doc(net: Network) -> Document {
             name: "Page 1".into(),
             children: vec!["n1".into()],
             background: "#ffffff".into(),
-        }],
+         variable_modes: Default::default() }],
         nodes: Default::default(),
         fonts: BTreeMap::new(),
         animations: Vec::new(),

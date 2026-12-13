@@ -2856,7 +2856,8 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       }
       const tabTarget = e.target
       const allowsSiblingTab =
-        !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') && (
+        !document.querySelector('[role="dialog"], [role="alertdialog"]') &&
+        ![...document.querySelectorAll('[role="menu"]')].some(el => !el.closest('details:not([open])')) && (
           tabTarget === host.current ||
           tabTarget === document.body ||
           tabTarget === document.documentElement ||

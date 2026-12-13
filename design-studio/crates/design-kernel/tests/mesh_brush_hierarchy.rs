@@ -30,7 +30,7 @@ fn empty_doc(schema_version: u32) -> Document {
             name: "Page 1".into(),
             children: Vec::new(),
             background: "#ffffff".into(),
-        }],
+         variable_modes: Default::default() }],
         nodes: Default::default(),
         fonts: BTreeMap::new(),
         animations: Vec::new(),

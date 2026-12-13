@@ -1138,6 +1138,7 @@ pub(crate) fn operand_keeps_outline(
             name: page.name.clone(),
             background: page.background.clone(),
             guides: vec![],
+            variable_modes: page.variable_modes.clone(),
             children: vec![parent.to_owned()],
         }],
         nodes: Default::default(),

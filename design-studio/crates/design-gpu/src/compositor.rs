@@ -16,7 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-const BLENDS: [&str; 20] = [
+const BLENDS: [&str; 21] = [
     "normal",
     "multiply",
     "screen",
@@ -37,6 +37,7 @@ const BLENDS: [&str; 20] = [
     "linear-dodge",
     "plus-lighter",
     "sketch-gradient-over",
+    "plus-darker",
 ];
 const SKETCH_LAYER_GAUSSIAN_MODE: f32 = 98.;
 fn blend(mode: &str) -> Result<f32, String> {

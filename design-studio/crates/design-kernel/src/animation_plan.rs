@@ -538,7 +538,7 @@ mod tests {
             name: "P".into(),
             children: vec!["old".into(), "new".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         // new snapshot: shared jumps+2x (magic move), incoming present
         let mut new_doc = doc.clone();
         if let Some(n) = new_doc.nodes.get_mut("shared") {
@@ -676,7 +676,7 @@ mod tests {
             name: "P".into(),
             children: vec!["old".into(), "new".into()],
             background: "#ffffff".into(),
-        });
+         variable_modes: Default::default() });
         let mid = PlanTree::sample_document(&doc, "old", "new", 0.5).unwrap();
         assert!((mid.nodes["c"].transform.0[5] - 40.).abs() < 1e-9, "first Card");
         assert!((mid.nodes["d"].transform.0[5] - 60.).abs() < 1e-9, "second Card");
@@ -716,6 +716,7 @@ mod tests {
         doc.nodes.insert("b".into(), b);
         doc.pages.push(crate::scene::Page {
             guides: vec![],
+            variable_modes: Default::default(),
             id: "page_1".into(),
             name: "Main".into(),
             children: vec!["old".into(), "new".into()],
@@ -748,6 +749,7 @@ mod tests {
             .insert("hug_child".into(), node_at("hug_child", 0., 0.));
         doc.pages.push(crate::scene::Page {
             guides: vec![],
+            variable_modes: Default::default(),
             id: "page_2".into(),
             name: "Components".into(),
             children: vec!["hug_banner".into()],

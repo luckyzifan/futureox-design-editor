@@ -3169,6 +3169,7 @@ mod tests {
         }
         before.pages.push(crate::scene::Page {
             guides: Vec::new(),
+            variable_modes: Default::default(),
             id: "assets".into(),
             name: "assets".into(),
             children: cold,

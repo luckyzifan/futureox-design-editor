@@ -7,7 +7,7 @@ import { gamutMark, paintReadout } from './color-field'
 import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
-import { emptySystem, effectiveNodeVariableModes, setEffectiveNodeVariableMode, setVariableMode } from './design-system'
+import { emptySystem, effectiveNodeVariableModes, setEffectiveNodeVariableMode, setPageVariableMode, setVariableMode } from './design-system'
 import {
   MODE_PAGE_SIZE, VARIABLE_PAGE_SIZE, addVariableMode, collectionReferences, createVariable,
   createVariableCollection, deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables,
@@ -415,8 +415,18 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             <button type="button" onClick={() => requestRemoval({ kind: 'collection', id: collectionId })}>{tr('删除集合')}</button></div>
           <div className="variables-mode-settings">
             <label>{tr('当前模式')}<select aria-label={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} onChange={e => run('切换主题', d => setVariableMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
+            <label>{locale === 'en' ? 'Page mode' : '当前页模式'}<select
+              aria-label={locale === 'en' ? `${collection.name} page mode` : `${collection.name} 当前页模式`}
+              value={doc.pages.find(p => p.id === editor.state.page)?.variableModes?.[collectionId] ?? '__inherit__'}
+              onChange={e => {
+                const mode = e.target.value === '__inherit__' ? undefined : e.target.value
+                run('设置页面变量模式', d => setPageVariableMode(d, editor.state.page, collectionId, mode))
+              }}>
+              <option value="__inherit__">{locale === 'en' ? 'Auto (Document)' : '跟随文档'}</option>
+              {collection.modes.map(mode => <option key={mode} value={mode}>{mode}</option>)}
+            </select></label>
             <label>{tr('默认模式')}<select aria-label={collectionModeLabel(collection.name, '默认模式', locale)} value={collection.defaultMode} onChange={e => run('设置默认变量模式', d => setVariableDefaultMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
-            <small>{tr('未指定当前模式时使用默认模式；图层局部模式优先。')}</small>
+            <small>{tr('未指定当前模式时使用默认模式；页面与图层局部模式优先。')}</small>
           </div>
           <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); addMode() } }} />

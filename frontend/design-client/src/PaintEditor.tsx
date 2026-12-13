@@ -482,6 +482,28 @@ export function PaintEditor({
               value={p.angle}
               onChange={(v) => onChange(setGradientAngle(p, v, nodeSize))}
             />
+            <button
+              type="button"
+              data-testid="gradient-flip"
+              title={locale === 'en' ? 'Flip gradient' : '翻转渐变色标'}
+              aria-label={locale === 'en' ? 'Flip gradient' : '翻转渐变色标'}
+              onClick={() => {
+                const stops = p.stops
+                  .map(s => ({ ...s, offset: Number((1 - s.offset).toFixed(4)) }))
+                  .sort((a, b) => a.offset - b.offset)
+                onChange({ ...p, stops })
+              }}
+            >⇄</button>
+            <button
+              type="button"
+              data-testid="gradient-rotate-90"
+              title={locale === 'en' ? 'Rotate gradient 90°' : '顺时针旋转 90°'}
+              aria-label={locale === 'en' ? 'Rotate gradient 90°' : '顺时针旋转 90°'}
+              onClick={() => {
+                const nextAngle = (((p.angle ?? 0) + 90) % 360 + 360) % 360
+                onChange(setGradientAngle(p, nextAngle, nodeSize))
+              }}
+            >↻90°</button>
           </div>
           <div
             className="gradient-preview gradient-stop-bar"

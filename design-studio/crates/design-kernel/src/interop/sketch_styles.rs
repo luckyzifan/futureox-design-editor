@@ -1101,6 +1101,8 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
             dispersion,
             bevel_size: None,
             splay: None,
+            material: Some(if custom { "custom".into() } else { "clear".into() }),
+            tint_color: None,
             light_angle: 45.,
             light_intensity,
         }),
@@ -1132,7 +1134,7 @@ pub(super) fn sketch_blur_value(e: &Effect) -> Value {
         "type":match e.kind.as_str() {"background-blur"=>3,"motion-blur"=>1,"zoom-blur"=>2,_=>0}});
     if let Some(g) = &e.glass {
         value["type"] = json!(4);
-        value["isCustomGlass"] = json!(true);
+        value["isCustomGlass"] = json!(g.material.as_deref() != Some("clear"));
         value["brightness"] =
             json!((1. + e.color_controls.map_or(0., |c| c.brightness)).clamp(0., 2.));
         value["saturation"] = json!(e.color_controls.map_or(1., |c| c.saturation).clamp(0., 2.));

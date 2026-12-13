@@ -650,6 +650,7 @@ export const blends = [
   'linear-dodge',
   'plus-lighter',
   'sketch-gradient-over',
+  'plus-darker',
 ]
 // Preserve the authored Figma name while using the existing linear-burn shader lane.
 export function shaderBlendIndex(mode: string): number {

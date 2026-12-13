@@ -1359,6 +1359,8 @@ impl FigImporter {
                             dispersion: f64_of(Some(e), "chromaticAberration"),
                             light_angle: f64_of(Some(e), "specularAngle"),
                             light_intensity: f64_of(Some(e), "specularIntensity"),
+                            material: None,
+                            tint_color: None,
                         })
                     } else {
                         None

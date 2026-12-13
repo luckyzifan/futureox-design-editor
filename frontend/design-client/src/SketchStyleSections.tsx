@@ -298,7 +298,7 @@ export function SketchStyleSections({
           </select>
         </label>
         {fx.kind === 'shadow' && (
-          <label className="check-row">
+          <label className="check-row" data-testid="sketch-shadow-behind-node-toggle">
             <input
               type="checkbox"
               role="switch"

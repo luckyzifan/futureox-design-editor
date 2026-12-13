@@ -10938,7 +10938,7 @@ impl Painter<'_> {
             && !self.group_samples_backdrop(n)
             && n.render_children()
                 .iter()
-                .all(|id| self.doc.nodes[id].blend != "plus-lighter")
+                .all(|id| !matches!(self.doc.nodes[id].blend.as_str(), "plus-lighter" | "plus-darker"))
     }
     // The regional Gaussian proof is analytic and unmanaged. Unsupported
     // effects and mask subtrees keep their original full-domain evaluation.

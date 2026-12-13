@@ -309,6 +309,8 @@ export type Effect = {
   glass?: {
     bevelSize?: number
     splay?: number
+    material?: 'clear' | 'tinted' | 'custom'
+    tintColor?: string
     depth: number
     refraction: number
     dispersion: number
@@ -579,7 +581,15 @@ export type DesignNode = {
   layout?: AutoLayout
   sizing?: Sizing
   constraints?: Constraints
-  component?: { variants: Record<string, string>; properties: Record<string, ComponentProperty>; slots?: Record<string, { name: string; targetKey: string }> }
+  component?: {
+    variants: Record<string, string>
+    properties: Record<string, ComponentProperty>
+    slots?: Record<string, { name: string; targetKey: string }>
+    description?: string
+    documentationLinks?: { uri: string; label?: string }[]
+    exposedInstances?: string[]
+    disabledOverrides?: string[]
+  }
   componentSet?: boolean
   componentKey?: string
   instance?: ComponentInstance
@@ -701,6 +711,8 @@ export type ComponentProperty = {
   alsoTargets?: string[]
   /** Kept from the file even though no layer reference was present. */
   unbound?: boolean
+  /** Curated component IDs prioritized in Instance Swap pickers. */
+  preferredValues?: string[]
   defaultValue: string | boolean
 }
 export type ComponentInstance = {
@@ -709,7 +721,7 @@ export type ComponentInstance = {
   overrides: Record<string, Record<string, unknown>>
   propertyValues: Record<string, string | boolean>
 }
-export type Page = { id: string; name: string; children: string[]; background: string; guides?:RulerGuide[] }
+export type Page = { id: string; name: string; children: string[]; background: string; guides?:RulerGuide[]; variableModes?: Record<string, string> }
 export type AnnotationCategory = { id: string; label: string; color: string }
 export type ReviewCategory = 'general' | 'development' | 'interaction' | 'accessibility' | 'content'
 export type LocalReview = {
@@ -790,6 +802,9 @@ export const effect = (kind: Effect['kind']): Effect => ({
     : {}),
   ...(kind === 'texture'
     ? { texture: { noiseSize: [8, 8] as [number, number], clipToShape: true } }
+    : {}),
+  ...(kind === 'noise'
+    ? { noise: { mode: 'monotone' as const, density: 0.5, noiseSize: [4, 4] as [number, number], seed: 1 } }
     : {}),
 })
 export const defaultNodeNames: Readonly<Record<Kind, string>> = {
@@ -1008,8 +1023,8 @@ export function hasGradientBlur(d: Pick<DesignDocument,'nodes'|'animations'|'des
     !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.effects.some(hasSettings)))) ||
     Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'effect' && Array.isArray(s.value) && s.value.some(hasSettings))
 }
-export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'>): boolean {
-  return Object.values(d.nodes).some(
+export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'> & { pages?: Page[] }): boolean {
+  return (d.pages?.some((p) => Object.keys(p.variableModes || {}).length > 0) ?? false) || Object.values(d.nodes).some(
     (n) =>
       Object.keys(n?.variableModes || {}).length > 0 ||
       Object.values(n?.instance?.overrides || {}).some(
@@ -1069,6 +1084,12 @@ function validateNodeVariableModes(d: DesignDocument, nodes: DesignNode[]) {
       })
     )
       throw new Error('局部变量模式或集合无效')
+  }
+  for (const page of d.pages) {
+    if (page?.variableModes !== undefined) {
+      if (!d.designSystem) throw new Error('页面变量模式需要设计系统')
+      validateModes(page.variableModes)
+    }
   }
   for (const n of nodes) {
     if (n?.variableModes !== undefined) validateModes(n.variableModes)
