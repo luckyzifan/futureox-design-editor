@@ -1,12 +1,11 @@
 import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json, fig_singular_container_json, fig_spatial_json } from './generated/design-kernel/design_kernel'
 import { assertImportInputBytes } from './import-input-policy'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
-import { figArchive, figArchiveBudget, inflateFigDeflate } from './import-fig-archive'
+import { figArchive, figArchiveBudget, inflateFigDeflate, isFigCanvasHeader } from './import-fig-archive'
 import { assertFigSourceLayerCount } from './import-fig-limits'
 export { figArchive } from './import-fig-archive'
-import { preflightFigZstd } from './import-fig-zstd'
+import { decompressFigZstd, isFigZstdStream } from './import-fig-zstd'
 import { boundedImportWarnings } from './import-warnings'
-import { Decompress } from 'fzstd'
 import { ByteBuffer, decodeBinarySchema, type Definition, type Schema } from 'kiwi-schema'
 import {
   blank,
@@ -51,23 +50,22 @@ import { emptySystem } from './design-system'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
-import { figImageAdjust, figImageTile } from './import-fig-image'
+import { figImageAdjust, figImageTile, validateFigImageBytes } from './import-fig-image'
 import { importFigComponents } from './import-fig-components'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototypeOverflow } from './import-fig-properties'
-import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables } from './import-fig-document'
+import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables, type FigPaintSlots } from './import-fig-document'
 import { inverse } from './commands/affine'
 import type { RepeatTransform } from './repeat-transforms'
+import { validateVectorBrush, type VectorBrush } from './vector-brush'
 
 const BYTE_ARRAY_LIMIT = 64 * 1024 * 1024
-function collector(limit = BYTE_ARRAY_LIMIT, compressedLength?: number) {
+function collector(limit = BYTE_ARRAY_LIMIT) {
   const chunks: Uint8Array[] = []
   let size = 0
   return {
     push: (x: Uint8Array) => {
       size += x.length
       if (size > limit) throw new Error('导入解压数据超限')
-      if (compressedLength !== undefined && size > 4096 && size > compressedLength * 200)
-        throw new Error('FIG 分段展开比例超过 200')
       chunks.push(x)
     },
     bytes: () => {
@@ -81,22 +79,55 @@ function collector(limit = BYTE_ARRAY_LIMIT, compressedLength?: number) {
     },
   }
 }
+function looksLikeZlibHeader(bytes: Uint8Array): boolean {
+  if (bytes.length < 6) return false
+  const cmf = bytes[0]
+  const flg = bytes[1]
+  return (cmf & 0x0f) === 8 && (cmf >> 4) <= 7 && ((cmf << 8) | flg) % 31 === 0 && (flg & 0x20) === 0
+}
+function adler32(bytes: Uint8Array): number {
+  let a = 1
+  let b = 0
+  const MOD = 65521
+  for (let i = 0; i < bytes.length; i++) {
+    a = (a + bytes[i]) % MOD
+    b = (b + a) % MOD
+  }
+  return ((b << 16) | a) >>> 0
+}
 function inflate(bytes: Uint8Array, limit = figArchiveBudget().kiwiData) {
-  const c = collector(limit, bytes.length),
-    zstd = bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd
-  if (bytes[0] >= 0x50 && bytes[0] <= 0x5f && bytes[1] === 0x2a && bytes[2] === 0x4d && bytes[3] === 0x18)
-    throw new Error('FIG Zstd 不支持跳过帧')
-  const declared = zstd ? preflightFigZstd(bytes, limit) : undefined
-  if (declared !== undefined && declared > 4096 && declared > bytes.length * 200)
-    throw new Error('FIG 分段声明展开比例超过 200')
-  if (zstd) {
-    const stream = new Decompress(c.push)
-    for (let i = 0; i < bytes.length; i += 1024)
-      stream.push(bytes.subarray(i, i + 1024), i + 1024 >= bytes.length)
-  } else inflateFigDeflate(bytes, limit, c.push)
-  const output = c.bytes()
-  if (declared !== undefined && output.length !== declared) throw new Error('Zstd 内容长度不符')
-  return output
+  if (isFigZstdStream(bytes)) {
+    return decompressFigZstd(bytes, limit)
+  }
+  const c = collector(limit)
+  try {
+    inflateFigDeflate(bytes, limit, c.push)
+    return c.bytes()
+  } catch (rawErr) {
+    if (!looksLikeZlibHeader(bytes)) throw rawErr
+    const zc = collector(limit)
+    inflateFigDeflate(bytes.subarray(2, bytes.length - 4), limit, zc.push)
+    const out = zc.bytes()
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const expected = view.getUint32(bytes.length - 4, false)
+    if (adler32(out) !== expected) throw new Error('FIG zlib 校验和错误')
+    return out
+  }
+}
+function preflightSchemaDefinitionCount(schema: Uint8Array) {
+  let value = 0
+  let shift = 0
+  for (let i = 0; i < 5; i++) {
+    if (i >= schema.length) throw new Error('FIG schema 截断')
+    const byte = schema[i]
+    value |= (byte & 0x7f) << shift
+    if ((byte & 0x80) === 0) {
+      if ((value >>> 0) > 4096) throw new Error('FIG schema 过大')
+      return
+    }
+    shift += 7
+  }
+  throw new Error('FIG schema 过大')
 }
 /** One complete value. The ceiling stays 2_000_000; a large file continues in
  * another segment instead of raising this untrusted read budget. */
@@ -123,6 +154,20 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
   const bb = new ByteBuffer(bytes)
   const cursor = bb as unknown as { _index: number }
   if (!Number.isInteger(cursor._index)) throw new Error('FIG 解码游标不可用')
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+  const readStrictString = (): string => {
+    const start = cursor._index
+    let end = start
+    while (end < bytes.length && bytes[end] !== 0) end++
+    if (end >= bytes.length) throw new Error('FIG 字符串缺少结束符')
+    if (end - start > BYTE_ARRAY_LIMIT) throw new Error('FIG 字符串过大')
+    cursor._index = end + 1
+    try {
+      return utf8Decoder.decode(bytes.subarray(start, end))
+    } catch {
+      throw new Error('FIG 字符串包含无效 UTF-8 编码')
+    }
+  }
   let work = 0
   const valueAt = (f: Definition['fields'][number], depth: number): any => {
     if (!f.type) throw new Error('FIG 字段缺少类型')
@@ -169,7 +214,7 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
       case 'float':
         return bb.readVarFloat()
       case 'string':
-        return bb.readString()
+        return readStrictString()
       case 'uint64':
         return bb.readVarUint64().toString()
       case 'int64':
@@ -219,12 +264,13 @@ export function decodeFig(bytes: Uint8Array) {
   assertImportInputBytes(bytes.length)
   const files = figArchive(bytes),
     canvas = files['canvas.fig']
-  if (new TextDecoder().decode(canvas.subarray(0, 8)) !== 'fig-kiwi' || canvas.length < 20)
+  if (!canvas || canvas.length < 20 || !isFigCanvasHeader(canvas.subarray(0, 8)))
     throw new Error('不支持的 FIG 文件头')
   const view = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength)
   let offset = 12
   const parts: Uint8Array[] = []
-  for (let i = 0; i < 2; i++) {
+  while (offset < canvas.length) {
+    if (parts.length >= 16) throw new Error('FIG 分段过多')
     if (offset + 4 > canvas.length) throw new Error('FIG 分段长度缺失')
     const length = view.getUint32(offset, true)
     offset += 4
@@ -232,8 +278,9 @@ export function decodeFig(bytes: Uint8Array) {
     parts.push(canvas.subarray(offset, offset + length))
     offset += length
   }
-  if (offset !== canvas.length) throw new Error('FIG 分段存在尾随数据')
+  if (parts.length < 2 || offset !== canvas.length) throw new Error('FIG 分段不完整')
   const schema = inflate(parts[0], 4 * 1024 * 1024)
+  preflightSchemaDefinitionCount(schema)
   const data = inflate(parts[1], figArchiveBudget().kiwiData)
   return { data: decodeKiwi(decodeBinarySchema(schema), data), files }
 }
@@ -315,19 +362,34 @@ function figGeometryReader(): ReadGeometry {
   }
 }
 
-function vectorBlob(bytes: Uint8Array, sx: number, sy: number, warnings: {add(message:string):unknown},record:any, readGeometry: ReadGeometry): Pick<DesignNode,'network'|'vectorGeometry'> & { strokeCap?: string; strokeJoin?: string } {
+function vectorBlob(bytes: Uint8Array, sx: number, sy: number, warnings: {add(message:string):unknown},record:any, readGeometry: ReadGeometry): Pick<DesignNode,'network'|'vectorGeometry'> & { strokeCap?: string; startStrokeCap?: string; endStrokeCap?: string; strokeJoin?: string; cornersApplied?: boolean } {
   const rounded=record.cornerRadius>0||record.vectorData?.styleOverrideTable!==undefined
   const encoded = rounded
     ? decode_fig_rounded_network_json(bytes, sx, sy, record.cornerRadius ?? 0, record.cornerSmoothing ?? 0, JSON.stringify(record.vectorData?.styleOverrideTable ?? null))
     : readGeometry(`network/${record.vectorData.vectorNetworkBlob}/${sx}/${sy}`, () => decode_fig_network_json(bytes, sx, sy))
-  const decoded=JSON.parse(encoded) as Pick<DesignNode,'network'|'vectorGeometry'>&{vertexStyles:number[];regionStyles:number[];cornersApplied?:boolean;strokeCap?:string;strokeJoin?:string}
+  const decoded=JSON.parse(encoded) as Pick<DesignNode,'network'|'vectorGeometry'>&{vertexStyles:number[];regionStyles:number[];cornersApplied?:boolean;strokeCap?:string;startStrokeCap?:string;endStrokeCap?:string;strokeJoin?:string;curveModes?:Record<string,'straight'|'mirrored'|'asymmetric'|'independent'>}
   if(rounded&&!decoded.cornersApplied)warnings.add('FIG 矢量圆角包含尚不支持的轮廓、平滑或样式覆盖；源样式需要核对')
   if(decoded.vertexStyles.some(id=>id!==0)||decoded.regionStyles.some(id=>id!==0))warnings.add('FIG 矢量包含独立顶点或区域样式；几何与区域引用已保留，样式覆盖需要核对')
+  if (decoded.curveModes && Object.keys(decoded.curveModes).length) {
+    if (decoded.network) decoded.network = { ...decoded.network, curveModes: decoded.curveModes }
+    else if (decoded.vectorGeometry?.cornerSource?.network) {
+      decoded.vectorGeometry = {
+        ...decoded.vectorGeometry,
+        cornerSource: {
+          ...decoded.vectorGeometry.cornerSource,
+          network: { ...decoded.vectorGeometry.cornerSource.network, curveModes: decoded.curveModes },
+        },
+      }
+    }
+  }
   return {
     ...(decoded.network?{network:decoded.network}:{}),
     ...(decoded.vectorGeometry?{vectorGeometry:decoded.vectorGeometry}:{}),
     ...(decoded.strokeCap?{strokeCap:decoded.strokeCap as string}:{}),
+    ...(decoded.startStrokeCap?{startStrokeCap:decoded.startStrokeCap as string}:{}),
+    ...(decoded.endStrokeCap?{endStrokeCap:decoded.endStrokeCap as string}:{}),
     ...(decoded.strokeJoin?{strokeJoin:decoded.strokeJoin as string}:{}),
+    ...(decoded.cornersApplied !== undefined ? { cornersApplied: decoded.cornersApplied } : {}),
   }
 }
 
@@ -551,7 +613,6 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   let gridFixedHeight = false
   if (hasLayout) {
     for (const [field, neutral] of Object.entries({
-      stackPadding: 0,
       stackCounterAlign: 'MIN',
       stackJustify: 'MIN',
       stackAlign: 'MIN',
@@ -565,11 +626,16 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
       r.stackCounterAlignContent !== 'AUTO' &&
       !(mode !== 'grid' && r.stackWrap === 'WRAP' && r.stackCounterAlignContent === 'SPACE_BETWEEN')
     ) {
-      unsupported('stackCounterAlignContent', r.stackCounterAlignContent)
+      if (r.stackCounterAlignContent === 'SPACE_BETWEEN') {
+        note?.('dormant stackCounterAlignContent=SPACE_BETWEEN ignored on non-wrap stack')
+      } else {
+        unsupported('stackCounterAlignContent', r.stackCounterAlignContent)
+      }
     }
     if (!['frame', 'group', 'section'].includes(n.kind)) unsupported('stackMode', r.stackMode)
-    const horizontal = distance('stackHorizontalPadding'),
-      vertical = distance('stackVerticalPadding'),
+    const legacyPad = distance('stackPadding', 0)
+    const horizontal = distance('stackHorizontalPadding', legacyPad),
+      vertical = distance('stackVerticalPadding', legacyPad),
       // Negative spacing is authored overlap. Padding stays non-negative.
       spacing = (field: string) => {
         const value = r[field] ?? 0
@@ -688,8 +754,14 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
         { ...align, STRETCH: 'stretch', AUTO: null } as const,
         null,
       )
-    if (grow !== 0 && grow !== 1) unsupported('stackChildPrimaryGrow', grow)
-    if (grow || self !== null) {
+    if (typeof grow === 'number' && Number.isFinite(grow) && grow > 1) {
+      note?.(`stackChildPrimaryGrow=${grow} mapped to equal fill`)
+      sizing[parentMode === 'HORIZONTAL' ? 'width' : 'height'] = 'fill'
+      if (self === 'stretch') sizing[parentMode === 'HORIZONTAL' ? 'height' : 'width'] = 'fill'
+      sizing.alignSelf = self
+      hasSizing = true
+    } else if (grow !== 0 && grow !== 1) unsupported('stackChildPrimaryGrow', grow)
+    else if (grow || self !== null) {
       if (grow) sizing[parentMode === 'HORIZONTAL' ? 'width' : 'height'] = 'fill'
       if (self === 'stretch') sizing[parentMode === 'HORIZONTAL' ? 'height' : 'width'] = 'fill'
       sizing.alignSelf = self
@@ -798,11 +870,14 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     }
   }
 }
-function figStrokeAlign(align: unknown): Stroke['align'] {
+function figStrokeAlign(align: unknown, note?: (message: string) => void): Stroke['align'] {
   switch (align ?? 'CENTER') {
     case 'INSIDE': return 'inside'
     case 'OUTSIDE': return 'outside'
     case 'CENTER': return 'center'
+    case 'OFFSET':
+      note?.('strokeAlign=OFFSET approximated as center')
+      return 'center'
     default: throw new Error(`FIG 描边对齐 ${String(align)} 暂不支持；原文件未修改`)
   }
 }
@@ -863,14 +938,23 @@ function figMixedVectorRegions(
   toPaint: (source: any, note?: (message: string) => void) => Paint | undefined,
 ): DesignNode[] | undefined {
   const entries = record.fillGeometry
-  if (record.type !== 'VECTOR' || !Array.isArray(entries) ||
-      !entries.some(entry => figRegionRule(entry) === 'evenodd') ||
-      !entries.some(entry => entry.windingRule === 'NONZERO')) return
-  if (layer.mask || record.strokeBrushGuid)
-    throw new Error('FIG 混合填充区域需要普通矢量图层')
+  if (record.type !== 'VECTOR' || !Array.isArray(entries) || entries.length < 2) return
+  const hasMixedWindings = entries.some(entry => figRegionRule(entry) === 'evenodd') &&
+    entries.some(entry => entry.windingRule === 'NONZERO')
+  const styleIds = entries.map(entry => entry.styleID ?? 0)
+  const table = Array.isArray(record.vectorData?.styleOverrideTable) ? record.vectorData.styleOverrideTable : []
+  const hasMultiRegionStyles = new Set(styleIds).size > 1 && styleIds.some((sid: number) =>
+    sid !== 0 && table.some((def: any) => def?.styleID === sid && Array.isArray(def.fillPaints)))
+  if (!hasMixedWindings && !hasMultiRegionStyles) return
+  if (layer.mask || record.strokeBrushGuid) {
+    if (hasMixedWindings) throw new Error('FIG 混合填充区域需要普通矢量图层')
+    return
+  }
   const source = record.vectorData
-  if (!Number.isInteger(source?.vectorNetworkBlob))
-    throw new Error('FIG 混合填充区域缺少矢量原始网络')
+  if (!Number.isInteger(source?.vectorNetworkBlob)) {
+    if (hasMixedWindings) throw new Error('FIG 混合填充区域缺少矢量原始网络')
+    return
+  }
   const scale = (size: number, normalized: number) => {
     const ratio = size / normalized
     return Number.isFinite(ratio) && ratio > 0 ? ratio : 1
@@ -880,14 +964,17 @@ function figMixedVectorRegions(
     scale(layer.width, source.normalizedSize?.x),
     scale(layer.height, source.normalizedSize?.y),
   )) as { vectorGeometry?: DesignNode['vectorGeometry']; regionStyles: number[]; regionWindings: string[] }
-  if (!decoded.vectorGeometry || decoded.regionStyles.length !== entries.length)
-    throw new Error('FIG 混合填充未覆盖所有原始区域')
+  if (!decoded.vectorGeometry || decoded.regionStyles.length !== entries.length) {
+    if (hasMixedWindings) throw new Error('FIG 混合填充未覆盖所有原始区域')
+    return
+  }
   let commands = 0
   const children = entries.map((entry, index) => {
     const style = entry.styleID ?? 0
     const geometry = figBakedGeometry([entry], readCommands)
-    if (decoded.regionStyles[index] !== style || decoded.regionWindings[index] !== geometry.fillRule)
+    if (decoded.regionStyles[index] !== style || decoded.regionWindings[index] !== geometry.fillRule) {
       throw new Error('FIG 混合填充与源区域不符')
+    }
     commands += geometry.fill.length
     if (commands > 131072) throw new Error('FIG 矢量路径超出命令预算')
     const child = node('vector', 0, 0, layer.width, layer.height)
@@ -1077,10 +1164,16 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   const capEntries: [string, Stroke['cap'], StrokeMarker][] = JSON.parse(fig_stroke_caps_json())
   const strokeCaps = new Map(capEntries.map(([name, cap, marker]) => [name, { cap, marker }]))
   const records = new Map<string, any>()
+  const removedIds = new Set<string>()
   for (const n of source) {
     const id = guid(n.guid)
-    if (n.phase === 'REMOVED') records.delete(id)
-    else records.set(id, { ...records.get(id), ...n })
+    if (n.phase === 'REMOVED') {
+      records.delete(id)
+      removedIds.add(id)
+    } else {
+      removedIds.delete(id)
+      records.set(id, { ...records.get(id), ...n })
+    }
   }
   const p3 = [...records.values()].some(r => !r.internalOnly && r.type === 'DOCUMENT' &&
     (r.documentColorProfile === 'DISPLAY_P3' || r.colorProfile === 'DISPLAY_P3'))
@@ -1091,17 +1184,45 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   for (const record of records.values()) {
     if (record.internalOnly && record.type !== 'DOCUMENT' && record.type !== 'CANVAS') continue
-    for (const profile of [record.documentColorProfile, record.colorProfile])
-      if (profile !== undefined && (p3 ? profile !== 'DISPLAY_P3' : !['LEGACY', 'SRGB'].includes(profile)))
+    for (const profile of [record.documentColorProfile, record.colorProfile]) {
+      if (profile === undefined) continue
+      if (p3) {
+        if (profile === 'SRGB' || profile === 'LEGACY') {
+          warnings.add(`FIG DISPLAY_P3 文档包含 ${profile} 节点，已按文档色域导入`)
+        } else if (profile !== 'DISPLAY_P3') {
+          throw new Error(`FIG 色域 ${profile} 暂不能无损导入；请保留原文件，或从 Figma 导出明确转换为 sRGB 的副本`)
+        }
+      } else if (!['LEGACY', 'SRGB'].includes(profile)) {
         throw new Error(`FIG 色域 ${profile} 暂不能无损导入；请保留原文件，或从 Figma 导出明确转换为 sRGB 的副本`)
-    if (record.interpolationColorSpace !== undefined && record.interpolationColorSpace !== 'DEFAULT')
+      }
+    }
+    if (record.interpolationColorSpace !== undefined &&
+        !['DEFAULT', 'SRGB', 'OKLCH', 'OKLAB', 'HSL', 'SRGB_LINEAR'].includes(record.interpolationColorSpace))
       throw new Error(`FIG 插值色彩空间 ${record.interpolationColorSpace} 暂不能无损导入；原文件未修改`)
   }
   const ids = new Map([...records.keys()].map((id) => [id, uid()])),
     blobs = data.blobs || [],
     reverseZ = new Set<string>()
   const receipts: FigReceipts = new Map()
+  const paintSlots: FigPaintSlots = new Map()
   const sourceGeom = new Map<string, { width: number; height: number; transform: Matrix }>()
+  // Detect nodes whose ancestor chain reaches a REMOVED / internalOnly / non-layer record
+  // so orphaned subtrees are cleanly skipped instead of rejecting the entire document (#2817).
+  const isOrphanedByExcludedAncestor = (startKey: string): boolean => {
+    let cur = guid(records.get(startKey)?.parentIndex?.guid)
+    const seenAnc = new Set<string>([startKey])
+    for (let depth = 0; cur && depth < 64; depth++) {
+      if (seenAnc.has(cur)) return false
+      seenAnc.add(cur)
+      if (removedIds.has(cur)) return true
+      const rec = records.get(cur)
+      if (!rec) return false
+      if (rec.type === 'DOCUMENT' || rec.type === 'CANVAS') return false
+      if (rec.internalOnly || !includeFigRecord(rec, records, guid)) return true
+      cur = guid(rec.parentIndex?.guid)
+    }
+    return false
+  }
   const resolveLayer = (g: any) => {
     const source = guid(g)
     const record = records.get(source)
@@ -1177,11 +1298,95 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       : network_geometry_json(input)
     return JSON.parse(encoded) as NonNullable<DesignNode['vectorGeometry']>
   }
-  const imageUris = new WeakMap<Uint8Array, string>()
-  const toPaint = (p: any, note?: (message: string) => void, nodeIdForRetain?: string): Paint | undefined => {
-    if (p.interpolationColorSpace !== undefined && p.interpolationColorSpace !== 'DEFAULT')
-      throw new Error(`FIG 渐变插值色彩空间 ${p.interpolationColorSpace} 暂不能无损导入；原文件未修改`)
-    if (p.type === 'PATTERN' || p.type === 'VIDEO' || p.type === 'EMOJI') {
+  const imageCache = new WeakMap<Uint8Array, { uri: string; width: number; height: number }>()
+  const imageIndex = new Map<string, Uint8Array>()
+  for (const [entryPath, payload] of Object.entries(files)) {
+    const lower = entryPath.toLowerCase()
+    if (!lower.startsWith('images/')) continue
+    const rest = lower.slice(7)
+    if (!imageIndex.has(lower)) imageIndex.set(lower, payload)
+    if (!imageIndex.has(rest)) imageIndex.set(rest, payload)
+    const stripped = rest.replace(/\.(png|jpe?g|webp|gif|tiff?)$/, '')
+    if (stripped !== rest) {
+      if (!imageIndex.has(`images/${stripped}`)) imageIndex.set(`images/${stripped}`, payload)
+      if (!imageIndex.has(stripped)) imageIndex.set(stripped, payload)
+    }
+  }
+  const findImageBytes = (img: any): Uint8Array | undefined => {
+    if (!img || typeof img !== 'object') return undefined
+    if (img.bytes instanceof Uint8Array && img.bytes.length) return img.bytes
+    if (img.hash) {
+      const hash = Array.from(img.hash, (v: any) => Number(v).toString(16).padStart(2, '0')).join('').toLowerCase()
+      if (hash) {
+        const hit = files[`images/${hash}`] ?? imageIndex.get(hash) ?? imageIndex.get(`images/${hash}`)
+        if (hit) return hit
+      }
+    }
+    for (const refKey of ['dataRef', 'bytesRef'] as const) {
+      const ref = img[refKey]
+      if (typeof ref === 'string' && ref) {
+        const norm = ref.replace(/^\.\//, '').toLowerCase()
+        const hit = files[ref] ?? files[norm] ?? imageIndex.get(norm) ?? imageIndex.get(`images/${norm}`)
+        if (hit) return hit
+      }
+    }
+    if (img.dataBlob !== undefined) return getBlob(img.dataBlob)
+    return undefined
+  }
+  const imageRotationTransform = (rotDeg: number, nodeSize: [number, number] | undefined, fit: Paint['fit'], imgW: number, imgH: number): Matrix | undefined => {
+    const theta = (rotDeg * Math.PI) / 180
+    const sin = Math.sin(theta)
+    const cos = Math.cos(theta)
+    let invUv: Matrix
+    if (nodeSize && nodeSize[0] > 0 && nodeSize[1] > 0 && fit !== 'stretch' && imgW > 0 && imgH > 0) {
+      const [nw, nh] = nodeSize
+      const rw = Math.max(1e-6, imgW * Math.abs(cos) + imgH * Math.abs(sin))
+      const rh = Math.max(1e-6, imgW * Math.abs(sin) + imgH * Math.abs(cos))
+      const ratio = fit === 'contain' ? Math.min(nw / rw, nh / rh) : Math.max(nw / rw, nh / rh)
+      const m00 = (cos * nw) / (ratio * imgW)
+      const m01 = (sin * nh) / (ratio * imgW)
+      const m10 = (-sin * nw) / (ratio * imgH)
+      const m11 = (cos * nh) / (ratio * imgH)
+      const m02 = 0.5 - 0.5 * m00 - 0.5 * m01
+      const m12 = 0.5 - 0.5 * m10 - 0.5 * m11
+      invUv = [m00, m10, m01, m11, m02, m12]
+    } else {
+      invUv = [cos, -sin, sin, cos, 0.5 - 0.5 * cos - 0.5 * sin, 0.5 + 0.5 * sin - 0.5 * cos]
+    }
+    if (mayBeSingular(invUv)) return undefined
+    const inv = inverse(invUv)
+    return inv.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) && !mayBeSingular(inv) ? inv : undefined
+  }
+  const patternRepresentativeFill = (sourceKey: string, depth = 0): any | undefined => {
+    if (depth > 8) return undefined
+    const rec = records.get(sourceKey)
+    if (!rec) return undefined
+    const paints = Array.isArray(rec.fillPaints) && rec.fillPaints.length ? rec.fillPaints : rec.backgroundPaints
+    if (Array.isArray(paints)) {
+      const vis = paints.find((item: any) => item && item.visible !== false && item.type !== 'PATTERN')
+      if (vis) return vis
+    }
+    for (const [k, child] of records) {
+      if (guid(child.parentIndex?.guid) === sourceKey) {
+        const hit = patternRepresentativeFill(k, depth + 1)
+        if (hit) return hit
+      }
+    }
+    return undefined
+  }
+  const toPaint = (p: any, note?: (message: string) => void, nodeIdForRetain?: string, nodeSize?: [number, number]): Paint | undefined => {
+    let colorInterpolation: Paint['colorInterpolation'] | undefined
+    if (p.interpolationColorSpace !== undefined && p.interpolationColorSpace !== 'DEFAULT' && p.interpolationColorSpace !== 'SRGB') {
+      if (p.interpolationColorSpace === 'OKLCH') colorInterpolation = 'oklch'
+      else if (p.interpolationColorSpace === 'OKLAB') colorInterpolation = 'oklab'
+      else if (p.interpolationColorSpace === 'HSL' || p.interpolationColorSpace === 'SRGB_LINEAR') {
+        note?.(`interpolationColorSpace=${p.interpolationColorSpace}`)
+        warnings.add(`FIG 渐变插值色彩空间 ${p.interpolationColorSpace} 已按默认空间近似导入`)
+      } else {
+        throw new Error(`FIG 渐变插值色彩空间 ${p.interpolationColorSpace} 暂不能无损导入；原文件未修改`)
+      }
+    }
+    if (p.type === 'PATTERN' || p.type === 'VIDEO' || p.type === 'EMOJI' || p.type === 'NOISE' || p.type === 'CUSTOM') {
       if (nodeIdForRetain) {
         const current = receipts.get(nodeIdForRetain) ?? {}
         const list: unknown[] = current.figRetainedPaints ? JSON.parse(current.figRetainedPaints) : []
@@ -1189,16 +1394,52 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         figPreserveRaw(receipts, nodeIdForRetain, 'figRetainedPaints', list)
       }
       if (p.type === 'PATTERN' && p.sourceNodeId) {
-        const sourceRecord = records.get(guid(p.sourceNodeId))
+        const sourceKey = guid(p.sourceNodeId)
+        const sourceRecord = records.get(sourceKey)
         const sourceImage = Array.isArray(sourceRecord?.fillPaints)
           ? sourceRecord.fillPaints.find((item: any) => item?.type === 'IMAGE' && item?.visible !== false)
           : undefined
         if (sourceImage) {
           try {
-            const tileScale = typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale >= 0.01 && p.scale <= 100 ? p.scale : 1
-            const tiled = toPaint({ ...sourceImage, imageScaleMode: 'TILE', scale: tileScale, opacity: (p.opacity ?? 1) * (sourceImage.opacity ?? 1), visible: p.visible !== false, blendMode: p.blendMode ?? sourceImage.blendMode }, note)
+            const tileScale = typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale >= 0.01 && p.scale <= 100
+              ? p.scale
+              : (typeof p.tileScale === 'number' && Number.isFinite(p.tileScale) && p.tileScale >= 0.01 && p.tileScale <= 100 ? p.tileScale : 1)
+            // Build the tiled paint using the PATTERN paint's OWN tile geometry (rotation,
+            // patternTileType, patternSpacing, horizontalAlignment, verticalAlignment) so the
+            // source image's own rotation/alignment never overwrites the pattern parameters (#2820).
+            const patternImagePaint = {
+              type: 'IMAGE',
+              image: sourceImage.image,
+              animatedImage: sourceImage.animatedImage,
+              paintFilter: sourceImage.paintFilter,
+              filterColorAdjust: sourceImage.filterColorAdjust,
+              imageScaleMode: 'TILE',
+              scale: tileScale,
+              rotation: p.rotation ?? 0,
+              patternTileType: p.patternTileType ?? 'RECTANGULAR',
+              ...(p.patternSpacing !== undefined ? { patternSpacing: p.patternSpacing } : {}),
+              ...(p.spacing !== undefined ? { spacing: p.spacing } : {}),
+              ...(p.horizontalAlignment !== undefined ? { horizontalAlignment: p.horizontalAlignment } : {}),
+              ...(p.verticalAlignment !== undefined ? { verticalAlignment: p.verticalAlignment } : {}),
+              opacity: (p.opacity ?? 1) * (sourceImage.opacity ?? 1),
+              visible: p.visible !== false,
+              blendMode: p.blendMode ?? sourceImage.blendMode,
+            }
+            const tiled = toPaint(patternImagePaint, note, undefined, nodeSize)
             if (tiled) return tiled
-          } catch { /* fall through to metadata retention */ }
+          } catch { /* fall through to representative fill / metadata retention */ }
+        }
+        // Vector/frame pattern source fallback: preserve representative fill with warning (#2820).
+        const rep = patternRepresentativeFill(sourceKey)
+        if (rep) {
+          try {
+            const fallback = toPaint({ ...rep, opacity: (p.opacity ?? 1) * (rep.opacity ?? 1), visible: p.visible !== false, blendMode: p.blendMode ?? rep.blendMode }, note, undefined, nodeSize)
+            if (fallback) {
+              note?.('paintType=PATTERN(vector source approximated with representative fill)')
+              warnings.add('FIG 矢量图案填充已按源图层代表填充近似导入，原始元数据已保留')
+              return fallback
+            }
+          } catch { /* fall through */ }
         }
       }
       note?.(`paintType=${p.type}`)
@@ -1217,11 +1458,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     )[p.type]
     if (!kind) throw new Error(`FIG 填充 ${p.type} 暂不支持`)
     const mappedPaintBlend = figBlendMode(p.blendMode)
-    const result = {
+    const result: Paint = {
       ...paint(rgb(p.color, colorSpace), kind),
       opacity: (p.opacity ?? 1) * (p.type === 'SOLID' ? (p.color?.a ?? 1) : 1),
       visible: p.visible !== false,
       blend: (mappedPaintBlend && mappedPaintBlend !== 'pass-through' ? mappedPaintBlend : 'normal') as Paint['blend'],
+      ...(colorInterpolation ? { colorInterpolation } : {}),
     }
     if (p.stops)
       result.stops = p.stops.map((s: any) => ({
@@ -1241,12 +1483,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       result.transform = inverse(m)
     }
     if (kind === 'image') {
-      const hash = Array.from(p.image?.hash || [], (v: any) =>
-        Number(v).toString(16).padStart(2, '0'),
-      ).join('')
-      const bytes =
-        files[`images/${hash}`] ||
-        (p.image?.dataBlob !== undefined ? getBlob(p.image.dataBlob) : undefined)
+      const bytes = findImageBytes(p.image) ?? findImageBytes(p.animatedImage)
       if (!bytes) {
         if (p.visible === false || (typeof p.opacity === 'number' && p.opacity <= 0)) {
           note?.('missing invisible image fill')
@@ -1255,15 +1492,17 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         }
         throw new Error('FIG 缺少图片资源')
       }
-      let image = imageUris.get(bytes)
-      if (image === undefined) {
-        const mime = bytes[0] === 137 ? 'png' : bytes[0] === 255 ? 'jpeg'
-          : String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' ? 'webp' : undefined
-        if (!mime) throw new Error('FIG 图片格式暂不支持')
-        image = `data:image/${mime};base64,${bytesData(bytes)}`
-        imageUris.set(bytes, image)
+      let cached = imageCache.get(bytes)
+      if (cached === undefined) {
+        const validated = validateFigImageBytes(bytes, p3)
+        cached = {
+          uri: `data:${validated.mime};base64,${bytesData(bytes)}`,
+          width: validated.width,
+          height: validated.height,
+        }
+        imageCache.set(bytes, cached)
       }
-      result.image = image
+      result.image = cached.uri
       result.adjust = figImageAdjust(p)
       if (p.imageScaleMode !== undefined && !['STRETCH','FIT','FILL','TILE','CROP'].includes(p.imageScaleMode))
         throw new Error(`FIG 图片缩放 ${p.imageScaleMode} 暂不支持`)
@@ -1275,27 +1514,42 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
           : p.imageScaleMode === 'STRETCH' || p.imageScaleMode === 'CROP'
             ? 'stretch'
             : 'cover'
-      if ((p.imageScaleMode === 'CROP' || p.imageScaleMode === 'STRETCH') && p.transform) {
-        const m = matrix(p.transform)
-        if (mayBeSingular(m)) {
-          note?.('singular image crop transform')
-          return undefined
+      if (p.imageScaleMode !== 'TILE') {
+        let appliedTransform = false
+        if (p.transform) {
+          const m = matrix(p.transform)
+          if (mayBeSingular(m)) {
+            if (p.imageScaleMode === 'CROP' || p.imageScaleMode === 'STRETCH') {
+              note?.('singular image crop transform')
+              return undefined
+            }
+          } else {
+            const inv = inverse(m)
+            const validInv = inv.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) && !mayBeSingular(inv)
+            if (!validInv) {
+              if (p.imageScaleMode === 'CROP' || p.imageScaleMode === 'STRETCH') {
+                note?.('singular image crop transform')
+                return undefined
+              }
+            } else {
+              const isIdentity = inv[0] === 1 && inv[1] === 0 && inv[2] === 0 && inv[3] === 1 && inv[4] === 0 && inv[5] === 0
+              if (p.imageScaleMode === 'CROP' || !isIdentity) {
+                result.transform = inv
+                appliedTransform = true
+              }
+            }
+          }
         }
-        const inv = inverse(m)
-        if (!inv.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) || mayBeSingular(inv)) {
-          note?.('singular image crop transform')
-          return undefined
-        }
-        const isIdentity = inv[0] === 1 && inv[1] === 0 && inv[2] === 0 && inv[3] === 1 && inv[4] === 0 && inv[5] === 0
-        if (p.imageScaleMode === 'CROP' || !isIdentity) {
-          result.transform = inv
+        if (!appliedTransform && typeof p.rotation === 'number' && Number.isFinite(p.rotation) && Math.abs(p.rotation % 360) > 1e-6) {
+          const rot = imageRotationTransform(p.rotation, nodeSize, result.fit, cached.width, cached.height)
+          if (rot) result.transform = rot
         }
       }
     }
     return result
   }
   const clampBorderWeight = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(10000, value)) : 0
-  const strokesOf = (record: any, note?: (message: string) => void, supportsIndividual = false): Stroke[] => {
+  const strokesOf = (record: any, note?: (message: string) => void, supportsIndividual = false, slotMap?: Array<number | undefined>, nodeSize?: [number, number]): Stroke[] => {
     let strokeWidth = clampBorderWeight(record.strokeWeight ?? 1)
     if (record.borderStrokeWeightsIndependent && record.strokePaints?.length) {
       const borders = [record.borderTopWeight, record.borderRightWeight, record.borderBottomWeight, record.borderLeftWeight]
@@ -1323,23 +1577,35 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const miterLimit = record.miterLimit === undefined ? undefined : figMiterLimit(record.miterLimit)
     if (record.miterLimit !== undefined && miterLimit === undefined)
       note?.(`miterLimit=${JSON.stringify(record.miterLimit)}`)
-    return (record.strokePaints || []).flatMap((p: any) => {
-      const mapped = toPaint(p, note)
-      return mapped ? [{
-        ...stroke(),
-        paint: mapped,
-        width: strokeWidth,
-        dash: dashString,
-        align: figStrokeAlign(record.strokeAlign),
-        cap: mappedCap.cap,
-        join: figStrokeJoin(record.strokeJoin),
-        ...(miterLimit !== undefined && miterLimit !== 4 ? { miterLimit } : {}),
-        ...(mappedCap.endMarker ? { endMarker: mappedCap.endMarker } : {}),
-      }] : []
-    })
+    const out: Stroke[] = []
+    for (const p of (record.strokePaints || [])) {
+      const mapped = toPaint(p, note, undefined, nodeSize)
+      if (mapped) {
+        slotMap?.push(out.length)
+        out.push({
+          ...stroke(),
+          paint: mapped,
+          width: strokeWidth,
+          dash: dashString,
+          align: figStrokeAlign(record.strokeAlign, note),
+          cap: mappedCap.cap,
+          join: figStrokeJoin(record.strokeJoin),
+          ...(miterLimit !== undefined && miterLimit !== 4 ? { miterLimit } : {}),
+          ...(mappedCap.endMarker ? { endMarker: mappedCap.endMarker } : {}),
+        })
+      } else {
+        slotMap?.push(undefined)
+      }
+    }
+    return out
   }
   const effectsOf = (record: any, note?: (message: string) => void, size?: [number, number]): Effect[] => (record.effects || [])
-    .map((x: any) => {
+    .flatMap((x: any) => {
+    if (x?.type === 'REPEAT' || x?.type === 'SYMMETRY' || x?.type === 'CUSTOM') {
+      note?.(`effectType=${x.type}`)
+      warnings.add(`FIG 效果 ${x.type} 暂不能绘制，已跳过`)
+      return []
+    }
     const kind = (
       {
         DROP_SHADOW: 'shadow',
@@ -1444,7 +1710,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         ...(seed !== undefined ? { seed } : {}),
       }
     }
-    return {
+    return [{
       ...effect(kind),
       color: rgb(x.color, colorSpace),
       opacity: noiseOpacity ?? (x.color?.a ?? 1),
@@ -1481,11 +1747,16 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         : {}),
       ...(noiseParams ? { noise: noiseParams } : {}),
       ...(kind === 'shadow' ? { showShadowBehindNode: x.showShadowBehindNode === true } : {}),
-    }
+    }]
   })
   doc.pages = []
+  let skippedOrphans = 0
   for (const [key, r] of records) {
     if (!includeFigRecord(r, records, guid)) continue
+    if (r.type !== 'CANVAS' && isOrphanedByExcludedAncestor(key)) {
+      skippedOrphans++
+      continue
+    }
     if (r.type === 'CANVAS') {
       const id = ids.get(key)!
       const guides = figGuides(r, id)
@@ -1549,14 +1820,27 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     n.visible = r.visible !== false
     n.locked = !!r.locked
-    n.opacity = r.opacity ?? 1
-    n.blend = (figBlendMode(r.blendMode) ?? String(r.blendMode || 'NORMAL')
-      .toLowerCase()
-      .replaceAll('_', '-')) as typeof n.blend
+    n.opacity = typeof r.opacity === 'number' && Number.isFinite(r.opacity) ? Math.max(0, Math.min(1, r.opacity)) : 1
+    const mappedBlend = figBlendMode(r.blendMode)
+    if (mappedBlend) {
+      n.blend = mappedBlend
+    } else {
+      n.blend = 'normal'
+      figNote(receipts, n.id, `blendMode=${String(r.blendMode)}`)
+      warnings.add(`FIG 混合模式 ${String(r.blendMode)} 暂不支持，已按正常模式导入`)
+    }
     n.mask = !!r.mask
     if (n.mask && r.maskType !== undefined && !['ALPHA', 'LUMINANCE', 'OUTLINE'].includes(r.maskType))
       throw new Error(`FIG 蒙版 ${r.maskType} 暂不支持；原文件未修改`)
-    n.maskType = r.maskType === 'OUTLINE' ? 'outline' : r.maskType === 'LUMINANCE' ? 'luminance' : 'alpha'
+    n.maskType = r.maskType === 'OUTLINE'
+      ? 'outline'
+      : r.maskType === 'LUMINANCE'
+        ? 'luminance'
+        : r.maskType === 'ALPHA'
+          ? 'alpha'
+          : r.maskIsOutline === true
+            ? 'outline'
+            : 'alpha'
     n.clip = kind === 'frame' && (typeof r.frameMaskDisabled === 'boolean' ? !r.frameMaskDisabled : r.clipsContent !== false)
     if ((kind === 'frame' || kind === 'section') && r.guides !== undefined) {
       const guides = figGuides(r, n.id)
@@ -1607,12 +1891,24 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (arc) n.arc = arc
     }
     if (kind === 'star') n.innerRadius = r.starInnerScale ?? n.innerRadius
-    n.fills = (r.fillPaints || r.backgroundPaints || []).flatMap((p: any) => {
-      const mapped = toPaint(p, message => figNote(receipts, n.id, message), n.id)
-      return mapped ? [mapped] : []
-    })
+    const rawFills = Array.isArray(r.fillPaints) && r.fillPaints.length ? r.fillPaints : (r.backgroundPaints || [])
+    const fillSlots: Array<number | undefined> = []
+    n.fills = []
+    for (const p of rawFills) {
+      const mapped = toPaint(p, message => figNote(receipts, n.id, message), n.id, [n.width, n.height])
+      if (mapped) {
+        fillSlots.push(n.fills.length)
+        n.fills.push(mapped)
+      } else {
+        fillSlots.push(undefined)
+      }
+    }
     const canHaveIndividualStrokes = supportsIndividualStrokes(n) && r.type !== 'BOOLEAN_OPERATION'
-    n.strokes = strokesOf(r, (message) => figNote(receipts, n.id, message), canHaveIndividualStrokes)
+    const strokeSlots: Array<number | undefined> = []
+    n.strokes = strokesOf(r, (message) => figNote(receipts, n.id, message), canHaveIndividualStrokes, strokeSlots, [n.width, n.height])
+    if (fillSlots.length || strokeSlots.length) {
+      paintSlots.set(n.id, { fills: fillSlots, strokes: strokeSlots })
+    }
     if (canHaveIndividualStrokes && r.borderStrokeWeightsIndependent && r.strokePaints?.length) {
       const baseWeight = clampBorderWeight(r.strokeWeight ?? 1)
       const borders: [number, number, number, number] = [
@@ -1653,12 +1949,20 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const sx=axis(n.width,normalized?.x),sy=axis(n.height,normalized?.y)
       try{
         const piece=vectorBlob(getBlob(r.vectorData.vectorNetworkBlob),sx,sy,warnings,r,readGeometry)
-        if(piece.strokeCap||piece.strokeJoin){
-          const cap=piece.strokeCap?figStrokeCap(piece.strokeCap,warnings):undefined
-          const join=piece.strokeJoin?figStrokeJoin(piece.strokeJoin):undefined
-          n.strokes=n.strokes.map(item=>({...item,...(cap?{cap:cap.cap,...(cap.endMarker?{endMarker:cap.endMarker}:{})}:{}),...(join?{join}:{})}))
+        if(piece.startStrokeCap || piece.endStrokeCap || piece.strokeCap || piece.strokeJoin){
+          const startCap = piece.startStrokeCap ? figStrokeCap(piece.startStrokeCap, warnings) : undefined
+          const endCap = piece.endStrokeCap ? figStrokeCap(piece.endStrokeCap, warnings) : undefined
+          const singleCap = (!startCap && !endCap && piece.strokeCap) ? figStrokeCap(piece.strokeCap, warnings) : undefined
+          const join = piece.strokeJoin ? figStrokeJoin(piece.strokeJoin) : undefined
+          n.strokes = n.strokes.map(item => ({
+            ...item,
+            ...(singleCap ? { cap: singleCap.cap, ...(singleCap.endMarker ? { endMarker: singleCap.endMarker } : {}) } : {}),
+            ...(startCap ? { ...(startCap.cap !== 'butt' ? { cap: startCap.cap } : {}), ...(startCap.endMarker ? { startMarker: startCap.endMarker } : {}) } : {}),
+            ...(endCap ? { ...(endCap.cap !== 'butt' ? { cap: endCap.cap } : {}), ...(endCap.endMarker ? { endMarker: endCap.endMarker } : {}) } : {}),
+            ...(join ? { join } : {}),
+          }))
         }
-        const {strokeCap: _strokeCap, strokeJoin: _strokeJoin, ...geometry}=piece
+        const {strokeCap: _strokeCap, startStrokeCap: _startStrokeCap, endStrokeCap: _endStrokeCap, strokeJoin: _strokeJoin, cornersApplied: _cornersApplied, ...geometry}=piece
         if (r.type === 'TEXT_PATH' && geometry.network) {
           const chainLen = figSingleChainLength(geometry.network)
           if (chainLen !== undefined) {
@@ -1696,67 +2000,91 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (!n.vectorGeometry && !n.network) warnings.add(`FIG 笔刷预设「${n.name}」缺少可用轮廓`)
     }
     applyFigFacet(n, r, resolveLayer, receipts, warnings)
+    if (r.type === 'CONNECTOR') {
+      const startCap = r.connectorStartCap ? figStrokeCap(r.connectorStartCap, warnings) : undefined
+      const endCap = r.connectorEndCap ? figStrokeCap(r.connectorEndCap, warnings) : undefined
+      if (!n.strokes.length && (startCap?.endMarker || endCap?.endMarker || r.connectorStart || r.connectorEnd)) {
+        n.strokes = [{
+          ...stroke(),
+          paint: paint('#242424'),
+          width: clampBorderWeight(r.strokeWeight ?? 2) || 2,
+          align: 'center',
+          cap: 'butt',
+          join: 'miter',
+        }]
+      }
+      if (startCap || endCap) {
+        n.strokes = n.strokes.map(item => ({
+          ...item,
+          ...(startCap?.endMarker ? { startMarker: startCap.endMarker } : {}),
+          ...(endCap?.endMarker ? { endMarker: endCap.endMarker } : {}),
+        }))
+      }
+    }
+    const applyAuthoredText = (targetNode: DesignNode, rec: any, defaultAlign: 'start' | 'center' = 'start', defaultFontSize = 16) => {
+      targetNode.text = rec.textData?.characters || ''
+      targetNode.fontSize = Number.isFinite(rec.fontSize) && rec.fontSize >= 1 ? Math.min(4096, rec.fontSize) : defaultFontSize
+      targetNode.textStyle = {
+        ...defaultTextStyle(),
+        wrap: rec.textAutoResize !== 'WIDTH_AND_HEIGHT',
+        paragraphSpacing: rec.paragraphSpacing || 0,
+        paragraphIndent: rec.paragraphIndent || 0,
+        ...(Number.isFinite(rec.listSpacing) && rec.listSpacing >= 0 && rec.listSpacing <= 10000
+          ? { listSpacing: rec.listSpacing } : {}),
+        align:
+          rec.textAlignHorizontal === 'CENTER'
+            ? 'center'
+            : rec.textAlignHorizontal === 'RIGHT'
+              ? 'end'
+              : rec.textAlignHorizontal === 'JUSTIFIED'
+                ? 'justify'
+                : rec.textAlignHorizontal === 'LEFT'
+                  ? 'start'
+                  : defaultAlign,
+      }
+      applyFigTextLayout(targetNode.textStyle, rec, warnings)
+      const textCase = figTextCase(rec.textCase)
+      if (textCase && textCase !== 'original') targetNode.textStyle.textCase = textCase
+      else if (rec.textCase && !textCase) warnings.add(`文字大小写 ${rec.textCase} 尚需核对`)
+      if (rec.lineHeight?.units === 'PIXELS' && Number.isFinite(rec.lineHeight.value)) {
+        const pixels = rec.lineHeight.value
+        if (pixels < .1 || pixels > 40960) figNote(receipts, targetNode.id, `lineHeight=${pixels}px`)
+        else targetNode.textStyle.lineHeightPixels = pixels
+        targetNode.textStyle.lineHeight = Math.max(.1, Math.min(10, pixels / targetNode.fontSize))
+        targetNode.textStyle.lineBoxBaseline = 'figma-pixel-leading'
+      }
+      const lineUnits = rec.lineHeight?.units
+      if ((lineUnits === 'PERCENT' || lineUnits === 'RAW') && Number.isFinite(rec.lineHeight.value)) {
+        const percent = lineUnits === 'PERCENT'
+        const ratio = percent ? rec.lineHeight.value / 100 : rec.lineHeight.value
+        if (ratio < .1 || ratio > 10) figNote(receipts, targetNode.id, `lineHeight=${rec.lineHeight.value}${percent ? '%' : 'em'}`)
+        targetNode.textStyle.lineHeight = Math.max(.1, Math.min(10, ratio))
+        if (hasFigAutomaticLineHeight(rec, targetNode.fontSize)) {
+          targetNode.textStyle.lineHeightAuto = true
+          targetNode.textStyle.lineBoxBaseline = 'figma-font-metrics'
+        } else {
+          targetNode.textStyle.lineBoxBaseline = 'figma-pixel-leading'
+        }
+      }
+      if (rec.letterSpacing?.units === 'PIXELS') targetNode.textStyle.letterSpacing = rec.letterSpacing.value
+      if (rec.letterSpacing?.units === 'PERCENT') targetNode.textStyle.letterSpacing = rec.letterSpacing.value * targetNode.fontSize / 100
+      keepFonts(targetNode, rec, () => {
+        importFigTextExtras(targetNode, rec, warnings)
+        const listNotes: string[] = []
+        importFigTextLists(targetNode, rec, { add(message) { listNotes.push(String(message)); warnings.add(message) } })
+        for (const message of listNotes) figNote(receipts, targetNode.id, message)
+      })
+    }
     if (r.type === 'STICKY' || r.type === 'CODE_BLOCK' || r.type === 'SHAPE_WITH_TEXT') {
-      n.text = r.textData?.characters || ''
-      if (Number.isFinite(r.fontSize)) n.fontSize = Math.max(1, r.fontSize)
       if (r.type === 'CODE_BLOCK') {
         if (!n.fills.length) n.fills = [paint('#24292f')]
         n.clip = true
       }
-      if (r.type === 'STICKY') keepFonts(n, r)
+      applyAuthoredText(n, r, r.type === 'SHAPE_WITH_TEXT' ? 'center' : 'start', r.type === 'CODE_BLOCK' ? 16 : 20)
+      if (n.textStyle) n.textStyle.wrap = true
     }
     if (kind === 'text') {
-      n.text = r.textData?.characters || ''
-      n.fontSize = r.fontSize || 16
-      n.textStyle = {
-        ...defaultTextStyle(),
-        wrap: r.textAutoResize !== 'WIDTH_AND_HEIGHT',
-        paragraphSpacing: r.paragraphSpacing || 0,
-        paragraphIndent: r.paragraphIndent || 0,
-        ...(Number.isFinite(r.listSpacing) && r.listSpacing >= 0 && r.listSpacing <= 10000
-          ? { listSpacing: r.listSpacing } : {}),
-        align:
-          r.textAlignHorizontal === 'CENTER'
-            ? 'center'
-            : r.textAlignHorizontal === 'RIGHT'
-              ? 'end'
-              : r.textAlignHorizontal === 'JUSTIFIED'
-                ? 'justify'
-                : 'start',
-      }
-      applyFigTextLayout(n.textStyle, r, warnings)
-      const textCase = figTextCase(r.textCase)
-      if (textCase && textCase !== 'original') n.textStyle.textCase = textCase
-      else if (r.textCase && !textCase) warnings.add(`文字大小写 ${r.textCase} 尚需核对`)
-      // Preserve authoring metrics instead of silently using 1.35em/zero.
-      if (r.lineHeight?.units === 'PIXELS' && Number.isFinite(r.lineHeight.value)) {
-        const pixels = r.lineHeight.value
-        if (pixels < .1 || pixels > 40960) figNote(receipts, n.id, `lineHeight=${pixels}px`)
-        else n.textStyle.lineHeightPixels = pixels
-        n.textStyle.lineHeight = Math.max(.1, Math.min(10, pixels / n.fontSize))
-        n.textStyle.lineBoxBaseline = 'figma-pixel-leading'
-      }
-      const lineUnits = r.lineHeight?.units
-      if ((lineUnits === 'PERCENT' || lineUnits === 'RAW') && Number.isFinite(r.lineHeight.value)) {
-        const percent = lineUnits === 'PERCENT'
-        const ratio = percent ? r.lineHeight.value / 100 : r.lineHeight.value
-        if (ratio < .1 || ratio > 10) figNote(receipts, n.id, `lineHeight=${r.lineHeight.value}${percent ? '%' : 'em'}`)
-        n.textStyle.lineHeight = Math.max(.1, Math.min(10, ratio))
-        if (hasFigAutomaticLineHeight(r, n.fontSize)) {
-          n.textStyle.lineHeightAuto = true
-          n.textStyle.lineBoxBaseline = 'figma-font-metrics'
-        } else {
-          n.textStyle.lineBoxBaseline = 'figma-pixel-leading'
-        }
-      }
-      if (r.letterSpacing?.units === 'PIXELS') n.textStyle.letterSpacing = r.letterSpacing.value
-      if (r.letterSpacing?.units === 'PERCENT') n.textStyle.letterSpacing = r.letterSpacing.value * n.fontSize / 100
-      keepFonts(n, r, () => {
-        importFigTextExtras(n, r, warnings)
-        const listNotes: string[] = []
-        importFigTextLists(n, r, { add(message) { listNotes.push(String(message)); warnings.add(message) } })
-        for (const message of listNotes) figNote(receipts, n.id, message)
-      })
+      applyAuthoredText(n, r, 'start', 16)
     }
     if (r.variableConsumptionMap) {
       const kept = receipts.get(n.id) ?? {}
@@ -1833,24 +2161,33 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     textNode.name = r.type === 'CODE_BLOCK' ? 'Code' : 'Text'
     textNode.text = parent.text
     textNode.fontSize = Math.max(1, parent.fontSize || (r.type === 'CODE_BLOCK' ? 16 : 20))
-    textNode.textStyle = {
-      ...defaultTextStyle(),
-      wrap: true,
-      align: r.type === 'SHAPE_WITH_TEXT' ? 'center' : 'start',
-    }
+    textNode.textStyle = parent.textStyle
+      ? { ...parent.textStyle, wrap: true }
+      : {
+          ...defaultTextStyle(),
+          wrap: true,
+          align: r.type === 'SHAPE_WITH_TEXT' ? 'center' : 'start',
+        }
     if (parent.textRuns?.length) textNode.textRuns = structuredClone(parent.textRuns)
-    const solidFill = parent.fills.find((p) => p.visible && p.kind === 'solid')
-    const darkBg = (() => {
-      if (!solidFill) return r.type === 'CODE_BLOCK'
-      const hex = /^#([0-9a-f]{6})$/i.exec(solidFill.color.trim())
-      if (!hex) return r.type === 'CODE_BLOCK'
-      const v = parseInt(hex[1], 16)
-      const rr = ((v >> 16) & 255) / 255
-      const gg = ((v >> 8) & 255) / 255
-      const bb = (v & 255) / 255
-      return 0.2126 * rr + 0.7152 * gg + 0.0722 * bb < 0.45
-    })()
-    textNode.fills = [paint(darkBg ? '#e6edf3' : '#242424')]
+    const authoredTextPaints = Array.isArray(r.textFillPaints)
+      ? r.textFillPaints.flatMap((p: any) => { const m = toPaint(p); return m ? [m] : [] })
+      : []
+    if (authoredTextPaints.length) {
+      textNode.fills = authoredTextPaints
+    } else {
+      const solidFill = parent.fills.find((p) => p.visible && p.kind === 'solid')
+      const darkBg = (() => {
+        if (!solidFill) return r.type === 'CODE_BLOCK'
+        const hex = /^#([0-9a-f]{6})$/i.exec(solidFill.color.trim())
+        if (!hex) return r.type === 'CODE_BLOCK'
+        const v = parseInt(hex[1], 16)
+        const rr = ((v >> 16) & 255) / 255
+        const gg = ((v >> 8) & 255) / 255
+        const bb = (v & 255) / 255
+        return 0.2126 * rr + 0.7152 * gg + 0.0722 * bb < 0.45
+      })()
+      textNode.fills = [paint(darkBg ? '#e6edf3' : '#242424')]
+    }
     textNode.strokes = []
     textNode.constraints = {
       horizontal: 'stretch',
@@ -1860,6 +2197,84 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     doc.nodes[textNode.id] = textNode
     parent.children.push(textNode.id)
+  }
+  // Layout FigJam TABLE_CELL children using tableRowHeights, tableColumnWidths, and tableMergedCells (#2820).
+  for (const [key, r] of ordered) {
+    if (r.type !== 'TABLE') continue
+    const tableId = ids.get(key)!
+    const tableNode = doc.nodes[tableId]
+    if (!tableNode || !tableNode.children.length) continue
+    const readTracks = (field: string): Array<{ id: string; size: number }> => {
+      const entries = r[field]?.entries
+      if (!Array.isArray(entries)) return []
+      return entries
+        .map((e: any, idx: number) => ({
+          id: typeof e?.id === 'string' ? e.id : guid(e?.id),
+          pos: typeof e?.position === 'string' ? e.position : '',
+          idx,
+          size: typeof e?.size === 'number' && Number.isFinite(e.size) && e.size > 0 ? e.size : 40,
+        }))
+        .sort((a: any, b: any) => (a.pos < b.pos ? -1 : a.pos > b.pos ? 1 : a.idx - b.idx))
+        .map((e: any) => ({ id: e.id, size: e.size }))
+    }
+    const rows = readTracks('tableRowHeights')
+    const cols = readTracks('tableColumnWidths')
+    if (!rows.length || !cols.length) continue
+    const rowY: number[] = []
+    let yAcc = 0
+    for (const row of rows) { rowY.push(yAcc); yAcc += row.size }
+    const colX: number[] = []
+    let xAcc = 0
+    for (const col of cols) { colX.push(xAcc); xAcc += col.size }
+    const merges: Array<{ r0: number; c0: number; rs: number; cs: number }> = []
+    if (Array.isArray(r.tableMergedCells)) {
+      for (const m of r.tableMergedCells) {
+        merges.push({
+          r0: Number(m?.rowIndex ?? m?.row ?? 0) || 0,
+          c0: Number(m?.columnIndex ?? m?.column ?? 0) || 0,
+          rs: Math.max(1, Number(m?.rowSpan ?? 1) || 1),
+          cs: Math.max(1, Number(m?.columnSpan ?? 1) || 1),
+        })
+      }
+    }
+    const reverseIds = new Map<string, string>()
+    for (const [src, nid] of ids) reverseIds.set(nid, src)
+    tableNode.children.forEach((cid, idx) => {
+      const cellRec = records.get(reverseIds.get(cid) || '')
+      const rIdx = typeof cellRec?.tableRowIndex === 'number'
+        ? cellRec.tableRowIndex
+        : (() => {
+            const raw = cellRec?.rowID ?? cellRec?.tableRowID
+            const keyStr = typeof raw === 'string' ? raw : guid(raw)
+            const found = keyStr ? rows.findIndex(item => item.id === keyStr) : -1
+            return found >= 0 ? found : Math.floor(idx / cols.length)
+          })()
+      const cIdx = typeof cellRec?.tableColumnIndex === 'number'
+        ? cellRec.tableColumnIndex
+        : (() => {
+            const raw = cellRec?.columnID ?? cellRec?.tableColumnID
+            const keyStr = typeof raw === 'string' ? raw : guid(raw)
+            const found = keyStr ? cols.findIndex(item => item.id === keyStr) : -1
+            return found >= 0 ? found : idx % cols.length
+          })()
+      if (rIdx < 0 || rIdx >= rows.length || cIdx < 0 || cIdx >= cols.length) return
+      const merge = merges.find(m => m.r0 === rIdx && m.c0 === cIdx)
+      const rowSpan = merge?.rs ?? 1
+      const colSpan = merge?.cs ?? 1
+      let cellW = 0
+      for (let c = cIdx; c < Math.min(cols.length, cIdx + colSpan); c++) cellW += cols[c].size
+      let cellH = 0
+      for (let rr = rIdx; rr < Math.min(rows.length, rIdx + rowSpan); rr++) cellH += rows[rr].size
+      const cell = doc.nodes[cid]
+      if (cell) {
+        cell.transform = [1, 0, 0, 1, colX[cIdx], rowY[rIdx]]
+        cell.width = Math.max(0.01, cellW)
+        cell.height = Math.max(0.01, cellH)
+      }
+    })
+  }
+  if (skippedOrphans > 0) {
+    warnings.add(`FIG 跳过了 ${skippedOrphans} 个归属已删除或内部父节点的孤立图层`)
   }
   for (const [key, record] of records) {
     const layer = doc.nodes[ids.get(key)!]
@@ -2000,34 +2415,220 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
     }
   }
+  const curvesToNetwork = (curves: NonNullable<DesignNode['vectorGeometry']>['fill'], fillRule: 'nonzero' | 'evenodd'): Network | undefined => {
+    const vertices: Network['vertices'] = []
+    const edges: Network['edges'] = []
+    let startIdx: number | undefined
+    let prevIdx: number | undefined
+    const addV = (x: number, y: number) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e7 || Math.abs(y) > 1e7) return undefined
+      const id = String(vertices.length)
+      vertices.push({ id, x, y })
+      return vertices.length - 1
+    }
+    for (const c of curves) {
+      if (vertices.length > 4096 || edges.length > 4096) return undefined
+      if (c === 'close') {
+        if (prevIdx !== undefined && startIdx !== undefined && prevIdx !== startIdx) {
+          const p = vertices[prevIdx], s = vertices[startIdx]
+          if (Math.hypot(p.x - s.x, p.y - s.y) > 1e-6) {
+            edges.push({ id: String(edges.length), from: p.id, to: s.id })
+          }
+        }
+        prevIdx = startIdx
+      } else if ('move' in c) {
+        const idx = addV(c.move[0], c.move[1])
+        if (idx === undefined) return undefined
+        startIdx = idx; prevIdx = idx
+      } else if ('line' in c) {
+        if (prevIdx === undefined) return undefined
+        const idx = addV(c.line[0], c.line[1])
+        if (idx === undefined) return undefined
+        edges.push({ id: String(edges.length), from: vertices[prevIdx].id, to: vertices[idx].id })
+        prevIdx = idx
+      } else if ('quad' in c) {
+        if (prevIdx === undefined) return undefined
+        const p0 = vertices[prevIdx]
+        const [qx, qy, x, y] = c.quad
+        const idx = addV(x, y)
+        if (idx === undefined) return undefined
+        edges.push({
+          id: String(edges.length), from: p0.id, to: vertices[idx].id,
+          c1: { x: p0.x + (2 / 3) * (qx - p0.x), y: p0.y + (2 / 3) * (qy - p0.y) },
+          c2: { x: x + (2 / 3) * (qx - x), y: y + (2 / 3) * (qy - y) },
+        })
+        prevIdx = idx
+      } else if ('cubic' in c) {
+        if (prevIdx === undefined) return undefined
+        const [c1x, c1y, c2x, c2y, x, y] = c.cubic
+        const idx = addV(x, y)
+        if (idx === undefined) return undefined
+        edges.push({
+          id: String(edges.length), from: vertices[prevIdx].id, to: vertices[idx].id,
+          c1: { x: c1x, y: c1y }, c2: { x: c2x, y: c2y },
+        })
+        prevIdx = idx
+      }
+    }
+    return vertices.length >= 2 && edges.length >= 1 ? { vertices, edges, fillRule } : undefined
+  }
+  const tryParametricBrush = (layer: DesignNode, record: any): boolean => {
+    const brushKey = guid(record.strokeBrushGuid)
+    const brushRec = records.get(brushKey)
+    const brushNode = doc.nodes[ids.get(brushKey) || '']
+    if (!brushRec || !brushNode) return false
+    const btype = brushRec.brushType
+    if (btype !== 'STRETCH' && btype !== 'SCATTER') return false
+    if (layer.strokes.length !== 1 || layer.children.length || layer.mask || layer.booleanOperation || record.inheritFillStyleID) return false
+    const st = layer.strokes[0]
+    if (!st.visible || st.width <= 0) return false
+    const sourceNet = brushNode.network ?? (brushNode.vectorGeometry?.fill.length ? curvesToNetwork(brushNode.vectorGeometry.fill, brushNode.vectorGeometry.fillRule) : undefined)
+    let guideNet = layer.network
+    if (!guideNet && layer.vectorGeometry?.stroke?.length) guideNet = curvesToNetwork(layer.vectorGeometry.stroke, layer.vectorGeometry.fillRule)
+    if (!guideNet && layer.kind === 'line') {
+      guideNet = { vertices: [{ id: '0', x: 0, y: 0 }, { id: '1', x: layer.width, y: 0 }], edges: [{ id: '0', from: '0', to: '1' }], fillRule: 'nonzero' }
+    }
+    if (!sourceNet || !guideNet) return false
+    const width = Math.max(0.001, Math.min(10000, st.width))
+    const rawSeed = typeof record.strokeSeed === 'bigint' ? Number((record.strokeSeed ^ (record.strokeSeed >> 32n)) & 0xffffffffn) >>> 0
+      : typeof record.strokeSeed === 'number' && Number.isFinite(record.strokeSeed) ? (Math.trunc(record.strokeSeed) >>> 0) : 1
+    const orient = record.stretchStrokeSettings?.orientation ?? brushRec.stretchStrokeSettings?.orientation
+    const direction = orient === 'REVERSE' ? 'backward' : orient === 'FORWARD' ? 'forward' : undefined
+    let brush: VectorBrush
+    if (btype === 'STRETCH') {
+      brush = {
+        source: structuredClone(sourceNet), mode: 'stretch', ...(direction ? { direction } : {}),
+        width, spacing: 24, seed: rawSeed, rotation: 0, rotationVariance: 0, scaleVariance: 0, scatter: 0, followTangent: true,
+      }
+    } else {
+      const s = record.scatterStrokeSettings ?? brushRec.scatterStrokeSettings ?? {}
+      const rawGap = typeof s.gap === 'number' && Number.isFinite(s.gap) && s.gap > 0 ? s.gap : 0.5
+      const wiggle = typeof s.wiggle === 'number' && Number.isFinite(s.wiggle) ? Math.max(0, s.wiggle) : 0
+      const rot = typeof s.rotation === 'number' && Number.isFinite(s.rotation) ? Math.max(-Math.PI * 2, Math.min(Math.PI * 2, s.rotation * Math.PI / 180)) : 0
+      const rotVar = typeof s.angularJitter === 'number' && Number.isFinite(s.angularJitter) ? Math.max(0, Math.min(Math.PI * 2, Math.abs(s.angularJitter) * Math.PI / 180)) : 0
+      const scaleVar = typeof s.sizeJitter === 'number' && Number.isFinite(s.sizeJitter) ? Math.max(0, Math.min(0.99, s.sizeJitter)) : 0
+      brush = {
+        source: structuredClone(sourceNet), mode: 'scatter', ...(direction ? { direction } : {}),
+        width, spacing: Math.max(0.001, Math.min(1e7, width * rawGap)), seed: rawSeed,
+        rotation: rot, rotationVariance: rotVar, scaleVariance: scaleVar,
+        scatter: Math.max(0, Math.min(10000, width * wiggle)), followTangent: true,
+      }
+    }
+    try {
+      const probe: DesignNode = { ...layer, kind: 'vector', network: guideNet, vectorGeometry: undefined, vectorBrush: brush }
+      validateVectorBrush(probe)
+    } catch { return false }
+    const hiddenStroke = { ...st, visible: false }
+    const brushPaint = structuredClone(st.paint)
+    if (!layer.fills.length && ['vector', 'line', 'ellipse', 'rectangle', 'polygon', 'star'].includes(layer.kind)) {
+      layer.kind = 'vector'
+      layer.radii = [0, 0, 0, 0]
+      layer.smoothing = 0
+      delete layer.arc
+      layer.cornerRadius = 0
+      layer.fills = [brushPaint]
+      layer.strokes = [hiddenStroke]
+      layer.network = guideNet
+      delete layer.vectorGeometry
+      layer.vectorBrush = brush
+      return true
+    }
+    const fill = node(layer.kind, 0, 0, layer.width, layer.height)
+    fill.name = '原有填充'
+    fill.radii = [...layer.radii]
+    fill.smoothing = layer.smoothing
+    if (layer.arc) fill.arc = layer.arc
+    fill.points = layer.points
+    fill.innerRadius = layer.innerRadius
+    fill.cornerRadius = layer.cornerRadius
+    fill.fills = layer.fills
+    fill.strokes = []
+    fill.network = layer.network
+    fill.vectorGeometry = layer.vectorGeometry
+    const strokeChild = node('vector', 0, 0, layer.width, layer.height)
+    strokeChild.name = '笔刷轮廓'
+    strokeChild.fills = [brushPaint]
+    strokeChild.strokes = [hiddenStroke]
+    strokeChild.network = guideNet
+    strokeChild.vectorBrush = brush
+    if (layer.dynamicStroke) { strokeChild.dynamicStroke = layer.dynamicStroke; delete layer.dynamicStroke }
+    layer.kind = 'group'
+    layer.fills = []
+    layer.strokes = []
+    layer.radii = [0, 0, 0, 0]
+    layer.smoothing = 0
+    delete layer.arc
+    layer.cornerRadius = 0
+    delete layer.network
+    delete layer.vectorGeometry
+    doc.nodes[fill.id] = fill
+    doc.nodes[strokeChild.id] = strokeChild
+    layer.children.push(fill.id, strokeChild.id)
+    return true
+  }
+  const strokeOverridePaints = (styleId: number, defaults: Paint[], record: any, note?: (m: string) => void): Paint[] => {
+    if (styleId === 0) return defaults
+    const table = record.vectorData?.styleOverrideTable
+    if (!Array.isArray(table)) return defaults
+    const def = table.find((e: any) => e?.styleID === styleId)
+    if (!def) return defaults
+    for (const field of ['strokePaints', 'fillPaints'] as const) {
+      if (Array.isArray(def[field]) && def[field].length) {
+        const mapped = def[field].flatMap((p: any) => { const m = toPaint(p, note); return m ? [m] : [] })
+        if (mapped.length) return mapped
+      }
+    }
+    return defaults
+  }
   let bakedBrushCount = 0
   for (const [key, record] of records) {
     if (!record.strokeBrushGuid) continue
     const layer = doc.nodes[ids.get(key)!]
     if (!layer?.strokes.length) continue
+    if (tryParametricBrush(layer, record)) {
+      figNote(receipts, layer.id, `strokeBrushGuid=${guid(record.strokeBrushGuid)}; parametric vectorBrush`)
+      continue
+    }
     const paints = layer.strokes.map(stroke => stroke.paint)
     layer.strokes = []
     const label = `FIG 笔刷图层「${layer.name}」`
     const entries = record.strokeGeometry
-    let outline: DesignNode['vectorGeometry']
-    if (Array.isArray(entries) && entries.length && entries.every(entry => (entry.styleID ?? 0) === 0)) {
-      try { outline = figBakedGeometry(entries, readCommands) }
-      catch (error) { warnings.add(`${label}轮廓未能解码：${error instanceof Error ? error.message : error}`) }
-    }
     const vectorLeaf = layer.kind === 'vector' && !layer.children.length && !record.inheritFillStyleID
-    const plainContainer = container(layer) && (!layer.layout || layer.layout.mode === 'none')
-    if (!outline?.fill.length || !(vectorLeaf || plainContainer) || layer.clip || layer.mask && layer.maskType === 'outline') {
+    const isContainer = container(layer)
+    if (!(vectorLeaf || isContainer) || (layer.mask && layer.maskType === 'outline')) {
       figNote(receipts, layer.id, `strokeBrushGuid=${guid(record.strokeBrushGuid)}; outline unavailable`)
       warnings.add(`${label}的笔刷外观无法保留，其他图层和该图层的原有填充已导入`)
       continue
     }
-    // The baked outline is already an area. Applying stroke width to it
-    // would draw a second stroke. Keep the source layer's opacity, effects
-    // and order, and separate the two geometries when it also has a fill.
-    if (vectorLeaf && !layer.fills.length) {
-      layer.fills = paints
-      layer.vectorGeometry = outline
+    const pieces: Array<{ outline: NonNullable<DesignNode['vectorGeometry']>; paints: Paint[] }> = []
+    if (Array.isArray(entries) && entries.length) {
+      const allZero = entries.every((entry: any) => (entry.styleID ?? 0) === 0)
+      if (allZero) {
+        try {
+          const outline = figBakedGeometry(entries, readCommands)
+          if (outline.fill.length) pieces.push({ outline, paints })
+        } catch (error) { warnings.add(`${label}轮廓未能解码：${error instanceof Error ? error.message : error}`) }
+      } else {
+        for (const entry of entries) {
+          try {
+            const outline = figBakedGeometry([entry], readCommands)
+            if (outline.fill.length) {
+              pieces.push({ outline, paints: strokeOverridePaints(entry.styleID ?? 0, paints, record, m => figNote(receipts, layer.id, m)) })
+            }
+          } catch (error) { warnings.add(`${label}轮廓未能解码：${error instanceof Error ? error.message : error}`) }
+        }
+      }
+    }
+    if (!pieces.length) {
+      figNote(receipts, layer.id, `strokeBrushGuid=${guid(record.strokeBrushGuid)}; outline unavailable`)
+      warnings.add(`${label}的笔刷外观无法保留，其他图层和该图层的原有填充已导入`)
+      continue
+    }
+    if (pieces.length === 1 && vectorLeaf && !layer.fills.length && !layer.clip) {
+      layer.fills = pieces[0].paints
+      layer.vectorGeometry = pieces[0].outline
       delete layer.network
+      delete layer.dynamicStroke
     } else {
       if (vectorLeaf) {
         const fill = node('vector', 0, 0, layer.width, layer.height)
@@ -2040,16 +2641,40 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         layer.fills = []
         delete layer.network
         delete layer.vectorGeometry
+        delete layer.dynamicStroke
         doc.nodes[fill.id] = fill
         layer.children.push(fill.id)
       }
-      const child = node('vector', 0, 0, layer.width, layer.height)
-      child.name = '笔刷轮廓'
-      child.fills = paints
-      child.strokes = []
-      child.vectorGeometry = outline
-      doc.nodes[child.id] = child
-      layer.children.push(child.id)
+      const hasLayoutMode = !!layer.layout && layer.layout.mode !== 'none'
+      const placeOutside = isContainer && (layer.clip || hasLayoutMode) && !(layer.clip && record.strokeAlign === 'INSIDE' && !hasLayoutMode)
+      for (const piece of pieces) {
+        const child = node('vector', 0, 0, layer.width, layer.height)
+        child.name = '笔刷轮廓'
+        child.fills = piece.paints
+        child.strokes = []
+        child.vectorGeometry = piece.outline
+        if (placeOutside) {
+          child.transform = [...layer.transform]
+          let attached = false
+          for (const page of doc.pages) {
+            const idx = page.children.indexOf(layer.id)
+            if (idx >= 0) { page.children.splice(idx + 1, 0, child.id); attached = true; break }
+          }
+          if (!attached) {
+            for (const parent of Object.values(doc.nodes)) {
+              const idx = parent.children.indexOf(layer.id)
+              if (idx >= 0) {
+                if (parent.layout && parent.layout.mode !== 'none') child.sizing = { ...defaultSizing(), absolute: true }
+                parent.children.splice(idx + 1, 0, child.id)
+                break
+              }
+            }
+          }
+        } else {
+          layer.children.push(child.id)
+        }
+        doc.nodes[child.id] = child
+      }
     }
     figNote(receipts, layer.id, `strokeBrushGuid=${guid(record.strokeBrushGuid)}; baked outline`)
     bakedBrushCount += 1
@@ -2058,7 +2683,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     warnings.add(`FIG 笔刷图层已按原文件轮廓导入（共 ${bakedBrushCount} 处，可编辑矢量外形）`)
   }
   if (!doc.pages.length) throw new Error('FIG 文件没有可导入页面')
-  const instanceTextLayouts = importFigComponents(doc, records, ids, toPaint, strokesOf, warnings, receipts, effectsOf)
+  const instanceTextLayouts = importFigComponents(doc, records, ids, toPaint, strokesOf, warnings, receipts, effectsOf, colorSpace)
   // #1343: a normalized objectBoundingBox mask can carry a zero matrix.
   // Rust decides which containers may be rewritten. Positive singular layers stay invalid.
   let hasSingularCandidate = false
@@ -2174,7 +2799,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     } catch { /* Older archives may omit optional display metadata. */ }
   }
   applyFigDocumentSemantics(doc, records, ids, guid, { toPaint, effectsOf, strokesOf, fallbackName: archiveName ?? name }, warnings)
-  importFigVariableNodes(doc, records, ids)
+  importFigVariableNodes(doc, records, ids, paintSlots)
   storeFigVariables(doc, data)
   importFigAnnotations(doc, records, ids)
   const unhandledProps = new Set<string>()
@@ -2231,9 +2856,15 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasVectorGeometry) doc.schemaVersion = 16
   else if (hasFilledFaces) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasTextCase) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
-  if (nodeList.some(n => n.repeat !== undefined || n.dynamicStroke !== undefined ||
+  if (nodeList.some(n => n.repeat !== undefined || n.dynamicStroke !== undefined || n.vectorBrush !== undefined ||
       (n.component?.slots !== undefined && Object.keys(n.component.slots).length > 0)))
     doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => (n.network?.curveModes !== undefined && Object.keys(n.network.curveModes).length > 0) ||
+      (n.vectorGeometry?.cornerSource?.network?.curveModes !== undefined && Object.keys(n.vectorGeometry.cornerSource.network.curveModes).length > 0)))
+    doc.schemaVersion = Math.max(28, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.fills.some(p => p.colorInterpolation === 'oklch' || p.colorInterpolation === 'oklab') ||
+      n.strokes.some(s => s.paint.colorInterpolation === 'oklch' || s.paint.colorInterpolation === 'oklab')))
+    doc.schemaVersion = Math.max(38, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasRunSpacing) doc.schemaVersion = Math.max(21, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasStrokeMarkers(doc) || hasLayerExports(doc)) doc.schemaVersion = Math.max(8, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLayoutGridOrOverflow) doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion

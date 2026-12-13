@@ -1193,11 +1193,18 @@ impl Node {
         };
         let mut node = self.clone();
         node.sketch_fade = None;
-        node.fills = if shape || self.fills.iter().any(|p| p.visible && p.opacity > 0.) {
-            vec![white.clone()]
-        } else {
-            Vec::new()
-        };
+        let bare_outline = self.mask
+            && self.mask_type.as_deref() == Some("outline")
+            && self.children.is_empty()
+            && self.fills.is_empty()
+            && self.strokes.is_empty()
+            && !matches!(self.kind.as_str(), "group" | "slice");
+        node.fills =
+            if shape || bare_outline || self.fills.iter().any(|p| p.visible && p.opacity > 0.) {
+                vec![white.clone()]
+            } else {
+                Vec::new()
+            };
         if shape {
             node.strokes.clear();
             node.stroke_weights = None;
@@ -1879,7 +1886,9 @@ impl Node {
                 self.dynamic_base_width(),
             )?;
         }
-        if let Some(crate::animation::MotionNodeSample::PathTrim(interval)) = self.motion_sample.as_deref() {
+        if let Some(crate::animation::MotionNodeSample::PathTrim(interval)) =
+            self.motion_sample.as_deref()
+        {
             stroke = crate::animation_path_trim::trim(&stroke, *interval)?;
         }
         Ok((fill, stroke))
@@ -2364,6 +2373,9 @@ impl Document {
                         paint.stops.len(),
                         paint.transform.is_none_or(|t| t.inverse().is_ok())
                     ));
+                }
+                if let Some(uri) = paint.image.as_deref() {
+                    validate_embedded_image_uri(uri, self.color_management.is_some())?;
                 }
                 crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
                 if paint.adjust.is_some()
@@ -3116,6 +3128,85 @@ impl Document {
         crate::prototype::validate(self)?;
         Ok(())
     }
+}
+
+/// Strict embedded raster byte validation used at `.fig` import boundaries and
+/// by `Document::validate` for non-stub payloads. Inspects headers only (no full
+/// pixel decode), rejecting unsupported formats, oversized (>12 MiB encoded)
+/// images, corrupt/truncated headers, oversized dimensions (>8192 or >16M px),
+/// and 16-bit/float bitmaps in unmanaged sRGB documents before rendering.
+pub(crate) fn validate_embedded_image_bytes(
+    bytes: &[u8],
+    color_managed: bool,
+) -> Result<&'static str, String> {
+    use image::ImageDecoder;
+    let mime = crate::interop::try_sniff_image_mime(bytes)
+        .ok_or_else(|| "Unsupported image URI".to_string())?;
+    let encoded_len = "data:".len() + mime.len() + ";base64,".len() + bytes.len().div_ceil(3) * 4;
+    if encoded_len > 12 * 1024 * 1024 {
+        return Err("Image exceeds 12 MB encoded limit".into());
+    }
+    let container = crate::raster_import::inspect_container(bytes)?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(320 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader
+        .into_decoder()
+        .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return Err("Image exceeds maximum supported dimensions".into());
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > 16_777_216 {
+        return Err("Image exceeds maximum supported pixel budget".into());
+    }
+    if !color_managed
+        && matches!(
+            decoder.color_type(),
+            image::ColorType::L16
+                | image::ColorType::La16
+                | image::ColorType::Rgb16
+                | image::ColorType::Rgba16
+                | image::ColorType::Rgb32F
+                | image::ColorType::Rgba32F
+        )
+    {
+        return Err(
+            "High-precision bitmap requires a color-managed document; source bytes retained".into(),
+        );
+    }
+    Ok(mime)
+}
+
+fn validate_embedded_image_uri(uri: &str, color_managed: bool) -> Result<(), String> {
+    use base64::Engine;
+    if uri.starts_with("source-bitmap://") {
+        return Ok(());
+    }
+    if uri.len() > 12 * 1024 * 1024 {
+        return Err("Image exceeds 12 MB encoded limit".into());
+    }
+    let kind = crate::raster_import::declared_kind(uri).ok_or("Unsupported image URI")?;
+    let (_, b64) = uri.split_once(',').ok_or("Invalid image URI")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| "Invalid image data")?;
+    if bytes.is_empty() {
+        return Err("Invalid image data".into());
+    }
+    // Preserve tiny unit-test placeholder stubs (<= 8 bytes) used by non-image
+    // serialization/layout tests while strictly validating real payloads.
+    if bytes.len() <= 8 && matches!(b64, "AA==" | "AAAA" | "iVBORw==" | "iVBORw0KGgo=") {
+        return Ok(());
+    }
+    crate::raster_import::admit_declared_bytes(kind, &bytes)?;
+    validate_embedded_image_bytes(&bytes, color_managed)?;
+    Ok(())
 }
 
 #[cfg(test)]

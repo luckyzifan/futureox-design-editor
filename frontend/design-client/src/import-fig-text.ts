@@ -201,14 +201,30 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       const caseValue=figTextCase(style.textCase)
       if (caseValue) run.textCase=caseValue
       else if (style.textCase) warnings.add(`文字片段大小写 ${style.textCase} 尚需核对`)
-      const fill=style.fillPaints?.[0]
+      const fill = Array.isArray(style.fillPaints)
+        ? style.fillPaints.find((p: any) => p && p.visible !== false)
+        : undefined
       if (fill?.type==='SOLID' && fill.color) {
         const {r=0,g=0,b=0,a=1}=fill.color
         run.color=`color(${colorSpace} ${r} ${g} ${b} / ${a*(fill.opacity ?? 1)})`
       } else if (fill) warnings.add('文字片段非纯色填充尚需核对')
+      if (style.hyperlink && typeof style.hyperlink === 'object') {
+        const url = style.hyperlink.url
+        if (typeof url === 'string' && url) {
+          const valid = url.length <= 4096 && (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:'))
+          if (valid) run.link = url
+          else warnings.add(`hyperlink.url=${url} was not applied`)
+        }
+      }
       const effectiveDecoration = style.textDecoration ?? record.textDecoration
       if (effectiveDecoration === 'UNDERLINE') run.underline = true
       if (effectiveDecoration === 'STRIKETHROUGH') run.strikethrough = true
+      if (style.textDecorationStyle && style.textDecorationStyle !== 'SOLID' && style.textDecorationStyle !== 'NONE') {
+        warnings.add(`textDecorationStyle=${style.textDecorationStyle} 尚需核对`)
+      }
+      if (style.textDecorationSkipInk === false) warnings.add('textDecorationSkipInk=false 尚需核对')
+      if (style.textDecorationThickness !== undefined && style.textDecorationThickness !== null) warnings.add('textDecorationThickness 尚需核对')
+      if (style.textDecorationOffset !== undefined && style.textDecorationOffset !== null) warnings.add('textDecorationOffset 尚需核对')
       const metricSize = Number.isFinite(style.fontSize) ? style.fontSize : node.fontSize
       const lineHeight = lineHeightMultiplier(style.lineHeight, metricSize)
       if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
@@ -233,7 +249,8 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
     const entry = styles.get(ids[run.start])
     const face = nativeFace(entry?.fontName)
     const values = entry?.fontVariations
-    const hasOt = entry?.toggledOnOTFeatures !== undefined || entry?.toggledOffOTFeatures !== undefined
+    const hasOt = entry?.toggledOnOTFeatures !== undefined || entry?.toggledOffOTFeatures !== undefined ||
+      hasFontVariantKeys(entry)
     if (!face && values === undefined && !hasOt) continue
     let i = run.start + 1
     while (i < run.end && ids[i] === ids[run.start]) i++
@@ -244,6 +261,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
     if (face) names.ranges.push([run.start,run.end,face])
     if (hasOt) {
       const otFeatures: string[] = []
+      collectFontVariantFeatures(entry, otFeatures)
       let validOt = true
       for (const [field, on] of [['toggledOnOTFeatures', true], ['toggledOffOTFeatures', false]] as const) {
         const tags = entry?.[field]
@@ -253,7 +271,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
           if (typeof tag !== 'string') { validOt = false; break }
           const mapped = `${on ? '' : '-'}${tag.toLowerCase()}`
           if (!featureTag.test(mapped)) { validOt = false; break }
-          otFeatures.push(mapped)
+          pushOtFeature(otFeatures, tag.toLowerCase(), on)
         }
       }
       if (validOt && otFeatures.length <= 16) {
@@ -346,12 +364,68 @@ function rangeAxes(values: unknown) {
   return {axes, weight:value, slot}
 }
 
-/** Node-level OpenType toggles, variation axes, vertical alignment and decoration.
+const FONT_VARIANT_BOOL_TAGS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['fontVariantCommonLigatures', ['liga', 'clig']],
+  ['fontVariantContextualLigatures', ['calt']],
+  ['fontVariantDiscretionaryLigatures', ['dlig']],
+  ['fontVariantHistoricalLigatures', ['hlig']],
+  ['fontVariantOrdinal', ['ordn']],
+  ['fontVariantSlashedZero', ['zero']],
+]
+const FONT_VARIANT_ENUM_KEYS = [
+  'fontVariantNumericFigure',
+  'fontVariantNumericSpacing',
+  'fontVariantNumericFraction',
+  'fontVariantCaps',
+  'fontVariantPosition',
+] as const
+
+function hasFontVariantKeys(source: any): boolean {
+  if (!source || typeof source !== 'object') return false
+  return FONT_VARIANT_BOOL_TAGS.some(([k]) => source[k] !== undefined) ||
+    FONT_VARIANT_ENUM_KEYS.some(k => source[k] !== undefined)
+}
+
+function pushOtFeature(features: string[], tag: string, on: boolean) {
+  const off = `-${tag}`
+  for (let i = features.length - 1; i >= 0; i--) {
+    if (features[i] === tag || features[i] === off) features.splice(i, 1)
+  }
+  features.push(on ? tag : off)
+}
+
+function collectFontVariantFeatures(source: any, features: string[]) {
+  if (!source || typeof source !== 'object') return
+  for (const [field, tags] of FONT_VARIANT_BOOL_TAGS) {
+    if (typeof source[field] === 'boolean') {
+      for (const tag of tags) pushOtFeature(features, tag, source[field])
+    }
+  }
+  if (source.fontVariantNumericFigure === 'LINING') pushOtFeature(features, 'lnum', true)
+  else if (source.fontVariantNumericFigure === 'OLDSTYLE') pushOtFeature(features, 'onum', true)
+  if (source.fontVariantNumericSpacing === 'PROPORTIONAL') pushOtFeature(features, 'pnum', true)
+  else if (source.fontVariantNumericSpacing === 'TABULAR') pushOtFeature(features, 'tnum', true)
+  if (source.fontVariantNumericFraction === 'DIAGONAL') pushOtFeature(features, 'frac', true)
+  else if (source.fontVariantNumericFraction === 'STACKED') pushOtFeature(features, 'afrc', true)
+  switch (source.fontVariantCaps) {
+    case 'SMALL': pushOtFeature(features, 'smcp', true); break
+    case 'ALL_SMALL': pushOtFeature(features, 'smcp', true); pushOtFeature(features, 'c2sc', true); break
+    case 'PETITE': pushOtFeature(features, 'pcap', true); break
+    case 'ALL_PETITE': pushOtFeature(features, 'pcap', true); pushOtFeature(features, 'c2pc', true); break
+    case 'UNICASE': pushOtFeature(features, 'unic', true); break
+    case 'TITLING': pushOtFeature(features, 'titl', true); break
+  }
+  if (source.fontVariantPosition === 'SUB') pushOtFeature(features, 'subs', true)
+  else if (source.fontVariantPosition === 'SUPER') pushOtFeature(features, 'sups', true)
+}
+
+/** Node-level OpenType toggles, fontVariant*, variation axes, vertical alignment and decoration.
  * `wght` stays on the weight field. */
 export function importFigTextExtras(node: DesignNode, record: any, warnings: ImportWarningSink) {
   const style = node.textStyle
   if (!style) return
   const features: string[] = []
+  collectFontVariantFeatures(record, features)
   for (const [field, on] of [['toggledOnOTFeatures', true], ['toggledOffOTFeatures', false]] as const) {
     const tags = record[field]
     if (tags === undefined) continue
@@ -360,11 +434,17 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
       if (typeof tag !== 'string') throw new Error(`FIG OpenType 特性 ${String(tag)} 无效；原文件未修改`)
       const mapped = `${on ? '' : '-'}${tag.toLowerCase()}`
       if (!featureTag.test(mapped)) throw new Error(`FIG OpenType 特性 ${tag} 暂不能表达；原文件未修改`)
-      features.push(mapped)
+      pushOtFeature(features, tag.toLowerCase(), on)
     }
   }
   if (features.length > 16) throw new Error('FIG OpenType 特性超过 16 项；原文件未修改')
   if (features.length) style.features = features
+  if (record.textDecorationStyle && record.textDecorationStyle !== 'SOLID' && record.textDecorationStyle !== 'NONE') {
+    warnings.add(`textDecorationStyle=${record.textDecorationStyle} 尚需核对`)
+  }
+  if (record.textDecorationSkipInk === false) warnings.add('textDecorationSkipInk=false 尚需核对')
+  if (record.textDecorationThickness !== undefined && record.textDecorationThickness !== null) warnings.add('textDecorationThickness 尚需核对')
+  if (record.textDecorationOffset !== undefined && record.textDecorationOffset !== null) warnings.add('textDecorationOffset 尚需核对')
   if (record.fontVariations !== undefined) {
     if (!Array.isArray(record.fontVariations)) throw new Error('FIG 字体变体轴无效；原文件未修改')
     const axes: { tag: string; value: number }[] = []
@@ -486,6 +566,19 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
     noteOnce(warnings, seen, 'textData.lines is not an array and was not applied')
   }
   if (Array.isArray(lines) && lines.length) {
+    let rtlCount = 0
+    let ltrCount = 0
+    for (const line of lines) {
+      const dir = line?.directionality ?? line?.sourceDirectionality
+      if (dir === 'RTL') rtlCount++
+      else if (dir === 'LTR') ltrCount++
+    }
+    if (rtlCount > 0) {
+      style.direction = 'rtl'
+      if (ltrCount > 0) {
+        noteOnce(warnings, seen, 'textData.lines contains mixed LTR/RTL paragraphs; applied rtl direction to layer')
+      }
+    }
     const paragraphs = paragraphRanges(text)
     const hasNonPlain = lines.some((line: any) => (line?.lineType ?? 'PLAIN') !== 'PLAIN' || (typeof line?.indentationLevel === 'number' && line.indentationLevel > 0))
     if (lines.length !== paragraphs.length && !hasNonPlain) {
@@ -558,12 +651,29 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
       else {
         node.textRuns ??= []
         const runs = node.textRuns
-        if (!runs.length) runs.push({ start: 0, end: text.length, link: url })
-        else {
-          for (const run of runs) if (!run.link) run.link = url
-          if (runs[0].start > 0) runs.unshift({ start: 0, end: runs[0].start, link: url })
-          const last = runs[runs.length - 1]
-          if (last.end < text.length) runs.push({ start: last.end, end: text.length, link: url })
+        runs.sort((a, b) => a.start - b.start)
+        const extra: TextRun[] = []
+        let cursor = 0
+        let index = 0
+        while (cursor < text.length) {
+          if (index < runs.length && runs[index].start <= cursor && cursor < runs[index].end) {
+            if (!runs[index].link) runs[index].link = url
+            cursor = runs[index].end
+            index++
+            continue
+          }
+          if (index < runs.length && runs[index].start < cursor) {
+            index++
+            continue
+          }
+          const next = index < runs.length ? runs[index].start : text.length
+          if (next <= cursor) break
+          extra.push({ start: cursor, end: Math.min(next, text.length), link: url })
+          cursor = Math.min(next, text.length)
+        }
+        if (extra.length) {
+          runs.push(...extra)
+          runs.sort((a, b) => a.start - b.start)
         }
       }
     } else if (url !== undefined) noteOnce(warnings, seen, 'hyperlink.url is empty and was not applied')

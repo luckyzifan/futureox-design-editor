@@ -92,12 +92,20 @@ fn override_property_map(
     path: &str,
     resolved: bool,
     target_id: &str,
+    swapped_by_path: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, Property>> {
     if !resolved {
         return None;
     }
     if path == "$root" {
         return Some(root_properties.clone());
+    }
+    if let Some(swapped) = swapped_by_path.get(path) {
+        return doc
+            .nodes
+            .get(swapped)
+            .and_then(|node| node.component.as_ref())
+            .map(|component| component.properties.clone());
     }
     let record = records.get(target_id)?;
     if str_of(record, "type") != Some("INSTANCE") {
@@ -152,6 +160,8 @@ const IGNORED: &[&str] = &[
     "phase",
     "styleID",
     "type",
+    "propsAreBubbled",
+    "isSlotContent",
 ];
 const STROKE_INPUTS: &[&str] = &[
     "strokeWeight",
@@ -563,7 +573,7 @@ fn style_matches(doc: &Document, id: &str, field: &str) -> bool {
     };
     match field {
         "fills" => style.kind == "paint" && style.strokes.is_empty(),
-        "strokes" => style.kind == "paint" && !style.strokes.is_empty(),
+        "strokes" => style.kind == "paint",
         "effects" => style.kind == "effect",
         "textStyle" => style.kind == "text",
         _ => false,
@@ -626,14 +636,16 @@ impl OverrideTargets {
         Self { by_component }
     }
 
-    /// Rewrite a guid path to the node-id path instance expansion looks up.
-    /// `None` means a segment does not name a layer in this file.
+    /// Rewrite a guid path to the node-id path instance expansion looks up,
+    /// consulting `swapped_by_path` whenever a nested instance was swapped to
+    /// a different main component via `overriddenSymbolID` or `instance-swap`.
     fn resolve(
         &self,
         doc: &Document,
         records: &BTreeMap<String, Value>,
         component_id: &str,
         path: &str,
+        swapped_by_path: &BTreeMap<String, String>,
     ) -> Option<String> {
         if path == "$root" {
             return Some("$root".into());
@@ -662,12 +674,19 @@ impl OverrideTargets {
                 continue;
             }
             let id = self.by_component.get(&component)?.get(*part)?.clone();
+            ids.push(id.clone());
             if index + 1 != parts.len() {
-                let next = records
-                    .get(&id)
-                    .and_then(|record| record.get("symbolData"))
-                    .and_then(|data| data.get("symbolID"))
-                    .map(guid_string)
+                let prefix_path = ids.join("/");
+                let next = swapped_by_path
+                    .get(&prefix_path)
+                    .cloned()
+                    .or_else(|| {
+                        records
+                            .get(&id)
+                            .and_then(|record| record.get("symbolData"))
+                            .and_then(|data| data.get("symbolID"))
+                            .map(guid_string)
+                    })
                     .filter(|next| {
                         doc.nodes
                             .get(next)
@@ -675,7 +694,6 @@ impl OverrideTargets {
                     })?;
                 component = next;
             }
-            ids.push(id);
         }
         Some(ids.join("/"))
     }
@@ -2055,7 +2073,13 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
         let Some(instance) = &node.instance else {
             continue;
         };
+        if !instance.slot_contents.is_empty() {
+            version = version.max(15);
+        }
         for fields in instance.overrides.values() {
+            if fields.contains_key("stickyScroll") {
+                version = version.max(39);
+            }
             if fields
                 .get("cornerRadius")
                 .and_then(Value::as_f64)
@@ -2356,6 +2380,80 @@ pub(super) fn import(
                 },
             );
         }
+        // Also discover Figma 2026 slot layers marked `isSlot: true` or `type == "SLOT"`
+        // even when no explicit `componentPropDefs` SLOT entry accompanied them.
+        for target_id in &descendants {
+            if slot_target_nodes.contains(target_id) {
+                continue;
+            }
+            let Some(rec) = records.get(target_id) else {
+                continue;
+            };
+            let is_slot_layer =
+                bool_of(rec, "isSlot") == Some(true) || str_of(rec, "type") == Some("SLOT");
+            if !is_slot_layer {
+                continue;
+            }
+            let Some(node) = doc.nodes.get(target_id) else {
+                continue;
+            };
+            if !matches!(node.kind.as_str(), "frame" | "group" | "section")
+                || node.instance.is_some()
+                || target_id.as_str() == id.as_str()
+            {
+                continue;
+            }
+            // Reject nested slot declarations.
+            let mut nested = false;
+            let mut cur = parent_of.get(target_id.as_str()).copied();
+            let mut hops = 0usize;
+            while let Some(p) = cur {
+                if slot_target_nodes.contains(p) {
+                    nested = true;
+                    break;
+                }
+                hops += 1;
+                if hops > 64 {
+                    break;
+                }
+                cur = parent_of.get(p).copied();
+            }
+            if nested {
+                continue;
+            }
+            let target_key = node.component_key.as_ref().unwrap_or(&node.id).clone();
+            let base_name: String = node.name.trim().chars().take(120).collect();
+            let base_name = if base_name.is_empty() {
+                target_key.clone()
+            } else {
+                base_name
+            };
+            let mut slot_name = base_name.clone();
+            let mut n_idx = 1usize;
+            while slots
+                .values()
+                .any(|existing: &crate::components::Slot| existing.name == slot_name)
+            {
+                n_idx += 1;
+                slot_name = format!("{base_name} {n_idx}");
+            }
+            if !target_key.is_empty()
+                && target_key != "$root"
+                && !slots.contains_key(&target_key)
+                && !slots
+                    .values()
+                    .any(|existing: &crate::components::Slot| existing.target_key == target_key)
+            {
+                slots.insert(
+                    target_key.clone(),
+                    crate::components::Slot {
+                        name: slot_name,
+                        target_key,
+                    },
+                );
+                slot_target_nodes.insert(target_id.clone());
+            }
+        }
         doc.nodes.get_mut(id).unwrap().component = Some(
             (Component {
                 slots,
@@ -2368,31 +2466,96 @@ pub(super) fn import(
     let variables = variables_from(records);
     let targets = OverrideTargets::build(doc, records);
     let mut unsupported = BTreeSet::new();
-    for (id, record) in records
-        .iter()
-        .filter(|(_, r)| str_of(r, "type") == Some("INSTANCE"))
-    {
-        if !doc.nodes.contains_key(id) {
-            continue;
+    let mut parent_of_all = BTreeMap::<String, String>::new();
+    for node in doc.nodes.values() {
+        for child in &node.children {
+            parent_of_all.insert(child.clone(), node.id.clone());
         }
-        let Some(sd) = record.get("symbolData") else {
+    }
+    let inside_component_def =
+        |node_id: &str, doc: &Document, parents: &BTreeMap<String, String>| {
+            let mut cur = parents.get(node_id).map(String::as_str);
+            let mut hops = 0usize;
+            while let Some(p) = cur {
+                if doc.nodes.get(p).is_some_and(|n| n.component.is_some()) {
+                    return true;
+                }
+                hops += 1;
+                if hops > 64 {
+                    break;
+                }
+                cur = parents.get(p).map(String::as_str);
+            }
+            false
+        };
+    let instance_ids: Vec<String> = records
+        .iter()
+        .filter(|(id, r)| str_of(r, "type") == Some("INSTANCE") && doc.nodes.contains_key(*id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in &instance_ids {
+        let Some(record) = records.get(id) else {
             continue;
         };
-        let component_id = sd
-            .get("symbolID")
-            .map(guid_string)
-            .ok_or_else(|| Error::Malformed("instance symbolID missing".into()))?;
-        let properties = doc
+        let Some(sd) = record.get("symbolData") else {
+            if let Some(node) = doc.nodes.get_mut(id) {
+                node.instance = None;
+            }
+            continue;
+        };
+        let component_id = sd.get("symbolID").map(guid_string).unwrap_or_default();
+        let Some(component_ref) = doc
             .nodes
             .get(&component_id)
             .and_then(|n| n.component.as_ref())
-            .ok_or_else(|| {
-                Error::Unsupported(format!(
-                    "instance {id} has no embedded main component {component_id}"
-                ))
-            })?
-            .properties
-            .clone();
+            .cloned()
+        else {
+            // External / published library component whose main SYMBOL is not embedded in this .fig:
+            // degrade to a regular frame while preserving cached children and applying $root visual overrides.
+            if let Some(node) = doc.nodes.get_mut(id) {
+                node.instance = None;
+                if let Some(overrides_arr) = sd.get("symbolOverrides").and_then(Value::as_array) {
+                    for ov in overrides_arr {
+                        let gp = ov
+                            .get("guidPath")
+                            .and_then(|v| v.get("guids"))
+                            .and_then(Value::as_array);
+                        let is_root = gp.is_none_or(|g| g.is_empty())
+                            || gp.is_some_and(|g| {
+                                g.len() == 1 && guid_string(&g[0]) == component_id
+                            });
+                        if !is_root {
+                            continue;
+                        }
+                        if let Some(name) = str_of(ov, "name") {
+                            node.name = name.to_string();
+                        }
+                        if let Some(vis) = bool_of(ov, "visible") {
+                            node.visible = vis;
+                        }
+                        if let Some(op) = ov.get("opacity").and_then(|v| finite_in(v, 0., 1.)) {
+                            node.opacity = op;
+                        }
+                        if let Some(fills_arr) = ov.get("fillPaints").and_then(Value::as_array) {
+                            let mut paint_notes = Vec::new();
+                            let fills: Vec<_> = fills_arr
+                                .iter()
+                                .filter_map(|p| importer.paint(p, &mut paint_notes))
+                                .collect();
+                            if !fills.is_empty() || fills_arr.is_empty() {
+                                node.fills = fills;
+                            }
+                        }
+                    }
+                }
+            }
+            notes.push(format!(
+                "instance {id} references external main component {component_id} not embedded in file; preserved as regular frame"
+            ));
+            continue;
+        };
+        let properties = component_ref.properties.clone();
+        let comp_slots = component_ref.slots.clone();
         let mut property_values = BTreeMap::new();
         for assignment in record
             .get("componentPropAssignments")
@@ -2404,7 +2567,25 @@ pub(super) fn import(
             let Some(key) = assignment.get("defID").map(guid_string) else {
                 return Err(Error::Malformed("property assignment defID missing".into()));
             };
+            // SLOT assignments are resolved via `isSlotContent` children into `slot_contents`
+            // rather than `property_values`, so do not emit a spurious missing-property warning.
+            if comp_slots.contains_key(&key)
+                || str_of(assignment, "type") == Some("SLOT")
+                || assignment
+                    .get("value")
+                    .and_then(|v| v.get("slotValue"))
+                    .is_some()
+            {
+                continue;
+            }
             let Some(property) = properties.get(&key) else {
+                // Bubbled properties may live on a nested component inside this template;
+                // accept without spurious error when propsAreBubbled is present.
+                if bool_of(record, "propsAreBubbled") == Some(true)
+                    || bool_of(sd, "propsAreBubbled") == Some(true)
+                {
+                    continue;
+                }
                 unsupported.insert(format!("property assignment {key}"));
                 continue;
             };
@@ -2414,14 +2595,105 @@ pub(super) fn import(
             };
             property_values.insert(key, value);
         }
-        let mut overrides: Overrides = BTreeMap::new();
-        let mut retained = Vec::new();
-        for ov in sd
+        // Pre-pass: collect nested instance swaps (from `instance-swap` properties +
+        // fixed-point walk over `symbolOverrides`) so multi-segment `guidPath` overrides
+        // targeting children of swapped components resolve against the swapped component!
+        let mut swapped_by_path: BTreeMap<String, String> = BTreeMap::new();
+        for (prop_key, prop_val) in &property_values {
+            if let Some(prop) = properties.get(prop_key)
+                && prop.kind == PropertyKind::InstanceSwap
+                && let Some(swapped_id) = prop_val.as_str()
+                && doc
+                    .nodes
+                    .get(swapped_id)
+                    .is_some_and(|n| n.component.is_some())
+            {
+                for target_key in std::iter::once(&prop.target_key).chain(&prop.also_targets) {
+                    if !target_key.is_empty() {
+                        swapped_by_path.insert(target_key.clone(), swapped_id.to_string());
+                    }
+                }
+            }
+        }
+        let raw_overrides: Vec<&Value> = sd
             .get("symbolOverrides")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
+            .collect();
+        for _pass in 0..8 {
+            let before_len = swapped_by_path.len();
+            for ov in &raw_overrides {
+                let mut orig = ov
+                    .get("guidPath")
+                    .and_then(|v| v.get("guids"))
+                    .and_then(Value::as_array)
+                    .map(|gs| gs.iter().map(guid_string).collect::<Vec<_>>().join("/"))
+                    .or_else(|| ov.get("overrideKey").map(guid_string))
+                    .unwrap_or_else(|| "$root".into());
+                if orig.is_empty() {
+                    orig = "$root".into();
+                }
+                let Some(resolved_path) =
+                    targets.resolve(doc, records, &component_id, &orig, &swapped_by_path)
+                else {
+                    continue;
+                };
+                for swap_key in ["overriddenSymbolID", "symbolID"] {
+                    if let Some(val) = ov.get(swap_key) {
+                        let swapped = guid_string(val);
+                        if doc
+                            .nodes
+                            .get(&swapped)
+                            .is_some_and(|n| n.component.is_some())
+                        {
+                            swapped_by_path.insert(resolved_path.clone(), swapped);
+                        }
+                    }
+                }
+                if let Some(raw_assigns) = ov.get("componentPropAssignments") {
+                    let tid = target_id(&resolved_path, &component_id);
+                    if let Some(nested_props) = override_property_map(
+                        doc,
+                        records,
+                        &properties,
+                        &resolved_path,
+                        true,
+                        &tid,
+                        &swapped_by_path,
+                    ) {
+                        for assignment in raw_assigns.as_array().into_iter().flatten() {
+                            if let Some(k) = assignment.get("defID").map(guid_string)
+                                && let Some(prop) = nested_props.get(&k)
+                                && prop.kind == PropertyKind::InstanceSwap
+                                && let Some(val) = accepted_assignment(doc, &prop.kind, assignment)
+                                && let Some(swapped) = val.as_str()
+                            {
+                                for tk in
+                                    std::iter::once(&prop.target_key).chain(&prop.also_targets)
+                                {
+                                    if !tk.is_empty() {
+                                        let full = if resolved_path == "$root" {
+                                            tk.clone()
+                                        } else {
+                                            format!("{resolved_path}/{tk}")
+                                        };
+                                        swapped_by_path.insert(full, swapped.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if swapped_by_path.len() == before_len {
+                break;
+            }
+        }
+
+        let mut overrides: Overrides = BTreeMap::new();
+        let mut retained = Vec::new();
+        for ov in &raw_overrides {
             let mut path = ov
                 .get("guidPath")
                 .and_then(|v| v.get("guids"))
@@ -2433,7 +2705,13 @@ pub(super) fn import(
                 path = "$root".into();
             }
             let original_path = path;
-            let resolved = targets.resolve(doc, records, &component_id, &original_path);
+            let resolved = targets.resolve(
+                doc,
+                records,
+                &component_id,
+                &original_path,
+                &swapped_by_path,
+            );
             let path = resolved.clone().unwrap_or_else(|| original_path.clone());
             let target_id = if resolved.is_some() {
                 target_id(&path, &component_id)
@@ -2448,6 +2726,7 @@ pub(super) fn import(
                     &path,
                     resolved.is_some(),
                     &target_id,
+                    &swapped_by_path,
                 ) {
                     Some(props) => Some(read_property_assignments(
                         doc,
@@ -2601,6 +2880,61 @@ pub(super) fn import(
                             unsupported.insert("maskType".into());
                         }
                     },
+                    "maskIsOutline" => {
+                        if value.as_bool() == Some(true) && ov.get("maskType").is_none() {
+                            fields.insert("maskType".into(), json!("outline"));
+                        }
+                    }
+                    "blendMode" => match value.as_str() {
+                        Some(mode) => {
+                            let mapped = match mode {
+                                "PASS_THROUGH" => "pass-through".to_string(),
+                                "UNSET" => "normal".to_string(),
+                                "PLUS_DARKER" => "plus-darker".to_string(),
+                                "PLUS_LIGHTER" => "plus-lighter".to_string(),
+                                _ => mode.to_ascii_lowercase().replace('_', "-"),
+                            };
+                            if mapped == "pass-through" || crate::blend::valid_mode(&mapped) {
+                                fields.insert("blend".into(), Value::String(mapped));
+                            } else {
+                                unsupported.insert(format!("blendMode={mode}"));
+                            }
+                        }
+                        None => {
+                            unsupported.insert("blendMode".into());
+                        }
+                    },
+                    "scrollBehavior" => match value.as_str() {
+                        Some(
+                            "FIXED"
+                            | "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"
+                            | "FIXED_WHEN_SCROLLING",
+                        ) => {
+                            fields.insert("fixedToViewport".into(), json!(true));
+                        }
+                        Some("SCROLLS" | "SCROLLS_WITH_PARENT") => {
+                            fields.insert("fixedToViewport".into(), json!(false));
+                        }
+                        Some("STICKY_SCROLLS") => {
+                            fields.insert("stickyScroll".into(), json!(true));
+                            fields.insert("fixedToViewport".into(), json!(false));
+                        }
+                        _ => {
+                            unsupported.insert("scrollBehavior".into());
+                        }
+                    },
+                    "layoutGrids" => {
+                        let (grids, incomplete) = super::properties::layout_grids(value);
+                        if !grids.is_empty() || value.as_array().is_some_and(Vec::is_empty) {
+                            fields.insert(
+                                "layoutGrids".into(),
+                                serde_json::to_value(grids).unwrap_or_else(|_| json!([])),
+                            );
+                        }
+                        if incomplete {
+                            unsupported.insert("layoutGrids(partial)".into());
+                        }
+                    }
                     "frameMaskDisabled" => match value.as_bool() {
                         Some(disabled)
                             if template.is_some_and(|node| {
@@ -2776,13 +3110,152 @@ pub(super) fn import(
             }
             entry.extend(fields);
         }
+        // Honor Figma `symbolData.uniformScaleFactor` on scaled component instances by emitting
+        // scaled overrides for the root and template descendants (respecting existing overrides
+        // and the 2048 override budget).
+        if let Some(scale_factor) = sd
+            .get("uniformScaleFactor")
+            .and_then(Value::as_f64)
+            .filter(|&f| f.is_finite() && f > 0. && (f - 1.).abs() > 1e-6)
+        {
+            apply_uniform_scale_overrides(doc, &component_id, scale_factor, &mut overrides);
+        }
+        // Figma 2026 filled Slots (`isSlotContent: true`): map slot content children into
+        // `instance.slot_contents` hosted under a slot origin node so `components::resolve`
+        // preserves them instead of wiping them back to the main component placeholder.
+        let mut slot_contents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if !comp_slots.is_empty() && !inside_component_def(id, doc, &parent_of_all) {
+            let mut slot_assignments: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new(); // slot_id -> [(old_parent, child_id)]
+            let direct_children = doc.nodes[id].children.clone();
+            let match_slot_key =
+                |rec: Option<&Value>, host_rec: Option<&Value>| -> Option<String> {
+                    for r in [rec, host_rec].into_iter().flatten() {
+                        if let Some(refs) = r.get("componentPropRefs").and_then(Value::as_array) {
+                            for rf in refs {
+                                if let Some(def_id) = rf.get("defID").map(guid_string)
+                                    && comp_slots.contains_key(&def_id)
+                                {
+                                    return Some(def_id);
+                                }
+                            }
+                        }
+                        for key_field in ["slotId", "slotID", "overrideKey"] {
+                            if let Some(raw) = r.get(key_field) {
+                                let cand = raw
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| guid_string(raw));
+                                if comp_slots.contains_key(&cand) {
+                                    return Some(cand);
+                                }
+                                if let Some((sid, _)) =
+                                    comp_slots.iter().find(|(_, s)| s.target_key == cand)
+                                {
+                                    return Some(sid.clone());
+                                }
+                            }
+                        }
+                        if let Some(name) = str_of(r, "name")
+                            && let Some((sid, _)) = comp_slots.iter().find(|(_, s)| s.name == name)
+                        {
+                            return Some(sid.clone());
+                        }
+                    }
+                    if comp_slots.len() == 1 {
+                        return comp_slots.keys().next().cloned();
+                    }
+                    None
+                };
+            for cid in &direct_children {
+                let crec = records.get(cid);
+                if crec.is_some_and(|r| bool_of(r, "isSlotContent") == Some(true)) {
+                    if let Some(slot_id) = match_slot_key(crec, None) {
+                        slot_assignments
+                            .entry(slot_id)
+                            .or_default()
+                            .push((id.clone(), cid.clone()));
+                    }
+                } else if let Some(sub_children) = doc.nodes.get(cid).map(|n| n.children.clone()) {
+                    for scid in sub_children {
+                        let screc = records.get(&scid);
+                        if screc.is_some_and(|r| bool_of(r, "isSlotContent") == Some(true))
+                            && let Some(slot_id) = match_slot_key(screc, crec)
+                        {
+                            slot_assignments
+                                .entry(slot_id)
+                                .or_default()
+                                .push((cid.clone(), scid));
+                        }
+                    }
+                }
+            }
+            for (slot_id, pairs) in slot_assignments {
+                let Some(slot_def) = comp_slots.get(&slot_id) else {
+                    continue;
+                };
+                let mut roots = Vec::new();
+                for (old_parent, content_id) in pairs {
+                    if doc
+                        .nodes
+                        .get(&content_id)
+                        .is_some_and(|n| n.instance_origin.is_none())
+                    {
+                        if let Some(p) = doc.nodes.get_mut(&old_parent) {
+                            p.children.retain(|c| c != &content_id);
+                        }
+                        roots.push(content_id);
+                    }
+                }
+                if roots.is_empty() {
+                    continue;
+                }
+                let base_host = format!("{id}:slot:{slot_id}");
+                let mut host_id = base_host.clone();
+                let mut nonce = 0usize;
+                while doc.nodes.contains_key(&host_id) || doc.pages.iter().any(|p| p.id == host_id)
+                {
+                    nonce += 1;
+                    host_id = format!("{base_host}-{nonce}");
+                }
+                let mut host = crate::facet::sample_node(&host_id, "frame");
+                host.name = slot_def.name.clone();
+                host.width = doc
+                    .nodes
+                    .get(&slot_def.target_key)
+                    .map(|t| t.width)
+                    .unwrap_or(1.);
+                host.height = doc
+                    .nodes
+                    .get(&slot_def.target_key)
+                    .map(|t| t.height)
+                    .unwrap_or(1.);
+                host.children = roots.clone();
+                host.instance_origin = Some(
+                    (crate::components::Origin {
+                        owner: id.clone(),
+                        key: slot_def.target_key.clone(),
+                        source: slot_def.target_key.clone(),
+                    })
+                    .into(),
+                );
+                doc.nodes.insert(host_id.clone(), host);
+                if let Some(inst_mut) = doc.nodes.get_mut(id) {
+                    inst_mut.children.push(host_id.clone());
+                }
+                parent_of_all.insert(host_id.clone(), id.clone());
+                for r in &roots {
+                    parent_of_all.insert(r.clone(), host_id.clone());
+                }
+                slot_contents.insert(slot_id, roots);
+            }
+        }
         let node = doc.nodes.get_mut(id).unwrap();
         node.instance = Some(
             (Instance {
                 component_id,
                 overrides,
                 property_values,
-                slot_contents: Default::default(),
+                slot_contents,
             })
             .into(),
         );
@@ -2808,4 +3281,235 @@ pub(super) fn import(
         ));
     }
     Ok(())
+}
+
+fn scale_network_for_uniform(net: &crate::scene::Network, factor: f64) -> crate::scene::Network {
+    let mut out = net.clone();
+    for v in &mut out.vertices {
+        v.x *= factor;
+        v.y *= factor;
+    }
+    for e in &mut out.edges {
+        if let Some(c1) = &mut e.c1 {
+            c1.x *= factor;
+            c1.y *= factor;
+        }
+        if let Some(c2) = &mut e.c2 {
+            c2.x *= factor;
+            c2.y *= factor;
+        }
+    }
+    out
+}
+
+fn scale_curve_vec(curves: &mut [crate::vector_geometry::Curve], factor: f64) {
+    use crate::vector_geometry::Curve;
+    for c in curves {
+        match c {
+            Curve::Move(p) | Curve::Line(p) => {
+                p[0] *= factor;
+                p[1] *= factor;
+            }
+            Curve::Quad(pts) => {
+                for v in pts.iter_mut() {
+                    *v *= factor;
+                }
+            }
+            Curve::Cubic(pts) => {
+                for v in pts.iter_mut() {
+                    *v *= factor;
+                }
+            }
+            Curve::Close => {}
+        }
+    }
+}
+
+fn apply_uniform_scale_overrides(
+    doc: &Document,
+    component_id: &str,
+    factor: f64,
+    overrides: &mut Overrides,
+) {
+    let Ok(desc) = descendants(doc, component_id) else {
+        return;
+    };
+    let clamp =
+        |v: f64, lo: f64, hi: f64| -> f64 { if v.is_finite() { v.clamp(lo, hi) } else { lo } };
+    let mut targets: Vec<(String, String, bool)> = Vec::with_capacity(desc.len() + 1);
+    targets.push(("$root".into(), component_id.to_string(), true));
+    for d in desc {
+        let key = doc
+            .nodes
+            .get(&d)
+            .and_then(|n| n.component_key.as_ref())
+            .cloned()
+            .unwrap_or_else(|| d.clone());
+        targets.push((key, d, false));
+    }
+    for (path, tid, is_root) in targets {
+        if overrides.len() >= 2048 && !overrides.contains_key(&path) {
+            break;
+        }
+        let Some(tpl) = doc.nodes.get(&tid) else {
+            continue;
+        };
+        let entry = overrides.entry(path).or_default();
+        if !is_root {
+            if !entry.contains_key("width") {
+                entry.insert("width".into(), json!(clamp(tpl.width * factor, 0.01, 1e7)));
+            }
+            if !entry.contains_key("height") {
+                entry.insert(
+                    "height".into(),
+                    json!(clamp(tpl.height * factor, 0.01, 1e7)),
+                );
+            }
+            if !entry.contains_key("transform") {
+                let mut t = tpl.transform;
+                t.0[4] = clamp(t.0[4] * factor, -1e7, 1e7);
+                t.0[5] = clamp(t.0[5] * factor, -1e7, 1e7);
+                if t != tpl.transform {
+                    entry.insert("transform".into(), serde_json::to_value(t).unwrap());
+                }
+            }
+        }
+        if tpl.kind == "text" {
+            if !entry.contains_key("fontSize") {
+                entry.insert(
+                    "fontSize".into(),
+                    json!(clamp(tpl.font_size * factor, 1., 4096.)),
+                );
+            }
+            if !entry.contains_key("textStyle")
+                && let Some(style) = &tpl.text_style
+            {
+                let mut s = (**style).clone();
+                s.letter_spacing = clamp(s.letter_spacing * factor, -1000., 1000.);
+                s.paragraph_spacing = clamp(s.paragraph_spacing * factor, 0., 10000.);
+                s.paragraph_indent = clamp(s.paragraph_indent * factor, 0., 10000.);
+                if let Some(px) = s.line_height_pixels {
+                    s.line_height_pixels = Some(clamp(px * factor, 0.1, 40960.));
+                }
+                entry.insert("textStyle".into(), serde_json::to_value(s).unwrap());
+            }
+            if !entry.contains_key("textRuns") && !tpl.text_runs.is_empty() {
+                let mut runs = tpl.text_runs.clone();
+                for r in runs.iter_mut() {
+                    if let Some(fs) = r.font_size {
+                        r.font_size = Some(clamp(fs * factor, 1., 4096.));
+                    }
+                    if let Some(ls) = r.letter_spacing {
+                        r.letter_spacing = Some(clamp(ls * factor, -1000., 1000.));
+                    }
+                }
+                entry.insert("textRuns".into(), serde_json::to_value(runs).unwrap());
+            }
+        }
+        if !entry.contains_key("radii") && tpl.radii.iter().any(|&r| r > 0.) {
+            let scaled: [f64; 4] = tpl.radii.map(|r| clamp(r * factor, 0., 1e5));
+            entry.insert("radii".into(), json!(scaled));
+        }
+        if !entry.contains_key("cornerRadius") && tpl.corner_radius > 0. {
+            entry.insert(
+                "cornerRadius".into(),
+                json!(clamp(tpl.corner_radius * factor, 0., 1e5)),
+            );
+        }
+        if !entry.contains_key("strokes") && !tpl.strokes.is_empty() {
+            let mut strokes = tpl.strokes.clone();
+            for s in &mut strokes {
+                s.width = clamp(s.width * factor, 0., 10000.);
+                s.dash_offset = clamp(s.dash_offset * factor, -1e5, 1e5);
+                if !s.dash.is_empty() {
+                    let parts: Vec<String> = s
+                        .dash
+                        .split_whitespace()
+                        .filter_map(|p| p.parse::<f64>().ok())
+                        .map(|v| format!("{}", clamp(v * factor, 0., 1e5)))
+                        .collect();
+                    if !parts.is_empty() {
+                        s.dash = parts.join(" ");
+                    }
+                }
+            }
+            entry.insert("strokes".into(), serde_json::to_value(strokes).unwrap());
+        }
+        if !entry.contains_key("strokeWeights")
+            && let Some(sw) = &tpl.stroke_weights
+        {
+            let scaled = sw.map(|w| clamp(w * factor, 0., 10000.));
+            entry.insert("strokeWeights".into(), json!(scaled));
+        }
+        if !entry.contains_key("layout")
+            && let Some(lay) = &tpl.layout
+        {
+            let mut l = (**lay).clone();
+            l.gap = clamp(l.gap * factor, -1e5, 1e5);
+            l.line_gap = clamp(l.line_gap * factor, -1e5, 1e5);
+            l.padding = l.padding.map(|p| clamp(p * factor, 0., 1e5));
+            entry.insert("layout".into(), serde_json::to_value(l).unwrap());
+        }
+        if !entry.contains_key("sizing")
+            && let Some(sz) = &tpl.sizing
+        {
+            let mut s = sz.clone();
+            let mut changed = false;
+            if s.min_width > 0.01 {
+                s.min_width = clamp(s.min_width * factor, 0.01, 1e7);
+                changed = true;
+            }
+            if s.min_height > 0.01 {
+                s.min_height = clamp(s.min_height * factor, 0.01, 1e7);
+                changed = true;
+            }
+            if s.max_width < 1e7 {
+                s.max_width = clamp(s.max_width * factor, s.min_width, 1e7);
+                changed = true;
+            }
+            if s.max_height < 1e7 {
+                s.max_height = clamp(s.max_height * factor, s.min_height, 1e7);
+                changed = true;
+            }
+            if changed {
+                entry.insert("sizing".into(), serde_json::to_value(s).unwrap());
+            }
+        }
+        if !entry.contains_key("effects") && !tpl.effects.is_empty() {
+            let mut effects = tpl.effects.clone();
+            for e in &mut effects {
+                e.radius = clamp(e.radius * factor, 0., 1000.);
+                e.x = clamp(e.x * factor, -10000., 10000.);
+                e.y = clamp(e.y * factor, -10000., 10000.);
+                e.spread = clamp(e.spread * factor, -1000., 1000.);
+            }
+            entry.insert("effects".into(), serde_json::to_value(effects).unwrap());
+        }
+        if !entry.contains_key("network")
+            && let Some(net) = &tpl.network
+        {
+            let scaled = scale_network_for_uniform(net, factor);
+            entry.insert("network".into(), serde_json::to_value(scaled).unwrap());
+        }
+        if !entry.contains_key("vectorGeometry")
+            && let Some(vg) = &tpl.vector_geometry
+        {
+            let mut scaled = (**vg).clone();
+            scale_curve_vec(&mut scaled.fill, factor);
+            if let Some(ref mut stroke) = scaled.stroke {
+                scale_curve_vec(stroke, factor);
+            }
+            if let Some(ref mut cs) = scaled.corner_source {
+                let cs_mut = std::sync::Arc::make_mut(cs);
+                cs_mut.network = scale_network_for_uniform(&cs_mut.network, factor);
+                for r in &mut cs_mut.radii {
+                    *r *= factor;
+                }
+            }
+            entry.insert(
+                "vectorGeometry".into(),
+                serde_json::to_value(scaled).unwrap(),
+            );
+        }
+    }
 }

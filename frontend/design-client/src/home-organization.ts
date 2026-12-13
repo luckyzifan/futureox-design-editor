@@ -24,7 +24,7 @@ const ID = /^[0-9a-zA-Z._:-]{1,80}$/
 export function homeFileFormat(name: string, explicit?: HomeFileFormat): HomeFileFormat {
   if (explicit) return explicit
   const lower = name.trim().toLowerCase()
-  if (lower.endsWith('.fig')) return 'fig'
+  if (lower.endsWith('.fig') || lower.endsWith('.jam') || lower.endsWith('.deck')) return 'fig'
   if (lower.endsWith('.sketch')) return 'sketch'
   return 'fd'
 }

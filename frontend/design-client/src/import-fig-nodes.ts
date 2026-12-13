@@ -45,10 +45,49 @@ const FIG_KINDS: Record<string, Kind> = {
   MINI_MAP: 'frame',
   TRANSFORM: 'group',
   TEXT_PATH: 'text',
+  // Figma v106 ecosystem & newer node types (matching Rust KNOWN_KINDS).
+  WIDGET: 'frame',
+  SECTION_OVERLAY: 'frame',
+  SLIDE: 'frame',
+  SLIDE_ROW: 'frame',
+  SLIDE_GRID: 'frame',
+  INTERACTIVE_SLIDE_ELEMENT: 'frame',
+  ASSISTED_LAYOUT: 'frame',
+  MODULE: 'frame',
+  RESPONSIVE_SET: 'frame',
+  RESPONSIVE_NODE_SET: 'frame',
+  WEBPAGE: 'frame',
+  REPEATER: 'frame',
+  CODE_COMPONENT: 'frame',
+  CODE_INSTANCE: 'frame',
+  CODE_FILE: 'frame',
+  CODE_LAYER: 'frame',
+  CODE_EMBED: 'frame',
+  NATIVE_CODE_LAYER_INSTANCE: 'frame',
+  MANAGED_STRING: 'text',
+  CMS_RICH_TEXT: 'text',
+  JSX: 'frame',
+  EMBEDDED_PROTOTYPE: 'frame',
+  REACT_FIBER: 'frame',
+  KEYFRAME: 'frame',
+  KEYFRAME_TRACK: 'frame',
+  ANIMATION_PRESET_INSTANCE: 'frame',
+  BINARY_FILE: 'frame',
+  SPEC_BLOCK: 'frame',
+  TOOL_INSTANCE: 'frame',
+  CUSTOM_EFFECT_INSTANCE: 'frame',
+  SLOT: 'frame',
+  LINK_UNFURL: 'frame',
 }
 const LOSSY_STAND_IN = new Set([
   'EMBED', 'MEDIA', 'GIF', 'VIDEO', 'HOTSPOT', 'HIGHLIGHT', 'WASHI_TAPE', 'LIKE', 'MARK',
   'STAMP', 'SHAPE_WITH_NODES', 'CODE_SANDBOX', 'MINI_MAP', 'ANNOTATION',
+  'WIDGET', 'SECTION_OVERLAY', 'SLIDE', 'SLIDE_ROW', 'SLIDE_GRID', 'INTERACTIVE_SLIDE_ELEMENT',
+  'ASSISTED_LAYOUT', 'MODULE', 'RESPONSIVE_SET', 'RESPONSIVE_NODE_SET', 'WEBPAGE', 'REPEATER',
+  'CODE_COMPONENT', 'CODE_INSTANCE', 'CODE_FILE', 'CODE_LAYER', 'CODE_EMBED',
+  'NATIVE_CODE_LAYER_INSTANCE', 'MANAGED_STRING', 'CMS_RICH_TEXT', 'JSX', 'EMBEDDED_PROTOTYPE',
+  'REACT_FIBER', 'KEYFRAME', 'KEYFRAME_TRACK', 'ANIMATION_PRESET_INSTANCE', 'BINARY_FILE',
+  'SPEC_BLOCK', 'TOOL_INSTANCE', 'CUSTOM_EFFECT_INSTANCE', 'LINK_UNFURL',
 ])
 const WHITEBOARD_SHAPES: Record<string, string> = {
   SQUARE: 'shape-whiteboard-square',
@@ -83,6 +122,9 @@ const WHITEBOARD_SHAPES: Record<string, string> = {
   DISPLAY: 'shape-whiteboard-rounded-rectangle',
   CONNECTOR_CIRCLE: 'shape-whiteboard-ellipse',
   DATABASE: 'shape-whiteboard-rounded-rectangle',
+  SPEECH_BUBBLE: 'shape-whiteboard-rounded-rectangle',
+  ARROW_LEFT: 'shape-whiteboard-square',
+  ARROW_RIGHT: 'shape-whiteboard-square',
 }
 const EXACT_WHITEBOARD_SHAPES = new Set([
   'SQUARE', 'ELLIPSE', 'DIAMOND', 'TRIANGLE_UP', 'TRIANGLE_DOWN', 'ROUNDED_RECTANGLE',
@@ -224,8 +266,18 @@ export function applyFigFacet(
       rows: entryCount(record, 'tableRowHeights'),
       columns: entryCount(record, 'tableColumnWidths'),
     }
+    if (Array.isArray(record.tableMergedCells) && record.tableMergedCells.length) {
+      figPreserveRaw(receipts, node.id, 'figTableMergedCells', record.tableMergedCells)
+    }
   }
   if (record.type === 'CONNECTOR') {
+    // Clear the generic default Chinese placeholder text from `node('vector', ...)`
+    // and preserve the authored connector label when present.
+    node.text = typeof record.textData?.characters === 'string' ? record.textData.characters : ''
+    if (Array.isArray(record.connectorControlPoints) && record.connectorControlPoints.length) {
+      figPreserveRaw(receipts, node.id, 'figConnectorControlPoints', record.connectorControlPoints)
+      figNote(receipts, node.id, `connectorControlPoints=${record.connectorControlPoints.length}`)
+    }
     const notes: string[] = []
     const style = record.connectorLineStyle
     let mapped: 'straight' | 'elbow' = 'straight'

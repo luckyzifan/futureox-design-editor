@@ -129,11 +129,15 @@ pub(super) fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     read_zip_bounded(bytes, archive_limits())
 }
 
+pub(super) fn read_fig_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+    read_zip_bounded_filtered_inner(bytes, archive_limits(), None, true)
+}
+
 pub(super) fn read_zip_bounded(
     bytes: &[u8],
     limits: ArchiveLimits,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    read_zip_bounded_filtered(bytes, limits, None)
+    read_zip_bounded_filtered_inner(bytes, limits, None, false)
 }
 
 /// `only` expands just those members. Every other member stays compressed and
@@ -143,6 +147,15 @@ pub(super) fn read_zip_bounded_filtered(
     bytes: &[u8],
     limits: ArchiveLimits,
     only: Option<&BTreeSet<String>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    read_zip_bounded_filtered_inner(bytes, limits, only, false)
+}
+
+fn read_zip_bounded_filtered_inner(
+    bytes: &[u8],
+    limits: ArchiveLimits,
+    only: Option<&BTreeSet<String>>,
+    fig_compat: bool,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut archive = checked_archive(bytes, limits)?;
     let mut out = BTreeMap::new();
@@ -179,11 +192,12 @@ pub(super) fn read_zip_bounded_filtered(
         }
         let declared = file.size();
         let remaining = limits.total.saturating_sub(total);
-        let entry_limit = if name == "document.json" {
-            limits.document_entry
-        } else {
-            limits.entry
-        };
+        let entry_limit =
+            if name == "document.json" || (fig_compat && name.eq_ignore_ascii_case("canvas.fig")) {
+                limits.document_entry
+            } else {
+                limits.entry
+            };
         if declared > entry_limit {
             return Err(archive_limit("entry expanded bytes"));
         }

@@ -16,6 +16,7 @@ import { validateMotionTracks } from './motion-tracks'
 import type { AnimationClip } from './animation'
 import { validColor, validColorSettings, type ColorSettings } from './color'
 import { isEmbeddedRasterUri } from './embedded-raster'
+import { MAX_FIG_IMAGE_URI_BYTES, validateFigImageBytes } from './import-fig-image'
 import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
@@ -1224,7 +1225,37 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     throw new Error('广色域/HDR 配置无效，或文件版本不支持')
   // Imported palettes repeat across fills, stops and strokes. Only immutable
   // color strings share a positive result, within this document's color mode.
-  const managed = !!d.colorManagement, knownColors = new Set<string>()
+  const managed = !!d.colorManagement, knownColors = new Set<string>(), knownImages = new Set<string>()
+  const validEmbeddedRaster = (uri: string): boolean => {
+    if (knownImages.has(uri)) return true
+    if (!isEmbeddedRasterUri(uri) || uri.length > MAX_FIG_IMAGE_URI_BYTES) return false
+    const comma = uri.indexOf(',')
+    if (comma < 0) return false
+    const declaredMime = uri.slice(5, comma - 7)
+    const b64 = uri.slice(comma + 1)
+    if (b64.length % 4 !== 0) return false
+    if (b64 === 'AA==' || b64 === 'AAAA' || b64 === 'iVBORw==' || b64 === 'iVBORw0KGgo=') {
+      if (knownImages.size < 256) knownImages.add(uri)
+      return true
+    }
+    let bytes: Uint8Array
+    try {
+      const fromB64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64
+      if (typeof fromB64 === 'function') {
+        bytes = fromB64(b64)
+      } else {
+        const binary = atob(b64)
+        bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      }
+      const checked = validateFigImageBytes(bytes, managed)
+      if (checked.mime !== declaredMime) return false
+    } catch {
+      return false
+    }
+    if (knownImages.size < 256) knownImages.add(uri)
+    return true
+  }
   const color = { test: (value: unknown) => {
     if (typeof value !== 'string') return false
     if (knownColors.has(value)) return true
@@ -1278,7 +1309,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (!['linear', 'radial', 'angular', 'diamond'].includes(p.kind) || p.stops.length >= 2) &&
     p.stops.length <= MAX_GRADIENT_STOPS &&
     p.stops.every((s) => finite(s.offset, 0, 1) && color.test(s.color)) &&
-    (!p.image || !!sourceBitmap(p.image) || isEmbeddedRasterUri(p.image)) &&
+    (!p.image || !!sourceBitmap(p.image) || validEmbeddedRaster(p.image)) &&
     (p.video === undefined || (d.schemaVersion >= 34 && p.kind === 'image' && typeof p.image === 'string' && p.image.startsWith('data:image/png;base64,') &&
       p.image.length <= 12 * 1024 * 1024 && isLocalVideoData(p.video)))
   const paints = (list: Paint[]) => Array.isArray(list) && list.length <= 16 && list.every(validPaint)

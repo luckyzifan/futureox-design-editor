@@ -2816,7 +2816,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           const message=decision.reason==='multiple-design'
             ?'请一次导入一个设计文件'
             :decision.reason==='unsupported-format'
-              ?'不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片'
+              ?'不支持的文件格式；支持 .fd、.sketch、.fig、.jam、.deck、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片'
               :'请先打开画布，再导入图片'
           if(showHome)setHomeImportError(message)
           else if(decision.reason==='unsupported-format')editor.notify(message)
@@ -3251,7 +3251,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <input
         ref={file}
         type="file"
-        accept={`.fd,.json,.svg,.svgz,.fig,.sketch,.pdf,${RASTER_FILE_ACCEPT}`}
+        accept={`.fd,.json,.svg,.svgz,.fig,.jam,.deck,.sketch,.pdf,${RASTER_FILE_ACCEPT}`}
         hidden
         onChange={async (e) => {
           const f = e.currentTarget.files?.[0]

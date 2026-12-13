@@ -2,7 +2,12 @@
 import type { DesignDocument } from './model'
 import type { PrototypeAction } from './prototype'
 export type Scalar = string | number | boolean
-export type Expr = {kind:'literal';value:Scalar} | {kind:'variable';id:string} | {kind:'unary';op:'not'|'negate';arg:Expr} | {kind:'binary';op:'eq'|'ne'|'lt'|'lte'|'gt'|'gte'|'and'|'or'|'add'|'subtract'|'multiply'|'divide'|'concat';left:Expr;right:Expr}
+export type Expr =
+  | { kind: 'literal'; value: Scalar }
+  | { kind: 'variable'; id: string }
+  | { kind: 'unary'; op: 'not' | 'negate' | 'stringify'; arg: Expr }
+  | { kind: 'binary'; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'and' | 'or' | 'add' | 'subtract' | 'multiply' | 'divide' | 'concat'; left: Expr; right: Expr }
+  | { kind: 'ternary'; cond: Expr; thenExpr: Expr; elseExpr: Expr }
 export const LOGIC_LIMITS = {depth:16,nodes:256,steps:512,number:1e12,stringBytes:4096} as const
 export function scalar(value:unknown):Scalar {
   if(typeof value==='boolean')return value
@@ -15,19 +20,37 @@ export function tick(budget:LogicBudget){if(++budget.steps>LOGIC_LIMITS.steps)th
 export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},depth=0,seen=new Set<object>()):string {
   if(!expr||typeof expr!=='object'||seen.has(expr)||depth>LOGIC_LIMITS.depth||++budget.nodes>LOGIC_LIMITS.nodes)throw new Error('Prototype expression cycle/depth/node budget')
   seen.add(expr)
-  const fields:Record<string,string[]>={literal:['kind','value'],variable:['kind','id'],unary:['kind','op','arg'],binary:['kind','op','left','right']}
+  const fields:Record<string,string[]>={
+    literal:['kind','value'],
+    variable:['kind','id'],
+    unary:['kind','op','arg'],
+    binary:['kind','op','left','right'],
+    ternary:['kind','cond','thenExpr','elseExpr'],
+  }
   if(!fields[expr.kind]||Object.keys(expr).some(k=>!fields[expr.kind].includes(k)))throw new Error('Unknown prototype expression field')
   const child=(e:Expr)=>expressionType(e,doc,budget,depth+1,seen)
   let result:string
   if(expr.kind==='literal')result=typeof scalar(expr.value)
   else if(expr.kind==='variable'){
     const variable=doc.designSystem?.variables[expr.id]
-    if(!variable||!['number','string','boolean'].includes(variable.kind))throw new Error('Prototype expression variable missing or unsupported')
+    if(!variable||!['number','string','boolean','color'].includes(variable.kind))throw new Error('Prototype expression variable missing or unsupported')
     result=variable.kind
   }else if(expr.kind==='unary'){
-    const type=child(expr.arg),wanted=expr.op==='not'?'boolean':expr.op==='negate'?'number':''
-    if(type!==wanted)throw new Error('Prototype unary type mismatch')
-    result=wanted
+    const type=child(expr.arg)
+    if(expr.op==='stringify'){
+      if(!['number','string','boolean','color'].includes(type))throw new Error('Prototype unary type mismatch')
+      result='string'
+    }else{
+      const wanted=expr.op==='not'?'boolean':expr.op==='negate'?'number':''
+      if(type!==wanted)throw new Error('Prototype unary type mismatch')
+      result=wanted
+    }
+  }else if(expr.kind==='ternary'){
+    if(child(expr.cond)!=='boolean')throw new Error('Prototype ternary condition requires boolean')
+    const t1=child(expr.thenExpr),t2=child(expr.elseExpr)
+    if(t1===t2)result=t1
+    else if((t1==='color'&&t2==='string')||(t1==='string'&&t2==='color'))result='color'
+    else throw new Error('Prototype ternary branch type mismatch')
   }else{
     const left=child(expr.left),right=child(expr.right)
     const wanted=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['add','subtract','multiply','divide','lt','lte','gt','gte'].includes(expr.op)?'number':undefined
@@ -40,7 +63,17 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
   tick(budget)
   if(expr.kind==='literal')return scalar(expr.value)
   if(expr.kind==='variable')return scalar(read(expr.id))
-  if(expr.kind==='unary'){const value=evaluate(expr.arg,read,budget);if(typeof value!==(expr.op==='not'?'boolean':'number'))throw new Error('Prototype unary runtime type mismatch');return expr.op==='not'?!value:scalar(-(value as number))}
+  if(expr.kind==='unary'){
+    const value=evaluate(expr.arg,read,budget)
+    if(expr.op==='stringify')return scalar(String(value))
+    if(typeof value!==(expr.op==='not'?'boolean':'number'))throw new Error('Prototype unary runtime type mismatch')
+    return expr.op==='not'?!value:scalar(-(value as number))
+  }
+  if(expr.kind==='ternary'){
+    const cond=evaluate(expr.cond,read,budget)
+    if(typeof cond!=='boolean')throw new Error('Prototype ternary runtime condition mismatch')
+    return evaluate(cond?expr.thenExpr:expr.elseExpr,read,budget)
+  }
   const left=evaluate(expr.left,read,budget)
   const expected=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['eq','ne'].includes(expr.op)?typeof left:'number'
   if(typeof left!==expected)throw new Error('Prototype binary runtime type mismatch')
@@ -70,7 +103,9 @@ export function validateLogicActions(doc:DesignDocument,actions:PrototypeAction[
       if(a.expression){
         if(a.kind!=='set-variable'||a.value!==undefined)throw new Error('Expression requires assignment without literal value')
         const target=a.targetVariable||a.targetVariableData?.id||a.target||''
-        if(expressionType(a.expression,doc,budget)!==doc.designSystem?.variables[target]?.kind)throw new Error('Prototype assignment expression type mismatch')
+        const targetKind=doc.designSystem?.variables[target]?.kind
+        const exprKind=expressionType(a.expression,doc,budget)
+        if(exprKind!==targetKind&&!(targetKind==='color'&&exprKind==='string'))throw new Error('Prototype assignment expression type mismatch')
       }
     }
   }
@@ -79,4 +114,11 @@ export function validateLogicActions(doc:DesignDocument,actions:PrototypeAction[
 export const hasLogic = (actions:PrototypeAction[]):boolean => actions.some(a=>a.kind==='if'||a.expression!==undefined)
 /** Visitors also keep clipboard, variable deletion and graph edits lossless. */
 export function allActions(actions:PrototypeAction[]):PrototypeAction[]{return actions.flatMap(a=>[a,...allActions(a.thenActions||[]),...allActions(a.elseActions||[])])}
-export function expressionVariables(expr?:Expr):Extract<Expr,{kind:'variable'}>[]{if(!expr)return [];return expr.kind==='variable'?[expr]:expr.kind==='unary'?expressionVariables(expr.arg):expr.kind==='binary'?[...expressionVariables(expr.left),...expressionVariables(expr.right)]:[]}
+export function expressionVariables(expr?:Expr):Extract<Expr,{kind:'variable'}>[]{
+  if(!expr)return []
+  if(expr.kind==='variable')return [expr]
+  if(expr.kind==='unary')return expressionVariables(expr.arg)
+  if(expr.kind==='binary')return [...expressionVariables(expr.left),...expressionVariables(expr.right)]
+  if(expr.kind==='ternary')return [...expressionVariables(expr.cond),...expressionVariables(expr.thenExpr),...expressionVariables(expr.elseExpr)]
+  return []
+}

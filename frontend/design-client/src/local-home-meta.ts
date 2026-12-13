@@ -29,13 +29,13 @@ export function isSafeHomeThumbnail(value: unknown): value is string {
 export function inferHomeEntryFormat(entry: { name: string; format?: string }): HomeDesignFormat {
   if (entry.format === 'fig' || entry.format === 'sketch' || entry.format === 'fd') return entry.format
   const lower = entry.name.trim().toLowerCase()
-  if (lower.endsWith('.fig')) return 'fig'
+  if (lower.endsWith('.fig') || lower.endsWith('.jam') || lower.endsWith('.deck')) return 'fig'
   if (lower.endsWith('.sketch')) return 'sketch'
   return 'fd'
 }
 
 export function isSupportedHomeDropFile(file: Pick<File, 'name'>): boolean {
-  return /\.(?:fd|fig|sketch|json)$/i.test(file.name.trim())
+  return /\.(?:fd|fig|jam|deck|sketch|svg|svgz|pdf|json)$/i.test(file.name.trim())
 }
 
 function sanitizeMeta(input: unknown): LocalHomeMeta {

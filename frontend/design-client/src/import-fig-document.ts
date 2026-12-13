@@ -12,8 +12,12 @@ export function includeFigRecord(record: FigRecord | undefined, records?: Map<st
   if (!record) return false
   if (record.type === 'DOCUMENT') return false
   if (record.type === 'CANVAS') return true
-  if (record.type === 'VARIABLE' || record.type === 'VARIABLE_SET' || record.type === 'CODE_LIBRARY') return false
+  if (record.type === 'VARIABLE' || record.type === 'VARIABLE_SET' || record.type === 'VARIABLE_OVERRIDE' || record.type === 'CODE_LIBRARY') return false
   if (record.internalOnly === true) return false
+  if (record.type === 'CODE_FILE' || record.type === 'BINARY_FILE' || record.type === 'KEYFRAME' || record.type === 'KEYFRAME_TRACK') {
+    const parent = guid?.(record.parentIndex?.guid)
+    if (parent && records?.get(parent)?.type === 'DOCUMENT') return false
+  }
   // Style definitions parented to the document, or to nothing, are library entries.
   if (STYLE_TYPES.has(record.styleType)) {
     const parent = guid?.(record.parentIndex?.guid)
@@ -318,7 +322,8 @@ export function figConsumptionFieldName(entry: FigRecord | undefined): string {
 const VARIABLE_FIELDS: Record<string, string> = {
   WIDTH: 'width', HEIGHT: 'height', OPACITY: 'opacity', VISIBLE: 'visible',
   TEXT_DATA: 'text', CHARACTERS: 'text', FONT_SIZE: 'fontSize',
-  STACK_SPACING: 'layout.gap', ITEM_SPACING: 'layout.gap', STACK_COUNTER_SPACING: 'layout.lineGap',
+  STACK_SPACING: 'layout.gap', ITEM_SPACING: 'layout.gap', GRID_COLUMN_GAP: 'layout.gap',
+  STACK_COUNTER_SPACING: 'layout.lineGap', GRID_ROW_GAP: 'layout.lineGap',
   STACK_PADDING_TOP: 'layout.padding.0', STACK_PADDING_RIGHT: 'layout.padding.1',
   STACK_PADDING_BOTTOM: 'layout.padding.2', STACK_PADDING_LEFT: 'layout.padding.3',
   LINE_HEIGHT: 'textStyle.lineHeight', LETTER_SPACING: 'textStyle.letterSpacing',
@@ -519,7 +524,9 @@ function pushFigNote(doc: DesignDocument, note: string) {
   systemDoc.sketchContainers.figDocument = receipt
 }
 
-export function importFigVariableNodes(doc: DesignDocument, records: Map<string, FigRecord>, ids?: Map<string, string>) {
+export type FigPaintSlots = Map<string, { fills?: Array<number | undefined>; strokes?: Array<number | undefined> }>
+
+export function importFigVariableNodes(doc: DesignDocument, records: Map<string, FigRecord>, ids?: Map<string, string>, paintSlots?: FigPaintSlots) {
   const modeNames = new Map<string, string>()
   const collectionBySet = new Map<string, string>()
   const systemDoc = system(doc)
@@ -656,23 +663,92 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       // map wins when both name one property.
       bindEntries(record.variableConsumptionMap?.entries, true)
       bindEntries(record.parameterConsumptionMap?.entries, false)
-      for (const [key, stroke] of [['fillPaints', false], ['strokePaints', true]] as const) {
+      const fillKey = Array.isArray(record.fillPaints) && record.fillPaints.length ? 'fillPaints' : 'backgroundPaints'
+      const nodeSlots = paintSlots?.get(node.id)
+      for (const [key, stroke] of [[fillKey, false], ['strokePaints', true]] as const) {
         const paints = record[key]
         if (!Array.isArray(paints)) continue
-        let index = 0
-        for (const paint of paints as FigRecord[]) {
-          if (paint?.type === 'PATTERN' || paint?.type === 'VIDEO' || paint?.type === 'EMOJI') continue
-          if (index >= 16) break
-          const currentIndex = index++
-          const present = stroke ? node.strokes?.[currentIndex] : node.fills?.[currentIndex]
-          if (!present) continue
-          const data = paint?.colorVar || paint?.boundVariables?.color
-          const target = aliasTarget(data?.value || data, keyToId, known)
-          const variable = target ? systemDoc.variables[target] : undefined
-          if (!target || variable?.kind !== 'color') continue
-          const path = stroke ? `strokes.${currentIndex}.paint.color` : `fills.${currentIndex}.color`
-          if (node.bindings?.[path]) continue
-          node.bindings = { ...node.bindings, [path]: target }
+        const recorded = stroke ? nodeSlots?.strokes : nodeSlots?.fills
+        let fallbackIndex = 0
+        for (let srcIdx = 0; srcIdx < paints.length; srcIdx++) {
+          const paint = paints[srcIdx] as FigRecord
+          let currentIndex: number | undefined
+          if (recorded) {
+            currentIndex = recorded[srcIdx]
+            if (currentIndex === undefined) continue
+          } else {
+            if (paint?.type === 'VIDEO' || paint?.type === 'EMOJI' || paint?.type === 'NOISE' || paint?.type === 'CUSTOM') continue
+            currentIndex = fallbackIndex++
+          }
+          if (currentIndex >= 16) continue
+          const produced = stroke ? node.strokes?.[currentIndex]?.paint : node.fills?.[currentIndex]
+          if (!produced) continue
+          const colorData = paint?.colorVar || paint?.boundVariables?.color
+          const colorTarget = aliasTarget(colorData?.value || colorData, keyToId, known)
+          if (colorTarget && systemDoc.variables[colorTarget]?.kind === 'color') {
+            const path = stroke ? `strokes.${currentIndex}.paint.color` : `fills.${currentIndex}.color`
+            if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: colorTarget }
+          }
+          const opacityData = paint?.opacityVar || paint?.boundVariables?.opacity
+          const opacityTarget = aliasTarget(opacityData?.value || opacityData, keyToId, known)
+          if (opacityTarget && systemDoc.variables[opacityTarget]?.kind === 'number') {
+            const path = stroke ? `strokes.${currentIndex}.paint.opacity` : `fills.${currentIndex}.opacity`
+            if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: opacityTarget }
+          }
+          if (Array.isArray(paint?.stopsVar)) {
+            const stopCount = Math.min(paint.stopsVar.length, produced.stops?.length ?? 0, 64)
+            for (let j = 0; j < stopCount; j++) {
+              const sVar = paint.stopsVar[j]?.colorVar
+              const sTarget = aliasTarget(sVar?.value || sVar, keyToId, known)
+              if (sTarget && systemDoc.variables[sTarget]?.kind === 'color') {
+                const path = stroke ? `strokes.${currentIndex}.paint.stops.${j}.color` : `fills.${currentIndex}.stops.${j}.color`
+                if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: sTarget }
+              }
+            }
+          }
+        }
+      }
+      if (Array.isArray(record.effects) && node.effects.length) {
+        let effOut = 0
+        for (const eff of record.effects as FigRecord[]) {
+          if (!['DROP_SHADOW', 'INNER_SHADOW', 'FOREGROUND_BLUR', 'LAYER_BLUR', 'BACKGROUND_BLUR', 'GLASS', 'GRAIN', 'NOISE'].includes(eff?.type)) continue
+          if (effOut >= node.effects.length || effOut >= 16) break
+          const ei = effOut++
+          const cData = eff.colorVar || eff.boundVariables?.color
+          const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
+          if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') {
+            const path = `effects.${ei}.color`
+            if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: cTarget }
+          }
+          for (const [figK, bvK, field] of [['radiusVar', 'radius', 'radius'], ['spreadVar', 'spread', 'spread'], ['xVar', 'offsetX', 'x'], ['yVar', 'offsetY', 'y']] as const) {
+            const vData = eff[figK] || eff.boundVariables?.[bvK]
+            const vTarget = aliasTarget(vData?.value || vData, keyToId, known)
+            if (vTarget && systemDoc.variables[vTarget]?.kind === 'number') {
+              const path = `effects.${ei}.${field}`
+              if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: vTarget }
+            }
+          }
+        }
+      }
+      if (Array.isArray(record.textData?.characterStyleIDs) && Array.isArray(record.textData?.styleOverrideTable) && node.textRuns?.length) {
+        const styleColorVars = new Map<number, string>()
+        for (const entry of record.textData.styleOverrideTable as FigRecord[]) {
+          if (typeof entry?.styleID !== 'number') continue
+          const visPaint = Array.isArray(entry.fillPaints) ? entry.fillPaints.find((p: any) => p && p.visible !== false) : undefined
+          const cData = visPaint?.colorVar || visPaint?.boundVariables?.color
+          const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
+          if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') styleColorVars.set(entry.styleID, cTarget)
+        }
+        if (styleColorVars.size) {
+          const styleIds = record.textData.characterStyleIDs as number[]
+          for (let ri = 0; ri < Math.min(node.textRuns.length, 64); ri++) {
+            const sid = styleIds[node.textRuns[ri].start]
+            const cTarget = styleColorVars.get(sid)
+            if (cTarget) {
+              const path = `textRuns.${ri}.color`
+              if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: cTarget }
+            }
+          }
         }
       }
     }

@@ -581,7 +581,9 @@ function playableSetVariable(
   if (isExprOrAliasData(data)) {
     const exprResult = mapVariableExpr(data, ctx, 0, budget)
     if ('reason' in exprResult) return exprResult
-    if (exprResult.kind !== resolved.info.kind) return { reason: '变量表达式类型不匹配' }
+    if (exprResult.kind !== resolved.info.kind && !(resolved.info.kind === 'color' && exprResult.kind === 'string')) {
+      return { reason: '变量表达式类型不匹配' }
+    }
     return {
       action: {
         kind: 'set-variable',
@@ -689,7 +691,7 @@ function mapVariableExpr(
   ctx: MapContext,
   depth: number,
   budget: { nodes: number },
-): { expr: Expr; kind: 'number' | 'string' | 'boolean' } | { reason: string } {
+): { expr: Expr; kind: 'number' | 'string' | 'boolean' | 'color' } | { reason: string } {
   budget.nodes += 1
   if (depth > 16 || budget.nodes > 256) return { reason: '表达式深度或节点预算超限' }
   const obj = objectOf(data)
@@ -701,7 +703,8 @@ function mapVariableExpr(
     const aliasRef = innerObj?.alias ?? innerObj?.variableAlias ?? inner
     const resolved = ctx.catalog.resolveVariable(aliasRef)
     if (!resolved) return { reason: '表达式引用的变量不存在' }
-    if (resolved.info.kind !== 'number' && resolved.info.kind !== 'string' && resolved.info.kind !== 'boolean') {
+    if (resolved.info.kind !== 'number' && resolved.info.kind !== 'string' &&
+        resolved.info.kind !== 'boolean' && resolved.info.kind !== 'color') {
       return { reason: '表达式不支持该变量类型' }
     }
     return { expr: { kind: 'variable', id: resolved.id }, kind: resolved.info.kind }
@@ -712,14 +715,33 @@ function mapVariableExpr(
     const func = stringOf(exprObj?.expressionFunction)
     const args = Array.isArray(exprObj?.expressionArguments) ? exprObj.expressionArguments : undefined
     if (!func || !args) return { reason: '表达式函数结构不完整' }
-    if (func === 'NOT' || func === 'NEGATE') {
+    if (func === 'NOT' || func === 'NEGATE' || func === 'STRINGIFY') {
       if (args.length !== 1) return { reason: '一元表达式参数数量错误' }
       const arg = mapVariableExpr(args[0], ctx, depth + 1, budget)
       if ('reason' in arg) return arg
+      if (func === 'STRINGIFY') {
+        return { expr: { kind: 'unary', op: 'stringify', arg: arg.expr }, kind: 'string' }
+      }
       const op = func === 'NOT' ? 'not' : 'negate'
       const expected = func === 'NOT' ? 'boolean' : 'number'
       if (arg.kind !== expected) return { reason: '一元表达式操作数类型不匹配' }
       return { expr: { kind: 'unary', op, arg: arg.expr }, kind: expected }
+    }
+    if (func === 'TERNARY') {
+      if (args.length !== 3) return { reason: '三元表达式参数数量错误' }
+      const cond = mapVariableExpr(args[0], ctx, depth + 1, budget)
+      if ('reason' in cond) return cond
+      if (cond.kind !== 'boolean') return { reason: '三元表达式条件必须是布尔值' }
+      const thenExpr = mapVariableExpr(args[1], ctx, depth + 1, budget)
+      if ('reason' in thenExpr) return thenExpr
+      const elseExpr = mapVariableExpr(args[2], ctx, depth + 1, budget)
+      if ('reason' in elseExpr) return elseExpr
+      let outKind: 'number' | 'string' | 'boolean' | 'color'
+      if (thenExpr.kind === elseExpr.kind) outKind = thenExpr.kind
+      else if ((thenExpr.kind === 'color' && elseExpr.kind === 'string') ||
+               (thenExpr.kind === 'string' && elseExpr.kind === 'color')) outKind = 'color'
+      else return { reason: '三元表达式分支类型不一致' }
+      return { expr: { kind: 'ternary', cond: cond.expr, thenExpr: thenExpr.expr, elseExpr: elseExpr.expr }, kind: outKind }
     }
     if ([
       'ADDITION', 'SUBTRACTION', 'MULTIPLY', 'DIVIDE',
@@ -766,6 +788,11 @@ function mapVariableExpr(
   if (strVal !== undefined) {
     if (new TextEncoder().encode(strVal).length > 4096) return { reason: '表达式字符串超出长度上限' }
     return { expr: { kind: 'literal', value: strVal }, kind: 'string' }
+  }
+
+  if (dt === 'COLOR' || innerObj?.colorValue !== undefined) {
+    const colorLit = extractLiteralForKind(data, 'color')
+    if (typeof colorLit === 'string') return { expr: { kind: 'literal', value: colorLit }, kind: 'color' }
   }
 
   return { reason: '不支持的表达式操作数' }
@@ -836,6 +863,7 @@ function styled(action: PrototypeAction, source: Record<string, unknown>): Proto
     case undefined:
     case 'SMART_ANIMATE':
     case 'MAGIC_MOVE':
+    case 'SCROLL_ANIMATE':
       break
     case 'INSTANT_TRANSITION':
     case 'INSTANT':
@@ -845,22 +873,49 @@ function styled(action: PrototypeAction, source: Record<string, unknown>): Proto
     case 'FADE':
       style = 'dissolve'
       break
-    case 'SLIDE_FROM_LEFT': style = 'slide-left'; break
-    case 'SLIDE_FROM_RIGHT': style = 'slide-right'; break
-    case 'SLIDE_FROM_TOP': style = 'slide-top'; break
-    case 'SLIDE_FROM_BOTTOM': style = 'slide-bottom'; break
+    case 'SLIDE_FROM_LEFT':
+    case 'PUSH_FROM_LEFT':
+    case 'MOVE_FROM_LEFT':
+    case 'SLIDE_OUT_TO_RIGHT':
+    case 'MOVE_OUT_TO_RIGHT':
+      style = 'slide-left'
+      break
+    case 'SLIDE_FROM_RIGHT':
+    case 'PUSH_FROM_RIGHT':
+    case 'MOVE_FROM_RIGHT':
+    case 'SLIDE_OUT_TO_LEFT':
+    case 'MOVE_OUT_TO_LEFT':
+      style = 'slide-right'
+      break
+    case 'SLIDE_FROM_TOP':
+    case 'PUSH_FROM_TOP':
+    case 'MOVE_FROM_TOP':
+    case 'SLIDE_OUT_TO_BOTTOM':
+    case 'MOVE_OUT_TO_BOTTOM':
+      style = 'slide-top'
+      break
+    case 'SLIDE_FROM_BOTTOM':
+    case 'PUSH_FROM_BOTTOM':
+    case 'MOVE_FROM_BOTTOM':
+    case 'SLIDE_OUT_TO_TOP':
+    case 'MOVE_OUT_TO_TOP':
+      style = 'slide-bottom'
+      break
     default: return
   }
   if (action.kind === 'change-to' && style && style !== 'none' && style !== 'dissolve') return
   const duration = numberOf(source.transitionDuration) ?? (nested ? numberOf(nested.duration) : undefined)
   const durationMs = duration === undefined ? 0 : secondsToMs(duration)
   if (durationMs === undefined) return
-  if (style && (action.kind === 'navigate' || action.kind === 'back' || action.kind === 'swap-overlay' || action.kind === 'change-to')) {
+  if (style && (
+    action.kind === 'navigate' || action.kind === 'back' || action.kind === 'swap-overlay' || action.kind === 'change-to' ||
+    (action.kind === 'overlay' && style !== 'none' && style !== 'dissolve')
+  )) {
     action.transitionStyle = style
   }
   action.durationMs = style === 'none' ? 0 : durationMs
   if (style !== 'none' && source.easingType !== undefined) {
-    const curve = easingCurve(stringOf(source.easingType))
+    const curve = easingCurveForSource(stringOf(source.easingType), source)
     if (!curve) return
     action.easingCurve = curve
   }
@@ -888,7 +943,8 @@ function secondsToMs(seconds: number): number | undefined {
 
 function easingCurve(kind: string | undefined): PrototypeAction['easingCurve'] | undefined {
   switch (kind) {
-    case 'LINEAR': return 'linear'
+    case 'LINEAR':
+    case 'HOLD': return 'linear'
     case 'EASE_IN':
     case 'IN_CUBIC': return 'ease-in'
     case 'OUT_CUBIC':
@@ -897,9 +953,33 @@ function easingCurve(kind: string | undefined): PrototypeAction['easingCurve'] |
     case 'EASE_IN_AND_OUT':
     case 'EASE_IN_OUT': return 'ease-in-out'
     case 'SPRING':
-    case 'GENTLE_SPRING': return 'spring'
+    case 'GENTLE_SPRING':
+    case 'CUSTOM_SPRING':
+    case 'SPRING_PRESET_ONE':
+    case 'SPRING_PRESET_TWO':
+    case 'SPRING_PRESET_THREE': return 'spring'
+    case 'IN_BACK_CUBIC': return 'cubic-bezier(0.3, -0.05, 0.7, -0.5)'
+    case 'OUT_BACK_CUBIC': return 'cubic-bezier(0.45, 1.45, 0.8, 1)'
+    case 'INOUT_BACK_CUBIC': return 'cubic-bezier(0.7, -0.4, 0.4, 1.4)'
     default: return
   }
+}
+
+function easingCurveForSource(kind: string | undefined, source: Record<string, unknown>): PrototypeAction['easingCurve'] | undefined {
+  const named = easingCurve(kind)
+  if (named) return named
+  if (kind === 'CUSTOM_CUBIC') {
+    const fn = source.easingFunction
+    if (Array.isArray(fn) && fn.length === 4) {
+      const pts = fn.map(Number)
+      if (pts.every(Number.isFinite) && pts[0] >= 0 && pts[0] <= 1 && pts[2] >= 0 && pts[2] <= 1 &&
+          Math.abs(pts[1]) <= 10 && Math.abs(pts[3]) <= 10) {
+        return `cubic-bezier(${pts[0]}, ${pts[1]}, ${pts[2]}, ${pts[3]})`
+      }
+    }
+    return 'ease-in-out'
+  }
+  return undefined
 }
 
 function delayMs(event: Record<string, unknown>): number | undefined {

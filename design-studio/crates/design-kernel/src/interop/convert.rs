@@ -87,6 +87,12 @@ pub fn read_zip_public(bytes: &[u8]) -> std::result::Result<BTreeMap<String, Vec
     read_zip(bytes).map_err(|e| e.to_string())
 }
 
+/// `.fig`-specific ZIP reader that normalizes a single leading `./` prefix and
+/// grants `canvas.fig` (case-insensitively) the full document-entry byte limit.
+pub fn read_fig_zip_public(bytes: &[u8]) -> std::result::Result<BTreeMap<String, Vec<u8>>, String> {
+    read_fig_zip(bytes).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // format detection
 // ---------------------------------------------------------------------------

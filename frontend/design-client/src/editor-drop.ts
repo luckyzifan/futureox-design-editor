@@ -1,6 +1,6 @@
 import { RASTER_IMPORT_EXTENSION } from './embedded-raster'
 
-export const DESIGN_DROP_EXTENSION = /\.(fd|json|fig|sketch|pdf)$/i
+export const DESIGN_DROP_EXTENSION = /\.(fd|json|fig|jam|deck|sketch|pdf)$/i
 export const VECTOR_DROP_EXTENSION = /\.(svg|svgz)$/i
 
 export type EditorDropDecision =

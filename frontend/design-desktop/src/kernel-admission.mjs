@@ -9,7 +9,7 @@ export function formatForNativePath(filePath) {
   const extension = path.extname(filePath).toLowerCase()
   if (extension === '.fd') return 'fd'
   if (extension === '.sketch') return 'sketch'
-  if (extension === '.fig') return 'fig'
+  if (extension === '.fig' || extension === '.jam' || extension === '.deck') return 'fig'
   throw new Error('Unsupported native document format')
 }
 
@@ -20,6 +20,7 @@ export function pendingFileFormatForNativePath(filePath) {
   if (typeof filePath !== 'string' || filePath.length > 32 * 1024 || filePath.includes('\0') || !path.isAbsolute(filePath))
     throw new Error('Invalid native document path')
   const extension = path.extname(filePath).toLowerCase()
+  if (extension === '.jam' || extension === '.deck') return 'fig'
   const format = extension.startsWith('.') ? extension.slice(1) : ''
   if (PENDING_NATIVE_FORMATS.has(format)) return format
   throw new Error('Unsupported native document format')

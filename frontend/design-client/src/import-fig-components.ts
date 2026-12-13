@@ -1,9 +1,9 @@
-import type { ComponentProperty, DesignDocument, Effect, Paint, Stroke } from './model'
-import { container, defaultLayout, defaultSizing, defaultTextStyle, supportsIndividualStrokes, validNodeTransform } from './model'
+import type { ComponentProperty, DesignDocument, DesignNode, Effect, Network, Paint, Stroke } from './model'
+import { container, defaultLayout, defaultSizing, defaultTextStyle, node, supportsIndividualStrokes, validNodeTransform } from './model'
 import type { FigReceipts } from './import-fig-nodes'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids } from './import-fig-properties'
 import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
-import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, parseFigFontStyle, type FigInstanceTextLayout } from './import-fig-text'
+import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, importFigTextRuns, parseFigFontStyle, type FigInstanceTextLayout } from './import-fig-text'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
   if (kind === 'boolean' && typeof value?.boolValue === 'boolean') return value.boolValue
@@ -23,7 +23,7 @@ function assignmentLiteral(kind: ComponentProperty['kind'], assignment: any, ids
     }
   }
 }
-function overridePropertyValues(doc: DesignDocument, properties: Record<string, ComponentProperty>, assignments: any, ids: Map<string, string>, warnings?: { add(message: string): unknown }, variantDefIds?: Set<string>) {
+function overridePropertyValues(doc: DesignDocument, properties: Record<string, ComponentProperty>, assignments: any, ids: Map<string, string>, warnings?: { add(message: string): unknown }, variantDefIds?: Set<string>, slotDefIds?: Set<string>) {
   const values: Record<string, string | boolean> = {}
   if (!Array.isArray(assignments)) {
     warnings?.add('FIG 实例覆盖 componentPropAssignments 暂不能执行，其余覆盖已保留')
@@ -32,7 +32,7 @@ function overridePropertyValues(doc: DesignDocument, properties: Record<string, 
   for (const assignment of assignments) {
     const key = guid(assignment?.defID)
     const property = properties[key]
-    if (!property) { if (!variantDefIds?.has(key)) warnings?.add(`FIG 组件属性赋值 ${key} 缺少定义，已跳过`); continue }
+    if (!property) { if (!variantDefIds?.has(key) && !slotDefIds?.has(key)) warnings?.add(`FIG 组件属性赋值 ${key} 缺少定义，已跳过`); continue }
     const value = assignmentLiteral(property.kind, assignment, ids)
     if (value === undefined || (property.kind === 'instance-swap' && !doc.nodes[String(value)]?.component)) {
       warnings?.add(`FIG 组件属性赋值 ${key} 暂不能执行，其余覆盖已保留`)
@@ -42,8 +42,10 @@ function overridePropertyValues(doc: DesignDocument, properties: Record<string, 
   }
   return values
 }
-function overrideProperties(doc: DesignDocument, records: Map<string, any>, ids: Map<string, string>, reverse: Map<string, string>, component: { properties: Record<string, ComponentProperty> }, path: string, resolved: string[]) {
+function overrideProperties(doc: DesignDocument, records: Map<string, any>, ids: Map<string, string>, reverse: Map<string, string>, component: { properties: Record<string, ComponentProperty> }, path: string, resolved: string[], swappedByPath?: Map<string, string>) {
   if (path === '$root') return component.properties
+  const swapped = swappedByPath?.get(path)
+  if (swapped) return doc.nodes[swapped]?.component?.properties
   const targetId = resolved.at(-1)
   const record = targetId ? records.get(reverse.get(targetId) || '') : undefined
   if (record?.type !== 'INSTANCE') return
@@ -60,18 +62,18 @@ const BINDING_FIELDS: Record<string, string> = {
   FONT_SIZE: 'fontSize', FONT_WEIGHT: 'textStyle.weight', STACK_SPACING: 'layout.gap', ITEM_SPACING: 'layout.gap',
   STACK_COUNTER_SPACING: 'layout.lineGap', LETTER_SPACING: 'textStyle.letterSpacing', LINE_HEIGHT: 'textStyle.lineHeight',
 }
-const STYLE_FIELDS: Record<string, { field: string; type: string }> = {
-  styleIdForFill: { field: 'fills', type: 'FILL' },
-  styleIdForStrokeFill: { field: 'strokes', type: 'STROKE' },
-  styleIdForEffect: { field: 'effects', type: 'EFFECT' },
-  styleIdForText: { field: 'textStyle', type: 'TEXT' },
+const STYLE_FIELDS: Record<string, { field: string; types: string[] }> = {
+  styleIdForFill: { field: 'fills', types: ['FILL'] },
+  styleIdForStrokeFill: { field: 'strokes', types: ['FILL', 'STROKE'] },
+  styleIdForEffect: { field: 'effects', types: ['EFFECT'] },
+  styleIdForText: { field: 'textStyle', types: ['TEXT'] },
 }
 const STROKE_INPUT_SET = new Set(STROKE_INPUTS)
 const INLINE_OVERRIDE_SCALARS = new Set(['name', 'visible', 'opacity', 'fontSize', 'locked'])
 const BENIGN_OVERRIDE_METADATA_KEYS = new Set([
   'overrideLevel', 'fontVersion', 'textUserLayoutVersion', 'textExplicitLayoutVersion',
   'textBidiVersion', 'detachOpticalSizeFromFontSize', 'autoRename', 'derivedTextData',
-  'pluginRelaunchData', 'textDecorationSkipInk',
+  'pluginRelaunchData', 'textDecorationSkipInk', 'propsAreBubbled',
 ])
 const OVERRIDE_SKIP_KEYS = new Set([
   'guidPath', 'overrideKey', 'styleID', 'guid', 'phase', 'parentIndex', 'type',
@@ -117,7 +119,7 @@ function symbolAddresses(records: Map<string, any>, reverse: Map<string, string>
   return addresses
 }
 
-function resolveOverridePath(addressesByComponent: Map<string, Map<string, string>>, records: Map<string, any>, ids: Map<string, string>, reverse: Map<string, string>, componentId: string, parts: string[]) {
+function resolveOverridePath(addressesByComponent: Map<string, Map<string, string>>, records: Map<string, any>, ids: Map<string, string>, reverse: Map<string, string>, componentId: string, parts: string[], swappedByPath?: Map<string, string>) {
   let component = componentId
   const resolved: string[] = []
   for (let index = 0; index < parts.length; index++) {
@@ -132,6 +134,12 @@ function resolveOverridePath(addressesByComponent: Map<string, Map<string, strin
     if (!id) return
     resolved.push(id)
     if (index + 1 === parts.length) break
+    const pathSoFar = resolved.join('/')
+    const swapped = swappedByPath?.get(pathSoFar)
+    if (swapped) {
+      component = swapped
+      continue
+    }
     const nested = reverse.get(id)
     const next = ids.get(guid(records.get(nested || '')?.symbolData?.symbolID))
     if (!next) return
@@ -140,7 +148,7 @@ function resolveOverridePath(addressesByComponent: Map<string, Map<string, strin
   return resolved
 }
 
-export function importFigComponents(doc: DesignDocument, records: Map<string,any>, ids: Map<string,string>, toPaint: (p:any, note?: (message: string) => void)=>Paint | undefined, strokesOf: (record:any, note?: (message: string) => void, supportsIndividual?: boolean)=>Stroke[], warnings?: { add(message: string): unknown }, receipts?: FigReceipts, effectsOf?: (record: any, note?: (message: string) => void) => Effect[]) {
+export function importFigComponents(doc: DesignDocument, records: Map<string,any>, ids: Map<string,string>, toPaint: (p:any, note?: (message: string) => void)=>Paint | undefined, strokesOf: (record:any, note?: (message: string) => void, supportsIndividual?: boolean)=>Stroke[], warnings?: { add(message: string): unknown }, receipts?: FigReceipts, effectsOf?: (record: any, note?: (message: string) => void) => Effect[], colorSpace: 'srgb' | 'display-p3' = 'srgb') {
   const instanceTextLayouts: FigInstanceTextLayout[] = []
   const reverse = new Map<string, string>()
   for (const [source, id] of ids) reverse.set(id, source)
@@ -153,12 +161,14 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
   }
   const allPropDefsById = new Map<string, any>()
   const variantDefIds = new Set<string>()
+  const slotDefIds = new Set<string>()
   for (const r of records.values()) {
     for (const def of r.componentPropDefs || []) {
       if (!def || def.isDeleted) continue
       const defKey = guid(def.id)
       if (!defKey) continue
       if (def.type === 'VARIANT') variantDefIds.add(defKey)
+      else if (def.type === 'SLOT') { slotDefIds.add(defKey); allPropDefsById.set(defKey, def) }
       else if (def.type) allPropDefsById.set(defKey, def)
     }
   }
@@ -168,6 +178,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       const defKey = guid(def.id)
       const parentKey = guid(def.parentPropDefId)
       if (defKey && parentKey && variantDefIds.has(parentKey)) variantDefIds.add(defKey)
+      if (defKey && parentKey && slotDefIds.has(parentKey)) slotDefIds.add(defKey)
     }
   }
   // A swap can refer to a master and an instance defined later in the FIG
@@ -224,7 +235,6 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
     }
     for (const key of supersededParentKeys) defsById.delete(key)
     const defs = [...defsById.values()]
-    if (!defs.length) continue
     let propRefIndex: Map<string, Array<DesignDocument['nodes'][string]>> | undefined
     let depth: Map<string, number> | undefined
     const getPropRefIndex = () => {
@@ -367,6 +377,35 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       }
       n.component.properties[key] = property
     }
+    // Also discover Figma 2026 implicit slots (`isSlot: true` or `type === 'SLOT'`) on SYMBOL descendants.
+    for (const descId of descendants) {
+      const target = doc.nodes[descId]
+      const descRec = records.get(reverse.get(descId) || '')
+      if (!target || !descRec || (descRec.isSlot !== true && descRec.type !== 'SLOT')) continue
+      if (!container(target) || target.instance || target.id === n.id || isNestedWithSlot(target.id)) continue
+      const slots = n.component.slots ??= {}
+      const targetKey = target.componentKey || target.id
+      if (!targetKey || targetKey === '$root' || Object.values(slots).some(existing => existing.targetKey === targetKey)) continue
+      const baseName = (typeof descRec.name === 'string' && descRec.name.trim() ? descRec.name.trim() : target.name || targetKey).slice(0, 118)
+      let slotName = baseName
+      let idx = 2
+      while (Object.values(slots).some(existing => existing.name === slotName)) { slotName = `${baseName} ${idx++}` }
+      slots[targetKey] = { name: slotName, targetKey }
+      slotTargetNodes.add(target.id)
+    }
+  }
+  const parentOfAll = new Map<string, string>()
+  for (const nodeItem of Object.values(doc.nodes)) {
+    for (const cid of nodeItem.children) parentOfAll.set(cid, nodeItem.id)
+  }
+  const insideComponentDef = (nodeId: string): boolean => {
+    let cur = parentOfAll.get(nodeId)
+    let hops = 0
+    while (cur && hops++ < 64) {
+      if (doc.nodes[cur]?.component) return true
+      cur = parentOfAll.get(cur)
+    }
+    return false
   }
   const variables = variableCatalog(records)
   for(const [sourceId,r] of records) {
@@ -375,12 +414,35 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
     const { componentId } = n.instance
     const component = componentId && doc.nodes[componentId]?.component
     if(!componentId || !component){
+      // External / published library component whose main SYMBOL is not embedded:
+      // strip `instance` so the node degrades cleanly into a valid regular frame with cached children.
+      delete n.instance
+      for (const override of r.symbolData?.symbolOverrides || []) {
+        const sourcePath = override.guidPath?.guids || (override.overrideKey ? [override.overrideKey] : [])
+        const parts = sourcePath.map((g: any) => guid(g)).filter(Boolean)
+        const isRoot = !parts.length || (parts.length === 1 && (parts[0] === guid(r.symbolData?.symbolID) || ids.get(parts[0]) === componentId))
+        if (!isRoot) continue
+        if (typeof override.name === 'string') n.name = override.name
+        if (typeof override.visible === 'boolean') n.visible = override.visible
+        if (typeof override.opacity === 'number' && Number.isFinite(override.opacity) && override.opacity >= 0 && override.opacity <= 1) n.opacity = override.opacity
+        if (Array.isArray(override.fillPaints)) {
+          const fills = override.fillPaints.flatMap((p: any) => {
+            try { const m = toPaint(p); return m ? [m] : [] } catch { return [] }
+          })
+          if (fills.length || !override.fillPaints.length) n.fills = fills
+        }
+      }
+      if (receipts && r.symbolData?.symbolID) {
+        const current = receipts.get(n.id) ?? {}
+        current.figExternalComponentId = guid(r.symbolData.symbolID)
+        receipts.set(n.id, current)
+      }
       warnings?.add('FIG 实例缺少嵌入的主组件，已按普通画板保留')
       continue
     }
     for(const assignment of r.componentPropAssignments||r.symbolData?.componentPropAssignments||[]) {
       const key=guid(assignment.defID),property=component.properties[key]
-      if(!property){if(!variantDefIds.has(key))warnings?.add(`FIG 组件属性赋值 ${key} 缺少定义，已跳过`);continue}
+      if(!property){if(!variantDefIds.has(key) && !slotDefIds.has(key))warnings?.add(`FIG 组件属性赋值 ${key} 缺少定义，已跳过`);continue}
       const value = assignmentLiteral(property.kind, assignment, ids)
       if (value === undefined || (property.kind === 'instance-swap' && !doc.nodes[String(value)]?.component)) {
         warnings?.add('FIG 组件属性缺少可执行的常量值；原文件未修改')
@@ -388,11 +450,65 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       }
       n.instance.propertyValues[key] = value
     }
+    // Pre-collect nested swapped components via fixed-point traversal so overrides
+    // targeting children inside swapped nested instances resolve accurately.
+    const swappedByPath = new Map<string, string>()
+    for (const [propKey, val] of Object.entries(n.instance.propertyValues)) {
+      const prop = component.properties[propKey]
+      if (prop?.kind === 'instance-swap' && typeof val === 'string' && doc.nodes[val]?.component) {
+        if (prop.targetKey) swappedByPath.set(prop.targetKey, val)
+        for (const extra of prop.alsoTargets || []) swappedByPath.set(extra, val)
+      }
+    }
+    const rawOverrides = Array.isArray(r.symbolData?.symbolOverrides) ? r.symbolData.symbolOverrides : []
+    for (let pass = 0; pass < 8; pass++) {
+      let progress = false
+      for (const ov of rawOverrides) {
+        const sp = ov?.guidPath?.guids || (ov?.overrideKey ? [ov.overrideKey] : [])
+        const parts = sp.map((g: any) => guid(g)).filter(Boolean)
+        const res = parts.length ? resolveOverridePath(addressesByComponent, records, ids, reverse, componentId, parts, swappedByPath) : undefined
+        if (!res?.length) continue
+        const p = res.join('/')
+        const swapRaw = ov.symbolID ?? ov.overriddenSymbolID
+        if (swapRaw !== undefined) {
+          const swapped = ids.get(guid(swapRaw))
+          if (swapped && doc.nodes[swapped]?.component && swappedByPath.get(p) !== swapped) {
+            swappedByPath.set(p, swapped)
+            progress = true
+          }
+        }
+        if (Array.isArray(ov.componentPropAssignments)) {
+          const nestedProps = overrideProperties(doc, records, ids, reverse, component, p, res, swappedByPath)
+          if (nestedProps) {
+            for (const a of ov.componentPropAssignments) {
+              const dk = guid(a?.defID)
+              const prop = nestedProps[dk]
+              if (prop?.kind !== 'instance-swap') continue
+              const val = assignmentLiteral('instance-swap', a, ids)
+              if (typeof val === 'string' && doc.nodes[val]?.component) {
+                const prefix = p === '$root' ? '' : `${p}/`
+                if (prop.targetKey && swappedByPath.get(prefix + prop.targetKey) !== val) {
+                  swappedByPath.set(prefix + prop.targetKey, val)
+                  progress = true
+                }
+                for (const extra of prop.alsoTargets || []) {
+                  if (swappedByPath.get(prefix + extra) !== val) {
+                    swappedByPath.set(prefix + extra, val)
+                    progress = true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!progress) break
+    }
     const retained: unknown[] = []
-    for(const override of r.symbolData?.symbolOverrides||[]) {
+    for(const override of rawOverrides) {
       const sourcePath=override.guidPath?.guids || (override.overrideKey?[override.overrideKey]:[])
       const parts=sourcePath.map((g:any)=>guid(g)).filter(Boolean)
-      const resolved: string[] | undefined = parts.length ? resolveOverridePath(addressesByComponent, records, ids, reverse, componentId, parts) : undefined
+      const resolved: string[] | undefined = parts.length ? resolveOverridePath(addressesByComponent, records, ids, reverse, componentId, parts, swappedByPath) : undefined
       const path = resolved?.join('/') || parts.map((part: string) => ids.get(part) || part).join('/') || '$root'
       const targetId = path === '$root' ? componentId : resolved ? resolved.at(-1)! : ''
       const target = doc.nodes[targetId]
@@ -412,13 +528,45 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         else if(key==='frameMaskDisabled' && typeof value==='boolean') {
           fields.clip = !value
         }
+        else if(key==='transform' && value && typeof value==='object') {
+          const m = value as any
+          const mat = [m.m00, m.m10, m.m01, m.m11, m.m02, m.m12].map(v => typeof v === 'number' && Number.isFinite(v) ? v : 0) as [number, number, number, number, number, number]
+          if (validNodeTransform(mat)) fields.transform = mat
+          else warnings?.add('FIG 实例覆盖 transform 暂不能执行，其余覆盖已保留')
+        }
+        else if(key==='mask' && typeof value==='boolean') {
+          fields.mask = value
+        }
+        else if(key==='maskType' && typeof value==='string') {
+          if (value === 'ALPHA') fields.maskType = 'alpha'
+          else if (value === 'LUMINANCE') fields.maskType = 'luminance'
+          else if (value === 'OUTLINE') fields.maskType = 'outline'
+          else warnings?.add(`FIG 实例覆盖 maskType=${value} 暂不能执行，其余覆盖已保留`)
+        }
+        else if(key==='maskIsOutline' && typeof value==='boolean') {
+          if (override.maskType === undefined) fields.maskType = value ? 'outline' : 'alpha'
+        }
+        else if(key==='booleanOperation' && typeof value==='string') {
+          const ops: Record<string, string> = { UNION: 'union', SUBTRACT: 'subtract', INTERSECT: 'intersect', XOR: 'exclude' }
+          if (ops[value] && target?.booleanOperation) fields.booleanOperation = ops[value]
+          else warnings?.add(`FIG 实例覆盖 booleanOperation=${value} 暂不能执行，其余覆盖已保留`)
+        }
+        else if(key==='count') {
+          if (typeof value === 'number' && Number.isInteger(value) && value >= 3 && value <= 128 && (target?.kind === 'polygon' || target?.kind === 'star')) {
+            fields.points = value
+          } else warnings?.add('FIG 实例覆盖 count 暂不能执行，其余覆盖已保留')
+        }
+        else if(key==='starInnerScale') {
+          if (finite(value, 0, 1) && target?.kind === 'star') fields.innerRadius = value
+          else warnings?.add('FIG 实例覆盖 starInnerScale 暂不能执行，其余覆盖已保留')
+        }
         else if(key==='arcData') {
           const arc = figArcData(value)
           if (arc) fields.arc = arc
           else warnings?.add('FIG 实例覆盖 arcData 暂不能执行，其余覆盖已保留')
         }
         else if(key==='scrollBehavior' && typeof value==='string') {
-          if (value === 'FIXED_WHEN_CHILD_OF_SCROLLING_FRAME' || value === 'FIXED_WHEN_SCROLLING') fields.fixedToViewport = true
+          if (value === 'FIXED_WHEN_CHILD_OF_SCROLLING_FRAME' || value === 'FIXED_WHEN_SCROLLING' || value === 'FIXED') fields.fixedToViewport = true
           else if (value === 'STICKY_SCROLLS') { fields.stickyScroll = true; fields.fixedToViewport = false }
           else if (value === 'SCROLLS' || value === 'SCROLLS_WITH_PARENT') fields.fixedToViewport = false
         }
@@ -463,10 +611,10 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       }
       if(override.pluginData !== undefined) warnings?.add('FIG 实例覆盖 pluginData 暂不能执行，其余覆盖已保留')
       if(override.componentPropAssignments !== undefined) {
-        const props = resolved ? overrideProperties(doc, records, ids, reverse, component, path, resolved) : undefined
+        const props = resolved ? overrideProperties(doc, records, ids, reverse, component, path, resolved, swappedByPath) : undefined
         if(!props) warnings?.add('FIG 实例覆盖 componentPropAssignments 暂不能执行，其余覆盖已保留')
         else {
-          const values = overridePropertyValues(doc, props, override.componentPropAssignments, ids, warnings, variantDefIds)
+          const values = overridePropertyValues(doc, props, override.componentPropAssignments, ids, warnings, variantDefIds, slotDefIds)
           if(Object.keys(values).length) fields.propertyValues = { ...(fields.propertyValues as Record<string, string | boolean> | undefined), ...values }
         }
       }
@@ -474,7 +622,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       applySize(fields, override, warnings)
       applyCorners(fields, override, target, warnings)
       applyExport(fields, override, warnings)
-      applyText(fields, override, target, warnings)
+      applyText(fields, override, target, warnings, colorSpace)
       applyEffects(fields, override, effectsOf, warnings)
       applyLayout(fields, override, target, source, records, warnings)
       applyStyles(fields, override, target, source, records, ids, warnings)
@@ -495,6 +643,93 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         fields.propertyValues = { ...(previousValues as Record<string, string | boolean>), ...(fields.propertyValues as Record<string, string | boolean>) }
       }
       n.instance.overrides[path] = { ...(n.instance.overrides[path] || {}), ...fields }
+    }
+    // Honor `symbolData.uniformScaleFactor` on scaled component instances.
+    const scaleFactor = r.symbolData?.uniformScaleFactor
+    if (typeof scaleFactor === 'number' && Number.isFinite(scaleFactor) && scaleFactor > 0 && Math.abs(scaleFactor - 1) > 1e-6) {
+      applyUniformScaleOverrides(doc, componentId, scaleFactor, n.instance.overrides)
+    }
+    // Figma 2026 filled Slots (`isSlotContent: true`): map slot content children into `instance.slotContents`.
+    const compSlots = component.slots
+    if (compSlots && Object.keys(compSlots).length && !insideComponentDef(n.id)) {
+      const slotEntries = Object.entries(compSlots)
+      const matchSlotKey = (rec: any, hostRec?: any): string | undefined => {
+        for (const candidateRec of [rec, hostRec]) {
+          if (!candidateRec) continue
+          if (Array.isArray(candidateRec.componentPropRefs)) {
+            for (const rf of candidateRec.componentPropRefs) {
+              const dk = guid(rf?.defID)
+              if (dk && compSlots[dk]) return dk
+            }
+          }
+          for (const keyField of ['slotId', 'slotID', 'overrideKey'] as const) {
+            const raw = candidateRec[keyField]
+            if (raw === undefined) continue
+            const cand = typeof raw === 'string' ? raw : guid(raw)
+            if (cand && compSlots[cand]) return cand
+            const mappedCand = ids.get(cand)
+            if (mappedCand && compSlots[mappedCand]) return mappedCand
+            const byTarget = slotEntries.find(([, s]) => s.targetKey === cand || (mappedCand && s.targetKey === mappedCand))
+            if (byTarget) return byTarget[0]
+          }
+          if (typeof candidateRec.name === 'string') {
+            const byName = slotEntries.find(([, s]) => s.name === candidateRec.name)
+            if (byName) return byName[0]
+          }
+        }
+        return slotEntries.length === 1 ? slotEntries[0][0] : undefined
+      }
+      const slotAssignments = new Map<string, Array<{ oldParent: string; contentId: string }>>()
+      for (const cid of [...n.children]) {
+        const crec = records.get(reverse.get(cid) || '')
+        if (crec?.isSlotContent === true) {
+          const sid = matchSlotKey(crec)
+          if (sid) {
+            const list = slotAssignments.get(sid) ?? []
+            list.push({ oldParent: n.id, contentId: cid })
+            slotAssignments.set(sid, list)
+          }
+        } else {
+          const subNode = doc.nodes[cid]
+          for (const scid of [...(subNode?.children || [])]) {
+            const screc = records.get(reverse.get(scid) || '')
+            if (screc?.isSlotContent === true) {
+              const sid = matchSlotKey(screc, crec)
+              if (sid) {
+                const list = slotAssignments.get(sid) ?? []
+                list.push({ oldParent: cid, contentId: scid })
+                slotAssignments.set(sid, list)
+              }
+            }
+          }
+        }
+      }
+      for (const [slotId, pairs] of slotAssignments) {
+        const slotDef = compSlots[slotId]
+        if (!slotDef) continue
+        const roots: string[] = []
+        for (const { oldParent, contentId } of pairs) {
+          const contentNode = doc.nodes[contentId]
+          if (!contentNode || contentNode.instanceOrigin) continue
+          const oldP = doc.nodes[oldParent]
+          if (oldP) oldP.children = oldP.children.filter(c => c !== contentId)
+          roots.push(contentId)
+        }
+        if (!roots.length) continue
+        const targetNode = doc.nodes[slotDef.targetKey]
+        const host = node('frame', 0, 0, targetNode?.width ?? 1, targetNode?.height ?? 1)
+        host.name = slotDef.name
+        host.fills = []
+        host.strokes = []
+        host.children = roots.slice()
+        host.instanceOrigin = { owner: n.id, key: slotDef.targetKey, source: slotDef.targetKey }
+        doc.nodes[host.id] = host
+        n.children.push(host.id)
+        parentOfAll.set(host.id, n.id)
+        for (const rootId of roots) parentOfAll.set(rootId, host.id)
+        n.instance.slotContents ??= {}
+        n.instance.slotContents[slotId] = roots
+      }
     }
     // A component master and its measured instance can use different file
     // revisions of the same face. Keep the instance evidence separate from
@@ -667,7 +902,7 @@ function styleWeight(style: string) {
   return parseFigFontStyle(style).weight
 }
 
-function applyText(fields: Record<string, unknown>, override: any, target: { text?: string; textStyle?: ReturnType<typeof defaultTextStyle>; fontSize?: number; textRuns?: import('./model').TextRun[] } | undefined, warnings?: { add(message: string): unknown }) {
+function applyText(fields: Record<string, unknown>, override: any, target: { text?: string; textStyle?: ReturnType<typeof defaultTextStyle>; fontSize?: number; textRuns?: import('./model').TextRun[] } | undefined, warnings?: { add(message: string): unknown }, colorSpace: 'srgb' | 'display-p3' = 'srgb') {
   if(override.textData) {
     if(typeof override.textData.characters === 'string') fields.text = override.textData.characters
   }
@@ -744,6 +979,44 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
   }
   if(applyOpenType(style, override, warnings)) changed = true
   const text = typeof fields.text === 'string' ? fields.text : (target?.text ?? '')
+  // Rich text overrides (`characterStyleIDs` + `styleOverrideTable`) and `textDecoration`
+  if (override.textData && Array.isArray(override.textData.characterStyleIDs) && override.textData.characterStyleIDs.length &&
+      Array.isArray(override.textData.styleOverrideTable) && override.textData.styleOverrideTable.length && text) {
+    const scratch = { text, fontSize: size, textStyle: style, textRuns: undefined as import('./model').TextRun[] | undefined } as DesignNode
+    importFigTextRuns(scratch, { ...override, textData: override.textData }, warnings ?? { add() {} }, colorSpace)
+    if (scratch.textRuns?.length) fields.textRuns = scratch.textRuns
+  }
+  if (override.textDecoration !== undefined && text) {
+    if (override.textDecoration === 'UNDERLINE' || override.textDecoration === 'STRIKETHROUGH') {
+      const flag = override.textDecoration === 'UNDERLINE' ? 'underline' : 'strikethrough'
+      const curRuns = Array.isArray(fields.textRuns)
+        ? (fields.textRuns as import('./model').TextRun[]).map(r => ({ ...r }))
+        : typeof fields.text === 'string' ? [] : (target?.textRuns?.map(r => ({ ...r })) ?? [])
+      if (!curRuns.length) {
+        fields.textRuns = [{ start: 0, end: text.length, [flag]: true }]
+      } else {
+        const covered: import('./model').TextRun[] = []
+        let cursor = 0
+        for (const run of curRuns) {
+          if (cursor < run.start) covered.push({ start: cursor, end: run.start, [flag]: true })
+          covered.push({ ...run, [flag]: true })
+          cursor = run.end
+        }
+        if (cursor < text.length) covered.push({ start: cursor, end: text.length, [flag]: true })
+        fields.textRuns = covered
+      }
+    } else if (override.textDecoration === 'NONE') {
+      const curRuns = Array.isArray(fields.textRuns)
+        ? (fields.textRuns as import('./model').TextRun[]).map(r => ({ ...r }))
+        : typeof fields.text === 'string' ? undefined : target?.textRuns?.map(r => ({ ...r }))
+      if (curRuns?.length) {
+        for (const run of curRuns) { delete run.underline; delete run.strikethrough }
+        fields.textRuns = curRuns
+      }
+    } else {
+      warnings?.add(`FIG 实例覆盖 textDecoration=${String(override.textDecoration)} 暂不能执行，其余覆盖已保留`)
+    }
+  }
   const runs = Array.isArray(fields.textRuns)
     ? fields.textRuns as import('./model').TextRun[]
     : typeof fields.text === 'string' ? undefined : target?.textRuns?.map((run: import('./model').TextRun) => ({ ...run }))
@@ -871,6 +1144,11 @@ function distance(record: any, field: string, fallback = 0) {
   if(typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1e5) return undefined
   return value
 }
+function signedDistance(record: any, field: string, fallback = 0) {
+  const value = record[field] ?? fallback
+  if(typeof value !== 'number' || !Number.isFinite(value) || value < -1e5 || value > 1e5) return undefined
+  return value
+}
 
 function applyExport(fields: Record<string, unknown>, override: any, warnings?: { add(message: string): unknown }) {
   if (override.exportSettings === undefined) return
@@ -893,9 +1171,10 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   if(!mode) { for(const key of present) warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`); return }
   if(mode !== 'none') {
     if(!['frame','group','section'].includes(target.kind)) { for(const key of present) warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`); return }
-    const horizontal = distance(record, 'stackHorizontalPadding')
-    const vertical = distance(record, 'stackVerticalPadding')
-    const gap = distance(record, 'stackSpacing')
+    const legacyPad = distance(record, 'stackPadding', 0)
+    const horizontal = distance(record, 'stackHorizontalPadding', legacyPad ?? 0)
+    const vertical = distance(record, 'stackVerticalPadding', legacyPad ?? 0)
+    const gap = signedDistance(record, 'stackSpacing')
     const right = distance(record, 'stackPaddingRight', horizontal)
     const bottom = distance(record, 'stackPaddingBottom', vertical)
     if([horizontal, vertical, gap, right, bottom].some(value => value === undefined)) {
@@ -909,7 +1188,7 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
       ...(target.layout ?? {}),
       mode,
       gap,
-      lineGap: distance(record, 'stackCounterSpacing', gap ?? 0) ?? gap,
+      lineGap: Number.isNaN(record.stackCounterSpacing) ? gap : (signedDistance(record, 'stackCounterSpacing', gap ?? 0) ?? gap),
       padding: [vertical, right, bottom, horizontal],
       wrap: record.stackWrap === 'WRAP',
       justify: justify[record.stackPrimaryAlignItems] ?? 'start',
@@ -944,7 +1223,13 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
     if(record.stackChildAlignSelf !== undefined && record.stackChildAlignSelf !== 'AUTO' && !selfAlign[record.stackChildAlignSelf]) {
       warnings?.add('FIG 实例覆盖 stackChildAlignSelf 暂不能执行，其余覆盖已保留')
     }
-    if(typeof grow === 'number' && grow !== 0 && grow !== 1) warnings?.add('FIG 实例覆盖 stackChildPrimaryGrow 暂不能执行，其余覆盖已保留')
+    if(typeof grow === 'number' && Number.isFinite(grow) && grow > 1) {
+      warnings?.add(`FIG 实例覆盖 stackChildPrimaryGrow=${grow} 按等权填充处理`)
+      sizing[parentMode === 'HORIZONTAL' ? 'width' : 'height'] = 'fill'
+      if(selfAlign[record.stackChildAlignSelf] === 'stretch') sizing[parentMode === 'HORIZONTAL' ? 'height' : 'width'] = 'fill'
+      if(selfAlign[record.stackChildAlignSelf]) sizing.alignSelf = selfAlign[record.stackChildAlignSelf]
+      sized = true
+    } else if(typeof grow === 'number' && grow !== 0 && grow !== 1) warnings?.add('FIG 实例覆盖 stackChildPrimaryGrow 暂不能执行，其余覆盖已保留')
     else if(grow === 1 || selfAlign[record.stackChildAlignSelf]) {
       if(grow === 1) sizing[parentMode === 'HORIZONTAL' ? 'width' : 'height'] = 'fill'
       if(selfAlign[record.stackChildAlignSelf] === 'stretch') sizing[parentMode === 'HORIZONTAL' ? 'height' : 'width'] = 'fill'
@@ -955,13 +1240,23 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   for(const [field, prefix] of [['minSize', 'min'], ['maxSize', 'max']] as const) {
     const value = record[field]?.value
     if(!value) continue
-    if(![value.x, value.y].every((item: unknown) => typeof item === 'number' && Number.isFinite(item) && item >= 0.01 && item <= 1e7)) {
+    const normalizeBound = (raw: unknown): number | undefined => {
+      if (raw === undefined) return undefined
+      if (prefix === 'max' && (raw === Infinity || raw === '+Infinity' || raw === 'Infinity')) return 1e7
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+      if (prefix === 'min' && raw >= 0 && raw <= 0.01 + 1e-6) return 0.01
+      if (raw < 0.01 || raw > 1e7) return undefined
+      return raw
+    }
+    const nx = normalizeBound(value.x)
+    const ny = normalizeBound(value.y)
+    if((value.x !== undefined && nx === undefined) || (value.y !== undefined && ny === undefined)) {
       warnings?.add(`FIG 实例覆盖 ${field} 暂不能执行，其余覆盖已保留`)
       continue
     }
-    sizing[`${prefix}Width`] = value.x
-    sizing[`${prefix}Height`] = value.y
-    sized = true
+    if(nx !== undefined) sizing[`${prefix}Width`] = nx
+    if(ny !== undefined) sizing[`${prefix}Height`] = ny
+    if(nx !== undefined || ny !== undefined) sized = true
   }
   if(sized) fields.sizing = sizing
   if(override.horizontalConstraint !== undefined || override.verticalConstraint !== undefined) {
@@ -978,10 +1273,19 @@ function applyStyles(fields: Record<string, unknown>, override: any, target: { s
   let touched = false
   for(const [key, spec] of Object.entries(STYLE_FIELDS)) {
     if(override[key] === undefined) continue
-    const id = guid(override[key]?.guid ?? override[key])
+    const raw = override[key]
+    let id = guid(raw?.guid ?? raw)
+    if(!id && typeof raw?.assetRef?.key === 'string' && raw.assetRef.key) {
+      for(const [recId, rec] of records) {
+        if(rec?.key === raw.assetRef.key || rec?.sharedStyleMasterData?.styleKey === raw.assetRef.key) {
+          id = recId
+          break
+        }
+      }
+    }
     if(NULL_STYLE.has(id)) { delete refs[spec.field]; touched = true; continue }
     const resolved = ids.get(id)
-    if(resolved && records.get(id)?.styleType === spec.type) { refs[spec.field] = resolved; touched = true }
+    if(resolved && spec.types.includes(records.get(id)?.styleType)) { refs[spec.field] = resolved; touched = true }
     else warnings?.add(`FIG 实例覆盖 ${key} 未能对应到已导入样式`)
   }
   if(touched) fields.styleRefs = refs
@@ -1120,4 +1424,143 @@ function applyConsumption(fields: Record<string, unknown>, override: any, target
     if(Object.keys(modes).length && !same) fields.variableModes = modes
   }
   return kept
+}
+
+function scaleNetworkUniform(net: Network, factor: number): Network {
+  return {
+    ...net,
+    vertices: net.vertices.map(v => ({ ...v, x: v.x * factor, y: v.y * factor })),
+    edges: net.edges.map(e => ({
+      ...e,
+      ...(e.c1 ? { c1: { x: e.c1.x * factor, y: e.c1.y * factor } } : {}),
+      ...(e.c2 ? { c2: { x: e.c2.x * factor, y: e.c2.y * factor } } : {}),
+    })),
+  }
+}
+
+function scaleCurvesUniform(curves: NonNullable<DesignNode['vectorGeometry']>['fill'], factor: number) {
+  return curves.map(c => {
+    if (c === 'close') return 'close' as const
+    if ('move' in c) return { move: [c.move[0] * factor, c.move[1] * factor] as [number, number] }
+    if ('line' in c) return { line: [c.line[0] * factor, c.line[1] * factor] as [number, number] }
+    if ('quad' in c) return { quad: c.quad.map(v => v * factor) as [number, number, number, number] }
+    return { cubic: c.cubic.map(v => v * factor) as [number, number, number, number, number, number] }
+  })
+}
+
+function applyUniformScaleOverrides(doc: DesignDocument, componentId: string, factor: number, overrides: Record<string, Record<string, unknown>>) {
+  const root = doc.nodes[componentId]
+  if (!root) return
+  const desc: string[] = []
+  const stack = [...root.children]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    desc.push(id)
+    const item = doc.nodes[id]
+    if (item && !item.instance) stack.push(...item.children)
+  }
+  const clamp = (v: number, lo: number, hi: number) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo
+  const targets: Array<{ path: string; tid: string; isRoot: boolean }> = [{ path: '$root', tid: componentId, isRoot: true }]
+  for (const d of desc) {
+    const item = doc.nodes[d]
+    targets.push({ path: item?.componentKey || d, tid: d, isRoot: false })
+  }
+  for (const { path, tid, isRoot } of targets) {
+    if (Object.keys(overrides).length >= 2048 && !overrides[path]) break
+    const tpl = doc.nodes[tid]
+    if (!tpl) continue
+    const entry = overrides[path] ?? (overrides[path] = {})
+    if (!isRoot) {
+      if (!Object.hasOwn(entry, 'width')) entry.width = clamp(tpl.width * factor, 0.01, 1e7)
+      if (!Object.hasOwn(entry, 'height')) entry.height = clamp(tpl.height * factor, 0.01, 1e7)
+      if (!Object.hasOwn(entry, 'transform')) {
+        const t = [...tpl.transform] as DesignNode['transform']
+        t[4] = clamp(t[4] * factor, -1e7, 1e7)
+        t[5] = clamp(t[5] * factor, -1e7, 1e7)
+        if (t[4] !== tpl.transform[4] || t[5] !== tpl.transform[5]) entry.transform = t
+      }
+    }
+    if (tpl.kind === 'text') {
+      if (!Object.hasOwn(entry, 'fontSize')) entry.fontSize = clamp(tpl.fontSize * factor, 1, 4096)
+      if (!Object.hasOwn(entry, 'textStyle') && tpl.textStyle) {
+        const s = { ...tpl.textStyle }
+        s.letterSpacing = clamp(s.letterSpacing * factor, -1000, 1000)
+        if (s.paragraphSpacing !== undefined) s.paragraphSpacing = clamp(s.paragraphSpacing * factor, 0, 10000)
+        if (s.paragraphIndent !== undefined) s.paragraphIndent = clamp(s.paragraphIndent * factor, 0, 10000)
+        if (s.lineHeightPixels !== undefined) s.lineHeightPixels = clamp(s.lineHeightPixels * factor, 0.1, 40960)
+        entry.textStyle = s
+      }
+      if (!Object.hasOwn(entry, 'textRuns') && tpl.textRuns?.length) {
+        entry.textRuns = tpl.textRuns.map(run => ({
+          ...run,
+          ...(run.fontSize !== undefined ? { fontSize: clamp(run.fontSize * factor, 1, 4096) } : {}),
+          ...(run.letterSpacing !== undefined ? { letterSpacing: clamp(run.letterSpacing * factor, -1000, 1000) } : {}),
+        }))
+      }
+    }
+    if (!Object.hasOwn(entry, 'radii') && tpl.radii.some(r => r > 0)) {
+      entry.radii = tpl.radii.map(r => clamp(r * factor, 0, 1e5))
+    }
+    if (!Object.hasOwn(entry, 'cornerRadius') && (tpl.cornerRadius ?? 0) > 0) {
+      entry.cornerRadius = clamp((tpl.cornerRadius ?? 0) * factor, 0, 1e5)
+    }
+    if (!Object.hasOwn(entry, 'strokes') && tpl.strokes.length) {
+      entry.strokes = tpl.strokes.map(s => ({
+        ...s,
+        width: clamp(s.width * factor, 0, 10000),
+        ...(s.dashOffset !== undefined ? { dashOffset: clamp(s.dashOffset * factor, -1e5, 1e5) } : {}),
+        ...(s.dash ? { dash: s.dash.split(/\s+/).filter(Boolean).map(v => String(clamp(Number(v) * factor, 0, 1e5))).join(' ') } : {}),
+      }))
+    }
+    if (!Object.hasOwn(entry, 'strokeWeights') && tpl.strokeWeights) {
+      entry.strokeWeights = tpl.strokeWeights.map(w => clamp(w * factor, 0, 10000))
+    }
+    if (!Object.hasOwn(entry, 'layout') && tpl.layout) {
+      entry.layout = {
+        ...tpl.layout,
+        gap: clamp(tpl.layout.gap * factor, -1e5, 1e5),
+        lineGap: clamp(tpl.layout.lineGap * factor, -1e5, 1e5),
+        padding: tpl.layout.padding.map(p => clamp(p * factor, 0, 1e5)),
+      }
+    }
+    if (!Object.hasOwn(entry, 'sizing') && tpl.sizing) {
+      const s = { ...tpl.sizing }
+      let changed = false
+      if (s.minWidth > 0.01) { s.minWidth = clamp(s.minWidth * factor, 0.01, 1e7); changed = true }
+      if (s.minHeight > 0.01) { s.minHeight = clamp(s.minHeight * factor, 0.01, 1e7); changed = true }
+      if (s.maxWidth < 1e7) { s.maxWidth = clamp(s.maxWidth * factor, s.minWidth, 1e7); changed = true }
+      if (s.maxHeight < 1e7) { s.maxHeight = clamp(s.maxHeight * factor, s.minHeight, 1e7); changed = true }
+      if (changed) entry.sizing = s
+    }
+    if (!Object.hasOwn(entry, 'effects') && tpl.effects.length) {
+      entry.effects = tpl.effects.map(e => ({
+        ...e,
+        radius: clamp(e.radius * factor, 0, 1000),
+        x: clamp(e.x * factor, -10000, 10000),
+        y: clamp(e.y * factor, -10000, 10000),
+        spread: clamp(e.spread * factor, -1000, 1000),
+      }))
+    }
+    if (!Object.hasOwn(entry, 'network') && tpl.network) {
+      entry.network = scaleNetworkUniform(tpl.network, factor)
+    }
+    if (!Object.hasOwn(entry, 'vectorGeometry') && tpl.vectorGeometry) {
+      const vg = tpl.vectorGeometry
+      entry.vectorGeometry = {
+        ...vg,
+        fill: scaleCurvesUniform(vg.fill, factor),
+        ...(vg.stroke ? { stroke: scaleCurvesUniform(vg.stroke, factor) } : {}),
+        ...(vg.cornerSource ? {
+          cornerSource: {
+            ...vg.cornerSource,
+            network: scaleNetworkUniform(vg.cornerSource.network, factor),
+            radii: vg.cornerSource.radii.map(r => r * factor),
+          },
+        } : {}),
+      }
+    }
+  }
 }

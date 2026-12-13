@@ -291,7 +291,107 @@ pub(super) const KNOWN_KINDS: &[(&str, &str)] = &[
     ("MINI_MAP", "frame"),
     ("TRANSFORM", "group"),
     ("TEXT_PATH", "text"),
+    // Figma v106 ecosystem & newer node types (mapped with explicit compatibility notes
+    // when degraded to stand-in frames/text; truly unknown types still fail closed).
+    ("WIDGET", "frame"),
+    ("SECTION_OVERLAY", "frame"),
+    ("SLIDE", "frame"),
+    ("SLIDE_ROW", "frame"),
+    ("SLIDE_GRID", "frame"),
+    ("INTERACTIVE_SLIDE_ELEMENT", "frame"),
+    ("ASSISTED_LAYOUT", "frame"),
+    ("MODULE", "frame"),
+    ("RESPONSIVE_SET", "frame"),
+    ("RESPONSIVE_NODE_SET", "frame"),
+    ("WEBPAGE", "frame"),
+    ("REPEATER", "frame"),
+    ("CODE_COMPONENT", "frame"),
+    ("CODE_INSTANCE", "frame"),
+    ("CODE_FILE", "frame"),
+    ("CODE_LAYER", "frame"),
+    ("CODE_EMBED", "frame"),
+    ("NATIVE_CODE_LAYER_INSTANCE", "frame"),
+    ("MANAGED_STRING", "text"),
+    ("CMS_RICH_TEXT", "text"),
+    ("JSX", "frame"),
+    ("EMBEDDED_PROTOTYPE", "frame"),
+    ("REACT_FIBER", "frame"),
+    ("KEYFRAME", "frame"),
+    ("KEYFRAME_TRACK", "frame"),
+    ("ANIMATION_PRESET_INSTANCE", "frame"),
+    ("BINARY_FILE", "frame"),
+    ("SPEC_BLOCK", "frame"),
+    ("TOOL_INSTANCE", "frame"),
+    ("CUSTOM_EFFECT_INSTANCE", "frame"),
+    ("SLOT", "frame"),
+    ("LINK_UNFURL", "frame"),
 ];
+
+pub(super) fn is_lossy_v106_kind(fig_type: &str) -> bool {
+    matches!(
+        fig_type,
+        "WIDGET"
+            | "SECTION_OVERLAY"
+            | "SLIDE"
+            | "SLIDE_ROW"
+            | "SLIDE_GRID"
+            | "INTERACTIVE_SLIDE_ELEMENT"
+            | "ASSISTED_LAYOUT"
+            | "MODULE"
+            | "RESPONSIVE_SET"
+            | "RESPONSIVE_NODE_SET"
+            | "WEBPAGE"
+            | "REPEATER"
+            | "CODE_COMPONENT"
+            | "CODE_INSTANCE"
+            | "CODE_FILE"
+            | "CODE_LAYER"
+            | "CODE_EMBED"
+            | "NATIVE_CODE_LAYER_INSTANCE"
+            | "MANAGED_STRING"
+            | "CMS_RICH_TEXT"
+            | "JSX"
+            | "EMBEDDED_PROTOTYPE"
+            | "REACT_FIBER"
+            | "KEYFRAME"
+            | "KEYFRAME_TRACK"
+            | "ANIMATION_PRESET_INSTANCE"
+            | "BINARY_FILE"
+            | "SPEC_BLOCK"
+            | "TOOL_INSTANCE"
+            | "CUSTOM_EFFECT_INSTANCE"
+            | "LINK_UNFURL"
+    )
+}
+
+/// All 30 Figma v106 `ShapeWithTextType` variants mapped onto the 6 native kernel
+/// whiteboard board shapes. Returns `(board_kind, degraded)` or `None` for truly unknown names.
+pub(super) fn whiteboard_shape_kind(shape: &str) -> Option<(&'static str, bool)> {
+    Some(match shape {
+        "SQUARE" => ("shape-whiteboard-square", false),
+        "ELLIPSE" => ("shape-whiteboard-ellipse", false),
+        "DIAMOND" => ("shape-whiteboard-diamond", false),
+        "TRIANGLE_UP" => ("shape-whiteboard-triangle-up", false),
+        "TRIANGLE_DOWN" => ("shape-whiteboard-triangle-down", false),
+        "ROUNDED_RECTANGLE" => ("shape-whiteboard-rounded-rectangle", false),
+        "PARALLELOGRAM_RIGHT"
+        | "PARALLELOGRAM_LEFT"
+        | "TRAPEZOID"
+        | "PREDEFINED_PROCESS"
+        | "MANUAL_INPUT"
+        | "CHEVRON"
+        | "PLUS"
+        | "INTERNAL_STORAGE"
+        | "ARROW_LEFT"
+        | "ARROW_RIGHT" => ("shape-whiteboard-square", true),
+        "ENG_DATABASE" | "ENG_QUEUE" | "ENG_FILE" | "ENG_FOLDER" | "SHIELD" | "DOCUMENT_SINGLE"
+        | "DOCUMENT_MULTIPLE" | "MINDMAP_NODE" | "DELAY" | "DISPLAY" | "DATABASE"
+        | "SPEECH_BUBBLE" => ("shape-whiteboard-rounded-rectangle", true),
+        "HEXAGON" | "PENTAGON" | "OCTAGON" | "STAR" => ("shape-whiteboard-diamond", true),
+        "SUMMING_JUNCTION" | "OR" | "CONNECTOR_CIRCLE" => ("shape-whiteboard-ellipse", true),
+        _ => return None,
+    })
+}
 
 pub(super) fn kind_of(fig_type: &str) -> Option<&'static str> {
     KNOWN_KINDS
@@ -303,6 +403,7 @@ pub(super) fn kind_of(fig_type: &str) -> Option<&'static str> {
 pub(super) fn blend_name(v: &Value) -> String {
     match v.as_str().unwrap_or("PASS_THROUGH") {
         "PASS_THROUGH" => "pass-through",
+        "UNSET" => "normal",
         "LINEAR_BURN" => "linear-burn",
         "PLUS_DARKER" => "plus-darker",
         "LINEAR_DODGE" => "linear-dodge",
@@ -650,4 +751,3 @@ pub(super) fn signed_distance(record: &Value, field: &str, minimum: f64) -> Resu
 pub(super) fn enum_str<'a>(record: &'a Value, field: &str) -> Option<&'a str> {
     str_of(record, field)
 }
-

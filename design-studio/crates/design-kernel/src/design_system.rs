@@ -331,8 +331,17 @@ pub fn valid_property(path: &str) -> bool {
             | "sizing.minHeight"
             | "sizing.maxHeight"
     ) || indexed_field(path, "fills.", &["color", "opacity"], 16)
+        || fill_stop_color_path(path)
         || indexed_field(path, "strokes.", &["width"], 16)
-        || stroke_color_path(path)
+        || stroke_paint_path(path)
+        || stroke_stop_color_path(path)
+        || indexed_field(
+            path,
+            "effects.",
+            &["color", "radius", "spread", "x", "y"],
+            16,
+        )
+        || indexed_field(path, "textRuns.", &["color"], 64)
         || path
             .strip_prefix("strokeWeights.")
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
@@ -344,17 +353,52 @@ pub fn valid_property(path: &str) -> bool {
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
 }
 
-fn stroke_color_path(path: &str) -> bool {
+fn stroke_paint_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("strokes.") else {
         return false;
     };
     let mut parts = rest.split('.');
-    let (Some(index), Some("paint"), Some("color"), None) =
+    let (Some(index), Some("paint"), Some(field), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return false;
     };
-    index.parse::<usize>().is_ok_and(|index| index < 16)
+    matches!(field, "color" | "opacity") && index.parse::<usize>().is_ok_and(|index| index < 16)
+}
+
+fn fill_stop_color_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("fills.") else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(i), Some("stops"), Some(j), Some("color"), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    i.parse::<usize>().is_ok_and(|n| n < 16) && j.parse::<usize>().is_ok_and(|n| n < 64)
+}
+
+fn stroke_stop_color_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("strokes.") else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(i), Some("paint"), Some("stops"), Some(j), Some("color"), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    i.parse::<usize>().is_ok_and(|n| n < 16) && j.parse::<usize>().is_ok_and(|n| n < 64)
 }
 
 fn indexed_field(path: &str, prefix: &str, fields: &[&str], limit: usize) -> bool {
@@ -499,13 +543,29 @@ fn property_scopes(path: &str) -> Option<&'static [&'static str]> {
     }
     if let Some(rest) = path.strip_prefix("fills.") {
         let mut parts = rest.split('.');
-        return match (parts.next(), parts.next(), parts.next()) {
-            (Some(_), Some("color"), None) => Some(FILL_COLOR_SCOPES),
-            (Some(_), Some("opacity"), None) => Some(COLOR_OPACITY_SCOPES),
+        return match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(_), Some("color"), None, None) => Some(FILL_COLOR_SCOPES),
+            (Some(_), Some("stops"), Some(_), Some("color")) => Some(FILL_COLOR_SCOPES),
+            (Some(_), Some("opacity"), None, None) => Some(COLOR_OPACITY_SCOPES),
             _ => None,
         };
     }
-    if stroke_color_path(path) {
+    if path.starts_with("effects.") {
+        if path.ends_with(".color") {
+            return Some(&["EFFECT_COLOR"]);
+        }
+        return Some(&["EFFECT_FLOAT"]);
+    }
+    if path.starts_with("textRuns.") && path.ends_with(".color") {
+        return Some(FILL_COLOR_SCOPES);
+    }
+    if stroke_paint_path(path) {
+        if path.ends_with(".opacity") {
+            return Some(COLOR_OPACITY_SCOPES);
+        }
+        return Some(STROKE_COLOR_SCOPES);
+    }
+    if stroke_stop_color_path(path) {
         return Some(STROKE_COLOR_SCOPES);
     }
     if path.starts_with("strokeWeights.")

@@ -455,10 +455,9 @@ test('stackReverseZIndex false leaves authored order and writes no receipt', () 
 test.each([
   ['stackMode', 'GRID'],
   ['stackPrimaryAlignItems', 'SPACE_EVENLY_CSS'],
-  ['stackCounterAlignContent', 'SPACE_BETWEEN'],
   ['stackCounterAlign', 'BASELINE'],
   ['stackPaddingRight', -1],
-  ['stackPadding', 8],
+  ['stackPadding', -1],
 ])(
   'unsupported %s=%s is rejected rather than silently imported with different behavior',
   (field, value) => {
@@ -468,8 +467,15 @@ test.each([
   },
 )
 
+test('legacy stackPadding, dormant non-wrap SPACE_BETWEEN, and weighted stackChildPrimaryGrow import cleanly (#2818)', () => {
+  const padded = imported({ stackMode: 'HORIZONTAL', stackPadding: 8, stackCounterAlignContent: 'SPACE_BETWEEN' })
+  expect(padded.frame.layout?.padding).toEqual([8, 8, 8, 8])
+  const weighted = imported({ stackMode: 'HORIZONTAL' }, { stackChildPrimaryGrow: 2 })
+  expect(weighted.child.sizing?.width).toBe('fill')
+})
+
 test.each([
-  ['stackChildPrimaryGrow', 2],
+  ['stackChildPrimaryGrow', -1],
   ['stackChildAlignSelf', 'BASELINE'],
   ['stackChildMarginLeft', 4],
   ['horizontalConstraint', 'FIXED_MIN'],

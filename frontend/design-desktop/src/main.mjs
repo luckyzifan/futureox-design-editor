@@ -512,7 +512,7 @@ let activeHandle
 const recoveryGrants = new Map()
 const recoveredSources = new Map()
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
-const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.sketch', '.pdf'])
+const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.jam', '.deck', '.sketch', '.pdf'])
 const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff'])
 const RASTER_IMPORT_BYTE_LIMIT = 8 * 1024 * 1024
 const SVG_IMPORT_BYTE_LIMIT = 48 * 1024 * 1024
@@ -527,16 +527,16 @@ const PERMANENT_PENDING_ERROR_CODES = new Set([
   'UNSUPPORTED_FORMAT',
 ])
 const openFileFilters = () => [
-  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
   ...fileFilters(),
-  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
   { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff'] },
   { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
 ]
 const openDesignFileFilters = () => [
-  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
   ...fileFilters(),
-  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
 ]
 let sketchInspectionEpoch = 0
 
@@ -1761,7 +1761,7 @@ async function readNativeImport(selected) {
     ? RASTER_IMPORT_BYTE_LIMIT
     : extension === '.svg' || extension === '.svgz'
       ? SVG_IMPORT_BYTE_LIMIT
-      : extension === '.fig' || extension === '.pdf'
+      : extension === '.fig' || extension === '.jam' || extension === '.deck' || extension === '.pdf'
         ? Math.min(IMPORT_INPUT_MAX_BYTES, DOCUMENT_MEMORY_BYTES)
         : DOCUMENT_BYTE_LIMIT
   if (info.size > limit) {

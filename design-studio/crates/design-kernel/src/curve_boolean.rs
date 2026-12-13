@@ -470,7 +470,15 @@ pub(crate) fn fig_outline_key(
     }
     let mut hash = Sha256::new();
     hash.update(
-        serde_json::to_vec(&(node.width, node.height, node.boolean_operation, geometry)).ok()?,
+        serde_json::to_vec(&(
+            node.width,
+            node.height,
+            node.radii,
+            node.smoothing,
+            node.boolean_operation,
+            geometry,
+        ))
+        .ok()?,
     );
     for child in children {
         let fills = child.fills.iter().any(|p| p.visible && p.opacity > 0.);
@@ -1059,6 +1067,13 @@ fn resolve_with_cache(
             }
             append_contours(&mut g, open_strokes, false);
             preserve_zero_seams(&mut g, &zero_seams);
+            let corner_r = doc.nodes[id].radii[0];
+            if corner_r > 1e-6
+                && let Some(rounded) = crate::fig_geometry::round_network_to_network(&g, corner_r)
+                    .map_err(|e| format!("Boolean node {id}: {e}"))?
+            {
+                g = rounded;
+            }
             let node = doc.nodes.get_mut(id).unwrap();
             node.vector_geometry = None;
             node.network = Some((g).into());

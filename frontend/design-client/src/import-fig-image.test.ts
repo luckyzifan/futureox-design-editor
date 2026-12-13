@@ -15,7 +15,8 @@ test.each([
 test('legacy known fields, identity, malformed values and unsupported filters stay explicit',()=>{
   expect(figImageAdjust({filterColorAdjust:{exposure:.5,detail:0}})?.exposure).toBe(.5)
   expect(figImageAdjust({paintFilter:{exposure:0}})).toBeUndefined()
-  expect(()=>figImageAdjust({paintFilter:{detail:.2}})).toThrow(/无损/)
+  expect(figImageAdjust({paintFilter:{detail:.2,vignette:.3,brightness:-.1}})).toMatchObject({detail:.2,vignette:.3,brightness:-.1})
+  expect(()=>figImageAdjust({paintFilter:{clarity:.2}})).toThrow(/无损/)
   expect(()=>figImageAdjust({paintFilter:{exposure:NaN}})).toThrow(/无效/)
 })
 

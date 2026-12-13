@@ -20,6 +20,12 @@ pub enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    #[serde(rename_all = "camelCase")]
+    Ternary {
+        cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
 }
 fn scalar(value: &Value) -> Result<&'static str, String> {
     if value.is_boolean() {
@@ -56,10 +62,17 @@ fn expression_type<'a>(
             Some("number") => Ok("number"),
             Some("string") => Ok("string"),
             Some("boolean") => Ok("boolean"),
+            Some("color") => Ok("color"),
             _ => Err("Prototype expression variable missing or unsupported".into()),
         },
         Expr::Unary { op, arg } => {
             let t = expression_type(doc, arg, depth + 1, nodes)?;
+            if op == "stringify" {
+                if matches!(t, "number" | "string" | "boolean" | "color") {
+                    return Ok("string");
+                }
+                return Err("Prototype unary type mismatch".into());
+            }
             let want = match op.as_str() {
                 "not" => "boolean",
                 "negate" => "number",
@@ -93,6 +106,24 @@ fn expression_type<'a>(
                 Ok("boolean")
             } else {
                 Ok(l)
+            }
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            if expression_type(doc, cond, depth + 1, nodes)? != "boolean" {
+                return Err("Prototype ternary condition requires boolean".into());
+            }
+            let t1 = expression_type(doc, then_expr, depth + 1, nodes)?;
+            let t2 = expression_type(doc, else_expr, depth + 1, nodes)?;
+            if t1 == t2 {
+                Ok(t1)
+            } else if matches!((t1, t2), ("color", "string") | ("string", "color")) {
+                Ok("color")
+            } else {
+                Err("Prototype ternary branch type mismatch".into())
             }
         }
     }
@@ -161,7 +192,8 @@ pub fn validate_actions(
                     .as_ref()
                     .and_then(|s| s.variables.get(id))
                     .ok_or("Missing prototype variable")?;
-                if expression_type(doc, e, 0, nodes)? != variable.kind {
+                let expr_t = expression_type(doc, e, 0, nodes)?;
+                if expr_t != variable.kind && !(variable.kind == "color" && expr_t == "string") {
                     return Err("Prototype assignment expression type mismatch".into());
                 }
             }

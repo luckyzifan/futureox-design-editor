@@ -99,7 +99,7 @@ test('synthetic >64 MiB image-bearing .fig archive imports cleanly with embedded
     0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0,
     3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
   ])
-  const padBytes = 33 * 1024 * 1024
+  const padBytes = 8 * 1024 * 1024
   const paddedPng = new Uint8Array(minimalPng.length + 12 + padBytes)
   paddedPng.set(minimalPng.subarray(0, minimalPng.length - 12), 0)
   new DataView(paddedPng.buffer).setUint32(minimalPng.length - 12, padBytes, false)
@@ -107,7 +107,7 @@ test('synthetic >64 MiB image-bearing .fig archive imports cleanly with embedded
   paddedPng.fill(65, minimalPng.length - 4, minimalPng.length - 4 + padBytes)
   paddedPng.set(minimalPng.subarray(minimalPng.length - 12), minimalPng.length + padBytes)
 
-  const hashA = new Array(20).fill(0x11), hashB = new Array(20).fill(0x22)
+  const hashes = Array.from({ length: 9 }, (_, i) => new Array(20).fill(0x11 + i))
   const hex = (arr: number[]) => arr.map(v => v.toString(16).padStart(2, '0')).join('')
   const guid = (localID: number) => ({ sessionID: 1, localID })
   const canvas = buildCanvas([
@@ -115,22 +115,24 @@ test('synthetic >64 MiB image-bearing .fig archive imports cleanly with embedded
     { guid: guid(2), type: 'CANVAS', name: 'Page 1', parentIndex: { guid: guid(1), position: 'a' } },
     { guid: guid(3), type: 'RECTANGLE', name: 'Image A', parentIndex: { guid: guid(2), position: 'a' },
       size: { x: 200, y: 150 }, fillPaints: [{
-        type: 'IMAGE', opacity: 1, visible: true, image: { hash: hashA },
+        type: 'IMAGE', opacity: 1, visible: true, image: { hash: hashes[0] },
         paintFilter: { exposure: 0.16, contrast: -0.3, vibrance: -0.16 },
       }] },
-    { guid: guid(4), type: 'RECTANGLE', name: 'Image B', parentIndex: { guid: guid(2), position: 'b' },
-      size: { x: 200, y: 150 }, fillPaints: [{ type: 'IMAGE', opacity: 1, visible: true, image: { hash: hashB } }] },
+    ...hashes.slice(1).map((hash, i) => ({
+      guid: guid(4 + i), type: 'RECTANGLE', name: `Image ${i + 2}`,
+      parentIndex: { guid: guid(2), position: String.fromCharCode(98 + i) },
+      size: { x: 200, y: 150 }, fillPaints: [{ type: 'IMAGE', opacity: 1, visible: true, image: { hash } }],
+    })),
   ])
   const archiveBytes = buildStoredZip([
     { name: 'canvas.fig', data: canvas },
     { name: 'meta.json', data: strToU8('{"file_name":"Synthetic >64 MiB Draw"}') },
-    { name: `images/${hex(hashA)}`, data: paddedPng },
-    { name: `images/${hex(hashB)}`, data: paddedPng },
+    ...hashes.map(hash => ({ name: `images/${hex(hash)}`, data: paddedPng })),
   ])
   expect(archiveBytes.byteLength).toBeGreaterThan(65 * 1024 * 1024)
   const imported = importFig(archiveBytes, 'Synthetic >64 MiB Draw')
   const prepared = prepareDocumentForEditing(createImportedCopy(imported.document))
-  expect(Object.keys(prepared.nodes)).toHaveLength(2)
+  expect(Object.keys(prepared.nodes)).toHaveLength(9)
   const imgA = Object.values(prepared.nodes).find(n => n.name === 'Image A')!
   expect(imgA.fills[0].adjust?.highlightShadowThreshold).toBe(0.5)
 }, 60_000)
@@ -147,13 +149,18 @@ test('one FIG image entry is Base64-encoded once for repeated fill references', 
       fillPaints: [{ type: 'IMAGE', visible: true, opacity: 1, image: { hash } }],
     })),
   ])
-  const data = Uint8Array.of(137, 80, 78, 71)
+  const data = new Uint8Array([
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+    0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0,
+    3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+  ])
   const proto = Uint8Array.prototype as Uint8Array & { toBase64?: () => string }
   const base64 = typeof proto.toBase64 === 'function' ? vi.spyOn(proto, 'toBase64') : vi.spyOn(globalThis, 'btoa')
   try {
     const { document } = importFig(buildStoredZip([{ name: 'canvas.fig', data: canvas },
       { name: `images/${'11'.repeat(20)}`, data }]))
-    expect(Object.values(document.nodes).map(node => node.fills[0].image)).toEqual(Array(3).fill('data:image/png;base64,iVBORw=='))
+    const uris = Object.values(document.nodes).map(node => node.fills[0].image)
+    expect(uris.every(u => u?.startsWith('data:image/png;base64,') && u === uris[0])).toBe(true)
     expect(base64).toHaveBeenCalledTimes(1)
   } finally { base64.mockRestore() }
 })
