@@ -42,6 +42,14 @@ import { addSpatialEffect } from './SpatialEffectsPanel'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
+import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
+import {
+  requestOpenDesignAssistant,
+  requestSelectionAi,
+  selectionAiLabel,
+  selectionAiReason,
+  type SelectionAiAction,
+} from './design-ai/selection-ai-actions'
 
 /** Presentation only. Running a row always goes through the existing command routes. */
 export const commandSearchText = {
@@ -75,6 +83,9 @@ export type CommandSearchAction =
   | { kind: 'open-plugins'; grant?: string }
   | { kind: 'sketch-action'; action: SketchWorkspaceAction }
   | { kind: 'toggle-sketch-prototyping' }
+  | { kind: 'agent-open' }
+  | { kind: 'selection-ai'; action: SelectionAiAction }
+  | { kind: 'image-ai'; action: DesignImageAiMenuAction }
 
 const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   history: ['历史', 'History'], clipboard: ['剪贴板', 'Clipboard'], order: ['顺序', 'Order'],
@@ -85,6 +96,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   tools: ['工具', 'Tools'], arrange: ['排列', 'Arrange'], path: ['路径', 'Path'], prototype: ['原型', 'Prototype'],
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
   edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
+  ai: ['AI 助手', 'AI assistant'],
 }
 
 export function commandSearchGroupLabel(group: string, locale: InterfaceLocale): string {
@@ -382,6 +394,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const block = editor.state.busy ? phrase(locale, '正在处理其他操作', 'Another operation is still running')
     : editor.interactionActive ? phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc') : undefined
   if (block) return block
+  if (action.kind === 'agent-open') return undefined
+  if (action.kind === 'selection-ai') return selectionAiReason(editor, action.action, locale)
+  if (action.kind === 'image-ai') return imageAiMenuReason(editor, action.action, locale)
   if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'toggle-sketch-prototyping') return undefined
   if (action.kind === 'sketch-action') {
     if (action.action === 'show-in-assets') {
@@ -864,6 +879,45 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
     group: 'plugins',
     action: { kind: 'open-plugins' },
   })
+  // Context AI actions (Figma 126 selection parity). Prompts route through the
+  // existing assistant gateway; image jobs use the host-owned Seedream bridge.
+  push({
+    id: 'ai-open-assistant',
+    label: phrase(locale, '打开 AI 设计助手', 'Open AI design assistant'),
+    aliases: ['AI', 'agent', 'assistant', 'ai assistant', '助手', '设计助手', '设计 agent', 'open agent', 'chat', '对话'],
+    group: 'ai',
+    action: { kind: 'agent-open' },
+  })
+  const selectionAiAliases: Readonly<Record<SelectionAiAction, readonly string[]>> = {
+    'rename-layers': ['AI', 'agent', 'rename', 'rename layers', '智能重命名', '重命名图层', '批量重命名', '重命名'],
+    'rewrite-text': ['AI', 'rewrite', 'rewrite this', '改写', '重写', '润色', '改写文本'],
+    'shorten-text': ['AI', 'shorten', 'shorten this', '浓缩', '缩写', '精简', '浓缩文本'],
+    'translate-text': ['AI', 'translate', 'translate this', '翻译', '翻译文本'],
+    'make-prototype': ['AI', 'prototype', 'make prototype', '原型', '原型连线', '自动连线', '连线'],
+  }
+  for (const action of ['rename-layers', 'rewrite-text', 'shorten-text', 'translate-text', 'make-prototype'] as const) {
+    push({
+      id: `ai-${action}`,
+      label: selectionAiLabel(action, locale),
+      aliases: [...selectionAiAliases[action]],
+      group: 'ai',
+      action: { kind: 'selection-ai', action },
+    })
+  }
+  const imageAiAliases: Readonly<Record<DesignImageAiMenuAction, readonly string[]>> = {
+    'make-image': ['AI', 'make image', 'edit image', '生成图片', '改图', '重绘', '生成图像', '图像生成'],
+    'remove-background': ['AI', 'remove background', 'background', '抠图', '去背景', '去除背景', '抠图去背景'],
+    'boost-resolution': ['AI', 'upscale', 'boost resolution', '超分', '提升分辨率', '放大图片'],
+  }
+  for (const action of ['make-image', 'remove-background', 'boost-resolution'] as const) {
+    push({
+      id: `ai-image-${action}`,
+      label: designImageAiMenuLabel(action, locale),
+      aliases: [...imageAiAliases[action]],
+      group: 'ai',
+      action: { kind: 'image-ai', action },
+    })
+  }
   return entries
 }
 
@@ -922,6 +976,17 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (entry.action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, entry.action.action); return }
   if (entry.action.kind === 'toggle-sketch-prototyping') {
     interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
+    return
+  }
+  if (entry.action.kind === 'agent-open') { requestOpenDesignAssistant(editor); return }
+  if (entry.action.kind === 'selection-ai') { requestSelectionAi(editor, entry.action.action); return }
+  if (entry.action.kind === 'image-ai') {
+    try {
+      const outcome = await runDesignImageAiMenu(editor, entry.action.action)
+      if (!outcome.opened) editor.notify(`已添加 ${outcome.count} 个 AI 图片图层，可继续编辑或撤销`)
+    } catch (failure) {
+      editor.notify(failure instanceof Error ? failure.message : '图片 AI 操作失败')
+    }
     return
   }
   if (entry.action.kind === 'effect') {

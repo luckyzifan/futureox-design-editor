@@ -45,6 +45,7 @@ import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-imp
 import { kernelNoiseFillPreset } from './kernel/picking'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
+import { ImageAiQuickActions } from './design-ai/image-ai-actions'
 
 export const PAINT_BLENDS: Blend[] = [
   'normal',
@@ -357,6 +358,7 @@ export function PaintEditor({
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
               </button>
               <ImageModeControls p={p} onChange={onChange} editor={editor} />
+          {editor && <ImageAiQuickActions editor={editor} />}
               {p.image && !p.video && <ImageAdjustControls paint={p} onChange={onChange} editor={editor} />}
             </div>
           ) : null
@@ -581,6 +583,7 @@ export function PaintEditor({
             </div>
           )}
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
+          {editor && <ImageAiQuickActions editor={editor} />}
           <select
             aria-label={tr("图片适应方式")}
             value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}

@@ -578,7 +578,7 @@ export class DesignMcpBridge {
             type: 'object',
             properties: {
               prompt: { type: 'string', description: 'Detailed visual prompt describing the image to generate.' },
-              size: { type: 'string', enum: ['1K', '1.5K', '2K'], description: 'Output resolution preset. Must be 1K, 1.5K, or 2K (default 2K).' },
+              size: { type: 'string', enum: ['1K', '1.5K', '2K'], description: 'Output resolution preset. Must be exactly 1K, 1.5K, or 2K (default 2K). Never pass pixel dimensions like 1024x1024.' },
               model: { type: 'string', enum: ['pro', 'flash'], description: 'Seedream model tier (default pro).' },
               count: { type: 'integer', minimum: 1, maximum: 4, description: 'Host-bounded number of image variants to generate in one prompt (1 to 4, default 1).' },
             },
@@ -593,7 +593,7 @@ export class DesignMcpBridge {
         },
         {
           name: 'design_image_decompose',
-          description: 'Decompose the selected raster image layer (single embedded PNG/JPEG fill) into editable foreground/background layers using AI, placing the result on the canvas as a new frame.',
+          description: 'Decompose the selected raster image layer (single embedded PNG/JPEG fill) into editable foreground/background layers using AI, placing the result on the canvas as a new frame. Select one image layer first.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -1058,11 +1058,11 @@ export class DesignMcpBridge {
   private async runImageAiTool(mode: 'generate' | 'decompose', args: Record<string, unknown>): Promise<ToolExecutionResult> {
     const channel = this.desktop?.designAi
     if (!channel) {
-      const payload = { ok: false, error: { code: 'DESIGN_AI_UNAVAILABLE', message: '当前桌面桥接未启用图像生成服务。' } }
+      const payload = { ok: false, code: 'DESIGN_AI_UNAVAILABLE', error: { code: 'DESIGN_AI_UNAVAILABLE', message: '当前桌面桥接未启用图像生成服务。' } }
       return { ok: false, data: payload, output: JSON.stringify(payload), error: payload.error.message }
     }
     const imageError = (code: string, message: string, feature?: string): ToolExecutionResult => {
-      const payload = { ok: false, error: { code, ...(feature ? { feature } : {}), message } }
+      const payload = { ok: false, code, ...(feature ? { feature } : {}), error: { code, ...(feature ? { feature } : {}), message } }
       return { ok: false, data: payload, output: JSON.stringify(payload), error: message }
     }
     if (

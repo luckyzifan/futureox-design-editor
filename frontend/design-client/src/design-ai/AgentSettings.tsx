@@ -19,7 +19,6 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { agentAvailability, AGENT_CONNECTION_CHANGED } from './agent-availability'
-import { DesignImageAssistant } from './DesignImageAssistant'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopResult } from '../desktop'
 import {
@@ -42,6 +41,7 @@ import {
   type ExternalMcpServerView,
   type SkillView,
 } from './SettingsSections'
+import { DesignImageAssistant } from './DesignImageAssistant'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 
@@ -52,6 +52,7 @@ export type AgentSettingsSectionId =
   | 'mcp'
   | 'skills'
   | 'images'
+  | 'image'
   | 'memory'
   | 'knowledge'
 
@@ -95,7 +96,9 @@ export function AgentSettings({
 } = {}) {
   const { locale, tr } = useProfessionalDialogText()
   const desktop = desktopBridge()
-  const [section, setSection] = useState<AgentSettingsSectionId>(initialSection)
+  const normalizeSection = (value: AgentSettingsSectionId): Exclude<AgentSettingsSectionId, 'image'> =>
+    value === 'image' ? 'images' : value
+  const [section, setSection] = useState<Exclude<AgentSettingsSectionId, 'image'>>(() => normalizeSection(initialSection))
   const [presetFilter, setPresetFilter] = useState<'all' | 'coding_plan' | 'vendor' | 'platform'>('all')
   const [presetQuery, setPresetQuery] = useState('')
   const [selectedPresetId, setSelectedPresetId] = useState('custom')
@@ -119,7 +122,7 @@ export function AgentSettings({
   const pendingRef = useRef('')
 
   useEffect(() => {
-    setSection(initialSection)
+    setSection(normalizeSection(initialSection))
   }, [initialSection])
 
   const visiblePresets = useMemo(
@@ -372,7 +375,7 @@ export function AgentSettings({
                   data-settings-section={item.id}
                   aria-current={active ? 'page' : undefined}
                   className={`nomi-nav-item${active ? ' is-active' : ''}`}
-                  onClick={() => setSection(item.id)}
+                  onClick={() => setSection(normalizeSection(item.id))}
                 >
                   <Icon size={14} className="nomi-nav-icon" />
                   <span className="nomi-nav-label">{item.label}</span>
@@ -611,12 +614,13 @@ export function AgentSettings({
         {section === 'images' && (
           <div className="nomi-sec-stack">
             <div className="settings-card">
-              <h3>{tr('图像生成与图层分解')}</h3>
+              <h3>{tr('图像生成与图层分解（火山方舟 Seedream）')}</h3>
               {editor ? (
                 <DesignImageAssistant editor={editor} bridge={desktop?.designAi} />
               ) : (
-                <p role="status">{tr('请先打开设计画布后再使用图像生成助手。')}</p>
+                <p role="status" className="settings-help">{tr('请在桌面版设计中打开此设置，以便把图像服务连接到当前画布。')}</p>
               )}
+              <p className="settings-help">{tr('密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。')}</p>
             </div>
           </div>
         )}
