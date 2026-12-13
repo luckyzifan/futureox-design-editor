@@ -2,6 +2,7 @@ import { cloneValue } from './draft'
 import { insertInstance, remapReferences } from './components'
 import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 
@@ -50,13 +51,17 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean } = {}): Duplication {
+  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean } = {}): Duplication {
   const source = content.document, parents = allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
   const behavior = Object.keys(source.prototype?.interactions || {}).some(id => content.nodes[id]) ||
     source.prototype?.flows?.some(flow => content.nodes[flow.startNode]) ||
-    source.animations?.some(clip => clip.tracks.some(track => content.nodes[track.nodeId]))
+    source.animations?.some(clip =>
+      clip.tracks.some(track => content.nodes[track.nodeId]) ||
+      clip.motion?.pathTrims?.some(track => content.nodes[track.nodeId]) ||
+      clip.motion?.textAnimations?.some(track => content.nodes[track.nodeId]),
+    )
   // Duplicating an ordinary master creates a linked instance. A page copy or a
   // master carrying authored motion/behavior keeps its complete definition.
   if (!options.page && master?.component && !behavior) {
@@ -158,11 +163,55 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
   }
   if (source.animations?.length) {
     target.animations ??= []
+    let hasMotion = false
     for (const clip of source.animations) {
-      const tracks = clip.tracks.filter(track => ids.has(track.nodeId)).map(track => ({ ...cloneValue(track), nodeId: ids.get(track.nodeId)! }))
-      if (!tracks.length) continue
-      if (options.page) target.animations.push({ ...cloneValue(clip), id: uid(), pageId: options.page, tracks })
-      else target.animations.find(value => value.id === clip.id)!.tracks.push(...tracks)
+      const tracks = clip.tracks
+        .filter(track => ids.has(track.nodeId))
+        .map(track => ({ ...cloneValue(track), nodeId: ids.get(track.nodeId)! }))
+      const pathTrims = (clip.motion?.pathTrims ?? [])
+        .filter(track => ids.has(track.nodeId))
+        .map(track => ({ ...cloneValue(track), nodeId: ids.get(track.nodeId)! }))
+      const textAnimations = (clip.motion?.textAnimations ?? [])
+        .filter(track => ids.has(track.nodeId))
+        .map(track => ({ ...cloneValue(track), nodeId: ids.get(track.nodeId)! }))
+      if (options.page) {
+        const sameSourcePage = options.sourcePageId
+          ? clip.pageId === options.sourcePageId
+          : source.pages.some(page => page.id === clip.pageId && content.roots.some(root => page.children.includes(root)))
+        const audio = sameSourcePage && clip.motion?.audio?.length
+          ? clip.motion.audio.map(track => ({ ...cloneValue(track), id: uid() }))
+          : []
+        const audioAssets = audio.length && clip.motion?.audioAssets
+          ? cloneValue(clip.motion.audioAssets)
+          : undefined
+        if (!tracks.length && !pathTrims.length && !textAnimations.length && !audio.length) continue
+        const copiedClip = { ...cloneValue(clip), id: uid(), pageId: options.page, tracks }
+        if (pathTrims.length || textAnimations.length || audio.length) {
+          copiedClip.motion = {
+            ...(pathTrims.length ? { pathTrims } : {}),
+            ...(textAnimations.length ? { textAnimations } : {}),
+            ...(audio.length ? { audio, audioAssets } : {}),
+          }
+          hasMotion = true
+        } else {
+          delete copiedClip.motion
+        }
+        target.animations.push(copiedClip)
+      } else {
+        if (!tracks.length && !pathTrims.length && !textAnimations.length) continue
+        const existing = target.animations.find(value => value.id === clip.id)
+        if (!existing) continue
+        if (tracks.length) existing.tracks.push(...tracks)
+        if (pathTrims.length || textAnimations.length) {
+          existing.motion ??= {}
+          if (pathTrims.length) (existing.motion.pathTrims ??= []).push(...pathTrims)
+          if (textAnimations.length) (existing.motion.textAnimations ??= []).push(...textAnimations)
+          hasMotion = true
+        }
+      }
+    }
+    if (hasMotion && target.schemaVersion < MOTION_TRACKS_SCHEMA) {
+      target.schemaVersion = MOTION_TRACKS_SCHEMA
     }
   }
   return { roots, ids, sourceRoots: [...content.roots], reference }

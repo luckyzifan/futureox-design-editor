@@ -15,7 +15,8 @@ export function crossPlatformAccelerator(mac, other, platform = process.platform
   return platform === 'darwin' ? mac : other
 }
 
-export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty') {
+export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty', recordingShortcut = false) {
+  if (recordingShortcut) return { suppressMenu: true, consume: false }
   const key = String(input.key || '').toLowerCase()
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
   if (composing) return { suppressMenu: true, consume: false }
@@ -32,10 +33,11 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   // The native menu can still describe the previous layout during a switch.
   // Let the active Mac renderer resolve frame selection, inverse selection
   // and matching, including chords reserved by just one of the two layouts.
-  const layoutSelection = platform === 'darwin' && (
+  // Also never hijack Sketch Ctrl+Shift+A as select-inverse on Windows/Linux.
+  const layoutSelection = (platform === 'darwin' && (
     (!input.alt && input.shift && (key === 'a' || key === 'm')) ||
     (input.alt && !input.shift && input.code === 'KeyA')
-  )
+  )) || (interfaceMode === 'sketch' && !input.alt && input.shift && key === 'a')
   if (layoutSelection) return { suppressMenu: true, consume: false }
   // German Figma assigns this chord to the renderer's Quick actions route.
   if (!input.alt && !input.shift && key === ',' && !nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout))
@@ -46,9 +48,8 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   let command
   if (input.alt) {
     if (!input.shift) command = { KeyC: 'copy-properties', KeyV: 'paste-properties' }[input.code]
-    else if (interfaceMode !== 'sketch' && input.code === 'KeyV') command = 'paste-to-replace'
   } else if (zoom) command = key === '-' ? 'zoomOut' : 'zoomIn'
-  else if (input.shift) command = { z: 'redo', ...(interfaceMode === 'sketch' ? { r: 'paste-to-replace' } : {}), v: 'paste-over-selection',
+  else if (input.shift) command = { z: 'redo', r: 'paste-to-replace', v: 'paste-over-selection',
     a: 'select-inverse', g: 'ungroup' }[key]
   else command = { ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
   return { suppressMenu, consume: !!command, command: suppressMenu ? undefined : command }
@@ -62,12 +63,12 @@ export function sketchPixelPreviewShortcut(input, interfaceMode) {
   const key = String(input.key || '').toLowerCase()
   return key === 'p' || key === '\u0010' || input.code === 'KeyP'
 }
-export function forwardNativeEditorShortcut(event, input, { platform, interfaceMode, figmaKeyboardLayout, sendCommand, setIgnoreMenuShortcuts }) {
-  const route = nativeShortcutRoute(input, platform, interfaceMode, figmaKeyboardLayout)
+export function forwardNativeEditorShortcut(event, input, { platform, interfaceMode, figmaKeyboardLayout, recordingShortcut = false, sendCommand, setIgnoreMenuShortcuts }) {
+  const route = nativeShortcutRoute(input, platform, interfaceMode, figmaKeyboardLayout, recordingShortcut)
   setIgnoreMenuShortcuts(route.suppressMenu)
   if (route.consume) event.preventDefault()
   if (route.command) sendCommand(route.command)
-  if (!route.consume && !route.command && sketchPixelPreviewShortcut(input, interfaceMode)) {
+  if (!recordingShortcut && !route.consume && !route.command && sketchPixelPreviewShortcut(input, interfaceMode)) {
     event.preventDefault()
     sendCommand('toggle-pixel-preview')
     return true

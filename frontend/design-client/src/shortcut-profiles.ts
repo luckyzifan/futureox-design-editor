@@ -1,6 +1,6 @@
 import type { EditorCommand } from './editor-commands'
 import { TOOL_COMMANDS } from './tool-registry'
-import { interfacePreference, type FigmaKeyboardLayout, type UiMode } from './interface-preference'
+import { interfacePreference, isReservedSketchCommandBarCombo, type FigmaKeyboardLayout, type UiMode } from './interface-preference'
 import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean-commands'
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
@@ -342,7 +342,10 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     const [less, more] = german ? ['ß', '´'] : [',', '.']
     const [lessCode, moreCode] = german ? ['Minus', 'Equal'] : ['Comma', 'Period']
     const size = german && platform !== 'mac' ? 'Mod' : 'Mod+Shift'
-    const tracking = german ? 'Alt' : 'Mod'
+    // Figma 126.13.5 macOS US QWERTY uses Option+,/. (Alt+,/.) so it never
+    // collides with Cmd+, Settings. Windows/Linux keeps Alt+, for Remove fill
+    // and Ctrl+, for Settings, so letter spacing uses Ctrl+Shift+Alt+,/..
+    const tracking = german || platform === 'mac' ? 'Alt' : 'Mod+Shift+Alt'
     const step = (command: ShortcutAction, combo: string, physicalCode: string): ShortcutBinding => ({ command, combo, physicalCode, repeat: true })
     bindings.push(
       step('decrease-font-size', `${size}+${less}`, lessCode), step('increase-font-size', `${size}+${more}`, moreCode),
@@ -456,9 +459,7 @@ export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
   const combo = ['Mod', ...(event.ctrlKey ? ['Ctrl'] : []), ...(event.altKey ? ['Alt'] : []),
     ...(event.shiftKey ? ['Shift'] : []), key].join('+')
   if (combo === 'Mod+K') return combo
-  if (['Q','W','H','M','N','O','S','T'].includes(key) ||
-      ['Mod+J','Mod+P','Mod+Alt+P','Mod+Shift+J','Mod+Alt+F','Mod+Alt+Shift+F','Mod+Alt+R',
-       'Mod+Ctrl+G','Mod+Ctrl+L','Mod+Ctrl+F','Mod+Ctrl+C','Mod+Shift+C'].includes(combo)) return
+  if (isReservedSketchCommandBarCombo(combo)) return
   const bindings = shortcutBindings({ profile:'sketch-like', platform:'mac', desktop:true, uiMode:'sketch' })
   const physical = { metaKey:true, ctrlKey:event.ctrlKey, altKey:event.altKey, shiftKey:event.shiftKey,
     key, code:event.code, repeat:false, isComposing:false, defaultPrevented:false }
@@ -500,7 +501,7 @@ export function formatShortcutCombo(combo: string, platform: ShortcutPlatform): 
   const shown = platform === 'mac' ? (macArrows[key] ?? key) : key
   if (shown === '+') {
     const prefix = ordered.map(part => names[part] || part).join(platform === 'mac' ? '' : '+')
-    return prefix ? (platform === 'mac' ? `${prefix}++` : `${prefix}++`) : '+'
+    return prefix ? (platform === 'mac' ? `${prefix}+` : `${prefix}++`) : '+'
   }
   return [...ordered, shown].map(part => names[part] || part).join(platform === 'mac' ? '' : '+')
 }

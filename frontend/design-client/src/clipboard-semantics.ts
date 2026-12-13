@@ -6,6 +6,7 @@ import { instanceReferences } from './components'
 import type { DesignDependencyMap } from './design-system'
 import type { Prototype, PrototypeAction } from './prototype'
 import type { AnimationClip } from './animation'
+import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 
 export type ClipboardSemantics = { prototype?: Prototype; animations: AnimationClip[]; variables: Set<string>; retainedTargets: Set<string> }
 /** Every action whose `target` is a node reference, not a variable id. */
@@ -89,10 +90,31 @@ export function captureClipboardSemantics(
     { ...(startNode ? { startNode } : {}), ...(flows?.length ? { flows: cloneValue(flows) } : {}), interactions } : undefined
   const animations = (source.animations || []).flatMap(clip => {
     const tracks = clip.tracks.filter(track => selected.has(track.nodeId))
-    return tracks.length ? [{ ...cloneValue(clip), tracks: cloneValue(tracks) }] : []
+    const pathTrims = clip.motion?.pathTrims?.filter(track => selected.has(track.nodeId)) ?? []
+    const textAnimations = clip.motion?.textAnimations?.filter(track => selected.has(track.nodeId)) ?? []
+    if (!tracks.length && !pathTrims.length && !textAnimations.length) return []
+    const copied = cloneValue(clip)
+    copied.tracks = cloneValue(tracks)
+    if (copied.motion) {
+      if (pathTrims.length) copied.motion.pathTrims = cloneValue(pathTrims)
+      else delete copied.motion.pathTrims
+      if (textAnimations.length) copied.motion.textAnimations = cloneValue(textAnimations)
+      else delete copied.motion.textAnimations
+      const hasAudio = (copied.motion.audio?.length ?? 0) > 0
+      if (!hasAudio) {
+        delete copied.motion.audio
+        delete copied.motion.audioAssets
+      }
+      if (!pathTrims.length && !textAnimations.length && !hasAudio) delete copied.motion
+    }
+    return [copied]
   })
   const parents = allParents(source)
-  const animated = new Set((source.animations || []).flatMap(clip => clip.tracks.map(track => track.nodeId)))
+  const animated = new Set((source.animations || []).flatMap(clip => [
+    ...clip.tracks.map(track => track.nodeId),
+    ...(clip.motion?.pathTrims?.map(track => track.nodeId) ?? []),
+    ...(clip.motion?.textAnimations?.map(track => track.nodeId) ?? []),
+  ]))
   for (const root of roots) {
     let parent = parents.get(root)
     while (parent && source.nodes[parent]) {
@@ -219,11 +241,40 @@ export function applyClipboardSemantics(
     rootIds.set(root, wrapper.id)
   }
   target.animations ??= []
+  let hasMotion = false
   for (const clip of semantics.animations) {
     const imported = cloneValue(clip)
     imported.id = uid(); imported.pageId = pageId
     for (const track of imported.tracks) track.nodeId = ids.get(track.nodeId)!
-    target.animations.push(imported)
+    if (imported.motion) {
+      if (imported.motion.pathTrims) {
+        imported.motion.pathTrims = imported.motion.pathTrims
+          .filter(track => ids.has(track.nodeId))
+          .map(track => ({ ...track, nodeId: ids.get(track.nodeId)! }))
+        if (!imported.motion.pathTrims.length) delete imported.motion.pathTrims
+      }
+      if (imported.motion.textAnimations) {
+        imported.motion.textAnimations = imported.motion.textAnimations
+          .filter(track => ids.has(track.nodeId))
+          .map(track => ({ ...track, nodeId: ids.get(track.nodeId)! }))
+        if (!imported.motion.textAnimations.length) delete imported.motion.textAnimations
+      }
+      if (imported.motion.audio?.length) {
+        imported.motion.audio = imported.motion.audio.map(track => ({ ...track, id: uid() }))
+      } else {
+        delete imported.motion.audio
+        delete imported.motion.audioAssets
+      }
+      if (imported.motion.pathTrims?.length || imported.motion.textAnimations?.length || imported.motion.audio?.length) {
+        hasMotion = true
+      } else {
+        delete imported.motion
+      }
+    }
+    if (imported.tracks.length || imported.motion) target.animations.push(imported)
+  }
+  if (hasMotion && target.schemaVersion < MOTION_TRACKS_SCHEMA) {
+    target.schemaVersion = MOTION_TRACKS_SCHEMA
   }
   return rootIds
 }

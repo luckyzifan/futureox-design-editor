@@ -43,6 +43,8 @@ import {
   type Stroke,
   type Effect,
   type GridTrack,
+  type AnnotationCategory,
+  type LocalReview,
 } from './model'
 import type { ImportedDesign } from './import-svg'
 import { emptySystem } from './design-system'
@@ -2174,6 +2176,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   applyFigDocumentSemantics(doc, records, ids, guid, { toPaint, effectsOf, strokesOf, fallbackName: archiveName ?? name }, warnings)
   importFigVariableNodes(doc, records, ids)
   storeFigVariables(doc, data)
+  importFigAnnotations(doc, records, ids)
   const unhandledProps = new Set<string>()
   for (const record of records.values()) {
     for (const def of record.componentPropDefs || []) {
@@ -2260,6 +2263,104 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   retainFigTextBoxes(doc)
   return { document: doc, backend: 'typescript-fig', instanceTextLayouts, ...warnings.result() }
+}
+
+function importFigAnnotations(doc: DesignDocument, records: Map<string, any>, ids: Map<string, string>) {
+  const categories: AnnotationCategory[] = []
+  const categoryById = new Map<string, AnnotationCategory>()
+  for (const record of records.values()) {
+    if (record.type !== 'DOCUMENT' || !Array.isArray(record.annotationCategories)) continue
+    for (const item of record.annotationCategories) {
+      if (!item || typeof item !== 'object') continue
+      const id = typeof item.id === 'string' && item.id && item.id.length <= 128 ? item.id : undefined
+      const label = typeof item.label === 'string' && item.label.trim() && item.label.length <= 200 ? item.label : undefined
+      const color = typeof item.color === 'string' && item.color.trim() && item.color.length <= 64 ? item.color : '#9747ff'
+      if (!id || !label || categoryById.has(id) || categories.length >= 200) continue
+      const cat: AnnotationCategory = { id, label, color }
+      categoryById.set(id, cat)
+      categories.push(cat)
+    }
+  }
+  if (categories.length) {
+    doc.designSystem ??= emptySystem()
+    doc.designSystem.annotationCategories = categories
+  }
+
+  const nodeToPage = new Map<string, string>()
+  for (const page of doc.pages) {
+    const stack = [...page.children]
+    while (stack.length) {
+      const nid = stack.pop()!
+      if (nodeToPage.has(nid)) continue
+      nodeToPage.set(nid, page.id)
+      const n = doc.nodes[nid]
+      if (n) for (const child of n.children) stack.push(child)
+    }
+  }
+  const pageIds = new Set(doc.pages.map(p => p.id))
+  const reviews: LocalReview[] = doc.reviews ? [...doc.reviews] : []
+
+  for (const [figId, record] of records.entries()) {
+    const mapped = ids.get(figId)
+    if (!mapped) continue
+    let pageId: string | undefined
+    let nodeId: string | undefined
+    if (nodeToPage.has(mapped)) {
+      pageId = nodeToPage.get(mapped)
+      nodeId = mapped
+    } else if (pageIds.has(mapped)) {
+      pageId = mapped
+    } else {
+      continue
+    }
+    if (!pageId) continue
+    const rawEntries: any[] = []
+    if (Array.isArray(record.annotations)) rawEntries.push(...record.annotations)
+    if (record.annotation !== undefined && record.annotation !== null) rawEntries.push(record.annotation)
+    for (const entry of rawEntries) {
+      if (reviews.length >= 2000) break
+      const rawText = typeof entry === 'string'
+        ? entry
+        : typeof entry?.labelMarkdown === 'string' && entry.labelMarkdown.trim()
+          ? entry.labelMarkdown
+          : typeof entry?.label === 'string' && entry.label.trim()
+            ? entry.label
+            : typeof entry?.text === 'string' && entry.text.trim()
+              ? entry.text
+              : typeof entry?.characters === 'string' && entry.characters.trim()
+                ? entry.characters
+                : undefined
+      if (!rawText || !rawText.trim()) continue
+      const text = rawText.trim().slice(0, 10000)
+      let category: AnnotationCategory | undefined
+      if (typeof entry?.categoryId === 'string' && categoryById.has(entry.categoryId)) {
+        category = categoryById.get(entry.categoryId)
+      } else if (entry?.category && typeof entry.category === 'object') {
+        const cid = typeof entry.category.id === 'string' && entry.category.id && entry.category.id.length <= 128 ? entry.category.id : 'imported'
+        const clabel = typeof entry.category.label === 'string' && entry.category.label.trim() && entry.category.label.length <= 200 ? entry.category.label : undefined
+        const ccolor = typeof entry.category.color === 'string' && entry.category.color.trim() && entry.category.color.length <= 64 ? entry.category.color : '#9747ff'
+        if (clabel) category = { id: cid, label: clabel, color: ccolor }
+      }
+      const properties = Array.isArray(entry?.properties)
+        ? entry.properties
+            .map((p: any) => typeof p === 'string' ? p.trim() : typeof p?.type === 'string' ? p.type.trim() : '')
+            .filter((p: string) => p.length > 0 && p.length <= 128)
+            .slice(0, 64)
+        : []
+      reviews.push({
+        id: uid(),
+        pageId,
+        position: { x: 0, y: 0 },
+        ...(nodeId ? { nodeId } : {}),
+        kind: 'annotation',
+        resolved: entry?.resolved === true,
+        messages: [{ id: uid(), author: 'Imported', text, createdAt: 0 }],
+        ...(category ? { category } : {}),
+        ...(properties.length ? { properties } : {}),
+      })
+    }
+  }
+  if (reviews.length) doc.reviews = reviews
 }
 
 /** Font resolution may replace resource IDs before the imported document is

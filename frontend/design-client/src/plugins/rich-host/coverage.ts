@@ -152,7 +152,7 @@ export const PLUGIN_API_COVERAGE: readonly PluginApiEntry[] = [
   { api: 'figma.payments', status: 'partial', notes: 'Read-only status is NOT_SUPPORTED. Commerce is unavailable.' },
   { api: 'figma.parameters', status: 'partial', notes: 'Manifest parameters are parsed and validated, and on/once/off register input handlers. This host opens no parameter prompt, so input never fires; a launcher that supplies values makes figma.on("run") carry the parameters object, otherwise the property is omitted as in Figma.' },
   { api: 'figma.codegen', status: 'partial', notes: 'Dev codegen launches deliver generate events for the selected node with the first manifest codegenLanguages value and PIXEL preferences. refresh re-runs generate; preferenceschange is not delivered.' },
-  { api: 'figma.annotations', status: 'partial', notes: 'getAnnotationCategoriesAsync resolves an empty list and getAnnotationCategoryByIdAsync resolves null. addAnnotationCategoryAsync rejects with annotations_unavailable.' },
+  { api: 'figma.annotations', status: 'supported', notes: 'Reads and writes local node annotations and document annotation categories persisted in the design document.' },
   { api: 'figma.currentUser', status: 'partial', notes: 'A frozen local identity { id: "local", name: "Local user", color, photoUrl: null }. There is no account or collaboration session, so the id is not a Figma user id.' },
   { api: 'figma.util.rgb', status: 'supported', notes: 'Returns {r, g, b} with channels from 0 to 1.' },
   { api: 'figma.util.solidPaint', status: 'supported', notes: 'SOLID paint from #RGB, #RRGGBB, #RRGGBBAA, or an {r, g, b} object.' },

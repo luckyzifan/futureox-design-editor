@@ -14,6 +14,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
   const en = locale === 'en'
   const [editIndex, setEditIndex] = useState<number>()
   const [name, setName] = useState('')
+  const [error, setError] = useState('')
   const [effect, setEffect] = useState<TextMotionEffect>({
     property: 'opacity', unit: 'character', amount: 0, durationMs: Math.min(280, clip.durationMs),
     staggerMs: 45, reverse: false, exit: false, easing,
@@ -26,11 +27,16 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
   const props = { opacity: en ? 'Opacity' : '不透明度', x: en ? 'Horizontal offset' : '水平位移', y: en ? 'Vertical offset' : '垂直位移' }
   const units = { character: en ? 'Character' : '字符', word: en ? 'Word' : '词', line: en ? 'Line' : '行', paragraph: en ? 'Paragraph' : '段落' }
   const edit = (next: TextMotionEffect[]) => {
-    editor.change(en ? 'Edit text animation' : '编辑文字动画', draft => {
+    const result = editor.change(en ? 'Edit text animation' : '编辑文字动画', draft => {
       const active = draft.animations?.find(item => item.id === clip.id)
       if (!active || active.pageId !== editor.state.page) throw Error('Motion clip changed')
       setTextAnimation(draft, active, nodeId, next)
     })
+    if (result.status === 'rejected') {
+      setError(en ? 'Text animation parameters are out of range.' : '文字动画参数超出有效范围。')
+      return
+    }
+    setError('')
     setEditIndex(undefined)
   }
   const save = () => {
@@ -95,5 +101,6 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     <input type="text" aria-label={en ? 'Text animation style name' : '文字动画样式名称'} value={name}
       onChange={event => setName(event.target.value)} />
     <button type="button" disabled={!validName || !effects.length} onClick={save}>{en ? 'Save style' : '保存样式'}</button>
+    {error && <p role="alert">{error}</p>}
   </fieldset>
 }

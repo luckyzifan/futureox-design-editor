@@ -261,7 +261,7 @@ function wrap(id) {
         if (!host('isVectorNode', { id: nodeId })) return undefined
         return async function (network) { host('writeVectorNetwork', { id: nodeId, network: network }) }
       }
-      if (prop === 'annotations') return []
+      if (prop === 'annotations') return host('annotationsRead', { id: nodeId })
       if (prop === 'getRelaunchData' || prop === 'setRelaunchData')
         return relaunchMethods('node', nodeId)[prop]
       const snap = read(nodeId)
@@ -271,8 +271,10 @@ function wrap(id) {
     },
     set: function (target, prop, value) {
       if (value === figma.mixed) unsupported('figma.mixed')
-      if (prop === 'annotations')
-        throw new Error('annotations_unavailable: The local document has no annotation store')
+      if (prop === 'annotations') {
+        host('annotationsWrite', { id: target.id, annotations: value })
+        return true
+      }
       host('patch', { id: target.id, props: { [prop]: value } })
       return true
     },
@@ -682,13 +684,17 @@ const figma = {
     },
   },
   annotations: {
-    getAnnotationCategoriesAsync: function () { return Promise.resolve([]) },
+    getAnnotationCategoriesAsync: function () { return Promise.resolve(host('annotationCategoriesGet', null)) },
     getAnnotationCategoryByIdAsync: function (id) {
       if (typeof id !== 'string' || !id) return Promise.reject(new Error('invalid_value: annotation category id must be a string'))
-      return Promise.resolve(null)
+      return Promise.resolve(host('annotationCategoryGet', { id: id }))
     },
-    addAnnotationCategoryAsync: function () {
-      return Promise.reject(new Error('annotations_unavailable: Futureox Design does not store annotation categories'))
+    addAnnotationCategoryAsync: function (category) {
+      try {
+        return Promise.resolve(host('annotationCategoryAdd', { category: category }))
+      } catch (error) {
+        return Promise.reject(error)
+      }
     },
   },
   codegen: {

@@ -137,7 +137,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     }
     if (!applyFigmaTextShortcut(editor, action)) return false
     event.preventDefault()
-    if (!event.repeat && layout.profile === 'figma-like') recordShortcutUse(binding)
+    if (!event.repeat) recordShortcutUse(binding)
     return true
   }
   if (isCanvasRichTextToggle(action)) {
@@ -148,7 +148,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     }
     if (!applyCanvasTextFormatShortcut(editor, action)) return false
     event.preventDefault()
-    if (layout.profile === 'figma-like') recordShortcutUse(binding)
+    recordShortcutUse(binding)
     return true
   }
   if ((action === 'set-tool-cut' || action === 'smooth-join') && editor.state.tool !== 'vector') return false
@@ -157,7 +157,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
   if (action === 'keyboard-box-select' || binding.preserveFrameContents &&
       (!isDimensionNudgeCommand(action) || !canResizeKeepingContents(editor, action))) return false
   event.preventDefault()
-  if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)
+  if (!event.repeat && !editor.interactionActive && !editor.state.busy) recordShortcutUse(binding)
   if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {
     if (!event.repeat && !editor.interactionActive) {
       if (action === 'open-command-search') requestCommandSearch(event.target)

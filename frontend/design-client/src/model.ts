@@ -12,6 +12,7 @@ export { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './protot
 import { validateFdCompatibility, type FdCompatibility } from './fd-extensions'
 import { validateVectorBrush } from './vector-brush'
 import { validStroke, validProfiles } from './stroke-profile'
+import { validateMotionTracks } from './motion-tracks'
 import type { AnimationClip } from './animation'
 import { validColor, validColorSettings, type ColorSettings } from './color'
 import { isEmbeddedRasterUri } from './embedded-raster'
@@ -691,7 +692,18 @@ export type ComponentInstance = {
   propertyValues: Record<string, string | boolean>
 }
 export type Page = { id: string; name: string; children: string[]; background: string; guides?:RulerGuide[] }
-export type LocalReview = {id:string;pageId:string;position:Point;nodeId?:string;kind:'comment'|'annotation';resolved:boolean;messages:{id:string;author:string;text:string;createdAt:number}[]}
+export type AnnotationCategory = { id: string; label: string; color: string }
+export type LocalReview = {
+  id: string
+  pageId: string
+  position: Point
+  nodeId?: string
+  kind: 'comment' | 'annotation'
+  resolved: boolean
+  messages: { id: string; author: string; text: string; createdAt: number }[]
+  category?: AnnotationCategory
+  properties?: string[]
+}
 export type DesignDocument = {
   fdCompatibility?: FdCompatibility | null
   reviews?: LocalReview[]
@@ -946,7 +958,7 @@ export function copyName(name: string, suffix: string) {
   return result + suffix
 }
 /** Empty node maps are legacy-compatible; an explicit override (even {}) has semantics. */
-export function hasLocalTools(d:DesignDocument){return !!d.reviews?.length || Object.values(d.nodes).some(n=>!!n.board||!!n.connector||!!n.textPath||!!n.pathOffset||n.kind==='slice'||n.network?.filledFaces!==undefined||n.exportSettings?.some(s=>!['png','svg'].includes(s.format)))}
+export function hasLocalTools(d:DesignDocument){return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || Object.values(d.nodes).some(n=>!!n.board||!!n.connector||!!n.textPath||!!n.pathOffset||n.kind==='slice'||n.network?.filledFaces!==undefined||n.exportSettings?.some(s=>!['png','svg'].includes(s.format)))}
 export function hasRulerGuides(d:DesignDocument){return d.pages.some(p=>!!p.guides?.length)||Object.values(d.nodes).some(n=>!!n.guides?.length)}
 /** Frame guides and prototype overflow are frame-level schema 12 fields. */
 export function hasSchema12FrameProperties(d: Pick<DesignDocument, 'nodes'>): boolean {
@@ -1115,6 +1127,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     const ids=new Set<string>()
     for(const r of d.reviews){
       if(!r||typeof r.id!=='string'||!r.id||r.id.length>128||ids.has(r.id)||!r.position||![r.position.x,r.position.y].every(v=>Number.isFinite(v)&&Math.abs(v)<=1e7)||!d.pages.some(p=>p.id===r.pageId)||(r.nodeId!==undefined&&!d.nodes[r.nodeId])||!['comment','annotation'].includes(r.kind)||typeof r.resolved!=='boolean'||!Array.isArray(r.messages)||!r.messages.length||r.messages.length>1000)throw new Error('本地评论无效')
+      if(r.category!==undefined){
+        const c=r.category
+        if(!c||typeof c.id!=='string'||!c.id||c.id.length>128||typeof c.label!=='string'||!c.label.trim()||c.label.length>200||typeof c.color!=='string'||!c.color.trim()||c.color.length>64)throw new Error('标注分类无效')
+      }
+      if(r.properties!==undefined){
+        if(!Array.isArray(r.properties)||r.properties.length>64||r.properties.some(p=>typeof p!=='string'||!p.trim()||p.length>128))throw new Error('标注属性无效')
+      }
       ids.add(r.id)
       for(const m of r.messages){if(!m||typeof m.id!=='string'||!m.id||m.id.length>128||ids.has(m.id)||typeof m.author!=='string'||!m.author||m.author.length>200||typeof m.text!=='string'||!m.text.trim()||m.text.length>10000||!Number.isSafeInteger(m.createdAt)||m.createdAt<0)throw new Error('本地评论消息无效');ids.add(m.id)}
     }
@@ -1173,6 +1192,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         Array.isArray(t?.keyframes) && t.keyframes.some((k) => hasMaterialParameters(k?.value?.effects)))))
   )) throw new Error('材质参数需要设计文件版本 5')
   validateAnimatedLayoutSpacing(d)
+  validateMotionTracks(d)
   if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
     if (!isObject(d.fonts) ||
       Object.keys(d.fonts).length > 32 ||

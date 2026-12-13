@@ -100,7 +100,8 @@ export function ColorPanel({
       setBusy(true)
       const { exportImage } = await import('./export')
       if (!request.isCurrent()) return
-      const asset = await exportImage(request.document, request.page, 'png', 1, undefined, request.signal)
+      const out: ColorOutput = { space: 'srgb', toneMap: sdrToneMap, bitDepth: 8 }
+      const asset = await exportImage(request.document, request.page, 'png', 1, out, request.signal)
       if (!exports.publish(request, asset)) return
       onClose()
     } catch (error) {

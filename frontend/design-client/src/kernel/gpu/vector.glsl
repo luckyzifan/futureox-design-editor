@@ -17,10 +17,10 @@ vec4 smpBytesIndex(sampler2D tex,vec2 q,vec4 r){vec2 k=fract(q);vec2 base=floor(
 vec4 smpBytes(sampler2D tex,vec2 p,vec4 r){vec2 q=p-r.xy-.5;vec2 k=fract(q);vec2 base=floor(q)+r.xy+.5;return mix(mix(roundEven(at(tex,base,r)*255.),roundEven(at(tex,base+vec2(1,0),r)*255.),k.x),mix(roundEven(at(tex,base+vec2(0,1),r)*255.),roundEven(at(tex,base+vec2(1,1),r)*255.),k.x),k.y);}
 float lum(vec3 c){return dot(c,vec3(.3,.59,.11));}
 float sat(vec3 c){return max(max(c.r,c.g),c.b)-min(min(c.r,c.g),c.b);}
-vec3 setLum(vec3 c,float l){c+=l-lum(c);float n=min(min(c.r,c.g),c.b),x=max(max(c.r,c.g),c.b),ll=lum(c);if(n<0.)c=ll+(c-ll)*ll/max(ll-n,1e-10);if(x>1.)c=ll+(c-ll)*(1.-ll)/max(x-ll,1e-10);return c;}
+vec3 setLum(vec3 c,float l,float minBound,float maxBound){c+=l-lum(c);float ll=lum(c),lo=min(minBound,ll),hi=max(maxBound,ll),n=min(min(c.r,c.g),c.b),x=max(max(c.r,c.g),c.b);if(n<lo)c=ll+(c-ll)*(ll-lo)/max(ll-n,1e-10);if(x>hi)c=ll+(c-ll)*(hi-ll)/max(x-ll,1e-10);return c;}
 vec3 setSat(vec3 c,float s){float lo=min(min(c.r,c.g),c.b),hi=max(max(c.r,c.g),c.b);return hi>lo?(c-lo)*s/(hi-lo):vec3(0);}
 vec4 blendRN(vec4 b,vec4 s,int mode);float addRN(float a,float b);vec4 addRN4(vec4 a,vec4 b);vec4 mulRN4(vec4 a,vec4 b);
-float channel(float b,float s,int mode){if(mode==1)return b*s;if(mode==2)return b+s-b*s;if(mode==3)return b<=.5?2.*b*s:1.-2.*(1.-b)*(1.-s);if(mode==4)return min(b,s);if(mode==5)return max(b,s);if(mode==6)return b<=0.?0.:s>=1.?1.:min(1.,b/(1.-s));if(mode==7)return b>=1.?1.:s<=0.?0.:1.-min(1.,(1.-b)/s);if(mode==8)return s<=.5?2.*b*s:1.-2.*(1.-b)*(1.-s);if(mode==9){float d=b<=.25?((16.*b-12.)*b+4.)*b:sqrt(b);return s<=.5?b-(1.-2.*s)*b*(1.-b):b+(2.*s-1.)*(d-b);}if(mode==10)return abs(b-s);if(mode==11)return b+s-2.*b*s;if(mode==16)return max(0.,b+s-1.);if(mode==17)return min(1.,b+s);return s;}
+float channel(float b,float s,int mode){if(mode==1)return b*s;if(mode==2)return b+s-b*s;if(mode==3)return b<=.5?2.*b*s:1.-2.*(1.-b)*(1.-s);if(mode==4)return min(b,s);if(mode==5)return max(b,s);if(mode==6)return b<=0.?b:s>=1.?max(b,s):b>1.?b/(1.-s):min(1.,b/(1.-s));if(mode==7)return b>=1.?b:s<=0.?min(b,0.):b<0.?1.-min(1.-b,(1.-b)/s):1.-min(1.,(1.-b)/s);if(mode==8)return s<=.5?2.*b*s:1.-2.*(1.-b)*(1.-s);if(mode==9){if(b<=0.||b>=1.)return b;float d=b<=.25?((16.*b-12.)*b+4.)*b:sqrt(b);return s<=.5?b-(1.-2.*s)*b*(1.-b):b+(2.*s-1.)*(d-b);}if(mode==10)return abs(b-s);if(mode==11)return b+s-2.*b*s;if(mode==16)return max(min(min(b,s),0.),b+s-1.);if(mode==17)return b>1.||s>1.?b+s:min(1.,b+s);return s;}
 // Match the correctly rounded binary32 coordinate division in WGSL.
 uvec2 wideMultiply(uint a,uint b){uint a0=a&65535u,a1=a>>16u,b0=b&65535u,b1=b>>16u,p0=a0*b0,p1=a1*b0,p2=a0*b1,carry=(p0>>16u)+(p1&65535u)+(p2&65535u);return uvec2((p0&65535u)|(carry<<16u),a1*b1+(p1>>16u)+(p2>>16u)+(carry>>16u));}
 uvec2 add64(uvec2 a,uvec2 b){uint lo=a.x+b.x;return uvec2(lo,a.y+b.y+uint(lo<a.x));}
@@ -124,11 +124,12 @@ vec3 setSatRN(vec3 c,float amount){
  }
  return result;
 }
-vec3 setLumRN(vec3 initialColor,float desiredLum){
+vec3 setLumRN(vec3 initialColor,float desiredLum,float minBound,float maxBound){
  float shift=addRN(desiredLum,-lumRN(initialColor));vec3 c=vec3(addRN(initialColor.x,shift),addRN(initialColor.y,shift),addRN(initialColor.z,shift));
- float l=lumRN(c);float low=min(min(c.x,c.y),c.z);float high=max(max(c.x,c.y),c.z);
- if(low<0.){for(uint i=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),l),max(addRN(l,-low),1e-10)));}}
- if(high>1.){for(uint i=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),addRN(1.,-l)),max(addRN(high,-l),1e-10)));}}
+ float l=lumRN(c);float lo=min(minBound,l);float hi=max(maxBound,l);
+ float low=min(min(c.x,c.y),c.z);float high=max(max(c.x,c.y),c.z);
+ if(low<lo){float spanLow=addRN(l,-lo);for(uint i=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),spanLow),max(addRN(l,-low),1e-10)));}}
+ if(high>hi){float spanHigh=addRN(hi,-l);for(uint i=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),spanHigh),max(addRN(high,-l),1e-10)));}}
  return c;
 }
 float maskLumRN(vec3 c){return clamp(addRN(addRN(mulRN(c.x,0.2126),mulRN(c.y,0.7152)),mulRN(c.z,0.0722)),0.,1.);}
@@ -137,22 +138,24 @@ float channelRN(float b,float s,int mode){
  if(mode==1)return mulRN(b,s);if(mode==2)return addRN(addRN(b,s),-mulRN(b,s));
  if(mode==3||mode==8){if((mode==8?s:b)<=.5)return mulRN(mulRN(2.,b),s);return addRN(1.,-mulRN(mulRN(2.,addRN(1.,-b)),addRN(1.,-s)));}
  if(mode==4)return min(b,s);if(mode==5)return max(b,s);
- if(mode==6){if(b<=0.)return 0.;if(s>=1.)return 1.;return min(1.,divideRN(b,addRN(1.,-s)));}
- if(mode==7){if(b>=1.)return 1.;if(s<=0.)return 0.;return addRN(1.,-min(1.,divideRN(addRN(1.,-b),s)));}
- if(mode==9){if(s<=.5)return addRN(b,-mulRN(mulRN(addRN(1.,-mulRN(2.,s)),b),addRN(1.,-b)));
+ if(mode==6){if(b<=0.)return b;if(s>=1.)return max(b,s);if(b>1.)return divideRN(b,addRN(1.,-s));return min(1.,divideRN(b,addRN(1.,-s)));}
+ if(mode==7){if(b>=1.)return b;if(s<=0.)return min(b,0.);if(b<0.)return addRN(1.,-min(addRN(1.,-b),divideRN(addRN(1.,-b),s)));return addRN(1.,-min(1.,divideRN(addRN(1.,-b),s)));}
+ if(mode==9){if(b<=0.||b>=1.)return b;if(s<=.5)return addRN(b,-mulRN(mulRN(addRN(1.,-mulRN(2.,s)),b),addRN(1.,-b)));
   float d=b<=.25?mulRN(addRN(mulRN(addRN(mulRN(16.,b),-12.),b),4.),b):sqrtRN(b);
   return addRN(b,mulRN(addRN(mulRN(2.,s),-1.),addRN(d,-b)));}
- if(mode==16)return max(0.,addRN(addRN(b,s),-1.));if(mode==17)return min(1.,addRN(b,s));
+ if(mode==16)return max(min(min(b,s),0.),addRN(addRN(b,s),-1.));if(mode==17)return b>1.||s>1.?addRN(b,s):min(1.,addRN(b,s));
  if(mode==10)return abs(addRN(b,-s));if(mode==11)return addRN(addRN(b,s),-mulRN(mulRN(2.,b),s));return s;
 }
 // BEGIN GENERATED BLEND COMPOSITE
 vec4 blendRN(vec4 b,vec4 s,int mode){
  vec3 cb=straightRN(b);vec3 cs=straightRN(s);
  vec3 components=vec3(channelRN(cb.x,cs.x,mode),channelRN(cb.y,cs.y,mode),channelRN(cb.z,cs.z,mode));
- if(mode==12){components=setLumRN(setSatRN(cs,satRN(cb)),lumRN(cb));}
- if(mode==13){components=setLumRN(setSatRN(cb,satRN(cs)),lumRN(cb));}
- if(mode==14){components=setLumRN(cs,lumRN(cb));}
- if(mode==15){components=setLumRN(cb,lumRN(cs));}
+ float minBound=min(0.,min(min(min(cb.x,cb.y),cb.z),min(min(cs.x,cs.y),cs.z)));
+ float maxBound=max(1.,max(max(max(cb.x,cb.y),cb.z),max(max(cs.x,cs.y),cs.z)));
+ if(mode==12){components=setLumRN(setSatRN(cs,satRN(cb)),lumRN(cb),minBound,maxBound);}
+ if(mode==13){components=setLumRN(setSatRN(cb,satRN(cs)),lumRN(cb),minBound,maxBound);}
+ if(mode==14){components=setLumRN(cs,lumRN(cb),minBound,maxBound);}
+ if(mode==15){components=setLumRN(cb,lumRN(cs),minBound,maxBound);}
  vec4 m=vec4(components,0.);
  vec4 left=mulRN4(s,vec4(addRN(1.,-b.a)));vec4 middle=mulRN4(m,vec4(mulRN(s.a,b.a)));
  vec4 right=mulRN4(b,vec4(addRN(1.,-s.a)));vec4 rgb=addRN4(addRN4(left,middle),right);
@@ -251,7 +254,7 @@ vec4 sketchGradientOver(vec4 b,vec4 s){
  uvec4 src=uvec4(roundEven(clamp(s,vec4(0.),vec4(1.))*255.));
  return vec4(src+(dst*(255u-src.a)+uvec4(127u))/255u)/255.;
 }
-vec4 over(vec4 b,vec4 s,int mode){if(mode==19)return sketchGradientOver(b,s);if(mode==18)return min(vec4(1.),addRN4(b,s));if(s.a<=0.)return b;if(b.a<=0.)return s;if(mode==0){if(u[60].x>.5)return addRN4(s,mulRN4(b,vec4(addRN(1.,-s.a))));return s+b*(1.-s.a);}if(u[60].x>.5)return blendRN(b,s,mode);vec3 cb=b.rgb/b.a,cs=s.rgb/s.a,m=vec3(channel(cb.r,cs.r,mode),channel(cb.g,cs.g,mode),channel(cb.b,cs.b,mode));if(mode==12)m=setLum(setSat(cs,sat(cb)),lum(cb));if(mode==13)m=setLum(setSat(cb,sat(cs)),lum(cb));if(mode==14)m=setLum(cs,lum(cb));if(mode==15)m=setLum(cb,lum(cs));return vec4(s.rgb*(1.-b.a)+s.a*b.a*m+b.rgb*(1.-s.a),s.a+b.a*(1.-s.a));}
+vec4 over(vec4 b,vec4 s,int mode){if(mode==19)return sketchGradientOver(b,s);if(mode==18){vec4 sum=addRN4(b,s);return vec4(b.x>1.||s.x>1.?sum.x:min(1.,sum.x),b.y>1.||s.y>1.?sum.y:min(1.,sum.y),b.z>1.||s.z>1.?sum.z:min(1.,sum.z),min(1.,sum.w));}if(s.a<=0.)return b;if(b.a<=0.)return s;if(mode==0){if(u[60].x>.5)return addRN4(s,mulRN4(b,vec4(addRN(1.,-s.a))));return s+b*(1.-s.a);}if(u[60].x>.5)return blendRN(b,s,mode);vec3 cb=b.rgb/b.a,cs=s.rgb/s.a,m=vec3(channel(cb.r,cs.r,mode),channel(cb.g,cs.g,mode),channel(cb.b,cs.b,mode));float lo=min(0.,min(min(min(cb.r,cb.g),cb.b),min(min(cs.r,cs.g),cs.b))),hi=max(1.,max(max(max(cb.r,cb.g),cb.b),max(max(cs.r,cs.g),cs.b)));if(mode==12)m=setLum(setSat(cs,sat(cb)),lum(cb),lo,hi);if(mode==13)m=setLum(setSat(cb,sat(cs)),lum(cb),lo,hi);if(mode==14)m=setLum(cs,lum(cb),lo,hi);if(mode==15)m=setLum(cb,lum(cs),lo,hi);return vec4(s.rgb*(1.-b.a)+s.a*b.a*m+b.rgb*(1.-s.a),s.a+b.a*(1.-s.a));}
 float noise(ivec2 p,uint seed){uint h=uint(p.x)*0x9e3779b1u^uint(p.y)*0x85ebca77u^seed;h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;return divideRN(float(h&0x00ffffffu),16777215.);}
 vec2 local(vec2 p){return vec2(u[5].x*p.x+u[5].z*p.y+u[6].x,u[5].y*p.x+u[5].w*p.y+u[6].y);}
 vec2 halfScaleTexel(vec2 localPx){

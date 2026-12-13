@@ -568,13 +568,13 @@ export function useUtilityTools(
               onPointerDown={(e) => {
                 e.stopPropagation()
                 if (!commitPendingEdits(editor)) return
-                runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
+                runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined }), true)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.stopPropagation()
                   if (!commitPendingEdits(editor)) return
-                  runUtilityAction(editor, CanvasAction.review, ActionSource.keyboard, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
+                  runUtilityAction(editor, CanvasAction.review, ActionSource.keyboard, () => editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined }), true)
                 }
               }}
             >

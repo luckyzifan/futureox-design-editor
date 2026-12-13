@@ -1847,6 +1847,27 @@ impl Engine {
                 damage.rects = None;
             }
         }
+        if !damage.full
+            && (crate::spatial::has_spatial(source) || crate::spatial::has_spatial(next))
+        {
+            let spatial_touched = !patch.fields.is_empty()
+                || patch.nodes.iter().any(|(id, node)| {
+                    node.as_ref().is_some_and(|n| n.spatial.is_some())
+                        || source.nodes.get(id).is_some_and(|n| n.spatial.is_some())
+                        || self.render_index.as_ref().is_some_and(|index| {
+                            index.parents.ancestors(id).any(|anc| {
+                                source.nodes.get(anc).is_some_and(|n| n.spatial.is_some())
+                                    || next.nodes.get(anc).is_some_and(|n| n.spatial.is_some())
+                            })
+                        })
+                });
+            if spatial_touched {
+                damage.full = true;
+                damage.reason = Some("spatial-3d");
+                damage.bounds = None;
+                damage.rects = None;
+            }
+        }
         if translation
             && !in_sketch_mask_chain
             && !damage.full

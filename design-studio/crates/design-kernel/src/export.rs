@@ -228,19 +228,15 @@ fn transcode_png_depth(bytes: &[u8], depth: u8) -> Result<Vec<u8>, String> {
     let height = info.height;
     let mut converted = Vec::with_capacity(info.width as usize * if wide { 8 } else { 4 });
     info.bit_depth = target_depth;
-    // Setting `srgb` makes the encoder drop a companion ICC profile. Keep the
-    // profile and write the one-byte sRGB chunk after the header instead.
-    let srgb = info.srgb.take();
+    // PNG 3rd ed §11.3.3.5: sRGB and iCCP are mutually exclusive.
+    if info.srgb.is_some() {
+        info.icc_profile = None;
+    }
     let cicp = info.coding_independent_code_points.take();
     let mut output = Vec::new();
     let mut encoder = png::Encoder::with_info(&mut output, info).map_err(|e| e.to_string())?;
     encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    if let Some(intent) = srgb {
-        writer
-            .write_chunk(png::chunk::ChunkType(*b"sRGB"), &[intent as u8])
-            .map_err(|e| e.to_string())?;
-    }
     if let Some(tag) = cicp {
         writer
             .write_chunk(
@@ -281,7 +277,7 @@ fn transcode_png_depth(bytes: &[u8], depth: u8) -> Result<Vec<u8>, String> {
 
 impl Engine {
     /// Shared wire entry point for the browser and native preparation worker.
-    pub(crate) fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
+    pub fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
         let request: ImageRegion = serde_json::from_str(request).map_err(|e| e.to_string())?;
         if request.bit_depth.is_some_and(|depth| depth != 8 && depth != 16) {
             return Err("PNG color depth must be 8 or 16".into());
@@ -1741,17 +1737,16 @@ fn begin_tagged_png_with_depth<'a>(
     info.color_type = png::ColorType::Rgba;
     info.bit_depth = bit_depth;
     info.pixel_dims = pixel_dims;
-    // The png encoder drops an ICC profile when `info.srgb` is set. Write the
-    // sRGB chunk after the header so the profile is kept as well. Display P3
-    // omits that chunk; cICP plus the P3 profile are the tag.
-    let (cicp, srgb_chunk) = match space {
+    // PNG 3rd ed §11.3.3.5: sRGB and iCCP chunks are mutually exclusive.
+    // Encoded sRGB writes only the sRGB chunk; Display P3 writes iCCP + cICP.
+    let cicp = match space {
         ColorSpace::Srgb => {
-            info.icc_profile = Some(std::borrow::Cow::Owned(srgb_icc_profile()?));
-            (None, true)
+            info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
+            None
         }
         ColorSpace::DisplayP3 => {
             info.icc_profile = Some(std::borrow::Cow::Owned(display_p3_icc_profile()?));
-            (Some([12_u8, 13, 0, 1]), false)
+            Some([12_u8, 13, 0, 1])
         }
         _ => return Err("8-bit export tags sRGB or Display P3".into()),
     };
@@ -1765,11 +1760,6 @@ fn begin_tagged_png_with_depth<'a>(
         encoder.set_compression(png::Compression::Fast);
     }
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    if srgb_chunk {
-        writer
-            .write_chunk(png::chunk::ChunkType(*b"sRGB"), &[0])
-            .map_err(|e| e.to_string())?;
-    }
     if let Some(codes) = cicp {
         writer
             .write_chunk(png::chunk::ChunkType(*b"cICP"), &codes)
@@ -1964,21 +1954,22 @@ pub(crate) fn encode_color_png_with_density(
     info.color_type = png::ColorType::Rgba;
     info.bit_depth = png::BitDepth::Sixteen;
     info.pixel_dims = pixel_dims;
-    // Keep ordinary ICC-aware viewers color-correct for SDR/wide-gamut exports.
-    // HDR is described by cICP; a relative SDR ICC would misstate luminance.
+    // Keep ordinary ICC-aware viewers color-correct for non-sRGB SDR/wide-gamut
+    // exports while obeying PNG 3rd ed §11.3.3.5 (sRGB and iCCP are mutually
+    // exclusive). HDR is described by cICP; a relative SDR ICC would misstate
+    // luminance.
     let profile = match output.space {
-        ColorSpace::Srgb | ColorSpace::LinearSrgb => Some(moxcms::ColorProfile::new_srgb()),
+        ColorSpace::Srgb => {
+            info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
+            None
+        }
+        ColorSpace::LinearSrgb => Some(moxcms::ColorProfile::new_srgb()),
         ColorSpace::DisplayP3 | ColorSpace::LinearP3 => Some(display_p3_profile()),
         ColorSpace::Rec2020 | ColorSpace::LinearRec2020 => Some(moxcms::ColorProfile::new_bt2020()),
         ColorSpace::A98 => Some(moxcms::ColorProfile::new_adobe_rgb()),
         ColorSpace::ProPhoto => Some(moxcms::ColorProfile::new_pro_photo_rgb()),
         _ => None,
     };
-    // The one-byte sRGB chunk is only true for encoded sRGB. Linear sRGB and
-    // wide-gamut outputs keep cICP plus a matching ICC profile instead.
-    if output.space == ColorSpace::Srgb {
-        info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
-    }
     if let Some(mut profile) = profile {
         if matches!(
             output.space,
@@ -3097,7 +3088,7 @@ mod tests {
         let rgba: Vec<u8> = (0..=255_u8).flat_map(|v| [v, 255 - v, v, 255]).collect();
         let bytes = encode_rgba(256, 1, &rgba).unwrap();
         assert!(bytes.windows(4).any(|s| s == b"sRGB"));
-        assert!(bytes.windows(4).any(|s| s == b"iCCP"));
+        assert!(!bytes.windows(4).any(|s| s == b"iCCP"));
         assert!(
             bytes
                 .windows(8)
@@ -3219,7 +3210,7 @@ mod tests {
             })
             .unwrap();
         assert!(srgb.windows(4).any(|window| window == b"sRGB"));
-        assert!(srgb.windows(4).any(|window| window == b"iCCP"));
+        assert!(!srgb.windows(4).any(|window| window == b"iCCP"));
         assert!(p3.windows(4).any(|window| window == b"cICP"));
         assert!(p3.windows(4).any(|window| window == b"iCCP"));
         assert!(
@@ -3384,7 +3375,7 @@ mod tests {
             let png = clipped.render_region_png(&request).unwrap();
             let without_clip = open.render_region_png(&request).unwrap();
             assert!(png.windows(4).any(|window| window == b"sRGB"));
-            assert!(png.windows(4).any(|window| window == b"iCCP"));
+            assert!(!png.windows(4).any(|window| window == b"iCCP"));
             let png_pixels = decode(&png);
             assert_ne!(
                 png_pixels,

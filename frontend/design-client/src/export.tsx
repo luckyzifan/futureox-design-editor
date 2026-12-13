@@ -681,6 +681,7 @@ export type ExportSession = {
     colorOutput?: import('./color').ColorOutput,
     target?: ExportTarget,
     quality?: number,
+    pngDepth?: 8 | 16,
   ) => Promise<ExportImageAsset>
   exportPdfVector: (
     pageId: string,
@@ -853,6 +854,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       && layer.fills.some(paint => paint.visible)
     const fitTrimmed = omittedFrameFill ? undefined : target.fitTrimmed
     const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground
+    const requestedDepth = pngDepth ?? colorOutput?.bitDepth
+    const wireColorOutput = colorOutput ? { space: colorOutput.space, toneMap: colorOutput.toneMap } : undefined
     const client = ensureKernel()
     const assets: RasterExportAsset[] = []
     for (const [index, scale] of scales.entries()) {
@@ -869,12 +872,12 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
             ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
             ...(includePageBackground ? { includePageBackground: true } : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
-            ...(isPng && pngDepth ? { bitDepth: pngDepth } : {}),
+            ...(isPng && requestedDepth ? { bitDepth: requestedDepth } : {}),
           },
           transparent: !includePageBackground,
           grid: false,
           rasterProfile: targetProfile ?? spatialProfile,
-          colorOutput,
+          colorOutput: wireColorOutput,
           ...(format === 'png' ? {} : { exportFormat: format }),
           ...(format === 'jpeg' && typeof quality === 'number' && quality < 100
             ? { exportQuality: Math.max(1, Math.min(100, Math.round(quality))) }
@@ -974,6 +977,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     colorOutput,
     target = { kind: 'page' },
     quality,
+    pngDepth,
   ) => {
     if (!['png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
@@ -983,7 +987,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       return runPdfVector(pageId, target)
     }
     if (format !== 'svg')
-      return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, undefined, quality))[0]
+      return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, pngDepth, quality))[0]
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 SVG 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG')
     const { authored } = await ensurePrepared()
@@ -1040,10 +1044,11 @@ export async function exportImage(
   signal?: AbortSignal,
   target: ExportTarget = { kind: 'page' },
   quality?: number,
+  pngDepth?: 8 | 16,
 ): Promise<ExportImageAsset> {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportImage(pageId, format, scale, colorOutput, target, quality)
+    return await session.exportImage(pageId, format, scale, colorOutput, target, quality, pngDepth)
   } finally {
     session.dispose()
   }

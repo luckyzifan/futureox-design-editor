@@ -624,13 +624,13 @@ test('native modified clipboard shortcuts retain their meaning before menu dispa
   state.startupStopCalls = state.stopCalls
   state.stopCalls = 0
   state.sent=[]
-  for(const [key,extra,command] of [['c',{},'copy'],['v',{shift:true,alt:true,code:'KeyV'},'paste-to-replace']]){
+  for(const [key,extra,command] of [['c',{},'copy'],['r',{shift:true,code:'KeyR'},'paste-to-replace']]){
    let prevented=false
    state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift:false,...extra})
    assert.equal(prevented,true);assert.deepEqual(state.sent.at(-1),['design-desktop:command',command])
   }
   state.sent=[]
-  state.window.webContents.emit('before-input-event',{preventDefault(){assert.fail('Figma Shift+Command+R is not Paste to Replace')}},{type:'keyDown',key:'r',meta:true,control:false,alt:false,shift:true})
+  state.window.webContents.emit('before-input-event',{preventDefault(){assert.fail('Figma Alt+Shift+Command+V is no longer Paste to Replace')}},{type:'keyDown',key:'v',code:'KeyV',meta:true,control:false,alt:true,shift:true})
   assert.deepEqual(state.sent,[])
  }finally{await state.dispose()}
 })
@@ -1782,17 +1782,15 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.equal(state.sent.length, 1)
       assert.equal(prevented, 2)
       emit({ alt: true })
-      if (platform === 'darwin') {
-        assert.deepEqual(state.sent.at(-1), ['design-desktop:command', 'paste-to-replace'])
-        assert.equal(prevented, 3)
-      } else {
-        assert.equal(state.sent.length, 1)
-        assert.equal(prevented, 2)
-      }
+      assert.equal(state.sent.length, 1)
+      assert.equal(prevented, 2)
+      emit({ key: 'r', code: 'KeyR' })
+      assert.deepEqual(state.sent.at(-1), ['design-desktop:command', 'paste-to-replace'])
+      assert.equal(prevented, 3)
       emit({})
       assert.equal(state.sent.at(-1)[1], 'paste-over-selection')
       assert.equal(state.ignoreMenuShortcuts, false)
-      assert.equal(prevented, platform === 'darwin' ? 4 : 3)
+      assert.equal(prevented, 4)
     } finally { await state.dispose() }
   })
 }

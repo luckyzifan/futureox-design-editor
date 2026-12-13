@@ -1,11 +1,11 @@
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
-import type { DesignSystem } from '../../design-system'
-import { apply, bounds, multiply, translate, worldMatrix } from '../../geometry'
+import { emptySystem, type DesignSystem } from '../../design-system'
+import { allParents, apply, bounds, multiply, translate, worldMatrix } from '../../geometry'
 import type { Editor } from '../../engine'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke,
+  defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid,
   type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
@@ -1935,6 +1935,99 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (op === 'pluginDataKeys') return pluginDataKeys(stored, scope, id, pluginId)
         if (op === 'sharedPluginDataGet') return sharedPluginDataGet(stored, scope, id, body.namespace, body.key)
         return sharedPluginDataKeys(stored, scope, id, body.namespace)
+      }
+      if (op === 'annotationsRead') {
+        flush()
+        const id = shortText(body.id, 'id', 80)
+        assertDataTarget('node', id)
+        return (editor.authoredDocument.reviews ?? [])
+          .filter(r => r.kind === 'annotation' && r.nodeId === id)
+          .map(r => {
+            const label = r.messages.map(m => m.text).join('\n\n')
+            return {
+              label,
+              labelMarkdown: label,
+              ...(r.category ? { categoryId: r.category.id } : {}),
+              properties: (r.properties ?? []).map(type => ({ type })),
+            }
+          })
+      }
+      if (op === 'annotationsWrite') {
+        requireDesignWrite()
+        flush()
+        const id = shortText(body.id, 'id', 80)
+        assertDataTarget('node', id)
+        if (!Array.isArray(body.annotations) || body.annotations.length > 100)
+          throw new PluginApiError('invalid_value', 'annotations must be an array of at most 100 items')
+        const doc = editor.authoredDocument
+        const parentMap = allParents(doc)
+        let pageId: string | undefined = parentMap.get(id)
+        while (pageId && doc.nodes[pageId]) pageId = parentMap.get(pageId)
+        if (!pageId || !doc.pages.some(p => p.id === pageId)) pageId = editor.state.page
+        const categories = new Map((doc.designSystem?.annotationCategories ?? []).map(c => [c.id, c]))
+        const created = body.annotations.map((item: any) => {
+          if (!item || typeof item !== 'object') throw new PluginApiError('invalid_value', 'annotation must be an object')
+          const raw = typeof item.labelMarkdown === 'string' && item.labelMarkdown.trim()
+            ? item.labelMarkdown
+            : typeof item.label === 'string' ? item.label : ''
+          const text = raw.trim()
+          if (!text || text.length > 10000) throw new PluginApiError('invalid_value', 'annotation label is required')
+          const category = typeof item.categoryId === 'string' ? categories.get(item.categoryId) : undefined
+          const properties = Array.isArray(item.properties)
+            ? item.properties
+                .map((p: any) => typeof p === 'string' ? p.trim() : typeof p?.type === 'string' ? p.type.trim() : '')
+                .filter((p: string) => p.length > 0 && p.length <= 128)
+                .slice(0, 64)
+            : []
+          return {
+            id: uid(),
+            pageId: pageId!,
+            nodeId: id,
+            position: { x: 0, y: 0 },
+            kind: 'annotation' as const,
+            resolved: false,
+            messages: [{ id: uid(), author: 'Plugin', text, createdAt: Date.now() }],
+            ...(category ? { category } : {}),
+            ...(properties.length ? { properties } : {}),
+          }
+        })
+        const result = editor.change('插件更新标注', draft => {
+          if (created.length && draft.schemaVersion < 10) draft.schemaVersion = 10
+          const kept = (draft.reviews ?? []).filter(r => !(r.kind === 'annotation' && r.nodeId === id))
+          draft.reviews = [...kept, ...created]
+        })
+        if (result.status === 'rejected') throw new PluginApiError('invalid_value', 'Failed to update annotations')
+        return null
+      }
+      if (op === 'annotationCategoriesGet') {
+        flush()
+        return (editor.authoredDocument.designSystem?.annotationCategories ?? []).map(c => ({ ...c, isPreset: false }))
+      }
+      if (op === 'annotationCategoryGet') {
+        flush()
+        const id = shortText(body.id, 'id', 128)
+        const found = (editor.authoredDocument.designSystem?.annotationCategories ?? []).find(c => c.id === id)
+        return found ? { ...found, isPreset: false } : null
+      }
+      if (op === 'annotationCategoryAdd') {
+        requireDesignWrite()
+        flush()
+        const input = body.category as { label?: unknown; color?: unknown } | undefined
+        if (!input || typeof input !== 'object') throw new PluginApiError('invalid_value', 'annotation category must be an object')
+        const label = typeof input.label === 'string' ? input.label.trim() : ''
+        const color = typeof input.color === 'string' ? input.color.trim() : ''
+        if (!label || label.length > 200 || !color || color.length > 64)
+          throw new PluginApiError('invalid_value', 'annotation category requires valid label and color')
+        const created = { id: uid(), label, color }
+        const result = editor.change('添加标注分类', draft => {
+          if (draft.schemaVersion < 10) draft.schemaVersion = 10
+          draft.designSystem ??= emptySystem()
+          const list = draft.designSystem.annotationCategories ??= []
+          if (list.length >= 200) throw new Error('Too many annotation categories')
+          list.push(created)
+        })
+        if (result.status === 'rejected') throw new PluginApiError('invalid_value', 'Failed to add annotation category')
+        return { ...created, isPreset: false }
       }
       if (op === 'relaunchDataGet' || op === 'relaunchDataSet') {
         const scope = dataScope(body.scope)

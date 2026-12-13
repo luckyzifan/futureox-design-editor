@@ -38,8 +38,8 @@ import {
   defaultMotionFps,
   encodeDesktopFrames,
   motionClipExportDurationMs,
+  motionClipExportPlan,
   motionFileName,
-  motionPreviewTimes,
   MOTION_VIDEO_FPS_OPTIONS,
   useVideoEncodeAvailable,
 } from './motion-video'
@@ -595,9 +595,9 @@ export function AnimationPreview({
         height: Math.max(64, size.height - (size.height % 2)),
       }
       const exportView = fitBounds(bounds, exportSize, { padding: 24, maxZoom: 4 })
-      const times = motionPreviewTimes(exportDurationMs, videoFps)
+      const plan = motionClipExportPlan(clip, videoFps)
       const frames: Uint8Array[] = []
-      for (const timeMs of times) {
+      for (const timeMs of plan.times) {
         if (exportClient.current !== client) return
         const frame = await client.render(document, {
           ...exportSize,
@@ -611,9 +611,9 @@ export function AnimationPreview({
         frames.push(frame.bytes)
       }
       if (exportClient.current !== client) return
-      const audio = await mixMotionAudio(clip, (frames.length * 1000) / videoFps)
+      const audio = await mixMotionAudio(clip, plan.durationMs)
       if (exportClient.current !== client) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: videoFps, frames, ...(audio ? { audio } : {}) })
+      const encoded = await encodeDesktopFrames(bridge, { format, fps: plan.fps, frames, ...(audio ? { audio } : {}) })
       if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime })),

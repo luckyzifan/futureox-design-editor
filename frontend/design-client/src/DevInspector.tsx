@@ -1,18 +1,33 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
 import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
-import type { DesignDocument, DesignNode } from './model'
+import { allParents, type ParentMap } from './geometry'
+import { uid, type DesignDocument, type DesignNode, type LocalReview } from './model'
+import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
+import { propertyUnits } from './property-units'
+import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
 
-function BoxModel({ node, locale }: { node: DesignNode; locale: string }) {
-  const box = devBoxModel(node)
+export { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES }
+
+function BoxModel({ document, node, parents, locale, unit }: {
+  document: DesignDocument; node: DesignNode; parents: ParentMap; locale: string; unit: DevUnit
+}) {
+  const box = devBoxModel(node, document, parents)
   const en = locale === 'en'
-  const format = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 3 })
-  return <div className="dev-box-model" data-testid="dev-box-model" data-width={box.width} data-height={box.height}
-    data-padding={box.padding.join(',')} data-border={box.border} data-gap={box.gap ?? ''}>
+  const conv = (px: number) => convertDevLength(px, unit)
+  const format = (px: number) => conv(px).toLocaleString(locale, { maximumFractionDigits: 3 })
+  const scaledWidth = conv(box.width)
+  const scaledHeight = conv(box.height)
+  const scaledPadding = box.padding.map(conv)
+  const scaledBorder = conv(box.border)
+  const scaledGap = box.gap === null ? '' : conv(box.gap)
+  return <div className="dev-box-model" data-testid="dev-box-model" data-unit={unit}
+    data-width={scaledWidth} data-height={scaledHeight}
+    data-padding={scaledPadding.join(',')} data-border={scaledBorder} data-gap={scaledGap}>
     <div className="dev-box-caption">{en ? 'Border' : '描边'} {format(box.border)}</div>
     <div className="dev-box-pad" data-edge="top">{format(box.padding[0])}</div>
     <div className="dev-box-middle">
@@ -25,6 +40,179 @@ function BoxModel({ node, locale }: { node: DesignNode; locale: string }) {
   </div>
 }
 
+function pinnedPropertySummary(document: DesignDocument, node: DesignNode | undefined, prop: string, unit: DevUnit, locale: string, parents: ParentMap): string {
+  if (!node) return prop
+  const units = propertyUnits(document, node.id, parents)
+  const fmt = (px: number) => `${convertDevLength(px, unit).toLocaleString(locale, { maximumFractionDigits: 3 })}${unit}`
+  switch (prop) {
+    case 'width': return `width: ${fmt(node.width * units.x)}`
+    case 'height': return `height: ${fmt(node.height * units.y)}`
+    case 'fontSize': return node.kind === 'text' ? `fontSize: ${fmt(node.fontSize * units.style)}` : prop
+    case 'opacity': return `opacity: ${Math.round(node.opacity * 100)}%`
+    case 'cornerRadius': return `cornerRadius: ${fmt((node.radii?.[0] ?? 0) * units.style)}`
+    case 'gap': return node.layout ? `gap: ${fmt(node.layout.gap * (node.layout.mode === 'horizontal' ? units.x : units.y))}` : prop
+    case 'fills': {
+      const solid = node.fills.find(f => f.visible && f.kind === 'solid')
+      return solid?.color ? `fills: ${solid.color}` : prop
+    }
+    case 'strokes': {
+      const s = node.strokes.find(st => st.visible && st.paint.visible)
+      return s ? `strokes: ${fmt(s.width * units.style)}` : prop
+    }
+    default: return prop
+  }
+}
+
+function DevAnnotationsSection({ editor, document, page, selection, locale, unit, parents }: {
+  editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string; unit: DevUnit; parents: ParentMap
+}) {
+  const en = locale === 'en'
+  const [draftText, setDraftText] = useState('')
+  const [categoryId, setCategoryId] = useState('')
+  const [pinnedProps, setPinnedProps] = useState<string[]>([])
+  const [replyTarget, setReplyTarget] = useState<string | null>(null)
+  const [replyText, setReplyText] = useState('')
+  const categories = useMemo(() => {
+    const custom = document.designSystem?.annotationCategories ?? []
+    const seen = new Set(custom.map(c => c.id))
+    return [...custom, ...DEFAULT_ANNOTATION_CATEGORIES.filter(c => !seen.has(c.id))]
+  }, [document.designSystem?.annotationCategories])
+
+  const selectedSet = useMemo(() => new Set(selection), [selection])
+  const annotations: LocalReview[] = useMemo(() => {
+    const pageAnnotations = (document.reviews ?? []).filter(r => r.pageId === page && r.kind === 'annotation')
+    if (selectedSet.size > 0) return pageAnnotations.filter(r => r.nodeId && selectedSet.has(r.nodeId))
+    return pageAnnotations
+  }, [document.reviews, page, selectedSet])
+
+  const targetNodeId = selection.find(id => !!document.nodes[id])
+
+  const addAnnotation = () => {
+    const trimmed = draftText.trim()
+    if (!trimmed || trimmed.length > 10000) return
+    const category = categories.find(c => c.id === categoryId)
+    const properties = pinnedProps.slice(0, 64)
+    const result = editor.change('添加标注', doc => {
+      if (doc.schemaVersion < 10) doc.schemaVersion = 10
+      ;(doc.reviews ??= []).push({
+        id: uid(),
+        pageId: page,
+        nodeId: targetNodeId,
+        position: { x: 0, y: 0 },
+        kind: 'annotation',
+        resolved: false,
+        messages: [{ id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now() }],
+        ...(category ? { category } : {}),
+        ...(properties.length ? { properties } : {}),
+      })
+    })
+    if (result.status !== 'rejected') {
+      setDraftText('')
+      setPinnedProps([])
+    }
+  }
+
+  const submitReply = (reviewId: string) => {
+    const trimmed = replyText.trim()
+    if (!trimmed || trimmed.length > 10000) return
+    const result = editor.change('回复标注', doc => {
+      doc.reviews?.find(r => r.id === reviewId)?.messages.push({
+        id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now(),
+      })
+    })
+    if (result.status !== 'rejected') {
+      setReplyText('')
+      setReplyTarget(null)
+    }
+  }
+
+  return <section aria-label={en ? 'Annotations' : '标注'} data-testid="dev-annotations" className="dev-annotations">
+    <h3>{en ? 'Annotations' : '标注'}</h3>
+    {annotations.length === 0 ? (
+      <p className="muted">{en ? 'No annotations on this selection.' : '当前选中图层暂无标注。'}</p>
+    ) : (
+      <ul className="dev-annotation-list">
+        {annotations.map(ann => {
+          const ownerNode = ann.nodeId ? document.nodes[ann.nodeId] : undefined
+          return <li key={ann.id} data-testid="dev-annotation-item" data-annotation-id={ann.id} data-resolved={ann.resolved || undefined}>
+            <div className="dev-annotation-meta">
+              {ann.category && (
+                <span className="annotation-category-badge" data-testid="annotation-category-badge"
+                  style={{ borderColor: ann.category.color }}>
+                  <i style={{ background: ann.category.color }} aria-hidden="true" />
+                  {ann.category.label}
+                </span>
+              )}
+              {ann.resolved && <span className="muted">{en ? 'Resolved' : '已解决'}</span>}
+            </div>
+            {ann.properties && ann.properties.length > 0 && (
+              <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
+                {ann.properties.map(prop => (
+                  <span key={prop} className="annotation-property-chip">
+                    {pinnedPropertySummary(document, ownerNode, prop, unit, locale, parents)}
+                  </span>
+                ))}
+              </div>
+            )}
+            {ann.messages.map(m => (
+              <article key={m.id}>
+                <strong>{m.author}</strong>
+                <p style={{ whiteSpace: 'pre-wrap' }}>{m.text}</p>
+              </article>
+            ))}
+            <div className="dev-annotation-actions">
+              <button type="button" onClick={() => setReplyTarget(replyTarget === ann.id ? null : ann.id)}>
+                {en ? 'Reply' : '回复'}
+              </button>
+              <button type="button" onClick={() => editor.change(ann.resolved ? '重新打开标注' : '解决标注', doc => {
+                const target = doc.reviews?.find(r => r.id === ann.id)
+                if (target) target.resolved = !target.resolved
+              })}>
+                {ann.resolved ? (en ? 'Reopen' : '重新打开') : (en ? 'Resolve' : '标为已解决')}
+              </button>
+              <button type="button" onClick={() => editor.change('删除标注', doc => {
+                doc.reviews = (doc.reviews ?? []).filter(r => r.id !== ann.id)
+              })}>
+                {en ? 'Delete' : '删除标注'}
+              </button>
+            </div>
+            {replyTarget === ann.id && (
+              <form onSubmit={e => { e.preventDefault(); submitReply(ann.id) }}>
+                <textarea aria-label={en ? 'Reply to annotation' : '回复标注'} value={replyText}
+                  onChange={e => setReplyText(e.target.value)} maxLength={10000} />
+                <button type="submit" disabled={!replyText.trim()}>{en ? 'Save reply' : '保存回复'}</button>
+              </form>
+            )}
+          </li>
+        })}
+      </ul>
+    )}
+    <form className="dev-annotation-composer" data-testid="dev-annotation-composer"
+      onSubmit={e => { e.preventDefault(); addAnnotation() }}>
+      <select aria-label={en ? 'Annotation category' : '标注分类'} value={categoryId}
+        onChange={e => setCategoryId(e.target.value)}>
+        <option value="">{en ? 'No category' : '无分类'}</option>
+        {categories.map(cat => <option key={cat.id} value={cat.id}>{cat.label}</option>)}
+      </select>
+      {targetNodeId && (
+        <div className="annotation-pin-selector" role="group" aria-label={en ? 'Pinned properties' : '钉选属性'}>
+          {PINNABLE_ANNOTATION_PROPERTIES.map(prop => (
+            <label key={prop}>
+              <input type="checkbox" checked={pinnedProps.includes(prop)}
+                onChange={e => setPinnedProps(prev => e.target.checked ? [...prev, prop] : prev.filter(p => p !== prop))} />
+              {prop}
+            </label>
+          ))}
+        </div>
+      )}
+      <textarea aria-label={en ? 'Annotation text' : '标注正文'}
+        placeholder={en ? 'Add annotation…' : '添加标注…'}
+        value={draftText} onChange={e => setDraftText(e.target.value)} maxLength={10000} />
+      <button type="submit" disabled={!draftText.trim()}>{en ? 'Add annotation' : '添加标注'}</button>
+    </form>
+  </section>
+}
+
 /** Bounded selection-scoped code preview shown in Figma Dev Mode. The
  * workspace clipboard is a host capability: design-app:// windows deny the
  * browser clipboard API, so the desktop bridge is tried first and the web
@@ -35,26 +223,46 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
 }) {
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
+  const devUnit = useDevUnit()
   const syntaxLabel = { css: 'CSS', swiftui: 'SwiftUI', compose: 'Compose' }[syntax]
   const en = locale === 'en'
+  const parents = useMemo(() => allParents(document), [document])
   const formatNumber = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 3 })
+  const formatLength = (px: number) => {
+    const converted = convertDevLength(px, devUnit)
+    return devUnit === 'px' ? formatNumber(converted) : `${formatNumber(converted)}${devUnit}`
+  }
   const layers = selection.flatMap(id => document.nodes[id] ?? [])
   const handoff = layers.filter(devStatusApplies)
   const marked = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed')
   const locked = handoff.some(layer => devStatusLocked(document, layer.id))
   const generate = useCallback(() => {
-    const result = devHandoffCode(document, page, selection, syntax)
+    const result = devHandoffCode(document, page, selection, syntax, devUnit)
     setCode(result.text)
     setMessage(result.error ?? '')
-  }, [document, page, selection, syntax])
+  }, [document, page, selection, syntax, devUnit])
   useEffect(() => { generate() }, [generate])
   const exports = layers.flatMap(layer => devExportRows(layer).map((row, index) => ({
     ...row, key: layer.id + ':' + index, name: layer.name,
   })))
+  const unitSelector = (
+    <div className="dev-unit-bar">
+      <label>
+        <span>{en ? 'Units' : '单位'}</span>
+        <select data-testid="dev-unit-select" aria-label={en ? 'Dev Mode unit' : 'Dev Mode 单位'}
+          value={devUnit} onChange={e => devUnitPreference.set(e.target.value as DevUnit)}>
+          {DEV_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+        </select>
+      </label>
+    </div>
+  )
   if (!layers.length) return <div className="dev-inspector">
+    {unitSelector}
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
+    <DevAnnotationsSection editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
   </div>
   return <div className="dev-inspector">
+    {unitSelector}
     {handoff.length > 0 && <section aria-label={en ? 'Ready for dev' : '待开发'}>
       <h3>{en ? 'Ready for dev' : '待开发'}</h3>
       <label className="dev-status-toggle">
@@ -71,20 +279,23 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     </section>}
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>
       <h3>{layer.name}</h3>
-      <BoxModel node={layer} locale={locale} />
+      <BoxModel document={document} node={layer} parents={parents} locale={locale} unit={devUnit} />
       <dl>
         {(() => {
-          // Rotated layers expose their parent-space bounding box, not the raw
-          // local translation column of the affine matrix.
+          // Rotated and scaled layers expose their effective display units,
+          // matching Inspector.tsx rather than raw unscaled local numbers.
+          const units = propertyUnits(document, layer.id, parents)
           const bounds = selectionParentBounds(document, layer.id)
           return [
-          ['X', bounds.x], ['Y', bounds.y],
-          [en ? 'Width' : '宽度', layer.width], [en ? 'Height' : '高度', layer.height],
+          ['X', formatLength(bounds.x * units.parentX)],
+          ['Y', formatLength(bounds.y * units.parentY)],
+          [en ? 'Width' : '宽度', formatLength(layer.width * units.x)],
+          [en ? 'Height' : '高度', formatLength(layer.height * units.y)],
           [en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`],
-          ...(layer.layout ? [[en ? 'Gap' : '间距', layer.layout.gap]] : []),
+          ...(layer.layout ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'horizontal' ? units.x : units.y))]] : []),
           ...(layer.kind === 'text' ? [
             [en ? 'Font' : '字体', document.fonts?.[layer.textStyle?.fontId ?? 'default']?.family ?? 'Inter'],
-            [en ? 'Font size' : '字号', layer.fontSize],
+            [en ? 'Font size' : '字号', formatLength(layer.fontSize * units.style)],
           ] : []),
           ...layer.fills.flatMap(fill => fill.visible && fill.kind === 'solid' && fill.color
             ? [[en ? 'Fill' : '填充', fill.color]] : []),
@@ -99,6 +310,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         })()}
       </dl>
     </section>)}
+    <DevAnnotationsSection editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
     <section aria-label={en ? 'Code' : '代码'}>
       <h3>{en ? 'Code' : '代码'}</h3>
       <div className="dev-code-tabs" role="group" aria-label={en ? 'Code syntax' : '代码语法'}>

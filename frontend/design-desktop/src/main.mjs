@@ -113,6 +113,7 @@ let sketchFrameOrder='ltr'
 let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
+let shortcutRecording = false
 let rebuildApplicationMenu = () => {}
 let editorMenuState
 let editorMenuItems = []
@@ -139,6 +140,7 @@ function refreshEditorMenu(focused = window?.isFocused?.() === true) {
 
 function clearEditorMenuState() {
   editorMenuState = undefined
+  shortcutRecording = false
   refreshEditorMenu(false)
 }
 // Assigned by createWindow; the display-metrics listener in whenReady calls it
@@ -884,6 +886,11 @@ register('set-figma-property-labels', value => {
     figmaPropertyLabels = value
     rebuildApplicationMenu()
   }
+  return { status: 'ok' }
+}, false)
+register('set-shortcut-recording', value => {
+  if (typeof value !== 'boolean') throw new TypeError('Unsupported shortcut recording state')
+  shortcutRecording = value
   return { status: 'ok' }
 }, false)
 let petHost = null
@@ -2193,7 +2200,7 @@ async function buildWindow() {
   })
   window.webContents.on('before-input-event', (event, input) => {
     forwardNativeEditorShortcut(event, input, {
-      platform: process.platform, interfaceMode, figmaKeyboardLayout, sendCommand,
+      platform: process.platform, interfaceMode, figmaKeyboardLayout, recordingShortcut: shortcutRecording, sendCommand,
       setIgnoreMenuShortcuts: (ignore) => ownedWindow.webContents.setIgnoreMenuShortcuts(ignore),
     })
   })

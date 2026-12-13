@@ -42,6 +42,7 @@ struct ExportSchemaFeatures {
     variable_width: bool,
     slots: bool,
     borders_take_space: bool,
+    annotations: bool,
 }
 
 fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
@@ -56,6 +57,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         variable_width,
         slots,
         borders_take_space,
+        annotations,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1610,6 +1612,35 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("NodeChange schema");
         fields.push(("bordersTakeSpace", "bool", false));
     }
+    if annotations {
+        raw.push(("AnnotationProperty", 2, vec![("type", "string", false)]));
+        raw.push((
+            "AnnotationCategory",
+            2,
+            vec![
+                ("id", "string", false),
+                ("label", "string", false),
+                ("color", "string", false),
+            ],
+        ));
+        raw.push((
+            "Annotation",
+            2,
+            vec![
+                ("label", "string", false),
+                ("labelMarkdown", "string", false),
+                ("categoryId", "string", false),
+                ("properties", "AnnotationProperty", true),
+                ("resolved", "bool", false),
+            ],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("annotations", "Annotation", true));
+        fields.push(("annotationCategories", "AnnotationCategory", true));
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -1693,6 +1724,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "scene3d") => 600,
                         ("NodeChange", "transform3d") => 601,
                         ("NodeChange", "transformOrigin") => 602,
+                        ("NodeChange", "annotations") => 610,
+                        ("NodeChange", "annotationCategories") => 611,
                         ("ComponentPropType", "SLOT") => 7,
                         ("ComponentPropDef", "type") => 6,
                         ("ComponentPropRef", "defID") => 2,
@@ -1827,6 +1860,9 @@ pub fn encode_snapshot(
                 })
     });
     let borders_take_space = node_changes.iter().any(|n| n.get("bordersTakeSpace").is_some());
+    let annotations = node_changes
+        .iter()
+        .any(|n| n.get("annotations").is_some() || n.get("annotationCategories").is_some());
     let types = build_export_schema(ExportSchemaFeatures {
         extended_text,
         open_type,
@@ -1838,6 +1874,7 @@ pub fn encode_snapshot(
         variable_width,
         slots,
         borders_take_space,
+        annotations,
     });
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
@@ -1871,6 +1908,7 @@ mod schema_ordinals {
             variable_width: true,
             slots: true,
             borders_take_space: true,
+            annotations: true,
         });
         types
             .iter()
@@ -1958,6 +1996,7 @@ mod schema_ordinals {
             variable_width: true,
             slots: true,
             borders_take_space: true,
+            annotations: true,
         }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();

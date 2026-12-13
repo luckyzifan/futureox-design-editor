@@ -15,6 +15,8 @@ pub struct DesignSystem {
     pub font_sources: BTreeMap<String, FontSource>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub motion_text_styles: BTreeMap<String, crate::animation_text::SavedStyle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotation_categories: Vec<crate::reviews::AnnotationCategory>,
     pub collections: BTreeMap<String, Collection>,
     pub variables: BTreeMap<String, Variable>,
     pub active_modes: BTreeMap<String, String>,
@@ -631,6 +633,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         return Ok(());
     };
     crate::sketch_data::validate_catalog(doc.schema_version, &s.sketch_datasets)?;
+    crate::reviews::validate_categories(&s.annotation_categories)?;
     if s.variables.len() > 4096
         || s.styles.len() > 4096
         || s.collections.len() > 128

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
+import { pxToRulerUnit, rulerUnitToPx, useRulerUnit } from './ruler-units'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -63,6 +64,7 @@ function asDraft(active: OwnedDialog) {
 
 function GridSettings({ editor, active, close }: { editor: Editor; active: OwnedDialog; close: () => void }) {
   const { locale } = useInterfacePreferences()
+  const rulerUnit = useRulerUnit()
   const en = locale === 'en'
   const t = (zh: string, english: string) => en ? english : zh
   const initial = asDraft(active)
@@ -140,8 +142,10 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       <header><h2 id={id}>{title}</h2><button type="button" ref={closeButton} aria-label={t('关闭', 'Close')} onClick={close}>×</button></header>
       <p className="sketch-grid-target">{target.frame?.name ?? active.document.pages.find(page => page.id === target.pageId)?.name}</p>
       {isSquare ? <div className="sketch-grid-fields">
-        {number('blockSize', t('网格块尺寸 (px)', 'Grid block size (px)'), square.blockSize, 1, 1024,
-          value => setSquare(previous => ({ ...previous, blockSize: value })), false, true)}
+        {number('blockSize', t(`网格块尺寸 (${rulerUnit})`, `Grid block size (${rulerUnit})`),
+          Number(pxToRulerUnit(square.blockSize, rulerUnit).toFixed(4)),
+          pxToRulerUnit(1, rulerUnit), pxToRulerUnit(1024, rulerUnit),
+          value => setSquare(previous => ({ ...previous, blockSize: rulerUnitToPx(value, rulerUnit) })), false, true)}
         {number('thickEvery', t('粗线间隔（格）', 'Thick lines every (blocks)'), square.thickEvery, 1, 64,
           value => setSquare(previous => ({ ...previous, thickEvery: value })), true)}
       </div> : <>

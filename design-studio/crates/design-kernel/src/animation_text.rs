@@ -86,9 +86,18 @@ impl Sample {
     pub(crate) fn group_placements(&self, text: &str, lines: &[TextLine]) -> Vec<GroupEffect<'_>> {
         self.effects.iter().map(|effect| {
             let starts = groups(text, lines, effect.unit);
-            let duration = effect.duration_ms.min(self.clip_ms);
             let count = starts.len().saturating_sub(1);
-            let step = if count == 0 { 0. } else { effect.stagger_ms.min((self.clip_ms - duration) / count as f64) };
+            let (duration, step) = if count == 0 {
+                (effect.duration_ms.min(self.clip_ms), 0.)
+            } else {
+                let total = effect.duration_ms + effect.stagger_ms * count as f64;
+                if total > self.clip_ms && total > 0. {
+                    let scale = self.clip_ms / total;
+                    (effect.duration_ms * scale, effect.stagger_ms * scale)
+                } else {
+                    (effect.duration_ms, effect.stagger_ms)
+                }
+            };
             let values = (0..starts.len()).map(|index| {
                 let index = if effect.reverse { count - index } else { index };
                 let progress = effect.easing.sample((self.time_ms - step * index as f64) / duration, duration);
@@ -136,7 +145,7 @@ fn groups(text: &str, lines: &[TextLine], unit: TextUnit) -> Vec<usize> {
         TextUnit::Word => {
             let mut first = true;
             for part in text.split_word_bounds() {
-                if part.chars().any(char::is_alphanumeric) {
+                if part.chars().any(|c| !c.is_whitespace()) {
                     if !first { starts.push(utf16); }
                     first = false;
                 }
@@ -149,12 +158,59 @@ fn groups(text: &str, lines: &[TextLine], unit: TextUnit) -> Vec<usize> {
             }
         }
         TextUnit::Paragraph => {
+            let bytes = text.as_bytes();
             let units = text.encode_utf16().count();
-            for paragraph in text.split_inclusive(['\n', '\u{2029}']) {
-                utf16 += paragraph.encode_utf16().count();
-                if utf16 < units { starts.push(utf16); }
+            for (byte, c) in text.char_indices() {
+                utf16 += c.len_utf16();
+                if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                    if c == '\r' && bytes.get(byte + 1) == Some(&b'\n') {
+                        continue;
+                    }
+                    if utf16 < units && utf16 > *starts.last().unwrap() {
+                        starts.push(utf16);
+                    }
+                }
             }
         }
     }
     starts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_2680_stagger_word_emoji_and_paragraph_separators() {
+        let words = groups("Hi 👋 world!", &[], TextUnit::Word);
+        assert!(words.len() >= 3, "Emoji and punctuation must not be dropped: {words:?}");
+        let paragraphs = groups("A\r\nB\rC\u{2028}D\u{2029}E", &[], TextUnit::Paragraph);
+        assert_eq!(paragraphs.len(), 5, "All paragraph separators must split: {paragraphs:?}");
+
+        let anim = TextAnimation {
+            node_id: "t1".into(),
+            effects: vec![TextEffect {
+                property: TextProperty::Opacity,
+                unit: TextUnit::Character,
+                amount: 0.,
+                duration_ms: 1000.,
+                stagger_ms: 100.,
+                reverse: false,
+                exit: false,
+                easing: Easing::Linear,
+            }],
+        };
+        let sample = Sample {
+            time_ms: 500.,
+            clip_ms: 1000.,
+            effects: anim.effects,
+        };
+        let evaluated = sample.group_placements("ABCD", &[]);
+        let values = &evaluated[0].values;
+        assert_eq!(values.len(), 4);
+        assert!(
+            values[0] > values[3],
+            "Stagger must remain monotonic when duration_ms >= clip_ms: {values:?}"
+        );
+    }
 }

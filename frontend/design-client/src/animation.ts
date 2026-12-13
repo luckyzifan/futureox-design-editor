@@ -1,7 +1,7 @@
 import { cloneValue } from './draft'
 import { current, isDraft } from 'immer'
 import { hasAnimatedLayoutSpacing, LAYOUT_SPACING_SCHEMA, uid, type DesignDocument, type DesignNode } from './model'
-import type { MotionTracks } from './motion-tracks'
+import { supportsPathTrim, type MotionTracks } from './motion-tracks'
 export type Easing =
   | { kind: 'linear' | 'hold' }
   | { kind: 'named'; name: NamedEasing }
@@ -289,10 +289,39 @@ export function pruneAnimations(doc: DesignDocument) {
         doc.nodes[t.nodeId] &&
         t.keyframes.every((k) => k.value.kind === doc.nodes[t.nodeId].kind),
     )
-    if (clip.motion?.pathTrims) clip.motion.pathTrims = clip.motion.pathTrims.filter(track => allowed.has(track.nodeId))
-    if (clip.motion?.textAnimations) clip.motion.textAnimations = clip.motion.textAnimations
-      .filter(track => allowed.has(track.nodeId) && doc.nodes[track.nodeId]?.kind === 'text')
-    return clip.tracks.length > 0
+    if (clip.motion?.pathTrims) {
+      clip.motion.pathTrims = clip.motion.pathTrims.filter(
+        (track) =>
+          allowed.has(track.nodeId) &&
+          supportsPathTrim(doc.nodes[track.nodeId], clip.tracks.find((t) => t.nodeId === track.nodeId)) &&
+          ((track.start?.length ?? 0) > 0 || (track.end?.length ?? 0) > 0),
+      )
+      if (!clip.motion.pathTrims.length) delete clip.motion.pathTrims
+    }
+    if (clip.motion?.textAnimations) {
+      clip.motion.textAnimations = clip.motion.textAnimations.filter(
+        (track) =>
+          allowed.has(track.nodeId) &&
+          doc.nodes[track.nodeId]?.kind === 'text' &&
+          track.effects.length > 0,
+      )
+      if (!clip.motion.textAnimations.length) delete clip.motion.textAnimations
+    }
+    if (clip.motion) {
+      if (!clip.motion.audio?.length) {
+        delete clip.motion.audio
+        delete clip.motion.audioAssets
+      }
+      if (!clip.motion.pathTrims?.length && !clip.motion.textAnimations?.length && !clip.motion.audio?.length) {
+        delete clip.motion
+      }
+    }
+    const hasMotion = !!(
+      clip.motion?.pathTrims?.length ||
+      clip.motion?.textAnimations?.length ||
+      clip.motion?.audio?.length
+    )
+    return clip.tracks.length > 0 || hasMotion
   })
 }
 // Playback uses elapsed time, never accumulated frame deltas. Hidden tabs pause

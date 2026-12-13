@@ -157,7 +157,7 @@ for (const tool of ['comments', 'annotate'] as const) test(`set-tool-${tool}: ac
   unchanged(before); expect(editor.state.commentDraft).toBeUndefined()
   host().focus()
   await act(async () => pointer('pointerdown', 140, 150)); await act(async () => pointer('pointerup', 140, 150))
-  const input = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="评论正文"]')!
+  const input = mount.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${tool === 'annotate' ? '标注正文' : '评论正文'}"]`)!
   await act(async () => {
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '本地内容 only, no cloud')
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -179,7 +179,7 @@ test('Figma Design Y activates annotation, preserves text editing and lists the 
   await act(async () => { key('y'); for (let i = 0; i < 6; i++) await Promise.resolve() })
   expect(editor.state.tool).toBe('annotate'); expect(editor.state.doc).toBe(before)
   await act(async () => pointer('pointerdown', 140, 150)); await act(async () => pointer('pointerup', 140, 150))
-  const input = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="评论正文"]')!
+  const input = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="标注正文"]')!
   expect(input).not.toBeNull(); expect(editor.state.commentDraft?.kind).toBe('annotation')
   const writeText = vi.fn(async (_text: string) => {})
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -212,7 +212,7 @@ test('annotation Escape cancels a dirty draft and restores the select tool witho
   const n = node('rectangle', 100, 100, 200, 160); await render([n]); const before = editor.state.doc
   await act(async () => { await dispatchEditorCommand(editor, 'set-tool-annotate') })
   await act(async () => pointer('pointerdown', 140, 150)); await act(async () => pointer('pointerup', 140, 150))
-  const input = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="评论正文"]')!
+  const input = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="标注正文"]')!
   await act(async () => {
     input.focus()
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, ' discard me ')

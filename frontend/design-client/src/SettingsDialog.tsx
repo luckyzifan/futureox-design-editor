@@ -13,6 +13,7 @@ import { nudgePreference } from './nudge-preference'
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
 import { shortcutPreference } from './shortcut-preference'
 import { settingsPreference, useSettingsPersistence, type CanvasSetting } from './settings-preference'
+import { devUnitPreference, rulerUnitPreference } from './ruler-units'
 import { useSketchLayerPreferences, sketchLayerPreference, type SketchDistributionPolicy, type SketchFlattenScale } from './sketch-layer-preference'
 import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-preference'
 import { validRenderMemoryTier } from './kernel/page-memory-policy'
@@ -124,12 +125,15 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const memorySaved = pageMemoryPreference.reset()
     const petSaved = desktopPet.configure('off')
     const interfaceSaved = interfacePreference.reset()
+    const sketchLayerSaved = sketchLayerPreference.reset()
     const canvasSaved = settingsPreference.reset()
     const keyboardSaved = shortcutPreference.set('figma-like')
     const nudgeSaved = nudgePreference.reset()
+    rulerUnitPreference.reset()
+    devUnitPreference.reset()
     const wheelSaved = setWheel(false)
     setKeyboardReset(value => value + 1)
-    setMessage(memorySaved && petSaved && interfaceSaved && canvasSaved && keyboardSaved && nudgeSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
+    setMessage(memorySaved && petSaved && interfaceSaved && sketchLayerSaved && canvasSaved && keyboardSaved && nudgeSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
   }
 
   return createPortal(<div ref={backdrop} className="settings-backdrop"

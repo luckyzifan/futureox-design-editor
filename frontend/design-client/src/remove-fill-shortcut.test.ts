@@ -41,8 +41,9 @@ test('Figma layout binds official Remove fill keys and leaves Shift+/ as remove 
   expect(shortcutBindings(figma('mac')).filter(binding => binding.command === 'remove-fill').map(binding => binding.combo)).toEqual(['Alt+/'])
   expect(resolveShortcut(optionSlash(), figma())?.command).toBe('remove-fill')
   expect(resolveShortcut(key('/', { code: 'Slash', altKey: true }), figma())?.command).toBe('remove-fill')
-  expect(resolveShortcut(key('≤', { code: 'Comma', altKey: true }), figma())).toBeNull()
-  expect(resolveShortcut(key(',', { code: 'Comma', altKey: true }), figma())).toBeNull()
+  // macOS US QWERTY uses Option+, for decrease-letter-spacing (Figma 126.13.5, #2688), never remove-fill.
+  expect(resolveShortcut(key('≤', { code: 'Comma', altKey: true }), figma())?.command).toBe('decrease-letter-spacing')
+  expect(resolveShortcut(key(',', { code: 'Comma', altKey: true }), figma())?.command).toBe('decrease-letter-spacing')
   for (const platform of ['windows', 'linux'] as const) {
     expect(shortcutBindings(figma(platform)).filter(binding => binding.command === 'remove-fill').map(binding => binding.combo)).toEqual(['Alt+,'])
     expect(resolveShortcut(altComma(), figma(platform))?.command).toBe('remove-fill')

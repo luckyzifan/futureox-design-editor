@@ -484,6 +484,7 @@ export interface DesktopBridge {
   setFigmaReviewVisibility?(options: { comments: boolean; annotations: boolean }): Promise<DesktopResult>
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   setFigmaPropertyLabels?(visible: boolean): Promise<DesktopResult>
+  setShortcutRecording?(recording: boolean): Promise<DesktopResult>
   rendererReady?(): Promise<DesktopResult>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {

@@ -4,6 +4,7 @@ export {
   defaultMotionFps,
   encodeDesktopFrames,
   motionClipExportDurationMs,
+  motionClipExportPlan,
   motionFileName,
   motionPreviewTimes,
   MOTION_EXPORT_DEFAULT_FPS,

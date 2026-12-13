@@ -4291,10 +4291,43 @@ mod wasm {
     }
 }
 
+pub use futureox_design_geometry::ruler_units::RulerUnit;
+
+pub fn parse_ruler_unit(unit: &str) -> Option<RulerUnit> {
+    match unit.trim().to_ascii_lowercase().as_str() {
+        "px" | "pixel" | "pixels" => Some(RulerUnit::Pixels),
+        "pt" | "point" | "points" => Some(RulerUnit::Points),
+        "pc" | "pica" | "picas" => Some(RulerUnit::Picas),
+        "mm" | "millimeter" | "millimeters" => Some(RulerUnit::Millimeters),
+        "cm" | "centimeter" | "centimeters" => Some(RulerUnit::Centimeters),
+        "in" | "inch" | "inches" => Some(RulerUnit::Inches),
+        _ => None,
+    }
+}
+
+pub fn convert_ruler_unit(value: f64, from: RulerUnit, to: RulerUnit) -> f64 {
+    to.from_px(from.to_px(value))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod portable_wasm {
     use super::*;
     use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    pub fn ruler_unit_px_per_unit(unit: &str) -> Result<f64, JsValue> {
+        parse_ruler_unit(unit)
+            .map(RulerUnit::px_per_unit)
+            .ok_or_else(|| JsValue::from_str("Unsupported ruler unit"))
+    }
+    #[wasm_bindgen]
+    pub fn convert_ruler_unit_js(value: f64, from: &str, to: &str) -> Result<f64, JsValue> {
+        if !value.is_finite() {
+            return Err(JsValue::from_str("Non-finite ruler value"));
+        }
+        let source = parse_ruler_unit(from).ok_or_else(|| JsValue::from_str("Unsupported ruler unit"))?;
+        let target = parse_ruler_unit(to).ok_or_else(|| JsValue::from_str("Unsupported ruler unit"))?;
+        Ok(convert_ruler_unit(value, source, target))
+    }
     #[wasm_bindgen]
     pub fn transcode_export_png(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, JsValue> {
         export_formats::transcode(png, format, scale).map_err(|e| JsValue::from_str(&e))

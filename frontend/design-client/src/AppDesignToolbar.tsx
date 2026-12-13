@@ -14,6 +14,7 @@ import {
   ImagePlus,
   Search,
   SlidersHorizontal,
+  StickyNote,
 } from 'lucide-react'
 import { alignSelection, type alignmentAvailability } from './alignment-availability'
 import { figmaCommandTools, figmaDrawUtilityTools, figmaToolbarTools } from './app-tool-catalog'
@@ -319,6 +320,24 @@ export function AppDesignToolbar({
           </button>
         </div>
       </>}
+      {figmaDev && <div className="tool-group" data-testid="figma-dev-tools">
+        {(['select', 'hand', 'measure', 'annotate', 'comments'] as const).map(id => {
+          const fallback = id === 'select' ? '选择' : id === 'hand' ? '平移' : id === 'measure' ? '测量' : id === 'annotate' ? '标注' : '评论'
+          const label = localizedToolLabel(id, locale, fallback)
+          const key = toolShortcutLabel(id, shortcutContext)
+          const Icon = id === 'annotate' ? StickyNote : toolGlyph[id]
+          return <button key={id} type="button"
+            data-testid={id === 'annotate' ? 'dev-annotate-tool' : `dev-${id}-tool`}
+            aria-label={label}
+            aria-pressed={s.tool === id}
+            aria-keyshortcuts={key || undefined}
+            data-tooltip={key ? `${label} (${key})` : label}
+            className={s.tool === id ? 'active' : undefined}
+            onClick={() => chooseTool(id)}>
+            <Icon size={18} aria-hidden="true" />
+          </button>
+        })}
+      </div>}
       <div className="tool-group figma-mode-cluster">
         <FigmaToolbeltMode disabled={toolbarDisabled}
           mode={figmaDev ? 'dev' : showAnimation ? 'motion' : figmaDraw ? 'draw' : 'design'}

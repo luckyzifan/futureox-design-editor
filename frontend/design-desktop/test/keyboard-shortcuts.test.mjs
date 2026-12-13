@@ -34,18 +34,15 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.deepEqual(png, { suppressMenu: true, consume: false })
 
     for (const [key, extra, expected] of [['z', { shift: true }, 'redo'], ['v', { shift: true }, 'paste-over-selection'], ['g', { shift: true }, 'ungroup'], ['c', {}, 'copy']]) assert.equal(nativeShortcutRoute(input(key, { ...mod, ...extra }), platform).command, expected)
-    assert.equal(nativeShortcutRoute(input('r', { ...mod, shift: true }), platform, 'figma').command, undefined)
+    assert.equal(nativeShortcutRoute(input('r', { ...mod, shift: true }), platform, 'figma').command, 'paste-to-replace')
     assert.equal(nativeShortcutRoute(input('r', { ...mod, shift: true }), platform, 'sketch').command, 'paste-to-replace')
     const figmaReplace = nativeShortcutRoute(input('v', { ...mod, shift: true, alt: true, code: 'KeyV' }), platform, 'figma')
     const sketchReplace = nativeShortcutRoute(input('v', { ...mod, shift: true, alt: true, code: 'KeyV' }), platform, 'sketch')
-    if (platform === 'darwin') {
-      assert.equal(figmaReplace.command, 'paste-to-replace')
-      assert.equal(sketchReplace.command, undefined)
-    } else {
-      assert.equal(figmaReplace.command, undefined)
+    assert.equal(figmaReplace.command, undefined)
+    assert.equal(sketchReplace.command, undefined)
+    if (platform !== 'darwin') {
       assert.equal(figmaReplace.suppressMenu, true)
       assert.equal(figmaReplace.consume, false)
-      assert.equal(sketchReplace.command, undefined)
     }
     for (const key of ['1', '2', 'f', 'p', 'e']) {
       const route = nativeShortcutRoute(input(key, mod), platform)
@@ -85,16 +82,11 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(prevented, 2)
     assert.deepEqual(commands, ['paste-over-selection'])
     forward({ alt: true })
-    if (platform === 'darwin') {
-      assert.deepEqual(commands, ['paste-over-selection', 'paste-to-replace'])
-      assert.equal(prevented, 3)
-    } else {
-      assert.deepEqual(commands, ['paste-over-selection'])
-      assert.equal(prevented, 2)
-    }
+    assert.deepEqual(commands, ['paste-over-selection'])
+    assert.equal(prevented, 2)
     forward({ key: 'V' })
     assert.equal(commands.at(-1), 'paste-over-selection')
-    assert.equal(prevented, platform === 'darwin' ? 4 : 3)
+    assert.equal(prevented, 3)
     assert.equal(menus.at(-1), false, 'A fresh valid chord resets menu suppression')
     forward({ shift: false })
     assert.equal(commands.at(-1), 'paste', 'Ordinary paste retains its own route')
@@ -137,4 +129,38 @@ test('a macOS-only menu chord carries its non-macOS form instead of dying on Win
   // live in sketchMenu branches that only exist on macOS.
   const menuTemplate = await readFile(new URL('../src/app-menu-template.mjs', import.meta.url), 'utf8')
   assert.match(menuTemplate, /label: 'Use as Mask', accelerator: crossPlatformAccelerator\('Control\+Command\+M', 'CmdOrCtrl\+Alt\+M', platform\)/)
+})
+
+test('#2688: Win/Linux Sketch Ctrl+Shift+A is not hijacked as select-inverse and shortcut recording suppresses all native interception', () => {
+  for (const platform of ['win32', 'linux']) {
+    const sketchShiftA = nativeShortcutRoute(input('A', { code: 'KeyA', control: true, shift: true }), platform, 'sketch')
+    assert.deepEqual(sketchShiftA, { suppressMenu: true, consume: false })
+  }
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const mod = platform === 'darwin' ? { meta: true } : { control: true }
+    for (const ev of [
+      input('d', mod),
+      input('g', mod),
+      input('z', mod),
+      input('c', mod),
+      input('v', mod),
+      input('a', mod),
+      input(',', { ...mod, code: 'Comma' }),
+      input('c', { ...mod, alt: true, code: 'KeyC' }),
+      input('r', { ...mod, shift: true, code: 'KeyR' }),
+    ]) {
+      const commands = []
+      let prevented = 0
+      const consumed = forwardNativeEditorShortcut({ preventDefault() { prevented++ } }, ev, {
+        platform,
+        interfaceMode: 'sketch',
+        recordingShortcut: true,
+        sendCommand: c => commands.push(c),
+        setIgnoreMenuShortcuts() {},
+      })
+      assert.equal(consumed, false)
+      assert.equal(prevented, 0)
+      assert.deepEqual(commands, [])
+    }
+  }
 })

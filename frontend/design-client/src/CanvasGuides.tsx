@@ -11,6 +11,7 @@ import {useProfessionalDialogText} from './professional-dialog-messages'
 import { ActionContextMenu } from './ActionContextMenu'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
+import { pxToRulerUnit, RULER_UNITS, rulerPxPerUnit, rulerUnitPreference, rulerUnitToPx, useRulerUnit } from './ruler-units'
 
 type GuideRef = { owner: string; id: string }
 export type GuideMeasureHit = GuideRef & { axis: 'x' | 'y' | null; position: number; label: number; at: Point; from: Point; to: Point }
@@ -32,6 +33,8 @@ function guideMeasureHit(guide: WorldGuide, at: Point): GuideMeasureHit {
 function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false,onGuideMeasure}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];intercept:(e:React.PointerEvent)=>boolean;guidesHidden?:boolean;onGuideMeasure?:(state:GuideMeasureState)=>void}){
   const {locale,tr}=useProfessionalDialogText()
   const {uiMode}=useInterfacePreferences()
+  const rulerUnit=useRulerUnit()
+  const pxPerUnit=rulerPxPerUnit(rulerUnit)
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
@@ -172,9 +175,16 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   }
   const selectedFrame=editor.topSelection().length===1?doc.nodes[editor.topSelection()[0]]:null
   const owner=selectedFrame&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
-  const targetStep=80/view.zoom,baseStep=10**Math.floor(Math.log10(targetStep)),tickStep=([1,2,5,10].find(v=>v*baseStep>=targetStep)||10)*baseStep,ticks=(axis:'x'|'y')=>{
-    const offset=axis==='x'?view.x:view.y,length=axis==='x'?size.width:size.height,start=Math.floor(-offset/view.zoom/tickStep)
-    return Array.from({length:Math.min(200,Math.ceil(length/view.zoom/tickStep)+2)},(_,i)=>{const value=(start+i)*tickStep;return{value,at:value*view.zoom+offset}})
+  const targetUnitStep=80/(view.zoom*pxPerUnit),baseUnitStep=10**Math.floor(Math.log10(Math.max(1e-6,targetUnitStep))),tickUnitStep=([1,2,5,10].find(v=>v*baseUnitStep>=targetUnitStep)||10)*baseUnitStep,ticks=(axis:'x'|'y')=>{
+    const offset=axis==='x'?view.x:view.y,length=axis==='x'?size.width:size.height,originPx=axis==='x'?rulerOrigin.x:rulerOrigin.y
+    const minPx=-offset/view.zoom,maxPx=(length-offset)/view.zoom
+    const minUnits=pxToRulerUnit(minPx-originPx,rulerUnit),maxUnits=pxToRulerUnit(maxPx-originPx,rulerUnit)
+    const start=Math.floor(minUnits/tickUnitStep),count=Math.min(200,Math.ceil((maxUnits-minUnits)/tickUnitStep)+2)
+    return Array.from({length:Math.max(0,count)},(_,i)=>{
+      const unitValue=(start+i)*tickUnitStep
+      const worldPx=originPx+rulerUnitToPx(unitValue,rulerUnit)
+      return{value:worldPx,label:Number(unitValue.toFixed(4)),at:worldPx*view.zoom+offset}
+    })
   }
   return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={()=>{originDrag.current=null;cancel()}} onLostPointerCapture={()=>{originDrag.current=null;if(active.current)cancel()}}>
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
@@ -190,9 +200,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
             onPointerLeave={()=>setHoverGuide(current=>current?.owner===g.owner&&current.id===g.guide.id?null:current)}/>
         </g>})}
     </svg>
-    <div className="canvas-ruler horizontal" data-testid="horizontal-ruler" onPointerDown={e=>start(e,'y',owner)} onContextMenu={e=>openRulerMenu(e,'y')}>{ticks('x').map(t=><span key={t.value} style={{left:t.at}}>{Number((t.value-rulerOrigin.x).toFixed(4))}</span>)}</div>
-    <div className="canvas-ruler vertical" data-testid="vertical-ruler" onPointerDown={e=>start(e,'x',owner)} onContextMenu={e=>openRulerMenu(e,'x')}>{ticks('y').map(t=><span key={t.value} style={{top:t.at}}>{Number((t.value-rulerOrigin.y).toFixed(4))}</span>)}</div>
-    <div className="ruler-origin" data-testid="ruler-origin" style={uiMode==='sketch'?{pointerEvents:'auto',cursor:guidesLocked?'not-allowed':'move'}:undefined} onPointerDown={dragOrigin}/>
+    <div className="canvas-ruler horizontal" data-testid="horizontal-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'y',owner)} onContextMenu={e=>openRulerMenu(e,'y')}>{ticks('x').map(t=><span key={t.value} style={{left:t.at}}>{t.label}</span>)}</div>
+    <div className="canvas-ruler vertical" data-testid="vertical-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'x',owner)} onContextMenu={e=>openRulerMenu(e,'x')}>{ticks('y').map(t=><span key={t.value} style={{top:t.at}}>{t.label}</span>)}</div>
+    <div className="ruler-origin" data-testid="ruler-origin" data-ruler-unit={rulerUnit} title={locale==='en'?`Ruler unit: ${rulerUnit}`:`标尺单位：${rulerUnit}`} style={uiMode==='sketch'?{pointerEvents:'auto',cursor:guidesLocked?'not-allowed':'move'}:undefined} onPointerDown={dragOrigin}>{rulerUnit!=='px'?<span aria-hidden="true">{rulerUnit}</span>:null}</div>
     {rulerMenu&&(() => {
       const axis=rulerMenu.axis
       const count=(next:'x'|'y')=>guides.filter(g=>g.editable&&g.guide.axis===next).length
@@ -205,11 +215,14 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         <button type="button" role="menuitem" disabled={guidesLocked||!total} onClick={()=>removeGuides('all')}>{tr('移除全部参考线')}{total?(locale==='en'?` (${total})`:`（${total}）`):''}</button>
         <button type="button" role="menuitem" aria-checked={guidesLocked} onClick={()=>{setGuidesLocked(value=>!value);setRulerMenu(null)}}>{tr('锁定参考线')}</button>
         {uiMode==='sketch'&&<button type="button" role="menuitem" disabled={rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{setRulerOrigin({x:0,y:0});setRulerMenu(null)}}>{tr('重置标尺原点')}</button>}
+        <div role="group" aria-label={locale==='en'?'Ruler unit':'标尺单位'}>
+          {RULER_UNITS.map(unit=><button key={unit} type="button" role="menuitemradio" aria-checked={rulerUnit===unit} onClick={()=>{rulerUnitPreference.set(unit);setRulerMenu(null)}}>{unit}</button>)}
+        </div>
       </ActionContextMenu>
     })()}
     {!guidesHidden&&selected&&selectedGuide&&<fieldset className="guide-properties" disabled={guidesLocked} style={{margin:0}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
       <span>{tr(selected.owner===page?'页面参考线':'画板参考线')}</span>
-      <NumberField label="参考线位置" value={selectedGuide.position} onChange={position=>runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=position}))}/>
+      <NumberField label="参考线位置" unit="length" unitSuffix={rulerUnit!=='px'?rulerUnit:undefined} value={pxToRulerUnit(selectedGuide.position,rulerUnit)} onChange={position=>runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=rulerUnitToPx(position,rulerUnit)}))}/>
       <button disabled={guidesLocked} onClick={()=>{if(guidesLocked)return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
     </fieldset>}
   </div>

@@ -16,30 +16,41 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
   const fileInput = useRef<HTMLInputElement>(null)
   const dragging = useRef<string | undefined>(undefined)
   const activeImport = useRef(false)
+  const volumeScrub = useRef<{ pointerId: number; session: number } | null>(null)
+  const lastVolumeCommit = useRef<{ trackId: string; revision: number } | null>(null)
   const tracks = clip.motion?.audio ?? []
   const active = tracks.find(track => track.id === selected)
   const canSplit = (track: MotionAudioTrack) => time >= track.startMs + 1 && time <= track.startMs + track.durationMs - 1
-  const edit = (label: string, change: (target: AnimationClip) => void) => {
+  const edit = (label: string, change: (target: AnimationClip) => void, amendLast = false) => {
     const result = editor.change(label, draft => {
       const target = draft.animations?.find(item => item.id === clip.id)
       if (!target || target.pageId !== editor.state.page) throw Error('Motion clip changed')
       change(target)
       if (draft.schemaVersion < MOTION_TRACKS_SCHEMA) draft.schemaVersion = MOTION_TRACKS_SCHEMA
-    })
+    }, undefined, undefined, 'user', 'other', undefined, amendLast)
     if (result.status === 'rejected') setError(en ? 'Audio edit could not be saved.' : '音频编辑无法保存。')
     else setError('')
-    return result.status
+    return result
   }
-  const update = (track: MotionAudioTrack, values: Partial<MotionAudioTrack>, label: string) => edit(label, clip => {
+  const update = (track: MotionAudioTrack, values: Partial<MotionAudioTrack>, label: string, amendLast = false) => edit(label, clip => {
     const target = clip.motion?.audio?.find(item => item.id === track.id)
     if (!target) throw Error('Audio track changed')
     Object.assign(target, values)
-  })
+  }, amendLast)
+  const finishVolumeScrub = (cancel: boolean) => {
+    if (!volumeScrub.current) return
+    const own = volumeScrub.current.session === editor.sessionGeneration
+    volumeScrub.current = null
+    if (own) {
+      if (cancel) editor.cancel()
+      else editor.commit()
+    }
+  }
   const mute = (track: MotionAudioTrack) => update(track, { muted: !track.muted }, en ? 'Toggle audio mute' : '切换音频静音')
   const split = (track: MotionAudioTrack) => {
     if (!canSplit(track)) return
     const id = uid()
-    const status = edit(en ? 'Split audio' : '切分音频', clip => {
+    const result = edit(en ? 'Split audio' : '切分音频', clip => {
       const audio = clip.motion?.audio
       const index = audio?.findIndex(item => item.id === track.id) ?? -1
       if (!audio || index < 0) throw Error('Audio track changed')
@@ -48,7 +59,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         ...active, id, startMs: time, offsetMs: active.offsetMs + elapsed, durationMs: active.durationMs - elapsed,
       })
     })
-    if (status === 'committed') setSelected(id)
+    if (result.status === 'committed') setSelected(id)
     setMenu(undefined)
   }
   const add = async (files: File[], position: number) => {
@@ -76,7 +87,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       if (editor.sessionGeneration !== session || editor.state.doc !== owner || editor.state.page !== clip.pageId)
         throw Error('Document changed while opening audio')
       const startMs = Math.max(0, Math.min(clip.durationMs - 1, position))
-      const status = edit(en ? 'Add motion audio' : '添加动画音频', clip => {
+      const result = edit(en ? 'Add motion audio' : '添加动画音频', clip => {
         const motion = clip.motion ??= {}
         const assets = motion.audioAssets ??= {}, audio = motion.audio ??= []
         for (const { id, assetId, asset, name } of incoming) {
@@ -85,7 +96,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
             durationMs: Math.min(asset.durationMs, clip.durationMs - startMs), volume: 1, muted: false })
         }
       })
-      if (status === 'committed') setSelected(incoming[0].id)
+      if (result.status === 'committed') setSelected(incoming[0].id)
     } catch {
       setError(en ? 'Audio could not be opened. Choose a supported file within the size limit.' : '无法打开音频。请选择受支持且未超过大小上限的文件。')
     } finally { activeImport.current = false; setPending(false) }
@@ -133,8 +144,29 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
     </div>
     {active && <>
       <label>{en ? 'Volume' : '音量'} <input type="range" name="motion-audio-volume" min={0} max={100}
-        value={Math.round(active.volume * 100)} onChange={event => {
-          update(active, { volume: event.target.valueAsNumber / 100 }, en ? 'Change audio volume' : '修改音量')
+        value={Math.round(active.volume * 100)}
+        onPointerDown={event => {
+          if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy) return
+          volumeScrub.current = { pointerId: event.pointerId, session: editor.sessionGeneration }
+          lastVolumeCommit.current = null
+          editor.begin(en ? 'Change audio volume' : '修改音量')
+          event.currentTarget.setPointerCapture?.(event.pointerId)
+        }}
+        onPointerUp={event => { if (volumeScrub.current?.pointerId === event.pointerId) finishVolumeScrub(false) }}
+        onPointerCancel={event => { if (volumeScrub.current?.pointerId === event.pointerId) finishVolumeScrub(true) }}
+        onLostPointerCapture={() => { finishVolumeScrub(false) }}
+        onChange={event => {
+          if (editor.interactionActive && volumeScrub.current?.session !== editor.sessionGeneration) return
+          const label = en ? 'Change audio volume' : '修改音量'
+          const amend = !volumeScrub.current &&
+            lastVolumeCommit.current?.trackId === active.id &&
+            lastVolumeCommit.current.revision === editor.state.version
+          const result = update(active, { volume: event.target.valueAsNumber / 100 }, label, amend)
+          if (result.status === 'committed') {
+            lastVolumeCommit.current = { trackId: active.id, revision: result.revision }
+          } else if (result.status !== 'preview') {
+            lastVolumeCommit.current = null
+          }
         }} /></label>
       <button type="button" aria-pressed={active.muted} data-testid="motion-audio-mute" onClick={() => mute(active)}>
         {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}

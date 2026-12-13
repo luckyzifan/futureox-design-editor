@@ -5033,9 +5033,10 @@ impl Fonts {
                     marker_level,
                 )?;
                 // Run and metric lookups answer for the item's first character.
+                let last = utf16[paragraph.end];
                 for glyph in &mut glyphs {
-                    glyph.cluster = paragraph.start;
-                    glyph.cluster_end = paragraph.end;
+                    glyph.cluster = first;
+                    glyph.cluster_end = last;
                     glyph.byte = paragraph.start;
                 }
                 let width = glyphs.iter().map(|glyph| glyph.advance).sum::<f64>();

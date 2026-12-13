@@ -267,6 +267,25 @@ pub fn set_lum(mut c: [f32; 3], l: f32) -> [f32; 3] {
     }
     c
 }
+fn set_lum_bounded(mut c: [f32; 3], l: f32, lo: f32, hi: f32) -> [f32; 3] {
+    if lo == 0. && hi == 1. {
+        return set_lum(c, l);
+    }
+    let d = l - lum(c);
+    c = c.map(|v| v + d);
+    let l = lum(c);
+    let hi = hi.max(l);
+    let lo = lo.min(l);
+    let min = c.into_iter().fold(f32::INFINITY, f32::min);
+    let max = c.into_iter().fold(f32::NEG_INFINITY, f32::max);
+    if min < lo {
+        c = c.map(|v| l + (v - l) * (l - lo) / (l - min).max(1e-10));
+    }
+    if max > hi {
+        c = c.map(|v| l + (v - l) * (hi - l) / (max - l).max(1e-10));
+    }
+    c
+}
 #[doc(hidden)]
 pub fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     let mut idx = [0, 1, 2];
@@ -294,18 +313,22 @@ fn channel(b: f32, s: f32, mode: BlendMode) -> f32 {
         BlendMode::Lighten => b.max(s),
         BlendMode::ColorDodge => {
             if b <= 0. {
-                0.
+                b
             } else if s >= 1. {
-                1.
+                b.max(s)
+            } else if b > 1. {
+                b / (1. - s)
             } else {
                 (b / (1. - s)).min(1.)
             }
         }
         BlendMode::ColorBurn => {
             if b >= 1. {
-                1.
+                b
             } else if s <= 0. {
-                0.
+                b.min(0.)
+            } else if b < 0. {
+                1. - ((1. - b) / s).min(1. - b)
             } else {
                 1. - ((1. - b) / s).min(1.)
             }
@@ -318,7 +341,9 @@ fn channel(b: f32, s: f32, mode: BlendMode) -> f32 {
             }
         }
         BlendMode::SoftLight => {
-            if s <= 0.5 {
+            if b <= 0. || b >= 1. {
+                b
+            } else if s <= 0.5 {
                 b - (1. - 2. * s) * b * (1. - b)
             } else {
                 let d = if b <= 0.25 {
@@ -335,20 +360,34 @@ fn channel(b: f32, s: f32, mode: BlendMode) -> f32 {
     }
 }
 fn blend_rgb(b: [f32; 3], s: [f32; 3], mode: BlendMode) -> [f32; 3] {
+    let lo = b
+        .into_iter()
+        .chain(s)
+        .fold(0.0_f32, f32::min);
+    let hi = b
+        .into_iter()
+        .chain(s)
+        .fold(1.0_f32, f32::max);
     match mode {
-        BlendMode::Hue => set_lum(set_sat(s, sat(b)), lum(b)),
-        BlendMode::Saturation => set_lum(set_sat(b, sat(s)), lum(b)),
-        BlendMode::Color => set_lum(s, lum(b)),
-        BlendMode::Luminosity => set_lum(b, lum(s)),
+        BlendMode::Hue => set_lum_bounded(set_sat(s, sat(b)), lum(b), lo, hi),
+        BlendMode::Saturation => set_lum_bounded(set_sat(b, sat(s)), lum(b), lo, hi),
+        BlendMode::Color => set_lum_bounded(s, lum(b), lo, hi),
+        BlendMode::Luminosity => set_lum_bounded(b, lum(s), lo, hi),
+        // Figma blend types 17/18:
+        // linear-burn = max(0, backdrop + source - 1) per channel in SDR,
+        // preserving wide-gamut negative channels; linear-dodge = min(1, b + s)
+        // in SDR without hard-clamping HDR (> 1.0) values.
+        // Figma's Plus Darker uses the same additive-subtract math as linear
+        // burn; keep the authored name while rendering through that formula.
         BlendMode::LinearBurn | BlendMode::PlusDarker => [
-            (b[0] + s[0] - 1.).max(0.),
-            (b[1] + s[1] - 1.).max(0.),
-            (b[2] + s[2] - 1.).max(0.),
+            (b[0] + s[0] - 1.).max(b[0].min(s[0]).min(0.)),
+            (b[1] + s[1] - 1.).max(b[1].min(s[1]).min(0.)),
+            (b[2] + s[2] - 1.).max(b[2].min(s[2]).min(0.)),
         ],
         BlendMode::LinearDodge => [
-            (b[0] + s[0]).min(1.),
-            (b[1] + s[1]).min(1.),
-            (b[2] + s[2]).min(1.),
+            if b[0] > 1. || s[0] > 1. { b[0] + s[0] } else { (b[0] + s[0]).min(1.) },
+            if b[1] > 1. || s[1] > 1. { b[1] + s[1] } else { (b[1] + s[1]).min(1.) },
+            if b[2] > 1. || s[2] > 1. { b[2] + s[2] } else { (b[2] + s[2]).min(1.) },
         ],
         _ => [
             channel(b[0], s[0], mode),
@@ -372,7 +411,12 @@ pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
         return src;
     }
     if mode == BlendMode::PlusLighter {
-        return Pixel(std::array::from_fn(|i| (src.0[i] + dst.0[i]).min(1.)));
+        return Pixel([
+            if src.0[0] > 1. || dst.0[0] > 1. { src.0[0] + dst.0[0] } else { (src.0[0] + dst.0[0]).min(1.) },
+            if src.0[1] > 1. || dst.0[1] > 1. { src.0[1] + dst.0[1] } else { (src.0[1] + dst.0[1]).min(1.) },
+            if src.0[2] > 1. || dst.0[2] > 1. { src.0[2] + dst.0[2] } else { (src.0[2] + dst.0[2]).min(1.) },
+            (src.0[3] + dst.0[3]).min(1.),
+        ]);
     }
     if mode == BlendMode::Normal {
         let inverse = 1. - src.0[3];

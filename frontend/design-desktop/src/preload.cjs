@@ -306,6 +306,7 @@ contextBridge.exposeInMainWorld(
     setFigmaReviewVisibility: value => invoke('set-figma-review-visibility', value),
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
+    setShortcutRecording: recording => invoke('set-shortcut-recording', recording),
     rendererReady: () => invoke('renderer-ready'),
     openExternalLink: (value) => invoke('open-external-link', value),
     performTextCommand: (value) => invoke('text-command', value),

@@ -1,0 +1,137 @@
+import { useSyncExternalStore } from 'react'
+import * as kernelWasm from './generated/design-kernel/design_kernel'
+
+export type RulerUnit = 'px' | 'pt' | 'pc' | 'mm' | 'cm' | 'in'
+export type DevUnit = 'px' | 'rem' | 'pt' | 'dp'
+
+export const RULER_UNITS: readonly RulerUnit[] = ['px', 'pt', 'pc', 'mm', 'cm', 'in']
+export const DEV_UNITS: readonly DevUnit[] = ['px', 'rem', 'pt', 'dp']
+
+const RULER_STORAGE_KEY = 'futureox.design.ruler-unit'
+const DEV_STORAGE_KEY = 'futureox.design.dev-unit'
+
+/** Fallback 96-DPI factors identical to `design-geometry/src/ruler_units.rs`
+ * for unit tests running before WASM initialization. */
+const FALLBACK_PX_PER_UNIT: Record<RulerUnit, number> = {
+  px: 1,
+  pt: 96 / 72,
+  pc: 96 / 6,
+  mm: 96 / 25.4,
+  cm: 96 / 2.54,
+  in: 96,
+}
+
+type WasmRulerBindings = {
+  ruler_unit_px_per_unit?: (unit: string) => number
+  convert_ruler_unit_js?: (value: number, from: string, to: string) => number
+}
+
+function wasmBindings(): WasmRulerBindings {
+  return kernelWasm as unknown as WasmRulerBindings
+}
+
+export function isRulerUnit(value: unknown): value is RulerUnit {
+  return typeof value === 'string' && (RULER_UNITS as readonly string[]).includes(value)
+}
+
+export function isDevUnit(value: unknown): value is DevUnit {
+  return typeof value === 'string' && (DEV_UNITS as readonly string[]).includes(value)
+}
+
+export function rulerPxPerUnit(unit: RulerUnit): number {
+  const fn = wasmBindings().ruler_unit_px_per_unit
+  if (typeof fn === 'function') {
+    try {
+      const value = fn(unit)
+      if (Number.isFinite(value) && value > 0) return value
+    } catch {
+      // WASM not initialized yet; fall back to exact 96-DPI constants.
+    }
+  }
+  return FALLBACK_PX_PER_UNIT[unit]
+}
+
+export function rulerUnitToPx(value: number, unit: RulerUnit): number {
+  if (unit === 'px') return value
+  const fn = wasmBindings().convert_ruler_unit_js
+  if (typeof fn === 'function') {
+    try {
+      const result = fn(value, unit, 'px')
+      if (Number.isFinite(result)) return result
+    } catch {
+      // Fall back to exact factor below.
+    }
+  }
+  return value * rulerPxPerUnit(unit)
+}
+
+export function pxToRulerUnit(px: number, unit: RulerUnit): number {
+  if (unit === 'px') return px
+  const fn = wasmBindings().convert_ruler_unit_js
+  if (typeof fn === 'function') {
+    try {
+      const result = fn(px, 'px', unit)
+      if (Number.isFinite(result)) return result
+    } catch {
+      // Fall back to exact factor below.
+    }
+  }
+  return px / rulerPxPerUnit(unit)
+}
+
+export function convertDevLength(px: number, unit: DevUnit, rootFontSize = 16): number {
+  if (!Number.isFinite(px)) return 0
+  if (unit === 'px' || unit === 'dp') return px
+  if (unit === 'rem') return px / rootFontSize
+  return pxToRulerUnit(px, 'pt')
+}
+
+export function formatDevNumber(value: number, locale = 'en'): string {
+  if (!Number.isFinite(value)) return '0'
+  return value.toLocaleString(locale, { maximumFractionDigits: 3 })
+}
+
+export function formatDevCssLength(px: number, unit: DevUnit, rootFontSize = 16): string {
+  const converted = convertDevLength(px, unit, rootFontSize)
+  const rounded = Math.round(converted * 1000) / 1000
+  return `${Object.is(rounded, -0) ? 0 : rounded}${unit}`
+}
+
+function createUnitPreference<T extends string>(storageKey: string, fallback: T, valid: (v: unknown) => v is T) {
+  let current: T = fallback
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null
+    if (valid(raw)) current = raw
+  } catch { /* Storage unavailable */ }
+  const listeners = new Set<() => void>()
+  const emit = () => { for (const listener of listeners) listener() }
+  return {
+    getSnapshot: () => current,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    set: (next: T) => {
+      if (!valid(next) || next === current) return
+      current = next
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, next) } catch { /* ignore */ }
+      emit()
+    },
+    reset: () => {
+      current = fallback
+      try { if (typeof localStorage !== 'undefined') localStorage.removeItem(storageKey) } catch { /* ignore */ }
+      emit()
+    },
+  }
+}
+
+export const rulerUnitPreference = createUnitPreference<RulerUnit>(RULER_STORAGE_KEY, 'px', isRulerUnit)
+export const devUnitPreference = createUnitPreference<DevUnit>(DEV_STORAGE_KEY, 'px', isDevUnit)
+
+export function useRulerUnit(): RulerUnit {
+  return useSyncExternalStore(rulerUnitPreference.subscribe, rulerUnitPreference.getSnapshot, () => 'px')
+}
+
+export function useDevUnit(): DevUnit {
+  return useSyncExternalStore(devUnitPreference.subscribe, devUnitPreference.getSnapshot, () => 'px')
+}

@@ -19,10 +19,26 @@ export type MotionAudioTrack = {
   muted: boolean
 }
 
-function hasSupportedHeader(format: MotionAudioAsset['format'], head: Uint8Array) {
+function isAdtsSync(bytes: Uint8Array, offset: number) {
+  return offset + 1 < bytes.length && bytes[offset] === 0xff && (bytes[offset + 1] & 0xf6) === 0xf0
+}
+
+function isAacWithOptionalId3(bytes: Uint8Array) {
+  if (isAdtsSync(bytes, 0)) return true
+  if (bytes.length < 12 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return false
+  if (bytes[3] === 0xff || bytes[4] === 0xff) return false
+  if ((bytes[6] | bytes[7] | bytes[8] | bytes[9]) & 0x80) return false
+  const tagSize = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f)
+  const footer = (bytes[5] & 0x10) ? 10 : 0
+  let offset = 10 + tagSize + footer
+  while (offset < bytes.length && bytes[offset] === 0) offset++
+  return isAdtsSync(bytes, offset)
+}
+
+export function hasSupportedAudioHeader(format: MotionAudioAsset['format'], head: Uint8Array) {
   const signature = String.fromCharCode(...head.subarray(0, 12))
   if (format === 'wav') return signature.startsWith('RIFF') && signature.slice(8) === 'WAVE'
-  if (format === 'aac') return head[0] === 0xff && (head[1] & 0xf6) === 0xf0
+  if (format === 'aac') return isAacWithOptionalId3(head)
   return signature.startsWith('ID3') || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)
 }
 
@@ -40,7 +56,7 @@ async function decodeSource(context: BaseAudioContext, bytes: Uint8Array, format
 function decode(context: BaseAudioContext, asset: MotionAudioAsset) {
   if (asset.data.length > MAX_MOTION_AUDIO_BYTES * 4 / 3) throw Error('Motion audio exceeds the file size limit')
   const bytes = base64ToBytes(asset.data)
-  if (!hasSupportedHeader(asset.format, bytes)) throw Error('Unsupported motion audio header')
+  if (!hasSupportedAudioHeader(asset.format, bytes)) throw Error('Unsupported motion audio header')
   return decodeSource(context, bytes, asset.format)
 }
 
@@ -48,7 +64,7 @@ export async function importMotionAudio(file: File): Promise<MotionAudioAsset> {
   const format = motionAudioFormats.find(item => file.name.toLowerCase().endsWith('.' + item))
   if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES) throw Error('Select an AAC, MPA, MP3, or WAV file up to 6 MiB')
   const bytes = new Uint8Array(await file.arrayBuffer())
-  if (!hasSupportedHeader(format, bytes)) throw Error('The audio format does not match the file')
+  if (!hasSupportedAudioHeader(format, bytes)) throw Error('The audio format does not match the file')
   const context = new OfflineAudioContext(2, 1, AUDIO_SAMPLE_RATE)
   const decoded = await decodeSource(context, bytes, format)
   const durationMs = decoded.duration * 1000
@@ -90,6 +106,7 @@ function schedule(
   phaseMs: number,
   speed: number,
   reverse = false,
+  maxDurationMs?: number,
 ) {
   const startAt = context.currentTime
   const reversed = new Map<string, AudioBuffer>()
@@ -97,6 +114,13 @@ function schedule(
     const start = reverse ? clipMs - track.startMs - track.durationMs : track.startMs
     const advanced = Math.max(0, phaseMs - start)
     if (advanced >= track.durationMs) continue
+    const playAtMs = Math.max(0, start - phaseMs) / speed
+    let playDurationMs = track.durationMs - advanced
+    if (maxDurationMs !== undefined) {
+      if (playAtMs >= maxDurationMs) continue
+      playDurationMs = Math.min(playDurationMs, (maxDurationMs - playAtMs) * speed)
+      if (playDurationMs <= 0) continue
+    }
     let buffer = buffers.get(track.assetId)!
     let offset = track.offsetMs
     if (reverse) {
@@ -109,8 +133,7 @@ function schedule(
     source.playbackRate.value = speed
     gain.gain.value = track.volume
     source.connect(gain).connect(context.destination)
-    source.start(startAt + Math.max(0, start - phaseMs) / 1000 / speed,
-      (offset + advanced) / 1000, (track.durationMs - advanced) / 1000)
+    source.start(startAt + playAtMs / 1000, (offset + advanced) / 1000, playDurationMs / 1000)
   }
 }
 
@@ -170,6 +193,15 @@ export async function mixMotionAudio(clip: AnimationClip, durationMs: number) {
   if (!(durationMs > 0 && durationMs <= 8000)) throw Error('Motion audio export duration is outside the preview range')
   const context = new OfflineAudioContext(2, Math.ceil(durationMs * AUDIO_SAMPLE_RATE / 1000), AUDIO_SAMPLE_RATE)
   const buffers = await decodeTracks(context, clip, tracks)
-  schedule(context, buffers, tracks, clip.durationMs, -clip.delayMs, 1)
+  if (clip.repeat === 'loop' || clip.repeat === 'alternate') {
+    for (let iter = 0; ; iter += 1) {
+      const iterStartMs = clip.delayMs + iter * clip.durationMs
+      if (iterStartMs >= durationMs) break
+      const reverse = clip.repeat === 'alternate' && iter % 2 === 1
+      schedule(context, buffers, tracks, clip.durationMs, -iterStartMs, 1, reverse, durationMs)
+    }
+  } else {
+    schedule(context, buffers, tracks, clip.durationMs, -clip.delayMs, 1, false, durationMs)
+  }
   return encodeWave(await context.startRendering())
 }
