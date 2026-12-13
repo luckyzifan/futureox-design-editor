@@ -37,6 +37,15 @@ body { background: var(--workspace-canvas); }
 .all-assets-task span, .all-assets-results li { min-width: 0; overflow-wrap: anywhere; }
 .all-assets-results { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .all-assets-export .feature-row { flex-wrap: wrap; }
+.all-assets-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 -16px -14px;
+  padding: 10px 16px 12px;
+  background: var(--workspace-panel, #ffffff);
+  border-top: 1px solid var(--workspace-border);
+}
 .editor-shell .floating-toolbar {
   border-radius: 16px;
   box-shadow: 0 8px 28px #1a243314, 0 1px 2px #1a24330d;
@@ -57,6 +66,10 @@ body { background: var(--workspace-canvas); }
   box-shadow: var(--workspace-shadow);
   font-size: 12px;
   line-height: 1.4;
+}
+.document-transition.activity-banner button {
+  pointer-events: auto;
+  cursor: pointer;
 }
 .document-transition[data-activity="boot"] { top: 42%; bottom: auto; }
 .activity-mark { width: 22px; height: 22px; flex: none; }

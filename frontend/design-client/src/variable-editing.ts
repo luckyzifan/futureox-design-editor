@@ -93,62 +93,80 @@ function variable(doc: DesignDocument, id: string) {
   if (!s || !Object.hasOwn(s.variables, id)) throw new Error('变量不存在')
   return s.variables[id]
 }
-function refs(n: DesignNode) {
-  return [
-    { label: `图层「${n.name}」`, value: n },
-    ...Object.entries(n.instance?.overrides || {}).map(([key, value]) => ({ label: `实例「${n.name}」覆盖 ${key}`, value })),
-  ] as { label: string; value: { bindings?: Record<string, string>; variableModes?: Record<string, string> } }[]
+function refs(n: DesignNode, locale: 'zh-CN' | 'en' = 'zh-CN') {
+  return locale === 'en'
+    ? [
+        { label: `Layer “${n.name}”`, value: n },
+        ...Object.entries(n.instance?.overrides || {}).map(([key, value]) => ({ label: `Instance “${n.name}” override ${key}`, value })),
+      ] as { label: string; value: { bindings?: Record<string, string>; variableModes?: Record<string, string> } }[]
+    : [
+        { label: `图层「${n.name}」`, value: n },
+        ...Object.entries(n.instance?.overrides || {}).map(([key, value]) => ({ label: `实例「${n.name}」覆盖 ${key}`, value })),
+      ] as { label: string; value: { bindings?: Record<string, string>; variableModes?: Record<string, string> } }[]
 }
-function actions(doc: DesignDocument) {
+function actions(doc: DesignDocument, locale: 'zh-CN' | 'en' = 'zh-CN') {
   return Object.entries(doc.prototype?.interactions || {}).flatMap(([id, events]) =>
     events.flatMap((event, ei) => allActions(event.actions).map((action, ai) => ({
-      action, label: `原型「${doc.nodes[id]?.name || id}」交互 ${ei + 1} / 动作 ${ai + 1}`,
+      action,
+      label: locale === 'en'
+        ? `Prototype “${doc.nodes[id]?.name || id}” interaction ${ei + 1} / action ${ai + 1}`
+        : `原型「${doc.nodes[id]?.name || id}」交互 ${ei + 1} / 动作 ${ai + 1}`,
     }))),
   )
 }
 function actionVariable(a: PrototypeAction) { return a.targetVariable || a.targetVariableData?.id || (a.kind === 'set-variable' ? a.target : undefined) }
 function actionDataVariable(a: PrototypeAction) { return a.targetVariableData?.id || a.targetVariable || (a.kind === 'set-variable' ? a.target : undefined) }
-export function variableReferences(doc: DesignDocument, id: string): string[] {
+export function variableReferences(doc: DesignDocument, id: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
   const result: string[] = []
   for (const v of Object.values(doc.designSystem?.variables || {}))
     for (const [mode, value] of Object.entries(v.values))
-      if (typeof value === 'object' && value.alias === id) result.push(`别名「${v.name}」/ ${mode}`)
-  for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n))
+      if (typeof value === 'object' && value.alias === id)
+        result.push(locale === 'en' ? `Alias “${v.name}” / ${mode}` : `别名「${v.name}」/ ${mode}`)
+  for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
     for (const [path, target] of Object.entries(value.bindings || {}))
       if (target === id) result.push(`${label} · ${path}`)
   for (const [nodeId, events] of Object.entries(doc.prototype?.interactions || {}))
     events.forEach((event, ei) => {
-      if (event.condition?.variable === id) result.push(`原型「${doc.nodes[nodeId]?.name || nodeId}」交互 ${ei + 1} 条件`)
+      if (event.condition?.variable === id)
+        result.push(locale === 'en'
+          ? `Prototype “${doc.nodes[nodeId]?.name || nodeId}” interaction ${ei + 1} condition`
+          : `原型「${doc.nodes[nodeId]?.name || nodeId}」交互 ${ei + 1} 条件`)
     })
-  for (const { action: a, label } of actions(doc)) {
+  for (const { action: a, label } of actions(doc, locale)) {
     const fields = [a.targetVariable, a.targetVariableData?.id, a.transitionDurationVar, a.transitionEasingVar,
       a.kind === 'set-variable' ? a.target : undefined]
     if (fields.includes(id) || expressionVariables(a.expression).some(v => v.id === id)) result.push(label)
   }
   return result
 }
-export function collectionReferences(doc: DesignDocument, id: string): string[] {
+export function collectionReferences(doc: DesignDocument, id: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
   const result: string[] = []
-  for (const v of Object.values(doc.designSystem?.variables || {})) if (v.collection === id) result.push(`变量「${v.name}」`)
-  for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n))
-    if (Object.hasOwn(value.variableModes || {}, id)) result.push(`${label} · 局部模式`)
-  for (const { action: a, label } of actions(doc))
-    if (a.targetVariableSetId === id || a.targetVariableSetKey === id) result.push(`${label} · 变量集合`)
+  for (const v of Object.values(doc.designSystem?.variables || {}))
+    if (v.collection === id) result.push(locale === 'en' ? `Variable “${v.name}”` : `变量「${v.name}」`)
+  for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
+    if (Object.hasOwn(value.variableModes || {}, id))
+      result.push(locale === 'en' ? `${label} · Local mode` : `${label} · 局部模式`)
+  for (const { action: a, label } of actions(doc, locale))
+    if (a.targetVariableSetId === id || a.targetVariableSetKey === id)
+      result.push(locale === 'en' ? `${label} · Variable collection` : `${label} · 变量集合`)
   return result
 }
-export function modeReferences(doc: DesignDocument, id: string, mode: string): string[] {
+export function modeReferences(doc: DesignDocument, id: string, mode: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
   const c = collection(doc, id), result: string[] = []
-  if (c.defaultMode === mode) result.push('集合默认模式：请先选择其他默认模式')
-  if (doc.designSystem!.activeModes[id] === mode) result.push('文档当前模式：请先切换其他模式')
-  for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n))
-    if (value.variableModes?.[id] === mode) result.push(`${label} · 局部模式`)
-  return result.concat(prototypeVariableModeReferences(doc, id, mode))
+  if (c.defaultMode === mode)
+    result.push(locale === 'en' ? 'Collection default mode: choose another default mode first' : '集合默认模式：请先选择其他默认模式')
+  if (doc.designSystem!.activeModes[id] === mode)
+    result.push(locale === 'en' ? 'Document active mode: switch to another mode first' : '文档当前模式：请先切换其他模式')
+  for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
+    if (value.variableModes?.[id] === mode)
+      result.push(locale === 'en' ? `${label} · Local mode` : `${label} · 局部模式`)
+  return result.concat(prototypeVariableModeReferences(doc, id, mode, locale))
 }
 /** Includes both imported metadata references and the player's independently resolved target/mode. */
-export function prototypeVariableModeReferences(doc: DesignDocument, id: string, mode: string): string[] {
+export function prototypeVariableModeReferences(doc: DesignDocument, id: string, mode: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
   const result: string[] = []
   const belongs = (target: string | undefined) => !!target && doc.designSystem!.variables[target]?.collection === id
-  for (const { action: a, label } of actions(doc))
+  for (const { action: a, label } of actions(doc, locale))
     if ((a.targetVariableModeId === mode && belongs(actionVariable(a))) ||
       (a.targetVariableData?.modeId === mode && belongs(actionDataVariable(a))) ||
       (a.kind === 'set-variable' && belongs(actionVariable(a)) && (a.targetVariableModeId || a.targetVariableData?.modeId) === mode)) result.push(label)
@@ -157,10 +175,10 @@ export function prototypeVariableModeReferences(doc: DesignDocument, id: string,
 function unreferenced(references: string[]) {
   if (references.length) throw new Error(`仍有 ${references.length} 处引用；请先移除或改用其他资源：${references.slice(0, 3).join('；')}`)
 }
-export function createVariableCollection(doc: DesignDocument, value: string, figma = false) {
+export function createVariableCollection(doc: DesignDocument, value: string, figma = false, locale: 'zh-CN' | 'en' = 'zh-CN') {
   const s = doc.designSystem ??= emptySystem(), id = uid()
   const [defaultMode, ...others] = figma ? ['Value'] : ['Light', 'Dark']
-  s.collections[id] = { name: name(value || (figma ? 'Collection' : '主题')), modes: [defaultMode, ...others], defaultMode }
+  s.collections[id] = { name: name(value || (figma || locale === 'en' ? 'Collection' : '主题')), modes: [defaultMode, ...others], defaultMode }
   s.activeModes[id] = defaultMode
   return id
 }
@@ -179,13 +197,13 @@ export function setVariableScopes(doc: DesignDocument, id: string, scopes: strin
   if ([...picked].some(scope => !allowed.includes(scope))) throw new Error('变量范围无效')
   current.scopes = allowed.filter(scope => picked.has(scope))
 }
-export function createVariable(doc: DesignDocument, collectionId: string, kind: VariableKind, figma = false) {
+export function createVariable(doc: DesignDocument, collectionId: string, kind: VariableKind, figma = false, locale: 'zh-CN' | 'en' = 'zh-CN') {
   const c = collection(doc, collectionId), s = doc.designSystem!, id = uid()
   const initial: Record<VariableKind, VariableValue> = {
     color: figma ? '#ffffff' : '#7755dd', number: figma ? 0 : 16, boolean: !figma,
-    string: figma ? '' : '文字', timing: 0, easing: 'ease-in',
+    string: figma ? '' : (locale === 'en' ? 'Text' : '文字'), timing: 0, easing: 'ease-in',
   }
-  const base = figma ? kind[0].toUpperCase() + kind.slice(1) : `新${kind}变量`
+  const base = figma || locale === 'en' ? kind[0].toUpperCase() + kind.slice(1) : `新${kind}变量`
   const names = new Set(Object.values(s.variables).filter(v => v.collection === collectionId).map(v => v.name))
   let candidate = base, suffix = 2
   while (names.has(candidate)) candidate = `${base} ${suffix++}`

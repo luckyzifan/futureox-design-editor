@@ -55,7 +55,21 @@ export function documentOpeningSuppressesCanvasLoading(activity: Opening | null)
   return activity !== null
 }
 
-export function DocumentOpening({ activity, english }: { activity: Opening | null; english: boolean }) {
+export function DocumentOpening({ activity, english, onCancel }: { activity: Opening | null; english: boolean; onCancel?: () => void }) {
+  const cancelRef = useRef(onCancel)
+  cancelRef.current = onCancel
+  const canCancel = !!activity && activity.phase !== 'ready' && !!onCancel
+  useEffect(() => {
+    if (!canCancel) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      cancelRef.current?.()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [canCancel])
   if (!activity) return null
   const label = activity.phase === 'reading'
     ? activity.kind === 'import'
@@ -80,6 +94,9 @@ export function DocumentOpening({ activity, english }: { activity: Opening | nul
         <span className="document-opening-fill" aria-hidden="true" />
         {milestones < 2 && <span className="document-opening-pulse" aria-hidden="true" />}
       </div>
+      {canCancel && <button type="button" className="document-opening-cancel" data-desktop-dialog="" onClick={onCancel}>
+        {english ? 'Cancel' : '取消'}
+      </button>}
     </div>
   </div>
 }

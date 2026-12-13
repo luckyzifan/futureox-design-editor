@@ -109,7 +109,10 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       }
       if (!stillCurrent()) return
       const result = substituteMissingFonts(editor, decisions)
-      setMessage(result.status === 'blocked' || result.status === 'rejected' ? result.message : { zh: result.message, en: `Confirmed ${result.changedReferences} missing-font references in ${result.changedNodes} text layers.` })
+      setMessage(result.status === 'blocked' || result.status === 'rejected' ? result.message : {
+        zh: result.message,
+        en: `Confirmed ${result.changedReferences} missing-font ${result.changedReferences === 1 ? 'reference' : 'references'} in ${result.changedNodes} text ${result.changedNodes === 1 ? 'layer' : 'layers'}.`,
+      })
     } finally {
       confirming.current = false
     }

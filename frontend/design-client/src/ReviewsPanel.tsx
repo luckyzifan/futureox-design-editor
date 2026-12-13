@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
-import { useProfessionalDialogText } from './professional-dialog-messages'
+import { translateProfessional, useProfessionalDialogText } from './professional-dialog-messages'
 import { uid, type AnnotationCategory, type LocalReview, type Point } from './model'
 import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
 import { apply, inverse, worldMatrix } from './geometry'
@@ -102,7 +102,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
         commit: () => {
           if (submitting.current && !composing.current) return true
           input.current?.focus()
-          editor.notify('请先保存或取消评论草稿')
+          editor.notify(translateProfessional('请先保存或取消评论草稿', interfacePreference.getSnapshot().locale))
           return false
         },
       }),
@@ -316,7 +316,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
         commit: () => {
           if (submitting.current && !composing.current) return true
           input.current?.focus()
-          editor.notify('请先保存或取消评论草稿')
+          editor.notify(translateProfessional('请先保存或取消评论草稿', interfacePreference.getSnapshot().locale))
           return false
         },
       }),
@@ -478,7 +478,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
         commit: () => {
           if (submitting.current && !composing.current) return true
           input.current?.focus()
-          editor.notify('请先保存或取消评论草稿')
+          editor.notify(translateProfessional('请先保存或取消评论草稿', interfacePreference.getSnapshot().locale))
           return false
         },
       }),

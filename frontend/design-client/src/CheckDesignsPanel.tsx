@@ -53,6 +53,16 @@ function fieldText(field: string, language: 0 | 1) {
     : (english ? `Stroke ${index} width` : `描边 ${index} 宽度`)
 }
 
+function formatRowMessage(row: DesignCheckRow, language: 0 | 1): string {
+  if (row.reason) return reasons[row.reason][language]
+  const raw = String(row.current)
+  if (language === 0 && row.field === 'Contrast') {
+    const match = /^Contrast ratio ([\d.]+):1 fails WCAG (AA|AAA) \(([\d.]+):1 required\)\.$/.exec(raw)
+    if (match) return `对比度 ${match[1]}:1 未达到 WCAG ${match[2]} 标准（需要 ${match[3]}:1）。`
+  }
+  return raw
+}
+
 export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   editor: Editor
   scope: DesignCheckScope
@@ -204,7 +214,7 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
                 <Crosshair size={13} aria-hidden="true"/><span>{label}</span>
                 <small title={name}>{name}{row.nodeIds.length > 1 ? ` +${row.nodeIds.length - 1}` : ''}</small>
               </button>
-              <p>{row.reason ? reasons[row.reason][language] : String(row.current)}</p>
+              <p>{formatRowMessage(row, language)}</p>
               {choice && <div className="check-designs-actions">
                 <select aria-label={en ? `Suggestion for ${label}` : `${label}的建议`} value={choice.id} disabled={!row.editable}
                   onChange={event => {
@@ -230,7 +240,7 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
         <footer>
           <small>{en ? (report.scanned === 1 ? '1 layer checked' : `${report.scanned.toLocaleString(locale)} layers checked`)
             : `已检查 ${report.scanned.toLocaleString(locale)} 个图层`}</small>
-          <button type="button" disabled={!appliedRows.length} onClick={() => apply(appliedRows)}>{en ? 'Apply all' : '全部应用'}</button>
+          <button type="button" className="primary" disabled={!appliedRows.length} onClick={() => apply(appliedRows)}>{en ? 'Apply all' : '全部应用'}</button>
         </footer>
       </> : <p className="check-designs-status" role="alert">{report.status === 'too-many-layers'
         ? (en ? 'Select 25,000 layers or fewer.' : '请选择不超过 25,000 个图层。')

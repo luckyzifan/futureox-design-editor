@@ -6,17 +6,18 @@ import { acceptedDeclaredPlugins } from './catalog'
 import './plugin-panel.css'
 
 const labels = {
-  en: { title: 'Plugins & widgets', plugins: 'Plugins', widgets: 'Widgets', close: 'Close',
+  en: { title: 'Plugins & widgets', plugins: 'Plugins', widgets: 'Widgets', close: 'Close', run: 'Run',
     search: 'Search local widgets', loading: 'Loading widgets…', empty: 'No local widgets found.',
     noMatch: 'No matching widgets.', unavailable: 'Could not load the local widget catalog.' },
-  'zh-CN': { title: '插件与小组件', plugins: '插件', widgets: '小组件', close: '关闭',
+  'zh-CN': { title: '插件与小组件', plugins: '插件', widgets: '小组件', close: '关闭', run: '运行',
     search: '搜索本机小组件', loading: '正在加载小组件…', empty: '本机目录中没有小组件。',
     noMatch: '没有匹配的小组件。', unavailable: '无法加载本机小组件目录。' },
 } as const
 
-export function WidgetCatalog({ desktop, onOpenPlugins, onClose }: {
+export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: {
   desktop?: DesktopBridge
   onOpenPlugins: () => void
+  onRunWidget?: (grant: string) => void
   onClose: () => void
 }) {
   const { locale } = useInterfacePreferences(), copy = labels[locale]
@@ -24,7 +25,7 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onClose }: {
   const backdrop = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
-  const [widgets, setWidgets] = useState<{ id: string; name: string }[] | 'unavailable' | null>(null)
+  const [widgets, setWidgets] = useState<{ grant: string; id: string; name: string }[] | 'unavailable' | null>(null)
   useModalOwnership(backdrop, search)
 
   useEffect(() => {
@@ -37,7 +38,7 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onClose }: {
       setWidgets(acceptedDeclaredPlugins(result.plugins).flatMap(plugin => {
         const manifest = JSON.parse(plugin.manifestText)
         return manifest.containsWidget === true && typeof manifest.widgetApi === 'string' && manifest.widgetApi.length
-          ? [{ id: plugin.id, name: plugin.name }] : []
+          ? [{ grant: plugin.grant, id: plugin.id, name: plugin.name }] : []
       }))
     }).catch(() => { if (current) setWidgets('unavailable') })
     return () => { current = false }
@@ -64,7 +65,12 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onClose }: {
         </label>
         {status && <p role="status">{status}</p>}
         {matches.length > 0 && <ul className="plugin-local-list" aria-label={copy.widgets}>
-          {matches.map(widget => <li key={widget.id}>{widget.name}</li>)}
+          {matches.map((widget, index) => <li key={`${widget.grant}:${index}`}>
+            <span>{widget.name}</span>
+            <button type="button" onClick={() => onRunWidget ? onRunWidget(widget.grant) : onOpenPlugins()}>
+              {copy.run}
+            </button>
+          </li>)}
         </ul>}
       </section>
       <footer><button type="button" onClick={onOpenPlugins}>{copy.plugins}</button></footer>

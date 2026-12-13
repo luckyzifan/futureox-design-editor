@@ -47,8 +47,29 @@ export function DocumentHistoryDialog({
   const [pending, setPending] = useState<number | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  const dismiss = () => { if (!busyRef.current && pending === null) onClose() }
+  const pendingCancelButton = useRef<HTMLButtonElement>(null)
+  const pendingReturnFocus = useRef<HTMLElement | null>(null)
+  const dismiss = () => {
+    if (busyRef.current) return
+    if (pending !== null) {
+      setPending(null)
+      return
+    }
+    onClose()
+  }
   useModalOwnership(backdrop, closeButton)
+  useEffect(() => {
+    if (pending !== null) {
+      if (document.activeElement instanceof HTMLElement && backdrop.current?.contains(document.activeElement)) {
+        pendingReturnFocus.current = document.activeElement
+      }
+      pendingCancelButton.current?.focus({ preventScroll: true })
+      return
+    }
+    const restore = pendingReturnFocus.current
+    pendingReturnFocus.current = null
+    if (restore?.isConnected && backdrop.current?.contains(restore)) restore.focus({ preventScroll: true })
+  }, [pending])
   const desktop = history.route === 'desktop'
   const headRevision = page?.entries[0]?.revision
 
@@ -134,7 +155,7 @@ export function DocumentHistoryDialog({
           >
             {tr('刷新')}
           </button>
-          <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭历史版本')} disabled={busy} onClick={onClose}>
+          <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭历史版本')} disabled={busy} onClick={dismiss}>
             ×
           </button>
         </header>
@@ -148,7 +169,7 @@ export function DocumentHistoryDialog({
             <div className="dialog-card" role="alertdialog" aria-label={tr('确认恢复历史版本')}>
               <p>{confirmRestoreBody(pending, locale)}</p>
               <div className="remote-actions">
-                <button type="button" className="dialog-btn" disabled={busy} onClick={() => setPending(null)}>{tr('保留修改，取消恢复')}</button>
+                <button ref={pendingCancelButton} type="button" className="dialog-btn" disabled={busy} onClick={() => setPending(null)}>{tr('保留修改，取消恢复')}</button>
                 <button
                   type="button"
                   disabled={busy}
@@ -240,7 +261,7 @@ export function DocumentHistoryDialog({
               <ul style={{ margin: 0, padding: '6px 10px 6px 22px', maxHeight: 200, overflow: 'auto', background: 'var(--workspace-field)', borderRadius: 6, fontSize: 11 }}>
                 {diff.changes.slice(0, 500).map((change, index) => <li key={index} style={{ paddingBlock: 2 }}>
                   <strong>{translateChangeKind(changeLabels[change.kind], locale)}</strong> · {change.name} · {translateDiffField(change.field, locale)}
-                  {change.before !== undefined && <>：{translateGeneratedDiffValue(change.field, change.before, locale)} → {translateGeneratedDiffValue(change.field, change.after, locale)}</>}
+                  {change.before !== undefined && <>{locale === 'en' ? ': ' : '：'}{translateGeneratedDiffValue(change.field, change.before, locale)} → {translateGeneratedDiffValue(change.field, change.after, locale)}</>}
                 </li>)}
               </ul>
             )}
@@ -306,7 +327,9 @@ function RevisionPreview({
     width = Math.ceil(frame.width * zoom),
     height = Math.ceil(frame.height * zoom)
   return (
-    <div ref={backdrop} className="feature-backdrop" onKeyDown={event => modalKeyDown(event, () => { if (!busy) onExit() })}>
+    <div ref={backdrop} className="feature-backdrop"
+      onPointerDown={event => { if (event.target === event.currentTarget && !busy) onExit() }}
+      onKeyDown={event => modalKeyDown(event, () => { if (!busy) onExit() })}>
       <div className="prototype-player" data-history-preview role="dialog" aria-modal="true" aria-label={tr('历史版本只读预览')} tabIndex={-1}>
         <header>
           <strong>

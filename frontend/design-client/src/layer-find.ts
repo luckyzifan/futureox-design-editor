@@ -281,6 +281,13 @@ export function locateLayerFindResult(editor: Editor, result: LayerFindResult): 
  * recording redundant overrides that sever inheritance.
  * Returns how many layers changed.
  */
+export function canReplaceLayerFindTarget(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): boolean {
+  const node = doc.nodes[id]
+  if (node?.kind !== 'text' || readOnlyLibraryNodes(doc).has(id)) return false
+  const ownerPage = owningPageId(doc, id, parents)
+  return !!ownerPage && !hiddenPageIds(doc).has(ownerPage) && !isEffectivelyLocked(doc, id, parents)
+}
+
 export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all'): number {
   const needle = query.trim()
   if (!needle || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return 0

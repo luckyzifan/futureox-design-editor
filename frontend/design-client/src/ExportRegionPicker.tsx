@@ -6,6 +6,21 @@ import type { Editor } from './engine'
 
 type Drag = { pointerId: number; camera: CanvasCamera; start: Point; last: Point }
 
+function isolatePicker(container: HTMLElement) {
+  const saved: { element: Element; inert: string | null }[] = []
+  let node: HTMLElement | null = container
+  while (node?.parentElement) {
+    for (const sibling of node.parentElement.children) {
+      if (sibling === node) continue
+      saved.push({ element: sibling, inert: sibling.getAttribute('inert') })
+      sibling.setAttribute('inert', '')
+    }
+    if (node.parentElement === document.body) break
+    node = node.parentElement
+  }
+  return saved
+}
+
 export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }: {
   editor: Editor
   canvas: HTMLElement
@@ -16,7 +31,19 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
   const overlay = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
   const [rect, setRect] = useState<Bounds>()
-  useLayoutEffect(() => { overlay.current?.focus({ preventScroll: true }) }, [])
+  const [liveRegion, setLiveRegion] = useState<Bounds>()
+  useLayoutEffect(() => {
+    const root = overlay.current
+    if (!root) return
+    const saved = isolatePicker(root)
+    root.focus({ preventScroll: true })
+    return () => {
+      for (const { element, inert } of saved) {
+        if (inert === null) element.removeAttribute('inert')
+        else element.setAttribute('inert', inert)
+      }
+    }
+  }, [])
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if(event.key !== 'Escape') return
@@ -34,16 +61,28 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
   function bounds(a: Point,b: Point) {
     return {x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),width:Math.abs(a.x-b.x),height:Math.abs(a.y-b.y)}
   }
-  return createPortal(<div ref={overlay} tabIndex={-1} role="dialog" aria-label={english?'Draw export region':'框选导出区域'} className="export-region-picker"
+  function worldRegion(camera: CanvasCamera, a: Point, b: Point) {
+    const pixelPoint = (p: Point) => {
+      const v = screenToWorld(camera, p)
+      return { x: Math.round(v.x), y: Math.round(v.y) }
+    }
+    return bounds(pixelPoint(a), pixelPoint(b))
+  }
+  const sizeLabel = liveRegion && (liveRegion.width > 0 || liveRegion.height > 0)
+    ? `${liveRegion.width} × ${liveRegion.height} px`
+    : ''
+  return createPortal(<div ref={overlay} tabIndex={-1} role="dialog" aria-modal="true" aria-label={english?'Draw export region':'框选导出区域'} className="export-region-picker"
     onWheel={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}
     onPointerDown={event=>{
       event.stopPropagation()
       if(!event.isPrimary || event.button!==0 || drag.current)return
       event.preventDefault()
       const start=point(event)
-      drag.current={pointerId:event.pointerId,camera:{...editor.flushPendingView()},start,last:start}
+      const camera={...editor.flushPendingView()}
+      drag.current={pointerId:event.pointerId,camera,start,last:start}
       event.currentTarget.setPointerCapture(event.pointerId)
       setRect(bounds(start,start))
+      setLiveRegion(worldRegion(camera,start,start))
     }}
     onPointerMove={event=>{
       event.stopPropagation()
@@ -51,23 +90,26 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
       if(!current || current.pointerId!==event.pointerId)return
       current.last=point(event)
       setRect(bounds(current.start,current.last))
+      setLiveRegion(worldRegion(current.camera,current.start,current.last))
     }}
-    onPointerCancel={event=>{event.stopPropagation();drag.current=null;setRect(undefined)}}
+    onPointerCancel={event=>{event.stopPropagation();drag.current=null;setRect(undefined);setLiveRegion(undefined)}}
     onPointerUp={event=>{
       event.stopPropagation()
       const current=drag.current
       if(!current || current.pointerId!==event.pointerId)return
       drag.current=null
       const end=point(event)
-      if(Math.abs(end.x-current.start.x)<2 || Math.abs(end.y-current.start.y)<2){setRect(undefined);return}
-      const pixelPoint=(p:Point)=>{const v=screenToWorld(current.camera,p);return {x:Math.round(v.x),y:Math.round(v.y)}}
-      const region=bounds(pixelPoint(current.start),pixelPoint(end))
+      if(Math.abs(end.x-current.start.x)<2 || Math.abs(end.y-current.start.y)<2){setRect(undefined);setLiveRegion(undefined);return}
+      const region=worldRegion(current.camera,current.start,end)
       if(region.width && region.height)onPick(region)
-      else setRect(undefined)
+      else { setRect(undefined); setLiveRegion(undefined) }
     }}>
     <div className="export-region-prompt" onPointerDown={e=>e.stopPropagation()} onPointerUp={e=>e.stopPropagation()}>
-      <span>{english?'Drag to choose the export area':'拖动框选要导出的区域'}</span><button type="button" onClick={onCancel}>{english?'Cancel':'取消'}</button>
+      <span>{sizeLabel ? (english ? `Export area: ${sizeLabel}` : `导出区域：${sizeLabel}`) : (english ? 'Drag to choose the export area' : '拖动框选要导出的区域')}</span>
+      <button type="button" onClick={onCancel}>{english?'Cancel':'取消'}</button>
     </div>
-    {rect&&<div className="export-region-outline" style={{left:rect.x,top:rect.y,width:rect.width,height:rect.height}}/>}
+    {rect&&<div className="export-region-outline" style={{left:rect.x,top:rect.y,width:rect.width,height:rect.height}}>
+      {sizeLabel && <span className="export-region-size" data-testid="export-region-size">{sizeLabel}</span>}
+    </div>}
   </div>,canvas)
 }

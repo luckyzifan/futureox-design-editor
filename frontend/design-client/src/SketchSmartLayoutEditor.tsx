@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { buildSmartLayoutModelJson } from './sketch-smart-layout-baseline'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 export { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
@@ -126,6 +127,33 @@ export function supportsSketchSmartLayout(node: DesignNode): boolean {
   return !node.graphic && (node.kind === 'group' || node.kind === 'frame' || !!node.component || !!node.instance)
 }
 
+export function parseSmartLayoutLimitDraft(raw: string): { valid: boolean; value: number } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { valid: true, value: 0 }
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 0) return { valid: false, value: 0 }
+  return { valid: true, value: parsed }
+}
+
+export function validateSmartLayoutLimits(minRaw: string, maxRaw: string): {
+  min: number
+  max: number
+  minInvalid: boolean
+  maxInvalid: boolean
+  rangeInvalid: boolean
+} {
+  const parsedMin = parseSmartLayoutLimitDraft(minRaw)
+  const parsedMax = parseSmartLayoutLimitDraft(maxRaw)
+  const rangeInvalid = parsedMin.valid && parsedMax.valid && parsedMin.value > 0 && parsedMax.value > 0 && parsedMin.value > parsedMax.value
+  return {
+    min: parsedMin.value,
+    max: parsedMax.value,
+    minInvalid: !parsedMin.valid || rangeInvalid,
+    maxInvalid: !parsedMax.valid || rangeInvalid,
+    rangeInvalid,
+  }
+}
+
 export function SketchSmartLayoutEditor({
   editor,
   doc,
@@ -139,17 +167,41 @@ export function SketchSmartLayoutEditor({
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
+  const current = supportsSketchSmartLayout(node) ? readSketchSmartLayoutDirection(doc, node) : 'none'
+  const limits = supportsSketchSmartLayout(node) ? readSketchSmartLayoutLimits(doc, node) : { minSize: 0, maxSize: 0 }
+  const formatLimit = (value: number) => (value > 0 ? String(value) : '')
+  const [minDraft, setMinDraft] = useState(() => formatLimit(limits.minSize))
+  const [maxDraft, setMaxDraft] = useState(() => formatLimit(limits.maxSize))
+  const focusedAxis = useRef<'min' | 'max' | null>(null)
+  useEffect(() => {
+    if (focusedAxis.current !== 'min') setMinDraft(formatLimit(limits.minSize))
+  }, [node.id, limits.minSize])
+  useEffect(() => {
+    if (focusedAxis.current !== 'max') setMaxDraft(formatLimit(limits.maxSize))
+  }, [node.id, limits.maxSize])
   if (!supportsSketchSmartLayout(node)) return null
-  const current = readSketchSmartLayoutDirection(doc, node)
-  const limits = readSketchSmartLayoutLimits(doc, node)
   const label = en ? 'Smart Layout' : '智能布局'
   const minLabel = en ? 'Min Size' : '最小尺寸'
   const maxLabel = en ? 'Max Size' : '最大尺寸'
-  const parseLimit = (raw: string) => {
-    const trimmed = raw.trim()
-    if (!trimmed) return 0
-    const parsed = Number(trimmed)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  const validation = validateSmartLayoutLimits(minDraft, maxDraft)
+  const errorText = validation.rangeInvalid
+    ? (en ? 'Min Size must be less than or equal to Max Size.' : '最小尺寸不能大于最大尺寸。')
+    : (validation.minInvalid || validation.maxInvalid)
+      ? (en ? 'Enter a non-negative number.' : '请输入非负数值。')
+      : ''
+  const commitLimits = (nextMinRaw = minDraft, nextMaxRaw = maxDraft) => {
+    const check = validateSmartLayoutLimits(nextMinRaw, nextMaxRaw)
+    if (check.minInvalid || check.maxInvalid) return false
+    if (check.min !== limits.minSize || check.max !== limits.maxSize) {
+      editor.update(ids, (target, draft) => {
+        applySketchSmartLayoutDirection(draft, target, current, { minSize: check.min, maxSize: check.max })
+      }, '修改智能布局')
+    }
+    return true
+  }
+  const revertDrafts = () => {
+    setMinDraft(formatLimit(limits.minSize))
+    setMaxDraft(formatLimit(limits.maxSize))
   }
   return (
     <div className="sketch-smart-layout-editor" data-testid="sketch-smart-layout-editor">
@@ -172,46 +224,83 @@ export function SketchSmartLayoutEditor({
         </select>
       </label>
       {current !== 'none' && (
-        <div className="field-grid sketch-smart-layout-limits">
-          <label>
-            {minLabel}
-            <input
-              type="number"
-              min={0}
-              step="any"
-              aria-label={minLabel}
-              data-testid="sketch-smart-layout-min-size"
-              placeholder={en ? 'Auto' : '自动'}
-              disabled={node.locked}
-              value={limits.minSize > 0 ? String(limits.minSize) : ''}
-              onChange={event => {
-                const nextMin = parseLimit(event.currentTarget.value)
-                editor.update(ids, (target, draft) => {
-                  applySketchSmartLayoutDirection(draft, target, current, { minSize: nextMin })
-                }, '修改智能布局')
-              }}
-            />
-          </label>
-          <label>
-            {maxLabel}
-            <input
-              type="number"
-              min={0}
-              step="any"
-              aria-label={maxLabel}
-              data-testid="sketch-smart-layout-max-size"
-              placeholder={en ? 'Auto' : '自动'}
-              disabled={node.locked}
-              value={limits.maxSize > 0 ? String(limits.maxSize) : ''}
-              onChange={event => {
-                const nextMax = parseLimit(event.currentTarget.value)
-                editor.update(ids, (target, draft) => {
-                  applySketchSmartLayoutDirection(draft, target, current, { maxSize: nextMax })
-                }, '修改智能布局')
-              }}
-            />
-          </label>
-        </div>
+        <>
+          <div className="field-grid sketch-smart-layout-limits">
+            <label>
+              <span>{minLabel}</span>
+              <input
+                type="number"
+                min={0}
+                step="any"
+                aria-label={minLabel}
+                aria-invalid={validation.minInvalid || undefined}
+                data-testid="sketch-smart-layout-min-size"
+                placeholder={en ? 'Auto' : '自动'}
+                disabled={node.locked}
+                value={minDraft}
+                onFocus={() => { focusedAxis.current = 'min' }}
+                onChange={event => { setMinDraft(event.currentTarget.value) }}
+                onBlur={event => {
+                  focusedAxis.current = null
+                  if (commitLimits(event.currentTarget.value, maxDraft)) {
+                    const parsed = parseSmartLayoutLimitDraft(event.currentTarget.value)
+                    if (parsed.valid && parsed.value > 0) setMinDraft(String(parsed.value))
+                    else if (parsed.valid && event.currentTarget.value.trim() === '') setMinDraft('')
+                  }
+                }}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    if (commitLimits(event.currentTarget.value, maxDraft)) event.currentTarget.blur()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    revertDrafts()
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+            </label>
+            <label>
+              <span>{maxLabel}</span>
+              <input
+                type="number"
+                min={0}
+                step="any"
+                aria-label={maxLabel}
+                aria-invalid={validation.maxInvalid || undefined}
+                data-testid="sketch-smart-layout-max-size"
+                placeholder={en ? 'Auto' : '自动'}
+                disabled={node.locked}
+                value={maxDraft}
+                onFocus={() => { focusedAxis.current = 'max' }}
+                onChange={event => { setMaxDraft(event.currentTarget.value) }}
+                onBlur={event => {
+                  focusedAxis.current = null
+                  if (commitLimits(minDraft, event.currentTarget.value)) {
+                    const parsed = parseSmartLayoutLimitDraft(event.currentTarget.value)
+                    if (parsed.valid && parsed.value > 0) setMaxDraft(String(parsed.value))
+                    else if (parsed.valid && event.currentTarget.value.trim() === '') setMaxDraft('')
+                  }
+                }}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    if (commitLimits(minDraft, event.currentTarget.value)) event.currentTarget.blur()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    revertDrafts()
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+            </label>
+          </div>
+          {errorText && <p className="sketch-smart-layout-error" role="alert">{errorText}</p>}
+        </>
       )}
     </div>
   )

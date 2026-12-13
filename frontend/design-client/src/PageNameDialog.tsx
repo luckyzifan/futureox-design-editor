@@ -47,7 +47,7 @@ function PageNameDialog({ value, finish }: { value: string; finish: (name: strin
       <label className="dialog-field">{en ? 'Page name' : '页面名称'}
         <input ref={input} defaultValue={value} onInput={event => setDraft(event.currentTarget.value)} />
       </label>
-      <div className="dialog-actions">
+      <div className="remote-actions">
         <button type="button" onClick={() => finish(null)}>{en ? 'Cancel' : '取消'}</button>
         <button type="submit" className="primary" disabled={!draft.trim()}>{en ? 'Rename' : '重命名'}</button>
       </div>

@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { modalKeyDown } from './modal-keyboard'
+import { useEffect, useId, useRef, useState } from 'react'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { RemoteDocument } from './persistence'
 import type { CloudWorkspace, CloudWorkspaceStatus } from './cloud-workspace'
 
-export function CloudWorkspacePanel({ workspace, status, documentId, canSync, locale, onOpen, onSync, onClose, onDisconnect }: {
+export function CloudWorkspacePanel({ workspace, status, documentId, canSync, locale, onOpen, onSync, onClose, onDisconnect, onOpenSettings }: {
   workspace: CloudWorkspace
   status: CloudWorkspaceStatus
   documentId: string
@@ -13,9 +13,10 @@ export function CloudWorkspacePanel({ workspace, status, documentId, canSync, lo
   onSync: () => Promise<void>
   onClose: () => void
   onDisconnect?: () => Promise<void>
+  onOpenSettings?: () => void
 }) {
   const english = locale === 'en'
-  const heading = useId(), panel = useRef<HTMLElement>(null)
+  const heading = useId(), backdrop = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null), closeButton = useRef<HTMLButtonElement>(null)
   const [files, setFiles] = useState<Omit<RemoteDocument, 'document'>[]>([])
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [lifetime] = useState(() => new AbortController())
@@ -23,13 +24,7 @@ export function CloudWorkspacePanel({ workspace, status, documentId, canSync, lo
   const title = english ? 'Server workspace' : '服务器工作区'
   const current = status.documentId === documentId ? status : undefined
 
-  useLayoutEffect(() => {
-    const previous = document.activeElement, dialog = panel.current
-    ;dialog?.focus()
-    return () => {
-      if (dialog?.contains(document.activeElement) && previous instanceof HTMLElement && previous.isConnected) previous.focus()
-    }
-  }, [])
+  useModalOwnership(backdrop, closeButton)
   useEffect(() => {
     if (status.connected) void action(async () => { setFiles(await workspace.list(lifetime.signal)) })
     return () => lifetime.abort()
@@ -43,7 +38,7 @@ export function CloudWorkspacePanel({ workspace, status, documentId, canSync, lo
     finally { working.current = false; if (!lifetime.signal.aborted) setBusy(false) }
   }
 
-  return <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+  return <div ref={backdrop} className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
     <section ref={panel} className="remote-modal dialog-structured workspace-library" role="dialog" aria-modal="true" aria-labelledby={heading}
       aria-busy={busy} tabIndex={-1} onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}>
       <header className="dialog-header">
@@ -51,9 +46,22 @@ export function CloudWorkspacePanel({ workspace, status, documentId, canSync, lo
           <h2 id={heading}>{title}</h2>
           <span className={`dialog-badge ${status.connected ? 'is-success' : ''}`}>{status.connected ? (english ? 'Connected' : '已连接') : (english ? 'Disconnected' : '未连接')}</span>
         </div>
-        <button type="button" className="dialog-close-btn" aria-label={english ? 'Close server workspace' : '关闭服务器工作区'} disabled={busy} onClick={onClose}>×</button>
+        <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={english ? 'Close server workspace' : '关闭服务器工作区'} disabled={busy} onClick={onClose}>×</button>
       </header>
       <div className="dialog-body">
+        {!status.connected && (
+          <div className="library-empty">
+            <strong>{english ? 'Server workspace is not connected' : '尚未连接服务器工作区'}</strong>
+            <p>{english
+              ? 'Connect a server endpoint in Settings > Saving to sync designs and browse shared server files.'
+              : '请前往「设置 › 保存」配置并连接服务器工作区，即可同步当前设计或打开服务器文件。'}</p>
+            {onOpenSettings && (
+              <button type="button" className="dialog-btn primary" disabled={busy} onClick={onOpenSettings}>
+                {english ? 'Open settings…' : '前往设置…'}
+              </button>
+            )}
+          </div>
+        )}
         {status.connected && <>
           <div className="dialog-toolbar">
             <button type="button" className="dialog-btn primary" disabled={busy || !canSync} onClick={() => void action(onSync)}>{english ? 'Sync current design' : '同步当前设计'}</button>

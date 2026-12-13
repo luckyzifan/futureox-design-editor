@@ -30,7 +30,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const listId = useId()
   const state = usePanelSnapshot(editor)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
-  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 42 }))
+  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 104 }))
   const [parentHeight, setParentHeight] = useState(600)
   const open = !collapsed[uiMode]
   const pane = useRef<HTMLElement>(null), list = useRef<HTMLElement>(null)
@@ -115,7 +115,8 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const current = state.doc.pages.find(page => page.id === state.page)
   const query = filterOpen ? search.trim().toLocaleLowerCase() : ''
   const pages = userPages(state.doc).filter(page => page.name.toLocaleLowerCase().includes(query))
-  const minimum = uiMode === 'sketch' ? 42 : 60
+  const minimum = uiMode === 'sketch' ? (filterOpen ? 104 : 75) : (filterOpen ? 108 : 72)
+  const effectivePaneHeight = Math.max(minimum, paneHeight[uiMode])
   const maxPaneHeight = Math.max(minimum, Math.floor(parentHeight * 0.55))
   const maximum = () => Math.max(minimum, Math.floor((pane.current?.parentElement?.clientHeight || parentHeight) * 0.55))
   const resize = (height: number) => setPaneHeight(old => ({
@@ -152,7 +153,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
       </button>}
       <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
     </div>
-    <div id={listId} className="page-list-body" hidden={!open} style={{ height: paneHeight[uiMode] }}>
+    <div id={listId} className="page-list-body" hidden={!open} style={{ height: effectivePaneHeight }}>
     {filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}
       aria-label={text.searchPages} placeholder={text.searchPagesPlaceholder} value={search}
       onChange={event => { if (commitPendingEdits(editor)) setSearch(event.target.value) }}
@@ -210,7 +211,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     </div>
     {open && <div className="page-list-divider" role="separator" aria-orientation="horizontal" aria-controls={listId} tabIndex={0}
       aria-label={locale === 'en' ? 'Resize page list' : '调整页面列表高度'}
-      aria-valuemin={minimum} aria-valuemax={maxPaneHeight} aria-valuenow={Math.min(paneHeight[uiMode], maxPaneHeight)}
+      aria-valuemin={minimum} aria-valuemax={maxPaneHeight} aria-valuenow={Math.min(effectivePaneHeight, maxPaneHeight)}
       onPointerDown={event => {
         if (event.button !== 0 || !canMutatePages() || !commitPendingEdits(editor)) return
         drag.current = { mode: uiMode, pointer: event.pointerId, y: event.clientY, height: list.current?.parentElement?.clientHeight || paneHeight[uiMode] }
@@ -282,7 +283,15 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             if (pages[0] && pages[0].id !== id) editor.reorderPage(id, pages[0].id)
           }, true)
           else action(id => {
-            if (confirm(text.deletePageConfirm) && valid(menu) && canMutatePages()) editor.removePage(id)
+            if (confirm(text.deletePageConfirm) && valid(menu) && canMutatePages()) {
+              editor.removePage(id)
+              requestAnimationFrame(() => {
+                const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
+                  ?? pane.current?.querySelector<HTMLButtonElement>('button.pages-current')
+                nextFocus?.focus({ preventScroll: true })
+              })
+              return true
+            }
           }, true)
         }
         return items.map(item => <button key={item} type="button" role="menuitem" data-page-menu-action={item}

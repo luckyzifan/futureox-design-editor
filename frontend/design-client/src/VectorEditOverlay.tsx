@@ -116,6 +116,8 @@ export function VectorEditBar({
   // session and its completion belong on a Sketch-adapted bar.
   const sketchTools: { id: Tool | 'branch'; label: string; title: string }[] = [
     { id: 'vector', label: en ? 'Edit points' : '编辑锚点', title: en ? 'Edit anchor points and curves' : '编辑锚点与曲线' },
+    { id: 'paint-bucket', label: en ? 'Bucket' : '油漆桶', title: en ? 'Fill or clear a closed face' : '为闭合面独立填色或清除' },
+    { id: 'cut', label: en ? 'Scissors' : '剪刀', title: en ? 'Cut the hovered path edge' : '剪断悬停的路径边' },
   ]
   const tools = mode === 'sketch' ? sketchTools : figmaTools
   return (

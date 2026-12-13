@@ -42,6 +42,7 @@ const copy = {
     codegen: '生成的代码',
     codegenEmpty: '选中一个图层后生成代码。',
     commands: '选择要运行的命令',
+    cancelCommands: '取消',
     none: '未找到本机插件。放入插件文件夹后重新打开此面板。',
     missing: '当前编辑模式无法运行这个本机插件。',
   },
@@ -63,10 +64,25 @@ const copy = {
     codegen: 'Generated code',
     codegenEmpty: 'Select a layer to generate code.',
     commands: 'Choose a command',
+    cancelCommands: 'Cancel',
     none: 'No local plugins found. Add a plugin folder and reopen this panel.',
     missing: 'That local plugin is unavailable in this editor mode.',
   },
 } as const
+
+function formatPluginError(message: string, locale: 'zh-CN' | 'en'): string {
+  if (locale === 'en') return message
+  const zh: Record<string, string> = {
+    'Plugin archive is not a valid zip': '插件压缩包不是有效的 ZIP 文件',
+    'Plugin archive expands too far': '插件压缩包解压后超出大小限制',
+    'Plugin archive is too large': '插件压缩包超出大小限制',
+    'Plugin archive has too many entries': '插件压缩包包含过多文件条目',
+    'Plugin archive contains an invalid path': '插件压缩包包含无效文件路径',
+    'Plugin archive is missing manifest.json': '插件压缩包缺少 manifest.json',
+    'Plugin source compilation cancelled': '已取消插件源码编译',
+  }
+  return zh[message] ?? message
+}
 
 export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, open = true, onClose, returnFocus = null }: {
   editor: Editor
@@ -176,6 +192,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     unlisten.current?.()
     unlisten.current = null
     void desktop?.plugins?.closeUi?.()
+    setPending(null)
     setCodegen([])
     setRunning(false)
   }
@@ -269,7 +286,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { pluginLaunchContext(bundle.manifest, launch) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return }
     // A manifest menu is a choice. Loading the file must not run commands[0].
-    if (command === undefined && bundle.manifest.commands.length > 0) {
+    // Dev Mode codegen launches the plugin's codegen handler directly rather than
+    // presenting standard interactive menu commands.
+    if (command === undefined && launch !== 'codegen' && bundle.manifest.commands.length > 0) {
       setPending({ bundle, source, launch })
       setStatus('')
       setRunning(false)
@@ -555,14 +574,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           <button ref={closeButton} type="button" className="dialog-close-btn" onClick={onClose}>{text.close}</button>
         </header>
         <section>
-          {error ? <p role="alert">{error}</p> : null}
+          {error ? <p role="alert">{formatPluginError(error, locale)}</p> : null}
           {status ? (
             <div className="plugin-running-bar">
               <p role="status">{status}</p>
             </div>
           ) : null}
           {pending && <div className="dialog-card plugin-command-list">
-            <h3>{text.commands}</h3>
+            <div className="dialog-row" style={{ marginBottom: 6 }}>
+              <h3>{text.commands}</h3>
+              <button type="button" className="dialog-btn" onClick={() => setPending(null)}>{text.cancelCommands}</button>
+            </div>
             <ul className="plugin-local-list" aria-label={text.commands}>
               {pending.bundle.manifest.commands.map((item, index) => <li key={`${index}:${item.command}`}>
                 <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} disabled={running} onClick={() => void runBundle(pending.bundle, warnings, pending.source, item.command, pending.launch)}>{item.name}</button>

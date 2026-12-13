@@ -25,7 +25,24 @@ export const boardToolNames = {
   'connector-elbowed': '折线连接器',
   'sites-responsive-set': '响应式套件',
 } as const
+export const boardToolNamesEn: Record<BoardTool, string> = {
+  sticky: 'Sticky note',
+  table: 'Table',
+  'code-block': 'Code block',
+  'shape-whiteboard-square': 'Square',
+  'shape-whiteboard-ellipse': 'Ellipse',
+  'shape-whiteboard-rounded-rectangle': 'Rounded rectangle',
+  'shape-whiteboard-triangle-up': 'Triangle',
+  'shape-whiteboard-triangle-down': 'Inverted triangle',
+  'shape-whiteboard-diamond': 'Diamond',
+  'connector-straight': 'Straight connector',
+  'connector-elbowed': 'Elbow connector',
+  'sites-responsive-set': 'Responsive set',
+}
 export type BoardTool = keyof typeof boardToolNames
+export function boardToolLabel(tool: BoardTool, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  return locale === 'en' ? boardToolNamesEn[tool] : boardToolNames[tool]
+}
 function label(text: string, width: number, height: number, size = 20) {
   const n = node('text', 16, 16, Math.max(1, width - 32), Math.max(1, height - 32))
   n.text = text
@@ -35,10 +52,10 @@ function label(text: string, width: number, height: number, size = 20) {
   n.strokes = []
   return n
 }
-function cell(row: number, column: number, width: number, height: number) {
+function cell(row: number, column: number, width: number, height: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
   const frame = node('frame', 0, 0, width, height),
     text = label('', width, height, 16)
-  frame.name = `单元格 ${row + 1},${column + 1}`
+  frame.name = locale === 'en' ? `Cell ${row + 1},${column + 1}` : `单元格 ${row + 1},${column + 1}`
   frame.fills = [paint('#ffffff')]
   frame.strokes = [stroke('#d4d4d4', 1)]
   frame.children = [text.id]
@@ -52,7 +69,7 @@ function cell(row: number, column: number, width: number, height: number) {
   return [frame, text]
 }
 /** Whiteboard tools author ordinary editable shapes/text, rendered by the same Rust kernel. */
-export function boardObjects(tool: BoardTool, box: Bounds): { root: string; nodes: DesignNode[];fonts?:DesignDocument['fonts'] } {
+export function boardObjects(tool: BoardTool, box: Bounds, locale: 'zh-CN' | 'en' = 'zh-CN'): { root: string; nodes: DesignNode[];fonts?:DesignDocument['fonts'] } {
   const { x, y } = box,
     width = Math.max(40, box.width),
     height = Math.max(40, box.height)
@@ -60,14 +77,14 @@ export function boardObjects(tool: BoardTool, box: Bounds): { root: string; node
     nodes = [root]
   root.clip = false
   root.board = { kind: tool }
-  root.name = boardToolNames[tool]
+  root.name = boardToolLabel(tool, locale)
   if (tool === 'table') {
     root.board = { kind: tool, rows: 3, columns: 3 }
     root.fills = []
     root.layout = { ...defaultLayout(), mode: 'grid', columns: 3, gap: 0, lineGap: 0, padding: [0, 0, 0, 0] }
     for (let row = 0; row < 3; row++)
       for (let col = 0; col < 3; col++) {
-        const children = cell(row, col, width / 3, height / 3)
+        const children = cell(row, col, width / 3, height / 3, locale)
         root.children.push(children[0].id)
         nodes.push(...children)
       }
@@ -76,11 +93,9 @@ export function boardObjects(tool: BoardTool, box: Bounds): { root: string; node
     root.width = 1280 + 768 + 390 + 96
     root.height = 800
     root.layout = { ...defaultLayout(), mode: 'horizontal', gap: 48, padding: [0, 0, 0, 0] }
-    for (const [name, w] of [
-      ['桌面', 1280],
-      ['平板', 768],
-      ['手机', 390],
-    ] as const) {
+    for (const [name, w] of (locale === 'en'
+      ? [['Desktop', 1280], ['Tablet', 768], ['Phone', 390]]
+      : [['桌面', 1280], ['平板', 768], ['手机', 390]]) as ReadonlyArray<readonly [string, number]>) {
       const f = node('frame', 0, 0, w, 800)
       f.name = name
       f.fills = [paint('#ffffff')]
@@ -92,7 +107,9 @@ export function boardObjects(tool: BoardTool, box: Bounds): { root: string; node
     root.fills = [paint(tool === 'sticky' ? '#fff3a3' : '#24292f')]
     root.radii = tool === 'sticky' ? [0, 0, 0, 0] : [8, 8, 8, 8]
     const text = label(
-      tool === 'sticky' ? '写下想法' : '// 在这里编写代码',
+      tool === 'sticky'
+        ? (locale === 'en' ? 'Write a note' : '写下想法')
+        : (locale === 'en' ? '// Write code here' : '// 在这里编写代码'),
       width,
       height,
       tool === 'sticky' ? 24 : 16,
@@ -135,7 +152,7 @@ export function boardObjects(tool: BoardTool, box: Bounds): { root: string; node
   }
   return { root: root.id, nodes }
 }
-export function resizeTable(editor: Editor, id: string, rows: number, columns: number) {
+export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (
     !Number.isInteger(rows) ||
     !Number.isInteger(columns) ||
@@ -145,7 +162,7 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
     columns > 30 ||
     rows * columns > 600
   )
-    throw new Error('表格最多50行、30列、600个单元格')
+    throw new Error(locale === 'en' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
   editor.change(
     '修改表格行列',
     (doc) => {
@@ -158,7 +175,7 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
         for (let c = 0; c < columns; c++) {
           if (r < oldRows && c < oldCols) next.push(children[r * oldCols + c])
           else {
-            const added = cell(r, c, root.width / columns, root.height / rows)
+            const added = cell(r, c, root.width / columns, root.height / rows, locale)
             for (const n of added) doc.nodes[n.id] = n
             next.push(added[0].id)
           }

@@ -46,10 +46,12 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   }
   return <section className="vector-point-controls" data-testid="vector-point-controls" data-property-section="vector-anchors">
     <h3>{en ? 'Vector anchors' : '矢量锚点'}</h3>
-    {points.length !== 1 ? <p className="vector-point-empty">{en ? 'Select an anchor' : '选择一个锚点'}</p> : null}
+    {points.length === 0 ? <p className="vector-point-empty">{en ? 'Select an anchor' : '选择一个锚点'}</p>
+      : points.length > 1 ? <p className="vector-point-empty">{en ? `${points.length} anchors selected` : `已选择 ${points.length} 个锚点`}</p>
+      : null}
     {corner === undefined ? <label className="number-field">
       <span>{radiusLabel}</span>
-      <input aria-label={radiusLabel} disabled value="" placeholder={points.length === 1 ? (en ? 'No corner' : '无圆角') : (en ? 'Select an anchor' : '选择锚点')} />
+      <input aria-label={radiusLabel} disabled value="" placeholder={points.length === 1 ? (en ? 'No corner' : '无圆角') : points.length > 1 ? (en ? 'Multiple anchors' : '多个锚点') : (en ? 'Select an anchor' : '选择锚点')} />
     </label> : <UnitNumberField historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={styleScale}
       label={radiusLabel} value={cornerValue} min={0} max={1e7}
       onChange={value => {
@@ -66,7 +68,7 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
             ? 'independent' : 'straight'
           return (explicitCurveMode(network, point.id) ?? inferred) === item.mode
         })
-        return <button type="button" key={item.mode} aria-label={label} title={en ? item.zh : `${item.zh} · ${item.en}`}
+        return <button type="button" key={item.mode} aria-label={label} title={en ? item.en : `${item.zh} · ${item.en}`}
           aria-pressed={active} disabled={!enabled || !points.length} data-testid={`vector-point-mode-${item.mode}`}
           onClick={() => {
             if (commitPendingEdits(editor)) edit('修改矢量锚点类型', net => changeCurveModes(net, ids, item.mode) ? net : undefined)

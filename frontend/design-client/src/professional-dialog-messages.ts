@@ -133,6 +133,18 @@ const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[
   { pattern: /^当前文件暂时无法预览：([\s\S]*)$/, format: ([detail]) => `This file cannot be previewed right now: ${translateProfessional(detail, 'en')}` },
   { pattern: /^此层不可编辑位置\/尺寸：([\s\S]*)$/, format: ([detail]) => `This layer’s position and size cannot be edited: ${translateProfessional(detail, 'en')}` },
   { pattern: /^正在生成 revision (\d+) 的原生页面快照…$/, format: ([revision]) => `Creating the native page snapshot for revision ${revision}…` },
+  { pattern: /^正在生成修订 (\d+) 的原生页面快照…$/, format: ([revision]) => `Creating the native page snapshot for revision ${revision}…` },
+  { pattern: /^正在准备 ([\s\S]+)…$/, format: ([name]) => `Preparing ${name}…` },
+  { pattern: /^([\s\S]+)：正在按当前内存分段准备页面…$/, format: ([name]) => `${name}: preparing the page in chunks for the current memory budget…` },
+  { pattern: /^([\s\S]+)：已载入第 (\d+)–(\d+) 个画板 \/ 对象，共 (\d+) 个。可切换上一部分 \/ 下一部分；完整导出包含全部内容。$/, format: ([name, from, to, total]) => `${name}: loaded artboards / objects ${from}–${to} of ${total}. Switch to the previous or next section; full export includes everything.` },
+  { pattern: /^(完整页面|当前画板 \/ 对象)已载入：([\d,]+) 个场景节点。$/, format: ([kind, nodes]) => `${kind === '完整页面' ? 'Full page' : 'Current artboard / object'} loaded: ${nodes} scene nodes.` },
+  { pattern: /^共 (\d+) 个画板。可切换页面、缩放查看细节，或双击画板进入编辑。$/, format: ([count]) => `${count} artboards total. Switch pages, zoom in to inspect, or double-click an artboard to edit.` },
+  { pattern: /^(\d+) 页，素材预览 (\d+)\/(\d+)。可切页、平移和缩放，原始图层正在后台准备。$/, format: ([pages, done, total]) => `${pages} ${pages === '1' ? 'page' : 'pages'}, asset previews ${done}/${total}. You can switch pages, pan, and zoom while original layers prepare in the background.` },
+  { pattern: /^画布已就绪：(\d+) 个画板。双击画板进入编辑。$/, format: ([count]) => `Canvas ready: ${count} ${count === '1' ? 'artboard' : 'artboards'}. Double-click an artboard to edit.` },
+  { pattern: /^正在绘制画布 (\d+) \/ (\d+)…$/, format: ([done, total]) => `Rendering canvas ${done} / ${total}…` },
+  { pattern: /^完整文件已导出：([\s\S]+)$/, format: ([name]) => `Full file exported: ${name}` },
+  { pattern: /^选区已导出：([\s\S]+)$/, format: ([name]) => `Selection exported: ${name}` },
+  { pattern: /^内容 (\d+)–(\d+) \/ (\d+)$/, format: ([from, to, total]) => `Items ${from}–${to} / ${total}` },
   { pattern: /^(\d+) 个图层已选择$/, format: ([count]) => `${count} ${count === '1' ? 'layer' : 'layers'} selected` },
   { pattern: /^已打开本机设计 · 版本 (\d+)$/, format: ([revision]) => `Opened local design · Version ${revision}` },
   { pattern: /^自动保存失败，当前修改已保留：([\s\S]*)$/, format: ([detail]) => `Autosave failed; current changes were kept: ${translateProfessional(detail, 'en')}` },
@@ -291,7 +303,9 @@ export function sketchViewportDescription(firstPage: boolean, pageName: string, 
     : `仅${firstPage ? '首页' : '选中页'}「${pageName}」（${pageId}），共 ${pageCount} 页。视口原点 (0, 0)，512 × 384，文档坐标 1:1；视口外内容不显示，未缩放适配整页。`
 }
 export function sketchSessionLine(name: string, revision: number, state: string, undo: number, redo: number, locale: InterfaceLocale) {
-  return `${name} · revision ${revision} · ${translateProfessional(state, locale)} · undo ${undo} / redo ${redo}`
+  return locale === 'en'
+    ? `${name} · revision ${revision} · ${translateProfessional(state, locale)} · undo ${undo} / redo ${redo}`
+    : `${name} · 修订 ${revision} · ${state} · 撤销 ${undo} / 重做 ${redo}`
 }
 export function fontReplacementSummary(count: number, locale: InterfaceLocale) {
   return locale === 'en' ? `Font substitutions (${count})` : `字体替换记录（${count}）`

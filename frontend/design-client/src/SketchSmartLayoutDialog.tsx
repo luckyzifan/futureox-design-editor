@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { smartLayoutDirections, type SketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
+import { smartLayoutDirections, validateSmartLayoutLimits, type SketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
 import { bindSmartLayoutChooser, type SmartLayoutChoice } from './sketch-smart-layout-menu'
 import './frame-presets.css'
 
@@ -24,12 +24,15 @@ function ChooseDirection({ choice, close }: { choice: SmartLayoutChoice, close()
   const [minSizeText, setMinSizeText] = useState(choice.initialMinSize && choice.initialMinSize > 0 ? String(choice.initialMinSize) : '')
   const [maxSizeText, setMaxSizeText] = useState(choice.initialMaxSize && choice.initialMaxSize > 0 ? String(choice.initialMaxSize) : '')
   const title = en ? 'Choose Smart Layout' : '选择智能布局'
-  const parseLimit = (raw: string) => {
-    const trimmed = raw.trim()
-    if (!trimmed) return 0
-    const parsed = Number(trimmed)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
-  }
+  const validation = direction === 'none'
+    ? { min: 0, max: 0, minInvalid: false, maxInvalid: false, rangeInvalid: false }
+    : validateSmartLayoutLimits(minSizeText, maxSizeText)
+  const invalid = validation.minInvalid || validation.maxInvalid
+  const errorText = validation.rangeInvalid
+    ? (en ? 'Min Size must be less than or equal to Max Size.' : '最小尺寸不能大于最大尺寸。')
+    : invalid
+      ? (en ? 'Enter a non-negative number.' : '请输入非负数值。')
+      : ''
   return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => {
     event.stopPropagation()
     if (event.target === event.currentTarget) close()
@@ -42,9 +45,10 @@ function ChooseDirection({ choice, close }: { choice: SmartLayoutChoice, close()
       </header>
       <form onSubmit={event => {
         event.preventDefault()
+        if (invalid) return
         choice.apply(direction, direction === 'none' ? undefined : {
-          minSize: parseLimit(minSizeText),
-          maxSize: parseLimit(maxSizeText),
+          minSize: validation.min,
+          maxSize: validation.max,
         })
         close()
       }}>
@@ -54,34 +58,39 @@ function ChooseDirection({ choice, close }: { choice: SmartLayoutChoice, close()
           </select>
         </label>
         {direction !== 'none' && (
-          <div className="field-grid">
-            <label>{en ? 'Min Size' : '最小尺寸'}
-              <input
-                type="number"
-                min={0}
-                step="any"
-                data-testid="sketch-smart-layout-dialog-min-size"
-                placeholder={en ? 'Auto' : '自动'}
-                value={minSizeText}
-                onChange={event => setMinSizeText(event.currentTarget.value)}
-              />
-            </label>
-            <label>{en ? 'Max Size' : '最大尺寸'}
-              <input
-                type="number"
-                min={0}
-                step="any"
-                data-testid="sketch-smart-layout-dialog-max-size"
-                placeholder={en ? 'Auto' : '自动'}
-                value={maxSizeText}
-                onChange={event => setMaxSizeText(event.currentTarget.value)}
-              />
-            </label>
-          </div>
+          <>
+            <div className="field-grid sketch-smart-layout-limits">
+              <label><span>{en ? 'Min Size' : '最小尺寸'}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  aria-invalid={validation.minInvalid || undefined}
+                  data-testid="sketch-smart-layout-dialog-min-size"
+                  placeholder={en ? 'Auto' : '自动'}
+                  value={minSizeText}
+                  onChange={event => setMinSizeText(event.currentTarget.value)}
+                />
+              </label>
+              <label><span>{en ? 'Max Size' : '最大尺寸'}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  aria-invalid={validation.maxInvalid || undefined}
+                  data-testid="sketch-smart-layout-dialog-max-size"
+                  placeholder={en ? 'Auto' : '自动'}
+                  value={maxSizeText}
+                  onChange={event => setMaxSizeText(event.currentTarget.value)}
+                />
+              </label>
+            </div>
+            {errorText && <p className="sketch-smart-layout-error" role="alert">{errorText}</p>}
+          </>
         )}
         <div className="sketch-dialog-actions">
           <button type="button" className="dialog-btn" onClick={close}>{en ? 'Cancel' : '取消'}</button>
-          <button type="submit" className="dialog-btn primary">{en ? 'Apply' : '应用'}</button>
+          <button type="submit" className="dialog-btn primary" disabled={invalid}>{en ? 'Apply' : '应用'}</button>
         </div>
       </form>
     </section>

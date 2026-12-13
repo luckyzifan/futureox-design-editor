@@ -1,6 +1,6 @@
 import { useInterfacePreferences } from './interface-preference'
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { boardObjects, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
+import { boardObjects, boardToolLabel, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
 import { canRemoveSketchScissorsSegment, removeSketchScissorsSegment } from './sketch-path-commands'
 import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
@@ -214,7 +214,7 @@ export function useUtilityTools(
     try {
       if (tool.startsWith('connector-')) {
         const root = node('vector', p.x, p.y, 1, 1)
-        root.name = boardToolNames[tool as BoardTool]
+        root.name = boardToolLabel(tool as BoardTool, locale)
         root.strokes = [{ ...stroke('#333333', 2), endMarker: 'arrow' }]
         root.connector = {
           from: connectorEnd(p),
@@ -225,7 +225,7 @@ export function useUtilityTools(
       }
       if (!g.board && tool in boardToolNames) {
         const size = tool === 'table' ? [480, 192] : tool === 'code-block' ? [560, 240] : [240, 240]
-        g.board = boardObjects(tool as BoardTool, { x: p.x, y: p.y, width: size[0], height: size[1] })
+        g.board = boardObjects(tool as BoardTool, { x: p.x, y: p.y, width: size[0], height: size[1] }, locale)
       }
       if (tool === 'text-path') {
         const id = editor.state.selection.length === 1 ? editor.state.selection[0] : hit(p, true),

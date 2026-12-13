@@ -45,6 +45,15 @@ function formatLabel(format: AllAssetTask['format'], english: boolean): string {
   return format.toUpperCase()
 }
 
+function statusLabel(status: AllAssetRun['items'][number]['status'], english: boolean): string {
+  if (english) return status
+  if (status === 'delivered') return '已生成'
+  if (status === 'blocked') return '已阻止'
+  if (status === 'failed') return '失败'
+  if (status === 'cancelled') return '已取消'
+  return status
+}
+
 function defaultChecked(tasks: readonly AllAssetTask[]): Set<string> {
   return new Set(tasks.filter(task => task.executable).map(task => task.id))
 }
@@ -97,9 +106,15 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   }, [snap.doc, plan])
   const encodingForRun: 'srgb' | 'display-p3' | '' = !snap.doc.colorManagement ? '' : encoding || (needsChoice.size ? '' : 'srgb')
   const waitingForEncoding = [...checked].some(id => needsChoice.has(id)) && encodingForRun === ''
+  const formats = [...new Set(plan.tasks.map(task => task.format))]
+  const scales = [...new Set(plan.tasks.map(task => task.scale))].sort((a, b) => a - b)
+  const effectiveFormat = formatFilter === 'all' || formats.includes(formatFilter as AllAssetTask['format']) ? formatFilter : 'all'
+  const effectiveScale = scaleFilter === 'all' || scales.some(scale => String(scale) === scaleFilter) ? scaleFilter : 'all'
+  if (effectiveFormat !== formatFilter) setFormatFilter('all')
+  if (effectiveScale !== scaleFilter) setScaleFilter('all')
   const visible = plan.tasks.filter(task => {
-    if (formatFilter !== 'all' && task.format !== formatFilter) return false
-    if (scaleFilter !== 'all' && String(task.scale) !== scaleFilter) return false
+    if (effectiveFormat !== 'all' && task.format !== effectiveFormat) return false
+    if (effectiveScale !== 'all' && String(task.scale) !== effectiveScale) return false
     const needle = query.trim().toLocaleLowerCase('en-US')
     if (!needle) return true
     return `${task.nodeName}\n${task.pageName}\n${task.path}\n${task.suffix}\n${task.format}`.toLocaleLowerCase('en-US').includes(needle)
@@ -110,8 +125,6 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     if (last && last.nodeId === task.nodeId && last.pageName === task.pageName) last.tasks.push(task)
     else groups.push({ nodeId: task.nodeId, nodeName: task.nodeName, pageName: task.pageName, hidden: task.hidden, tasks: [task] })
   }
-  const formats = [...new Set(plan.tasks.map(task => task.format))]
-  const scales = [...new Set(plan.tasks.map(task => task.scale))].sort((a, b) => a - b)
   const layerInputs = useRef(new Map<string, HTMLInputElement>())
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
@@ -126,8 +139,9 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     for (const group of groups) {
       const input = layerInputs.current.get(`${group.pageName}:${group.nodeId}`)
       if (!input) continue
-      const selected = group.tasks.filter(task => checked.has(task.id)).length
-      input.indeterminate = selected > 0 && selected < group.tasks.length
+      const executable = group.tasks.filter(task => task.executable)
+      const selected = executable.filter(task => checked.has(task.id)).length
+      input.indeterminate = selected > 0 && selected < executable.length
     }
   })
   useEffect(() => () => { request.current?.abort() }, [])
@@ -168,8 +182,11 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     setChecked(previous => {
       const next = new Set(previous)
       for (const task of tasks) {
-        if (on) next.add(task.id)
-        else next.delete(task.id)
+        if (on) {
+          if (task.executable) next.add(task.id)
+        } else {
+          next.delete(task.id)
+        }
       }
       return next
     })
@@ -234,27 +251,29 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     </fieldset>}
     <div className="all-assets-filters">
       <label className="dialog-field"><span>{text('图层', 'Layer')}</span><input placeholder={text('搜索图层或后缀…', 'Search layer or suffix…')} aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
-      <label className="dialog-field"><span>{text('格式', 'Format')}</span><select aria-label={text('按格式筛选资产', 'Filter assets by format')} value={formatFilter} disabled={busy} onChange={event => setFormatFilter(event.target.value)}>
+      <label className="dialog-field"><span>{text('格式', 'Format')}</span><select aria-label={text('按格式筛选资产', 'Filter assets by format')} value={effectiveFormat} disabled={busy} onChange={event => setFormatFilter(event.target.value)}>
         <option value="all">{text('全部格式', 'All formats')}</option>
         {formats.map(format => <option key={format} value={format}>{formatLabel(format, english)}</option>)}
       </select></label>
-      <label className="dialog-field"><span>{text('倍率', 'Scale')}</span><select aria-label={text('按倍率筛选资产', 'Filter assets by scale')} value={scaleFilter} disabled={busy} onChange={event => setScaleFilter(event.target.value)}>
+      <label className="dialog-field"><span>{text('倍率', 'Scale')}</span><select aria-label={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} onChange={event => setScaleFilter(event.target.value)}>
         <option value="all">{text('全部倍率', 'All scales')}</option>
         {scales.map(scale => <option key={scale} value={String(scale)}>{scale}x</option>)}
       </select></label>
     </div>
     <div className="dialog-row feature-row" style={{ margin: 0 }}>
       <div style={{ display: 'flex', gap: 6 }}>
-        <button type="button" className="dialog-btn" disabled={busy || !visible.length} onClick={() => toggleIds(visible, true)}>{text('勾选所列', 'Select listed')}</button>
-        <button type="button" className="dialog-btn" disabled={busy || !visible.length} onClick={() => toggleIds(visible, false)}>{text('取消所列', 'Clear listed')}</button>
+        <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => task.executable)} onClick={() => toggleIds(visible, true)}>{text('勾选所列', 'Select listed')}</button>
+        <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => checked.has(task.id))} onClick={() => toggleIds(visible, false)}>{text('取消所列', 'Clear listed')}</button>
       </div>
       <span className="dialog-badge">{text(`已选 ${checked.size} / ${plan.tasks.length} 项预设`, `${checked.size} of ${plan.tasks.length} presets selected`)}</span>
     </div>
     {plan.tasks.length === 0 && <div className="library-empty"><p>{selectionOnly ? text('选区暂无导出预设。', 'The selection has no export presets.') :
       text('这个范围里还没有图层预设。可改为整个文档，或在右侧导出里为图层添加预设。', 'This scope has no layer presets. Switch to the whole document, or add presets in the inspector.')}</p></div>}
     {plan.tasks.length > 0 && <div className="all-assets-list">
+      {groups.length === 0 && <div className="library-empty"><p role="status">{text('没有匹配的导出预设，请调整搜索或筛选条件。', 'No export presets match the current search or filters.')}</p></div>}
       {groups.map(group => {
-        const selected = group.tasks.filter(task => checked.has(task.id)).length
+        const executableTasks = group.tasks.filter(task => task.executable)
+        const selected = executableTasks.filter(task => checked.has(task.id)).length
         const key = `${group.pageName}:${group.nodeId}`
         return <section className="all-assets-layer" key={key}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
@@ -262,8 +281,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
               ref={node => { if (node) layerInputs.current.set(key, node); else layerInputs.current.delete(key) }}
               type="checkbox"
               aria-label={text(`选择 ${group.nodeName} 的预设`, `Select presets for ${group.nodeName}`)}
-              checked={selected === group.tasks.length && group.tasks.length > 0}
-              disabled={busy}
+              checked={selected === executableTasks.length && executableTasks.length > 0}
+              disabled={busy || executableTasks.length === 0}
               onChange={event => toggleIds(group.tasks, event.target.checked)}
             />
             <strong>{group.nodeName}</strong>
@@ -275,7 +294,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
               type="checkbox"
               aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || 'no suffix'}`)}
               checked={checked.has(task.id)}
-              disabled={busy}
+              disabled={busy || !task.executable}
               onChange={event => toggleIds([task], event.target.checked)}
             />
             <span>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
@@ -291,11 +310,11 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
     {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
       {currentRun.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <span>{item.task.path} · {item.status}{item.message ? ` · ${present(item.message)}` : ''}</span>
+        <span>{item.task.path} · {statusLabel(item.status, english)}{item.message ? ` · ${present(item.message)}` : ''}</span>
         {item.status === 'delivered' && links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path.split('/').at(-1)}>{text('下载', 'Download')} {item.task.path}</a>}
       </li>)}
     </ul>}
-    <div className="dialog-row feature-row" style={{ margin: 0, paddingTop: 8, borderTop: '1px solid var(--workspace-border)' }}>
+    <div className="dialog-row feature-row all-assets-actions">
       <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (currentRun ? allAssetsStatusText(currentRun, english) : '')}</p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         {!!currentRun?.counts.delivered && (desktop

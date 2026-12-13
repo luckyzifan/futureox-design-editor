@@ -84,15 +84,15 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
           <div className="dialog-details-body">
             {s && <>
               <p>{sketchSessionLine(state.displayName, s.revision, s.dirty ? '有未保存或待核实修改' : s.persistence === 'native-file-saved' ? '已另存为原生文件' : '源文件尚未修改', s.undoCount, s.redoCount, locale)}</p>
-              <p>{tr('内核')} {s.owner.kernel_id} / {s.owner.document_schema} · epoch {s.owner.session_epoch}</p>
-              <p>{tr('只读快照来自当前未保存会话，按 revision 更新；不支持的原生内容明确拒绝预览。')}</p>
+              <p>{tr('内核')} {s.owner.kernel_id} / {s.owner.document_schema} · {locale === 'en' ? 'epoch' : '会话轮次'} {s.owner.session_epoch}</p>
+              <p>{tr('只读快照来自当前未保存会话，按修订更新；不支持的原生内容明确拒绝预览。')}</p>
             </>}
-            <p>{tr('现有 futureox-desgin 画布及保存目标保持不变。')}</p>
+            <p>{tr('现有 Futureox Design 画布及保存目标保持不变。')}</p>
           </div>
         </details>
       </div>
       <footer className="dialog-footer">
-        <span className="dialog-status-note">{s ? sketchSessionLine(state.displayName, s.revision, s.dirty ? '有未保存或待核实修改' : s.persistence === 'native-file-saved' ? '已另存为原生文件' : '源文件尚未修改', s.undoCount, s.redoCount, locale) : tr('现有 futureox-desgin 画布及保存目标保持不变。')}</span>
+        <span className="dialog-status-note">{s ? sketchSessionLine(state.displayName, s.revision, s.dirty ? '有未保存或待核实修改' : s.persistence === 'native-file-saved' ? '已另存为原生文件' : '源文件尚未修改', s.undoCount, s.redoCount, locale) : tr('现有 Futureox Design 画布及保存目标保持不变。')}</span>
         <div className="dialog-footer-end">
           <button type="button" disabled={state.pending} onClick={() => void close()}>{tr('关闭 Sketch 会话（有修改时确认放弃）')}</button>
         </div>

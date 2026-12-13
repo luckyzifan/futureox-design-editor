@@ -6,7 +6,7 @@ import type { SketchInspection } from './sketch-inspection'
 
 export function SketchInspectionDialog({ result, onClose, onChoose, pending = false, error, onImportCompatibility }: { result: SketchInspection | null; onClose: () => void; onChoose?: () => void; pending?: boolean; error?: string; onImportCompatibility?: () => void }) {
   const { locale, tr } = useProfessionalDialogText()
-  const close = useRef<HTMLButtonElement>(null), confirm = useRef<HTMLButtonElement>(null)
+  const dialog = useRef<HTMLElement>(null), close = useRef<HTMLButtonElement>(null), confirm = useRef<HTMLButtonElement>(null)
   const [opened,setOpened]=useState<string|null>(null)
   const identity=result?`${result.owner.document_id}/${result.owner.session_epoch}`:null
   const confirmed=!!identity&&opened===identity
@@ -14,12 +14,53 @@ export function SketchInspectionDialog({ result, onClose, onChoose, pending = fa
   const unavailableReason=result&&result.preview.status==='unavailable'?result.preview.reason:null
   useEffect(() => {
     const previous = document.activeElement
-    close.current?.focus()
-    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus() }
+    close.current?.focus({ preventScroll: true })
+    let blurTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelPendingBlur = () => {
+      if (blurTimer !== null) {
+        clearTimeout(blurTimer)
+        blurTimer = null
+      }
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Node && dialog.current?.contains(event.target)) cancelPendingBlur()
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      const root = dialog.current
+      if (!root || !(event.target instanceof Node) || !root.contains(event.target)) return
+      if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) {
+        cancelPendingBlur()
+        return
+      }
+      cancelPendingBlur()
+      blurTimer = setTimeout(() => {
+        blurTimer = null
+        if (!root.isConnected) return
+        const active = document.activeElement
+        if (active && active !== document.body && root.contains(active)) return
+        ;(close.current?.disabled ? root : close.current)?.focus({ preventScroll: true })
+      }, 0)
+    }
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('focusout', onFocusOut)
+    return () => {
+      cancelPendingBlur()
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusout', onFocusOut)
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    }
   }, [])
-  useEffect(()=>{if(identity&&!confirmed)confirm.current?.focus()},[identity,confirmed])
+  useEffect(() => {
+    if (identity && !confirmed && canOpen) {
+      confirm.current?.focus({ preventScroll: true })
+    } else if (confirmed || unavailableReason !== null || (result && !canOpen)) {
+      close.current?.focus({ preventScroll: true })
+    } else if (dialog.current && !dialog.current.contains(document.activeElement)) {
+      close.current?.focus({ preventScroll: true })
+    }
+  }, [identity, confirmed, canOpen, unavailableReason, pending, result])
   return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
-    <section className={`remote-modal sketch-open-dialog ${confirmed?'is-open':'is-confirmation'}`} role="dialog" aria-modal="true" aria-labelledby="sketch-inspection-title"
+    <section ref={dialog} tabIndex={-1} className={`remote-modal sketch-open-dialog ${confirmed?'is-open':'is-confirmation'}`} role="dialog" aria-modal="true" aria-labelledby="sketch-inspection-title"
       onKeyDown={event => modalKeyDown(event, onClose)}>
       <header className="sketch-open-header">
         <div className="dialog-header-title">

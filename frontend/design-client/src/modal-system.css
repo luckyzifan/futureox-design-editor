@@ -13,6 +13,8 @@ body[data-ui-mode="figma"] :is(
   .frame-preset-backdrop,
   .batch-rename-backdrop,
   .shape-builder-backdrop,
+  .specification-backdrop,
+  .check-designs-backdrop,
   .command-search-backdrop,
   .page-menu,
   .rotate-copies-floating-layer,
@@ -46,6 +48,8 @@ body[data-ui-mode="figma"] :is(
   .frame-preset-backdrop,
   .batch-rename-backdrop,
   .shape-builder-backdrop,
+  .specification-backdrop,
+  .check-designs-backdrop,
   .command-search-backdrop,
   .page-menu,
   .rotate-copies-floating-layer,
@@ -79,6 +83,8 @@ body[data-ui-mode="figma"] :is(
   .frame-preset-backdrop,
   .batch-rename-backdrop,
   .shape-builder-backdrop,
+  .specification-backdrop,
+  .check-designs-backdrop,
   .command-search-backdrop,
   .page-menu,
   .rotate-copies-floating-layer,
@@ -113,7 +119,9 @@ body[data-ui-mode="figma"] :is(
   .plugin-panel-backdrop,
   .frame-preset-backdrop,
   .batch-rename-backdrop,
-  .shape-builder-backdrop
+  .shape-builder-backdrop,
+  .specification-backdrop,
+  .check-designs-backdrop
 ) {
   z-index: 1200;
   padding: 20px;
@@ -139,7 +147,7 @@ body[data-ui-mode="figma"] :is(
    - Shortcut reference (70, bottom: 62px) clears the 40px Figma floating toolbar
    - Menus & Inspector popovers (800–960) sit above all workspace chrome and below modals (1200+) */
 .export-region-picker {
-  z-index: 45;
+  z-index: 60;
 }
 
 .editor-shell > .editor-header {
@@ -360,7 +368,9 @@ body:has(:is(
 .dialog-footer,
 .plugin-panel > footer,
 .batch-rename-dialog footer,
-.shape-builder-dialog > footer {
+.shape-builder-dialog > footer,
+.specification-editor > footer,
+.check-designs-panel > footer {
   flex: none;
   display: flex;
   align-items: center;
@@ -725,7 +735,9 @@ fieldset.dialog-card > legend + * {
   .plugin-panel,
   .frame-preset-panel,
   .batch-rename-dialog,
-  .shape-builder-dialog
+  .shape-builder-dialog,
+  .specification-editor,
+  .check-designs-panel
 ) :is(
   button.primary,
   button.plugin-panel-primary,
@@ -745,7 +757,9 @@ fieldset.dialog-card > legend + * {
   .plugin-panel,
   .frame-preset-panel,
   .batch-rename-dialog,
-  .shape-builder-dialog
+  .shape-builder-dialog,
+  .specification-editor,
+  .check-designs-panel
 ) :is(
   button.primary:hover:not(:disabled),
   button.plugin-panel-primary:hover:not(:disabled),
@@ -756,6 +770,21 @@ fieldset.dialog-card > legend + * {
   background: var(--workspace-accent-hover, #007be5);
   border-color: var(--workspace-accent-hover, #007be5);
   color: #ffffff;
+}
+
+.remote-modal label.sketch-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.remote-modal input[type="checkbox"],
+.remote-modal input[type="radio"] {
+  width: auto;
+  flex: none;
+  margin: 0;
 }
 
 :is(
@@ -1045,9 +1074,15 @@ fieldset.dialog-card > legend + * {
 .design-tools.export-panel {
   width: min(620px, calc(100vw - 32px));
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .export-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;

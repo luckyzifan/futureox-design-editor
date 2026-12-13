@@ -30,10 +30,40 @@ export function NativeSketchDialog({ bridge, mode, onClose, onImportCompatibilit
     for (const { element } of background) element.setAttribute('inert', '')
     document.body.style.overflow = 'hidden'
     const focus = () => container.current?.querySelector<HTMLElement>('button:not(:disabled),[tabindex="-1"]')?.focus({ preventScroll: true })
-    const retainFocus = (event: FocusEvent) => { if (event.target instanceof Node && !container.current?.contains(event.target)) focus() }
-    document.addEventListener('focusin', retainFocus); focus()
+    let blurTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelPendingBlur = () => {
+      if (blurTimer !== null) {
+        clearTimeout(blurTimer)
+        blurTimer = null
+      }
+    }
+    const retainFocus = (event: FocusEvent) => {
+      cancelPendingBlur()
+      if (event.target instanceof Node && !container.current?.contains(event.target)) focus()
+    }
+    const retainAfterBlur = (event: FocusEvent) => {
+      const root = container.current
+      if (!root || !(event.target instanceof Node) || !root.contains(event.target)) return
+      if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) {
+        cancelPendingBlur()
+        return
+      }
+      cancelPendingBlur()
+      blurTimer = setTimeout(() => {
+        blurTimer = null
+        if (!root.isConnected) return
+        const active = document.activeElement
+        if (active && active !== document.body && root.contains(active)) return
+        focus()
+      }, 0)
+    }
+    document.addEventListener('focusin', retainFocus)
+    document.addEventListener('focusout', retainAfterBlur)
+    focus()
     return () => {
+      cancelPendingBlur()
       document.removeEventListener('focusin', retainFocus)
+      document.removeEventListener('focusout', retainAfterBlur)
       for (const { element, inert } of background) { if (inert === null) element.removeAttribute('inert'); else element.setAttribute('inert', inert) }
       document.body.style.overflow = overflow
       if (previous?.isConnected && !previous.closest('[inert]')) previous.focus({ preventScroll: true })
@@ -41,7 +71,7 @@ export function NativeSketchDialog({ bridge, mode, onClose, onImportCompatibilit
   }, [returnFocus, suspended])
   return createPortal(<div ref={container} hidden={suspended}>
     {Dialog ? <Dialog bridge={bridge} mode={mode} onClose={onClose} onImportCompatibility={onImportCompatibility} /> :
-      <div className="modal-backdrop" data-desktop-dialog="true"><section className="remote-modal dialog-compact-alert" role="dialog" aria-modal="true" aria-label={tr('原生 Sketch')} tabIndex={-1}
+      <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}><section className="remote-modal dialog-compact-alert" role="dialog" aria-modal="true" aria-label={tr('原生 Sketch')} tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, onClose)}>
         <h2>{mode === 'inspect' ? tr('预览原生 Sketch（只读）') : tr('编辑原生 Sketch（有限支持）')}</h2>
         {error ? <p role="alert">{tr(`面板载入失败：${error}`)}</p> :

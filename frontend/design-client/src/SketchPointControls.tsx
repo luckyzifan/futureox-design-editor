@@ -46,7 +46,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const snap = sketchPointSnap ?? (snapPixels ? 1 : 0)
   const session = editor.sessionGeneration
   const ownsPoints = () => enabled && editor.state.doc === doc && editor.sessionGeneration === session &&
-    editor.state.tool === 'vector' && editor.topSelection()[0] === node.id
+    (editor.state.tool === 'vector' || editor.state.tool === 'paint-bucket' || editor.state.tool === 'cut') && editor.topSelection()[0] === node.id
   function edit(label:string, applyEdit:(net:Network) => Network | undefined) {
     if (!ownsPoints()) return
     const next = applyEdit(structuredClone(network!))
@@ -121,10 +121,10 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
       </label>
     )}
     <div className="vector-quick-tools">
-      <button type="button" data-testid="vector-tool-paint" disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: 'paint-bucket' }) }}>
+      <button type="button" data-testid="vector-tool-paint" aria-pressed={editor.state.tool === 'paint-bucket'} disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: editor.state.tool === 'paint-bucket' ? 'vector' : 'paint-bucket' }) }}>
         {en ? 'Paint Bucket' : '油漆桶填面'}
       </button>
-      <button type="button" data-testid="vector-tool-scissors" disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: 'cut' }) }}>
+      <button type="button" data-testid="vector-tool-scissors" aria-pressed={editor.state.tool === 'cut'} disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: editor.state.tool === 'cut' ? 'vector' : 'cut' }) }}>
         {en ? 'Scissors' : '剪刀剪断'}
       </button>
     </div>

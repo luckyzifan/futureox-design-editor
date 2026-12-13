@@ -36,20 +36,61 @@ export function sourceErrorKind(error: string): SourceErrorKind {
   return 'other'
 }
 
-export function sourceErrorSummary(error: string): string {
+export function sourceErrorSummary(error: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   const unwrapped = unwrapSourceError(error)
+  const en = locale === 'en'
   // Window before every memory phrase: "conversion window/entry exceeds its memory allowance"
   // is the fixed admit limit, checked before a read buffer exists.
   if (WINDOW.test(unwrapped))
-    return '所选内容超过固定转换窗口。请点击「选择较小页面、素材或子树」，在左侧列表改选较小的页面、素材或子树后再试。这个上限在分配读取缓冲之前已经固定，无需退出其他应用。'
+    return en
+      ? 'The selected content exceeds the fixed conversion window. Choose a smaller page, asset, or subtree from the sidebar and try again. This limit is fixed before buffers are allocated.'
+      : '所选内容超过固定转换窗口。请点击「选择较小页面、素材或子树」，在左侧列表改选较小的页面、素材或子树后再试。这个上限在分配读取缓冲之前已经固定，无需退出其他应用。'
   const memory = /(\d+)-byte working-memory budget/.exec(unwrapped)
-  if (memory && Number(memory[1]) < 64 * 1024 ** 2)
-    return `当前启动内存预算仅为 ${(Number(memory[1]) / 1024 ** 2).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB，无法载入这些内容。请检查启动配置并重新打开应用。`
+  if (memory && Number(memory[1]) < 64 * 1024 ** 2) {
+    const mib = (Number(memory[1]) / 1024 ** 2).toLocaleString(locale === 'en' ? 'en-US' : undefined, { maximumFractionDigits: 1 })
+    return en
+      ? `The startup working-memory budget is only ${mib} MiB and cannot load this content. Check the startup configuration and reopen the app.`
+      : `当前启动内存预算仅为 ${mib} MiB，无法载入这些内容。请检查启动配置并重新打开应用。`
+  }
   if (CAPACITY.test(unwrapped))
-    return '本次内容超过当前会话的固定容量上限。请改为较小的页面或对象，或检查启动内存预算。无需退出其他应用。'
+    return en
+      ? 'This content exceeds the session capacity limit. Choose a smaller page or object, or check the startup memory budget.'
+      : '本次内容超过当前会话的固定容量上限。请改为较小的页面或对象，或检查启动内存预算。无需退出其他应用。'
   if (ALLOCATION.test(unwrapped))
-    return '本次处理未能分配所需内存。当前内容已保留，可释放其他应用的内存后重试。'
-  if (/cancel|abort|取消/i.test(unwrapped)) return '操作已取消，可以重新选择页面继续。'
+    return en
+      ? 'Could not allocate the memory needed for this operation. Current content was kept; free memory in other apps and try again.'
+      : '本次处理未能分配所需内存。当前内容已保留，可释放其他应用的内存后重试。'
+  if (/cancel|abort|取消/i.test(unwrapped))
+    return en ? 'The operation was cancelled. You can choose another page to continue.' : '操作已取消，可以重新选择页面继续。'
+  if (en) {
+    if (unwrapped.includes('缺失的外部库符号')) {
+      const id = /([A-Fa-f0-9]{8}-[A-Fa-f0-9-]{27}|[A-Fa-f0-9-]{8,})/.exec(unwrapped)?.[1]
+      return id
+        ? `Missing external library symbol definition (${id}). Locate and attach a local .sketch library containing this symbolID before opening.`
+        : 'Missing external library symbol definition. Locate and attach a local .sketch library containing this symbolID before opening.'
+    }
+    if (unwrapped.includes('缺失的外部库样式')) {
+      const id = /([A-Fa-f0-9]{8}-[A-Fa-f0-9-]{27}|[A-Fa-f0-9-]{8,})/.exec(unwrapped)?.[1]
+      return id
+        ? `Missing external library style definition (${id}). Locate and attach a local .sketch library containing this shared style ID before opening.`
+        : 'Missing external library style definition. Locate and attach a local .sketch library containing this shared style ID before opening.'
+    }
+    if (unwrapped.includes('损坏的覆盖引用') || unwrapped.includes('could not be resolved')) {
+      const id = /`([^`]+)`/.exec(unwrapped)?.[1]
+      return id
+        ? `Corrupt override reference (${id}) could not be resolved. Current content was kept; open technical details for the raw diagnostic.`
+        : 'Corrupt override reference could not be resolved. Current content was kept; open technical details for the raw diagnostic.'
+    }
+    if (unwrapped.includes('无法映射的字段') || UNSUPPORTED.test(unwrapped))
+      return 'This content uses semantics that are not currently supported. Current content was kept; expand technical details for more information.'
+    if (CORRUPT.test(unwrapped))
+      return 'The source content is corrupt or incomplete. Current content was kept; expand technical details for more information.'
+    if (/[\u4e00-\u9fff]/.test(unwrapped))
+      return 'This operation could not be completed. Current content was kept; expand technical details for more information.'
+    if (unwrapped !== error.trim() && unwrapped) return unwrapped
+    if (USEFUL_ENGLISH.test(unwrapped)) return unwrapped
+    return 'This operation could not be completed. Current content was kept; expand technical details for more information.'
+  }
   if (/[\u4e00-\u9fff]/.test(unwrapped)) return unwrapped
   if (CORRUPT.test(unwrapped))
     return '源内容已损坏或不完整。当前内容已保留，可展开技术详情查看原因。'

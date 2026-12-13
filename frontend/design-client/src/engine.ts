@@ -1948,12 +1948,15 @@ export class Editor {
     const state = this.state
     const id = selection[0]
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const activeVectorTool: Tool | null =
+      state.tool === 'vector' || state.tool === 'bend' || state.tool === 'paint-bucket' || state.tool === 'cut'
+        ? state.tool : null
     const split = !sketch && redo ? edit?.splitLayers : undefined
     if (split && selection.length === split.length && split.every((id, index) =>
       selection[index] === id && doc.nodes[id]?.kind === 'vector' && doc.nodes[id].visible && !doc.nodes[id].locked))
-      return { tool: 'vector', editingVertex: null, editingVertices: [] }
+      return { tool: activeVectorTool ?? 'vector', editingVertex: null, editingVertices: [] }
     const saved = !sketch && edit && edit.layer === id ? (redo ? edit.after : edit.before) : undefined
-    const current = state.tool === 'vector' && state.page === page &&
+    const current = activeVectorTool !== null && state.page === page &&
       state.selection.length === 1 && id === state.selection[0]
     if ((!saved && !current) || selection.length !== 1 || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
         !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
@@ -1963,7 +1966,7 @@ export class Editor {
     const points = edit && edit.layer === id ? (redo ? edit.after : edit.before) : state
     const editingVertices = (points.editingVertices ?? []).filter(id => valid.has(id))
     const editingVertex = points.editingVertex && valid.has(points.editingVertex) ? points.editingVertex : editingVertices[0] ?? null
-    return { tool: 'vector', editingVertices, editingVertex }
+    return { tool: activeVectorTool ?? 'vector', editingVertices, editingVertex }
   }
   private historyTool(source: EditorEditEvent['source']): Tool {
     const { tool } = this.state
@@ -2546,6 +2549,13 @@ export class Editor {
       },
       selection,
     )
+    if (this.state.tool === 'vector' || this.state.tool === 'bend' || this.state.tool === 'paint-bucket' || this.state.tool === 'cut') {
+      const target = this.state.selection.length === 1 ? this.state.doc.nodes[this.state.selection[0]] : undefined
+      if (!target || !target.visible || target.locked ||
+          !['vector', 'rectangle', 'ellipse', 'line', 'polygon', 'star'].includes(target.kind)) {
+        this.set({ tool: 'select', editingVertex: null, editingVertices: [] })
+      }
+    }
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -3131,7 +3141,15 @@ export class Editor {
         group.graphic = true
         group.clip = true
       }
-      group.name = section ? (locale === 'en' ? 'Section' : '分区') : mask ? '蒙版组' : kind === 'graphic' ? '图形' : kind === 'frame' ? '画板' : '编组'
+      group.name = section
+        ? (locale === 'en' ? 'Section' : '分区')
+        : mask
+          ? (locale === 'en' ? 'Mask group' : '蒙版组')
+          : kind === 'graphic'
+            ? (locale === 'en' ? 'Graphic' : '图形')
+            : kind === 'frame'
+              ? (locale === 'en' ? 'Frame' : '画板')
+              : (locale === 'en' ? 'Group' : '编组')
       return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')

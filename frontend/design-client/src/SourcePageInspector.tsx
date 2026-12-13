@@ -2,12 +2,14 @@ import { useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 import { displayColorHex } from './color'
+import { useInterfacePreferences } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
 import { viewportMaterialsMeetScreenDensity } from './source-opening-preview'
 
 /** Page chrome for a source overview. A blank document inspector is not a substitute for the page, canvas and picture sections. */
 export function SourcePageInspector({ source, editor }: { source: SourceWorkspace; editor: Editor }) {
   const { tr } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const view = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView())
   const zoom = view.zoom
@@ -43,7 +45,7 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
     !!shown&&shown.x===view.x&&shown.y===view.y&&shown.zoom===view.zoom&&hybridSharp
   const background = page ? displayColorHex(page.background) || page.background : ''
   return <aside className="inspector source-page-inspector">
-    <div className="panel-tabs"><b>{tr('设计')}</b><span>{tr('属性')}</span></div>
+    <div className="panel-tabs"><b>{tr('设计')}</b></div>
     <section>
       <h3>{tr('页面')}</h3>
       <dl>
@@ -58,7 +60,7 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
         <dt>{tr('视图缩放')}</dt><dd>{Math.round(zoom * 100)}%</dd>
         {background && <><dt>{tr('预览底色')}</dt><dd><i className="source-preview-swatch" style={{ background }} />{background}</dd></>}
       </dl>
-      <label className="check-row"><input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />{tr('显示网格')}</label>
+      {uiMode !== 'sketch' && <label className="check-row"><input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />{tr('显示网格')}</label>}
       <label className="check-row"><input type="checkbox" checked={s.snap} onChange={event => editor.set({ snap: event.target.checked })} />{tr('智能吸附')}</label>
     </section>
     <section>

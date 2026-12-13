@@ -3,6 +3,7 @@ import {sourceErrorKind} from './source-error-text'
 import {thumbnailScale} from './source-material-scope'
 import {PASTEBOARD_COVERAGE} from './kernel/cpu-tile-frame'
 import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type RefObject} from 'react'
+import {useInterfacePreferences} from './interface-preference'
 import type {CanvasCamera} from './canvas-camera'
 import type {LargeDocumentBridge, LargeDocumentOwner, OpeningPage, SourceCanvasSnapshot, SourceCanvasBox, SourceCanvasItem} from './desktop'
 
@@ -313,9 +314,10 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
   // Otherwise the native bitmap's page fill (#f5f5f5) is the top layer and the
   // pan strip never shows this field.
   const aboveNative=width>0&&height>0&&(cover<width*height*0.8||nativeUnclipped)
+  const { locale } = useInterfacePreferences()
   const patternId=useMemo(()=>`pasteboard-${source.owner.documentId}-${source.owner.sessionEpoch}`,[source.owner.documentId,source.owner.sessionEpoch])
   const maskId=patternId+'-native'
-  return <svg className="source-opening-surface" aria-label="源文件素材预览" data-material-count={source.items.length}
+  return <svg className="source-opening-surface" aria-label={locale === 'en' ? 'Source file asset preview' : '源文件素材预览'} data-material-count={source.items.length}
     data-rendered-materials={source.images.size} data-source-owner={source.owner.documentId}
     data-source-coverage-extend={panned?'pan':undefined}
     data-native-regions={nativeRegions.length}
