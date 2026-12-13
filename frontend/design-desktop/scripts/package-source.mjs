@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import path from 'node:path'
+import { isExtensionFontPath } from '../src/offline-font-pack.mjs'
 
 // These paths belong to the removed sprite backend. Keep the current host and
 // companion policy, plus all unrelated resources, even in a reused working tree.
@@ -42,12 +43,14 @@ export function packageSourceFilter(sourceRoot) {
   }
 }
 
-export function packageRendererFilter(rendererRoot, { externalizeNotoSansSc = false } = {}) {
+export function packageRendererFilter(rendererRoot, { externalizeNotoSansSc = false, externalizeExtensionFonts = false } = {}) {
   const root = path.resolve(rendererRoot)
   return source => {
     const relative = path.relative(root, source)
     if (!relative) return true
-    if (externalizeNotoSansSc && toPosix(relative) === 'fonts/NotoSansSC.ttf') return false
+    const posixRel = toPosix(relative)
+    if (externalizeNotoSansSc && posixRel === 'fonts/NotoSansSC.ttf') return false
+    if (externalizeExtensionFonts && isExtensionFontPath(posixRel)) return false
     return !isExcludedRendererPath(relative)
   }
 }

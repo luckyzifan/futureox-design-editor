@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { resolveAuthenticatedOfflineFont } from './offline-font-pack.mjs'
 
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
   '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.md',
@@ -30,6 +31,7 @@ export async function configureIsolatedSession({
   mimeTypes,
   rendererRoot,
   sharedFontsRoot,
+  offlineFontPackRoot,
   isAppResource,
   resourcePath,
   getWindow,
@@ -131,7 +133,8 @@ export async function configureIsolatedSession({
       }
       const asset = new URL(request.url)
       // Packaged Electron apps ship NotoSansSC.ttf once in Resources/fonts/ rather than
-      // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/.
+      // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/. Slimmed packages
+      // may additionally serve SHA-256-authenticated offline font extension packs.
       const resource = asset.pathname === '/fonts/NotoSansSC.ttf'
         ? await resourcePath(sharedFontsRoot, request.url).catch(() => resourcePath(rendererRoot, request.url))
         : await resourcePath(rendererRoot, request.url)
@@ -140,10 +143,30 @@ export async function configureIsolatedSession({
         onProtocolFailure()
         return new Response('Not found', { status: 404 })
       }
-      const info = await stat(resource)
+      const info = await stat(resource).catch(() => null)
       const immutable = IMMUTABLE_ASSET_RE.test(asset.pathname) ||
         (asset.pathname === '/kernel/design_kernel_bg.wasm' || HASHED_FONT_OR_KERNEL_RE.test(asset.pathname)) &&
           SHA256_RE.test(asset.searchParams.get('v') ?? '')
+      if (!info) {
+        if (HASHED_FONT_OR_KERNEL_RE.test(asset.pathname) && offlineFontPackRoot) {
+          const verified = await resolveAuthenticatedOfflineFont({ offlineFontPackRoot, pathname: asset.pathname })
+          if (verified) {
+            const headers = {
+              'Content-Type': mime,
+              'Content-Length': String(verified.size),
+              'Content-Security-Policy': csp,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
+            }
+            if (verified.size >= STREAM_THRESHOLD_BYTES) {
+              return new Response(Readable.toWeb(createReadStream(verified.path)), { headers })
+            }
+            return new Response(verified.bytes, { headers })
+          }
+        }
+        onProtocolFailure()
+        return new Response('Not found', { status: 404 })
+      }
       const headers = {
         'Content-Type': mime,
         'Content-Length': String(info.size),

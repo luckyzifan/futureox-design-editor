@@ -138,7 +138,7 @@ try {
   for (const [source, packaged, filter] of [
     [path.join(desktop, 'assets'), path.join(temporary, 'assets')],
     [path.join(desktop, 'src'), path.join(temporary, 'src'), packageSourceFilter(path.join(desktop, 'src'))],
-    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer'), packageRendererFilter(path.join(desktop, 'dist/renderer'), { externalizeNotoSansSc: true })],
+    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer'), packageRendererFilter(path.join(desktop, 'dist/renderer'), { externalizeNotoSansSc: true, externalizeExtensionFonts: process.env.FUTUREOX_SLIM_FONT_PACK === '1' })],
   ]) {
     const names = await files(source, '', filter)
     assert.deepEqual(

@@ -2307,6 +2307,7 @@ async function buildWindow() {
       mimeTypes: MIME,
       rendererRoot,
       sharedFontsRoot: app.isPackaged ? process.resourcesPath : assets,
+      offlineFontPackRoot: () => path.join(app.getPath('userData'), 'offline-font-pack'),
       isAppResource,
       resourcePath,
       getWindow: () => window,

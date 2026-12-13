@@ -1,0 +1,106 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  CORE_RENDERER_FONT_FAMILIES,
+  buildOfflineFontPackManifest,
+  isExtensionFontPath,
+  resolveAuthenticatedOfflineFont,
+  stageOfflineFontPack,
+} from '../src/offline-font-pack.mjs'
+import { packageRendererFilter } from '../scripts/package-source.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+const realPublicFonts = path.join(root, 'frontend/design-client/public/fonts')
+
+test('public/fonts core vs offline extension pack split sheds >75 MiB while preserving core fallback fonts', () => {
+  assert.equal(isExtensionFontPath('fonts/NotoSansSC.ttf'), false)
+  assert.equal(isExtensionFontPath('fonts/OFL.txt'), false)
+  assert.equal(isExtensionFontPath('fonts/source.json'), false)
+  for (const family of CORE_RENDERER_FONT_FAMILIES) {
+    assert.equal(isExtensionFontPath(`fonts/${family}`), false)
+    assert.equal(isExtensionFontPath(`fonts/${family}/sample.ttf`), false)
+  }
+  assert.equal(isExtensionFontPath('fonts/notosanstc/NotoSansTC-Variable.ttf'), true)
+  assert.equal(isExtensionFontPath('fonts/poppins/Poppins-Bold.ttf'), true)
+
+  const manifest = buildOfflineFontPackManifest(realPublicFonts)
+  assert.equal(manifest.schema, 1)
+  assert.equal(manifest.format, 'futureox-offline-font-pack')
+  // Core fonts (`NotoSansSC.ttf` + `inter` + `abeezee` + `dejavu`) stay ~21.5 MiB total
+  // (~3.7 MiB inside app.asar once NotoSansSC.ttf is externalized to Resources/fonts/),
+  // while the offline extension pack detaches ~75+ MiB (>78,000,000 bytes).
+  assert.ok(manifest.summary.extensionBytes > 78_000_000, `expected >78 MB extension pack, got ${manifest.summary.extensionBytes}`)
+  assert.ok(manifest.summary.coreBytes < 23_000_000, `expected <23 MB core fonts, got ${manifest.summary.coreBytes}`)
+  assert.ok(manifest.summary.extensionFontFiles >= 110)
+  assert.ok(manifest.summary.totalEntries >= 200)
+})
+
+test('stageOfflineFontPack, packageRendererFilter, and resolveAuthenticatedOfflineFont enforce SHA-256 and symlink fail-closed safety', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'futureox-offline-font-pack-'))
+  try {
+    const fakeFonts = path.join(temp, 'public-fonts')
+    await mkdir(path.join(fakeFonts, 'inter'), { recursive: true })
+    await mkdir(path.join(fakeFonts, 'poppins'), { recursive: true })
+    await writeFile(path.join(fakeFonts, 'NotoSansSC.ttf'), 'noto-sc-bytes')
+    await writeFile(path.join(fakeFonts, 'OFL.txt'), 'OFL-1.1')
+    await writeFile(path.join(fakeFonts, 'inter/Inter-Regular.ttf'), 'inter-core-bytes')
+    await writeFile(path.join(fakeFonts, 'poppins/Poppins-Regular.ttf'), 'poppins-extension-bytes')
+    await writeFile(path.join(fakeFonts, 'poppins/OFL.txt'), 'OFL-1.1-poppins')
+
+    const packDir = path.join(temp, 'pack')
+    const manifest = await stageOfflineFontPack({ publicFontsDir: fakeFonts, outputDir: packDir })
+    assert.equal(manifest.summary.coreFontFiles, 2)
+    assert.equal(manifest.summary.extensionFontFiles, 1)
+
+    // Renderer staging with externalizeExtensionFonts excludes poppins while keeping inter.
+    const fakeRenderer = path.join(temp, 'renderer-src')
+    const stagedRenderer = path.join(temp, 'renderer-staged')
+    await mkdir(fakeRenderer, { recursive: true })
+    await writeFile(path.join(fakeRenderer, 'index.html'), '<!doctype html>')
+    await cp(fakeFonts, path.join(fakeRenderer, 'fonts'), { recursive: true })
+    await cp(fakeRenderer, stagedRenderer, {
+      recursive: true,
+      filter: packageRendererFilter(fakeRenderer, {
+        externalizeNotoSansSc: true,
+        externalizeExtensionFonts: true,
+      }),
+    })
+
+    // Authentic extension font resolves cleanly with verified SHA-256.
+    const ok = await resolveAuthenticatedOfflineFont({
+      offlineFontPackRoot: () => packDir,
+      pathname: '/fonts/poppins/Poppins-Regular.ttf',
+    })
+    assert.ok(ok)
+    assert.equal(ok.bytes.toString('utf8'), 'poppins-extension-bytes')
+
+    // Core font path, traversal path, and non-.ttf path never resolve from extension pack.
+    assert.equal(await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/inter/Inter-Regular.ttf' }), null)
+    assert.equal(await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/../manifest.json' }), null)
+    assert.equal(await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/poppins/OFL.txt' }), null)
+
+    // Tampered bytes fail closed (`null`).
+    const poppinsTarget = path.join(packDir, 'fonts/poppins/Poppins-Regular.ttf')
+    await writeFile(poppinsTarget, 'poppins-tampered-bytes!')
+    assert.equal(
+      await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/poppins/Poppins-Regular.ttf' }),
+      null,
+    )
+
+    // Symlink replacement fails closed (`null`) even if target has identical authentic bytes.
+    const outside = path.join(temp, 'outside.ttf')
+    await writeFile(outside, 'poppins-extension-bytes')
+    await rm(poppinsTarget)
+    await symlink(outside, poppinsTarget)
+    assert.equal(
+      await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/poppins/Poppins-Regular.ttf' }),
+      null,
+    )
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})

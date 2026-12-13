@@ -10,6 +10,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
+import { stageOfflineFontPack } from '../src/offline-font-pack.mjs'
 import { hashReadonlyFile, stageElectronNotices, writeUnsignedResourceList } from './release-package-resources.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -49,10 +50,20 @@ if (existsSync(path.join(root, 'dist/renderer/fidelity'))) throw new Error('Refe
 for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-shadow-verify.html']) {
   if (existsSync(path.join(root, 'dist/renderer', name))) throw new Error(`Verification page ${name} found in renderer output; rebuild before packaging`)
 }
+const slimFontPack = process.env.FUTUREOX_SLIM_FONT_PACK === '1'
 await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), {
   recursive: true,
-  filter: packageRendererFilter(path.join(root, 'dist/renderer'), { externalizeNotoSansSc: true }),
+  filter: packageRendererFilter(path.join(root, 'dist/renderer'), {
+    externalizeNotoSansSc: true,
+    externalizeExtensionFonts: slimFontPack,
+  }),
 })
+if (slimFontPack) {
+  await stageOfflineFontPack({
+    publicFontsDir: path.join(root, '../design-client/public/fonts'),
+    outputDir: path.join(root, 'dist/offline-font-pack'),
+  })
+}
 assertCleanRendererStaging(staging)
 const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 const electronArchive = `electron-v${metadata.devDependencies.electron}-${process.platform}-${process.arch}.zip`

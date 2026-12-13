@@ -15,6 +15,7 @@
     "build:host": "node scripts/check-host-syntax.mjs",
     "build:host:bun": "bun scripts/check-host-syntax.mjs",
     "fastscan:build": "go build -C ../../tools/fastscan -o fastscan .",
+    "font-pack:build": "node scripts/build-offline-font-pack.mjs",
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
     "test:release-inventory": "node --test test/release-inventory-records.test.mjs test/release-acceptance.test.mjs test/release-notice-companion.test.mjs",
