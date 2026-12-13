@@ -18,17 +18,23 @@ function GridFields({ grid, update, unitScale }: {
     <label className="labeled-select">{tr('网格方向')}<select aria-label={tr('网格方向')} value={grid.axis}
       onChange={event => {
         const axis = event.target.value as LayoutGrid['axis']
-        // Uniform grids need a block size; initializing it keeps the only
-        // size field visible when switching from a column/row grid.
-        update(axis === 'uniform' ? { axis, sectionSize: grid.sectionSize ?? 32 } : { axis })
+        // Uniform grids need a fixed square block size and never stretch across
+        // unequal axes; initializing alignment + sectionSize keeps square cells.
+        update(axis === 'uniform'
+          ? { axis, alignment: grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start'), sectionSize: grid.sectionSize ?? 32 }
+          : { axis })
       }}>
       <option value="column">{tr('列')}</option>
       <option value="row">{tr('行')}</option>
       <option value="uniform">{tr('方块')}</option>
     </select></label>
-    <label className="labeled-select">{tr('网格对齐')}<select aria-label={tr('网格对齐')} value={grid.alignment ?? 'stretch'}
+    <label className="labeled-select">{tr('网格对齐')}<select aria-label={tr('网格对齐')} value={grid.axis === 'uniform' && (grid.alignment === undefined || grid.alignment === 'stretch') ? 'start' : (grid.alignment ?? 'stretch')}
       onChange={event => {
         const alignment = event.target.value as NonNullable<LayoutGrid['alignment']>
+        if (grid.axis === 'uniform') {
+          update({ alignment: alignment === 'stretch' ? 'start' : alignment, sectionSize: grid.sectionSize ?? 32 })
+          return
+        }
         update(alignment === 'stretch'
           ? { alignment, sectionSize: undefined, count: grid.count || 12 }
           : { alignment, sectionSize: grid.sectionSize ?? 32 })
@@ -36,7 +42,7 @@ function GridFields({ grid, update, unitScale }: {
       <option value="start">{tr('起点')}</option>
       <option value="center">{tr('居中')}</option>
       <option value="end">{tr('终点')}</option>
-      <option value="stretch">{tr('拉伸')}</option>
+      <option value="stretch" disabled={grid.axis === 'uniform'}>{tr('拉伸')}</option>
     </select></label>
     <div className="field-grid">
       <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"

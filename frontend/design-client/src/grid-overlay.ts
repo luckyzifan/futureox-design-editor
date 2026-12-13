@@ -82,15 +82,25 @@ export function layoutGridRectangles(grid: LayoutGrid, frameId: string, doc: Des
       points,
     }
   }
-  const spans = (extent: number) =>
-    JSON.parse(authored_grid_spans_json(JSON.stringify(grid), extent)) as GridAxisSpans['spans']
-  const legacyMargin = grid.sectionSize === undefined && grid.alignment === undefined ? grid.margin : 0
+  const spans = (extent: number, source: LayoutGrid = grid) =>
+    JSON.parse(authored_grid_spans_json(JSON.stringify(source), extent)) as GridAxisSpans['spans']
   if (grid.axis === 'column')
-    return spans(frame.width).map(s => rect(s.start, legacyMargin, s.end - s.start, frame.height - 2 * legacyMargin))
+    return spans(frame.width).map(s => rect(s.start, 0, s.end - s.start, frame.height))
   if (grid.axis === 'row')
-    return spans(frame.height).map(s => rect(legacyMargin, s.start, frame.width - 2 * legacyMargin, s.end - s.start))
+    return spans(frame.height).map(s => rect(0, s.start, frame.width, s.end - s.start))
+  // Uniform grids always render equal-sided square cells on both axes.
+  const squareAlignment = grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start')
+  let squareSize = grid.sectionSize
+  if (squareSize === undefined) {
+    const limiting = spans(Math.min(frame.width, frame.height))
+    const first = limiting[0]
+    if (!first) return []
+    squareSize = first.end - first.start
+    if (!(squareSize >= 0.01)) return []
+  }
+  const uniformGrid: LayoutGrid = { ...grid, sectionSize: squareSize, alignment: squareAlignment }
   const cells = []
-  const cols = spans(frame.width), rows = spans(frame.height)
+  const cols = spans(frame.width, uniformGrid), rows = spans(frame.height, uniformGrid)
   // A full set of small squares is bounded independently from stripes.
   if (cols.length * rows.length > 4096) return []
   for (const row of rows) for (const col of cols)

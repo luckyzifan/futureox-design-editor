@@ -156,11 +156,13 @@ test('explicit padding works, hidden and absolute slots persist, rotated reflect
   f.frame.transform = [0, 0, 0, 0, 0, 0]
   expect(() => prepareLayoutAdd(f.doc, [f.a.id], { mode: 'horizontal' }, { fresh: true })).toThrow('invertible')
 })
-test('remove is nonrecursive and still rejects nested Hug sizing and stale geometry', () => {
+test('remove is nonrecursive, permits nested Hug/Fill removal cleanly, and still rejects stale geometry', () => {
   const f = fixture(); f.frame.layout = defaultLayout(); f.a.kind = 'frame'; f.a.layout = defaultLayout()
   const after = parity(f.doc, [f.frame.id], 'none'); expect(after.nodes[f.a.id].layout).toEqual(defaultLayout())
-  f.a.sizing = { ...defaultSizing(), height: 'hug' }
-  expect(() => prepareLayoutRemove(f.doc, [f.a.id], { fresh: true })).toThrow('layout ancestor')
+  f.a.sizing = { ...defaultSizing(), width: 'fill', height: 'hug' }
+  const removedInner = parity(f.doc, [f.a.id], 'none')
+  expect(removedInner.nodes[f.a.id].layout).toBeUndefined()
+  expect(removedInner.nodes[f.a.id].sizing).toMatchObject({ width: 'fill', height: 'fixed' })
   expect(() => prepareLayoutRemove(f.doc, [f.frame.id], { fresh: false })).toThrow('Commit')
 })
 test('edit the internal auto layout of a fixed nested frame with the same UI and automation history', () => {
@@ -503,4 +505,64 @@ test('inferred layout on a frame keeps declared padding instead of hugging away 
     expect(editor.state.doc.nodes[cards.id].sizing?.height ?? 'fixed').toBe('fixed')
     editor.undo(); expect(editor.state.doc).toEqual(before)
   } finally { editor.dispose() }
+})
+
+test('#2639 Shift+A / layout.add wraps siblings inside an existing Auto Layout / Stack and undoes cleanly', () => {
+  const f = fixture()
+  f.frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12, padding: [16, 16, 16, 16] }
+  f.frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  // Explicit UI/MCP parity for wrapping Icon + Label inside CardAL
+  const wrapped = parity(f.doc, [f.a.id, f.b.id], 'vertical', true)
+  const wrapperId = wrapped.nodes[f.frame.id].children[0]
+  expect(wrapped.nodes[f.frame.id].children).toEqual([wrapperId, f.c.id])
+  expect(wrapped.nodes[wrapperId].layout?.mode).toBe('vertical')
+  expect(wrapped.nodes[wrapperId].children).toEqual([f.a.id, f.b.id])
+
+  // Inferred Shift+A path on two siblings inside CardAL
+  const editor = new Editor(structuredClone(f.doc))
+  try {
+    const before = editor.state.doc
+    editor.select([f.a.id, f.b.id])
+    editor.autoLayout()
+    const [nestedId] = editor.state.selection
+    expect(editor.state.doc.nodes[f.frame.id].children).toEqual([nestedId, f.c.id])
+    expect(editor.state.doc.nodes[nestedId].layout?.mode).not.toBe('none')
+    expect(editor.state.doc.nodes[nestedId].children).toHaveLength(2)
+    // Remove auto layout on the nested Hug wrapper inside CardAL
+    editor.autoLayout('none', [nestedId])
+    expect(editor.state.doc.nodes[nestedId].layout).toBeUndefined()
+    expect(editor.state.doc.nodes[nestedId].sizing).toMatchObject({ width: 'fixed', height: 'fixed' })
+    editor.undo()
+    expect(editor.state.doc.nodes[nestedId].layout?.mode).not.toBe('none')
+    editor.undo()
+    expect(editor.state.doc).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+test('#2639 adding/wrapping/removing Auto Layout inside a Master Component succeeds and propagates to instances', () => {
+  const f = fixture()
+  f.doc.schemaVersion = 4
+  f.frame.component = { variants: {}, properties: {} }
+  const sub = node('frame', 0, 0, 120, 60)
+  const leaf = node('rectangle', 0, 0, 30, 20)
+  sub.children = [leaf.id]
+  f.frame.children.push(sub.id)
+  f.doc.nodes[sub.id] = sub
+  f.doc.nodes[leaf.id] = leaf
+  const inst = node('frame', 600, 0, 400, 250)
+  inst.instance = { componentId: f.frame.id, overrides: {}, propertyValues: {} }
+  f.doc.nodes[inst.id] = inst
+  f.doc.pages[0].children.push(inst.id)
+
+  // Wrap two children inside the Master Component
+  const wrapped = parity(f.doc, [f.a.id, f.b.id], 'horizontal', true)
+  const wrapperId = wrapped.nodes[f.frame.id].children[0]
+  expect(wrapped.nodes[wrapperId].layout?.mode).toBe('horizontal')
+  expect(wrapped.nodes[inst.id].children.some(id => wrapped.nodes[id].layout?.mode === 'horizontal')).toBe(true)
+
+  // Toggle Auto Layout on a child frame inside the Master Component
+  const addedSub = parity(wrapped, [sub.id], 'vertical')
+  expect(addedSub.nodes[sub.id].layout?.mode).toBe('vertical')
+  const removedSub = parity(addedSub, [sub.id], 'none')
+  expect(removedSub.nodes[sub.id].layout).toBeUndefined()
 })

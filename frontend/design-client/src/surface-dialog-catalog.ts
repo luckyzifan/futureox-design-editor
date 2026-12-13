@@ -107,6 +107,8 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "重命名预览已过期，请重新打开": "The rename preview is stale. Open it again.",
   "请先结束当前编辑再重命名": "Finish the current edit before renaming.",
   "名称规则": "Name rules",
+  "重命名为": "Rename to",
+  "重命名模板": "Rename template",
   "前缀": "Prefix",
   "后缀": "Suffix",
   "查找文字": "Find text",

@@ -3,7 +3,6 @@ use super::super::*;
 use super::super::super::*;
 use super::super::super::super::geo::*;
 
-use std::f64;
 use std::ops::{Range};
 
 ///
@@ -49,7 +48,7 @@ where
     RayList:    IntoIterator<Item=RayCollision<Coord, Item>>,
     RayFn:      Fn(Coord, Coord) -> RayList,
 {
-    trace_outline_convex_partial(center, options, (0.0)..(2.0*f64::consts::PI), cast_ray)
+    trace_outline_convex_partial(center, options, (0.0)..(2.0*std::f64::consts::PI), cast_ray)
 }
 
 ///

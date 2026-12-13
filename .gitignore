@@ -27,6 +27,10 @@
 /frontend/design-client/public/kernel/
 /frontend/design-client/src/generated/
 
+# Go optional build-input accelerator binary
+/tools/fastscan/fastscan
+/tools/fastscan/fastscan.exe
+
 # Python
 **/__pycache__/
 **/*.pyc

@@ -2061,6 +2061,7 @@ pub(crate) fn page_paint_support_known(doc: &Document) -> bool {
     }
     true
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn root_paint_rect(
     doc: &Document,
     id: &str,
@@ -2232,6 +2233,7 @@ fn page_paint_rects_cached(
 /// Complete conservative page paint support at this exact physical sampling
 /// scale. No viewport culling; unknown effects decline the certificate.
 /// Extra device pixels cover rounding/filter neighbours through every ancestor.
+#[cfg(test)]
 pub(crate) fn page_paint_rects(
     doc: &Document,
     page: &str,
@@ -2667,6 +2669,7 @@ pub(crate) fn clipped_root_patch_damage(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn clipped_translation_damage(
     doc: &Document,
     rects: Vec<[f64; 4]>,

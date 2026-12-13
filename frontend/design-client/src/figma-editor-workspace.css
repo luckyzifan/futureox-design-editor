@@ -1581,3 +1581,21 @@
 }
 .paint-row-drag-handle:active { cursor: grabbing; }
 .paint-row-drag-handle:disabled { visibility: hidden; }
+
+.editor-shell[data-ui-mode="figma"] .figma-docked-document .brand {
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 32px;
+  height: 28px;
+  padding: 3px;
+}
+.editor-shell[data-ui-mode="figma"] .figma-docked-document .brand-mark {
+  width: 18px;
+  height: 18px;
+}
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell > .workspace-tool-panel {
+  flex: 1;
+  min-height: 0;
+}

@@ -1,7 +1,6 @@
 //! Disposable navigation pixels for the immutable, copied archive. The detailed
 //! index, edit ordinals, save history and exact scene are never derived from these.
 use super::{OpeningRequest, Owner, Result, issue, projection};
-use base64::Engine as _;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -476,7 +475,7 @@ fn run(
             },
         )
         .map_err(issue)?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(img.png))
+        Ok(futureox_design_runtime::native_accel::base64_encode(&img.png))
     };
     // A cancelled source can still be leaving its bounded conversion. Do not
     // start a third conversion if a new file is opened during that handoff.

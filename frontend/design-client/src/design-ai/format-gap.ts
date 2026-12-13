@@ -2,6 +2,7 @@ import { userPages } from '../fig-document'
 import { import_sketch_json } from '../generated/design-kernel/design_kernel'
 import type { DesignDocument, DesignNode } from '../model'
 import { exportSketchDocument } from '../automation/sketch'
+import { base64ToBytes } from '../shared/encoding'
 
 export type PageOutline = { name: string; frames: string[]; texts: string[] }
 export type DesignOutline = { pages: PageOutline[] }
@@ -58,7 +59,7 @@ export async function compareUserFile(current: DesignDocument, file: File): Prom
 export function sketchRoundTripGaps(doc: DesignDocument): { gaps: DesignGap[]; warnings: string[] } {
   try {
     const exported = exportSketchDocument(doc)
-    const bytes = Uint8Array.from(atob(exported.base64), char => char.charCodeAt(0))
+    const bytes = base64ToBytes(exported.base64)
     const opened = JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }
     return {
       gaps: compareOutlines(outlineDocument(doc), outlineDocument(opened.document), 'Sketch 往返'),

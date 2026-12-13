@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { writeFileAtomic } from './atomic-replace.mjs'
 import { killProcessTree } from './process-tree.mjs'
 
@@ -226,14 +227,20 @@ export function resolveSpawnSpec(command, args = [], {
 // line would otherwise grow without bound in the main process, so the limit is the one
 // design-mcp keeps for its own stdio lines (frontend/design-mcp/src/server.mjs messageBytes).
 export const MAX_STDOUT_LINE_BYTES = 32 * 1024 * 1024
+// Bound HTTP/SSE response bodies to the same ceiling so a hostile or runaway
+// external HTTP MCP server cannot exhaust main-process memory.
+export const MAX_HTTP_RESPONSE_BYTES = MAX_STDOUT_LINE_BYTES
 
 function createStdioClient(entry, baseEnv = process.env, platform = process.platform, onFatal = null) {
   let proc = null
   let nextId = 1
   let buffer = ''
   let bufferBytes = 0
+  let stdoutDecoder = new StringDecoder('utf8')
+  let stderrDecoder = new StringDecoder('utf8')
   const pending = new Map()
   let closed = false
+  let disposed = false
 
   function rejectAll(err) {
     for (const { reject, timer } of pending.values()) {
@@ -248,6 +255,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
     proc = null
     buffer = ''
     bufferBytes = 0
+    stdoutDecoder = new StringDecoder('utf8')
     // Closing the read end now makes backpressure effective while an async
     // Windows process-tree termination is still running.
     target?.stdout?.destroy()
@@ -271,7 +279,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
     closed = true
     rejectAll(err)
     stopProcess()
-    onFatal?.(err)
+    if (!disposed) onFatal?.(err)
   }
 
   function sendRaw(obj) {
@@ -313,25 +321,38 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
       })
       let stderr = ''
       proc.on('error', err => {
+        if (closed) return
         closed = true
         const detail = platform === 'win32'
           ? `${entry.name}（${entry.command}）: ${err.message}${stderr ? `: ${stderr}` : ''}`
           : `${entry.name}: ${err.message}`
-        rejectAll(new Error(`无法启动 MCP ${detail}`))
+        const fatal = new Error(`无法启动 MCP ${detail}`)
+        rejectAll(fatal)
+        stopProcess()
+        if (!disposed) onFatal?.(fatal)
       })
-      proc.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-600) })
+      proc.stderr?.on('data', chunk => {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        stderr = (stderr + stderrDecoder.write(bytes)).slice(-600)
+      })
       proc.stdout?.on('data', chunk => {
         if (closed) return
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
         // Scan by bytes: each run without a newline continues or starts one line,
         // so a line is cut off before any byte beyond the limit is retained.
+        // StringDecoder preserves multibyte UTF-8 characters split across chunks.
         let offset = 0
-        while (offset < chunk.length) {
-          const newline = chunk.indexOf(10, offset)
-          const end = newline < 0 ? chunk.length : newline
-          if (bufferBytes + end - offset > MAX_STDOUT_LINE_BYTES) return failFrameLimit()
-          buffer += chunk.toString('utf8', offset, end)
-          bufferBytes += end - offset
+        while (offset < bytes.length) {
+          const newline = bytes.indexOf(10, offset)
+          const end = newline < 0 ? bytes.length : newline
+          const segmentBytes = end - offset
+          if (bufferBytes + segmentBytes > MAX_STDOUT_LINE_BYTES) return failFrameLimit()
+          if (segmentBytes > 0) {
+            buffer += stdoutDecoder.write(bytes.subarray(offset, end))
+            bufferBytes += segmentBytes
+          }
           if (newline < 0) return
+          buffer += stdoutDecoder.end()
           const line = buffer.trim()
           buffer = ''
           bufferBytes = 0
@@ -349,8 +370,14 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
         }
       })
       proc.on('close', (code, signal) => {
+        if (closed) return
         closed = true
-        rejectAll(new Error(`MCP 服务器 ${entry.name} 已退出 (${code ?? signal ?? 'closed'})${stderr ? `: ${stderr}` : ''}`))
+        proc = null
+        const tail = stderrDecoder.end()
+        if (tail) stderr = (stderr + tail).slice(-600)
+        const fatal = new Error(`MCP 服务器 ${entry.name} 已退出 (${code ?? signal ?? 'closed'})${stderr ? `: ${stderr}` : ''}`)
+        rejectAll(fatal)
+        if (!disposed) onFatal?.(fatal)
       })
 
       await rpc('initialize', {
@@ -366,6 +393,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
       return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000)
     },
     dispose() {
+      disposed = true
       closed = true
       rejectAll(new Error('MCP 连接已关闭'))
       stopProcess()
@@ -373,9 +401,74 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
   }
 }
 
-function createHttpClient(entry, fetchImpl = globalThis.fetch) {
+async function readBoundedResponseText(response, maxBytes, serverName) {
+  const limitError = () => new Error(`MCP HTTP 服务器 ${serverName} 响应超过上限`)
+  const contentLength = response.headers?.get?.('content-length')
+  if (contentLength !== null && contentLength !== undefined && contentLength !== '') {
+    const declared = Number(contentLength)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel?.().catch(() => {})
+      throw limitError()
+    }
+  }
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const decoder = new StringDecoder('utf8')
+    let totalBytes = 0
+    let text = ''
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        totalBytes += value.byteLength
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw limitError()
+        }
+        text += decoder.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+      }
+      text += decoder.end()
+      return text
+    } finally {
+      reader.releaseLock?.()
+    }
+  }
+  if (typeof response.text === 'function') {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw limitError()
+    return text
+  }
+  return null
+}
+
+function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes = MAX_HTTP_RESPONSE_BYTES) {
   let nextId = 1
   let sessionId = ''
+
+  async function notify(method, params, timeoutMs = 5_000) {
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), timeoutMs)
+    try {
+      const headers = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(entry.headers || {}),
+      }
+      if (sessionId) headers['mcp-session-id'] = sessionId
+      const response = await fetchImpl(entry.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) }),
+        signal: ac.signal,
+      })
+      const sid = response?.headers?.get?.('mcp-session-id')
+      if (sid) sessionId = sid
+      await response?.body?.cancel?.().catch(() => {})
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   async function rpc(method, params, timeoutMs = 20_000) {
     const id = nextId++
@@ -397,14 +490,14 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch) {
       const sid = response.headers.get('mcp-session-id')
       if (sid) sessionId = sid
       if (!response.ok) {
-        const text = await response.text().catch(() => '')
-        throw new Error(`HTTP ${response.status}: ${text.slice(0, 200)}`)
+        const text = await readBoundedResponseText(response, Math.min(maxResponseBytes, 64 * 1024), entry.name).catch(() => '')
+        throw new Error(`HTTP ${response.status}: ${(text || '').slice(0, 200)}`)
       }
       const ctype = (response.headers.get('content-type') || '').toLowerCase()
       let payload = null
       if (ctype.includes('text/event-stream')) {
-        const raw = await response.text()
-        for (const block of raw.split(/\r?\n\r?\n/)) {
+        const raw = await readBoundedResponseText(response, maxResponseBytes, entry.name)
+        for (const block of (raw || '').split(/\r?\n\r?\n/)) {
           const dataLines = block
             .split(/\r?\n/)
             .filter(l => l.startsWith('data:'))
@@ -418,7 +511,15 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch) {
           } catch {}
         }
       } else {
-        payload = await response.json()
+        const raw = await readBoundedResponseText(response, maxResponseBytes, entry.name)
+        if (raw !== null) {
+          payload = raw.trim() ? JSON.parse(raw) : null
+        } else {
+          payload = await response.json()
+          if (payload && Buffer.byteLength(JSON.stringify(payload), 'utf8') > maxResponseBytes) {
+            throw new Error(`MCP HTTP 服务器 ${entry.name} 响应超过上限`)
+          }
+        }
       }
       if (!payload) throw new Error('MCP HTTP 响应为空')
       if (payload.error) throw new Error(payload.error.message || `MCP error ${payload.error.code}`)
@@ -435,6 +536,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch) {
         capabilities: {},
         clientInfo: { name: 'futureox-design-agent', version: '1.0.0' },
       }, 12_000)
+      try { await notify('notifications/initialized') } catch {}
       const listed = await rpc('tools/list', {}, 12_000)
       return Array.isArray(listed?.tools) ? listed.tools : []
     },
@@ -447,7 +549,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch) {
   }
 }
 
-export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env, platform = process.platform } = {}) {
+export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env, platform = process.platform, maxHttpResponseBytes = MAX_HTTP_RESPONSE_BYTES } = {}) {
   const filePath = () => typeof storePath === 'function' ? storePath() : storePath
   /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
   const runtimes = new Map()
@@ -578,6 +680,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         if (value?.autoConnect !== undefined) entry.autoConnect = Boolean(value.autoConnect)
         if (value?.enabled !== undefined) entry.enabled = Boolean(value.enabled)
         await persistConfig(map)
+        if (entry.enabled === false) disconnectOne(name)
         return { status: 'ok', server: redactServer(entry, runtimes.get(name)) }
       } catch (err) {
         return fail(err)
@@ -590,9 +693,13 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         const map = await loadConfig()
         const entry = map.get(name)
         if (!entry) return fail(new Error(`未找到 MCP 服务器：${name}`), 'MCP_NOT_FOUND')
+        if (entry.enabled === false) {
+          disconnectOne(name)
+          return fail(new Error(`MCP 服务器 ${name} 已禁用，请先启用后再连接`), 'MCP_DISABLED')
+        }
         disconnectOne(name)
         const client = entry.transport === 'http'
-          ? createHttpClient(entry, fetchImpl)
+          ? createHttpClient(entry, fetchImpl, maxHttpResponseBytes)
           : createStdioClient(entry, env, platform, err => {
             // Nothing awaits an already connected client, so a failure on its
             // stdout has to move the runtime to `error` from here.

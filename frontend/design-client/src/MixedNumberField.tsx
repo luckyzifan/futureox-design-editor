@@ -5,7 +5,7 @@ import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
 
 /** Mixed values are intentionally blank. A new value is an explicit batch edit. */
-export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, bases, onExpression, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption }: {
+export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, clampRelative = false, bases, onExpression, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption }: {
   unitDescription?: string
   unit?: NumericUnit
   historyLabel?: string
@@ -17,15 +17,17 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   onChange: (value: number) => void
   min?: number
   max?: number
+  clampRelative?: boolean
   bases?: number[]
   onExpression?: (expression: string) => void
 }) {
   const { tr } = usePropertyText()
-  if (value !== undefined) return <NumberField unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} value={value} min={min} max={max} onChange={onChange} />
+  if (value !== undefined) return <NumberField unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} value={value} min={min} max={max} clampRelative={clampRelative} onChange={onChange} />
   const parsed = (text: string, base = 0) => { try { return propertyExpression(text, base, unit) } catch { return NaN } }
   const valid = (text: string) => {
     if (!onExpression && (isRelativeNumericExpression(text) || unit !== 'percent' && text.includes('%'))) return false
-    return (bases || [0]).every(base => { const value = parsed(text, base); return Number.isFinite(value) && value >= min && value <= max })
+    const clamp = clampRelative && isRelativeNumericExpression(text)
+    return (bases || [0]).every(base => { const value = parsed(text, base); return Number.isFinite(value) && (clamp || (value >= min && value <= max)) })
   }
   const shownCaption = caption === undefined ? label : tr(caption)
   return <label className="number-field mixed-field"><span title={label}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput diagnosticFamily={InputFamily.mixed}

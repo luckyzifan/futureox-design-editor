@@ -455,11 +455,11 @@ export function buildSketchMenus({
         { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
       ] },
       { type: 'separator' },
-      { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', click: sendIfEnabled(sendCommand, 'group') },
-      { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },
+      { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'group') },
+      { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', registerAccelerator: false, click: () => sendCommand('frame-selection') },
       { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
       { label: 'Group as Section', accelerator: 'Control+S', registerAccelerator: false, click: () => sendCommand('section-selection') },
-      { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: sendIfEnabled(sendCommand, 'ungroup') },
+      { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'ungroup') },
     ],
   }]
 }
@@ -542,13 +542,13 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
     ...(sketchMenu ? [{
       label: 'Help',
       submenu: [
-        { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', click: () => sendCommand('command-search') },
+        { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', registerAccelerator: false, click: () => sendCommand('command-search') },
       ],
     }] : figmaMenu ? [{
       label: 'Help',
       submenu: [
         { label: 'Keyboard Shortcuts', accelerator: 'Control+Shift+/', registerAccelerator: false, click: () => sendCommand('shortcut-reference') },
-        { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', click: () => sendCommand('command-search') },
+        { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', registerAccelerator: false, click: () => sendCommand('command-search') },
       ],
     }] : []),
   ]

@@ -179,7 +179,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         placeholder={text.placeholder} value={query} onFocus={() => setFilterOpen(false)}
         onChange={event => { setQuery(event.target.value); setActive(0) }} />
       {filtered.length ? <div id={listId} className="command-search-list" role="listbox" aria-label={text.search}>
-        {filtered.map((entry, entryIndex) => <button type="button" key={entry.id} id={`${listId}-${entry.id}`} role="option"
+        {filtered.map((entry, entryIndex) => <button type="button" key={entry.id} id={`${listId}-${entry.id}`} role="option" tabIndex={-1}
           className="command-search-option" data-command={entry.id} aria-selected={entryIndex === index}
           aria-disabled={entry.disabled || undefined} onMouseMove={() => setActive(entryIndex)}
           onClick={event => void activate(entry, swapModifier(event))}>

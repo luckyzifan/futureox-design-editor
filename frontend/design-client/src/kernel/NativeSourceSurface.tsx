@@ -36,6 +36,7 @@ import type {ResidentFrame} from './gpu/resident-presenter'
 import {tilesCoverBounds, type RasterTile} from './tile-cache'
 import {createRenderDiagnostics,PREFIX} from '../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import {CameraReprojection,atomicPresentationContext,consumePresentationBitmap} from './camera-reprojection'
+import {base64ToBytes} from '../shared/encoding'
 
 export type NativeSourceStatus={phase:'loading'|'refining'|'ready'|'limited'|'error';done:number;total:number;error?:string;sharp?:boolean;view?:CanvasCamera}
 type Props={hover?:import('../source-hover-detail').SourceHoverHub;overviewBoxes?:readonly OverviewMaterial[];contentFrames?:readonly {x:number;y:number;width:number;height:number}[];hidden?:boolean;parked?:boolean;panGestureActive?:boolean;underlay?:import('../source-opening-preview').SourceThumbnailCoverage;clipPath?:string;source?:SourceCanvasSnapshot;warm?:boolean;wheelView?:CanvasCamera;view:CanvasCamera;width:number;height:number;suppressStatusBadge?:boolean;
@@ -289,7 +290,7 @@ export function NativeSourceSurface(props:Props){
         if (result.phase === 'pending') {
           previewTimer = setTimeout(()=>{ previewRequested=false; if(alive) void requestOverview() },250)
         } else if (result.phase === 'ready') {
-          const bytes = Uint8Array.from(atob(result.png),c=>c.charCodeAt(0))
+          const bytes = base64ToBytes(result.png)
           const bitmap = await createImageBitmap(new Blob([bytes],{type:'image/png'}))
           try {
             if (!alive || failed || generation!==previewGeneration || bitmap.width!==result.width || bitmap.height!==result.height) return

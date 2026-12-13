@@ -860,7 +860,7 @@ export function importDesignSvg(document: DesignDocument, params: Record<string,
   try {
     if (format === 'svgz') {
       if (params.content !== undefined || typeof params.base64 !== 'string' || !params.base64.length || params.base64.length > EXPORT_LIMITS.bytes || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(params.base64)) throw new Error('SVGZ requires bounded valid base64 only')
-      source = decodeSvgFileBytes(Uint8Array.from(atob(params.base64), c => c.charCodeAt(0)), true)
+      source = decodeSvgFileBytes(base64ToBytes(params.base64), true)
     } else {
       if (params.base64 !== undefined || typeof params.content !== 'string') throw new Error('SVG requires content text only')
       source = decodeSvgFileBytes(new TextEncoder().encode(params.content))

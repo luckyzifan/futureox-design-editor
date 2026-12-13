@@ -2397,11 +2397,11 @@ test('native undo finalizes only the owned keyboard nudge, while modal text comm
   expect(performTextCommand).toHaveBeenCalledTimes(7)
 })
 
-test('mounted App workspace rail preserves section on pending-input veto, busy state and active interaction', async () => {
+test('mounted App workspace tabs preserve section on pending-input veto, busy state and active interaction', async () => {
   const { registerPendingEdit } = await import('./pending-edits')
   await render(); expect(editor).toBeDefined()
-  const assets = () => document.querySelector<HTMLButtonElement>('.workspace-rail [title="组件与资源"]')!
-  const layers = () => document.querySelector<HTMLButtonElement>('.workspace-rail [title="页面与图层"]')!
+  const assets = () => document.querySelector<HTMLButtonElement>('.layer-tabs [id$="-assets-tab"]')!
+  const layers = () => document.querySelector<HTMLButtonElement>('.layer-tabs [id$="-layers-tab"]')!
   let valid = false, dirty = true
   const commit = vi.fn(() => { if (valid) dirty = false; return valid })
   const unregister = registerPendingEdit(editor!, { dirty: () => dirty, commit })
@@ -3169,6 +3169,7 @@ test('Figma A and F arm the frame tool and display both keys without interceptin
 
 test('lazy animation panel measures bottom chrome after mount and keeps keyframe controls reachable', async () => {
   applyInterfaceLayout('figma')
+  await import('./AnimationPanel')
   let panelHeight = 285
   const resizeCallbacks: ResizeObserverCallback[] = []
   vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -3188,7 +3189,7 @@ test('lazy animation panel measures bottom chrome after mount and keeps keyframe
   const animationToggle = () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find(button => button.textContent?.trim() === '动画')!
   await act(async () => {
     animationToggle().click()
-    for (let i = 0; i < 100 && !document.querySelector('.animation-panel'); i++) await new Promise(resolve => setTimeout(resolve, 0))
+    for (let i = 0; i < 40; i++) await Promise.resolve()
   })
   expect(animationToggle().getAttribute('aria-pressed')).toBe('true')
   expect(document.querySelector('.animation-panel')).not.toBeNull()

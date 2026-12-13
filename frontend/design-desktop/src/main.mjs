@@ -27,8 +27,15 @@ import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
-import { cleanupLocalWindowProfile, createLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
-import { killProcessTree } from './process-tree.mjs'
+import {
+  cleanupLocalWindowProfile,
+  createLocalWindowProfile,
+  resolvePrimaryUserDataProfile,
+  seedLocalWindowProfile,
+  sweepOrphanedLocalWindowProfiles,
+} from './local-window-profile.mjs'
+import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
+import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
@@ -249,7 +256,9 @@ if (desktopProfile) {
 }
 const peerWindowId=process.argv.find(value=>value.startsWith('--local-peer='))?.slice('--local-peer='.length)
 const localSessionId=peerWindowId ?? randomUUID()
-let workspaceRoot=app.getPath('userData')
+const primaryUserData = app.getPath('userData')
+let sharedProfileRoot = primaryUserData
+let workspaceRoot = primaryUserData
 let initialWorkspaceId
 let peerProfilePath = null
 if(peerWindowId!==undefined){
@@ -257,6 +266,15 @@ if(peerWindowId!==undefined){
   const created = createLocalWindowProfile(process.env.FORMA_LOCAL_WORKSPACE_ROOT)
   workspaceRoot = created.root
   peerProfilePath = created.profile
+  const primaryCandidate = process.env.FORMA_LOCAL_PRIMARY_PROFILE
+    ? resolvePrimaryUserDataProfile(process.env.FORMA_LOCAL_PRIMARY_PROFILE)
+    : null
+  if (primaryCandidate) {
+    sharedProfileRoot = primaryCandidate
+    seedLocalWindowProfile(sharedProfileRoot, peerProfilePath)
+  } else {
+    sharedProfileRoot = peerProfilePath
+  }
   app.setPath('userData', peerProfilePath); app.setPath('sessionData', peerProfilePath)
   process.once('exit', () => {
     if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
@@ -395,8 +413,11 @@ let dirty = true
 let permitClose = false
 let closePending = false
 let closeFinalizing = false
+let closeAcknowledgedState = null
 let closeRequestId
 let closeTimer
+let parentQuitRequestId = null
+let childrenQuitPending = false
 let recoveryId = randomUUID()
 let shutdownPromise
 let shutdownComplete = false
@@ -417,6 +438,7 @@ let windowLayoutWidths = {}
 let restoreLayoutWidth = false
 let windowCleanup = Promise.resolve()
 const pendingFiles = []
+const pendingDeepLinks = []
 const pendingCommands = []
 let rendererReady = false
 let pendingOverflow = false
@@ -438,6 +460,11 @@ const openFileFilters = () => [
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
   { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'tif', 'tiff'] },
   { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
+]
+const openDesignFileFilters = () => [
+  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
+  ...fileFilters(),
+  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
 ]
 let sketchInspectionEpoch = 0
 
@@ -513,6 +540,30 @@ function enqueueNativeFile(filePath) {
   return true
 }
 for (const filePath of launchFilesFromArgv(process.argv, process.platform)) enqueueNativeFile(filePath)
+function flushPendingDeepLinks() {
+  if (!pendingDeepLinks.length || !window || window.isDestroyed() || !rendererReady || closePending || quitRequested || shutdownComplete) return
+  for (const link of pendingDeepLinks.splice(0)) {
+    window.webContents.send('design-desktop:deep-link', link)
+  }
+}
+function enqueueDeepLink(rawUrl) {
+  const link = typeof rawUrl === 'string' ? parseDeepLinkUrl(rawUrl) : rawUrl
+  if (!link) return false
+  if (pendingDeepLinks.some(item => item.documentId === link.documentId && item.nodeId === link.nodeId)) return true
+  if (pendingDeepLinks.length >= 16) return false
+  pendingDeepLinks.push(link)
+  if (hostReady && !quitRequested && !shutdownComplete) {
+    if (window && !window.isDestroyed() && rendererReady) {
+      if (window.isMinimized()) window.restore()
+      window.focus()
+      flushPendingDeepLinks()
+    } else {
+      void createWindow().then(() => flushPendingDeepLinks()).catch(reportWindowError)
+    }
+  }
+  return true
+}
+for (const link of deepLinksFromArgv(process.argv)) enqueueDeepLink(link)
 const initialJumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(process.argv) : undefined
 if (initialJumpCommand) pendingCommands.push(initialJumpCommand)
 function refreshWindowsJumpList() {
@@ -531,6 +582,7 @@ function reportPendingOverflow() {
 // Finder can deliver files before Electron readiness. Only OS/main paths enter
 // this queue; the renderer cannot submit paths or consume one before accepting it.
 app.on('open-file', (event, filePath) => { event.preventDefault(); enqueueNativeFile(filePath) })
+app.on('open-url', (event, rawUrl) => { event.preventDefault(); enqueueDeepLink(rawUrl) })
 function reportWindowError(error) { console.error('Could not open desktop window:', error.message) }
 const desktopWindowLayout = () => process.platform === 'darwin' ? interfaceMode : undefined
 
@@ -677,7 +729,7 @@ register('set-interface-locale', async value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   interfaceLocale = value
   setCloudPresentationLocale(value)
-  try { await writeFile(path.join(app.getPath('userData'), 'interface-locale.txt'), value, 'utf8') } catch { /* The in-memory locale still applies to this session. */ }
+  try { await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8') } catch { /* The in-memory locale still applies to this session. */ }
   if (window && !window.isDestroyed?.()) {
     window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
   }
@@ -850,6 +902,7 @@ const pluginHost = createDesktopPluginHost({
   sqliteCodec,
   getBackend: () => backend,
   getWindow: () => window,
+  getProfileRoot: () => sharedProfileRoot,
   getInterfaceLocale: () => interfaceLocale,
   isRendererReady: () => rendererReady,
   isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
@@ -871,7 +924,7 @@ async function openFromFileMenu() {
     const selected = await dialog.showOpenDialog({
       title: desktopText[interfaceLocale].openDesign,
       properties: ['openFile'],
-      filters: fileFilters(),
+      filters: openDesignFileFilters(),
     })
     if (!selected.canceled && selected.filePaths.length === 1 && !quitRequested && !shutdownComplete) {
       enqueueNativeFile(selected.filePaths[0])
@@ -904,6 +957,7 @@ register('renderer-ready', (value) => {
   refreshEditorMenu()
   for (const command of pendingCommands.splice(0)) sendCommand(command)
   pluginHost.flushPluginLaunch()
+  flushPendingDeepLinks()
   // The renderer pulls the power snapshot through 'power-state' on start and
   // receives later transitions as pushes; no initial push changes send order.
   return { status: 'ok' }
@@ -1016,7 +1070,21 @@ const localCursorChat = createLocalCursorChat({
       window.webContents.send('design-desktop:cursor-chat', message)
   },
 })
-if (peerWindowId !== undefined && process.connected) process.on('message', localCursorChat.receiveFromParent)
+if (peerWindowId !== undefined && process.connected) {
+  process.on('message', value => {
+    const lifecycle = parsePeerLifecycleMessage(value)
+    if (lifecycle?.type === 'quit-request') {
+      if (shutdownComplete) return
+      parentQuitRequestId = lifecycle.requestId
+      quitRequested = true
+      if (window && !window.isDestroyed()) window.close()
+      else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
+      else void shutdown()
+      return
+    }
+    localCursorChat.receiveFromParent(value)
+  })
+}
 let chatViewRequest = 0
 register('live-observe',async value=>{
   const request=record(value,['documentId','pageId','view','cursor','selection','viewHash'])
@@ -1048,8 +1116,9 @@ register('live-new-window',async value=>{
   try {
     await backend.request('workspace.open',{id:request.id})
     if (closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested) throw Object.assign(new Error('Closing'), { code: 'BUSY' })
+    try { await session.fromPartition('persist:forma-desktop')?.flushStorageData?.() } catch { /* Best-effort preference flush before seeding peer profile. */ }
     const id=randomUUID(),child=spawn(process.execPath,[...(app.isPackaged?[]:[app.getAppPath()]),`--local-peer=${id}`],{
-      detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_DOCUMENT_ID:request.id}),
+      detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_PRIMARY_PROFILE:sharedProfileRoot,FORMA_LOCAL_DOCUMENT_ID:request.id}),
     })
     // Track before waiting for spawn; a simultaneous native close cannot overlook it.
     localChildren.add(child)
@@ -1717,12 +1786,30 @@ register(
   false,
 )
 register(
+  'close-acknowledge',
+  (value) => {
+    const notice = record(value, ['requestId', 'state'])
+    if (typeof notice.requestId !== 'string' || !['awaiting-user', 'saving'].includes(notice.state)) {
+      throw new Error('Invalid close acknowledgement')
+    }
+    if (!closePending || closeFinalizing || notice.requestId !== closeRequestId) {
+      return { accepted: false }
+    }
+    clearTimeout(closeTimer)
+    closeTimer = undefined
+    closeAcknowledgedState = notice.state
+    return { accepted: true }
+  },
+  false,
+)
+register(
   'close-response',
   async (value) => {
     const answer = record(value, ['allow', 'requestId'])
     if (typeof answer.allow !== 'boolean') throw new Error('Invalid close response')
     if (!closePending || closeFinalizing || answer.requestId !== closeRequestId) return { accepted: false }
     clearTimeout(closeTimer)
+    closeTimer = undefined
     closeFinalizing = true
     try {
       if (answer.allow && await sketchSessions.beforeWindowClose()) {
@@ -1732,11 +1819,15 @@ register(
       } else {
         pendingWorkspaceRoot = undefined
         quitRequested = false
+        if (parentQuitRequestId) {
+          sendPeerLifecycleMessage(process, 'quit-cancelled', parentQuitRequestId)
+          parentQuitRequestId = null
+        }
         // A rejected Sketch/native approval must also thaw the renderer close fence.
         return { accepted: !answer.allow }
       }
       return { accepted: true }
-    } finally { closePending = false; closeFinalizing = false }
+    } finally { closePending = false; closeFinalizing = false; closeAcknowledgedState = null }
   },
   false,
 )
@@ -1764,8 +1855,8 @@ async function commitWorkspaceSwitch() {
   }
 }
 
-async function closeFallback() {
-  if (!closePending || !window || window.isDestroyed()) return
+async function closeFallback(expectedRequestId = closeRequestId) {
+  if (!closePending || closeFinalizing || closeAcknowledgedState || closeRequestId !== expectedRequestId || !window || window.isDestroyed()) return
   const requestId = closeRequestId
   const requestWindow = window
   // A renderer that failed to load/crashed cannot approve discarding work implicitly.
@@ -1792,8 +1883,15 @@ async function closeFallback() {
       if (!(await commitWorkspaceSwitch())) return
       permitClose = true
       window.close()
-    } else { pendingWorkspaceRoot = undefined; quitRequested = false }
-  } finally { closePending = false; closeFinalizing = false }
+    } else {
+      pendingWorkspaceRoot = undefined
+      quitRequested = false
+      if (parentQuitRequestId) {
+        sendPeerLifecycleMessage(process, 'quit-cancelled', parentQuitRequestId)
+        parentQuitRequestId = null
+      }
+    }
+  } finally { closePending = false; closeFinalizing = false; closeAcknowledgedState = null }
 }
 
 async function createWindow() {
@@ -1957,16 +2055,19 @@ async function buildWindow() {
   })
   memoryGovernor.start()
 
-  // Forward renderer console logs to terminal (for debugging)
-  window.webContents.on('console-message', (event, level, message, line, sourceId) => {
-    if(renderDiagnosticsEnabled && message.startsWith(PREFIX) && message.length < 262144) {
-      try { const value=JSON.parse(message.slice(PREFIX.length)); if(value.batch){const batch=sanitizeBatch(value.batch);if(batch.length)console.log(PREFIX+JSON.stringify({batch}))}else{const record=sanitizeRecord(value); if(record) console.log(PREFIX+JSON.stringify(record))} } catch {}
-      return
-    }
-    if (message.includes('[imageLevel]') || message.includes('[Image Pixel Check]') || message.includes('GPU')) {
-      const levelName = ['', 'INFO', 'WARN', 'ERROR'][level] || 'LOG'
-      console.log(`[RENDERER ${levelName}] ${message}`)
-    }
+  // Only forward explicitly opted-in, allowlist-sanitized render diagnostic records.
+  window.webContents.on('console-message', (_event, _level, message) => {
+    if (!renderDiagnosticsEnabled || typeof message !== 'string' || !message.startsWith(PREFIX) || message.length >= 262144) return
+    try {
+      const value = JSON.parse(message.slice(PREFIX.length))
+      if (value.batch) {
+        const batch = sanitizeBatch(value.batch)
+        if (batch.length) console.log(PREFIX + JSON.stringify({ batch }))
+      } else {
+        const record = sanitizeRecord(value)
+        if (record) console.log(PREFIX + JSON.stringify(record))
+      }
+    } catch {}
   })
 
   window.webContents.on('render-process-gone', (_event, details) => {
@@ -1997,6 +2098,13 @@ async function buildWindow() {
     void automationBridge.close()
     pluginHost.clearStorage()
     dirty = true
+    if (closePending && !closeFinalizing) {
+      closeAcknowledgedState = null
+      clearTimeout(closeTimer)
+      closeTimer = undefined
+      void closeFallback(closeRequestId)
+      return
+    }
     if (!details || details.reason !== 'oom' || oomRecoveryPrompted || quitRequested || permitClose ||
         smoke || inactiveAcceptance || renderCheck) return
     oomRecoveryPrompted = true
@@ -2020,11 +2128,13 @@ async function buildWindow() {
     if (closePending && (intent === 'tab' || closeRequestId !== tabCloseRequestId || closeFinalizing)) return
     clearTimeout(closeTimer)
     closePending = true
-    closeRequestId = randomUUID()
-    tabCloseRequestId = intent === 'tab' ? closeRequestId : undefined
+    closeAcknowledgedState = null
+    const requestId = randomUUID()
+    closeRequestId = requestId
+    tabCloseRequestId = intent === 'tab' ? requestId : undefined
     ownedWindow.webContents.send('design-desktop:close-request',
-      intent === 'tab' ? { requestId: closeRequestId, intent } : { requestId: closeRequestId })
-    closeTimer = setTimeout(() => void closeFallback(), 20_000)
+      intent === 'tab' ? { requestId, intent } : { requestId })
+    closeTimer = setTimeout(() => void closeFallback(requestId), 20_000)
   }
   window.on('close', (event) => {
     void saveWindowState(ownedWindow)
@@ -2060,6 +2170,8 @@ async function buildWindow() {
     externalMcp.dispose()
     pluginHost.onWindowClosed()
     clearTimeout(closeTimer)
+    closeTimer = undefined
+    closeAcknowledgedState = null
     clearTimeout(windowStateTimer)
     window = undefined
     rendererReady = false
@@ -2147,10 +2259,12 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
     if (process.platform !== 'darwin') for (const value of argv) enqueueNativeFile(value)
+    for (const link of deepLinksFromArgv(argv)) enqueueDeepLink(link)
     const jumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(argv) : undefined
     if (hostReady) {
       void createWindow().then(() => {
         if (jumpCommand) sendCommand(jumpCommand)
+        flushPendingDeepLinks()
       }).catch(reportWindowError)
     } else if (jumpCommand) {
       pendingCommands.push(jumpCommand)
@@ -2161,22 +2275,46 @@ else {
   app.on('before-quit', (event) => {
     if (shutdownComplete) return
     event.preventDefault()
+    if (childrenQuitPending) return
     quitRequested = true
-    if (window && !window.isDestroyed()) window.close()
-    else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
-    else void shutdown()
+    const closePrimary = () => {
+      if (window && !window.isDestroyed()) window.close()
+      else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
+      else void shutdown()
+    }
+    if (peerWindowId === undefined && localChildren.size > 0) {
+      childrenQuitPending = true
+      void requestPeerChildrenQuit(localChildren)
+        .then(result => {
+          childrenQuitPending = false
+          if (result.cancelled) {
+            quitRequested = false
+            return
+          }
+          closePrimary()
+        })
+        .catch(() => {
+          childrenQuitPending = false
+          quitRequested = false
+        })
+      return
+    }
+    closePrimary()
   })
   app
     .whenReady()
     .then(async () => {
+      try {
+        const savedLocale = (await readFile(path.join(sharedProfileRoot, 'interface-locale.txt'), 'utf8')).trim()
+        if (savedLocale === 'en' || savedLocale === 'zh-CN') {
+          interfaceLocale = savedLocale
+          setCloudPresentationLocale(savedLocale)
+        }
+      } catch { /* A missing preference file keeps the default locale. */ }
       if (peerWindowId === undefined) {
-        try {
-          const savedLocale = (await readFile(path.join(app.getPath('userData'), 'interface-locale.txt'), 'utf8')).trim()
-          if (savedLocale === 'en' || savedLocale === 'zh-CN') {
-            interfaceLocale = savedLocale
-            setCloudPresentationLocale(savedLocale)
-          }
-        } catch { /* A missing preference file keeps the default locale. */ }
+        if (!smoke && !guiTest && !renderCheck && typeof app.setAsDefaultProtocolClient === 'function') {
+          try { app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME) } catch { /* OS registration is best-effort in unpackaged dev runs. */ }
+        }
         const selected = await workspaceRoots.startup({ isolated: !!desktopProfile || !!renderCheck })
         if (!selected) { shutdownComplete = true; app.quit(); return }
         workspaceRoot = selected.storagePath
@@ -2190,8 +2328,11 @@ else {
       workspaceCacheScope = createHash('sha256').update(workspaceDb).digest('hex')
       await mkdir(recoveryDir, { recursive: true, mode: 0o700 })
       let pluginStorageDb
-      try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
-      catch { console.warn('Local plugin storage profile is unavailable') }
+      try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
+      catch {
+        try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
+        catch { console.warn('Local plugin storage profile is unavailable') }
+      }
       backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, startupTimeoutMs: 150_000 })
       const backendCheck = backend.request('health').then(health => {
         if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
@@ -2249,12 +2390,8 @@ async function shutdown() {
       if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){console.warn('Local presence lease will expire:',error.message)}finally{clearTimeout(leaseTimer)}
       if (backend && !(await backend.stop()))
         console.error('Backend termination did not complete within the timeout')
-      // Detached peer windows and their own sidecars are not reaped by a
-      // direct-child kill. Walk each peer tree on Windows before quitting.
-      if (process.platform === 'win32')
-        await Promise.all([...localChildren]
-          .filter(child => child.exitCode === null && child.signalCode === null && Number.isInteger(child.pid))
-          .map(child => killProcessTree(child.pid)))
+      // Detached peer windows own independent save/close flows and clean up their
+      // own profiles on exit; never force-kill unsaved child windows here.
       await sqliteCodec.close()
       await directoryGrants.clear()
       grants.clear()

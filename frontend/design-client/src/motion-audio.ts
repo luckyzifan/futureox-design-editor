@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { AnimationClip, PlaybackClock } from './animation'
 import { desktopBridge } from './desktop'
+import { base64ToBytes, bytesToBase64 } from './shared/encoding'
 
 export const AUDIO_SAMPLE_RATE = 48_000
 export const MAX_MOTION_AUDIO_BYTES = 6 * 1024 * 1024
@@ -54,7 +55,7 @@ async function decodeSource(context: BaseAudioContext, bytes: Uint8Array, format
 
 function decode(context: BaseAudioContext, asset: MotionAudioAsset) {
   if (asset.data.length > MAX_MOTION_AUDIO_BYTES * 4 / 3) throw Error('Motion audio exceeds the file size limit')
-  const bytes = Uint8Array.from(atob(asset.data), char => char.charCodeAt(0))
+  const bytes = base64ToBytes(asset.data)
   if (!hasSupportedAudioHeader(asset.format, bytes)) throw Error('Unsupported motion audio header')
   return decodeSource(context, bytes, asset.format)
 }
@@ -64,15 +65,12 @@ export async function importMotionAudio(file: File): Promise<MotionAudioAsset> {
   if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES) throw Error('Select an AAC, MPA, MP3, or WAV file up to 6 MiB')
   const bytes = new Uint8Array(await file.arrayBuffer())
   if (!hasSupportedAudioHeader(format, bytes)) throw Error('The audio format does not match the file')
-  let source = ''
-  for (let offset = 0; offset < bytes.length; offset += 16_384)
-    source += String.fromCharCode(...bytes.subarray(offset, offset + 16_384))
   const context = new OfflineAudioContext(2, 1, AUDIO_SAMPLE_RATE)
   const decoded = await decodeSource(context, bytes, format)
   const durationMs = decoded.duration * 1000
   if (durationMs < 1 || durationMs > 600_000 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_AUDIO_BYTES)
     throw Error('Motion audio exceeds the decoded duration or memory budget')
-  return { format, data: btoa(source), durationMs }
+  return { format, data: bytesToBase64(bytes), durationMs }
 }
 
 async function decodeTracks(context: BaseAudioContext, clip: AnimationClip, tracks: MotionAudioTrack[]) {

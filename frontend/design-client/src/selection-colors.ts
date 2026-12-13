@@ -38,6 +38,7 @@ export function selectionColors(document: DesignDocument, selection: readonly st
     const paint = (p: DesignNode['fills'][number], path: string, field: string) => {
       if (p.kind === 'solid') add(p.color, `${path}.color`, field)
       if (['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) p.stops.forEach((stop, i) => add(stop.color, `${path}.stops.${i}.color`, field))
+      if (p.kind === 'mesh' && p.mesh) p.mesh.points.forEach((pt, i) => add(pt.color, `${path}.mesh.points.${i}.color`, field))
     }
     n.fills.forEach((p, i) => paint(p, `fills.${i}`, 'fills'))
     n.strokes.forEach((s, i) => paint(s.paint, `strokes.${i}.paint`, 'strokes'))
@@ -69,11 +70,17 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
 // whole gradient, a variable, or a shared style on behalf of one swatch.
 function opacityTarget(node: DesignNode, use: ColorUse) {
   if (use.linked || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
-  const [channel, index, tail] = use.path.split('.')
+  const parts = use.path.split('.')
+  const [channel, index, tail] = parts
   if (channel === 'effects' && tail === 'color') return node.effects[Number(index)]
   const paint = channel === 'fills' ? node.fills[Number(index)]
     : channel === 'strokes' ? node.strokes[Number(index)]?.paint : undefined
   if (paint?.kind === 'solid') return paint
+  if (paint?.kind === 'mesh' && paint.mesh) {
+    const pointIndex = channel === 'fills' && parts[2] === 'mesh' && parts[3] === 'points' ? Number(parts[4])
+      : channel === 'strokes' && parts[2] === 'paint' && parts[3] === 'mesh' && parts[4] === 'points' ? Number(parts[5]) : NaN
+    if (Number.isInteger(pointIndex)) return paint.mesh.points[pointIndex]
+  }
 }
 
 export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor): number | 'mixed' | undefined {

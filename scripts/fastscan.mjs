@@ -10,6 +10,16 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const BunCryptoHasher = globalThis.Bun?.CryptoHasher
+
+export function sha256Hex(data) {
+  if (typeof BunCryptoHasher === 'function') {
+    const hasher = new BunCryptoHasher('sha256')
+    hasher.update(data)
+    return hasher.digest('hex')
+  }
+  return createHash('sha256').update(data).digest('hex')
+}
 
 export async function hashFilesNode(core, files, concurrency = 32) {
   const hashes = new Array(files.length)
@@ -18,7 +28,7 @@ export async function hashFilesNode(core, files, concurrency = 32) {
     while (next < files.length) {
       const index = next++
       const data = await readFile(path.join(core, files[index]))
-      hashes[index] = createHash('sha256').update(data).digest('hex')
+      hashes[index] = sha256Hex(data)
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker))

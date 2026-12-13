@@ -85,6 +85,7 @@ export type AppDesignToolbarProps = {
   resourcesLabel: string
   handToolLabel: string
   codeToolLabel: string
+  sidebarUtilities?: boolean
   codeToolKey: string
   figmaZoom: ReactNode
   placeVideoInput: RefObject<HTMLInputElement | null>
@@ -147,6 +148,7 @@ export function AppDesignToolbar({
   resourcesLabel,
   handToolLabel,
   codeToolLabel,
+  sidebarUtilities,
   codeToolKey,
   figmaZoom,
   placeVideoInput,
@@ -255,7 +257,7 @@ export function AppDesignToolbar({
             </>}
           </ToolPopover>
           <button type="button" data-tooltip={`${localizedToolLabel('text', locale, '文字')}${toolShortcutLabel('text', shortcutContext) ? ` (${toolShortcutLabel('text', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('text', locale, '文字')} aria-pressed={s.tool === 'text'} className={s.tool === 'text' ? 'active' : ''} onClick={() => chooseTool('text')}><toolGlyph.text size={18} /></button>
-          {!figmaDraw && <button type="button" aria-label={codeToolLabel}
+          {!figmaDraw && !sidebarUtilities && <button type="button" aria-label={codeToolLabel}
             data-tooltip={codeToolKey ? `${codeToolLabel} (${codeToolKey})` : codeToolLabel}
             aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}
             className={s.tool === 'code-block' ? 'active' : ''}
@@ -266,12 +268,12 @@ export function AppDesignToolbar({
             <FileText size={17} aria-hidden="true" />
           </button>
           <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool === 'comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={() => chooseTool('comments')}><toolGlyph.comments size={18} /></button>
-          <ToolPopover label={toolbarText.utilityTools} icon={<UtilityIcon size={18} />} open={showUtility} onOpenChange={open => openToolbarMenu('utility', open)}
+          {!sidebarUtilities && <ToolPopover label={toolbarText.utilityTools} icon={<UtilityIcon size={18} />} open={showUtility} onOpenChange={open => openToolbarMenu('utility', open)}
             primary={{ label: utilityTool.label, title: `${utilityTool.label}${utilityTool.key ? ` (${utilityTool.key})` : ''}`, active: s.tool === utilityTool.id, onClick: () => chooseTool(utilityTool.id) }}>
             {utilityTools.map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={utilityTool.id === id} onClick={() => { chooseTool(id); setShowUtility(false) }}><Icon size={16} /><span>{label}</span>{key ? <kbd>{key}</kbd> : null}</button>
             ))}
-          </ToolPopover>
+          </ToolPopover>}
         </div>
         <i />
         <div className="tool-group">

@@ -30,8 +30,14 @@ function figmaF6Regions(toolbar: HTMLDivElement): F6Region[] {
     const target = selected ?? (f6Focusable(root) ? root : [...root.querySelectorAll<HTMLElement>(F6_FOCUSABLE)].find(f6Focusable))
     if (target) regions.push({ root, target })
   }
-  add(shell.querySelector('.document-title .brand'))
-  add(shell.querySelector('.workspace-rail'), '[aria-pressed="true"]')
+  const documentHeading = shell.querySelector<HTMLElement>('.figma-docked-document')
+  add(documentHeading ?? shell.querySelector('.document-title .brand'), documentHeading ? '.brand' : undefined)
+  if (documentHeading) {
+    const sidebar = documentHeading.closest<HTMLElement>('.adaptive-layers-shell')
+    add(sidebar, sidebar?.querySelector('.layer-tabs')
+      ? '.layer-tabs [aria-selected="true"]'
+      : '.workspace-rail [aria-pressed="true"]')
+  } else add(shell.querySelector('.workspace-rail'), '[aria-pressed="true"]')
   add(shell.querySelector('.header-right'))
   add(shell.querySelector('.properties-workspace'), '[aria-selected="true"],[aria-pressed="true"]')
   add(toolbar, '[aria-pressed="true"]')
@@ -244,9 +250,10 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
 }
 
 export type WorkspaceSection = 'layers' | 'assets'
-export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariables, toolsOpen, variablesOpen, variablesTrigger, toolsTrigger, agents }: {
+export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariables, toolsOpen, variablesOpen, variablesTrigger, toolsTrigger, agents, dockedSections = false }: {
   section: WorkspaceSection
   onSection: (section: WorkspaceSection) => void
+  dockedSections?: boolean
   /** Omitted when this control would repeat the header library entry. */
   onFiles?: () => void
   onTools: () => void
@@ -263,8 +270,10 @@ export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariable
       <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.files}</span>}</button>
       <div className="workspace-rail-divider" role="separator" />
     </>}
+    {!dockedSections && <>
     <button type="button" title={text.pagesAndLayers} aria-label={text.layers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.layers}</span>}</button>
     <button type="button" title={text.componentsAndAssets} aria-label={text.assets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.assets}</span>}</button>
+    </>}
     <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.tools}</span>}</button>
     <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-label={text.variables} aria-pressed={!!variablesOpen}
       aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.variables}</span>}</button>

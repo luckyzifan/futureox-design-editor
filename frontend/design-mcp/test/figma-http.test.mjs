@@ -550,3 +550,77 @@ test('HTTP initialize emits canonical Mcp-Session-Id header and grant revocation
   assert.equal(revokedStandaloneAsset.status, 404)
   assert.equal((await revokedStandaloneAsset.json()).error?.code, -32000)
 })
+
+test('HTTP upload_assets succeeds at the advertised 512 KiB single-asset limit and isolates Code Connect per HTTP session (#2634)', async t => {
+  let revision = 2
+  const backend = new FigmaFacade({
+    methods: ['document.get', 'page.list', 'node.find', 'node.get', 'batch.apply', 'node.create'].map(name => ({ name })),
+    scope: 'write',
+    execute: async request => {
+      if (request.method === 'batch.apply') {
+        revision += 1
+        return {
+          ok: true, method: request.method, documentId: 'doc', session: 1, revision,
+          result: { operations: request.params.operations.map(() => ({ method: 'node.create', result: { id: 'uploaded-1' } })) },
+        }
+      }
+      return {
+        ok: true, method: request.method, documentId: 'doc', session: 1, revision,
+        result: request.method === 'page.list' ? { pages: [{ id: '0:1', name: 'Page' }] }
+          : request.method === 'node.find' ? { nodes: [{ id: '1:2', name: 'Btn', component: { variants: {}, properties: {} } }], nextCursor: null }
+          : request.method === 'node.get' ? { node: { id: request.params.id, name: 'Btn', component: { variants: {}, properties: {} } } }
+          : {},
+      }
+    },
+  })
+  const server = await startLoopbackFigmaMcp({ backend, token, host: '127.0.0.1', port: 0 })
+  t.after(() => server.close())
+  const [sessionA, sessionB] = await Promise.all([openClient(server.url), openClient(server.url)])
+
+  // Build an exact 512 KiB PNG payload (header + padding) — must NOT trigger HTTP 413
+  const png512k = Buffer.alloc(512 * 1024, 0)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png512k, 0)
+  png512k.writeUInt32BE(13, 8)
+  png512k.write('IHDR', 12, 'ascii')
+  png512k.writeUInt32BE(64, 16)
+  png512k.writeUInt32BE(64, 20)
+  const uploadRes = await post(server.url, {
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: {
+      name: 'upload_assets',
+      arguments: {
+        fileKey: fileKeyForDocument('doc'),
+        nodeId: '1:2',
+        assets: [{ name: 'hero-512k', mimeType: 'image/png', dataUrl: `data:image/png;base64,${png512k.toString('base64')}` }],
+      },
+    },
+  }, authorization, sessionA)
+  assert.equal(uploadRes.status, 200)
+  const uploadBody = (await uploadRes.json()).result
+  assert.equal(uploadBody.isError, false, JSON.stringify(uploadBody))
+  assert.equal(uploadBody.structuredContent.result.imported, 1)
+
+  // Session A adds a Code Connect mapping using get_metadata nodeId '1:2'; Session B must NOT see it, and DELETE clears Session A's store
+  const addCc = (await (await post(server.url, {
+    jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: {
+      name: 'add_code_connect_map',
+      arguments: { fileKey: fileKeyForDocument('doc'), nodeId: '1:2', source: 'src/Btn.tsx', componentName: 'Btn', label: 'React' },
+    },
+  }, authorization, sessionA)).json()).result
+  assert.equal(addCc.isError, false)
+  const readA = (await (await post(server.url, {
+    jsonrpc: '2.0', id: 4, method: 'tools/call',
+    params: { name: 'get_code_connect_map', arguments: { nodeId: '1:2' } },
+  }, authorization, sessionA)).json()).result
+  assert.equal(readA.isError, false)
+  const readB = (await (await post(server.url, {
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'get_code_connect_map', arguments: { nodeId: '1:2' } },
+  }, authorization, sessionB)).json()).result
+  assert.equal(readB.isError, true)
+  assert.equal(readB.structuredContent.error.code, 'unsupported_remote_capability')
+
+  assert.equal((await fetch(server.url, { method: 'DELETE', headers: { authorization, ...sessionA } })).status, 204)
+  assert.equal(backend.codeConnectStores.size, 0)
+})

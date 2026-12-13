@@ -9,7 +9,7 @@ import {
 import { cloneValue } from './draft'
 import { defaultColorSettings } from './color'
 import { equalValue } from './document-patch'
-import { installSketchResources, inheritSketchTypography } from './sketch-library-resources'
+import { installSketchResources, inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
 import { applySharedCorners } from './sketch-shared-corners'
 import { importFonts } from './text'
 import { remapReferences } from './components'
@@ -663,17 +663,44 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       s.variables[ns(id)] = v
     }
     const localStyles=s.sketchContainers?.sketchInstalledStyles as Record<string,string>|undefined
-    if (localStyles) for (const node of Object.values(doc.nodes)) {
+    const packageStyleRemoteId=(ref:string|undefined):string|undefined=>{
+      if(!ref || !ref.startsWith(`${p.id}/`)) return undefined
+      if(localStyles && Object.hasOwn(localStyles,ref) && localStyles[ref]!==p.id) return undefined
+      return ref.slice(p.id.length+1)
+    }
+    for (const node of Object.values(doc.nodes)) {
+      if (node.instanceOrigin) continue
+      if (node.instance) {
+        for (const [key, ov] of Object.entries(node.instance.overrides)) {
+          const styleRefs = ov.styleRefs as Record<string, string> | undefined
+          const ref = styleRefs?.textStyle
+          const remote = packageStyleRemoteId(ref)
+          if (!remote) continue
+          const style = incoming.styles[remote]
+          if (style?.kind === 'text') syncInstanceOverrideTextStyle(doc, node, key, s.styles[ref!]?.value, style.value)
+        }
+        continue
+      }
       const ref=node.styleRefs?.textStyle
-      if (!ref || localStyles[ref]!==p.id || node.instanceOrigin || node.instance) continue
-      const style=incoming.styles[ref.slice(p.id.length+1)]
-      if (style?.kind==='text') inheritSketchTypography(node,s.styles[ref]?.value,style.value)
+      const remote=packageStyleRemoteId(ref)
+      if (!remote) continue
+      const style=incoming.styles[remote]
+      if (style?.kind==='text') inheritSketchTypography(node,s.styles[ref!]?.value,style.value)
     }
     for (const [id, v] of Object.entries(incoming.styles)) s.styles[ns(id)] = v
-    if (localStyles) for (const node of Object.values(doc.nodes)) {
+    for (const node of Object.values(doc.nodes)) {
+      if (node.instanceOrigin) continue
+      if (node.instance) {
+        for (const [key, ov] of Object.entries(node.instance.overrides)) {
+          const styleRefs = ov.styleRefs as Record<string, string> | undefined
+          const ref = styleRefs?.fills
+          if (packageStyleRemoteId(ref)) syncInstanceOverrideSharedCorners(doc, node, key, s.styles[ref!]?.sketchCorners)
+        }
+        continue
+      }
       const ref = node.styleRefs?.fills
-      if (ref && localStyles[ref] === p.id && !node.instanceOrigin && !node.instance && !node.sketchLayerStyleOverridden)
-        applySharedCorners(node, s.styles[ref]?.sketchCorners)
+      if (packageStyleRemoteId(ref) && !node.sketchLayerStyleOverridden)
+        applySharedCorners(node, s.styles[ref!]?.sketchCorners)
     }
   }
   installSketchResources(s, p)
@@ -698,14 +725,74 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   }
   const sourceIds = new Set(authored.map(([id]) => id))
   const nodeIds = new Map(Object.entries(map))
-  const owners = new Set([...Object.values(old?.nodeMap || {}), ...Object.values(map)])
+  const oldLocals = new Set(Object.values(old?.nodeMap || {}))
+  const removedLocals = new Set<string>()
+  for (const [source, local] of Object.entries(old?.nodeMap || {}))
+    if (!sourceIds.has(source) && doc.nodes[local]) removedLocals.add(local)
+  // Retain removed master components that are still referenced by consumer
+  // instances, nested overrides, or local instance-swap properties so upgrades
+  // neither corrupt validation nor silently detach/wipe consumer references.
+  const retainedRoots = new Set<string>()
+  const retainedAll = new Set<string>()
+  if (removedLocals.size) {
+    const collectRefs = (n: DesignNode, out: string[]) => {
+      if (n.instance?.componentId && removedLocals.has(n.instance.componentId)) out.push(n.instance.componentId)
+      for (const ov of Object.values(n.instance?.overrides ?? {}))
+        if (typeof ov.swapComponent === 'string' && removedLocals.has(ov.swapComponent)) out.push(ov.swapComponent)
+      for (const prop of Object.values(n.component?.properties ?? {}))
+        if (prop.kind === 'instance-swap' && typeof prop.defaultValue === 'string' && removedLocals.has(prop.defaultValue))
+          out.push(prop.defaultValue)
+      if (n.instance?.propertyValues) {
+        const master = doc.nodes[n.instance.componentId]?.component
+        for (const [propKey, value] of Object.entries(n.instance.propertyValues))
+          if (master?.properties[propKey]?.kind === 'instance-swap' && typeof value === 'string' && removedLocals.has(value))
+            out.push(value)
+      }
+    }
+    const queue: string[] = []
+    for (const n of Object.values(doc.nodes)) {
+      if (oldLocals.has(n.id) || n.instanceOrigin) continue
+      collectRefs(n, queue)
+    }
+    while (queue.length) {
+      const targetId = queue.pop()!
+      const rootNode = doc.nodes[targetId]
+      if (!rootNode?.component || retainedRoots.has(targetId)) continue
+      retainedRoots.add(targetId)
+      const stack = [targetId]
+      while (stack.length) {
+        const cur = stack.pop()!
+        if (retainedAll.has(cur) || !doc.nodes[cur]) continue
+        retainedAll.add(cur)
+        const curNode = doc.nodes[cur]
+        collectRefs(curNode, queue)
+        for (const child of curNode.children) stack.push(child)
+      }
+    }
+  }
+  const owners = new Set([...[...oldLocals].filter(id => !retainedAll.has(id)), ...Object.values(map)])
   for (const [id, n] of Object.entries(doc.nodes))
     if (n.instanceOrigin && owners.has(n.instanceOrigin.owner)) delete doc.nodes[id]
-  for (const [source, local] of Object.entries(old?.nodeMap || {}))
-    if (!sourceIds.has(source)) {
-      delete doc.nodes[local]
-      for (const page of doc.pages) page.children = page.children.filter((id) => id !== local)
-    }
+  const deletedLocals = new Set([...removedLocals].filter(id => !retainedAll.has(id)))
+  if (deletedLocals.size) {
+    for (const local of deletedLocals) delete doc.nodes[local]
+    for (const page of doc.pages) page.children = page.children.filter((id) => !deletedLocals.has(id))
+    for (const node of Object.values(doc.nodes))
+      if (node.children.some((id) => deletedLocals.has(id)))
+        node.children = node.children.filter((id) => !deletedLocals.has(id))
+  }
+  const topRetainedRoots = [...retainedRoots].filter(rootId => {
+    for (const other of retainedAll)
+      if (other !== rootId && doc.nodes[other]?.children.includes(rootId)) return false
+    return true
+  })
+  if (topRetainedRoots.length) {
+    const retainedSet = new Set(topRetainedRoots)
+    for (const page of doc.pages) page.children = page.children.filter(id => !retainedSet.has(id))
+    for (const node of Object.values(doc.nodes))
+      if (!retainedAll.has(node.id) && node.children.some(id => retainedSet.has(id)))
+        node.children = node.children.filter(id => !retainedSet.has(id))
+  }
   for (const [id, source] of authored) {
     const n = structuredClone(source)
     remapReferences(n, nodeIds, p.document)
@@ -736,7 +823,22 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       wireIds.add((stored?.sketchInstalledWireID || n.id).toUpperCase())
       if (n.component) symbols.add((stored?.symbolID || n.id).toUpperCase())
     }
-    for (const id of Object.values(old?.nodeMap || {})) delete next[id]
+    for (const id of Object.values(old?.nodeMap || {})) {
+      if (retainedAll.has(id)) {
+        if (key === 'nodeMetadata' && next[id]) {
+          const meta = structuredClone(next[id]) as SketchNodeMetadata
+          if (meta.bindings) {
+            for (const field of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw','sketchInstalledWireID','sketchLibrarySource'])
+              delete meta.bindings[field]
+            if (!Object.keys(meta.bindings).length) delete meta.bindings
+          }
+          if (Object.keys(meta).length) next[id] = meta
+          else delete next[id]
+        }
+        continue
+      }
+      delete next[id]
+    }
     for (const [id] of authored) if (source?.[id] !== undefined) {
       const value = structuredClone(source[id])
       if (key==='nodeMetadata') {
@@ -777,7 +879,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     }
     ;(s.sketchContainers ??= {})[key] = next
   }
-  for (const id of Object.values(old?.nodeMap || {})) if (s.fontSources) delete s.fontSources[id]
+  for (const id of Object.values(old?.nodeMap || {})) if (!retainedAll.has(id) && s.fontSources) delete s.fontSources[id]
   for (const [id] of authored) if (incomingSystem?.fontSources?.[id]) (s.fontSources ??= {})[map[id]] = structuredClone(incomingSystem.fontSources[id])
   for (const [id, font] of Object.entries(p.document.fonts || {})) {
     if (doc.fonts?.[id] && doc.fonts[id].data !== font.data) throw new Error('组件库字体标识冲突')
@@ -796,6 +898,29 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     }
   }
   page.children.push(...roots)
+  if (topRetainedRoots.length) {
+    for (const id of retainedAll) {
+      const node = doc.nodes[id]
+      if (!node?.bindings) continue
+      for (const field of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw','sketchInstalledWireID','sketchLibrarySource'])
+        delete node.bindings[field]
+      if (!Object.keys(node.bindings).length) delete node.bindings
+    }
+    const reserved = new Set<string>([page.id])
+    for (const lib of Object.values(s.libraries)) if (lib.pageId) reserved.add(lib.pageId)
+    const auxiliary = s.sketchContainers?.sketchAuxiliaryPages
+    if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary))
+      for (const id of Object.keys(auxiliary)) reserved.add(id)
+    const figDoc = s.sketchContainers?.figDocument as { internalPages?: string[] } | undefined
+    if (Array.isArray(figDoc?.internalPages)) for (const id of figDoc.internalPages) reserved.add(id)
+    let localPage = doc.pages.find(candidate => ['Components', '组件'].includes(candidate.name) && !reserved.has(candidate.id))
+    if (!localPage) {
+      localPage = { id: uid(), name: '组件', background: '#ffffff', children: [] }
+      doc.pages.push(localPage)
+    }
+    for (const rootId of topRetainedRoots)
+      if (!localPage.children.includes(rootId)) localPage.children.push(rootId)
+  }
   if (hasLocalVariableModes(p.document)) doc.schemaVersion = Math.max(doc.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
   s.libraries[p.id] = {
     name: p.name,

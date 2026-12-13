@@ -256,8 +256,11 @@ function scopeFrom(before: DesignDocument, after: DesignDocument, ids: readonly 
     if (!pageId) pageId = page
     else if (pageId !== page) return
     const parentLayout = directParent ? after.nodes[directParent]?.layout : undefined
-    const affectsStackBorder = old.strokes !== next.strokes && parentLayout?.bordersAffectLayout &&
-      (parentLayout.mode === 'horizontal' || parentLayout.mode === 'vertical')
+    const strokeChanged = old.strokes !== next.strokes || old.strokeWeights !== next.strokeWeights
+    const affectsStackBorder = strokeChanged && (
+      (!!parentLayout?.bordersAffectLayout && parentLayout.mode !== 'none') ||
+      (!!next.layout?.bordersAffectLayout && next.layout.mode !== 'none')
+    )
     const affectsAutoCorners = index.autoCorners &&
       (old.cornerStyle !== next.cornerStyle || old.cornerStyles !== next.cornerStyles || old.smoothing !== next.smoothing || old.radii !== next.radii)
     const geometry = !onlyChildOrder && (affectsAutoCorners || (forceLayout ?? (geometryChange(old, next) || affectsStackBorder)))

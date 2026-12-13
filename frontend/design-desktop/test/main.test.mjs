@@ -2545,3 +2545,24 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     await state.dispose()
   }
 })
+
+test('renderer console-message never forwards raw GPU/imageLevel logs when CORE_RENDER_DIAGNOSTICS is off (#2635)', async () => {
+  const previous = process.env.CORE_RENDER_DIAGNOSTICS
+  delete process.env.CORE_RENDER_DIAGNOSTICS
+  const state = await host()
+  const logged = []
+  const origLog = console.log
+  console.log = (...args) => { logged.push(args.join(' ')) }
+  try {
+    state.window.webContents.emit('console-message', {}, 2, 'GPU error at /private/secret/doc-123', 1, 'app.js')
+    state.window.webContents.emit('console-message', {}, 1, '[imageLevel] node=secret-node-9', 2, 'app.js')
+    state.window.webContents.emit('console-message', {}, 1, '[Image Pixel Check] raw payload', 3, 'app.js')
+    state.window.webContents.emit('console-message', {}, 1, '[render-diag] {"v":1,"source":"main","session":1,"seq":1,"at":1,"event":"tile"}', 4, 'app.js')
+    assert.deepEqual(logged, [])
+  } finally {
+    console.log = origLog
+    if (previous === undefined) delete process.env.CORE_RENDER_DIAGNOSTICS
+    else process.env.CORE_RENDER_DIAGNOSTICS = previous
+    await state.dispose()
+  }
+})
