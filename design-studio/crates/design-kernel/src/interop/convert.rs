@@ -339,18 +339,6 @@ pub(crate) fn sketch_rectangle_style(
     style: &Value,
     notes: &mut Vec<String>,
 ) {
-    let circular_style = style.pointer("/corners/style").and_then(Value::as_i64) == Some(0);
-    // Older archives can describe the same circular rectangle using
-    // fixedRadius and point radii, before the style corners record exists.
-    let circular_legacy = style.get("corners").is_none()
-        && layer
-            .get("fixedRadius")
-            .and_then(Value::as_f64)
-            .is_some_and(|radius| radius > 0. && node.radii == [radius; 4]);
-    if (circular_style || circular_legacy) && node.radii.iter().any(|r| *r > 0.) {
-        node.bindings
-            .insert(crate::sketch_round::RECEIPT.into(), "true".into());
-    }
     node.smoothing = sketch_smooth_corner_value(layer, style);
     node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
@@ -381,6 +369,36 @@ pub(crate) fn sketch_rectangle_style(
     }
     if node.corner_style.is_some() {
         node.smoothing = 0.;
+    }
+    // Legacy archives can describe the same circular rectangle with four
+    // equal point radii, optionally accompanied by a matching fixedRadius.
+    // Keep this rendering receipt separate from the archive's style record.
+    let explicit_style = style.pointer("/corners/style").and_then(Value::as_i64);
+    let circular_legacy = style.get("corners").is_none()
+        && match layer.get("fixedRadius") {
+            Some(fixed) => fixed
+                .as_f64()
+                .is_some_and(|radius| radius > 0. && node.radii == [radius; 4]),
+            None => layer["points"].as_array().is_some_and(|points| {
+                let radius = node.radii[0];
+                radius > 0.
+                    && points.len() == 4
+                    && node.radii == [radius; 4]
+                    && points.iter().all(|point| point["cornerRadius"].as_f64() == Some(radius))
+            }),
+        };
+    if node.radii.iter().any(|r| *r > 0.) {
+        if explicit_style == Some(0) {
+            node.bindings
+                .insert(crate::sketch_round::RECEIPT.into(), "true".into());
+        } else if circular_legacy
+            && node.smoothing == 0.
+            && node.corner_style.is_none()
+            && node.corner_styles.is_none()
+        {
+            node.bindings
+                .insert(crate::sketch_round::IMPLICIT_RECEIPT.into(), node.radii[0].to_string());
+        }
     }
 }
 
@@ -10717,7 +10735,7 @@ fn export_prepared_layer(
         }
         // The native inspector and individual borders read the style list.
         // Keep the legacy point data below for the rectangle contour.
-        if (class == "rectangle" && n.radii != [0.; 4])
+        if (class == "rectangle" && n.radii != [0.; 4] && !crate::sketch_round::has_implicit_receipt(doc, n))
             || (class == "rectangle" && linked_corners.is_some_and(|s| s.enabled))
             || (class == "rectangle"
                 && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))

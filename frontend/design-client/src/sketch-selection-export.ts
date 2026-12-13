@@ -4,7 +4,7 @@ import { cloneValue } from './draft'
 import { validateDocument, type DesignDocument } from './model'
 
 const layerBindings = [
-  'sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap', 'sketchSourceRoundedFill', 'sketchTrimTransparentPixels',
+  'sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap', 'sketchSourceRoundedFill', 'sketchSourceRoundedFillImplicit', 'sketchTrimTransparentPixels',
   'sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchLayerFlags', 'sketchLayerFromLibraryObjectID',
   'sketchVariantProperties', 'sketchInactiveVariantSpecs', 'sketchSourceFade',
 ] as const

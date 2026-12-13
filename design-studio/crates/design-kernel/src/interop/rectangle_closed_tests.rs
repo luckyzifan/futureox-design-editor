@@ -406,11 +406,23 @@ fn legacy_fixed_radius_renders_with_the_same_coverage_as_style_corners() {
     let legacy = import_sketch_report(&write_zip(&entries).unwrap())
         .unwrap()
         .document;
-    let receipt = crate::sketch_round::RECEIPT;
+    let receipt = crate::sketch_round::IMPLICIT_RECEIPT;
     assert_eq!(
         sketch_binding(&legacy, &legacy.nodes[ROUNDED], receipt),
-        Some("true")
+        Some("20")
     );
+    assert_eq!(
+        sketch_binding(&legacy, &legacy.nodes[ROUNDED], crate::sketch_round::RECEIPT),
+        None
+    );
+    let exported = page_layers(&export_sketch(&legacy).unwrap());
+    let reopened = layer(&exported, ROUNDED);
+    assert_eq!(reopened["fixedRadius"], 20.);
+    assert!(reopened["style"].get("corners").is_none());
+    let mut edited = legacy.clone();
+    edited.nodes.get_mut(ROUNDED).unwrap().radii = [21.; 4];
+    let exported = page_layers(&export_sketch(&edited).unwrap());
+    assert_eq!(layer(&exported, ROUNDED)["style"]["corners"]["radii"], json!([21.]));
     let render = |document: &Document| {
         let mut engine = crate::Engine::new();
         engine
