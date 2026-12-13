@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 futureox-design-geometry = { path = "../design-geometry" }
+futureox-design-native-accel = { path = "../design-native-accel" }
 futureox-design-text = { path = "../design-text" }
 image.workspace = true
 serde.workspace = true

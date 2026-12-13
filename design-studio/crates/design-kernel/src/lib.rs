@@ -13,6 +13,7 @@ pub mod individual_stroke;
 pub use futureox_design_geometry::analytic;
 pub mod animation;
 pub use futureox_design_model::animation_audio;
+pub use futureox_design_model::scene_hot_soa;
 pub mod animation_path_trim;
 pub mod animation_text;
 pub mod animation_bake;
@@ -622,6 +623,164 @@ pub fn apply_interaction_transforms_slice(
         map.insert(id.to_owned(), math::Transform(m));
     }
     engine.apply_interaction_transforms(&map)
+}
+
+/// Build a Two-Level Morton Z-Order `TwoLevelLbvh` (`NodeId(u32)` interned IDs +
+/// 64-byte-aligned `SceneHotSoA` columns + SIMD leaf culling) for `page_id`
+/// using certified conservative `WorldSupport` optical bounds.
+pub fn build_page_two_level_lbvh(
+    engine: &mut Engine,
+    page_id: &str,
+) -> Result<scene_hot_soa::TwoLevelLbvh, String> {
+    use scene_hot_soa::{
+        ArtboardClusterBlas, FlatLbvh, HotNodeInput, NodeId, NodeInterner, SceneHotSoA,
+        TwoLevelLbvh, node_hot_flags,
+    };
+
+    engine.resolve_layout()?;
+    let doc = engine
+        .doc
+        .as_deref()
+        .ok_or_else(|| "Load document before building spatial index".to_string())?;
+    let page = doc
+        .pages
+        .iter()
+        .find(|p| p.id == page_id)
+        .ok_or_else(|| "Unknown page id for spatial index".to_string())?;
+    let support =
+        world_support::WorldSupport::build(doc, &page.children, &engine.fonts, 64 * 1024 * 1024)?;
+
+    let mut interner = NodeInterner::with_capacity(doc.nodes.len().min(65536));
+    let mut clusters = Vec::with_capacity(page.children.len());
+    let mut painter_rank = 0_u32;
+
+    for root_raw in &page.children {
+        crate::render_cancellation::checkpoint()?;
+        let Some(root_node) = doc.nodes.get(root_raw) else {
+            continue;
+        };
+        let root_id = interner.intern(root_raw)?;
+        let mut soa = SceneHotSoA::with_capacity(root_node.render_children().len() + 1);
+        let mut env = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut has_unknown = false;
+        let mut has_finite = false;
+
+        // Pre-order painter walk over this top-level root cluster.
+        let mut stack: Vec<(&str, NodeId, NodeId, math::Transform)> =
+            vec![(root_raw.as_str(), NodeId::NONE, NodeId::NONE, math::Transform::default())];
+        while let Some((raw_id, parent_id, next_sib, parent_m)) = stack.pop() {
+            let Some(n) = doc.nodes.get(raw_id) else {
+                continue;
+            };
+            let nid = interner.intern(raw_id)?;
+            let world_m = parent_m.concat(n.transform);
+            let children = n.render_children();
+            let mut child_ids = Vec::with_capacity(children.len());
+            for c in children {
+                child_ids.push(interner.intern(c)?);
+            }
+            let first_child = child_ids.first().copied().unwrap_or(NodeId::NONE);
+
+            let mut flags = 0_u32;
+            if n.visible {
+                flags |= node_hot_flags::VISIBLE;
+            }
+            if n.clip {
+                flags |= node_hot_flags::CLIP;
+            }
+            if n.mask {
+                flags |= node_hot_flags::MASK;
+            }
+            if n.effects.iter().any(|e| e.visible) {
+                flags |= node_hot_flags::HAS_EFFECTS;
+            }
+
+            let world_bounds = if !n.visible {
+                Some([0.0, 0.0, 0.0, 0.0])
+            } else {
+                match support
+                    .as_ref()
+                    .and_then(|ws| ws.paint_bounds(raw_id, math::Transform::default()))
+                {
+                    Some(Some(b)) => {
+                        has_finite = true;
+                        env[0] = env[0].min(b[0]);
+                        env[1] = env[1].min(b[1]);
+                        env[2] = env[2].max(b[2]);
+                        env[3] = env[3].max(b[3]);
+                        Some(b)
+                    }
+                    Some(None) => {
+                        // Certified empty container/subtree: mark non-emitting for leaf queries.
+                        flags &= !node_hot_flags::VISIBLE;
+                        Some([0.0, 0.0, 0.0, 0.0])
+                    }
+                    None => {
+                        has_unknown = true;
+                        None
+                    }
+                }
+            };
+
+            let rank = painter_rank;
+            painter_rank = painter_rank.saturating_add(1);
+            soa.push(HotNodeInput {
+                id: nid,
+                parent: parent_id,
+                first_child,
+                next_sibling: next_sib,
+                painter_rank: rank,
+                flags_kind: flags,
+                optical_halo: 0.0,
+                world_bounds,
+                world_affine: world_m.0,
+            });
+
+            if n.visible {
+                for idx in (0..children.len()).rev() {
+                    let sib = child_ids.get(idx + 1).copied().unwrap_or(NodeId::NONE);
+                    stack.push((children[idx].as_str(), nid, sib, world_m));
+                }
+            }
+        }
+
+        let blas = FlatLbvh::build(&soa);
+        clusters.push(ArtboardClusterBlas {
+            root_id,
+            translation: [0.0, 0.0],
+            local_envelope: (!has_unknown && has_finite).then_some(env),
+            soa,
+            blas,
+        });
+    }
+
+    Ok(TwoLevelLbvh::new(interner, clusters))
+}
+
+/// Query painter-ordered node IDs intersecting world rectangle `[min_x, min_y, max_x, max_y]`
+/// via the Two-Level Morton `SceneHotSoA` LBVH.
+pub fn query_page_viewport_nodes(
+    engine: &mut Engine,
+    page_id: &str,
+    world_rect: [f64; 4],
+) -> Result<Vec<String>, String> {
+    if world_rect.iter().any(|v| !v.is_finite())
+        || world_rect[0] > world_rect[2]
+        || world_rect[1] > world_rect[3]
+    {
+        return Err("Invalid spatial query rectangle".into());
+    }
+    let lbvh = build_page_two_level_lbvh(engine, page_id)?;
+    let hits = lbvh.query_painter_ordered(world_rect);
+    Ok(hits
+        .into_iter()
+        .filter_map(|id| lbvh.interner.resolve(id).map(str::to_owned))
+        .collect())
 }
 
 pub fn geometry(json: &str) -> Result<String, String> {
@@ -2811,6 +2970,19 @@ mod wasm {
         ) -> Result<bool, JsValue> {
             apply_interaction_transforms_slice(&mut self.inner, node_ids_newline, matrices)
                 .map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn query_page_viewport_ids(
+            &mut self,
+            page_id: &str,
+            min_x: f64,
+            min_y: f64,
+            max_x: f64,
+            max_y: f64,
+        ) -> Result<String, JsValue> {
+            let ids =
+                query_page_viewport_nodes(&mut self.inner, page_id, [min_x, min_y, max_x, max_y])
+                    .map_err(|e| JsValue::from_str(&e))?;
+            serde_json::to_string(&ids).map_err(|e| JsValue::from_str(&format!("{e}")))
         }
         pub fn text_layout(&self, node: &str) -> Result<String, JsValue> {
             let node: scene::Node =

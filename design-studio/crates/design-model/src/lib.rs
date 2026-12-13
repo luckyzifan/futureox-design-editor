@@ -8,5 +8,6 @@ pub mod fd_extensions;
 pub mod raster_import;
 pub mod read_cache;
 pub mod reviews;
+pub mod scene_hot_soa;
 pub mod text_case;
 pub mod text_types;

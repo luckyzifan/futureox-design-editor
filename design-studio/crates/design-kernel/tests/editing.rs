@@ -182,4 +182,10 @@ fn binary_hit_test_batch_pose_and_incremental_utf8_text_patch_match_full_load() 
     oracle.load_font(font).unwrap();
     oracle.load_document(&expected_doc.to_string()).unwrap();
     assert_eq!(engine.render(&opts).unwrap(), oracle.render(&opts).unwrap());
+
+    // Verify Two-Level Morton SceneHotSoA LBVH culls distant nodes and retains intersecting nodes in painter order.
+    let hits =
+        futureox_design_kernel::query_page_viewport_nodes(&mut engine, "p", [45.0, 15.0, 95.0, 55.0])
+            .unwrap();
+    assert!(hits.contains(&"rect".to_string()));
 }

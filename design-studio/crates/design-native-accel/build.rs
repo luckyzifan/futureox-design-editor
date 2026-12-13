@@ -11,6 +11,8 @@ fn main() {
         "csrc/pixel_simd.cpp",
         "csrc/gpu_buffer_simd.hpp",
         "csrc/gpu_buffer_simd.cpp",
+        "csrc/spatial_simd.hpp",
+        "csrc/spatial_simd.cpp",
         "csrc/android_font_ndk.h",
         "csrc/android_font_ndk.c",
         "csrc/apple_iosurface.h",
@@ -69,6 +71,7 @@ fn main() {
         .include("csrc")
         .file("csrc/pixel_simd.cpp")
         .file("csrc/gpu_buffer_simd.cpp")
+        .file("csrc/spatial_simd.cpp")
         .opt_level(3);
     if target_os == "windows" {
         cpp_build.file("csrc/dwrite_outline.cpp");

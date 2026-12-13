@@ -802,6 +802,7 @@ name = "futureox-design-model"
 version = "0.1.0"
 dependencies = [
  "futureox-design-geometry",
+ "futureox-design-native-accel",
  "futureox-design-text",
  "image",
  "serde",

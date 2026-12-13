@@ -14,6 +14,7 @@ pub mod gpu_frame_slots;
 pub mod pixel_simd;
 pub mod platform_shm;
 pub mod sha256_hw;
+pub mod spatial_simd;
 
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -39,6 +40,10 @@ pub use platform_shm::{host_perf_core_count, os_page_size};
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
 pub use sha256_hw::{digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported};
+pub use spatial_simd::{
+    morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
+    scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,
+};
 
 const B64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
