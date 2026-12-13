@@ -424,6 +424,23 @@ export class AnimationPlayback {
     return true
   }
 
+  /** SCRUB → PLAYING at the scrubbed timestamp without snapping to 0% or 100%
+   * and without terminating loop/alternate playback. */
+  endScrub(timeMs?: number, resume = true): boolean {
+    if (this.stateValue !== 'SCRUB') return false
+    const targetTime =
+      timeMs !== undefined && Number.isFinite(timeMs)
+        ? Math.max(0, timeMs)
+        : this.options.delayMs + clamp01(this.scrubProgress) * this.options.durationMs
+    this.settle = null
+    this.lastSettleDurationUs = null
+    this.elapsedMs = targetTime
+    this.externalControl = !resume
+    this.stateValue = 'PLAYING'
+    this.emit('PLAYING', this.computeProgress(targetTime), targetTime, null)
+    return true
+  }
+
   commit(): boolean {
     if (!isActiveState(this.stateValue)) return false
     this.settle = null

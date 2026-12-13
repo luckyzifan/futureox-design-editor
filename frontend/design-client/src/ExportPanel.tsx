@@ -21,12 +21,14 @@ import { download } from './persistence'
 import { createSvgArtifact } from './svg-artifact'
 import { KernelClient } from './kernel/client'
 import {
+  defaultMotionFps,
   encodeDesktopFrames,
+  motionClipExportDurationMs,
   motionFileName,
   motionPreviewTimes,
-  MOTION_PREVIEW_FPS,
   MOTION_PREVIEW_HEIGHT,
   MOTION_PREVIEW_WIDTH,
+  MOTION_VIDEO_FPS_OPTIONS,
   useVideoEncodeAvailable,
 } from './motion-video'
 
@@ -140,7 +142,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const urls = useRef<string[]>([])
   const dialog = useRef<HTMLElement>(null)
   const videoReady = useVideoEncodeAvailable()
-  const pageClip = s.doc.animations?.find(clip => clip.pageId === s.page)
+  const pageClips = (s.doc.animations || []).filter(clip => clip.pageId === s.page)
+  const [selectedClipId, setSelectedClipId] = useState('')
+  const pageClip = pageClips.find(clip => clip.id === selectedClipId) || pageClips[0]
+  const pageClipExportMs = pageClip ? motionClipExportDurationMs(pageClip) : 1000
+  const [motionFps, setMotionFps] = useState(() => defaultMotionFps(pageClipExportMs))
+  useEffect(() => {
+    setMotionFps(defaultMotionFps(pageClipExportMs))
+  }, [pageClip?.id, pageClipExportMs])
   const close = useRef(onClose)
   close.current = onClose
   const release = useCallback(() => {
@@ -505,7 +514,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   }
   async function exportPageMotion(format: 'mp4' | 'webm') {
     const bridge = desktopBridge()?.videoEncode
-    const clip = editor.state.doc.animations?.find(item => item.pageId === editor.state.page)
+    const clipsOnPage = (editor.state.doc.animations || []).filter(item => item.pageId === editor.state.page)
+    const clip = clipsOnPage.find(item => item.id === (pageClip?.id ?? selectedClipId)) || clipsOnPage[0]
     if (!bridge || !clip) {
       setStatus(tx('当前页没有可编码的动画，或桌面未安装 FFmpeg。', 'This page has no animation to encode, or the desktop FFmpeg is not installed.'))
       return
@@ -523,7 +533,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const bounds = unionBounds(scene(doc, clip.pageId).map(entry => entry.bounds))
       const size = { width: MOTION_PREVIEW_WIDTH, height: MOTION_PREVIEW_HEIGHT }
       const view = fitBounds(bounds, size, { padding: 24, maxZoom: 2 })
-      const times = motionPreviewTimes(clip.delayMs + clip.durationMs)
+      const times = motionPreviewTimes(motionClipExportDurationMs(clip), motionFps)
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         if (controller.signal.aborted || request.current !== controller) return
@@ -539,7 +549,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         frames.push(frame.bytes)
       }
       if (controller.signal.aborted || request.current !== controller) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames })
+      const encoded = await encodeDesktopFrames(bridge, { format, fps: motionFps, frames })
       if (controller.signal.aborted || request.current !== controller) return
       const url = URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime }))
       urls.current.push(url)
@@ -914,8 +924,34 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
 
           {kind !== 'assets' && videoReady && pageClip && <fieldset className="dialog-card" disabled={busy}>
             <legend>{tx('动效预览', 'Motion preview')}</legend>
+            <div className="dialog-grid-2" style={{ marginBottom: 8 }}>
+              <label className="dialog-field">
+                <span>{tx('动画片段', 'Animation clip')}</span>
+                <select
+                  aria-label={tx('导出动画片段', 'Animation clip')}
+                  value={pageClip.id}
+                  onChange={e => setSelectedClipId(e.target.value)}
+                >
+                  {pageClips.map(item => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="dialog-field">
+                <span>{tx('帧率', 'Frame rate')}</span>
+                <select
+                  aria-label={tx('视频帧率', 'Video frame rate')}
+                  value={motionFps}
+                  onChange={e => setMotionFps(Number(e.target.value))}
+                >
+                  {MOTION_VIDEO_FPS_OPTIONS.map(fps => (
+                    <option key={fps} value={fps}>{fps} fps</option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <div className="dialog-row">
-              <span className="dialog-status-note">{tx(`把「${pageClip.name}」按 12 帧/秒烘焙一圈（最长 8 秒），再交给打包的 FFmpeg。重复播放只导出一轮。`, `Bakes one cycle of “${pageClip.name}” at 12 fps (8 seconds at most), then the bundled FFmpeg encodes it. Repeats export a single cycle.`)}</span>
+              <span className="dialog-status-note">{tx(`把「${pageClip.name}」按 ${motionFps} 帧/秒烘焙完整一轮${pageClip.repeat === 'alternate' ? '（含往返）' : ''}（最多 300 帧），再交给打包的 FFmpeg。`, `Bakes one full cycle of “${pageClip.name}”${pageClip.repeat === 'alternate' ? ' (including return)' : ''} at ${motionFps} fps (up to 300 frames), then the bundled FFmpeg encodes it.`)}</span>
               <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
                 <button type="button" className="dialog-btn" onClick={() => void exportPageMotion('mp4')}>MP4</button>
                 <button type="button" className="dialog-btn" onClick={() => void exportPageMotion('webm')}>WebM</button>

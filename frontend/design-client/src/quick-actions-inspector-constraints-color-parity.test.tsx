@@ -108,9 +108,11 @@ test('issue #1907 & #1891: Inspector shows open Figma constraint diagram, shadow
     expect(behindToggle).not.toBeNull()
     expect(behindToggle.checked).toBe(true)
     act(() => { behindToggle.click() })
-    expect(editor.state.doc.nodes[child.id].effects[0].shadowKnockout).toBe(true)
+    expect(editor.state.doc.nodes[child.id].effects[0].showShadowBehindNode).toBe(false)
+    expect(editor.state.doc.nodes[child.id].effects[0].shadowKnockout).toBeUndefined()
     act(() => { behindToggle.click() })
-    expect(editor.state.doc.nodes[child.id].effects[0].shadowKnockout).toBe(false)
+    expect(editor.state.doc.nodes[child.id].effects[0].showShadowBehindNode).toBe(true)
+    expect(editor.state.doc.nodes[child.id].effects[0].shadowKnockout).toBeUndefined()
 
     // #1891: Solid fill ColorPickerPopover exposes fill blend mode selector in Figma mode.
     const swatch = mount.querySelector<HTMLButtonElement>('[data-property-section="fill"] .color-swatch-trigger')!

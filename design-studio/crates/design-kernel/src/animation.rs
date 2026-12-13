@@ -301,7 +301,10 @@ impl Pose {
                 || !p.angle.is_finite()
                 || p.angle.abs() > 1e7
                 || !crate::blend::valid_mode(&p.blend)
-                || !matches!(p.kind.as_str(), "solid" | "linear" | "radial" | "image" | "mesh")
+                || !matches!(
+                    p.kind.as_str(),
+                    "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                )
                 || p.stops.len() > crate::scene::MAX_GRADIENT_STOPS
                 || !matches!(p.fit.as_str(), "cover" | "contain" | "stretch")
             {
@@ -658,6 +661,15 @@ pub fn validate(doc: &Document) -> Result<(), String> {
 fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
+fn clamp_finite(value: f64, lo: f64, hi: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(lo, hi)
+    } else if value.is_sign_negative() {
+        lo
+    } else {
+        hi
+    }
+}
 fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>) -> String {
     if let Some(settings) = settings {
         let a = settings.parse(a, 1.).expect("validated animated color");
@@ -665,14 +677,24 @@ fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>
         let p = crate::blend::Pixel(std::array::from_fn(|i| {
             mix(f64::from(a.0[i]), f64::from(b.0[i]), t) as f32
         }));
-        let rgb = p.rgb();
-        return format!(
-            "color(srgb-linear {} {} {} / {})",
-            rgb[0],
-            rgb[1],
-            rgb[2],
+        let rgb = p.rgb().map(|v| {
+            if v.is_finite() {
+                v.clamp(-65504., 65504.)
+            } else {
+                0.
+            }
+        });
+        let alpha = if p.0[3].is_finite() {
             p.0[3].clamp(0., 1.)
-        );
+        } else {
+            0.
+        };
+        let space = if settings.uses_encoded_p3() {
+            "display-p3"
+        } else {
+            "srgb-linear"
+        };
+        return format!("color({space} {} {} {} / {})", rgb[0], rgb[1], rgb[2], alpha);
     }
     if a.starts_with("color(") || b.starts_with("color(") {
         let a = crate::color::pixel(None, a, 1.).expect("validated animated SDR color");
@@ -680,8 +702,19 @@ fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>
         let pixel = crate::blend::Pixel(std::array::from_fn(|i| {
             mix(f64::from(a.0[i]), f64::from(b.0[i]), t) as f32
         }));
-        let rgb = pixel.rgb();
-        return format!("color(srgb {} {} {} / {})", rgb[0], rgb[1], rgb[2], pixel.0[3].clamp(0., 1.));
+        let rgb = pixel.rgb().map(|v| {
+            if v.is_finite() {
+                v.clamp(0., 1.)
+            } else {
+                0.
+            }
+        });
+        let alpha = if pixel.0[3].is_finite() {
+            pixel.0[3].clamp(0., 1.)
+        } else {
+            0.
+        };
+        return format!("color(srgb {} {} {} / {})", rgb[0], rgb[1], rgb[2], alpha);
     }
     let a = u32::from_str_radix(&a[1..], 16).expect("validated color");
     let b = u32::from_str_radix(&b[1..], 16).expect("validated color");
@@ -692,39 +725,53 @@ fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>
     });
     format!("#{:02x}{:02x}{:02x}", channels[0], channels[1], channels[2])
 }
-fn transform(a: Transform, b: Transform, t: f64, turns: i32) -> Transform {
+fn transform_around_pivot(
+    a: Transform,
+    b: Transform,
+    t: f64,
+    turns: i32,
+    pivot_a: [f64; 2],
+    pivot_b: [f64; 2],
+    pivot_out: [f64; 2],
+) -> Transform {
     let decompose = |m: Transform| {
         let [a, b, c, d, x, y] = m.0;
         let sx = a.hypot(b);
         let sy = (a * d - b * c) / sx;
         [x, y, b.atan2(a), sx, sy, (a * c + b * d) / (sx * sy)]
     };
-    let a = decompose(a);
-    let b = decompose(b);
+    let da = decompose(a);
+    let db = decompose(b);
     let tau = std::f64::consts::TAU;
-    let mut delta = (b[2] - a[2] + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI;
+    let mut delta = (db[2] - da[2] + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI;
     if delta == -std::f64::consts::PI {
         delta = std::f64::consts::PI;
     }
-    let angle = a[2] + (delta + f64::from(turns) * tau) * t;
+    let angle = da[2] + (delta + f64::from(turns) * tau) * t;
     let (s, c) = angle.sin_cos();
-    let sx = mix(a[3], b[3], t).max(0.0001);
-    let sy = mix(a[4], b[4], t).abs().max(0.0001) * a[4].signum();
-    let shear = mix(a[5], b[5], t);
-    Transform([
-        c * sx,
-        s * sx,
-        (c * shear - s) * sy,
-        (s * shear + c) * sy,
-        mix(a[0], b[0], t).clamp(-1e7, 1e7),
-        mix(a[1], b[1], t).clamp(-1e7, 1e7),
-    ])
+    let sx = clamp_finite(mix(da[3], db[3], t), 0.0001, 1e6);
+    let sy = clamp_finite(mix(da[4], db[4], t).abs(), 0.0001, 1e6) * da[4].signum();
+    let shear = clamp_finite(mix(da[5], db[5], t), -1e4, 1e4);
+    let m0 = clamp_finite(c * sx, -1e7, 1e7);
+    let m1 = clamp_finite(s * sx, -1e7, 1e7);
+    let m2 = clamp_finite((c * shear - s) * sy, -1e7, 1e7);
+    let m3 = clamp_finite((s * shear + c) * sy, -1e7, 1e7);
+    let wa = a.point(crate::math::Point::new(pivot_a[0], pivot_a[1]));
+    let wb = b.point(crate::math::Point::new(pivot_b[0], pivot_b[1]));
+    let wo_x = mix(wa.x, wb.x, t);
+    let wo_y = mix(wa.y, wb.y, t);
+    let tx = clamp_finite(wo_x - (m0 * pivot_out[0] + m2 * pivot_out[1]), -1e7, 1e7);
+    let ty = clamp_finite(wo_y - (m1 * pivot_out[0] + m3 * pivot_out[1]), -1e7, 1e7);
+    Transform([m0, m1, m2, m3, tx, ty])
+}
+fn transform(a: Transform, b: Transform, t: f64, turns: i32) -> Transform {
+    transform_around_pivot(a, b, t, turns, [0., 0.], [0., 0.], [0., 0.])
 }
 fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSettings>) -> Paint {
     let mut out = a.clone();
     out.color = color(&a.color, &b.color, t, settings);
-    out.opacity = mix(a.opacity, b.opacity, t).clamp(0., 1.);
-    out.angle = mix(a.angle, b.angle, t);
+    out.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
+    out.angle = clamp_finite(mix(a.angle, b.angle, t), -1e7, 1e7);
     out.transform = if a.transform.is_some() || b.transform.is_some() {
         Some(transform(
             a.transform.unwrap_or_default(),
@@ -736,7 +783,7 @@ fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSetti
         None
     };
     for ((s, a), b) in out.stops.iter_mut().zip(&a.stops).zip(&b.stops) {
-        s.offset = mix(a.offset, b.offset, t).clamp(0., 1.);
+        s.offset = clamp_finite(mix(a.offset, b.offset, t), 0., 1.);
         s.color = color(&a.color, &b.color, t, settings);
     }
     if let (Some(out_mesh), Some(a_mesh), Some(b_mesh)) =
@@ -748,10 +795,10 @@ fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSetti
             .zip(&a_mesh.points)
             .zip(&b_mesh.points)
         {
-            pt.x = mix(pa.x, pb.x, t);
-            pt.y = mix(pa.y, pb.y, t);
+            pt.x = clamp_finite(mix(pa.x, pb.x, t), -2., 3.);
+            pt.y = clamp_finite(mix(pa.y, pb.y, t), -2., 3.);
             pt.color = color(&pa.color, &pb.color, t, settings);
-            pt.opacity = mix(pa.opacity, pb.opacity, t).clamp(0., 1.);
+            pt.opacity = clamp_finite(mix(pa.opacity, pb.opacity, t), 0., 1.);
         }
     }
     out
@@ -770,12 +817,20 @@ pub(crate) fn interpolate(
         return b.clone();
     }
     let mut out = a.clone();
-    out.transform = transform(a.transform, b.transform, t, turns);
-    out.width = mix(a.width, b.width, t).clamp(0.01, 1e7);
-    out.height = mix(a.height, b.height, t).clamp(0.01, 1e7);
-    out.opacity = mix(a.opacity, b.opacity, t).clamp(0., 1.);
-    out.smoothing = mix(a.smoothing, b.smoothing, t).clamp(0., 1.);
-    out.corner_radius = mix(a.corner_radius, b.corner_radius, t).clamp(0., 1e7);
+    out.width = clamp_finite(mix(a.width, b.width, t), 0.01, 1e7);
+    out.height = clamp_finite(mix(a.height, b.height, t), 0.01, 1e7);
+    out.transform = transform_around_pivot(
+        a.transform,
+        b.transform,
+        t,
+        turns,
+        [a.width * 0.5, a.height * 0.5],
+        [b.width * 0.5, b.height * 0.5],
+        [out.width * 0.5, out.height * 0.5],
+    );
+    out.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
+    out.smoothing = clamp_finite(mix(a.smoothing, b.smoothing, t), 0., 1.);
+    out.corner_radius = clamp_finite(mix(a.corner_radius, b.corner_radius, t), 0., 1e7);
     if a.arc.is_some() || b.arc.is_some() {
         let full = crate::scene::EllipseArc {
             start_angle: 0.,
@@ -785,13 +840,16 @@ pub(crate) fn interpolate(
         let aa = a.arc.unwrap_or(full);
         let bb = b.arc.unwrap_or(full);
         out.arc = Some(crate::scene::EllipseArc {
-            start_angle: mix(aa.start_angle, bb.start_angle, t).clamp(-1e7, 1e7),
-            sweep_angle: mix(aa.sweep_angle, bb.sweep_angle, t)
-                .clamp(-std::f64::consts::TAU, std::f64::consts::TAU),
-            inner_radius: mix(aa.inner_radius, bb.inner_radius, t).clamp(0., 1.),
+            start_angle: clamp_finite(mix(aa.start_angle, bb.start_angle, t), -1e7, 1e7),
+            sweep_angle: clamp_finite(
+                mix(aa.sweep_angle, bb.sweep_angle, t),
+                -std::f64::consts::TAU,
+                std::f64::consts::TAU,
+            ),
+            inner_radius: clamp_finite(mix(aa.inner_radius, bb.inner_radius, t), 0., 1.),
         });
     }
-    out.radii = std::array::from_fn(|i| mix(a.radii[i], b.radii[i], t).clamp(0., 1e7));
+    out.radii = std::array::from_fn(|i| clamp_finite(mix(a.radii[i], b.radii[i], t), 0., 1e7));
     out.fills = a
         .fills
         .iter()
@@ -799,62 +857,77 @@ pub(crate) fn interpolate(
         .map(|(a, b)| paint(a, b, t, settings))
         .collect();
     for ((s, a), b) in out.strokes.iter_mut().zip(&a.strokes).zip(&b.strokes) {
-        s.width = mix(a.width, b.width, t).clamp(0., 4096.);
-        s.dash_offset = mix(a.dash_offset, b.dash_offset, t).clamp(-1e7, 1e7);
+        s.width = clamp_finite(mix(a.width, b.width, t), 0., 4096.);
+        s.dash_offset = clamp_finite(mix(a.dash_offset, b.dash_offset, t), -1e7, 1e7);
         // A corner-centering switch has no intermediate state.
         s.center_dashes = a.center_dashes;
         s.paint = paint(&a.paint, &b.paint, t, settings);
     }
     for ((e, a), b) in out.effects.iter_mut().zip(&a.effects).zip(&b.effects) {
         e.color = color(&a.color, &b.color, t, settings);
-        e.radius = mix(a.radius, b.radius, t).clamp(0., 1000.);
-        e.x = mix(a.x, b.x, t);
-        e.y = mix(a.y, b.y, t);
-        e.spread = mix(a.spread, b.spread, t);
-        e.opacity = mix(a.opacity, b.opacity, t).clamp(0., 1.);
-        e.amount = mix(a.amount, b.amount, t);
-        e.motion_angle = mix(a.motion_angle,b.motion_angle,t);
-        if let (Some(o),Some(a),Some(b))=(&mut e.zoom_blur,a.zoom_blur,b.zoom_blur) {
-            o.amount=mix(a.amount,b.amount,t);o.center=std::array::from_fn(|i|mix(a.center[i],b.center[i],t));
+        e.radius = clamp_finite(mix(a.radius, b.radius, t), 0., 1000.);
+        e.x = clamp_finite(mix(a.x, b.x, t), -1e7, 1e7);
+        e.y = clamp_finite(mix(a.y, b.y, t), -1e7, 1e7);
+        e.spread = clamp_finite(mix(a.spread, b.spread, t), -1e7, 1e7);
+        e.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
+        e.amount = clamp_finite(mix(a.amount, b.amount, t), -1e7, 1e7);
+        e.motion_angle = clamp_finite(mix(a.motion_angle, b.motion_angle, t), -1e7, 1e7);
+        if let (Some(o), Some(a), Some(b)) = (&mut e.zoom_blur, a.zoom_blur, b.zoom_blur) {
+            o.amount = clamp_finite(mix(a.amount, b.amount, t), 0., 1000.);
+            o.center = std::array::from_fn(|i| clamp_finite(mix(a.center[i], b.center[i], t), -1e6, 1e6));
         }
         if let (Some(o), Some(a), Some(b)) = (&mut e.glass, &a.glass, &b.glass) {
-            o.depth = mix(a.depth, b.depth, t);
-            o.refraction = mix(a.refraction, b.refraction, t);
-            o.dispersion = mix(a.dispersion, b.dispersion, t);
-            o.light_intensity = mix(a.light_intensity, b.light_intensity, t);
+            o.depth = clamp_finite(mix(a.depth, b.depth, t), 0., 1000.);
+            o.refraction = clamp_finite(mix(a.refraction, b.refraction, t), 0., 1.);
+            o.dispersion = clamp_finite(mix(a.dispersion, b.dispersion, t), 0., 1.);
+            o.light_intensity = clamp_finite(mix(a.light_intensity, b.light_intensity, t), 0., 1.);
             if a.bevel_size.is_some() || b.bevel_size.is_some() {
-                o.bevel_size = Some(mix(a.bevel_size(), b.bevel_size(), t));
+                o.bevel_size = Some(clamp_finite(mix(a.bevel_size(), b.bevel_size(), t), 0.001, 1000.));
             }
             if a.splay.is_some() || b.splay.is_some() {
-                o.splay = Some(mix(a.splay.unwrap_or(0.), b.splay.unwrap_or(0.), t).clamp(0., 1.));
+                o.splay = Some(clamp_finite(
+                    mix(a.splay.unwrap_or(0.), b.splay.unwrap_or(0.), t),
+                    0.,
+                    1.,
+                ));
             }
-            o.light_angle = a.light_angle
-                + ((b.light_angle - a.light_angle + 180.).rem_euclid(360.) - 180.) * t;
+            o.light_angle = clamp_finite(
+                a.light_angle + ((b.light_angle - a.light_angle + 180.).rem_euclid(360.) - 180.) * t,
+                -1e7,
+                1e7,
+            );
         }
         if let (Some(o), Some(a), Some(b)) =
             (&mut e.gradient_blur, &a.gradient_blur, &b.gradient_blur)
         {
-            o.start = std::array::from_fn(|i| mix(a.start[i], b.start[i], t));
-            o.end = std::array::from_fn(|i| mix(a.end[i], b.end[i], t));
-            o.start_count = mix(a.start_count, b.start_count, t);
-            o.end_count = mix(a.end_count, b.end_count, t);
+            o.start = std::array::from_fn(|i| clamp_finite(mix(a.start[i], b.start[i], t), -1e7, 1e7));
+            o.end = std::array::from_fn(|i| clamp_finite(mix(a.end[i], b.end[i], t), -1e7, 1e7));
+            o.start_count = clamp_finite(mix(a.start_count, b.start_count, t), 0., 64.);
+            o.end_count = clamp_finite(mix(a.end_count, b.end_count, t), 0., 64.);
         }
         if let (Some(o), Some(a), Some(b)) = (&mut e.texture, &a.texture, &b.texture) {
-            o.noise_size = std::array::from_fn(|i| mix(a.noise_size[i], b.noise_size[i], t));
+            o.noise_size =
+                std::array::from_fn(|i| clamp_finite(mix(a.noise_size[i], b.noise_size[i], t), 0.001, 10000.));
         }
     }
     if let (Some(left), Some(right)) = (a.layout_gap, b.layout_gap) {
-        out.layout_gap = Some(mix(left, right, t).clamp(-1e5, 1e5));
+        out.layout_gap = Some(clamp_finite(mix(left, right, t), -1e5, 1e5));
     }
     if let (Some(out), Some(a), Some(b)) = (&mut out.network, &a.network, &b.network) {
         let out = std::sync::Arc::make_mut(out);
         for ((v, a), b) in out.vertices.iter_mut().zip(&a.vertices).zip(&b.vertices) {
-            v.x = mix(a.x, b.x, t);
-            v.y = mix(a.y, b.y, t);
+            v.x = clamp_finite(mix(a.x, b.x, t), -1e7, 1e7);
+            v.y = clamp_finite(mix(a.y, b.y, t), -1e7, 1e7);
         }
         for ((e, a), b) in out.edges.iter_mut().zip(&a.edges).zip(&b.edges) {
-            e.c1 = a.c1.zip(b.c1).map(|(a, b)| a.lerp(b, t));
-            e.c2 = a.c2.zip(b.c2).map(|(a, b)| a.lerp(b, t));
+            e.c1 = a.c1.zip(b.c1).map(|(a, b)| {
+                let p = a.lerp(b, t);
+                crate::math::Point::new(clamp_finite(p.x, -1e7, 1e7), clamp_finite(p.y, -1e7, 1e7))
+            });
+            e.c2 = a.c2.zip(b.c2).map(|(a, b)| {
+                let p = a.lerp(b, t);
+                crate::math::Point::new(clamp_finite(p.x, -1e7, 1e7), clamp_finite(p.y, -1e7, 1e7))
+            });
         }
     }
     out
@@ -969,4 +1042,504 @@ pub(crate) fn sample_validated(
             changed_nodes: clip.tracks.len(),
         },
     ))
+}
+
+#[cfg(test)]
+mod issue_2636_tests {
+    use super::*;
+    use crate::{Engine, RenderOptions};
+    use serde_json::json;
+
+    #[test]
+    fn angular_and_diamond_gradients_validate_and_interpolate_including_hidden_fills() {
+        let fills_start = json!([
+            {
+                "id": "f1",
+                "kind": "angular",
+                "color": "#ff0000",
+                "opacity": 1.0,
+                "visible": true,
+                "angle": 0.0,
+                "stops": [
+                    { "offset": 0.0, "color": "#ff0000" },
+                    { "offset": 1.0, "color": "#0000ff" }
+                ]
+            },
+            {
+                "id": "f2",
+                "kind": "diamond",
+                "color": "#00ff00",
+                "opacity": 0.5,
+                "visible": false,
+                "angle": 0.0,
+                "stops": [
+                    { "offset": 0.0, "color": "#00ff00" },
+                    { "offset": 1.0, "color": "#ffffff" }
+                ]
+            }
+        ]);
+        let fills_end = json!([
+            {
+                "id": "f1",
+                "kind": "angular",
+                "color": "#ff0000",
+                "opacity": 1.0,
+                "visible": true,
+                "angle": 180.0,
+                "stops": [
+                    { "offset": 0.0, "color": "#00ff00" },
+                    { "offset": 1.0, "color": "#ffff00" }
+                ]
+            },
+            {
+                "id": "f2",
+                "kind": "diamond",
+                "color": "#00ff00",
+                "opacity": 0.5,
+                "visible": false,
+                "angle": 90.0,
+                "stops": [
+                    { "offset": 0.0, "color": "#00ff00" },
+                    { "offset": 1.0, "color": "#000000" }
+                ]
+            }
+        ]);
+        let pose_start = json!({
+            "kind": "rectangle",
+            "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "width": 100.0,
+            "height": 100.0,
+            "opacity": 1.0,
+            "radii": [0.0, 0.0, 0.0, 0.0],
+            "smoothing": 0.0,
+            "fills": fills_start,
+            "strokes": [],
+            "effects": []
+        });
+        let pose_end = json!({
+            "kind": "rectangle",
+            "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "width": 100.0,
+            "height": 100.0,
+            "opacity": 1.0,
+            "radii": [0.0, 0.0, 0.0, 0.0],
+            "smoothing": 0.0,
+            "fills": fills_end,
+            "strokes": [],
+            "effects": []
+        });
+        let doc_json = json!({
+            "schemaVersion": 25,
+            "id": "anim-grad-2636",
+            "name": "anim-grad-2636",
+            "pages": [{ "id": "p", "name": "P", "children": ["r"], "background": "#ffffff" }],
+            "nodes": {
+                "r": {
+                    "id": "r",
+                    "kind": "rectangle",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    "fills": fills_start
+                }
+            },
+            "animations": [{
+                "id": "c1",
+                "name": "Grad",
+                "pageId": "p",
+                "durationMs": 1000.0,
+                "delayMs": 0.0,
+                "repeat": "once",
+                "tracks": [{
+                    "nodeId": "r",
+                    "keyframes": [
+                        { "timeMs": 0.0, "easing": { "kind": "linear" }, "value": pose_start },
+                        { "timeMs": 1000.0, "easing": { "kind": "linear" }, "value": pose_end }
+                    ]
+                }]
+            }]
+        })
+        .to_string();
+        let doc: Document = serde_json::from_str(&doc_json).unwrap();
+        doc.validate().expect("angular + hidden diamond animation must validate");
+        let (mid, _) = sample_validated(
+            &doc,
+            &Sample {
+                clip_id: "c1".into(),
+                time_ms: 500.0,
+            },
+            None,
+        )
+        .expect("mid-frame angular + diamond sample must succeed");
+        assert_eq!(mid.nodes["r"].fills[0].kind, "angular");
+        assert!((mid.nodes["r"].fills[0].angle - 90.0).abs() < 1e-6);
+        assert_eq!(mid.nodes["r"].fills[1].kind, "diamond");
+        assert!((mid.nodes["r"].fills[1].angle - 45.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spring_and_overshoot_easing_clamps_glass_effects_and_unmanaged_colors() {
+        let start_pose = json!({
+            "kind": "rectangle",
+            "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "width": 100.0,
+            "height": 100.0,
+            "opacity": 1.0,
+            "radii": [0.0, 0.0, 0.0, 0.0],
+            "smoothing": 0.0,
+            "strokes": [],
+            "fills": [{ "id": "f1", "kind": "solid", "color": "#000000", "opacity": 1.0, "visible": true }],
+            "effects": [
+                {
+                    "id": "g1",
+                    "kind": "glass",
+                    "visible": true,
+                    "radius": 2.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "glass": {
+                        "depth": 0.0,
+                        "refraction": 0.0,
+                        "dispersion": 0.0,
+                        "lightAngle": 0.0,
+                        "lightIntensity": 0.0,
+                        "bevelSize": 0.001,
+                        "splay": 0.0
+                    }
+                },
+                {
+                    "id": "t1",
+                    "kind": "texture",
+                    "visible": true,
+                    "radius": 0.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "texture": { "noiseSize": [0.1, 0.1], "clipToShape": true }
+                },
+                {
+                    "id": "z1",
+                    "kind": "zoom-blur",
+                    "visible": true,
+                    "radius": 0.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "zoomBlur": { "amount": 0.0, "center": [0.5, 0.5] }
+                },
+                {
+                    "id": "b1",
+                    "kind": "blur",
+                    "visible": true,
+                    "radius": 4.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "gradientBlur": { "start": [0.0, 0.0], "end": [1.0, 1.0], "startCount": 0.0, "endCount": 1.0 }
+                }
+            ]
+        });
+        let end_pose = json!({
+            "kind": "rectangle",
+            "transform": [1.0, 0.0, 0.0, 1.0, 40.0, 0.0],
+            "width": 100.0,
+            "height": 100.0,
+            "opacity": 1.0,
+            "radii": [0.0, 0.0, 0.0, 0.0],
+            "smoothing": 0.0,
+            "strokes": [],
+            "fills": [{ "id": "f1", "kind": "solid", "color": "#ffffff", "opacity": 1.0, "visible": true }],
+            "effects": [
+                {
+                    "id": "g1",
+                    "kind": "glass",
+                    "visible": true,
+                    "radius": 6.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "glass": {
+                        "depth": 20.0,
+                        "refraction": 1.0,
+                        "dispersion": 1.0,
+                        "lightAngle": 360.0,
+                        "lightIntensity": 1.0,
+                        "bevelSize": 16.0,
+                        "splay": 1.0
+                    }
+                },
+                {
+                    "id": "t1",
+                    "kind": "texture",
+                    "visible": true,
+                    "radius": 0.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "texture": { "noiseSize": [500.0, 500.0], "clipToShape": true }
+                },
+                {
+                    "id": "z1",
+                    "kind": "zoom-blur",
+                    "visible": true,
+                    "radius": 0.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "zoomBlur": { "amount": 1000.0, "center": [0.5, 0.5] }
+                },
+                {
+                    "id": "b1",
+                    "kind": "blur",
+                    "visible": true,
+                    "radius": 8.0,
+                    "color": "#ffffff",
+                    "opacity": 1.0,
+                    "gradientBlur": { "start": [0.0, 0.0], "end": [1.0, 1.0], "startCount": 0.0, "endCount": 6.0 }
+                }
+            ]
+        });
+        let doc_json = json!({
+            "schemaVersion": 25,
+            "id": "anim-spring-2636",
+            "name": "anim-spring-2636",
+            "pages": [{ "id": "p", "name": "P", "children": ["r"], "background": "#ffffff" }],
+            "nodes": {
+                "r": {
+                    "id": "r",
+                    "kind": "rectangle",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    "fills": start_pose["fills"],
+                    "effects": start_pose["effects"]
+                }
+            },
+            "animations": [{
+                "id": "c1",
+                "name": "Spring",
+                "pageId": "p",
+                "durationMs": 1000.0,
+                "delayMs": 0.0,
+                "repeat": "once",
+                "tracks": [{
+                    "nodeId": "r",
+                    "keyframes": [
+                        {
+                            "timeMs": 0.0,
+                            "easing": { "kind": "spring", "mass": 1.0, "stiffness": 180.0, "damping": 8.0, "velocity": 0.0 },
+                            "value": start_pose
+                        },
+                        {
+                            "timeMs": 500.0,
+                            "easing": { "kind": "cubic", "x1": 0.34, "y1": -0.6, "x2": 0.64, "y2": 1.8 },
+                            "value": end_pose
+                        },
+                        {
+                            "timeMs": 1000.0,
+                            "easing": { "kind": "linear" },
+                            "value": start_pose
+                        }
+                    ]
+                }]
+            }]
+        })
+        .to_string();
+        let mut engine = Engine::new();
+        engine.load_document(&doc_json).unwrap();
+        for t in [150.0, 300.0, 650.0, 850.0] {
+            let opts: RenderOptions = serde_json::from_value(json!({
+                "pageId": "p",
+                "width": 64,
+                "height": 64,
+                "transparent": false,
+                "grid": false,
+                "rasterProfile": "analytic",
+                "view": { "x": 0.0, "y": 0.0, "zoom": 0.5 },
+                "animation": { "clipId": "c1", "timeMs": t }
+            }))
+            .unwrap();
+            let rgba = engine
+                .render(&opts)
+                .unwrap_or_else(|e| panic!("overshoot frame at {t}ms failed: {e}"));
+            assert_eq!(rgba.len(), 64 * 64 * 4);
+        }
+    }
+
+    #[test]
+    fn sketch_display_p3_mid_frame_preserves_static_color_without_brightening() {
+        let doc_json = json!({
+            "schemaVersion": 25,
+            "id": "anim-p3-2636",
+            "name": "anim-p3-2636",
+            "colorManagement": {
+                "documentSpace": "display-p3",
+                "referenceWhiteNits": 203.0,
+                "peakLuminanceNits": 1000.0,
+                "compositingSpace": "display-p3"
+            },
+            "pages": [{ "id": "p", "name": "P", "children": ["r"], "background": "#ffffff" }],
+            "nodes": {
+                "r": {
+                    "id": "r",
+                    "kind": "rectangle",
+                    "width": 40.0,
+                    "height": 40.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    "fills": [{ "id": "f1", "kind": "solid", "color": "#808080", "opacity": 1.0, "visible": true }]
+                }
+            },
+            "animations": [{
+                "id": "c1",
+                "name": "P3",
+                "pageId": "p",
+                "durationMs": 1000.0,
+                "delayMs": 0.0,
+                "repeat": "once",
+                "tracks": [{
+                    "nodeId": "r",
+                    "keyframes": [
+                        {
+                            "timeMs": 0.0,
+                            "easing": { "kind": "linear" },
+                            "value": {
+                                "kind": "rectangle",
+                                "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                                "width": 40.0,
+                                "height": 40.0,
+                                "opacity": 1.0,
+                                "radii": [0.0, 0.0, 0.0, 0.0],
+                                "smoothing": 0.0,
+                                "fills": [{ "id": "f1", "kind": "solid", "color": "#808080", "opacity": 1.0, "visible": true }],
+                                "strokes": [],
+                                "effects": []
+                            }
+                        },
+                        {
+                            "timeMs": 1000.0,
+                            "easing": { "kind": "linear" },
+                            "value": {
+                                "kind": "rectangle",
+                                "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                                "width": 40.0,
+                                "height": 40.0,
+                                "opacity": 1.0,
+                                "radii": [0.0, 0.0, 0.0, 0.0],
+                                "smoothing": 0.0,
+                                "fills": [{ "id": "f1", "kind": "solid", "color": "#808080", "opacity": 1.0, "visible": true }],
+                                "strokes": [],
+                                "effects": []
+                            }
+                        }
+                    ]
+                }]
+            }]
+        })
+        .to_string();
+        let mut engine = Engine::new();
+        engine.load_document(&doc_json).unwrap();
+        let render_at = |engine: &mut Engine, t: f64| {
+            let opts: RenderOptions = serde_json::from_value(json!({
+                "pageId": "p",
+                "width": 40,
+                "height": 40,
+                "transparent": false,
+                "grid": false,
+                "rasterProfile": "analytic",
+                "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+                "animation": { "clipId": "c1", "timeMs": t }
+            }))
+            .unwrap();
+            let rgba = engine.render(&opts).unwrap();
+            let idx = (20 * 40 + 20) * 4;
+            [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+        };
+        let px0 = render_at(&mut engine, 0.0);
+        let px500 = render_at(&mut engine, 500.0);
+        let px1000 = render_at(&mut engine, 1000.0);
+        assert_eq!(px0, [128, 128, 128, 255]);
+        assert_eq!(px500, px0, "Display P3 mid-frame must not brighten");
+        assert_eq!(px1000, px0);
+    }
+
+    #[test]
+    fn in_place_180_rotation_rotates_around_layer_center_without_orbital_drift() {
+        // 100x100 square centered at (50, 50): 0 deg is [1,0,0,1,0,0],
+        // 180 deg around center (50, 50) is [-1,0,0,-1,100,100].
+        let doc_json = json!({
+            "schemaVersion": 25,
+            "id": "anim-rot-2636",
+            "name": "anim-rot-2636",
+            "pages": [{ "id": "p", "name": "P", "children": ["r"], "background": "#ffffff" }],
+            "nodes": {
+                "r": {
+                    "id": "r",
+                    "kind": "rectangle",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    "fills": [{ "id": "f1", "kind": "solid", "color": "#ff0000", "opacity": 1.0, "visible": true }]
+                }
+            },
+            "animations": [{
+                "id": "c1",
+                "name": "Spin",
+                "pageId": "p",
+                "durationMs": 1000.0,
+                "delayMs": 0.0,
+                "repeat": "once",
+                "tracks": [{
+                    "nodeId": "r",
+                    "keyframes": [
+                        {
+                            "timeMs": 0.0,
+                            "easing": { "kind": "linear" },
+                            "value": {
+                                "kind": "rectangle",
+                                "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                                "width": 100.0,
+                                "height": 100.0,
+                                "opacity": 1.0,
+                                "radii": [0.0, 0.0, 0.0, 0.0],
+                                "smoothing": 0.0,
+                                "fills": [],
+                                "strokes": [],
+                                "effects": []
+                            }
+                        },
+                        {
+                            "timeMs": 1000.0,
+                            "easing": { "kind": "linear" },
+                            "value": {
+                                "kind": "rectangle",
+                                "transform": [-1.0, 0.0, 0.0, -1.0, 100.0, 100.0],
+                                "width": 100.0,
+                                "height": 100.0,
+                                "opacity": 1.0,
+                                "radii": [0.0, 0.0, 0.0, 0.0],
+                                "smoothing": 0.0,
+                                "fills": [],
+                                "strokes": [],
+                                "effects": []
+                            }
+                        }
+                    ]
+                }]
+            }]
+        })
+        .to_string();
+        let doc: Document = serde_json::from_str(&doc_json).unwrap();
+        let (mid, _) = sample_validated(
+            &doc,
+            &Sample {
+                clip_id: "c1".into(),
+                time_ms: 500.0,
+            },
+            None,
+        )
+        .unwrap();
+        let m = mid.nodes["r"].transform;
+        let center = m.point(crate::math::Point::new(50.0, 50.0));
+        assert!(
+            (center.x - 50.0).abs() < 1e-6 && (center.y - 50.0).abs() < 1e-6,
+            "layer center drifted to ({}, {}), transform={:?}",
+            center.x,
+            center.y,
+            m.0
+        );
+    }
 }

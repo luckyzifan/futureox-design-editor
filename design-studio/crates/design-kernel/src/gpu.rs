@@ -1037,8 +1037,16 @@ impl GpuPaint {
         canonical.video = None;
         if canonical.kind == "mesh" {
             let scale = (1.0 / inverse.max_scale().max(1e-6)).clamp(0.5, 4.0);
-            let w = (size[0].abs() * scale).ceil().clamp(64.0, 256.0) as u32;
-            let h = (size[1].abs() * scale).ceil().clamp(64.0, 256.0) as u32;
+            let mut wf = (size[0].abs() * scale).ceil().clamp(64.0, 2048.0);
+            let mut hf = (size[1].abs() * scale).ceil().clamp(64.0, 2048.0);
+            const MAX_GPU_MESH_PIXELS: f64 = 2_097_152.0;
+            if wf * hf > MAX_GPU_MESH_PIXELS {
+                let shrink = (MAX_GPU_MESH_PIXELS / (wf * hf)).sqrt();
+                wf = (wf * shrink).floor().max(64.0);
+                hf = (hf * shrink).floor().max(64.0);
+            }
+            let w = wf as u32;
+            let h = hf as u32;
             let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, color_settings, w, h)?;
             canonical.kind = "image".into();
             canonical.fit = "stretch".into();

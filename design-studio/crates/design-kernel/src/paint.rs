@@ -263,6 +263,14 @@ fn decode(
 }
 fn decode_bytes(bytes:Vec<u8>,settings:Option<crate::color::ColorSettings>,resident:usize)->Result<(Surface,usize),String>{
     let container = crate::raster_import::inspect_container(&bytes)?;
+    if let Some(settings) = settings
+        && let Some((surface, size)) =
+            crate::mesh_gradient::decode_extended_hdr_png_chunk(&bytes, settings, |w, h| {
+                admit_image_pixels(w, h, Some(settings), resident)
+            })?
+    {
+        return Ok((surface, size));
+    }
     let space = crate::image_color::png_space(&bytes)?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -1527,10 +1535,11 @@ impl GradientCoordinates {
                 ((u - 0.5) * cos + (v - 0.5) * sin) / norm + 0.5,
             GradientShape::Angular(angle) =>
                 ((v - 0.5).atan2(u - 0.5) - angle).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU,
-            GradientShape::Diamond { sin, cos } => (cos * (u - 0.5) + sin * (v - 0.5))
-                .abs()
-                .max((-sin * (u - 0.5) + cos * (v - 0.5)).abs())
-                * 2.,
+            GradientShape::Diamond { sin, cos } => {
+                ((cos * (u - 0.5) + sin * (v - 0.5)).abs()
+                    + (-sin * (u - 0.5) + cos * (v - 0.5)).abs())
+                    * 2.
+            }
             GradientShape::Radial => ((u - 0.5) * 2.).hypot((v - 0.5) * 2.),
         }
     }
@@ -3093,5 +3102,126 @@ mod tests {
             fresh.load_document(&document).unwrap();
             assert_eq!(render(&mut fresh, view), warm_frame, "view {view:?}");
         }
+    }
+
+    #[test]
+    fn issue_2637_diamond_gradient_uses_l1_diamond_metric() {
+        let document = serde_json::json!({
+            "schemaVersion": 25,
+            "id": "diamond-2637",
+            "name": "diamond-2637",
+            "pages": [{ "id": "p", "name": "p", "children": ["a"], "background": "#ffffff" }],
+            "nodes": {
+                "a": {
+                    "id": "a",
+                    "kind": "rectangle",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "fills": [{
+                        "kind": "diamond",
+                        "color": "#ff0000",
+                        "opacity": 1.0,
+                        "angle": 0.0,
+                        "stops": [
+                            { "offset": 0.0, "color": "#ff0000" },
+                            { "offset": 1.0, "color": "#0000ff" }
+                        ]
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&document).unwrap();
+        let opts = serde_json::from_value(serde_json::json!({
+            "pageId": "p",
+            "width": 100,
+            "height": 100,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+            "transparent": false,
+            "grid": false,
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        let rgba = engine.render(&opts).unwrap();
+        let px = |x: usize, y: usize| {
+            let i = (y * 100 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Center (50, 50): t ≈ 0 -> red.
+        let center = px(50, 50);
+        assert!(center[0] > 240 && center[2] < 15, "center={center:?}");
+        // Cardinal midpoint (75, 50) samples pixel center (75.5, 50.5):
+        // L1 = 2*(|0.755-0.5| + |0.505-0.5|) = 0.52 -> R≈122, B≈133.
+        let cardinal = px(75, 50);
+        assert!(
+            (cardinal[0] as i32 - 122).abs() <= 4 && (cardinal[2] as i32 - 133).abs() <= 4,
+            "cardinal midpoint should match L1=0.52 (R~122, B~133), got {cardinal:?}"
+        );
+        // Diagonal (75, 75): L1 = 2*(0.25 + 0.25) = 1.0 -> pure blue (whereas L∞ square gave 0.5!).
+        let diagonal = px(75, 75);
+        assert!(
+            diagonal[0] <= 5 && diagonal[2] >= 250,
+            "diagonal (75,75) must reach end stop under L1 diamond metric, got {diagonal:?}"
+        );
+    }
+
+    #[test]
+    fn issue_2637_figma_drop_shadow_spread_preserves_rounded_circle_corners() {
+        let document = serde_json::json!({
+            "schemaVersion": 25,
+            "id": "shadow-spread-2637",
+            "name": "shadow-spread-2637",
+            "pages": [{ "id": "p", "name": "p", "children": ["circle"], "background": "#ffffff" }],
+            "nodes": {
+                "circle": {
+                    "id": "circle",
+                    "kind": "ellipse",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 50.0, 50.0],
+                    "fills": [{ "kind": "solid", "color": "#4477dd", "opacity": 1.0 }],
+                    "effects": [{
+                        "kind": "shadow",
+                        "visible": true,
+                        "x": 0.0,
+                        "y": 0.0,
+                        "radius": 0.0,
+                        "spread": 24.0,
+                        "color": "#000000",
+                        "opacity": 1.0,
+                        "showShadowBehindNode": false
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&document).unwrap();
+        let opts = serde_json::from_value(serde_json::json!({
+            "pageId": "p",
+            "width": 200,
+            "height": 200,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+            "transparent": false,
+            "grid": false,
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        let rgba = engine.render(&opts).unwrap();
+        let px = |x: usize, y: usize| {
+            let i = (y * 200 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Circle center is (100, 100), radius = 50, spread = 24 -> true shadow radius = 74.
+        // Cardinal (168, 100) has distance 68 < 74 -> black shadow.
+        assert_eq!(px(168, 100), [0, 0, 0, 255], "cardinal inside spread radius");
+        // Diagonal (156, 156) has distance sqrt(56^2 + 56^2) ≈ 79.2 > 74 -> pure white!
+        // (Square L∞ dilation put shadow all the way out to (174, 174), painting (156, 156) black.)
+        assert_eq!(
+            px(156, 156),
+            [255, 255, 255, 255],
+            "diagonal outside circular spread radius must stay pure white"
+        );
     }
 }

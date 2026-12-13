@@ -1239,6 +1239,20 @@ mod wasm {
                 .map_err(|error| JsValue::from_str(&error))?;
         Ok(plan.uniforms().flatten().collect())
     }
+    #[wasm_bindgen]
+    pub fn motion_blur_cascade_passes(
+        radius: f64,
+        angle: f64,
+        matrix: Vec<f64>,
+    ) -> Result<Vec<f32>, JsValue> {
+        let matrix: [f64; 6] = matrix
+            .try_into()
+            .map_err(|_| JsValue::from_str("Motion blur requires an affine transform"))?;
+        let plan =
+            crate::spatial_blur::CascadeMotion::new(radius, angle, crate::math::Transform(matrix))
+                .map_err(|error| JsValue::from_str(&error))?;
+        Ok(plan.uniforms().flatten().collect())
+    }
 
     fn sketch_gaussian_plan(
         plan: &str,

@@ -1323,6 +1323,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 if (!kind || n.effects.length >= 16) return
                 if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)) return
                 const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
+                if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
                 if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
                 if (nativeBlurSettings(kind)) added.radius = uiMode === 'figma' ? 4 : 10
                 update(target => {
@@ -1554,12 +1555,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       <input
                         type="checkbox"
                         aria-label={tr('透明区域后显示')}
-                        checked={!fx.shadowKnockout}
-                        onChange={(e) =>
+                        checked={!fx.shadowKnockout && fx.showShadowBehindNode !== false}
+                        onChange={(e) => {
+                          const showBehind = e.target.checked
                           update((n) => {
-                            if (n.effects[i]) n.effects[i].shadowKnockout = !e.target.checked
+                            const target = n.effects[i]
+                            if (!target) return
+                            if (uiMode === 'figma' || target.showShadowBehindNode !== undefined) {
+                              target.showShadowBehindNode = showBehind
+                              delete target.shadowKnockout
+                            } else {
+                              target.shadowKnockout = !showBehind
+                            }
                           }, '修改阴影透背')
-                        }
+                        }}
                       />
                       {tr('透明区域后显示')}
                     </label>

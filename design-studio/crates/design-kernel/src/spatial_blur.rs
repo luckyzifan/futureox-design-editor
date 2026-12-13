@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub const MAX_SIGMA: f64 = 512.;
+pub const MAX_LARGE_SIGMA: f64 = 1e6;
 #[derive(Clone, Copy, Debug)]
 struct Tap {
     x: i32,
@@ -22,7 +23,12 @@ pub struct MotionKernel {
     total: f32,
 }
 
-fn direction(radius: f64, angle: f64, matrix: Transform) -> Result<([f64; 2], f64), String> {
+fn direction_bounded(
+    radius: f64,
+    angle: f64,
+    matrix: Transform,
+    max_sigma: f64,
+) -> Result<([f64; 2], f64), String> {
     if !radius.is_finite()
         || radius < 0.
         || !angle.is_finite()
@@ -41,10 +47,22 @@ fn direction(radius: f64, angle: f64, matrix: Transform) -> Result<([f64; 2], f6
     let x = matrix.0[0] * cos + matrix.0[2] * sin;
     let y = matrix.0[1] * cos + matrix.0[3] * sin;
     let sigma = radius * x.hypot(y);
-    if !sigma.is_finite() || sigma > MAX_SIGMA {
-        return Err("Motion blur sigma exceeds 512 device pixels".into());
+    if !sigma.is_finite() || sigma > max_sigma {
+        return Err(if max_sigma == MAX_SIGMA {
+            "Motion blur sigma exceeds 512 device pixels".into()
+        } else {
+            "Motion blur sigma exceeds supported device pixel limit".into()
+        });
     }
     Ok(([x, y], sigma))
+}
+
+fn direction(radius: f64, angle: f64, matrix: Transform) -> Result<([f64; 2], f64), String> {
+    direction_bounded(radius, angle, matrix, MAX_SIGMA)
+}
+
+pub fn motion_sigma(radius: f64, angle: f64, matrix: Transform) -> Result<f64, String> {
+    direction_bounded(radius, angle, matrix, MAX_LARGE_SIGMA).map(|(_, sigma)| sigma)
 }
 
 fn axis(value: f64) -> (i32, f32) {
@@ -158,7 +176,7 @@ fn sketch_effect<'a>(doc: &Document, node: &'a Node, matrix: Transform) -> Optio
 
 pub(crate) fn sketch_output(doc: &Document, node: &Node, matrix: Transform) -> Option<Rect> {
     let effect = sketch_effect(doc, node, matrix)?;
-    let ([x, y], _) = direction(effect.radius, effect.motion_angle, matrix).ok()?;
+    let ([x, y], _) = direction_bounded(effect.radius, effect.motion_angle, matrix, MAX_LARGE_SIGMA).ok()?;
     let low = matrix.point(Point::new(0., 0.));
     let high = matrix.point(Point::new(node.width, node.height));
     let dx = (3. * effect.radius * x.abs()).ceil();
@@ -181,7 +199,7 @@ pub(crate) fn read_outset(doc: &Document, node: &Node, matrix: Transform, scale:
     let Some(effect) = sketch_effect(doc, node, matrix).filter(|effect| effect.radius >= 0.5) else {
         return outset;
     };
-    let Ok((_, sigma)) = direction(effect.radius, effect.motion_angle, matrix) else {
+    let Ok((_, sigma)) = direction_bounded(effect.radius, effect.motion_angle, matrix, MAX_LARGE_SIGMA) else {
         return outset;
     };
     let (last, _) = terminal_stride(sigma * sigma);
@@ -198,6 +216,7 @@ pub(crate) fn world_read_outset(doc: &Document, node: &Node, matrix: Transform, 
 
 pub(crate) enum MotionFilter {
     Standard(MotionKernel),
+    Cascade(CascadeMotion),
     Sketch(SketchMotion, Rect),
 }
 
@@ -212,14 +231,139 @@ impl MotionFilter {
         if let Some(clip) = analytic.then(|| sketch_output(doc, node, matrix)).flatten() {
             return Ok(Self::Sketch(SketchMotion::new(effect.radius, effect.motion_angle, matrix)?, clip));
         }
+        let sigma = motion_sigma(effect.radius, effect.motion_angle, matrix)?;
+        if sigma > MAX_SIGMA {
+            return CascadeMotion::new(effect.radius, effect.motion_angle, matrix).map(Self::Cascade);
+        }
         MotionKernel::new(effect.radius, effect.motion_angle, matrix).map(Self::Standard)
     }
 
     pub(crate) fn apply(&self, input: &Surface) -> Result<Surface, String> {
         match self {
             Self::Standard(kernel) => kernel.apply(input),
+            Self::Cascade(kernel) => kernel.apply(input),
             Self::Sketch(kernel, clip) => kernel.apply(input, *clip),
         }
+    }
+}
+
+/// Multi-pass dyadic 5-tap directional binomial Gaussian cascade for large
+/// device sigmas (`sigma > 512`), keeping O(log sigma) work, exact variance
+/// `sigma^2`, zero perpendicular blur, and CPU/GPU shader parity via mode 61
+/// (`u(9).w = 3.0`).
+pub struct CascadeMotion {
+    passes: Vec<CascadeMotionPass>,
+}
+
+struct CascadeMotionPass {
+    taps: [Tap; 4],
+    weights: [f32; 3],
+    reach_x: i32,
+    reach_y: i32,
+}
+
+impl CascadeMotion {
+    pub fn new(radius: f64, angle: f64, matrix: Transform) -> Result<Self, String> {
+        let ([x, y], sigma) = direction_bounded(radius, angle, matrix, MAX_LARGE_SIGMA)?;
+        let mut passes = Vec::new();
+        if sigma == 0. {
+            return Ok(Self { passes });
+        }
+        let length = x.hypot(y);
+        let (ux, uy) = (x / length, y / length);
+        let mut push = |stride: f64, center: f64, near: f64, far: f64| {
+            let taps = [-1., 1., -2., 2.].map(|index| {
+                let (dx, fx) = axis(ux * stride * index);
+                let (dy, fy) = axis(uy * stride * index);
+                Tap { x: dx, y: dy, fx, fy, weight: 0. }
+            });
+            passes.push(CascadeMotionPass {
+                taps,
+                weights: [center as f32, near as f32, far as f32],
+                reach_x: (2. * stride * ux.abs()).ceil() as i32 + 1,
+                reach_y: (2. * stride * uy.abs()).ceil() as i32 + 1,
+            });
+        };
+        let target = sigma * sigma;
+        let mut stride = 1.;
+        let mut variance = 0.;
+        while target > variance + stride * stride {
+            push(stride, 0.375, 0.25, 0.0625);
+            variance += stride * stride;
+            stride *= 2.;
+        }
+        let r = ((target - variance) / (stride * stride)).clamp(0., 1.);
+        if r > 1e-12 {
+            let near = ((1. + 8. * r).sqrt() - 1.) / 8.;
+            let far = near * near;
+            let center = 1. - 2. * near - 2. * far;
+            push(stride, center, near, far);
+        }
+        Ok(Self { passes })
+    }
+
+    pub fn uniforms(&self) -> impl Iterator<Item = [f32; 20]> + '_ {
+        self.passes.iter().map(|pass| {
+            let [center, near, far] = pass.weights;
+            let mut values = [0.; 20];
+            values[..4].copy_from_slice(&[center, near, far, 3.]);
+            for (target, tap) in values[4..].chunks_exact_mut(4).zip(&pass.taps) {
+                target.copy_from_slice(&[tap.x as f32, tap.y as f32, tap.fx, tap.fy]);
+            }
+            values
+        })
+    }
+
+    pub fn apply(&self, input: &Surface) -> Result<Surface, String> {
+        if self.passes.is_empty() || input.rect.empty() {
+            return input.try_clone();
+        }
+        let rect = input.rect;
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        for y in rect.y..rect.bottom() {
+            let row_start = rect.index(rect.x, y).unwrap();
+            let row = &input.pixels[row_start..row_start + rect.w as usize];
+            for (dx, px) in row.iter().enumerate() {
+                if px.0 != [0., 0., 0., 0.] {
+                    let x = rect.x + dx as i32;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        if min_x > max_x {
+            return input.try_clone();
+        }
+        let mut current = None;
+        for pass in &self.passes {
+            let source = current.as_ref().unwrap_or(input);
+            let mut output = source.new_like(rect)?;
+            min_x = (min_x - pass.reach_x).max(rect.x);
+            max_x = (max_x + pass.reach_x).min(rect.right() - 1);
+            min_y = (min_y - pass.reach_y).max(rect.y);
+            max_y = (max_y + pass.reach_y).min(rect.bottom() - 1);
+            let [center, near, far] = pass.weights;
+            for y in min_y..=max_y {
+                crate::render_cancellation::checkpoint()?;
+                for x in min_x..=max_x {
+                    let base = source.at(x, y);
+                    let [left, right, far_left, far_right] =
+                        pass.taps.map(|tap| sample(source, x, y, tap));
+                    let channels = std::array::from_fn(|c| {
+                        (base.0[c] * center + (left.0[c] + right.0[c]) * near)
+                            + (far_left.0[c] + far_right.0[c]) * far
+                    });
+                    output.pixels[rect.index(x, y).expect("motion pixel")] = Pixel(channels);
+                }
+            }
+            current = Some(output);
+        }
+        current.map_or_else(|| input.try_clone(), Ok)
     }
 }
 
@@ -245,7 +389,7 @@ fn terminal_stride(target: f64) -> (f64, f64) {
 
 impl SketchMotion {
     pub fn new(radius: f64, angle: f64, matrix: Transform) -> Result<Self, String> {
-        let ([x, y], sigma) = direction(radius, angle, matrix)?;
+        let ([x, y], sigma) = direction_bounded(radius, angle, matrix, MAX_LARGE_SIGMA)?;
         let mut passes = Vec::new();
         if radius < 0.5 || sigma == 0. {
             return Ok(Self { passes });
@@ -372,5 +516,63 @@ mod tests {
         assert!(a.at(0, 0).0[1] < 0.);
         assert_eq!(a.at(8, 0), Pixel::default());
         assert!((a.pixels.iter().map(|p| p.0[3]).sum::<f32>() - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn issue_2637_motion_blur_succeeds_above_512_device_pixels_without_perpendicular_bleed() {
+        let mut input = Surface::new(Rect::new(0, 0, 128, 32)).unwrap();
+        for x in 56..72 {
+            input.pixels[input.rect.index(x, 16).unwrap()] = Pixel([1., 0., 0., 1.]);
+        }
+        let cascade = CascadeMotion::new(260., 0., Transform([2., 0., 0., 2., 0., 0.]))
+            .expect("sigma=520 (>512) must build CascadeMotion");
+        assert!(cascade.passes.len() >= 10);
+        let out = cascade.apply(&input).expect("cascade apply must succeed");
+        // Smoothly smeared horizontally along y=16, strictly zero on adjacent rows y=15,17.
+        assert!(out.at(10, 16).0[3] > 0.0 && out.at(118, 16).0[3] > 0.0);
+        assert_eq!(out.at(64, 15).0[3], 0.0, "zero perpendicular bleed above");
+        assert_eq!(out.at(64, 17).0[3], 0.0, "zero perpendicular bleed below");
+
+        // Full Engine::render at radius=1000, zoom=2 (sigma=2000) must also succeed.
+        let doc_json = serde_json::json!({
+            "schemaVersion": 25,
+            "id": "motion-large-2637",
+            "name": "motion-large-2637",
+            "pages": [{ "id": "p", "name": "p", "children": ["r"], "background": "#ffffff" }],
+            "nodes": {
+                "r": {
+                    "id": "r",
+                    "kind": "rectangle",
+                    "width": 40.0,
+                    "height": 20.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 40.0, 20.0],
+                    "fills": [{ "kind": "solid", "color": "#ff0000", "opacity": 1.0 }],
+                    "effects": [{
+                        "kind": "motion-blur",
+                        "visible": true,
+                        "color": "#000000",
+                        "radius": 1000.0,
+                        "motionAngle": 0.0
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc_json).unwrap();
+        let opts: crate::RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": "p",
+            "width": 200,
+            "height": 120,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 2.0 },
+            "transparent": false,
+            "grid": false,
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        let rgba = engine
+            .render(&opts)
+            .expect("Engine::render must not fail for motion blur sigma=2000");
+        assert_eq!(rgba.len(), 200 * 120 * 4);
     }
 }

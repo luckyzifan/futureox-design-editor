@@ -330,9 +330,18 @@ pub(crate) fn glass_pixel(
     let light_start = 0.35 * (1. - m.splay.clamp(0., 1.));
     let spec = smoothstep_f32(light_start, 1., -alignment) + 0.6 * smoothstep_f32(light_start, 1., alignment);
     let light_amt = m.light * (edge * spec + alignment * broad * broad * 0.05);
+    let lift = light_amt.clamp(0., 1.);
+    let alpha_lift = if lift > 0. && p.0[3] < 1. {
+        (1. - p.0[3]) * lift
+    } else {
+        0.
+    };
     p.0[0] += light_amt;
     p.0[1] += light_amt;
     p.0[2] += light_amt;
+    if alpha_lift > 0. {
+        p.0[3] = (p.0[3] + alpha_lift).min(1.);
+    }
     p
 }
 pub fn texture(

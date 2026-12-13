@@ -508,8 +508,17 @@ fn disperse(
 
 #[inline]
 fn illuminate(mut pixel: Pixel, light: f32) -> Pixel {
+    let lift = light.clamp(0., 1.);
+    let alpha_lift = if lift > 0. && pixel.0[3] < 1. {
+        (1. - pixel.0[3]) * lift
+    } else {
+        0.
+    };
     for channel in &mut pixel.0[..3] {
         *channel += light;
+    }
+    if alpha_lift > 0. {
+        pixel.0[3] = (pixel.0[3] + alpha_lift).min(1.);
     }
     pixel
 }
@@ -1096,5 +1105,70 @@ mod spectral_tests {
                 [expected, expected, expected, 1_f32.to_bits()]
             );
         }
+    }
+
+    #[test]
+    fn issue_2638_liquid_glass_transparent_png_preserves_specular_highlights() {
+        // Specular highlight on fully transparent pixel must lift alpha while keeping
+        // fully opaque pixels bit-identical.
+        let on_transparent = super::illuminate(Pixel([0., 0., 0., 0.]), 0.5);
+        assert!(
+            on_transparent.0[3] > 0.49 && on_transparent.0[0] > 0.49,
+            "transparent pixel specular highlight must lift alpha: {on_transparent:?}"
+        );
+        let on_opaque = super::illuminate(Pixel([0.2, 0.3, 0.4, 1.0]), 0.5);
+        assert_eq!(on_opaque.0[3], 1.0);
+
+        let doc_json = serde_json::json!({
+            "schemaVersion": 25,
+            "id": "glass-transparent-2638",
+            "name": "glass-transparent-2638",
+            "pages": [{ "id": "p", "name": "p", "children": ["g"], "background": "#ffffff" }],
+            "nodes": {
+                "g": {
+                    "id": "g",
+                    "kind": "rectangle",
+                    "width": 120.0,
+                    "height": 120.0,
+                    "radii": [24.0, 24.0, 24.0, 24.0],
+                    "transform": [1.0, 0.0, 0.0, 1.0, 20.0, 20.0],
+                    "fills": [{ "kind": "solid", "color": "#ffffff", "opacity": 1.0, "visible": false }],
+                    "effects": [{
+                        "kind": "glass",
+                        "visible": true,
+                        "color": "#ffffff",
+                        "radius": 4.0,
+                        "glass": {
+                            "depth": 20.0,
+                            "refraction": 0.8,
+                            "dispersion": 0.2,
+                            "lightAngle": 45.0,
+                            "lightIntensity": 0.9,
+                            "bevelSize": 16.0
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc_json).unwrap();
+        let opts: crate::RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": "p",
+            "width": 160,
+            "height": 160,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+            "transparent": true,
+            "grid": false,
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        let png = engine.render_png(&opts).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().into_rgba8();
+        let nonzero_alpha_pixels = decoded.pixels().filter(|p| p.0[3] > 0).count();
+        assert!(
+            nonzero_alpha_pixels > 50,
+            "transparent PNG liquid glass must preserve bevel specular highlights, got {nonzero_alpha_pixels} visible pixels"
+        );
     }
 }

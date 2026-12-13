@@ -1183,6 +1183,8 @@ impl<'a> FigExporter<'a> {
                 m.insert("spread".into(), json!(e.spread));
                 if let Some(behind) = e.show_shadow_behind_node {
                     m.insert("showShadowBehindNode".into(), json!(behind));
+                } else if e.kind == "shadow" && e.shadow_knockout {
+                    m.insert("showShadowBehindNode".into(), json!(false));
                 }
             }
             "blur" | "gaussian-blur" => {

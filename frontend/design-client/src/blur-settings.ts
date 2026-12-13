@@ -64,11 +64,13 @@ export function setProgressiveMode(effect: Effect, progressive: boolean, width: 
 export function setProgressiveRadius(effect: Effect, endpoint: 'startCount' | 'endCount', radius: number) {
   const ramp = effect.gradientBlur
   if (!ramp) return
-  const start = endpoint === 'startCount' ? radius : ramp.startCount * effect.radius
-  const end = endpoint === 'endCount' ? radius : ramp.endCount * effect.radius
-  // Keep the existing sampling scale whenever the authored pair still fits
-  // the strength field. Larger radii retain their support by rescaling both.
-  const base = Math.max(effect.radius || 1, start / 64, end / 64)
+  const start = Math.max(0, endpoint === 'startCount' ? radius : ramp.startCount * effect.radius)
+  const end = Math.max(0, endpoint === 'endCount' ? radius : ramp.endCount * effect.radius)
+  // Recompute the sampling base from the active pair so lowering a large
+  // progressive radius (e.g. 1000 -> 15px) shrinks `effect.radius` back down
+  // instead of stranding `endCount < 1` in the sharp plateau.
+  const preserved = effect.radius > 0 && effect.radius < 1 ? effect.radius : 1
+  const base = Math.max(preserved, start / 64, end / 64)
   effect.radius = base
   ramp.startCount = Math.min(start / base, 64)
   ramp.endCount = Math.min(end / base, 64)
