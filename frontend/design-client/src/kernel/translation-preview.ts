@@ -14,7 +14,7 @@ const hasReferences = (
   !!(node.component || node.componentSet || node.componentKey ||
     (node.instance && (!allowTopLevelInstance || Object.keys(node.instance.slotContents || {}).length > 0)) ||
     node.instanceOrigin || (booleanGeometry && node.booleanOperation) ||
-    node.repeat || node.textPath ||
+    node.connector || node.repeat || node.textPath ||
     !hasInertSettledReferences(doc, node, undefined, false, inheritedModes))
 
 const anchors: readonly ConstraintAnchor[] = ['start', 'center', 'end', 'stretch', 'scale']

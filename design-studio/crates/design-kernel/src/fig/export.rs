@@ -3913,6 +3913,21 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             node.id
         )));
     }
+    if doc.nodes.values().any(|n| n.connector.is_some()) {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable connector".into(),
+        ));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.board.is_some()) {
+        let kind = node
+            .board
+            .as_ref()
+            .map(|b| b.kind.as_str())
+            .unwrap_or("board");
+        return Err(Error::Unsupported(format!(
+            "FIG export cannot preserve whiteboard {kind} content"
+        )));
+    }
 
     let mut exporter = FigExporter::new(doc);
     exporter.prepare_styles()?;

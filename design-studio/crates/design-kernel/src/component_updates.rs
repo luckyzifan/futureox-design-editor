@@ -15,8 +15,9 @@ fn ancestors(id:&str,parents:&BTreeMap<String,String>)->Vec<String>{let mut out=
 fn connector_targets_transformed_subtree(doc:&Document,patched:&BTreeSet<&str>,parents:&BTreeMap<String,String>)->bool{
     if patched.is_empty(){return false}
     doc.nodes.values().any(|node|node.connector.as_ref().is_some_and(|connector|{
-        [connector.from.node_id.as_deref(),connector.to.node_id.as_deref()].into_iter().flatten()
-            .any(|target|endpoint_in_transformed_subtree(target,patched,parents))
+        endpoint_in_transformed_subtree(&node.id,patched,parents)
+            || [connector.from.node_id.as_deref(),connector.to.node_id.as_deref()].into_iter().flatten()
+                .any(|target|endpoint_in_transformed_subtree(target,patched,parents))
     }))
 }
 fn endpoint_in_transformed_subtree(start:&str,patched:&BTreeSet<&str>,parents:&BTreeMap<String,String>)->bool{

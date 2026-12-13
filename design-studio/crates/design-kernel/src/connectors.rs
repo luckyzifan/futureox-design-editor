@@ -52,6 +52,25 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     }
     Ok(())
 }
+fn exit_horizontal(e: &Endpoint, transforms: &BTreeMap<String, Transform>) -> bool {
+    let Some(p) = e.anchor else {
+        return true;
+    };
+    let local_horizontal = p.x == 0. || p.x == 1.;
+    let Some(m) = e.node_id.as_ref().and_then(|id| transforms.get(id)) else {
+        return local_horizontal;
+    };
+    // Compute the world-space outward normal perpendicular to the anchored edge:
+    // local left/right edges have tangent (c, d) -> normal (d, -c);
+    // local top/bottom edges have tangent (a, b) -> normal (-b, a).
+    let [a, b, c, d, _, _] = m.0;
+    let (nx, ny) = if local_horizontal { (d, -c) } else { (-b, a) };
+    if nx.hypot(ny) <= 1e-12 {
+        return local_horizontal;
+    }
+    nx.abs() >= ny.abs()
+}
+
 pub fn resolve(doc: &mut Document) -> Result<(), String> {
     if !doc.nodes.values().any(|n| n.connector.is_some()) {
         return Ok(());
@@ -116,7 +135,7 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
         let b = endpoint(&c.to);
         let mut points = vec![a];
         if c.style == "elbow" {
-            let horizontal = |e: &Endpoint| e.anchor.is_none_or(|p| p.x == 0. || p.x == 1.);
+            let horizontal = |e: &Endpoint| exit_horizontal(e, &transforms);
             match (horizontal(&c.from), horizontal(&c.to)) {
                 (true, true) => {
                     let x = (a.x + b.x) / 2.;
@@ -232,7 +251,7 @@ mod tests {
             let parent = parents.get(&id).map(|p| transforms[p]).unwrap_or_default();
             let mut points = vec![a];
             if c.style == "elbow" {
-                let horizontal = |e: &Endpoint| e.anchor.is_none_or(|p| p.x == 0. || p.x == 1.);
+                let horizontal = |e: &Endpoint| exit_horizontal(e, &transforms);
                 match (horizontal(&c.from), horizontal(&c.to)) {
                     (true, true) => {
                         let x = (a.x + b.x) / 2.;
@@ -362,5 +381,55 @@ mod tests {
             let c = doc.nodes[id].connector.as_ref().unwrap();
             assert!(c.from.point.finite() && c.to.point.finite(), "{id}");
         }
+    }
+
+    #[test]
+    fn rotated_target_elbow_exits_along_world_normal() {
+        use serde_json::json;
+        // 90-degree clockwise rotated box: local right edge anchor (1, 0.5)
+        // faces downward in world space (0, +1), so the elbow must exit vertically!
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 10,
+            "id": "d",
+            "name": "rotated-elbow",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["rot", "target", "link"]}],
+            "nodes": {
+                "rot": {
+                    "id": "rot",
+                    "kind": "rectangle",
+                    "width": 100.0,
+                    "height": 40.0,
+                    "transform": [0.0, 1.0, -1.0, 0.0, 100.0, 0.0]
+                },
+                "target": {
+                    "id": "target",
+                    "kind": "rectangle",
+                    "width": 60.0,
+                    "height": 40.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 200.0, 180.0]
+                },
+                "link": {
+                    "id": "link",
+                    "kind": "vector",
+                    "width": 1.0,
+                    "height": 1.0,
+                    "connector": {
+                        "from": {"point": {"x": 80.0, "y": 100.0}, "nodeId": "rot", "anchor": {"x": 1.0, "y": 0.5}},
+                        "to": {"point": {"x": 200.0, "y": 200.0}, "nodeId": "target", "anchor": {"x": 0.0, "y": 0.5}},
+                        "style": "elbow"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        resolve(&mut doc).unwrap();
+        let link = &doc.nodes["link"];
+        let verts = &link.network.as_ref().unwrap().vertices;
+        assert!(verts.len() >= 3, "expected orthogonal bend: {verts:?}");
+        // First segment leaves `rot` vertically (same x, different y).
+        assert!(
+            (verts[0].x - verts[1].x).abs() < 1e-6 && (verts[1].y - verts[0].y).abs() > 1.0,
+            "90-deg rotated anchor (1, 0.5) must exit vertically: {verts:?}"
+        );
     }
 }

@@ -1,7 +1,7 @@
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { lockedSelectionIds } from './canvas-menu-model'
-import { applySketchSmartLayoutDirection, readSketchSmartLayoutDirection, supportsSketchSmartLayout, type SketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
+import { applySketchSmartLayoutDirection, readSketchSmartLayoutDirection, readSketchSmartLayoutLimits, supportsSketchSmartLayout, type SketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
 
 const directions = {
   'sketch-smart-none': 'none', 'sketch-smart-ttb': 'ttb', 'sketch-smart-v-center': 'v-center',
@@ -22,9 +22,22 @@ function smartLayoutLayers(editor: Editor) {
   })) return ids
 }
 
-function setDirection(editor: Editor, ids: string[], direction: SketchSmartLayoutDirection) {
+function setDirection(
+  editor: Editor,
+  ids: string[],
+  direction: SketchSmartLayoutDirection,
+  limits?: { minSize?: number; maxSize?: number },
+) {
   editor.update(ids, (target, doc) => {
-    if (readSketchSmartLayoutDirection(doc, target) !== direction) applySketchSmartLayoutDirection(doc, target, direction)
+    const currentDirection = readSketchSmartLayoutDirection(doc, target)
+    const currentLimits = readSketchSmartLayoutLimits(doc, target)
+    const limitsChanged = limits !== undefined && (
+      (limits.minSize !== undefined && limits.minSize !== currentLimits.minSize) ||
+      (limits.maxSize !== undefined && limits.maxSize !== currentLimits.maxSize)
+    )
+    if (currentDirection !== direction || limitsChanged) {
+      applySketchSmartLayoutDirection(doc, target, direction, limits)
+    }
   }, '修改智能布局')
 }
 
@@ -35,8 +48,10 @@ export function editSmartLayout(editor: Editor, command: SmartLayoutCommand) {
 
 export type SmartLayoutChoice = {
   initial: SketchSmartLayoutDirection
+  initialMinSize?: number
+  initialMaxSize?: number
   isCurrent(): boolean
-  apply(direction: SketchSmartLayoutDirection): void
+  apply(direction: SketchSmartLayoutDirection, limits?: { minSize?: number; maxSize?: number }): void
 }
 
 const choosers = new WeakMap<Editor, (choice: SmartLayoutChoice) => void>()
@@ -53,6 +68,12 @@ export function chooseSmartLayout(editor: Editor) {
     editor.sessionGeneration === session && editor.state.selection.length === selection.length &&
     editor.state.selection.every((id, index) => id === selection[index]) && !editor.state.busy && !editor.interactionActive &&
     interfacePreference.getSnapshot().uiMode === 'sketch'
-  open({ initial: readSketchSmartLayoutDirection(doc, doc.nodes[ids[0]]), isCurrent,
-    apply(direction) { if (isCurrent()) setDirection(editor, ids, direction) } })
+  const limits = readSketchSmartLayoutLimits(doc, doc.nodes[ids[0]])
+  open({
+    initial: readSketchSmartLayoutDirection(doc, doc.nodes[ids[0]]),
+    initialMinSize: limits.minSize,
+    initialMaxSize: limits.maxSize,
+    isCurrent,
+    apply(direction, nextLimits) { if (isCurrent()) setDirection(editor, ids, direction, nextLimits) },
+  })
 }

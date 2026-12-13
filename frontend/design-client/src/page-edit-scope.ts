@@ -42,6 +42,7 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
     if (!knownParents) for (const child of n.children) parents.set(child, n.id)
     if (!hasPoseDisqualifiers && nodeHasPoseDisqualifier(n)) hasPoseDisqualifiers = true
     if (n.connector) {
+      connectorTargets.add(n.id)
       for (const endpoint of [n.connector.from.nodeId, n.connector.to.nodeId]) if (endpoint) {
         externalRefs.add(endpoint)
         connectorTargets.add(endpoint)
@@ -147,13 +148,18 @@ function changedNodeFields(old: DesignNode, next: DesignNode): Set<string> | und
 }
 
 /** Imported Sketch Smart Layout groups reflow in the Rust kernel even though
- * `node.layout` stays null; the derived receipt lives in Sketch metadata. */
+ * `node.layout` stays null; the derived receipt lives in Sketch metadata,
+ * or on the symbol master / template origin for symbol instances. */
 export function hasSketchSmartLayout(doc: DesignDocument, n: DesignNode): boolean {
   const key = 'sketchSmartLayout'
-  if (typeof n.bindings?.[key] === 'string') return true
   const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
-  return typeof metadata?.[n.id]?.bindings?.[key] === 'string'
+  const direct = (id: string | undefined) => {
+    if (!id) return false
+    const target = doc.nodes[id]
+    return typeof target?.bindings?.[key] === 'string' || typeof metadata?.[id]?.bindings?.[key] === 'string'
+  }
+  return direct(n.id) || direct(n.instance?.componentId) || direct(n.instanceOrigin?.source)
 }
 
 function needsLayout(doc: DesignDocument, n: DesignNode): boolean {

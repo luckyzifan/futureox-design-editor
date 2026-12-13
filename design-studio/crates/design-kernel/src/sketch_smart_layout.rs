@@ -48,6 +48,10 @@ pub(crate) struct SmartLayoutModel {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArchivedChild {
+    /// Stable layer ID (`do_objectID` / authored node ID). Older receipts omit
+    /// this and fall back to positional matching only when roster length matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub visible: bool,
     pub main: f64,
     pub size: f64,
@@ -66,9 +70,7 @@ fn number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|value| value.is_finite())
 }
 
-/// `import_sketch_report` moves `sketch*` bindings into document metadata;
-/// a plain `.fd` save keeps them on the node. Read both locations.
-fn raw_model<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
+fn raw_model_on_id<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
     let node = doc.nodes.get(id)?;
     node.bindings
         .get(MODEL_BINDING)
@@ -85,16 +87,45 @@ fn raw_model<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
         })
 }
 
+/// `import_sketch_report` moves `sketch*` bindings into document metadata;
+/// a plain `.fd` save keeps them on the node. Symbol instances inherit their
+/// master's Smart Layout when they do not override it, and nested Smart Layout
+/// groups materialized inside an instance resolve through `instance_origin`.
+fn raw_model<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
+    if let Some(raw) = raw_model_on_id(doc, id) {
+        return Some(raw);
+    }
+    let node = doc.nodes.get(id)?;
+    if let Some(instance) = node.instance.as_deref()
+        && let Some(raw) = raw_model_on_id(doc, &instance.component_id)
+    {
+        return Some(raw);
+    }
+    if let Some(origin) = node.instance_origin.as_deref()
+        && let Some(raw) = raw_model_on_id(doc, &origin.source)
+    {
+        return Some(raw);
+    }
+    None
+}
+
+fn child_stable_id(child: &Node) -> &str {
+    child
+        .instance_origin
+        .as_deref()
+        .map(|origin| origin.source.as_str())
+        .unwrap_or(child.id.as_str())
+}
+
 fn model(doc: &Document, id: &str) -> Option<SmartLayoutModel> {
     serde_json::from_str(raw_model(doc, id)?).ok()
 }
 
 /// True only when `reflow` can actually own this node. Callers use it to keep
 /// legacy child resize masks from fighting the one-axis reflow; a rotated,
-/// instance, Graphic or explicitly stacked group keeps its normal solver.
+/// Graphic or explicitly stacked group keeps its normal solver.
 pub(crate) fn has_model(doc: &Document, node: &Node) -> bool {
     if node.graphic
-        || node.instance_origin.is_some()
         || node
             .layout
             .as_ref()
@@ -148,6 +179,10 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
                 .to_owned()
         });
         baseline.push(ArchivedChild {
+            id: child
+                .get("do_objectID")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             visible: child.get("isVisible").and_then(Value::as_bool).unwrap_or(true),
             main,
             size,
@@ -243,35 +278,135 @@ fn is_background(baseline: &[ArchivedChild], index: usize, axis: usize, declared
 fn flow_plan(model: &SmartLayoutModel, axis: usize) -> FlowPlan {
     let declared = model.axis as usize;
     let authored = if axis == declared { model.group_size } else { model.cross_extent };
-    let mut flow: Vec<usize> = model.baseline.iter().enumerate()
+    let visible_indices: Vec<usize> = model
+        .baseline
+        .iter()
+        .enumerate()
         .filter_map(|(index, child)| child.visible.then_some(index))
         .collect();
     // A background must be strictly longer than every other visible sibling.
-    // Only the longest can qualify. The original extent/epsilon check still
-    // rejects ties, partial overlaps and the single-child case.
+    // Only the longest visible sibling can qualify. The original extent/epsilon
+    // check still rejects ties, partial overlaps and the single-child case.
     let length = |index: usize| archived_span(&model.baseline[index], axis, declared).1;
-    let background = flow.iter().copied()
+    let background = visible_indices
+        .iter()
+        .copied()
         .max_by(|&a, &b| length(a).total_cmp(&length(b)))
         .filter(|&index| is_background(&model.baseline, index, axis, declared));
-    if let Some(background) = background {
-        flow.retain(|&index| index != background);
-    }
+
+    let mut visible_flow: Vec<usize> = visible_indices
+        .into_iter()
+        .filter(|&index| Some(index) != background)
+        .collect();
+    visible_flow.sort_by(|&left, &right| {
+        let (left_at, _) = archived_span(&model.baseline[left], axis, declared);
+        let (right_at, _) = archived_span(&model.baseline[right], axis, declared);
+        left_at.total_cmp(&right_at).then(left.cmp(&right))
+    });
+    let visible_gaps: Vec<f64> = visible_flow
+        .windows(2)
+        .map(|pair| {
+            let (previous, previous_size) = archived_span(&model.baseline[pair[0]], axis, declared);
+            let (next, _) = archived_span(&model.baseline[pair[1]], axis, declared);
+            next - (previous + previous_size)
+        })
+        .collect();
+    let visible_leading = visible_flow
+        .first()
+        .map(|&index| archived_span(&model.baseline[index], axis, declared).0)
+        .unwrap_or(0.);
+    let visible_trailing = visible_flow
+        .last()
+        .map(|&index| {
+            let (at, size) = archived_span(&model.baseline[index], axis, declared);
+            authored - (at + size)
+        })
+        .unwrap_or(0.);
+    let default_visible_gap = visible_gaps
+        .iter()
+        .copied()
+        .find(|g| *g >= -FLOW_EPS)
+        .map(|g| g.max(0.))
+        .unwrap_or(0.);
+
+    // Retain initially-hidden non-background layers in `flow` so unhiding them
+    // later expands siblings cleanly instead of overlapping visible layers.
+    let mut flow: Vec<usize> = (0..model.baseline.len())
+        .filter(|&index| Some(index) != background)
+        .collect();
     flow.sort_by(|&left, &right| {
         let (left_at, _) = archived_span(&model.baseline[left], axis, declared);
         let (right_at, _) = archived_span(&model.baseline[right], axis, declared);
         left_at.total_cmp(&right_at).then(left.cmp(&right))
     });
-    let gaps: Vec<f64> = flow.windows(2).map(|pair| {
-        let (previous, previous_size) = archived_span(&model.baseline[pair[0]], axis, declared);
-        let (next, _) = archived_span(&model.baseline[pair[1]], axis, declared);
-        next - (previous + previous_size)
-    }).collect();
-    let leading = flow.first().map(|&index| archived_span(&model.baseline[index], axis, declared).0).unwrap_or(0.);
-    let trailing = flow.last().map(|&index| {
-        let (at, size) = archived_span(&model.baseline[index], axis, declared);
-        authored - (at + size)
-    }).unwrap_or(0.);
-    let gap = gaps.first().copied().unwrap_or(0.);
+    let gaps: Vec<f64> = flow
+        .windows(2)
+        .map(|pair| {
+            let prev_child = &model.baseline[pair[0]];
+            let next_child = &model.baseline[pair[1]];
+            let (previous, previous_size) = archived_span(prev_child, axis, declared);
+            let (next, _) = archived_span(next_child, axis, declared);
+            let raw = next - (previous + previous_size);
+            if prev_child.visible && next_child.visible {
+                raw
+            } else if raw >= -FLOW_EPS {
+                raw.max(0.)
+            } else {
+                default_visible_gap
+            }
+        })
+        .collect();
+    let leading = flow
+        .first()
+        .map(|&index| {
+            let child = &model.baseline[index];
+            let (at, size) = archived_span(child, axis, declared);
+            if child.visible || visible_flow.is_empty() {
+                at
+            } else {
+                let first_raw_gap = flow
+                    .get(1)
+                    .map(|&next| archived_span(&model.baseline[next], axis, declared).0 - (at + size))
+                    .unwrap_or(0.);
+                if at >= -FLOW_EPS && first_raw_gap >= -FLOW_EPS {
+                    at
+                } else {
+                    visible_leading
+                }
+            }
+        })
+        .unwrap_or(0.);
+    let trailing = flow
+        .last()
+        .map(|&index| {
+            let child = &model.baseline[index];
+            let (at, size) = archived_span(child, axis, declared);
+            let raw_trailing = authored - (at + size);
+            if child.visible || visible_flow.is_empty() {
+                raw_trailing
+            } else {
+                let last_raw_gap = flow
+                    .len()
+                    .checked_sub(2)
+                    .map(|prev_i| {
+                        let (prev_at, prev_size) =
+                            archived_span(&model.baseline[flow[prev_i]], axis, declared);
+                        at - (prev_at + prev_size)
+                    })
+                    .unwrap_or(0.);
+                if raw_trailing >= -FLOW_EPS && last_raw_gap >= -FLOW_EPS {
+                    raw_trailing
+                } else {
+                    visible_trailing
+                }
+            }
+        })
+        .unwrap_or(0.);
+    let gap = visible_gaps
+        .first()
+        .copied()
+        .or_else(|| gaps.first().copied())
+        .unwrap_or(0.);
     FlowPlan { axis, gap, leading, trailing, authored, flow, background, gaps }
 }
 
@@ -281,23 +416,46 @@ fn spread_along(model: &SmartLayoutModel, plan: &FlowPlan) -> bool {
     let mut end = f64::MIN;
     let mut largest = 0.0_f64;
     for &index in &plan.flow {
+        if !model.baseline[index].visible {
+            continue;
+        }
         let (at, size) = archived_span(&model.baseline[index], plan.axis, declared);
         start = start.min(at);
         end = end.max(at + size);
         largest = largest.max(size);
     }
-    end - start > largest + FLOW_EPS
+    end > start && end - start > largest + FLOW_EPS
+}
+
+fn visible_gaps_for(model: &SmartLayoutModel, plan: &FlowPlan) -> Vec<f64> {
+    let declared = model.axis as usize;
+    let visible: Vec<usize> = plan
+        .flow
+        .iter()
+        .copied()
+        .filter(|&index| model.baseline[index].visible)
+        .collect();
+    visible
+        .windows(2)
+        .map(|pair| {
+            let (prev, prev_size) = archived_span(&model.baseline[pair[0]], plan.axis, declared);
+            let (next, _) = archived_span(&model.baseline[pair[1]], plan.axis, declared);
+            next - (prev + prev_size)
+        })
+        .collect()
 }
 
 fn active_plan(model: &SmartLayoutModel) -> FlowPlan {
     let declared = model.axis as usize;
     let main = flow_plan(model, declared);
     let cross_axis = 1 - declared;
-    let overlapped = main.flow.len() >= 2 && main.gaps.iter().all(|gap| *gap < -FLOW_EPS);
+    let main_vis_gaps = visible_gaps_for(model, &main);
+    let overlapped = !main_vis_gaps.is_empty() && main_vis_gaps.iter().all(|gap| *gap < -FLOW_EPS);
     if overlapped && has_cross_measurements(model) {
         let cross = flow_plan(model, cross_axis);
-        let stacked = cross.flow.len() >= 2
-            && cross.gaps.iter().all(|gap| *gap >= -FLOW_EPS)
+        let cross_vis_gaps = visible_gaps_for(model, &cross);
+        let stacked = !cross_vis_gaps.is_empty()
+            && cross_vis_gaps.iter().all(|gap| *gap >= -FLOW_EPS)
             && spread_along(model, &cross);
         if stacked {
             return cross;
@@ -314,36 +472,43 @@ fn gap_after(plan: &FlowPlan, index: usize) -> f64 {
     }
 }
 
-/// Place archived flow items. A hidden item removes itself and keeps only the
-/// larger of the spaces on either side, which is Sketch's rule for excess
-/// spacing. `None` leaves that child's authored frame alone.
+/// Place archived flow items matched by stable child ID (or positional index
+/// for legacy receipts without IDs). A hidden or deleted item removes itself
+/// and keeps only the larger of the spaces on either side, which is Sketch's
+/// rule for excess spacing. `None` leaves that child's authored frame alone.
 fn try_collapsed(
     doc: &Document,
-    child_ids: &[String],
+    baseline_to_child: &[Option<String>],
     plan: &FlowPlan,
     model: &SmartLayoutModel,
 ) -> Option<(Vec<(String, f64)>, f64)> {
     let axis = plan.axis;
-    let mut ids = Vec::with_capacity(plan.flow.len());
+    let mut ids: Vec<Option<String>> = Vec::with_capacity(plan.flow.len());
     let mut visible = Vec::with_capacity(plan.flow.len());
     let mut sizes = Vec::with_capacity(plan.flow.len());
     for &index in &plan.flow {
-        let child_id = child_ids.get(index)?;
+        let Some(child_id) = baseline_to_child.get(index).and_then(|c| c.as_ref()) else {
+            ids.push(None);
+            visible.push(false);
+            sizes.push(0.);
+            continue;
+        };
         let child = doc.nodes.get(child_id)?;
         if child.visible && !identity_rows(child) {
             return None;
         }
-        ids.push(child_id.clone());
+        ids.push(Some(child_id.clone()));
         visible.push(child.visible);
         let archived = &model.baseline[index];
         let sizing = child.sizing_value();
         let hug = if axis == 0 { sizing.width } else { sizing.height } == crate::layout::SizeMode::Hug;
         // The display shaper may measure a different extent from Sketch.
         // A sibling edit keeps an untouched native label's allocated slot.
+        let stable_id = child_stable_id(child);
         let native_slot = if hug && archived.text.as_deref() == Some(child.text.as_str()) {
             doc.design_system.as_ref()
                 .and_then(|system| system.sketch_containers.get("textSourceLayouts"))
-                .and_then(|layouts| layouts.get(child_id))
+                .and_then(|layouts| layouts.get(child_id).or_else(|| layouts.get(stable_id)))
                 .filter(|source| source.get("format").is_none() && source["frame"].is_object()
                     && (sizing.width == crate::layout::SizeMode::Hug || source["width"].as_f64() == Some(child.width))
                     && (sizing.height == crate::layout::SizeMode::Hug || source["height"].as_f64() == Some(child.height))
@@ -356,7 +521,11 @@ fn try_collapsed(
         sizes.push(native_slot.unwrap_or_else(|| main_size(child, axis)));
     }
     let (positions, target) = collapsed_positions(plan, &visible, &sizes);
-    let placements = ids.into_iter().zip(positions).filter_map(|(id, at)| at.map(|at| (id, at))).collect();
+    let placements = ids
+        .into_iter()
+        .zip(positions)
+        .filter_map(|(id, at)| Some((id?, at?)))
+        .collect();
     Some((placements, target))
 }
 
@@ -393,7 +562,7 @@ fn collapsed_positions(plan: &FlowPlan, visible: &[bool], sizes: &[f64]) -> (Vec
 /// untouched, including groups whose authored spacing is not uniform.
 pub(crate) fn reflow(doc: &mut Document, id: &str) {
     let Some(node) = doc.nodes.get(id) else { return };
-    if node.graphic || node.instance_origin.is_some() {
+    if node.graphic {
         return;
     }
     if node.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None) {
@@ -413,43 +582,75 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     }
     let extent = main_size(node, axis);
     let origin = main_position(node, axis);
+    let child_ids = node.children.clone();
+    let has_ids = model.baseline.iter().any(|child| child.id.is_some());
+    let mut baseline_to_child: Vec<Option<String>> = vec![None; model.baseline.len()];
+    let mut matched_child_ids = std::collections::HashSet::with_capacity(child_ids.len());
+    if has_ids {
+        for child_id in &child_ids {
+            let Some(child) = doc.nodes.get(child_id) else {
+                continue;
+            };
+            let stable = child_stable_id(child);
+            if let Some(b_idx) = model.baseline.iter().enumerate().position(|(i, archived)| {
+                baseline_to_child[i].is_none() && archived.id.as_deref() == Some(stable)
+            }) {
+                baseline_to_child[b_idx] = Some(child_id.clone());
+                matched_child_ids.insert(child_id.clone());
+            }
+        }
+    } else if child_ids.len() == model.baseline.len() {
+        for (b_idx, child_id) in child_ids.iter().enumerate() {
+            baseline_to_child[b_idx] = Some(child_id.clone());
+            matched_child_ids.insert(child_id.clone());
+        }
+    }
     let archived_at = |child: &ArchivedChild| archived_span(child, axis, declared);
-    let changed = node.children.len() != model.baseline.len()
-        || node
-            .children
-            .iter()
-            .zip(&model.baseline)
-            .any(|(child, archived)| {
-                doc.nodes.get(child).is_none_or(|child| {
-                    if child.visible != archived.visible {
-                        return true;
-                    }
-                    let (at, size) = archived_at(archived);
-                    if let Some(text) = &archived.text {
-                        // Hug text is re-measured during every solve; a box
-                        // change without a string change is not an edit.
-                        let sizing = child.sizing_value();
-                        let auto = sizing.width == crate::layout::SizeMode::Hug
-                            || sizing.height == crate::layout::SizeMode::Hug;
-                        return child.text != *text
-                            || (!auto
-                                && ((main_position(child, axis) - at).abs() > 1e-6
-                                    || (main_size(child, axis) - size).abs() > 1e-6));
-                    }
-                    (main_position(child, axis) - at).abs() > 1e-6
-                        || (main_size(child, axis) - size).abs() > 1e-6
-                })
+    let changed = child_ids.len() != model.baseline.len()
+        || matched_child_ids.len() != model.baseline.len()
+        || model.baseline.iter().enumerate().any(|(b_idx, archived)| {
+            let Some(child_id) = baseline_to_child[b_idx].as_deref() else {
+                return true;
+            };
+            doc.nodes.get(child_id).is_none_or(|child| {
+                if child.visible != archived.visible {
+                    return true;
+                }
+                let (at, size) = archived_at(archived);
+                if let Some(text) = &archived.text {
+                    // Hug text is re-measured during every solve; a box
+                    // change without a string change is not an edit.
+                    let sizing = child.sizing_value();
+                    let auto = sizing.width == crate::layout::SizeMode::Hug
+                        || sizing.height == crate::layout::SizeMode::Hug;
+                    return child.text != *text
+                        || (!auto
+                            && ((main_position(child, axis) - at).abs() > 1e-6
+                                || (main_size(child, axis) - size).abs() > 1e-6));
+                }
+                (main_position(child, axis) - at).abs() > 1e-6
+                    || (main_size(child, axis) - size).abs() > 1e-6
             })
+        })
         || (extent - plan.authored).abs() > 1e-6;
     if !changed {
         return;
     }
-    let child_ids = node.children.clone();
-    // Same roster and no rotated flow child: keep each archived gap and
-    // collapse a hidden child's two neighboring spaces to the larger one.
-    // Added, deleted, or rotated children keep the single inferred gap.
-    let collapsed = (child_ids.len() == model.baseline.len())
-        .then(|| try_collapsed(doc, &child_ids, &plan, &model))
+    let background_child_id = plan
+        .background
+        .and_then(|index| baseline_to_child.get(index).and_then(|id| id.clone()));
+    // Exact roster or ID-tracked deletion-only roster with no rotated flow
+    // children: keep each archived gap and collapse hidden/deleted siblings'
+    // neighboring spaces to the larger one. Added or rotated children keep the
+    // single inferred gap without ever mistaking a shifted sibling for a
+    // deleted background.
+    let can_collapse = if has_ids {
+        matched_child_ids.len() == child_ids.len()
+    } else {
+        child_ids.len() == model.baseline.len()
+    };
+    let collapsed = can_collapse
+        .then(|| try_collapsed(doc, &baseline_to_child, &plan, &model))
         .flatten();
     let (placements, mut target) = if let Some(collapsed) = collapsed {
         collapsed
@@ -458,10 +659,11 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
             .iter()
             .enumerate()
             .filter_map(|(index, id)| {
-                // Archived backgrounds stretch with the group. A child added after
-                // import joins the flow; it has no background classification.
-                if model.baseline.get(index).is_some_and(|child| !child.visible)
-                    || plan.background == Some(index) {
+                // Only the archived background layer matched by stable ID
+                // stretches with the group. Deleted child 0 never reclassifies
+                // another sibling as background, and newly unhidden or added
+                // children participate in the flow.
+                if background_child_id.as_deref() == Some(id.as_str()) {
                     return None;
                 }
                 let child = doc.nodes.get(id)?;
@@ -525,7 +727,7 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         }
     }
     if let Some(index) = plan.background
-        && let Some(child_id) = child_ids.get(index)
+        && let Some(child_id) = background_child_id.as_deref()
         && let Some(archived) = model.baseline.get(index)
         && let Some(child) = doc.nodes.get(child_id)
         && child.visible && identity_rows(child)
@@ -550,6 +752,7 @@ mod tests {
     #[test]
     fn longest_visible_candidate_matches_exhaustive_background_classification() {
         let child = |main, size, cross, cross_size| ArchivedChild {
+            id: None,
             visible: true, main, size, cross, cross_size, text: None,
         };
         let mut model = SmartLayoutModel {
@@ -577,5 +780,192 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn symbol_instance_and_nested_smart_layout_group_reflow_on_overrides() {
+        use serde_json::json;
+        let master_model = serde_json::to_string(&SmartLayoutModel {
+            axis: 0,
+            anchor: 0,
+            min_size: 0.,
+            max_size: 0.,
+            gap: 12.,
+            leading: 16.,
+            trailing: 16.,
+            group_size: 120.,
+            cross_extent: 40.,
+            baseline: vec![
+                ArchivedChild { id: Some("bg".into()), visible: true, main: 0., size: 120., cross: 0., cross_size: 40., text: None },
+                ArchivedChild { id: Some("icon".into()), visible: true, main: 16., size: 16., cross: 12., cross_size: 16., text: None },
+                ArchivedChild { id: Some("lbl".into()), visible: true, main: 44., size: 60., cross: 12., cross_size: 16., text: None },
+            ],
+        })
+        .unwrap();
+        let row_model = serde_json::to_string(&SmartLayoutModel {
+            axis: 0,
+            anchor: 0,
+            min_size: 0.,
+            max_size: 0.,
+            gap: 10.,
+            leading: 10.,
+            trailing: 10.,
+            group_size: 120.,
+            cross_extent: 30.,
+            baseline: vec![
+                ArchivedChild { id: Some("r1".into()), visible: true, main: 10., size: 30., cross: 5., cross_size: 20., text: None },
+                ArchivedChild { id: Some("r2".into()), visible: true, main: 50., size: 60., cross: 5., cross_size: 20., text: None },
+            ],
+        })
+        .unwrap();
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 4,
+            "id": "d",
+            "name": "smart-instance",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["master", "inst", "card_master", "card_inst"]}],
+            "designSystem": {
+                "collections": {},
+                "variables": {},
+                "styles": {},
+                "libraries": {},
+                "sketchContainers": {
+                    "nodeMetadata": {
+                        "master": {"bindings": {"sketchSmartLayout": master_model}},
+                        "row": {"bindings": {"sketchSmartLayout": row_model}}
+                    }
+                }
+            },
+            "nodes": {
+                "master": {"id": "master", "kind": "frame", "width": 120, "height": 40, "component": {"variants": {}, "properties": {}}, "children": ["bg", "icon", "lbl"]},
+                "bg": {"id": "bg", "kind": "rectangle", "width": 120, "height": 40, "transform": [1,0,0,1,0,0]},
+                "icon": {"id": "icon", "kind": "rectangle", "width": 16, "height": 16, "transform": [1,0,0,1,16,12]},
+                "lbl": {"id": "lbl", "kind": "rectangle", "width": 60, "height": 16, "transform": [1,0,0,1,44,12]},
+                "inst": {
+                    "id": "inst", "kind": "frame", "width": 120, "height": 40,
+                    "transform": [1,0,0,1,200,0],
+                    "instance": {"componentId": "master", "overrides": {"icon": {"visible": false}}, "propertyValues": {}}
+                },
+                "card_master": {"id": "card_master", "kind": "frame", "width": 200, "height": 80, "component": {"variants": {}, "properties": {}}, "children": ["row"]},
+                "row": {"id": "row", "kind": "group", "width": 120, "height": 30, "transform": [1,0,0,1,10,10], "children": ["r1", "r2"]},
+                "r1": {"id": "r1", "kind": "rectangle", "width": 30, "height": 20, "transform": [1,0,0,1,10,5]},
+                "r2": {"id": "r2", "kind": "rectangle", "width": 60, "height": 20, "transform": [1,0,0,1,50,5]},
+                "card_inst": {
+                    "id": "card_inst", "kind": "frame", "width": 200, "height": 80,
+                    "transform": [1,0,0,1,200,100],
+                    "instance": {"componentId": "card_master", "overrides": {"r1": {"visible": false}}, "propertyValues": {}}
+                }
+            }
+        }))
+        .unwrap();
+        crate::components::resolve(&mut doc).unwrap();
+        crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+
+        // 1) Symbol Instance reflows from 120 -> 92, bg -> 92, lbl.x -> 16.
+        let inst = &doc.nodes["inst"];
+        assert!((inst.width - 92.).abs() < 1e-6, "inst.width = {}", inst.width);
+        let inst_bg = doc.nodes[&inst.children[0]].width;
+        let inst_lbl_x = doc.nodes[&inst.children[2]].transform.0[4];
+        assert!((inst_bg - 92.).abs() < 1e-6, "bg.width = {inst_bg}");
+        assert!((inst_lbl_x - 16.).abs() < 1e-6, "lbl.x = {inst_lbl_x}");
+
+        // 2) Nested Smart Layout group inside Symbol Instance reflows 120 -> 80, r2.x -> 10.
+        let card_row_id = &doc.nodes["card_inst"].children[0];
+        let card_row = &doc.nodes[card_row_id];
+        assert!((card_row.width - 80.).abs() < 1e-6, "nested row.width = {}", card_row.width);
+        let r2_x = doc.nodes[&card_row.children[1]].transform.0[4];
+        assert!((r2_x - 10.).abs() < 1e-6, "nested r2.x = {r2_x}");
+    }
+
+    #[test]
+    fn unhiding_initially_hidden_layer_expands_group_without_overlap() {
+        use serde_json::json;
+        let smart = serde_json::to_string(&SmartLayoutModel {
+            axis: 0,
+            anchor: 0,
+            min_size: 0.,
+            max_size: 0.,
+            gap: 8.,
+            leading: 16.,
+            trailing: 16.,
+            group_size: 140.,
+            cross_extent: 40.,
+            baseline: vec![
+                ArchivedChild { id: Some("bg".into()), visible: true, main: 0., size: 140., cross: 0., cross_size: 40., text: None },
+                ArchivedChild { id: Some("badge".into()), visible: false, main: 16., size: 20., cross: 10., cross_size: 20., text: None },
+                ArchivedChild { id: Some("txt".into()), visible: true, main: 16., size: 108., cross: 10., cross_size: 20., text: None },
+            ],
+        })
+        .unwrap();
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 4,
+            "id": "d",
+            "name": "hidden-reveal",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["grp"]}],
+            "designSystem": {
+                "collections": {}, "variables": {}, "styles": {}, "libraries": {},
+                "sketchContainers": {"nodeMetadata": {"grp": {"bindings": {"sketchSmartLayout": smart}}}}
+            },
+            "nodes": {
+                "grp": {"id": "grp", "kind": "group", "width": 140, "height": 40, "children": ["bg", "badge", "txt"]},
+                "bg": {"id": "bg", "kind": "rectangle", "width": 140, "height": 40, "transform": [1,0,0,1,0,0]},
+                "badge": {"id": "badge", "kind": "rectangle", "visible": false, "width": 20, "height": 20, "transform": [1,0,0,1,16,10]},
+                "txt": {"id": "txt", "kind": "rectangle", "width": 108, "height": 20, "transform": [1,0,0,1,16,10]}
+            }
+        }))
+        .unwrap();
+        // Pristine state stays untouched.
+        reflow(&mut doc, "grp");
+        assert!((doc.nodes["grp"].width - 140.).abs() < 1e-6);
+
+        // Unhiding Badge expands the group and shifts txt right so there is zero overlap.
+        doc.nodes.get_mut("badge").unwrap().visible = true;
+        reflow(&mut doc, "grp");
+        let badge_end = doc.nodes["badge"].transform.0[4] + doc.nodes["badge"].width;
+        let txt_start = doc.nodes["txt"].transform.0[4];
+        assert!(txt_start >= badge_end - 1e-6, "txt ({txt_start}) must not overlap badge (ends at {badge_end})");
+        assert!(doc.nodes["grp"].width >= 160. - 1e-6, "group must expand: {}", doc.nodes["grp"].width);
+        assert!((doc.nodes["bg"].width - doc.nodes["grp"].width).abs() < 1e-6);
+    }
+
+    #[test]
+    fn deleting_index_zero_background_never_stretches_badge_into_background() {
+        use serde_json::json;
+        let smart = serde_json::to_string(&SmartLayoutModel {
+            axis: 0,
+            anchor: 0,
+            min_size: 0.,
+            max_size: 0.,
+            gap: 8.,
+            leading: 8.,
+            trailing: 8.,
+            group_size: 80.,
+            cross_extent: 32.,
+            baseline: vec![
+                ArchivedChild { id: Some("bg".into()), visible: true, main: 0., size: 80., cross: 0., cross_size: 32., text: None },
+                ArchivedChild { id: Some("badge".into()), visible: true, main: 8., size: 20., cross: 6., cross_size: 20., text: None },
+                ArchivedChild { id: Some("txt".into()), visible: true, main: 36., size: 36., cross: 6., cross_size: 20., text: None },
+            ],
+        })
+        .unwrap();
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 4,
+            "id": "d",
+            "name": "delete-bg",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["grp"]}],
+            "designSystem": {
+                "collections": {}, "variables": {}, "styles": {}, "libraries": {},
+                "sketchContainers": {"nodeMetadata": {"grp": {"bindings": {"sketchSmartLayout": smart}}}}
+            },
+            "nodes": {
+                "grp": {"id": "grp", "kind": "group", "width": 80, "height": 32, "children": ["badge", "txt"]},
+                "badge": {"id": "badge", "kind": "rectangle", "width": 20, "height": 20, "transform": [1,0,0,1,8,6]},
+                "txt": {"id": "txt", "kind": "rectangle", "width": 36, "height": 20, "transform": [1,0,0,1,36,6]}
+            }
+        }))
+        .unwrap();
+        reflow(&mut doc, "grp");
+        assert!((doc.nodes["badge"].width - 20.).abs() < 1e-6, "badge was stretched: {}", doc.nodes["badge"].width);
+        assert!((doc.nodes["badge"].transform.0[4] - 8.).abs() < 1e-6);
+        assert!((doc.nodes["txt"].transform.0[4] - 36.).abs() < 1e-6);
     }
 }

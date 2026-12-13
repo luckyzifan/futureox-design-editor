@@ -98,6 +98,12 @@ export function boardObjects(tool: BoardTool, box: Bounds): { root: string; node
       tool === 'sticky' ? 24 : 16,
     )
     if (tool === 'code-block') text.fills = [paint('#e6edf3')]
+    text.constraints = {
+      horizontal: 'stretch',
+      vertical: 'stretch',
+      referenceWidth: width,
+      referenceHeight: height,
+    }
     root.children = [text.id]
     nodes.push(text)
   } else {
@@ -124,7 +130,7 @@ export function boardObjects(tool: BoardTool, box: Bounds): { root: string; node
   }
   if(tool==='code-block'){
     const font=codeFontResource();root.board={kind:tool,language:'javascript'};root.clip=true
-    const text=nodes.find(n=>n.kind==='text')!;text.textStyle={...defaultTextStyle(),fontId:font.id,fallbacks:['default'],wrap:false}
+    const text=nodes.find(n=>n.kind==='text')!;text.textStyle={...defaultTextStyle(),fontId:font.id,fallbacks:['default'],wrap:true}
     return {root:root.id,nodes,fonts:{[font.id]:font.resource}}
   }
   return { root: root.id, nodes }

@@ -53,13 +53,39 @@ function saveLocalReview(editor: Editor, text: string): boolean {
 }
 export function ReviewsPanel({ editor }: { editor: Editor }) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode, sketchResolved, figmaResolved } = useInterfacePreferences()
+  const {
+    uiMode,
+    sketchComments,
+    sketchResolved,
+    figmaComments,
+    figmaAnnotations,
+    figmaResolved,
+  } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     [text, setText] = useState('')
   const resolved = sketch ? sketchResolved : figmaResolved
+  const reviewVisible = (r: LocalReview, showResolved = resolved) => {
+    if (r.pageId !== s.page) return false
+    if (sketch) {
+      return r.kind === 'comment'
+        ? sketchComments && (!r.resolved || showResolved)
+        : !r.resolved
+    }
+    if (r.resolved && !showResolved) return false
+    return r.kind === 'comment' ? figmaComments : figmaAnnotations
+  }
+  const selectedReview = s.doc.reviews?.find((r) => r.id === s.commentSelection)
+  const current = selectedReview && reviewVisible(selectedReview) ? selectedReview : undefined
+  const draft = s.commentDraft
   function setResolved(on: boolean) {
     interfacePreference.set(sketch ? { sketchResolved: on } : { figmaResolved: on })
+    if (!on && selectedReview?.resolved) {
+      dirty.current = ''
+      setText('')
+      editor.set({ commentSelection: undefined })
+      pendingEditsChanged(editor)
+    }
   }
   const dirty = useRef(''),
     submitting = useRef(false),
@@ -79,8 +105,6 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       }),
     [editor],
   )
-  const current = s.doc.reviews?.find((r) => r.id === s.commentSelection),
-    draft = s.commentDraft
   useEffect(() => setText(''), [s.commentSelection, draft, editor.sessionGeneration])
   const close = () => {
     if (!commitPendingEdits(editor)) return
@@ -145,7 +169,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       </label>
       {!draft && !current && <p>{tr('点击画布放置评论，或选择已有评论。')}</p>}
       {(s.doc.reviews || [])
-        .filter((r) => r.pageId === s.page && (resolved || !r.resolved))
+        .filter((r) => reviewVisible(r))
         .map((r) => (
           <button
             key={r.id}
@@ -171,11 +195,18 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             </article>
           ))}
           <button
-            onClick={() =>
+            onClick={() => {
+              const nextResolved = !current.resolved
               editor.change(current.resolved ? '重新打开评论' : '解决评论', (d) => {
-                d.reviews!.find((r) => r.id === current.id)!.resolved = !current.resolved
+                d.reviews!.find((r) => r.id === current.id)!.resolved = nextResolved
               })
-            }
+              if (nextResolved && !resolved) {
+                dirty.current = ''
+                setText('')
+                editor.set({ commentSelection: undefined })
+                pendingEditsChanged(editor)
+              }
+            }}
           >
             {tr(current.resolved ? '重新打开' : '标为已解决')}
           </button>

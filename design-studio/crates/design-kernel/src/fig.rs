@@ -407,7 +407,7 @@ const KNOWN_KINDS: &[(&str, &str)] = &[
     // the kernel BoardContent; connectors map onto the vector connector
     // facet; table cells are plain text nodes under a table board frame.
     ("STICKY", "frame"),
-    ("CODE_BLOCK", "group"),
+    ("CODE_BLOCK", "frame"),
     ("CONNECTOR", "vector"),
     ("TABLE_CELL", "text"),
     ("SHAPE_WITH_TEXT", "group"),
@@ -1855,9 +1855,18 @@ impl FigImporter {
                     })
                     .into(),
                 );
+                if node.fills.is_empty() {
+                    let mut bg = blank_paint("solid");
+                    bg.color = "#24292f".into();
+                    node.fills.push(bg);
+                }
+                node.clip = true;
                 let td = change.get("textData").cloned().unwrap_or(Value::Null);
                 if let Some(text) = str_of(&td, "characters") {
                     node.text = text.into();
+                }
+                if let Some(size) = change.get("fontSize").and_then(Value::as_f64) {
+                    node.font_size = size.max(1.);
                 }
             }
             "SHAPE_WITH_TEXT" => {
@@ -5179,6 +5188,101 @@ pub fn document_from_canvas(
     for node in nodes.values_mut() {
         if node.bindings.contains_key("figStackReverseZIndex") {
             node.children.reverse();
+        }
+    }
+    // Synthesize visible, editable `kind: "text"` children inside FigJam
+    // CODE_BLOCK, STICKY, and SHAPE_WITH_TEXT containers so the renderer,
+    // `code_blocks::resolve`, and `BoardPanel` operate identically to natively
+    // authored board objects while retaining container `text` metadata.
+    let board_text_parents: Vec<String> = nodes
+        .iter()
+        .filter(|(_, n)| {
+            n.board.as_ref().is_some_and(|b| {
+                b.kind == "code-block"
+                    || b.kind == "sticky"
+                    || b.kind.starts_with("shape-whiteboard-")
+            }) && !n
+                .children
+                .iter()
+                .any(|cid| nodes.get(cid).is_some_and(|c| c.kind == "text"))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for parent_id in board_text_parents {
+        let Some(parent) = nodes.get(&parent_id).cloned() else {
+            continue;
+        };
+        let board_kind = parent
+            .board
+            .as_ref()
+            .map(|b| b.kind.as_str())
+            .unwrap_or("");
+        let board_lang = parent
+            .board
+            .as_ref()
+            .and_then(|b| b.language.as_deref());
+        let base_id = format!("{parent_id}:board-text");
+        let mut child_id = base_id.clone();
+        let mut nonce = 0usize;
+        while nodes.contains_key(&child_id) || doc.pages.iter().any(|p| p.id == child_id) {
+            nonce += 1;
+            child_id = format!("{base_id}-{nonce}");
+        }
+        let inset_x = if parent.width > 32. { 16. } else { 0. };
+        let inset_y = if parent.height > 32. { 16. } else { 0. };
+        let mut text_node = crate::facet::sample_node(&child_id, "text");
+        text_node.name = if board_kind == "code-block" {
+            "Code".into()
+        } else {
+            "Text".into()
+        };
+        text_node.transform = Transform([1., 0., 0., 1., inset_x, inset_y]);
+        text_node.width = (parent.width - inset_x * 2.).max(1.);
+        text_node.height = (parent.height - inset_y * 2.).max(1.);
+        text_node.text = parent.text.clone();
+        text_node.font_size = parent.font_size.max(1.);
+        let mut style = crate::font::TextStyle::default();
+        style.wrap = true;
+        if board_kind.starts_with("shape-whiteboard-") {
+            style.align = "center".into();
+        }
+        text_node.text_style = Some(style.into());
+        text_node.text_runs = if board_kind == "code-block" {
+            board_lang
+                .and_then(|lang| crate::code_blocks::highlight(&parent.text, lang).ok())
+                .unwrap_or_default()
+                .into()
+        } else {
+            parent.text_runs.clone()
+        };
+        let dark_bg = parent
+            .fills
+            .iter()
+            .find(|p| p.visible && p.kind == "solid")
+            .and_then(|p| crate::color::parse(&p.color, crate::color::ColorSpace::Srgb).ok())
+            .is_some_and(|(_, rgb, _)| {
+                0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] < 0.45
+            });
+        let mut text_fill = blank_paint("solid");
+        text_fill.color = if dark_bg || (board_kind == "code-block" && parent.fills.is_empty()) {
+            "#e6edf3".into()
+        } else {
+            "#242424".into()
+        };
+        text_node.fills = vec![text_fill];
+        text_node.strokes.clear();
+        text_node.constraints = Some(
+            crate::layout::Constraints {
+                horizontal: crate::layout::Anchor::Stretch,
+                vertical: crate::layout::Anchor::Stretch,
+                reference_width: Some(parent.width),
+                reference_height: Some(parent.height),
+            }
+            .into(),
+        );
+        nodes.insert(child_id.clone(), text_node);
+        if let Some(parent_mut) = nodes.get_mut(&parent_id) {
+            parent_mut.children.push(child_id);
         }
     }
     let brush_targets: Vec<(String, Value)> = records

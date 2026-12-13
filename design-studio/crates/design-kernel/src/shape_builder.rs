@@ -113,12 +113,12 @@ struct CachedRegion {
 static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    // Bounded 2-slot LRU for active canvas + dialog preview picking. Pure
+    // Bounded 4-slot LRU for active canvas + dialog preview picking. Pure
     // immutable cubic polynomials only; no document ownership or mutable refs.
     static PICK_CACHE: RefCell<Vec<(u64, Vec<CachedRegion>)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn cache_regions(regions: &[Region]) -> Result<u64, String> {
+fn cache_and_compile_regions(regions: &[Region]) -> Result<(u64, Vec<CachedRegion>), String> {
     let mut prepared = Vec::with_capacity(regions.len());
     for region in regions {
         prepared.push(compile_region(region)?);
@@ -126,12 +126,16 @@ fn cache_regions(regions: &[Region]) -> Result<u64, String> {
     let id = NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed);
     PICK_CACHE.with(|slot| {
         let mut entries = slot.borrow_mut();
-        if entries.len() >= 2 {
+        if entries.len() >= 4 {
             entries.remove(0);
         }
-        entries.push((id, prepared));
+        entries.push((id, prepared.clone()));
     });
-    Ok(id)
+    Ok((id, prepared))
+}
+
+fn cache_regions(regions: &[Region]) -> Result<u64, String> {
+    Ok(cache_and_compile_regions(regions)?.0)
 }
 
 fn poly_coeffs(a: f64, b: f64, c: f64, d: f64) -> [f64; 4] {
@@ -786,110 +790,673 @@ fn perimeter_walk_cw(from: Coord2, to: Coord2, frame: [f64; 4]) -> Vec<Coord2> {
     pts
 }
 
-fn close_open_divider(
-    curve: &SimpleBezierPath,
+fn reverse_bezier_path(curve: &SimpleBezierPath) -> SimpleBezierPath {
+    if curve.1.is_empty() {
+        return curve.clone();
+    }
+    let mut prev = curve.0;
+    let mut segments = Vec::with_capacity(curve.1.len());
+    for &(c1, c2, end) in &curve.1 {
+        segments.push((prev, c1, c2, end));
+        prev = end;
+    }
+    let start = prev;
+    let reversed = segments
+        .into_iter()
+        .rev()
+        .map(|(p0, c1, c2, _end)| (c2, c1, p0))
+        .collect();
+    (start, reversed)
+}
+
+fn straight_escape_ray(
+    origin: Coord2,
+    preferred: (f64, f64),
+    closed_operands: &[ClosedOperand],
+    compiled_closed: &[CachedRegion],
+    outer: [f64; 4],
+) -> Option<Coord2> {
+    let mut dirs = Vec::with_capacity(37);
+    dirs.push(preferred);
+    for step in 0..36 {
+        let angle = (step as f64) * (std::f64::consts::TAU / 36.0);
+        dirs.push((angle.cos(), angle.sin()));
+    }
+    for dir in dirs {
+        let len = dir.0.hypot(dir.1);
+        if len <= 1e-12 {
+            continue;
+        }
+        let dir = (dir.0 / len, dir.1 / len);
+        let probe = Coord2(origin.0 + dir.0 * 0.02, origin.1 + dir.1 * 0.02);
+        if point_inside_closed(closed_operands, probe) {
+            continue;
+        }
+        let target = ray_box_exit(probe, dir, outer);
+        if !segment_hits_closed(
+            compiled_closed,
+            Point::new(probe.0, probe.1),
+            Point::new(target.0, target.1),
+        ) {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// Bounded free-space grid over the padded scene box used only when straight
+/// escape rays fail (concave bays or enclosed holes such as a donut interior).
+struct FreeSpaceGrid {
+    nx: usize,
+    ny: usize,
+    x0: f64,
+    y0: f64,
+    dx: f64,
+    dy: f64,
+    free: Vec<bool>,
+    component: Vec<i32>,
+}
+
+impl FreeSpaceGrid {
+    fn build(
+        world_box: [f64; 4],
+        closed_operands: &[ClosedOperand],
+        compiled_closed: &[CachedRegion],
+    ) -> Self {
+        let w = (world_box[2] - world_box[0]).max(10.0);
+        let h = (world_box[3] - world_box[1]).max(10.0);
+        let pad = w.max(h) * 0.15 + 8.0;
+        let x0 = world_box[0] - pad;
+        let y0 = world_box[1] - pad;
+        let x1 = world_box[2] + pad;
+        let y1 = world_box[3] + pad;
+        let nx = 40usize;
+        let ny = 40usize;
+        let dx = (x1 - x0) / (nx - 1) as f64;
+        let dy = (y1 - y0) / (ny - 1) as f64;
+        let mut free = vec![false; nx * ny];
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let pt = Coord2(x0 + ix as f64 * dx, y0 + iy as f64 * dy);
+                free[iy * nx + ix] = !point_inside_closed(closed_operands, pt);
+            }
+        }
+        let mut component = vec![-1i32; nx * ny];
+        let mut queue = std::collections::VecDeque::new();
+        // Component 0 is always the exterior (all border cells).
+        for ix in 0..nx {
+            for iy in [0, ny - 1] {
+                let idx = iy * nx + ix;
+                if free[idx] && component[idx] == -1 {
+                    component[idx] = 0;
+                    queue.push_back(idx);
+                }
+            }
+        }
+        for iy in 1..ny - 1 {
+            for ix in [0, nx - 1] {
+                let idx = iy * nx + ix;
+                if free[idx] && component[idx] == -1 {
+                    component[idx] = 0;
+                    queue.push_back(idx);
+                }
+            }
+        }
+        let flood = |start_queue: &mut std::collections::VecDeque<usize>,
+                     comp_id: i32,
+                     component: &mut [i32]| {
+            while let Some(cur) = start_queue.pop_front() {
+                let cx = cur % nx;
+                let cy = cur / nx;
+                let a = Point::new(x0 + cx as f64 * dx, y0 + cy as f64 * dy);
+                for (ox, oy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    let nx_i = cx as isize + ox;
+                    let ny_i = cy as isize + oy;
+                    if nx_i < 0 || ny_i < 0 || nx_i >= nx as isize || ny_i >= ny as isize {
+                        continue;
+                    }
+                    let nidx = ny_i as usize * nx + nx_i as usize;
+                    if !free[nidx] || component[nidx] != -1 {
+                        continue;
+                    }
+                    let b = Point::new(x0 + nx_i as f64 * dx, y0 + ny_i as f64 * dy);
+                    if !segment_hits_closed(compiled_closed, a, b) {
+                        component[nidx] = comp_id;
+                        start_queue.push_back(nidx);
+                    }
+                }
+            }
+        };
+        flood(&mut queue, 0, &mut component);
+        let mut next_comp = 1i32;
+        for idx in 0..(nx * ny) {
+            if free[idx] && component[idx] == -1 {
+                component[idx] = next_comp;
+                queue.push_back(idx);
+                flood(&mut queue, next_comp, &mut component);
+                next_comp += 1;
+            }
+        }
+        Self {
+            nx,
+            ny,
+            x0,
+            y0,
+            dx,
+            dy,
+            free,
+            component,
+        }
+    }
+
+    fn cell_coord(&self, idx: usize) -> Coord2 {
+        let ix = idx % self.nx;
+        let iy = idx / self.nx;
+        Coord2(self.x0 + ix as f64 * self.dx, self.y0 + iy as f64 * self.dy)
+    }
+
+    fn nearest_visible_cell(
+        &self,
+        origin: Coord2,
+        compiled_closed: &[CachedRegion],
+    ) -> Option<usize> {
+        let gx = ((origin.0 - self.x0) / self.dx).round().clamp(0.0, (self.nx - 1) as f64) as usize;
+        let gy = ((origin.1 - self.y0) / self.dy).round().clamp(0.0, (self.ny - 1) as f64) as usize;
+        let p0 = Point::new(origin.0, origin.1);
+        let mut best: Option<(usize, f64)> = None;
+        for radius in 0..=6usize {
+            let x_lo = gx.saturating_sub(radius);
+            let x_hi = (gx + radius).min(self.nx - 1);
+            let y_lo = gy.saturating_sub(radius);
+            let y_hi = (gy + radius).min(self.ny - 1);
+            for iy in y_lo..=y_hi {
+                for ix in x_lo..=x_hi {
+                    let idx = iy * self.nx + ix;
+                    if !self.free[idx] || self.component[idx] < 0 {
+                        continue;
+                    }
+                    let c = self.cell_coord(idx);
+                    let dist = (c.0 - origin.0).hypot(c.1 - origin.1);
+                    if best.is_some_and(|(_, bd)| dist >= bd) {
+                        continue;
+                    }
+                    if !segment_hits_closed(compiled_closed, p0, Point::new(c.0, c.1)) {
+                        best = Some((idx, dist));
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        best.map(|(idx, _)| idx)
+    }
+
+    fn shortcut_polyline(
+        mut pts: Vec<Coord2>,
+        compiled_closed: &[CachedRegion],
+    ) -> Vec<Coord2> {
+        if pts.len() <= 2 {
+            return pts;
+        }
+        let mut out = Vec::with_capacity(pts.len());
+        let mut i = 0usize;
+        out.push(pts[0]);
+        while i + 1 < pts.len() {
+            let mut next = i + 1;
+            for j in (i + 2..pts.len()).rev() {
+                if !segment_hits_closed(
+                    compiled_closed,
+                    Point::new(pts[i].0, pts[i].1),
+                    Point::new(pts[j].0, pts[j].1),
+                ) {
+                    next = j;
+                    break;
+                }
+            }
+            out.push(pts[next]);
+            i = next;
+        }
+        pts.clear();
+        out
+    }
+
+    fn path_between_cells(
+        &self,
+        start_cell: usize,
+        goal_pred: impl Fn(usize) -> bool,
+        compiled_closed: &[CachedRegion],
+    ) -> Option<Vec<Coord2>> {
+        let n = self.nx * self.ny;
+        let comp = self.component[start_cell];
+        let mut prev = vec![usize::MAX; n];
+        let mut visited = vec![false; n];
+        let mut queue = std::collections::VecDeque::new();
+        visited[start_cell] = true;
+        queue.push_back(start_cell);
+        let mut goal = None;
+        while let Some(cur) = queue.pop_front() {
+            if goal_pred(cur) {
+                goal = Some(cur);
+                break;
+            }
+            let cx = cur % self.nx;
+            let cy = cur / self.nx;
+            let a = self.cell_coord(cur);
+            for (ox, oy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let nx_i = cx as isize + ox;
+                let ny_i = cy as isize + oy;
+                if nx_i < 0
+                    || ny_i < 0
+                    || nx_i >= self.nx as isize
+                    || ny_i >= self.ny as isize
+                {
+                    continue;
+                }
+                let nidx = ny_i as usize * self.nx + nx_i as usize;
+                if visited[nidx] || self.component[nidx] != comp {
+                    continue;
+                }
+                let b = self.cell_coord(nidx);
+                if !segment_hits_closed(
+                    compiled_closed,
+                    Point::new(a.0, a.1),
+                    Point::new(b.0, b.1),
+                ) {
+                    visited[nidx] = true;
+                    prev[nidx] = cur;
+                    queue.push_back(nidx);
+                }
+            }
+        }
+        let mut cur = goal?;
+        let mut path = vec![self.cell_coord(cur)];
+        while cur != start_cell {
+            cur = prev[cur];
+            if cur == usize::MAX {
+                return None;
+            }
+            path.push(self.cell_coord(cur));
+        }
+        path.reverse();
+        Some(path)
+    }
+
+    fn free_path(
+        &self,
+        from: Coord2,
+        to: Coord2,
+        compiled_closed: &[CachedRegion],
+    ) -> Option<Vec<Coord2>> {
+        if !segment_hits_closed(
+            compiled_closed,
+            Point::new(from.0, from.1),
+            Point::new(to.0, to.1),
+        ) {
+            return Some(vec![from, to]);
+        }
+        let c0 = self.nearest_visible_cell(from, compiled_closed)?;
+        let c1 = self.nearest_visible_cell(to, compiled_closed)?;
+        if self.component[c0] != self.component[c1] {
+            return None;
+        }
+        let mut pts = vec![from];
+        pts.extend(self.path_between_cells(c0, |idx| idx == c1, compiled_closed)?);
+        pts.push(to);
+        Some(Self::shortcut_polyline(pts, compiled_closed))
+    }
+
+    fn escape_to_outer(
+        &self,
+        origin: Coord2,
+        closed_operands: &[ClosedOperand],
+        compiled_closed: &[CachedRegion],
+        outer: [f64; 4],
+    ) -> Option<Vec<Coord2>> {
+        let start = self.nearest_visible_cell(origin, compiled_closed)?;
+        if self.component[start] != 0 {
+            return None;
+        }
+        let is_border = |idx: usize| {
+            let ix = idx % self.nx;
+            let iy = idx / self.nx;
+            ix == 0 || iy == 0 || ix + 1 == self.nx || iy + 1 == self.ny
+        };
+        let mut pts = vec![origin];
+        pts.extend(self.path_between_cells(start, is_border, compiled_closed)?);
+        let border_pt = *pts.last()?;
+        let preferred = if (border_pt.0 - self.x0).abs() <= self.dx * 0.5 {
+            (-1.0, 0.0)
+        } else if (border_pt.0 - (self.x0 + (self.nx - 1) as f64 * self.dx)).abs() <= self.dx * 0.5
+        {
+            (1.0, 0.0)
+        } else if (border_pt.1 - self.y0).abs() <= self.dy * 0.5 {
+            (0.0, -1.0)
+        } else {
+            (0.0, 1.0)
+        };
+        let exit = straight_escape_ray(border_pt, preferred, closed_operands, compiled_closed, outer)?;
+        pts.push(exit);
+        Some(Self::shortcut_polyline(pts, compiled_closed))
+    }
+}
+
+enum DividerEnd {
+    Exterior(Vec<Coord2>), // polyline starting at endpoint and ending on `outer`
+    Hole(i32),             // enclosed hole component ID (> 0)
+}
+
+struct ClassifiedDivider {
+    curve: SimpleBezierPath,
+    q0: Coord2,
+    q1: Coord2,
+    end0: DividerEnd,
+    outer: [f64; 4],
+}
+
+fn push_polyline_segments(
+    segments: &mut Vec<(Coord2, Coord2, Coord2)>,
+    cursor: &mut Coord2,
+    pts: &[Coord2],
+) {
+    for &pt in pts {
+        if (pt.0 - cursor.0).hypot(pt.1 - cursor.1) > 1e-9 {
+            segments.push(line_seg(*cursor, pt));
+            *cursor = pt;
+        }
+    }
+}
+
+fn close_open_dividers(
+    open_dividers: &[SimpleBezierPath],
     closed_operands: &[ClosedOperand],
     compiled_closed: &[CachedRegion],
     world_box: [f64; 4],
-    idx: usize,
-) -> Option<SimpleBezierPath> {
-    if curve.1.is_empty() {
-        return None;
-    }
-    let p0 = curve.0;
-    let p1 = curve.1.last()?.2;
-    let t0 = start_tangent(curve);
-    let t1 = end_tangent(curve);
-    let q0 = if !point_inside_closed(closed_operands, p0) {
-        p0
-    } else {
-        let ext = Coord2(p0.0 - t0.0 * 0.05, p0.1 - t0.1 * 0.05);
-        if !point_inside_closed(closed_operands, ext) {
-            ext
-        } else {
-            return None;
+) -> (Vec<SimpleBezierPath>, bool) {
+    let mut loops = Vec::new();
+    let mut had_unsplit = false;
+    let mut grid: Option<FreeSpaceGrid> = None;
+    let mut bridges_to_hole: BTreeMap<i32, Vec<ClassifiedDivider>> = BTreeMap::new();
+    let mut hole_to_hole: BTreeMap<(i32, i32), Vec<ClassifiedDivider>> = BTreeMap::new();
+
+    for (idx, curve) in open_dividers.iter().enumerate() {
+        if curve.1.is_empty() {
+            had_unsplit = true;
+            continue;
         }
-    };
-    let q1 = if !point_inside_closed(closed_operands, p1) {
-        p1
-    } else {
-        let ext = Coord2(p1.0 + t1.0 * 0.05, p1.1 + t1.1 * 0.05);
-        if !point_inside_closed(closed_operands, ext) {
-            ext
-        } else {
-            return None;
-        }
-    };
-    let mut frame = world_box;
-    for q in [q0, q1] {
-        frame[0] = frame[0].min(q.0);
-        frame[1] = frame[1].min(q.1);
-        frame[2] = frame[2].max(q.0);
-        frame[3] = frame[3].max(q.1);
-    }
-    let span = (frame[2] - frame[0]).max(frame[3] - frame[1]).max(100.);
-    let margin = span * 0.5 + 32. + (idx as f64) * 13.;
-    let outer = [
-        frame[0] - margin,
-        frame[1] - margin,
-        frame[2] + margin,
-        frame[3] + margin,
-    ];
-    let candidate_dirs = |primary: (f64, f64)| -> [(f64, f64); 9] {
-        let s = std::f64::consts::FRAC_1_SQRT_2;
-        [
-            primary,
-            (1., 0.),
-            (-1., 0.),
-            (0., 1.),
-            (0., -1.),
-            (s, s),
-            (-s, s),
-            (s, -s),
-            (-s, -s),
-        ]
-    };
-    let escape = |origin: Coord2, preferred: (f64, f64)| -> Option<Coord2> {
-        for dir in candidate_dirs(preferred) {
-            let probe = Coord2(origin.0 + dir.0 * 0.02, origin.1 + dir.1 * 0.02);
-            if point_inside_closed(closed_operands, probe) {
+        let p0 = curve.0;
+        let p1 = match curve.1.last() {
+            Some(seg) => seg.2,
+            None => {
+                had_unsplit = true;
                 continue;
             }
-            let target = ray_box_exit(probe, dir, outer);
-            if !segment_hits_closed(
-                compiled_closed,
-                Point::new(probe.0, probe.1),
-                Point::new(target.0, target.1),
-            ) {
-                return Some(target);
+        };
+        let t0 = start_tangent(curve);
+        let t1 = end_tangent(curve);
+        let q0 = if !point_inside_closed(closed_operands, p0) {
+            p0
+        } else {
+            let ext = Coord2(p0.0 - t0.0 * 0.05, p0.1 - t0.1 * 0.05);
+            if !point_inside_closed(closed_operands, ext) {
+                ext
+            } else {
+                had_unsplit = true;
+                continue;
+            }
+        };
+        let q1 = if !point_inside_closed(closed_operands, p1) {
+            p1
+        } else {
+            let ext = Coord2(p1.0 + t1.0 * 0.05, p1.1 + t1.1 * 0.05);
+            if !point_inside_closed(closed_operands, ext) {
+                ext
+            } else {
+                had_unsplit = true;
+                continue;
+            }
+        };
+
+        let mut frame = world_box;
+        for q in [q0, q1] {
+            frame[0] = frame[0].min(q.0);
+            frame[1] = frame[1].min(q.1);
+            frame[2] = frame[2].max(q.0);
+            frame[3] = frame[3].max(q.1);
+        }
+        let span = (frame[2] - frame[0]).max(frame[3] - frame[1]).max(100.);
+        let margin = span * 0.5 + 32. + (idx as f64) * 13.;
+        let outer = [
+            frame[0] - margin,
+            frame[1] - margin,
+            frame[2] + margin,
+            frame[3] + margin,
+        ];
+
+        let mut classify = |origin: Coord2, preferred: (f64, f64)| -> Option<DividerEnd> {
+            if let Some(exit) =
+                straight_escape_ray(origin, preferred, closed_operands, compiled_closed, outer)
+            {
+                return Some(DividerEnd::Exterior(vec![origin, exit]));
+            }
+            let g = grid.get_or_insert_with(|| {
+                FreeSpaceGrid::build(world_box, closed_operands, compiled_closed)
+            });
+            if let Some(path) = g.escape_to_outer(origin, closed_operands, compiled_closed, outer) {
+                return Some(DividerEnd::Exterior(path));
+            }
+            let cell = g.nearest_visible_cell(origin, compiled_closed)?;
+            let comp = g.component[cell];
+            if comp > 0 {
+                Some(DividerEnd::Hole(comp))
+            } else {
+                None
+            }
+        };
+
+        let Some(end0) = classify(q0, (-t0.0, -t0.1)) else {
+            had_unsplit = true;
+            continue;
+        };
+        let Some(end1) = classify(q1, t1) else {
+            had_unsplit = true;
+            continue;
+        };
+
+        match (end0, end1) {
+            (DividerEnd::Exterior(path0), DividerEnd::Exterior(path1)) => {
+                let mut segments = Vec::with_capacity(curve.1.len() + path0.len() + path1.len() + 6);
+                let mut cursor = q0;
+                push_polyline_segments(&mut segments, &mut cursor, &[p0]);
+                segments.extend_from_slice(&curve.1);
+                cursor = p1;
+                push_polyline_segments(&mut segments, &mut cursor, &path1);
+                let f1 = *path1.last().unwrap();
+                let f0 = *path0.last().unwrap();
+                let walk = perimeter_walk_cw(f1, f0, outer);
+                push_polyline_segments(&mut segments, &mut cursor, &walk);
+                let rev0: Vec<Coord2> = path0.iter().copied().rev().collect();
+                push_polyline_segments(&mut segments, &mut cursor, &rev0);
+                loops.push((q0, segments));
+            }
+            (DividerEnd::Hole(h0), DividerEnd::Hole(h1)) if h0 == h1 => {
+                let g = grid.get_or_insert_with(|| {
+                    FreeSpaceGrid::build(world_box, closed_operands, compiled_closed)
+                });
+                if let Some(bridge) = g.free_path(q1, q0, compiled_closed) {
+                    let mut segments = Vec::with_capacity(curve.1.len() + bridge.len() + 2);
+                    let mut cursor = q0;
+                    push_polyline_segments(&mut segments, &mut cursor, &[p0]);
+                    segments.extend_from_slice(&curve.1);
+                    cursor = p1;
+                    push_polyline_segments(&mut segments, &mut cursor, &bridge);
+                    loops.push((q0, segments));
+                } else {
+                    had_unsplit = true;
+                }
+            }
+            (DividerEnd::Exterior(path_out), DividerEnd::Hole(h)) => {
+                bridges_to_hole.entry(h).or_default().push(ClassifiedDivider {
+                    curve: curve.clone(),
+                    q0,
+                    q1,
+                    end0: DividerEnd::Exterior(path_out),
+                    outer,
+                });
+            }
+            (DividerEnd::Hole(h), DividerEnd::Exterior(path_out)) => {
+                // Orient consistently: start outside (`q0`), end inside hole (`q1`).
+                bridges_to_hole.entry(h).or_default().push(ClassifiedDivider {
+                    curve: reverse_bezier_path(curve),
+                    q0: q1,
+                    q1: q0,
+                    end0: DividerEnd::Exterior(path_out),
+                    outer,
+                });
+            }
+            (DividerEnd::Hole(h0), DividerEnd::Hole(h1)) => {
+                let (key, item) = if h0 < h1 {
+                    (
+                        (h0, h1),
+                        ClassifiedDivider {
+                            curve: curve.clone(),
+                            q0,
+                            q1,
+                            end0: DividerEnd::Hole(h0),
+                            outer,
+                        },
+                    )
+                } else {
+                    (
+                        (h1, h0),
+                        ClassifiedDivider {
+                            curve: reverse_bezier_path(curve),
+                            q0: q1,
+                            q1: q0,
+                            end0: DividerEnd::Hole(h1),
+                            outer,
+                        },
+                    )
+                };
+                hole_to_hole.entry(key).or_default().push(item);
             }
         }
-        None
-    };
-    let f1 = escape(q1, t1)?;
-    let f0 = escape(q0, (-t0.0, -t0.1))?;
-    let mut segments = Vec::with_capacity(curve.1.len() + 8);
-    if (q0.0 - p0.0).hypot(q0.1 - p0.1) > 1e-9 {
-        segments.push(line_seg(q0, p0));
     }
-    segments.extend_from_slice(&curve.1);
-    let mut cursor = p1;
-    if (q1.0 - cursor.0).hypot(q1.1 - cursor.1) > 1e-9 {
-        segments.push(line_seg(cursor, q1));
-        cursor = q1;
-    }
-    segments.push(line_seg(cursor, f1));
-    cursor = f1;
-    for corner in perimeter_walk_cw(f1, f0, outer) {
-        if (corner.0 - cursor.0).hypot(corner.1 - cursor.1) > 1e-9 {
-            segments.push(line_seg(cursor, corner));
-            cursor = corner;
+
+    // Pair radial spokes entering the same enclosed hole (e.g. donut interior)
+    // so N >= 2 spokes split the ring cleanly into N slices with zero phantom cuts.
+    for (_hole, items) in bridges_to_hole {
+        if items.len() < 2 {
+            // A single radial spoke into an enclosed ring hole cannot disconnect
+            // an annulus into two regions without a second cut.
+            had_unsplit = true;
+            continue;
+        }
+        let g = grid.get_or_insert_with(|| {
+            FreeSpaceGrid::build(world_box, closed_operands, compiled_closed)
+        });
+        let base = &items[0];
+        let DividerEnd::Exterior(base_out) = &base.end0 else {
+            continue;
+        };
+        let mut combined_outer = base.outer;
+        for other in &items[1..] {
+            combined_outer[0] = combined_outer[0].min(other.outer[0]);
+            combined_outer[1] = combined_outer[1].min(other.outer[1]);
+            combined_outer[2] = combined_outer[2].max(other.outer[2]);
+            combined_outer[3] = combined_outer[3].max(other.outer[3]);
+        }
+        let extend_to_outer = |path: &[Coord2]| -> Option<Vec<Coord2>> {
+            let mut extended = path.to_vec();
+            let last = *extended.last()?;
+            let prev = if extended.len() >= 2 {
+                extended[extended.len() - 2]
+            } else {
+                Coord2(last.0 - 1.0, last.1)
+            };
+            let dir = (last.0 - prev.0, last.1 - prev.1);
+            let len = dir.0.hypot(dir.1).max(1e-9);
+            let exit = ray_box_exit(last, (dir.0 / len, dir.1 / len), combined_outer);
+            if (exit.0 - last.0).hypot(exit.1 - last.1) > 1e-9 {
+                extended.push(exit);
+            }
+            Some(extended)
+        };
+        let Some(base_ext) = extend_to_outer(base_out) else {
+            had_unsplit = true;
+            continue;
+        };
+        for other in &items[1..] {
+            let DividerEnd::Exterior(other_out) = &other.end0 else {
+                continue;
+            };
+            let Some(other_ext) = extend_to_outer(other_out) else {
+                had_unsplit = true;
+                continue;
+            };
+            let Some(hole_bridge) = g.free_path(base.q1, other.q1, compiled_closed) else {
+                had_unsplit = true;
+                continue;
+            };
+            let rev_other = reverse_bezier_path(&other.curve);
+            let mut segments = Vec::with_capacity(
+                base.curve.1.len() + rev_other.1.len() + hole_bridge.len() + base_ext.len() + other_ext.len() + 8,
+            );
+            let mut cursor = base.q0;
+            push_polyline_segments(&mut segments, &mut cursor, &[base.curve.0]);
+            segments.extend_from_slice(&base.curve.1);
+            cursor = base.curve.1.last().unwrap().2;
+            push_polyline_segments(&mut segments, &mut cursor, &hole_bridge);
+            push_polyline_segments(&mut segments, &mut cursor, &[rev_other.0]);
+            segments.extend_from_slice(&rev_other.1);
+            cursor = rev_other.1.last().unwrap().2;
+            push_polyline_segments(&mut segments, &mut cursor, &other_ext);
+            let f_other = *other_ext.last().unwrap();
+            let f_base = *base_ext.last().unwrap();
+            let walk = perimeter_walk_cw(f_other, f_base, combined_outer);
+            push_polyline_segments(&mut segments, &mut cursor, &walk);
+            let rev_base_ext: Vec<Coord2> = base_ext.iter().copied().rev().collect();
+            push_polyline_segments(&mut segments, &mut cursor, &rev_base_ext);
+            loops.push((base.q0, segments));
         }
     }
-    if (q0.0 - cursor.0).hypot(q0.1 - cursor.1) > 1e-9 {
-        segments.push(line_seg(cursor, q0));
+
+    // Pair dividers bridging the same two distinct holes.
+    for (_pair, items) in hole_to_hole {
+        if items.len() < 2 {
+            had_unsplit = true;
+            continue;
+        }
+        let g = grid.get_or_insert_with(|| {
+            FreeSpaceGrid::build(world_box, closed_operands, compiled_closed)
+        });
+        let base = &items[0];
+        for other in &items[1..] {
+            let (Some(bridge1), Some(bridge0)) = (
+                g.free_path(base.q1, other.q1, compiled_closed),
+                g.free_path(other.q0, base.q0, compiled_closed),
+            ) else {
+                had_unsplit = true;
+                continue;
+            };
+            let rev_other = reverse_bezier_path(&other.curve);
+            let mut segments = Vec::with_capacity(
+                base.curve.1.len() + rev_other.1.len() + bridge1.len() + bridge0.len() + 4,
+            );
+            let mut cursor = base.q0;
+            push_polyline_segments(&mut segments, &mut cursor, &[base.curve.0]);
+            segments.extend_from_slice(&base.curve.1);
+            cursor = base.curve.1.last().unwrap().2;
+            push_polyline_segments(&mut segments, &mut cursor, &bridge1);
+            push_polyline_segments(&mut segments, &mut cursor, &[rev_other.0]);
+            segments.extend_from_slice(&rev_other.1);
+            cursor = rev_other.1.last().unwrap().2;
+            push_polyline_segments(&mut segments, &mut cursor, &bridge0);
+            loops.push((base.q0, segments));
+        }
     }
-    Some((q0, segments))
+
+    (loops, had_unsplit)
 }
 
 fn inspect_paint_image_size(paint: &Paint) -> Option<[u32; 2]> {
@@ -1022,13 +1589,19 @@ pub fn partition_detailed(
 
         if !closed_fill.is_empty() {
             // Unstyled synthetic shapes in unit tests have empty `fills` and `strokes`.
-            if visible_fill || (n.fills.is_empty() && visible_strokes.is_empty()) {
+            // Stroked-only closed shapes (no visible fill, e.g. wireframe circle + bisecting line)
+            // still enclose a selectable and splittable interior area.
+            if visible_fill || !visible_strokes.is_empty() || n.fills.is_empty() {
                 closed_operands.push(ClosedOperand {
                     curves: closed_fill,
                     evenodd: n.fill_even_odd(),
                     style: StyleSource {
                         node: node_idx,
-                        stroke: None,
+                        stroke: if visible_fill {
+                            None
+                        } else {
+                            visible_strokes.last().map(|(idx, _)| *idx)
+                        },
                         order: next_order,
                     },
                 });
@@ -1114,14 +1687,11 @@ pub fn partition_detailed(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        for (idx, divider) in open_dividers.iter().enumerate() {
-            if let Some(loop_path) =
-                close_open_divider(divider, &closed_operands, &compiled_closed, world_box, idx)
-            {
-                divider_loops.push(loop_path);
-            } else {
-                push_unique_warning(&mut warnings, "未贯穿闭合形状的悬空开放路径未产生区域切分");
-            }
+        let (closed_loops, had_unsplit) =
+            close_open_dividers(&open_dividers, &closed_operands, &compiled_closed, world_box);
+        divider_loops.extend(closed_loops);
+        if had_unsplit {
+            push_unique_warning(&mut warnings, "未贯穿闭合形状的悬空开放路径未产生区域切分");
         }
     }
 
@@ -1302,7 +1872,7 @@ pub fn execute(request: Request) -> Result<Response, String> {
     if request.mode == Mode::Pick {
         let a = request.a.ok_or("Missing Shape Builder pick start point")?;
         let b = request.b.unwrap_or(a);
-        let hit_region_ids = if let Some(id) = request.cache_id {
+        let (hit_region_ids, resolved_cache_id) = if let Some(id) = request.cache_id {
             let cached = PICK_CACHE.with(|slot| {
                 slot.borrow()
                     .iter()
@@ -1310,21 +1880,25 @@ pub fn execute(request: Request) -> Result<Response, String> {
                     .map(|(_, regions)| regions.clone())
             });
             if let Some(compiled) = cached {
-                pick_compiled_regions(&compiled, a, b)?
+                (pick_compiled_regions(&compiled, a, b)?, Some(id))
             } else if !request.regions.is_empty() {
-                pick_regions(&request.regions, a, b)?
+                let (new_id, compiled) = cache_and_compile_regions(&request.regions)?;
+                (pick_compiled_regions(&compiled, a, b)?, Some(new_id))
             } else {
                 return Err("Shape Builder pick cache expired; refresh preview".into());
             }
+        } else if !request.regions.is_empty() {
+            let (new_id, compiled) = cache_and_compile_regions(&request.regions)?;
+            (pick_compiled_regions(&compiled, a, b)?, Some(new_id))
         } else {
-            pick_regions(&request.regions, a, b)?
+            (Vec::new(), None)
         };
         return Ok(Response {
             regions: Vec::new(),
             networks: Vec::new(),
             warnings: Vec::new(),
             image_sizes: BTreeMap::new(),
-            cache_id: request.cache_id,
+            cache_id: resolved_cache_id,
             hit_region_ids,
         });
     }
@@ -1570,6 +2144,138 @@ mod tests {
         })
         .unwrap();
         assert!(!picked.hit_region_ids.is_empty());
+    }
+
+    #[test]
+    fn pick_repopulates_cache_when_regions_are_supplied_after_eviction() {
+        let nodes = vec![rect("a", 500., 500., 100., 100.)];
+        let regions = partition(&nodes).unwrap();
+        let picked = execute(Request {
+            nodes: vec![],
+            region_ids: vec![],
+            mode: Mode::Pick,
+            cache_id: Some(999_999),
+            regions: regions.clone(),
+            a: Some(Point::new(525., 550.)),
+            b: Some(Point::new(525., 550.)),
+        })
+        .unwrap();
+        assert_eq!(picked.hit_region_ids, vec!["1:0".to_string()]);
+        assert!(picked.cache_id.is_some());
+        assert_ne!(picked.cache_id, Some(999_999));
+
+        // Subsequent pick using the newly issued cache_id succeeds without resending regions.
+        let cached_pick = execute(Request {
+            nodes: vec![],
+            region_ids: vec![],
+            mode: Mode::Pick,
+            cache_id: picked.cache_id,
+            regions: vec![],
+            a: Some(Point::new(525., 550.)),
+            b: Some(Point::new(525., 550.)),
+        })
+        .unwrap();
+        assert_eq!(cached_pick.hit_region_ids, vec!["1:0".to_string()]);
+    }
+
+    #[test]
+    fn stroked_only_closed_circle_keeps_selectable_interior_regions() {
+        let stroked_circle: Node = serde_json::from_value(serde_json::json!({
+            "id": "circle",
+            "kind": "ellipse",
+            "width": 100.0,
+            "height": 100.0,
+            "transform": [1, 0, 0, 1, 0, 0],
+            "fills": [],
+            "strokes": [{
+                "id": "s0",
+                "visible": true,
+                "width": 2.0,
+                "align": "center",
+                "cap": "round",
+                "join": "round",
+                "dash": "",
+                "paint": { "id": "p0", "kind": "solid", "color": "#111827", "opacity": 1.0, "visible": true, "angle": 0.0, "stops": [], "fit": "cover", "blend": "normal" }
+            }]
+        }))
+        .unwrap();
+        let divider: Node = serde_json::from_value(serde_json::json!({
+            "id": "line",
+            "kind": "line",
+            "width": 120.0,
+            "height": 0.0,
+            "transform": [1, 0, 0, 1, -10.0, 50.0]
+        }))
+        .unwrap();
+        let (regions, _, _) = partition_detailed(&[stroked_circle, divider]).unwrap();
+        let top = pick_regions(&regions, Point::new(50., 25.), Point::new(50., 25.)).unwrap();
+        let bottom = pick_regions(&regions, Point::new(50., 75.), Point::new(50., 75.)).unwrap();
+        assert_eq!(top.len(), 1, "top interior of stroked circle must be selectable");
+        assert_eq!(bottom.len(), 1, "bottom interior of stroked circle must be selectable");
+        assert_ne!(top[0], bottom[0], "bisecting line must split stroked circle interior");
+    }
+
+    #[test]
+    fn radial_spokes_entering_donut_hole_split_ring_without_warnings() {
+        let donut: Node = serde_json::from_value(serde_json::json!({
+            "id": "donut",
+            "kind": "vector",
+            "width": 100.0,
+            "height": 100.0,
+            "transform": [1, 0, 0, 1, 0, 0],
+            "fills": [{ "id": "f0", "kind": "solid", "color": "#3b82f6", "opacity": 1.0, "visible": true, "angle": 0.0, "stops": [], "fit": "cover", "blend": "normal" }],
+            "network": {
+                "vertices": [
+                    {"id": "o0", "x": 0.0, "y": 0.0},
+                    {"id": "o1", "x": 100.0, "y": 0.0},
+                    {"id": "o2", "x": 100.0, "y": 100.0},
+                    {"id": "o3", "x": 0.0, "y": 100.0},
+                    {"id": "i0", "x": 25.0, "y": 25.0},
+                    {"id": "i1", "x": 75.0, "y": 25.0},
+                    {"id": "i2", "x": 75.0, "y": 75.0},
+                    {"id": "i3", "x": 25.0, "y": 75.0}
+                ],
+                "edges": [
+                    {"id": "oe0", "from": "o0", "to": "o1"},
+                    {"id": "oe1", "from": "o1", "to": "o2"},
+                    {"id": "oe2", "from": "o2", "to": "o3"},
+                    {"id": "oe3", "from": "o3", "to": "o0"},
+                    {"id": "ie0", "from": "i0", "to": "i1"},
+                    {"id": "ie1", "from": "i1", "to": "i2"},
+                    {"id": "ie2", "from": "i2", "to": "i3"},
+                    {"id": "ie3", "from": "i3", "to": "i0"}
+                ],
+                "fillRule": "evenodd"
+            }
+        }))
+        .unwrap();
+        let spoke_top: Node = serde_json::from_value(serde_json::json!({
+            "id": "spoke_top",
+            "kind": "line",
+            "width": 0.0,
+            "height": 60.0,
+            "transform": [1, 0, 0, 1, 50.0, -10.0]
+        }))
+        .unwrap();
+        let spoke_right: Node = serde_json::from_value(serde_json::json!({
+            "id": "spoke_right",
+            "kind": "line",
+            "width": 60.0,
+            "height": 0.0,
+            "transform": [1, 0, 0, 1, 50.0, 50.0]
+        }))
+        .unwrap();
+        let (regions, warnings, _) = partition_detailed(&[donut, spoke_top, spoke_right]).unwrap();
+        assert!(
+            !warnings.iter().any(|w| w.contains("悬空开放路径")),
+            "radial spokes into donut hole must not warn: {warnings:?}"
+        );
+        assert_eq!(regions.len(), 2, "two radial spokes must split donut into 2 slices");
+        let top_right = pick_regions(&regions, Point::new(85., 15.), Point::new(85., 15.)).unwrap();
+        let bottom_left = pick_regions(&regions, Point::new(15., 85.), Point::new(15., 85.)).unwrap();
+        assert_eq!(top_right.len(), 1);
+        assert_eq!(bottom_left.len(), 1);
+        assert_ne!(top_right[0], bottom_left[0]);
     }
 }
 

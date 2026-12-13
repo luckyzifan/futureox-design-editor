@@ -1696,7 +1696,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     applyFigFacet(n, r, resolveLayer, receipts, warnings)
     if (r.type === 'STICKY' || r.type === 'CODE_BLOCK' || r.type === 'SHAPE_WITH_TEXT') {
       n.text = r.textData?.characters || ''
-      if (r.type === 'STICKY' && Number.isFinite(r.fontSize)) n.fontSize = Math.max(1, r.fontSize)
+      if (Number.isFinite(r.fontSize)) n.fontSize = Math.max(1, r.fontSize)
+      if (r.type === 'CODE_BLOCK') {
+        if (!n.fills.length) n.fills = [paint('#24292f')]
+        n.clip = true
+      }
       if (r.type === 'STICKY') keepFonts(n, r)
     }
     if (kind === 'text') {
@@ -1809,6 +1813,51 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       parent && (doc.nodes[parent]?.children || pageById.get(parent)?.children)
     if (!children) throw new Error('FIG 图层父节点缺失')
     children.push(id)
+  }
+  for (const [key, r] of ordered) {
+    if (r.type !== 'STICKY' && r.type !== 'CODE_BLOCK' && r.type !== 'SHAPE_WITH_TEXT') continue
+    const id = ids.get(key)!,
+      parent = doc.nodes[id]
+    if (!parent || parent.children.some((cid) => doc.nodes[cid]?.kind === 'text')) continue
+    const insetX = parent.width > 32 ? 16 : 0
+    const insetY = parent.height > 32 ? 16 : 0
+    const textNode = node(
+      'text',
+      insetX,
+      insetY,
+      Math.max(1, parent.width - insetX * 2),
+      Math.max(1, parent.height - insetY * 2),
+    )
+    textNode.name = r.type === 'CODE_BLOCK' ? 'Code' : 'Text'
+    textNode.text = parent.text
+    textNode.fontSize = Math.max(1, parent.fontSize || (r.type === 'CODE_BLOCK' ? 16 : 20))
+    textNode.textStyle = {
+      ...defaultTextStyle(),
+      wrap: true,
+      align: r.type === 'SHAPE_WITH_TEXT' ? 'center' : 'start',
+    }
+    if (parent.textRuns?.length) textNode.textRuns = structuredClone(parent.textRuns)
+    const solidFill = parent.fills.find((p) => p.visible && p.kind === 'solid')
+    const darkBg = (() => {
+      if (!solidFill) return r.type === 'CODE_BLOCK'
+      const hex = /^#([0-9a-f]{6})$/i.exec(solidFill.color.trim())
+      if (!hex) return r.type === 'CODE_BLOCK'
+      const v = parseInt(hex[1], 16)
+      const rr = ((v >> 16) & 255) / 255
+      const gg = ((v >> 8) & 255) / 255
+      const bb = (v & 255) / 255
+      return 0.2126 * rr + 0.7152 * gg + 0.0722 * bb < 0.45
+    })()
+    textNode.fills = [paint(darkBg ? '#e6edf3' : '#242424')]
+    textNode.strokes = []
+    textNode.constraints = {
+      horizontal: 'stretch',
+      vertical: 'stretch',
+      referenceWidth: parent.width,
+      referenceHeight: parent.height,
+    }
+    doc.nodes[textNode.id] = textNode
+    parent.children.push(textNode.id)
   }
   for (const [key, record] of records) {
     const layer = doc.nodes[ids.get(key)!]

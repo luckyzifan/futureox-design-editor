@@ -262,6 +262,7 @@ pub const FIELDS: &[&str] = &[
     "innerRadius",
     "clip",
     "mask",
+    "repeat",
 ];
 fn valid_key(s: &str) -> bool {
     !s.is_empty()
@@ -1049,6 +1050,9 @@ impl Builder<'_> {
         }
         n.locked = placement.locked;
         n.constraints = placement.constraints.clone();
+        if !root_overrides.is_some_and(|f| f.contains_key("repeat")) && placement.repeat.is_some() {
+            n.repeat = placement.repeat.clone();
+        }
         n.component = None;
         n.component_set = false;
         n.component_key = if origin.is_none() {
@@ -1493,5 +1497,53 @@ mod resolved_document_tests {
         .unwrap();
         assert_eq!(master_chained.nodes["master"].mask_chain, Some(MaskChain::Break));
         assert_eq!(master_chained.nodes["instance"].mask_chain, None);
+    }
+
+    #[test]
+    fn instance_supports_repeat_override_and_can_clear_master_repeat() {
+        let mut doc = component_document();
+        doc.schema_version = 15;
+        let rep = json!({
+            "count": 3,
+            "translation": {"x": 40.0, "y": 0.0},
+            "pivot": {"x": 0.0, "y": 0.0},
+            "rotation": 0.0,
+            "scale": {"x": 1.0, "y": 1.0}
+        });
+        doc.nodes
+            .get_mut("instance")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .entry("$root".into())
+            .or_default()
+            .insert("repeat".into(), rep.clone());
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        assert_eq!(doc.nodes["instance"].repeat.as_ref().map(|r| r.count), Some(3));
+        assert!(doc.nodes["master"].repeat.is_none());
+
+        // Master has repeat(count=3), instance clears it with `$root.repeat = null`.
+        let mut master_rep_doc = component_document();
+        master_rep_doc.schema_version = 15;
+        master_rep_doc.nodes.get_mut("master").unwrap().repeat =
+            Some(Box::new(serde_json::from_value(rep).unwrap()));
+        master_rep_doc
+            .nodes
+            .get_mut("instance")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .entry("$root".into())
+            .or_default()
+            .insert("repeat".into(), Value::Null);
+        resolve(&mut master_rep_doc).unwrap();
+        master_rep_doc.validate().unwrap();
+        assert_eq!(master_rep_doc.nodes["master"].repeat.as_ref().map(|r| r.count), Some(3));
+        assert!(master_rep_doc.nodes["instance"].repeat.is_none());
     }
 }
