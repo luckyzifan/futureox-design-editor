@@ -2,9 +2,10 @@ import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { resolveEditorShortcut } from './editor-shortcuts'
 import { Editor } from './engine'
+import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { interfacePreference } from './interface-preference'
 import { apply, worldMatrix } from './geometry'
-import { blank, node } from './model'
+import { blank, effect, node, stroke, type DesignDocument } from './model'
 import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath, closeablePath, reversiblePath, sketchPathAction } from './sketch-path-commands'
 
 const editors: Editor[] = []
@@ -12,6 +13,37 @@ afterEach(() => {
   editors.splice(0).forEach(editor => editor.dispose())
   interfacePreference.reset()
 })
+
+function sharedEndpointDocument() {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('Shared endpoint join')
+  doc.schemaVersion = 17
+  const left = node('vector', 20, 20, 120, 90)
+  left.name = 'Left'
+  left.fills = []
+  left.strokes = [stroke('#0000ff', 3)]
+  // Sketch 2026 writes this no-op effect onto ordinary layers. It must not
+  // hide the path from Join's plain-stroke admission.
+  left.effects = [effect('color-controls')]
+  left.network = {
+    vertices: [{ id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 60, y: 90 }, { id: 'v2', x: 120, y: 45 }],
+    edges: [{ id: 'e0', from: 'v0', to: 'v1' }, { id: 'e1', from: 'v1', to: 'v2' }],
+    fillRule: 'evenodd',
+  }
+  const right = node('vector', 140, 20, 120, 90)
+  right.name = 'Right'
+  right.fills = []
+  right.strokes = [stroke('#0000ff', 3)]
+  right.effects = [effect('color-controls')]
+  right.network = {
+    vertices: [{ id: 'v0', x: 0, y: 45 }, { id: 'v1', x: 60, y: 0 }, { id: 'v2', x: 120, y: 90 }],
+    edges: [{ id: 'e0', from: 'v0', to: 'v1' }, { id: 'e1', from: 'v1', to: 'v2' }],
+    fillRule: 'evenodd',
+  }
+  doc.nodes = { [left.id]: left, [right.id]: right }
+  doc.pages[0].children = [left.id, right.id]
+  return { doc, left, right }
+}
 
 function openPathEditor(reorderVertices = false) {
   interfacePreference.set({ uiMode: 'sketch' })
@@ -123,7 +155,76 @@ test('Join retains native Sketch RGB precision and accepts a null control handle
   expect(editor.state.selection).toEqual([bottom.id])
 })
 
+test('the desktop Join command merges two matching open paths at their shared endpoint', async () => {
+  const { doc, left, right } = sharedEndpointDocument()
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const before = editor.state.doc
+  editor.select([right.id, left.id])
+  expect(canJoinSelectionPaths(editor)).toBe(true)
+  // Join is a layer command, not a canvas gesture: it stays available while a
+  // drawing tool is active, as in Sketch's Layer > Path menu.
+  editor.set({ tool: 'vector' })
+  expect(canJoinSelectionPaths(editor)).toBe(true)
+  editor.set({ tool: 'select' })
+  await dispatchEditorCommand(editor, 'join-paths')
+  const after = editor.state.doc
+  expect(after.nodes[right.id]).toBeUndefined()
+  expect(after.pages[0].children).toEqual([left.id])
+  const merged = after.nodes[left.id]
+  expect(merged.name).toBe('Left')
+  expect(merged.transform).toEqual(left.transform)
+  expect(merged.width).toBe(240)
+  expect(merged.height).toBe(90)
+  expect(merged.strokes).toHaveLength(1)
+  expect(merged.strokes[0]).toMatchObject({ width: 3, align: 'center', paint: { color: '#0000ff' } })
+  expect(merged.network!.vertices).toHaveLength(5)
+  expect(merged.network!.edges).toHaveLength(4)
+  expect(new Set(merged.network!.vertices.map(vertex => vertex.id)).size).toBe(5)
+  expect(new Set(merged.network!.edges.map(edge => edge.id)).size).toBe(4)
+  const shared = merged.network!.vertices.filter(vertex => {
+    const world = apply(merged.transform, vertex)
+    return world.x === 140 && world.y === 65
+  })
+  expect(shared).toHaveLength(1)
+  expect(editor.state.selection).toEqual([left.id])
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.selection).toEqual([right.id, left.id])
+  expect(editor.canUndo).toBe(false)
+})
+
+test('open polylines imported from a .sketch join at their shared endpoint with the merged frame', async () => {
+  const { doc } = sharedEndpointDocument()
+  const imported = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as DesignDocument
+  const left = Object.values(imported.nodes).find(node => node.name === 'Left')!
+  const right = Object.values(imported.nodes).find(node => node.name === 'Right')!
+  const editor = new Editor(imported)
+  editors.push(editor)
+  const before = editor.state.doc
+  editor.select([right.id, left.id])
+  expect(canJoinSelectionPaths(editor)).toBe(true)
+  await dispatchEditorCommand(editor, 'join-paths')
+  const merged = editor.state.doc.nodes[left.id]
+  expect(merged.name).toBe('Left')
+  expect(merged.transform).toEqual(left.transform)
+  expect(merged.width).toBe(240)
+  expect(merged.height).toBe(90)
+  expect(merged.strokes[0]).toMatchObject({ width: 3, align: 'center', paint: { color: '#0000ff' } })
+  expect(merged.network!.vertices.every((vertex, index, all) =>
+    all.findIndex(other => other.x === vertex.x && other.y === vertex.y) === index)).toBe(true)
+  expect(editor.state.doc.pages[0].children).toEqual([left.id])
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
 test.each([
+  ['a non-identity color control', (_doc, top) => {
+    const controls = effect('color-controls')
+    controls.colorControls!.saturation = 0.5
+    top.effects = [controls]
+  }],
   ['a locked operand', (_doc, top) => { top.locked = true }],
   ['separate parents', (doc, top) => {
     doc.nodes[doc.pages[0].children[0]].children.pop()

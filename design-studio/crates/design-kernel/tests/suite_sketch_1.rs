@@ -59,6 +59,9 @@ mod sketch_gradient_borders;
 #[path = "sketch_legacy_layers.rs"]
 mod sketch_legacy_layers;
 
+#[path = "sketch_layer_identity.rs"]
+mod sketch_layer_identity;
+
 #[path = "sketch_mask.rs"]
 mod sketch_mask;
 

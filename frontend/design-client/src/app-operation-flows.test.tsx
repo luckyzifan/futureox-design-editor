@@ -2217,11 +2217,16 @@ test('Sketch combine shortcuts create the expected editable operands through the
   ] as const) {
     await act(async () => editor!.select([a.id, b.id]))
     const revision = editor!.state.version
-    await chord(glyph, letter)
+    await act(async () => { await chord(glyph, letter) })
     const current = editor!.authoredDocument, id = editor!.state.selection[0]
     const result = current.nodes[id]
-    expect(result).toMatchObject({ booleanOperation: operation, children: [a.id, b.id] })
+    expect(result).toMatchObject({ booleanOperation: operation, children: [a.id, b.id], name: '形状结合' })
     expect(editor!.state.version).toBe(revision + 1)
+    const row = document.querySelector<HTMLElement>(`[data-layer-id="${id}"]`)!
+    expect(row.getAttribute('aria-label')).toBe('形状结合')
+    expect(row.querySelector('[data-layer-icon-kind]')?.getAttribute('data-layer-icon-kind')).toBe('boolean')
+    expect(document.querySelector<HTMLElement>('.inspector')?.getAttribute('data-node-name')).toBe('形状结合')
+    expect(document.querySelector<HTMLElement>('[data-testid="boolean-inspector-section"]')?.getAttribute('data-boolean-operation')).toBe(operation)
     if (letter === 'A' || letter === 'U')
       expect(kernelFillWorld(result, { x: 110, y: 80 }, worldMatrix(current, id), 1)).toBe(letter === 'U')
     await act(async () => editor!.undo())
@@ -2230,6 +2235,18 @@ test('Sketch combine shortcuts create the expected editable operands through the
   }
   await act(async () => editor!.select([a.id, text.id]))
   await chord('ß', 'S')
+  expect(editor!.authoredDocument).toEqual(before)
+  // An explicitly renamed result keeps its user name when its operation is
+  // changed in the inspector; only newly created wrappers take the default.
+  await act(async () => editor!.select([a.id, b.id]))
+  await chord('ß', 'S')
+  const renamed = editor!.state.selection[0]
+  await act(async () => editor!.update([renamed], node => { node.name = '自定义形状' }, '重命名'))
+  await act(async () => editor!.update([renamed], node => { node.booleanOperation = 'intersect' }, '切换布尔运算'))
+  expect(editor!.authoredDocument.nodes[renamed]).toMatchObject({ name: '自定义形状', booleanOperation: 'intersect' })
+  await act(async () => editor!.undo())
+  await act(async () => editor!.undo())
+  await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
   const other = structuredClone(doc), left = node('frame', 0, 0, 240, 180), right = node('frame', 260, 0, 240, 180)

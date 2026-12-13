@@ -6,7 +6,7 @@ import { parsePickerColor } from './color-field'
 import { apply, inverse, multiply, translate } from './geometry'
 import { kernelBounds } from './kernel/picking'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
-import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
+import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point } from './model'
 import type { PrototypeAction } from './prototype'
 import { interactivePath } from './selection-hierarchy'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
@@ -390,12 +390,27 @@ export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, e
       : undefined)
 }
 
+function identityColorControls(effect: Effect) {
+  const controls = effect.colorControls
+  return effect.kind === 'color-controls' && controls !== undefined &&
+    controls.brightness === 0 && controls.contrast === 1 && controls.saturation === 1 && controls.hue === 0 &&
+    effect.radius === 0 && effect.opacity === 1 && (effect.blend ?? 'normal') === 'normal'
+}
+
+/** Sketch writes an enabled identity Color Controls effect on ordinary layers.
+ * It is a serialization artifact, not authored appearance, so it must not make
+ * an otherwise plain stroke ineligible for Join. Every other effect still
+ * blocks, because merging would drop the non-retained layer's appearance. */
+function plainPathEffects(effects: readonly Effect[]) {
+  return effects.every(identityColorControls)
+}
+
 function plainPathStroke(layer: DesignNode) {
   if (layer.kind !== 'vector' || !layer.network || !layer.visible || layer.opacity !== 1 || layer.blend !== 'normal' ||
-      layer.children.length || layer.fills.some(fill => fill.visible) || layer.effects.length || layer.mask || layer.maskChain || layer.clip ||
+      layer.children.length || layer.fills.some(fill => fill.visible) || !plainPathEffects(layer.effects) || layer.mask || layer.maskChain || layer.clip ||
       layer.component || layer.instance || layer.instanceOrigin || layer.connector || layer.repeat || layer.spatial ||
-      layer.vectorGeometry || layer.vectorBrush || layer.dynamicStroke || layer.pathOffset !== undefined || layer.sizing ||
-      layer.cornerRadius !== undefined || layer.radii.some(radius => radius !== 0) || layer.smoothing !== 0 ||
+      layer.vectorGeometry || layer.vectorBrush || layer.dynamicStroke || (layer.pathOffset ?? 0) !== 0 || layer.sizing ||
+      (layer.cornerRadius ?? 0) !== 0 || layer.radii.some(radius => radius !== 0) || layer.smoothing !== 0 ||
       Object.keys(layer.bindings ?? {}).some(key => !key.startsWith('sketch')) || Object.keys(layer.styleRefs ?? {}).length ||
       Object.keys(layer.variableModes ?? {}).length)
     return
@@ -433,7 +448,7 @@ function closePoint(a: Point, b: Point, epsilon = 1e-6) {
 }
 
 function planJoin(editor: Editor) {
-  if (editor.state.busy || editor.interactionActive || editor.state.tool !== 'select' || editor.state.selection.length !== 2)
+  if (editor.state.busy || editor.interactionActive || editor.state.selection.length !== 2)
     return
   const ids = editor.topSelection()
   if (ids.length !== 2 || ids[0] === ids[1]) return
@@ -511,6 +526,7 @@ function planJoin(editor: Editor) {
     }
   }
   if (!match) return
+  // Imported kernel JSON writes absent cubic handles as null, not undefined.
   const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point != null))
   const points = [...upperNetwork.vertices, ...handles]
   // Compare both control handles and anchors in the common parent space.
