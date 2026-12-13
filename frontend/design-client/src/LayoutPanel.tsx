@@ -556,7 +556,7 @@ export function LayoutPanel({
       </>}
       {nativeStack && <>
         <label className="check-row geometry-clip sketch-stack-switch">
-          <input type="checkbox" aria-label={tr('裁剪超出内容')} checked={n.clip}
+          <input type="checkbox" role="switch" aria-label={tr('裁剪超出内容')} checked={n.clip}
             onChange={e=>{const clip=e.currentTarget.checked; editor.updateProperties(ids,node=>{node.clip=clip},'裁剪超出内容')}}/>
           {locale === 'en' ? 'Clip content' : '裁剪内容'}
         </label>
@@ -572,6 +572,7 @@ export function LayoutPanel({
           <label className={stackItem ? 'check-row sketch-stack-switch' : 'check-row'}>
             <input
               type="checkbox"
+              role={stackItem ? 'switch' : undefined}
               aria-label={tr("忽略自动布局")}
               checked={sizing.absolute}
               onChange={e => {
@@ -580,7 +581,7 @@ export function LayoutPanel({
               }}
             />{stackItem ? (locale === 'en' ? 'Ignore stack' : '忽略层叠') : tr("忽略自动布局（绝对定位）")}</label>
           {stackItem && <label className="check-row sketch-stack-switch">
-            <input type="checkbox" disabled={sizing.absolute || !!n.instanceOrigin || n.locked}
+            <input type="checkbox" role="switch" disabled={sizing.absolute || !!n.instanceOrigin || n.locked}
               checked={sketchReservesSpace(editor.state.doc, n)}
               onChange={event => {
                 const enabled = event.currentTarget.checked
@@ -680,13 +681,7 @@ export function LayoutPanel({
             </label>
           ))}
           </>
-          return sketchMode && embedded
-            ? <details className="layout-options sketch-more-constraints">
-                <summary title={tr('父画板尺寸约束')} aria-label={tr('父画板尺寸约束')}>
-                  <SlidersHorizontal size={14} aria-hidden="true"/><span>{tr("父画板尺寸约束")}</span>
-                </summary>{controls}
-              </details>
-            : <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
+          return <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
         })()
       )}
       {n.kind === 'frame' && !nativeStack && !(uiMode === 'figma' && embedded) &&

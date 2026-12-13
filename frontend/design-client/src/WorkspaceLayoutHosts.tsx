@@ -98,7 +98,7 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
   const layered = sketch && !documentView && !!onTab
-  const sketchPrototype = layered && tab === 'prototype'
+  const sketchPrototype = sketch && !!prototype && tab === 'prototype'
   return <div ref={panelRef} className="properties-workspace" data-workspace-host={sketch ? 'sketch-inspector' : 'figma-inspector'} inert={sketch ? undefined : inactive}>
     {resize}
     {!sketch && actions && <div className="figma-properties-actions">{actions}</div>}
@@ -114,7 +114,7 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
       role={sketch ? (documentView ? undefined : 'region') : (inspect ? undefined : 'tabpanel')}
       aria-label={sketch ? (documentView ? label : titles?.design) : inspect}
       aria-labelledby={sketch || inspect ? undefined : `${tab}-properties-tab`}>
-      {children}
+      {sketchPrototype ? prototype : children}
     </div>}
     {agent}
   </div>

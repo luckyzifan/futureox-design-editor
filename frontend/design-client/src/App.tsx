@@ -882,7 +882,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (activeCanvasOpening !== undefined) settleOpening(activeCanvasOpening, status)
   }, [desktopSession, s.doc, workspaceFramePending, activeCanvasOpening, settleOpening])
   useEffect(() => { setShowPrototype(false) }, [s.doc.id, s.page, showHome])
-  const variablesVisible = variableWorkspace !== null && uiMode === 'figma' && !showHome
+  const variablesVisible = variableWorkspace !== null && !showHome
   const variablesExpanded = variablesVisible && variableWorkspace === 'expanded'
   useLayoutEffect(() => { setVariableWorkspace(null) }, [uiMode, showHome, s.doc.id, editor.sessionGeneration])
   const returnFromVariables = useCallback(() => {
@@ -911,7 +911,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
   const sketchDocumentInspector = uiMode === 'sketch' && !source && !s.selection.length &&
-    (s.tool === 'select' || s.tool === 'hand' || s.tool === 'eyedropper')
+    !['frame', 'graphic', 'scale', 'comments', 'annotate'].includes(s.tool)
   useEffect(() => {
     if (uiMode !== 'sketch') {
       if (s.sketchWire) editor.set({ sketchWire: false })
@@ -2042,8 +2042,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         else editor.selectSibling(name === 'sketch-select-next' ? 1 : -1)
       }
       else if (name === 'toggle-left-sidebar' || name === 'toggle-right-inspector') {
-        if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement))
+        if (!shortcutTargetOwnsKeyboard(document.activeElement)) {
+          if (uiMode === 'figma' && uiHidden) setUiHidden(false)
           togglePanel(name === 'toggle-left-sidebar' ? 'left' : 'right')
+        }
       }
       else if (name === 'toggle-property-labels') {
         if (uiMode === 'figma') interfacePreference.set({ figmaPropertyLabels: !interfacePreference.getSnapshot().figmaPropertyLabels })
@@ -2866,7 +2868,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onReplaceTemplate={replaceSketchTemplate}
           onDataPopulate={() => { if (commitPendingEdits(editor)) setShowSketchData(true) }}
           onDataRefresh={handleRefreshSketchData}
-          onSystems={() => setShowTools('variables')} onShapeBuilder={() => setShowShapeBuilder(true)} />}
+          onSystems={() => setShowTools('variables')}
+          onVariables={() => {
+            if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+            setVariableWorkspace(current => current ? null : 'floating')
+          }}
+          onShapeBuilder={() => setShowShapeBuilder(true)} />}
           {uiMode === 'sketch' && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
         <div className="header-right">
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
@@ -2928,7 +2935,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <option value="en">English</option>
             </select>
           </label>
-          {uiMode === 'sketch' && agentLauncher}
+          {uiMode === 'sketch' && sketchComponentsVisible && agentLauncher}
           {uiMode === 'figma' && !figmaViewsFloat && !figmaZoomDocked && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
           {!figmaInspectorDocked && workspaceExport}
@@ -2957,16 +2964,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <Search size={15} />{commandSearchLabels.title}
               <kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd>
             </button>
-            {uiMode === 'sketch' && <>
-              <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
-                {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
-                <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
-              </button>
-              <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
-                {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
-                <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
-              </button>
-            </>}
+            <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
+              {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
+              <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
+            </button>
+            <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
+              {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
+              <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
+            </button>
             <button
               onClick={() => {
                 void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
@@ -3025,11 +3030,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {menuText.figmaExportQuality}
               </button>
             </div>
-            {(source || uiMode === 'sketch') && <button type="button"
+            <button type="button"
               disabled={!ready || switching || desktopStatus.busy || !!source?.busy || !!source?.locked}
               onClick={() => { setMenu(false); saveCurrentDesign() }}>
               {source ? menuText.saveChanges : menuText.saveDesign} <kbd>{formatShortcutCombo('Mod+S', shortcutContext.platform)}</kbd>
-            </button>}
+            </button>
             {uiMode === 'sketch' && desktopSession?.supportsWorkspace && !source && <button type="button"
               disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
               {menuText.duplicateDocument} <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>
@@ -3090,14 +3095,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <button type="button" disabled={!ready || exportAsset !== null}
               title={menuText.exportFigTitle}
               onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
-            {uiMode === 'sketch' ? <>
-              <button type="button" disabled={!ready || exportAsset !== null}
-                title={menuText.exportSketchTitle}
-                onClick={() => void generateSketchExport()}>{menuText.exportSketch}</button>
-              <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>
-                {menuText.exportSelectedLayers}
-              </button>
-            </> : <button onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>}
+            <button type="button" disabled={!ready || exportAsset !== null}
+              title={menuText.exportSketchTitle}
+              onClick={() => void generateSketchExport()}>{menuText.exportSketch}</button>
+            <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>
+              {menuText.exportSelectedLayers}
+            </button>
+            <button type="button" onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>
             <button type="button" onClick={() => { openExportPanel('assets'); setMenu(false) }}>
               {menuText.exportAllAssets}
               <kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd>
@@ -3325,6 +3329,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></HomeCanvasGate>
           {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && !openingOverlayActive && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody} />}
           {uiMode === 'sketch' ? null : designToolbar}
+          {figmaChromeHidden && !showHome && (
+            <button
+              type="button"
+              className="figma-restore-ui-button"
+              data-testid="figma-restore-ui"
+              aria-label={menuText.expandUi}
+              title={`${menuText.expandUi} (${formatShortcutCombo(figmaHideCombo, shortcutContext.platform)})`}
+              onClick={toggleFigmaChrome}
+            >
+              <PanelLeftOpen size={15} aria-hidden="true" />
+              <span>{menuText.expandUi}</span>
+            </button>
+          )}
           {!showHome && !uiHidden && (uiMode === 'figma' || !uiMinimized) && (
             <button
               type="button"
@@ -3349,9 +3366,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
           documentView={uiMode === 'sketch' && sketchDocumentInspector}
-          prototype={uiMode === 'sketch' && !sketchDocumentInspector && activeProperties === 'prototype' && !showHome && !source && !uiMinimized
+          prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !source && !uiMinimized
             ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
-                preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />
+                preview={sketchStart ? () => requestSketchPreview() : undefined}
+                playStart={requestSketchPreview}
+                close={() => switchSketchProperties('design')} />
             : null}>
           {inspectorContent}
         </PropertiesWorkspace>
@@ -3368,7 +3387,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (files.length) void queuePlacedImageFiles(files)
         }} />
       <BatchRenameDialog editor={editor} />
-      <SketchMakeGridDialog editor={editor} />
+      {uiMode === 'sketch' && <SketchMakeGridDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
       {showDesignCheck && <ErrorBoundary variant="panel" label="检查设计" onClose={closeDesignCheck}>
         <DeferredPanel load={loadCheckDesigns} component="check-designs" locale={locale} fallback={null}

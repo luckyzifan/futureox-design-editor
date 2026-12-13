@@ -1641,11 +1641,14 @@ footer button {
   max-width: 11rem;
   font: inherit;
 }
-.pencil-controls input[type="color"] {
+.pencil-controls input[type="color"],
+.pencil-controls .color-swatch-trigger {
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 0;
+  border: 1px solid var(--workspace-border, #d0d5dd);
+  border-radius: 6px;
+  cursor: pointer;
 }
 .pencil-controls label {
   font-size: 11px;
@@ -2525,7 +2528,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 [data-geometry-mode="sketch"] .geometry-position { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .geometry-frame-edges { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 8px; }
 [data-geometry-mode="sketch"] .geometry-dimensions { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
-.inspector .geometry-dimensions.geometry-multiple-dimensions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.inspector .geometry-dimensions.geometry-multiple-dimensions { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
 .text-sizing-axes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .text-sizing-axes label { display: grid; gap: 4px; }
 .text-sizing-axes select { width: 100%; min-width: 0; }
@@ -2541,7 +2544,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .geometry-actions button:hover:not(:disabled), .geometry-proportion:hover { background: var(--workspace-hover); }
 .geometry-actions button[aria-pressed="true"] { color: var(--workspace-accent); background: var(--workspace-selected); }
 .geometry-proportion { position: relative; cursor: pointer; color: var(--workspace-muted); }
-.geometry-proportion:has(input:checked) { color: var(--workspace-text); }
+.geometry-proportion:has(input:checked) { color: var(--workspace-accent); background: var(--workspace-selected); }
 .geometry-proportion:focus-within { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
 .geometry-proportion input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
 .sketch-appearance-opacity { margin: 8px 0; }
@@ -2847,7 +2850,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .source-page-picker select{min-width:0;flex:1;font:inherit;color:inherit;border:1px solid var(--border);border-radius:5px;background:var(--panel);padding:4px}
 /* Desk width is the restored Electron window (minimum 1000, compact overlay at 900).
    The browser uses the same shell, so a medium window reflows the same way. */
-.editor-shell[data-density="desk"] { --workspace-panel-cap: min(241px, 28vw); }
+.editor-shell[data-density="desk"] { --workspace-panel-cap: calc((100vw - 280px) / 2); }
 .editor-shell[data-density="desk"] .editor-header .header-right {
   width: auto;
   min-width: 0;
@@ -2882,7 +2885,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 }
 /* Same desk band as data-density, so the layout matches even before the attribute updates. */
 @media (min-width: 901px) and (max-width: 1180px) {
-  .editor-shell { --workspace-panel-cap: min(241px, 28vw); }
+  .editor-shell { --workspace-panel-cap: calc((100vw - 280px) / 2); }
   .editor-shell .editor-header .header-right {
     width: auto;
     min-width: 0;
@@ -3640,7 +3643,7 @@ html[data-reduced-motion=true] .animation-modal * {
   align-content: center;
   justify-content: flex-start;
   row-gap: 0;
-  overflow: auto hidden;
+  overflow: visible;
   scrollbar-width: none;
   border: 0;
   border-radius: 0;
@@ -4154,6 +4157,69 @@ html[data-reduced-motion=true] .animation-modal * {
 .rotate-copies-center-row { display: flex; align-items: flex-end; gap: 6px; margin: 8px 0; }
 .rotate-copies-center-row label { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
 .rotate-copies-center-row input { width: 100%; }
+
+/* Unified pill-switch semantics for role="switch" controls across both layouts,
+   including top-layer popovers and portals. */
+input[type="checkbox"][role="switch"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 24px;
+  min-width: 24px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #a6a6ac;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 120ms ease;
+}
+input[type="checkbox"][role="switch"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 120ms ease, width 120ms ease, height 120ms ease, top 120ms ease, border-radius 120ms ease;
+}
+input[type="checkbox"][role="switch"]:checked {
+  background: var(--workspace-accent, #0d99ff);
+}
+input[type="checkbox"][role="switch"]:checked::after {
+  transform: translateX(10px);
+}
+input[type="checkbox"][role="switch"]:indeterminate {
+  background: var(--workspace-accent, #0d99ff);
+}
+input[type="checkbox"][role="switch"]:indeterminate::after {
+  top: 5.5px;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  transform: translateX(5px);
+}
+input[type="checkbox"][role="switch"]:focus-visible {
+  outline: 2px solid var(--workspace-accent, #0d99ff);
+  outline-offset: 2px;
+}
+input[type="checkbox"][role="switch"]:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+:root[data-sketch-appearance="dark"] input[type="checkbox"][role="switch"]:not(:checked):not(:indeterminate) {
+  background: #525258;
+}
+.color-swatch-trigger:focus-visible {
+  outline: 2px solid var(--workspace-accent, #0d99ff);
+  outline-offset: 2px;
+}
 
 /* Windows High Contrast (forced-colors) chrome legibility while keeping
    rendered design canvas pixels exact and untouched (Issue #2023). */

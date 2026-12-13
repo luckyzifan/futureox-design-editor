@@ -146,7 +146,12 @@ test('T03 actual Unicode-range toolbar weight/color preserves outside runs, comm
   const f=textFixture();f.doc.schemaVersion=4;f.text.textRuns=[{start:0,end:2,color:'#112233',weight:500},{start:2,end:4,underline:true},{start:4,end:6,color:'#445566',weight:600}]
   const before=await renderDoc(f.doc,[f.text.id]), input=await openDouble(f.text.id)
   await act(async()=>{input.setSelectionRange(2,4);input.dispatchEvent(new Event('select',{bubbles:true}));document.dispatchEvent(new Event('selectionchange',{bubbles:true}))})
-  await type(field('选中文字字重'),'700');await type(field('选中文字颜色'),'#ff0000');expect(editor.state.doc).toBe(before)
+  await type(field('选中文字字重'),'700')
+  await click(field('选中文字颜色'))
+  const colorHex=mount.querySelector<HTMLInputElement>('.property-color-popover input[aria-label="填充颜色值"]')!
+  await type(colorHex,'#ff0000')
+  await key(colorHex,'Enter')
+  expect(editor.state.doc).toBe(before)
   await click(button('完成'));const after=editor.state.doc,runs=after.nodes[f.text.id].textRuns!
   expect(runs).toEqual([{start:0,end:2,color:'#112233',weight:500},{start:2,end:4,underline:true,weight:700,color:'#ff0000'},{start:4,end:6,color:'#445566',weight:600}])
   expect(after.nodes[f.text.id].text).toBe(before.nodes[f.text.id].text);await oneHistory(before)

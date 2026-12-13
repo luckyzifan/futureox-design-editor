@@ -11,7 +11,7 @@ import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhol
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { SketchStyleSections } from './SketchStyleSections'
-import { SketchFadeSection } from './SketchFadeSection'
+import { SketchFadeSection, canUseSketchFade, defaultSketchFade } from './SketchFadeSection'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -76,7 +76,7 @@ import { SketchPointControls } from './SketchPointControls'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
 import React, { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette } from 'lucide-react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
@@ -276,9 +276,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </button>
           </h3>
         </section>}
-        {uiMode === 'sketch' && !onOpenDocumentColors && <section className="empty-inspector"><p>{tr("选中图层后，在这里编辑颜色、形状与约束。")}</p></section>}
         </div>
-        {uiMode === 'sketch' && !onOpenDocumentColors && <div className="local-badge">{tr("独立工作空间 · 本地优先")}</div>}
       </aside>
     )
   }
@@ -479,9 +477,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         disabled={layerLocked || s.busy || editor.interactionActive}
         onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
     </div>
-    {uiMode === 'figma' && primitiveShape && <div className="geometry-primitive-fields" role="group"
+    {primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}</div>}
-    {container(n) && (uiMode !== 'figma' || n.kind === 'frame') && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
+    {container(n) && n.kind === 'frame' && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
       <label className="check-row geometry-clip">
       <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
       {tr("裁剪超出内容")}
@@ -534,7 +532,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const visibilityCheckbox = (field: StyleField, i: number) => {
     const property = n[field][i]
     const label = `${tr('启用')} ${tr(stackNames[field])} ${i + 1}`
-    return <input type="checkbox" className="sketch-style-check" aria-label={label} title={label}
+    return <input type="checkbox" role="switch" className="sketch-style-check" aria-label={label} title={label}
       checked={property.visible} onChange={event => {
         const visible = event.currentTarget.checked
         if (field === 'effects' && !visible) onEditBlur?.(null)
@@ -614,11 +612,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   </div>
   const usesSketchRamp = (effect: Effect) => !!(effect.gradientBlur?.sketch || effect.inactiveGradientBlur?.parameters.sketch)
   const nativeBlurSettings = (kind: Effect['kind']) =>
-    uiMode === 'figma' ? kind === 'blur' || kind === 'background-blur' : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
+    uiMode === 'figma'
+      ? kind === 'blur' || kind === 'background-blur' || kind === 'gaussian-blur' || kind === 'motion-blur' || kind === 'zoom-blur'
+      : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
   const dormant = uiMode === 'sketch' && dormantVariantSet(s.doc,n)
   const activeComponent = n.component || n.componentSet || n.instance || dormant
   const canRepeat = !n.mask && n.kind !== 'slice'
-  const extraLayerControls = uiMode === 'figma' ? <>
+  const extraLayerControls = <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
@@ -627,12 +627,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
     </details>}
-  </> : <>
-    <VectorBrushPanel editor={editor} node={n} />
-    {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
-      <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
-    <BoardPanel editor={editor} node={n} />
-    {(canRepeat || !!n.repeat) && <RepeatPanel editor={editor} node={n} />}
   </>
   return (
     <>
@@ -656,13 +650,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </select>
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
+          {uiMode === 'figma' && <DesignStatusToggle editor={editor} nodes={[n]} />}
+          {n.kind === 'section' && !n.instanceOrigin && <button type="button"
+            className="design-status-check" disabled={s.busy || editor.interactionActive}
+            onClick={() => requestCheckDesigns(editor, [n.id])}>
+            {locale === 'en' ? 'Check designs' : '检查设计'}
+          </button>}
           {uiMode === 'figma' && <>
-            <DesignStatusToggle editor={editor} nodes={[n]} />
-            {n.kind === 'section' && !n.instanceOrigin && <button type="button"
-              className="design-status-check" disabled={s.busy || editor.interactionActive}
-              onClick={() => requestCheckDesigns(editor, [n.id])}>
-              {locale === 'en' ? 'Check designs' : '检查设计'}
-            </button>}
             <button
               type="button"
               data-testid="figma-quick-create-component"
@@ -684,12 +678,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             >
               <span aria-hidden="true">◐</span>
             </button>
-            <button type="button" disabled={s.busy || editor.interactionActive}
-              aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
-              onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
-              {n.visible ? <Eye size={15} /> : <EyeOff size={15} />}
-            </button>
           </>}
+          <button type="button" disabled={s.busy || editor.interactionActive}
+            aria-pressed={!n.visible}
+            aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
+            onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
+            {n.visible ? <Eye size={15} /> : <EyeOff size={15} />}
+          </button>
+          <button type="button" disabled={s.busy || editor.interactionActive}
+            aria-pressed={!!n.locked}
+            aria-label={tr(n.locked ? '解锁所选图层' : '锁定所选图层')} title={tr(n.locked ? '解锁所选图层' : '锁定所选图层')}
+            onClick={() => void dispatchEditorCommand(editor, n.locked ? 'unlock-selection' : 'lock-selection')}>
+            {n.locked ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />}
+          </button>
           <button type="button" aria-label={tr("更多图层操作")} onClick={event => {
             const box = event.currentTarget.getBoundingClientRect()
             setContext(event.detail ? { x: event.clientX, y: event.clientY } : { x: box.right, y: box.bottom })
@@ -717,26 +718,38 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
             {frameEdgeFields}
             {n.kind !== 'section' && <div className="geometry-rotation">{angleField}
-              <div className="geometry-actions"><FlipControls editor={editor} /></div>
+              <div className="geometry-actions">
+                <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} /></button>
+                <FlipControls editor={editor} />
+                <button type="button" aria-label={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
+                  aria-pressed={!!selectionPivot?.visible}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
+                  onClick={() => void dispatchEditorCommand(editor, 'toggle-rotation-origin')}><Crosshair size={14} /></button>
+              </div>
             </div>}
           </div> : <>
             <h3>{tr("位置")}</h3>
             <AlignmentControls editor={editor} compact />
             <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
-            <div className="geometry-rotation">
+            {n.kind !== 'section' && <div className="geometry-rotation">
               {angleField}
               <div className="geometry-actions">
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
-                  onClick={() => update(node => anglePivot
-                    ? rotateNodeAroundWorld(editor.state.doc, node, figmaRotationDegrees(node.transform) + 90, anglePivot, parents)
-                    : rotateNode(node, figmaRotationDegrees(node.transform) + 90,
-                      selectionLocalBounds(editor.state.doc, node.id)), '旋转 90°')}><RotateCw size={15} />
-                    {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}
-                  </button>
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} />
+                  {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}
+                </button>
                 <FlipControls editor={editor} />
+                <button type="button" aria-label={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
+                  aria-pressed={!!selectionPivot?.visible}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
+                  onClick={() => void dispatchEditorCommand(editor, 'toggle-rotation-origin')}><Crosshair size={14} />
+                  {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("切换自定义旋转中心")}</span>}
+                </button>
               </div>
-            </div>
+            </div>}
           </>}
           {(showConstraints || (sketchStyles && n.kind !== 'section')) && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
             editor={editor} node={n}
@@ -835,7 +848,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 onChange={v => update(n => { n.arc = { startAngle: 0, sweepAngle: Math.PI * 2, ...n.arc, innerRadius: v / 100 } })} />
             </div>
           )}
-          {uiMode === 'sketch' && primitiveCorner}
           {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded geometry={uiMode === 'figma' ? <>
             {dimensions}
             {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
@@ -844,7 +856,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
           <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
-          {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
+          <LayerVariableModes editor={editor} ids={ids} />
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
             const opacityControl = (
@@ -935,7 +947,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
                 <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
                   styleDescription={styleDescription} update={update}/>}
-              {primitiveCount}{primitiveRatio}
             </>
           })()}
         </section>}
@@ -964,14 +975,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     }
                   />
                 )
-                return uiMode === 'figma' ? (
-                  <TextStylePanel editor={editor} node={n} ids={ids} fontSizeField={fontSizeControl} />
-                ) : (
-                  <>
-                    <TextStylePanel editor={editor} node={n} ids={ids} />
-                    {fontSizeControl}
-                  </>
-                )
+                return <TextStylePanel editor={editor} node={n} ids={ids} fontSizeField={fontSizeControl} />
               })()}
             </section>
         )}
@@ -1231,7 +1235,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               />
             </>
             if (uiMode === 'figma') {
-              const hasAdvancedStroke = st.join === 'miter' || !!(st.dash && st.dash.length) || !!(st.widthProfile && st.widthProfile.length) || !!n.strokeWeights
+              const hasAdvancedStroke = st.join === 'miter' || st.cap !== 'butt'
+                || (!!st.startMarker && st.startMarker !== 'none')
+                || (!!st.endMarker && st.endMarker !== 'none')
+                || !!(st.dash && st.dash.length)
+                || !!st.dashOffset
+                || !!st.centerDashes
+                || (st.miterLimit !== undefined && st.miterLimit !== 4)
+                || !!(st.widthProfile && st.widthProfile.length)
+                || !!n.strokeWeights
               return (
                 <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
                 <div className="property-card figma-stroke-block">
@@ -1288,26 +1300,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })}
         </section>
         {uiMode === 'figma' && n.sketchFade && <SketchFadeSection editor={editor} key={n.id} doc={s.doc} node={n} update={update} />}
-        {(sketchStyles as boolean) ? <><SketchStyleSections editor={editor} node={n} doc={s.doc} update={update}
+        {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} update={update}
           removeStacks={removeStacks} units={units} styleDescription={styleDescription}
           blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={onSelectBlurStop}
           onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
-          blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} />
-          {allowSpatial && <section data-property-section="spatial-effects">
-            <h3>{locale === 'en' ? '3D effects' : '3D 效果'}</h3>
-            <select className="sketch-effects-add-select" aria-label={tr("添加 3D 效果")} value=""
-              onChange={event => {
-                const choice = event.currentTarget.value as SpatialKind | ''
-                if (choice === 'pose' || choice === 'perspective') addSpatialEffect(editor, n.id, choice)
-                event.currentTarget.value = ''
-              }}>
-              <option value="">{tr('＋ 添加')}</option>
-              <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
-              <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
-            </select>
-          </section>}
-          </> : <section data-property-section="effects">
+          blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
           <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : <select
               className={uiMode === 'figma' ? 'figma-effects-add-select' : undefined}
               aria-label={tr("添加效果")}
@@ -1315,6 +1313,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               value=""
               onChange={(e) => {
                 const choice = e.currentTarget.value
+                if (choice === 'fade') {
+                  if (canUseSketchFade(n) && !n.sketchFade) {
+                    update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, '添加淡化')
+                    editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
+                  }
+                  e.currentTarget.value = ''
+                  return
+                }
                 if (choice === 'pose' || choice === 'perspective') {
                   if (allowSpatial && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
                   return
@@ -1325,7 +1331,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
                 if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
                 if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
-                if (nativeBlurSettings(kind)) added.radius = uiMode === 'figma' ? 4 : 10
+                if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
                 update(target => {
                   if (target.effects.length >= 16 || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
                   if (added.glass) prepareGlassFill(target, uiMode)
@@ -1343,6 +1349,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind])}
                 </option>
               ))}
+              {canUseSketchFade(n) && <option value="fade" disabled={!!n.sketchFade}>{locale === 'en' ? 'Fade' : '淡化'}</option>}
               {allowSpatial && <>
                 <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
                 <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
@@ -1355,7 +1362,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <BlurEffectPanel effect={fx} layer={n}
               label={uiMode === 'sketch' && isMotionZoomBlur(fx.kind) ? '运动和缩放模糊' :
                 uiMode === 'sketch' && fx.kind === 'gaussian-blur' ? effects.blur : effects[fx.kind]}
-              sketchModes={usesSketchRamp(fx) || uiMode === 'sketch' && isSketchProgressiveBlur(fx.kind)}
+              sketchModes={usesSketchRamp(fx) || fx.kind === 'gaussian-blur' || (uiMode === 'sketch' && isSketchProgressiveBlur(fx.kind))}
               blurStopIndex={blurEffectIndex === i ? blurStopIndex : undefined}
               onSelectBlurStop={blurEffectIndex === i ? onSelectBlurStop : undefined}
               styleScale={units.style} coordinateScale={[units.x, units.y]} styleDescription={styleDescription}
@@ -1547,7 +1554,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     }
                   >
                     {blends.map((b) => (
-                      <option key={b} value={b}>{tr(b)}</option>
+                      <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
                     ))}
                   </select></label>
                   {fx.kind === 'shadow' && (
@@ -1580,9 +1587,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </PaintRowShell>)}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>}
-        {allowSpatial && (n.spatial || n.kind === 'frame' && !n.graphic &&
-          n.children.some(id => s.doc.nodes[id]?.spatial)) && <section>
+        {allowSpatial && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
+          n.children.some(id => s.doc.nodes[id]?.spatial)) && <section data-property-section="spatial-effects">
           <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>
+          {sketchStyles && <select className="sketch-effects-add-select" aria-label={tr("添加 3D 效果")} value=""
+            onChange={event => {
+              const choice = event.currentTarget.value as SpatialKind | ''
+              if ((choice === 'pose' || choice === 'perspective') && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
+              event.currentTarget.value = ''
+            }}>
+            <option value="">{tr('＋ 添加')}</option>
+            <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
+            <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
+          </select>}
           {(['pose', 'perspective'] as const).map(kind => n.spatial?.[kind] &&
             <SpatialEffectRow key={kind} editor={editor} layer={n} kind={kind} open={spatialOpen === kind}
               onOpen={open => setSpatialOpen(open ? kind : null)} />)}

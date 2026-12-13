@@ -264,7 +264,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         {!figmaMode && <select
           aria-label={en ? 'Export presets' : '导出预设'}
           value=""
-          disabled={busy}
+          disabled={busy || exportLocked}
           onChange={event => {
             const preset = event.currentTarget.value as SketchExportPresetId | ''
             if (!preset || !commitPendingEdits(editor)) return
@@ -291,7 +291,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           </button>
         )}
         <button type="button" aria-label={removeFormats ? (en ? 'Remove all export settings' : '移除全部导出设置') : tr('添加图层导出设置')}
-          disabled={busy || (removeFormats ? exportLocked || !hasSettings : (node.exportSettings?.length ?? 0) >= 16)}
+          disabled={busy || exportLocked || (removeFormats ? !hasSettings : (node.exportSettings?.length ?? 0) >= 16)}
           onClick={() => {
             if (!commitPendingEdits(editor)) return
             if (removeFormats) editor.updateProperties([node.id],
@@ -333,7 +333,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           className="node-export-scale-preset"
           aria-label={indexed('导出倍率预设', 'Export scale preset', i)}
           value={presetId}
-          disabled={busy || scaleLocked}
+          disabled={busy || scaleLocked || exportLocked}
           onChange={event => {
             if (scaleLocked) return
             const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === event.currentTarget.value)
@@ -343,10 +343,8 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
               if (index < 0) return
               const previous = readSketchExportSize(doc, target, index)
               setSketchExportSize(doc, target, index, preset)
-              if (figmaMode) {
-                const item = settings[index]
-                if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
-              }
+              const item = settings[index]
+              if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
             })
           }}
         >
@@ -356,10 +354,10 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             return <option key={id} value={id}>{id}</option>
           })}
         </select>
-        <div className="node-export-setting">
+        <fieldset className="node-export-setting sketch-locked-fieldset" disabled={busy || exportLocked}>
         <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
           caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
-          disabled={busy || scaleLocked}
+          disabled={busy || scaleLocked || exportLocked}
           value={displaySize.value} min={.001} max={16384} formatValue={value => value + displaySize.unit}
           onChange={value => { if (!scaleLocked) changeSize({ ...displaySize, value: displaySize.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) }) }}
           resolveInput={(text, original) => {
@@ -371,10 +369,10 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
             return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
           }}/>
-        {!figmaMode && <select
+        {(!figmaMode || affixMode === 'prefix') && <select
           aria-label={indexed('前后缀模式', 'Affix mode', i)}
           value={affixMode}
-          disabled={busy}
+          disabled={busy || exportLocked}
           onChange={event => {
             const nextMode = event.currentTarget.value as ExportAffixMode
             if (!commitPendingEdits(editor)) return
@@ -392,10 +390,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           aria-label={affixMode === 'prefix' ? indexed('导出前缀', 'Export prefix', i) : indexed('导出后缀', 'Export suffix', i)}
           placeholder={affixMode === 'prefix' ? (en ? 'Prefix' : '前缀') : tr('后缀')}
           value={setting.suffix}
+          disabled={busy || exportLocked}
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
           onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
         />
-        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event => {
+        <select aria-label={indexed('导出格式', 'Export format', i)} disabled={busy || exportLocked} value={setting.format} onChange={event => {
           const nextFormat = event.target.value as ExportSetting['format']
           update((settings, target, doc) => {
             const index = settings.findIndex(item => item.id === setting.id)
@@ -410,7 +409,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             }
           })
         }}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
-        <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
+        <button type="button" disabled={busy || exportLocked} aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
           if(commitPendingEdits(editor))update((s,target,doc)=>{
             const idx=s.findIndex(item=>item.id===setting.id)
             if(idx>=0){
@@ -419,7 +418,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             }
           })
         }}>−</button>
-        </div>
+        </fieldset>
         {figmaMode && node.kind !== 'slice' && <label className="check-row">
           <input
             type="checkbox"

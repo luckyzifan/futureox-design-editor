@@ -141,6 +141,6 @@ export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, acti
       </span>}
       {extra}{actions}
     </div>
-    {!extra && <div className="sketch-style-details" id={details} hidden={!open}>{children}</div>}
+    {extra ? children : <div className="sketch-style-details" id={details} hidden={!open}>{children}</div>}
   </div>
 }

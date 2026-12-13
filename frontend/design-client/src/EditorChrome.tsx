@@ -31,18 +31,26 @@ function figmaF6Regions(toolbar: HTMLDivElement): F6Region[] {
     if (target) regions.push({ root, target })
   }
   const documentHeading = shell.querySelector<HTMLElement>('.figma-docked-document')
-  add(documentHeading ?? shell.querySelector('.document-title .brand'), documentHeading ? '.brand' : undefined)
+  add(documentHeading ?? shell.querySelector('.document-title .brand') ?? shell.querySelector('.sketch-workspace-switch'), documentHeading ? '.brand' : undefined)
   if (documentHeading) {
     const sidebar = documentHeading.closest<HTMLElement>('.adaptive-layers-shell')
     add(sidebar, sidebar?.querySelector('.layer-tabs')
       ? '.layer-tabs [aria-selected="true"]'
       : '.workspace-rail [aria-pressed="true"]')
-  } else add(shell.querySelector('.workspace-rail'), '[aria-pressed="true"]')
+  } else {
+    const rail = shell.querySelector<HTMLElement>('.workspace-rail')
+    if (rail && f6Visible(rail)) add(rail, '[aria-pressed="true"]')
+    else {
+      const sidebar = shell.querySelector<HTMLElement>('.adaptive-layers-shell')
+      add(sidebar, '.layer-row[aria-selected="true"], .page.active, .pages-current, .sketch-documents-header button')
+    }
+  }
   add(shell.querySelector('.header-right'))
   add(shell.querySelector('.properties-workspace'), '[aria-selected="true"],[aria-pressed="true"]')
   add(toolbar, '[aria-pressed="true"]')
-  add(shell.querySelector('[data-testid="figma-help-trigger"]'))
-  add(shell.querySelector('nav[data-workspace-tabs]'), '[role="tab"][aria-selected="true"]')
+  add(shell.querySelector('[data-testid="figma-help-trigger"],[data-testid="sketch-help-trigger"]'))
+  const tabs = shell.querySelector<HTMLElement>('nav[data-workspace-tabs]')
+  if (tabs && !regions.some(region => region.root.contains(tabs))) add(tabs, '[role="tab"][aria-selected="true"]')
   add(shell.querySelector('[data-testid="canvas"]'))
   return regions
 }
@@ -265,7 +273,7 @@ export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariable
   variablesTrigger?: Ref<HTMLButtonElement>
 }) {
   const { locale, figmaPropertyLabels } = useInterfacePreferences(), text = canvasText[locale]
-  return <nav className="workspace-rail" aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
+  return <nav className="workspace-rail" data-property-labels={figmaPropertyLabels ? 'true' : undefined} aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
     {onFiles && <>
       <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.files}</span>}</button>
       <div className="workspace-rail-divider" role="separator" />

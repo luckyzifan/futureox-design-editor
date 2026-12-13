@@ -3,7 +3,8 @@ import { interactionsHeading, libraryPublishedLine, saveStyleButton, useProfessi
 import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { ColorSwatchPicker } from './ColorInput'
 import { DeferredPanel } from './deferred-panel'
 import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
@@ -65,12 +66,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     return () => input?.removeEventListener('cancel', onCancel)
   })
   const dialog = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (embedded) return
-    const previous = document.activeElement
-    dialog.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus() }
-  }, [embedded])
+  const backdrop = useRef<HTMLDivElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useModalOwnership(backdrop, closeButton)
   const change = (label: string, fn: (s: ReturnType<typeof emptySystem>) => void) => {
     const before = editor.state.doc
     editor.change(label, (d) => {
@@ -115,11 +113,15 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     : { role: 'dialog' as const, 'aria-modal': 'true' as const, 'aria-label': tr('设计系统与交互') }
   return (
     <>
-      <div className={embedded ? 'embedded-design-tools' : 'feature-backdrop'}>
+      <div
+        ref={embedded ? undefined : backdrop}
+        className={embedded ? 'embedded-design-tools' : 'feature-backdrop'}
+        onMouseDown={embedded ? undefined : (event) => { if (event.target === event.currentTarget) close() }}
+      >
         <div ref={dialog} className="design-tools" {...accessibility} tabIndex={-1} onKeyDown={embedded ? undefined : (event) => modalKeyDown(event, close)}>
           {!embedded && <header>
             <strong>{tr('设计系统与交互')}</strong>
-            <button type="button" className="dialog-close-btn" onClick={close}>
+            <button ref={closeButton} type="button" className="dialog-close-btn" onClick={close}>
               {tr('关闭')}
             </button>
           </header>}
@@ -835,13 +837,15 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
                                 <label>
                                   {locale === 'en' ? 'Backdrop' : '遮罩色'}
-                                  <input type="color" aria-label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
+                                  <ColorSwatchPicker
+                                    label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
                                     value={a.overlayPosition?.backgroundColor ?? '#000000'}
-                                    onChange={ev => interaction(i, e => {
+                                    onChange={color => interaction(i, e => {
                                       e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                      e.actions[j].overlayPosition.backgroundColor = ev.target.value
+                                      e.actions[j].overlayPosition.backgroundColor = color
                                       if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
-                                    })} />
+                                    })}
+                                  />
                                 </label>
                                 <label>
                                   {locale === 'en' ? 'Opacity %' : '透明度 %'}

@@ -35,6 +35,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const listId = useId()
   const dialog = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const filterTrigger = useRef<HTMLButtonElement>(null)
   const filterMenu = useRef<HTMLDivElement>(null)
   const running = useRef(false)
   const [query, setQuery] = useState('')
@@ -59,7 +60,16 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     option?.scrollIntoView?.({ block: 'nearest' })
   }, [selected, listId])
   useEffect(() => {
-    if (filterOpen) filterMenu.current?.querySelector<HTMLButtonElement>('button')?.focus()
+    if (!filterOpen) return
+    filterMenu.current?.querySelector<HTMLButtonElement>('button')?.focus()
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (filterMenu.current?.contains(target) || filterTrigger.current?.contains(target)) return
+      setFilterOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [filterOpen])
   const closeFilter = () => {
     setFilterOpen(false)
@@ -159,7 +169,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
           ← {text.allCommands}
         </button>}
-        {!inserting && <button type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
+        {!inserting && <button ref={filterTrigger} type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
           aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
           {group ? commandSearchGroupLabel(group, locale) : text.filter}
         </button>}

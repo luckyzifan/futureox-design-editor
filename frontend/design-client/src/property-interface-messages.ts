@@ -78,6 +78,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "锁定宽高比": "Lock aspect ratio",
   "更多对齐选项": "More alignment options",
   "顺时针旋转 90°": "Rotate 90° right",
+  "切换自定义旋转中心": "Toggle custom rotation origin",
   "图层不透明度滑块": "Layer opacity slider",
   "图层样式": "Layer style",
   "无图层样式": "No layer style",

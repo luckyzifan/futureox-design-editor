@@ -164,7 +164,7 @@
 .sketch-overlay-inclusion > span { margin-left: auto; color: var(--workspace-muted); }
 .sketch-prototype-popup input[type=checkbox] {
   position: relative; margin: 0; width: 17px; min-width: 17px; height: 11px;
-  border: 0; border-radius: 10px; appearance: none; background: #bdbdc1;
+  border: 0; border-radius: 10px; appearance: none; background: #bdbdc1; cursor: pointer;
 }
 .sketch-prototype-popup input[type=checkbox]:checked { background: var(--workspace-accent); }
 .sketch-prototype-popup input[type=checkbox]::after {
@@ -172,6 +172,13 @@
   border-radius: 50%; background: white;
 }
 .sketch-prototype-popup input[type=checkbox]:checked::after { left: 8px; }
+.sketch-prototype-popup input[type=checkbox]:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
+.sketch-prototype-popup input[type=checkbox]:disabled { opacity: .45; cursor: not-allowed; }
+:root[data-sketch-appearance="dark"] .sketch-prototype-popup input[type=checkbox]:not(:checked) { background: #525258; }
+.overlay-switch-hit {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; min-height: 24px; cursor: pointer;
+}
 .sketch-prototype-popup .sketch-overlay-options > label,
 .sketch-overlay-row {
   display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 7px; align-items: center;
@@ -216,8 +223,10 @@
   position: absolute; left: 6px; top: 7px; color: var(--workspace-muted); pointer-events: none;
 }
 .sketch-overlay-options .overlay-pair input { text-align: right; padding-left: 18px; }
-.sketch-overlay-options .overlay-switch input[type=color] {
+.sketch-overlay-options .overlay-switch input[type=color],
+.sketch-overlay-options .overlay-switch .color-swatch-trigger {
   width: 19px; height: 19px; border-radius: 50%; padding: 0; overflow: hidden;
+  border: 1px solid var(--workspace-border, #d7d7d7); cursor: pointer;
 }
 .sketch-overlay-options input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
 .sketch-overlay-options input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }

@@ -6,9 +6,10 @@ import { sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay } from './sketch
 import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
 import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { SketchOverlayOptions } from './SketchOverlayOptions'
+import { SketchStartPoints } from './SketchStartPoints'
 
-export function SketchPrototypePopup({ editor, armed, english, preview, close }: {
-  editor: Editor; armed: boolean; english: boolean; preview?: () => void; close: () => void
+export function SketchPrototypePopup({ editor, armed, english, preview, playStart, close }: {
+  editor: Editor; armed: boolean; english: boolean; preview?: () => void; playStart?: (id: string) => void; close: () => void
 }) {
   const { doc, selection } = editor.state
   const [options, setOptions] = useState<{ frame: string; source?: string }>()
@@ -39,7 +40,10 @@ export function SketchPrototypePopup({ editor, armed, english, preview, close }:
       <button type="button" aria-label={english ? 'Close Prototyping' : '关闭原型设计'} onClick={close}>×</button>
     </header>
     {visible ? <SketchOverlayOptions editor={editor} frame={frame} source={source} english={english} />
-      : <SketchInteractionPanel editor={editor} doc={doc} selection={selection} armed={armed} floating
-          showOverlay={(frame, source) => { if (commitPendingEdits(editor)) setOptions({ frame, source }) }} />}
+      : <>
+        {!selection.length && playStart && <SketchStartPoints editor={editor} english={english} play={playStart} />}
+        <SketchInteractionPanel editor={editor} doc={doc} selection={selection} armed={armed} floating
+          showOverlay={(frame, source) => { if (commitPendingEdits(editor)) setOptions({ frame, source }) }} />
+      </>}
   </aside>
 }

@@ -195,6 +195,10 @@ export function ViewControls({
                 onChange={event => interfacePreference.set({ [setting]: event.target.checked })}/>{label(zh,en)}</label>)}
             <label><input type="checkbox" checked={preferences.sketchPrototyping}
               onChange={event => interfacePreference.set({ sketchPrototyping: event.target.checked })}/>{label('显示原型', 'Show Prototyping')}{prototypingKey && <kbd>{prototypingKey}</kbd>}</label>
+            <label><input type="checkbox" checked={preferences.sketchComments}
+              onChange={event => interfacePreference.set({ sketchComments: event.target.checked })}/>{label('显示评论', 'Show Comments')}</label>
+            <label><input type="checkbox" checked={preferences.sketchResolved}
+              onChange={event => interfacePreference.set({ sketchResolved: event.target.checked })}/>{label('包含已解决评论', 'Include Resolved')}</label>
             <label><input type="checkbox" checked={!!s.showOverview}
               onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{shortcutLabel('toggle-overview', shortcut) && <kbd>{shortcutLabel('toggle-overview', shortcut)}</kbd>}</label>
             <button type="button"
@@ -267,11 +271,11 @@ export function ViewControls({
             />
             {text.snapPixels}{pixelSnapKey && <kbd>{pixelSnapKey}</kbd>}
           </label>
-          {!sketch && <button type="button" onClick={() => {
+          <button type="button" onClick={() => {
             const trigger = menu.current?.querySelector('summary') ?? null
             closeMenu()
             requestShortcutReference(trigger)
-          }}>{label('键盘快捷键', 'Keyboard shortcuts')}{shortcutReferenceKey && <kbd>{shortcutReferenceKey}</kbd>}</button>}
+          }}>{label('键盘快捷键', 'Keyboard shortcuts')}{shortcutReferenceKey && <kbd>{shortcutReferenceKey}</kbd>}</button>
           {!sketch && <>
             <label><input type="checkbox" checked={preferences.figmaComments}
               onChange={event => interfacePreference.set({ figmaComments: event.currentTarget.checked })} />

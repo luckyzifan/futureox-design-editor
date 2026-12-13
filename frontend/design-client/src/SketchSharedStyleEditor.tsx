@@ -7,6 +7,7 @@ import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from '
 import { defaultSketchFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { createGlassEffect } from './GlassEffectPanel'
 import { ColorInput } from './ColorInput'
+import { FontFaceOptions } from './FontFaceOptions'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
 import { effect, node, paint, stroke, type DesignDocument, type Effect, type Paint, type SketchFade, type Stroke } from './model'
@@ -76,8 +77,19 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     const format = colorFields(ink, space)
     return <fieldset disabled={disabled} className="asset-style">
       <h3>{t('字符', 'Text')}</h3>
-      <span className="asset-face">{doc.fonts?.[attr.fontId ?? '']?.family ?? sourceFace(doc, id) ??
-        t('默认字体', 'Default font')}</span>
+      <label className="asset-face">
+        <span>{t('字体', 'Font')}</span>
+        <select
+          aria-label={t('字体', 'Font')}
+          value={attr.fontId ?? 'default'}
+          onChange={event => patch({ fontId: event.currentTarget.value })}
+        >
+          {attr.fontId && !doc.fonts?.[attr.fontId] && (
+            <option value={attr.fontId}>{sourceFace(doc, id) ?? attr.fontId}</option>
+          )}
+          <FontFaceOptions fonts={doc.fonts} />
+        </select>
+      </label>
       <div className="asset-style-pair">
         {field(t('字号', 'Font size'), size, 1, 4096, fontSize => patch({ fontSize }))}
         {field(t('字重', 'Weight'), attr.weight ?? 400, 1, 1000, weight => patch({ weight }))}

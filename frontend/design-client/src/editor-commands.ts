@@ -1015,7 +1015,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'figma') requestFigmaVectorOperation(editor, 'simplify')
         break
       case 'check-designs':
-        if (interfacePreference.getSnapshot().uiMode === 'figma') requestCheckDesigns(editor)
+        requestCheckDesigns(editor)
         break
       case 'offset-vector':
         if (interfacePreference.getSnapshot().uiMode === 'figma') requestFigmaVectorOperation(editor, 'offset')
@@ -1151,6 +1151,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       case 'sketch-replace-layer-style':
         requestSketchSelectionReplacement(editor,'paint')
+        break
+      case 'sketch-replace-text-style':
+        requestSketchSelectionReplacement(editor,'text')
         break
       case 'create-component': {
         if (interfacePreference.getSnapshot().uiMode !== 'sketch') { editor.createComponent(); break }
@@ -1522,7 +1525,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'flip-horizontal':
       case 'flip-vertical': {
         const box = editor.selectionBounds()
-        if (!box) break
+        if (!box || editor.selectionSplitsLocked() || editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
         const horizontal = command === 'flip-horizontal'
         editor.transformSelection(horizontal ? [-1, 0, 0, 1, 2 * box.x + box.width, 0] : [1, 0, 0, -1, 0, 2 * box.y + box.height], horizontal ? '水平翻转' : '垂直翻转')
         break
@@ -1531,7 +1534,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'rotate-90-left':
       case 'rotate-90-right': {
         const box = editor.selectionBounds()
-        if (!box || lockedSelectionIds(editor).length) break
+        if (!box || lockedSelectionIds(editor).length || editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
         // A custom rotation origin owns every rotation of the current selection.
         const center = selectionPivotWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         const matrix: DesignNode['transform'] = command === 'rotate-180'

@@ -87,6 +87,17 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
     setRotateCopiesPreview(editor, { target, copies, center: nextCenter })
   }, [editor, target, copies, current])
 
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [onClose])
+
   const validation = !current ? text('选区已变化，请重新打开旋转副本。', 'The selection changed. Reopen Rotate Copies.')
     : !valid ? text(`请输入 1–${MAX_ROTATE_COPIES} 之间的副本数量。`, `Enter a copy count from 1 to ${MAX_ROTATE_COPIES}.`)
       : failure

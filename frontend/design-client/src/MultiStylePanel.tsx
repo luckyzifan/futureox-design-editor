@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
 import { useInterfacePreferences } from './interface-preference'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
@@ -117,11 +118,15 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         if (target >= 0 && target < list.length) [list[slot.index], list[target]] = [list[target], list[slot.index]]
       } else movePaintRow(n, field, slot.index, target)
     }), `排列${title}`)
-    const visible = items.every(item => item.visible)
-    const fillRow = field === 'fills' && !sketch && (slot.kind === 'solid' || isEditableGradient(slot.kind))
+    const visibleCount = items.filter(item => item.visible).length
+    const visible = visibleCount === items.length
+    const visibleMixed = visibleCount > 0 && visibleCount < items.length
+    const fillRow = field === 'fills' && (slot.kind === 'solid' || isEditableGradient(slot.kind))
     const sharedColor = fillRow ? commonValue(items.map(item => styleValue(item, 'color'))) : undefined
     const opacityValues = fillRow ? items.map(item => { const value = styleValue(item, 'opacity'); return typeof value === 'number' ? value * 100 : undefined }) : []
     const gradientSource = isEditableGradient(slot.kind) ? styleValue(items[0], `${prefix}stops`) : undefined
+    const hideLabel = locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`
+    const removeLabel = locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`
     return <div className="property-card" key={`${slot.index}:${slot.kind}`}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>
       {fillRow && <div className="selection-actions multi-fill-order">
@@ -129,18 +134,28 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
       </div>}
       {fillRow ? <MultiFillRow title={title} displayTitle={displayTitle} kind={slot.kind}
+        sketch={sketch}
         managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedColor === 'string' ? sharedColor : undefined}
         gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
         opacity={commonValue(opacityValues)} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
-        visible={visible} hideLabel={locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`}
-        removeLabel={locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`}
+        visible={visible} visibleMixed={visibleMixed} hideLabel={hideLabel}
+        removeLabel={removeLabel}
         onColor={value => update(`${prefix}color`, value)} onOpacity={value => update(`${prefix}opacity`, value / 100)}
         onVisible={() => update('visible', !visible)} onRemove={remove} /> : <div className="selection-actions">
         <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
         <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
-        <button type="button" aria-label={locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`} onClick={() => update('visible', !visible)}>{tr(visible ? '隐藏' : '显示')}</button>
-        <button type="button" aria-label={locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`} onClick={remove}>{tr("删除")}</button>
+        {sketch ? <input type="checkbox" role="switch" className="sketch-style-check"
+          ref={el => { if (el) el.indeterminate = visibleMixed }}
+          aria-label={hideLabel} title={hideLabel}
+          aria-checked={visibleMixed ? 'mixed' : visible} checked={visible}
+          onChange={() => update('visible', !visible)} />
+          : <button type="button" aria-label={hideLabel} title={hideLabel}
+            aria-pressed={visibleMixed ? 'mixed' : !visible}
+            onClick={() => update('visible', !visible)}>{visible ? <Eye size={13} /> : <EyeOff size={13} />}</button>}
+        <button type="button" aria-label={removeLabel} title={removeLabel} onClick={remove}>
+          {sketch ? <Trash2 size={13} /> : <Minus size={14} />}
+        </button>
       </div>}
       {field !== 'effects' && <>
         {slot.kind === 'solid' && !fillRow && color(`${prefix}color`, `${title}颜色`)}
@@ -274,10 +289,11 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
   </section>
 }
 
-function MultiFillRow({ title, displayTitle, kind, managed, color, gradient, opacity, opacityLabel, colorLabel, visible, hideLabel, removeLabel, onColor, onOpacity, onVisible, onRemove }: {
+function MultiFillRow({ title, displayTitle, kind, sketch, managed, color, gradient, opacity, opacityLabel, colorLabel, visible, visibleMixed, hideLabel, removeLabel, onColor, onOpacity, onVisible, onRemove }: {
   title: string
   displayTitle: string
   kind: string
+  sketch: boolean
   managed: boolean
   color?: string
   gradient?: string
@@ -285,6 +301,7 @@ function MultiFillRow({ title, displayTitle, kind, managed, color, gradient, opa
   opacityLabel: string
   colorLabel: string
   visible: boolean
+  visibleMixed: boolean
   hideLabel: string
   removeLabel: string
   onColor: (color: string) => void
@@ -313,8 +330,17 @@ function MultiFillRow({ title, displayTitle, kind, managed, color, gradient, opa
         validate={value => !value || validColor(normalizePaintHex(value), managed)}
         onCommit={value => { if (value) onColor(normalizePaintHex(value)) }} />}
     <MixedNumberField label={opacityLabel} historyLabel={opacityLabel} unit="percent" diagnosticFamily={2} value={opacity} min={0} max={100} onChange={onOpacity} />
-    <button type="button" aria-label={hideLabel} onClick={onVisible}>{tr(visible ? '隐藏' : '显示')}</button>
-    <button type="button" aria-label={removeLabel} onClick={onRemove}>{tr('删除')}</button>
+    {sketch ? <input type="checkbox" role="switch" className="sketch-style-check"
+      ref={el => { if (el) el.indeterminate = visibleMixed }}
+      aria-label={hideLabel} title={hideLabel}
+      aria-checked={visibleMixed ? 'mixed' : visible} checked={visible}
+      onChange={onVisible} />
+      : <button type="button" aria-label={hideLabel} title={hideLabel}
+        aria-pressed={visibleMixed ? 'mixed' : !visible}
+        onClick={onVisible}>{visible ? <Eye size={13} /> : <EyeOff size={13} />}</button>}
+    <button type="button" aria-label={removeLabel} title={removeLabel} onClick={onRemove}>
+      {sketch ? <Trash2 size={13} /> : <Minus size={14} />}
+    </button>
     {open && !gradientKind && <InlineColorDialog trigger={swatch} color={color && validColor(color, managed) ? color : '#d9d9d9'}
       onCommit={next => { setOpen(false); onColor(next) }} onCancel={() => setOpen(false)} onSample={() => void sample()} />}
     {error && <span role="alert">{error}</span>}

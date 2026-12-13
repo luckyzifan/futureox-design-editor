@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { displayColorHex } from './color'
+import { ColorSwatchPicker } from './ColorInput'
 import { variableValue } from './design-system'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
@@ -59,8 +60,11 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       :label('保持原来的不透明度','Preserve original opacity')
     return <fieldset><legend>{caption}</legend>
       <div className="sketch-find-well">
-        <input type="color" aria-label={caption+label('色板',' swatch')} value={displayColorHex(value)||'#000000'}
-          onChange={e=>patch({value:e.target.value,variable:''})}/>
+        <ColorSwatchPicker
+          label={caption + label('色板', ' swatch')}
+          value={displayColorHex(value) || '#000000'}
+          onChange={next => patch({ value: next, variable: '' })}
+        />
         <input aria-label={caption+label('颜色',' color')} ref={search?input:undefined}
           value={draft.variable?value:draft.value} spellCheck={false}
           onChange={e=>patch({value:e.target.value.trim(),variable:''})}/>

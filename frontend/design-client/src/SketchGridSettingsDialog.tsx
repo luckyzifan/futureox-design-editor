@@ -4,6 +4,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { pxToRulerUnit, rulerUnitToPx, useRulerUnit } from './ruler-units'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { ColorSwatchPicker } from './ColorInput'
 import type { DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import {
@@ -178,11 +179,14 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       <fieldset><legend>{t('颜色', 'Colors')}</legend>
         <div className="sketch-grid-fields">{(['light', 'dark'] as const).map(role =>
           <label className="sketch-grid-field" key={role}><span>{role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}</span>
-            <input type="color" value={palette[role]} name={role} onChange={event => {
-              const value = event.target.value
-              if (isSquare) setSquare(previous => ({ ...previous, [role]: value }))
-              else update({ [role]: value })
-            }} />
+            <ColorSwatchPicker
+              label={role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}
+              value={palette[role]}
+              onChange={value => {
+                if (isSquare) setSquare(previous => ({ ...previous, [role]: value }))
+                else update({ [role]: value })
+              }}
+            />
           </label>)}</div>
       </fieldset>
       {!valid && <p role="alert">{t('请检查尺寸范围，布局列宽必须大于零。', 'Check the input ranges and keep the column width positive.')}</p>}

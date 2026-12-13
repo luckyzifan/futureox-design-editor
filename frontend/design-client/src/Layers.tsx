@@ -246,7 +246,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const [relatedOnly, setRelatedOnly] = useState(false)
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
-  const findOpen = uiMode === 'figma' && findGeneration > 0
+  const findOpen = findGeneration > 0
   const findWasOpen = useRef(false)
   const findDocument = useRef({ editor, session: renderSession, id: s.doc.id })
   const searchField = useRef<HTMLInputElement>(null), searchToggle = useRef<HTMLButtonElement>(null)
@@ -505,12 +505,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!findGeneration) {
       if (!findWasOpen.current) return
       findWasOpen.current = false
-      if (uiMode !== 'figma') return
       const target = layerFindReturnTarget()
       if (target?.isConnected) target.focus()
       return
     }
-    if (uiMode !== 'figma') return
     const opening = !findWasOpen.current
     findWasOpen.current = true
     if (!opening) return
@@ -678,9 +676,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         visit(node.children, name + ' / ')
       }
     }
-    if (uiMode === 'sketch') visit(s.doc.pages.find(page => page.id === s.page)?.children ?? [], '')
+    visit(s.doc.pages.find(page => page.id === s.page)?.children ?? [], '')
     return result
-  }, [s.doc, s.page, uiMode])
+  }, [s.doc, s.page])
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0
     setScroll(0)
@@ -934,6 +932,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         hidden={uiMode === 'figma' && tab === 'assets'} defaultExpanded={expandPages} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>
+        <button type="button" ref={searchToggle} aria-label={text.searchLayers}
+          title={text.searchLayers} aria-expanded={findOpen} onClick={() => {
+            if (findOpen) closeLayerFind()
+            else requestLayerFind(searchToggle.current)
+          }}><Search size={14} /></button>
         <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
           onClick={collapseAllLayers}><ChevronsDownUp size={14}/></button>
         {sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
@@ -965,6 +968,18 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               if (setTab(next)) document.getElementById(`${tabId}-${next}-tab`)?.focus()
             }}>{name === 'layers' ? text.layerTree : text.componentsTab}</button>)}
         </div>}
+        {tab === 'layers' && sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
+          <List size={14} aria-hidden />
+          <select aria-label={locale === 'en' ? 'Go to Section…' : '转到分区…'} value="" disabled={s.busy}
+            onChange={event => {
+              const nodeId = event.target.value
+              if (!nodeId || !commitPendingEdits(editor)) return
+              void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
+            }}>
+            <option value="" disabled>{locale === 'en' ? 'Go to Section…' : '转到分区…'}</option>
+            {sections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}
         {tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
           title={text.searchLayers} aria-expanded={findOpen} onClick={() => {
             if (findOpen) closeLayerFind()
@@ -986,7 +1001,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         ref={list}
         onScroll={(e) => { setScroll(e.currentTarget.scrollTop); if (s.hover && s.hoverSource === 'layers') editor.hoverLayer(null, 'layers') }}
         onClick={(event) => {
-          if (suppressClick.current || event.defaultPrevented || uiMode !== 'figma') return
+          if (suppressClick.current || event.defaultPrevented) return
           const target = event.target as Element | null
           if (!target || target.closest('[role="treeitem"], button, input, select, a, [role="dialog"]')) return
           if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
@@ -1224,7 +1239,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 </span> : <span className="layer-name" title={n.name}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
-                  {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
+                  {explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
                     <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}
                 {uiMode === 'sketch' && optionActive && s.hoverSource === 'layers' && s.hover === id && <button
@@ -1329,7 +1344,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       </div>}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)}
-        onCollapseLayers={uiMode === 'figma' ? collapseAllLayers : undefined} />}
+        onCollapseLayers={collapseAllLayers} />}
     </aside>
   )
 }

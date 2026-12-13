@@ -1,4 +1,5 @@
 import { blurStopOffset, insertBlurStop } from './blur-settings'
+import { ColorSwatchPicker } from './ColorInput'
 import {SourceMaterialHover} from './SourceMaterialHover'
 import {SourceOverviewImage} from './source-overview-image'
 import {SourceOpeningSurface,sourcePageClip,type OpeningView,type SourceThumbnailCoverage} from './source-opening-preview'
@@ -1946,7 +1947,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const sketchMoveHideChrome = uiMode === 'sketch' && liveTransformKind === 'move'
   const sketchRotateHideHandles = uiMode === 'sketch' && liveTransformKind === 'rotate'
   const showSelectionChrome = !hideSelection && !hidePanChrome && !sketchMoveHideChrome && (uiMode !== 'figma' || !editingBlur)
-  const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
+  const canRotateSelection = !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
@@ -6068,11 +6069,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
             step={0.1}
             onChange={(smoothing) => { const tool = (state.tool as FreehandTool); editor.set({ [tool]: { ...state[tool], smoothing } }) }}
           />
-          <input
-            type="color"
-            aria-label={chromeCopy.brushColor}
+          <ColorSwatchPicker
+            label={chromeCopy.brushColor}
             value={state[(state.tool as FreehandTool)].color}
-            onChange={(e) => { const tool = (state.tool as FreehandTool); editor.set({ [tool]: { ...state[tool], color: e.target.value } }) }}
+            onChange={(color) => { const tool = (state.tool as FreehandTool); editor.set({ [tool]: { ...state[tool], color } }) }}
           />
           <label>
             <input

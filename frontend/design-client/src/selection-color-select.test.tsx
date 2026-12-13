@@ -169,7 +169,7 @@ test.each(['figma', 'sketch'] as const)('selection color accepts hex typing in t
   await key('Enter')
   expect(editor.state.doc.nodes[solid.id].fills[0].color).toBe('#00ff88')
   expect(field().value).toBe('#00FF88')
-  expect(mount.querySelector('input[type="color"][aria-label="选区颜色 1 色板"]')).not.toBeNull()
+  expect(mount.querySelector('button.color-swatch-trigger[aria-label="选区颜色 1 色板"]')).not.toBeNull()
   await update('112233')
   await act(async () => field().blur())
   expect(editor.state.doc.nodes[solid.id].fills[0].color).toBe('#112233')
@@ -197,7 +197,7 @@ test('sketch color row selects referenced layers without rewriting color or hist
   const row = colorRow(BLUE)
   expect(row, 'missing #2B74FF row').toBeTruthy()
   expect(row!.textContent).toContain('7 处')
-  expect(row!.querySelector('input[type="color"]')).not.toBeNull()
+  expect(row!.querySelector('.color-swatch-trigger')).not.toBeNull()
   expect(row!.querySelector('button[title="从画布取样"]')).not.toBeNull()
   expect(mount.querySelector('aside.inspector')?.getAttribute('data-geometry-mode')).toBe('sketch')
   expect(treeSelected()).toEqual([layers.frame.id, layers.solid.id])
@@ -236,7 +236,7 @@ test('sketch color row selects referenced layers without rewriting color or hist
   expect(inspector?.textContent).toContain(`${expected.length} 个图层`)
   expect(mount.querySelector('input[aria-label="X"]')?.getAttribute('placeholder')).toBe('混合')
   const selectedRow = colorRow(BLUE)!
-  expect(selectedRow.querySelector('input[type="color"]')).not.toBeNull()
+  expect(selectedRow.querySelector('.color-swatch-trigger')).not.toBeNull()
   expect(selectedRow.querySelector('button[title="从画布取样"]')).not.toBeNull()
   expect(selectedRow.querySelector('button[aria-label="选择使用此颜色的图层"]')).not.toBeNull()
 
@@ -254,13 +254,10 @@ test('sketch color row selects referenced layers without rewriting color or hist
 
   // Sketch inspector treats a locked layer as read-only: a color edit whose
   // selection includes the locked layer is blocked wholesale (current contract).
-  const blockedInput = colorRow(BLUE)!.querySelector<HTMLInputElement>('input[type="color"]')!
-  await act(async () => {
-    blockedInput.focus()
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(blockedInput, '#112233')
-    blockedInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-    await new Promise(resolve => setTimeout(resolve, 0))
-  })
+  const blockedSwatch = colorRow(BLUE)!.querySelector<HTMLButtonElement>('.color-swatch-trigger')!
+  expect(blockedSwatch.matches(':disabled')).toBe(true)
+  await click(blockedSwatch)
+  expect(document.querySelector('.property-color-popover')).toBeNull()
   expect(editor.state.version).toBe(version)
   expect(editor.canUndo).toBe(false)
 
@@ -268,11 +265,15 @@ test('sketch color row selects referenced layers without rewriting color or hist
   // opacity, gradient stops, hidden/locked flags, and undo.
   const editable = expected.filter(id => id !== layers.locked.id)
   await act(async () => { editor.select(editable) })
-  const input = colorRow(BLUE)!.querySelector<HTMLInputElement>('input[type="color"]')!
+  const swatchTrigger = colorRow(BLUE)!.querySelector<HTMLButtonElement>('.color-swatch-trigger')!
+  await click(swatchTrigger)
+  const hexField = document.querySelector<HTMLInputElement>('.property-color-popover input[aria-label="填充颜色值"]')!
   await act(async () => {
-    input.focus()
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, '#112233')
-    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(hexField, '#112233')
+    hexField.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    hexField.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await new Promise(resolve => setTimeout(resolve, 0))
   })
   expect(editor.state.version).toBe(version + 1)
@@ -378,8 +379,8 @@ test('Sketch colors rank by frequency, preview all matches, and leave selection 
   expect(first().dataset.selectionColor).not.toBe(BLUE)
   expect(editor.state.sketchColorHover).toBeUndefined()
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
-  expect(mount.querySelector('.sketch-selection-sort')).toBeNull()
-  expect(first().dataset.selectionColor).toBe('#ffffff')
+  expect(mount.querySelector('.sketch-selection-sort')).not.toBeNull()
+  expect(mount.querySelector<HTMLSelectElement>('.sketch-selection-sort select')?.value).toBe('hue')
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(history)
 })
@@ -389,7 +390,7 @@ test('clicking a selection color swatch opens the viewport-clamped custom color 
   editor.select([solid.id])
   interfacePreference.set({ uiMode: 'figma' })
   await render()
-  const swatch = mount.querySelector<HTMLInputElement>('input[type="color"][aria-label="选区颜色 1 色板"]')!
+  const swatch = mount.querySelector<HTMLButtonElement>('button.color-swatch-trigger[aria-label="选区颜色 1 色板"]')!
   expect(swatch).not.toBeNull()
   Object.defineProperty(swatch, 'getBoundingClientRect', {
     configurable: true,

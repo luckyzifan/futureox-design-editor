@@ -44,7 +44,7 @@ import {
 } from './layer-export-choices'
 import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
-import { LayoutTemplate } from 'lucide-react'
+import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 
@@ -68,12 +68,19 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       if (booleanMenuRef.current?.contains(target) || booleanTriggerRef.current?.contains(target)) return
       setBooleanMenu(null)
     }
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && booleanMenuRef.current?.contains(target)) return
+      setBooleanMenu(null)
+    }
     const close = () => setBooleanMenu(null)
     document.addEventListener('pointerdown', dismiss, true)
+    document.addEventListener('scroll', onScroll, true)
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
     return () => {
       document.removeEventListener('pointerdown', dismiss, true)
+      document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('blur', close)
       window.removeEventListener('resize', close)
     }
@@ -180,21 +187,141 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       min={dimension ? 0.01 : opacity ? 0 : -1e6} max={opacity ? 100 : 1e6} clampRelative={opacity}
       bases={values} onExpression={value => metric(field, value)} onChange={value => metric(field, value)} />
   }
+  const hasSection = nodes.some(node => node.kind === 'section')
+  const constrain = commonValue(nodes.map(node => !!node.constrainProportions))
+  const constrainMixed = constrain === undefined
+  const proportion = <label className="geometry-proportion" title={tr("锁定宽高比")}>
+    <input type="checkbox" ref={el => { if (el) el.indeterminate = constrainMixed }}
+      aria-label={tr("锁定宽高比")} aria-checked={constrainMixed ? 'mixed' : !!constrain}
+      checked={constrain === true}
+      onChange={event => {
+        const next = event.target.checked
+        update('锁定宽高比', node => { node.constrainProportions = next })
+      }} />
+    {sketch ? (constrain === true ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />) : (constrain === true ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />)}
+  </label>
   const rotation = metricField('rotation', '旋转 °')
-  const position = <div className="geometry-position">{metricField('x', 'X')}{metricField('y', 'Y')}{sketch && rotation}</div>
-  const dimensions = <div className="geometry-dimensions geometry-multiple-dimensions">{metricField('width', 'W')}{metricField('height', 'H')}</div>
+  const rotationControls = !hasSection && <div className="geometry-rotation">
+    {rotation}
+    <div className="geometry-actions">
+      <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
+        disabled={structureDisabled}
+        onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} /></button>
+      <FlipControls editor={editor} />
+      <button type="button" aria-label={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
+        aria-pressed={!!selectionPivot?.visible}
+        disabled={structureDisabled}
+        onClick={() => void dispatchEditorCommand(editor, 'toggle-rotation-origin')}><Crosshair size={14} /></button>
+    </div>
+  </div>
+  const position = <div className="geometry-position">{metricField('x', 'X')}{metricField('y', 'Y')}</div>
+  const dimensions = <div className="geometry-dimensions geometry-multiple-dimensions">{metricField('width', 'W')}{metricField('height', 'H')}{proportion}</div>
   const textNodes = nodes.filter(node => node.kind === 'text'), textIds = textNodes.map(node => node.id)
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
-  const roundedLayers = !sketch && nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
+  const roundedLayers = nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
+  const componentOptionsControl = showComponentOptions && <>
+    <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
+      aria-haspopup="menu" aria-expanded={!!componentMenu} disabled={structureDisabled}
+      onClick={event => {
+        const trigger = event.currentTarget, rect = trigger.getBoundingClientRect()
+        setComponentMenu({ x: rect.left, y: rect.bottom + 4, trigger })
+      }}>⌄</button>
+    {componentMenu && <ActionContextMenu point={componentMenu} label={componentOptionsLabel}
+      returnFocus={componentMenu.trigger} onClose={() => setComponentMenu(null)}>
+      <button type="button" role="menuitem" disabled={structureDisabled} onClick={() => {
+        setComponentMenu(null)
+        void dispatchEditorCommand(editor, 'create-component')
+      }}>{tr('创建组件')}</button>
+      {([false, true] as const).map(asSet => <button type="button" role="menuitem" key={String(asSet)}
+        disabled={structureDisabled} onClick={() => {
+          setComponentMenu(null)
+          if (commitPendingEdits(editor)) editor.createSelectedComponents(asSet)
+        }}>{asSet ? (locale === 'en' ? 'Create component set' : '创建组件集')
+          : (locale === 'en' ? 'Create multiple components' : '分别创建组件')}</button>)}
+    </ActionContextMenu>}
+  </>
+  const booleanPopoverControl = nodes.length >= 2 && (
+    <span className="multi-boolean-popover">
+      <button
+        ref={booleanTriggerRef}
+        type="button"
+        data-testid="figma-quick-boolean"
+        disabled={structureDisabled}
+        aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
+        title={locale === 'en' ? 'Boolean groups' : '布尔组合'}
+        aria-haspopup="menu"
+        aria-expanded={booleanOpen}
+        onClick={event => {
+          if (booleanOpen) { setBooleanMenu(null); return }
+          const box = event.currentTarget.getBoundingClientRect()
+          const pos = clampAnchoredMenu(box, { width: 148, height: 148 }, { prefer: 'below' })
+          setBooleanMenu({ left: pos.left, top: pos.top })
+        }}
+      >
+        <span aria-hidden="true">◫</span>
+      </button>
+      {booleanMenu && createPortal(
+        <div
+          ref={booleanMenuRef}
+          className="multi-boolean-menu"
+          data-ui-mode={uiMode}
+          role="menu"
+          aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
+          style={{ position: 'fixed', left: booleanMenu.left, top: booleanMenu.top, right: 'auto' }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault(); event.stopPropagation()
+              setBooleanMenu(null)
+              booleanTriggerRef.current?.focus({ preventScroll: true })
+              return
+            }
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+            const items = [...(booleanMenuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
+            if (!items.length) return
+            event.preventDefault(); event.stopPropagation()
+            const index = items.indexOf(document.activeElement as HTMLButtonElement)
+            const next = event.key === 'Home' ? 0
+              : event.key === 'End' ? items.length - 1
+              : event.key === 'ArrowDown' ? (index + 1 + items.length) % items.length
+              : (index - 1 + items.length) % items.length
+            items[next]?.focus({ preventScroll: true })
+          }}
+        >
+          {(['union', 'subtract', 'intersect', 'exclude'] as const).map(op => (
+            <button
+              key={op}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setBooleanMenu(null)
+                void editor.geometry(op)
+              }}
+            >
+              {booleanOperationLabel(op, locale)}
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </span>
+  )
+  const visibleMixed = visible === undefined
+  const lockedMixed = locked === undefined
   return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode} data-sketch-locked={sketch && anyLocked || undefined}>
     {sketch && <fieldset className="sketch-locked-fieldset" disabled={sketch && anyLocked}>
       <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
         {spacingBesideTidy && spacingFields}</div>
     </fieldset>}
     <div className={sketch ? 'panel-tabs' : 'panel-tabs property-selection-context'}>
-      {sketch ? <span>{propertyLayerCount(nodes.length, locale)}</span> : <>
+      {sketch ? <>
+        <span>{propertyLayerCount(nodes.length, locale)}</span>
+        <div className="property-context-actions">
+          {componentOptionsControl}
+          {booleanPopoverControl}
+        </div>
+      </> : <>
         <div className="property-selection-title">
           <h2>{locale === 'en' ? `${nodes.length} selected` : `已选中 ${nodes.length} 个图层`}</h2>
         </div>
@@ -210,27 +337,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >
             <span aria-hidden="true">◇</span>
           </button>
-          {showComponentOptions && <>
-            <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
-              aria-haspopup="menu" aria-expanded={!!componentMenu} disabled={structureDisabled}
-              onClick={event => {
-                const trigger = event.currentTarget, rect = trigger.getBoundingClientRect()
-                setComponentMenu({ x: rect.left, y: rect.bottom + 4, trigger })
-              }}>⌄</button>
-            {componentMenu && <ActionContextMenu point={componentMenu} label={componentOptionsLabel}
-              returnFocus={componentMenu.trigger} onClose={() => setComponentMenu(null)}>
-              <button type="button" role="menuitem" disabled={structureDisabled} onClick={() => {
-                setComponentMenu(null)
-                void dispatchEditorCommand(editor, 'create-component')
-              }}>{tr('创建组件')}</button>
-              {([false, true] as const).map(asSet => <button type="button" role="menuitem" key={String(asSet)}
-                disabled={structureDisabled} onClick={() => {
-                  setComponentMenu(null)
-                  if (commitPendingEdits(editor)) editor.createSelectedComponents(asSet)
-                }}>{asSet ? (locale === 'en' ? 'Create component set' : '创建组件集')
-                  : (locale === 'en' ? 'Create multiple components' : '分别创建组件')}</button>)}
-            </ActionContextMenu>}
-          </>}
+          {componentOptionsControl}
           <button
             type="button"
             data-testid="figma-quick-mask"
@@ -241,70 +348,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >
             <span aria-hidden="true">◐</span>
           </button>
-          {nodes.length >= 2 && (
-            <span className="multi-boolean-popover">
-              <button
-                ref={booleanTriggerRef}
-                type="button"
-                data-testid="figma-quick-boolean"
-                disabled={structureDisabled}
-                aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
-                title={locale === 'en' ? 'Boolean groups' : '布尔组合'}
-                aria-haspopup="menu"
-                aria-expanded={booleanOpen}
-                onClick={event => {
-                  if (booleanOpen) { setBooleanMenu(null); return }
-                  const box = event.currentTarget.getBoundingClientRect()
-                  const pos = clampAnchoredMenu(box, { width: 148, height: 148 }, { prefer: 'below' })
-                  setBooleanMenu({ left: pos.left, top: pos.top })
-                }}
-              >
-                <span aria-hidden="true">◫</span>
-              </button>
-              {booleanMenu && createPortal(
-                <div
-                  ref={booleanMenuRef}
-                  className="multi-boolean-menu"
-                  role="menu"
-                  aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
-                  style={{ position: 'fixed', left: booleanMenu.left, top: booleanMenu.top, right: 'auto' }}
-                  onKeyDown={event => {
-                    if (event.key === 'Escape') {
-                      event.preventDefault(); event.stopPropagation()
-                      setBooleanMenu(null)
-                      booleanTriggerRef.current?.focus({ preventScroll: true })
-                      return
-                    }
-                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-                    const items = [...(booleanMenuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
-                    if (!items.length) return
-                    event.preventDefault(); event.stopPropagation()
-                    const index = items.indexOf(document.activeElement as HTMLButtonElement)
-                    const next = event.key === 'Home' ? 0
-                      : event.key === 'End' ? items.length - 1
-                      : event.key === 'ArrowDown' ? (index + 1 + items.length) % items.length
-                      : (index - 1 + items.length) % items.length
-                    items[next]?.focus({ preventScroll: true })
-                  }}
-                >
-                  {(['union', 'subtract', 'intersect', 'exclude'] as const).map(op => (
-                    <button
-                      key={op}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setBooleanMenu(null)
-                        void editor.geometry(op)
-                      }}
-                    >
-                      {booleanOperationLabel(op, locale)}
-                    </button>
-                  ))}
-                </div>,
-                document.body,
-              )}
-            </span>
-          )}
+          {booleanPopoverControl}
         </div>
       </>}
     </div>
@@ -316,9 +360,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <section className="geometry-position-section" data-property-section="position">
         {!sketch && <><h3>{tr('位置')}</h3><AlignmentControls editor={editor} compact /></>}
         {position}
-        {sketch ? <>{dimensions}{textSizing}</> : <div className="geometry-rotation">
-          {rotation}<div className="geometry-actions"><FlipControls editor={editor} /></div>
-        </div>}
+        {rotationControls}
+        {sketch && <>{dimensions}{textSizing}</>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
         <h3>{tr('布局')}<button type="button" disabled={structureDisabled}
@@ -331,8 +374,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </fieldset>
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
-        <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
-        {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
+        <fieldset className="sketch-locked-fieldset" disabled={anyLocked || sketchLocked}>
+        <LayerVariableModes editor={editor} ids={ids} />
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
@@ -363,12 +406,47 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           </label>
         )}
         </fieldset>
-        <div className="selection-actions">
-          <button type="button" disabled={editor.state.busy || editor.interactionActive} onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>{tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</button>
-          <button type="button" disabled={editor.state.busy || editor.interactionActive} onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}>{tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</button>
-        </div>
+        {sketch ? <div className="selection-actions">
+          <label className="check-row sketch-stack-switch">
+            <input type="checkbox" role="switch" className="sketch-style-check"
+              ref={el => { if (el) el.indeterminate = visibleMixed }}
+              aria-label={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
+              aria-checked={visibleMixed ? 'mixed' : visible === true}
+              checked={visible === true}
+              disabled={editor.state.busy || editor.interactionActive}
+              onChange={() => update('切换可见性', (node) => { node.visible = visible !== true })} />
+            <span>{visibleMixed ? (en ? 'Visibility (Mixed)' : '可见性（混合）') : tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</span>
+          </label>
+          <label className="check-row sketch-stack-switch">
+            <input type="checkbox" role="switch" className="sketch-style-check"
+              ref={el => { if (el) el.indeterminate = lockedMixed }}
+              aria-label={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
+              aria-checked={lockedMixed ? 'mixed' : locked === true}
+              checked={locked === true}
+              disabled={editor.state.busy || editor.interactionActive}
+              onChange={() => update('切换锁定', (node) => { node.locked = locked !== true })} />
+            <span>{lockedMixed ? (en ? 'Locked (Mixed)' : '锁定（混合）') : tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</span>
+          </label>
+        </div> : <div className="selection-actions">
+          <button type="button" disabled={editor.state.busy || editor.interactionActive}
+            aria-pressed={visibleMixed ? 'mixed' : visible === false}
+            aria-label={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
+            title={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
+            onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>
+            {visible === false ? <EyeOff size={14} /> : <Eye size={14} />}
+            <span>{visibleMixed ? (en ? 'Mixed' : '混合') : tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</span>
+          </button>
+          <button type="button" disabled={editor.state.busy || editor.interactionActive}
+            aria-pressed={lockedMixed ? 'mixed' : locked === true}
+            aria-label={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
+            title={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
+            onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}>
+            {locked === true ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />}
+            <span>{lockedMixed ? (en ? 'Mixed' : '混合') : tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</span>
+          </button>
+        </div>}
       </section>
-      <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
+      <fieldset className="sketch-locked-fieldset" disabled={anyLocked || sketchLocked}>
       {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
@@ -386,11 +464,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
         field={field} readUnits={readUnits} removeStacks={removeStacks} />)}
       <section><h3>{tr("布局与组件")}</h3><div className="selection-actions">
-        {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("添加自动布局")}</button>}
-        <button type="button" data-testid="suggest-nested-auto-layout" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{tr("建议自动布局")}</button>
+        {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{en ? 'Add Stack' : '添加层叠'}</button>}
         {nodes.some(n => n.repeat !== undefined) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
         <button type="button" disabled={structureDisabled} onClick={() => editor.group()}>{tr("编组")}</button>
-        <button type="button" disabled={structureDisabled} onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
+        {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.createComponent()}>{tr("创建组件")}</button>}
         {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
       {sketch && nodes.every(node => node.component) && <SketchSourceOverrideSettings editor={editor} sources={nodes} />}
@@ -424,9 +501,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 if (!sketch && item && isFigmaVectorExportFormat(item.format)) return
                 const previous = readSketchExportSize(doc, node, 0)
                 setSketchExportSize(doc, node, 0, preset)
-                if (!sketch) {
-                  if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
-                }
+                if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
               }, '修改图层导出设置')
             }}
           >

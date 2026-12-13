@@ -12,6 +12,7 @@ import { useProfessionalDialogText } from './professional-dialog-messages'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource, type FontSourceRecord } from './font-matching'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
+import { ColorSwatchPicker } from './ColorInput'
 import { splitFamilyAndStyle } from './font-family-groups'
 import { boundedBatchFacesForDocument, parseImportedFontFiles, pickPrimaryImportedFace } from './font-file-import'
 import { FontFaceOptions } from './FontFaceOptions'
@@ -620,11 +621,20 @@ export function CanvasTextEditor({
     adopt([field.selectionStart, field.selectionEnd])
     return editor.state.doc.nodes[node.id] === original.current
   }
+  const openToolbarFontPicker = () => {
+    const trigger = toolbar.current?.querySelector<HTMLButtonElement>('.figma-font-trigger')
+    if (trigger && !trigger.disabled) {
+      trigger.focus({ preventScroll: true })
+      trigger.click()
+      return true
+    }
+    return openTypefaceSelect(typeface.current)
+  }
   const applyTypography = (command: TypographyCommand, field: HTMLTextAreaElement) => {
     if (composing.current || done.current || pendingFont.current || isCurrent && !isCurrent()) return false
     const range: [number, number] = [field.selectionStart, field.selectionEnd]
     if (command === 'text-change-typeface') {
-      if (!openTypefaceSelect(typeface.current)) return false
+      if (!openToolbarFontPicker()) return false
       setSelection(range)
       return true
     }
@@ -779,6 +789,7 @@ export function CanvasTextEditor({
     : undefined
   const runFontId = pendingAtCaret?.fontId ?? activeRun?.fontId ?? '',
     effectiveRunFontId = runFontId || draft.textStyle?.fontId || 'default',
+    runColor = pendingAtCaret?.color ?? activeRun?.color ?? fill,
     runWeight = pendingAtCaret?.weight ?? activeRun?.weight ?? draft.textStyle?.weight ?? 400,
     effectiveRunFontMeta = stagedFonts?.[effectiveRunFontId] ?? document.fonts?.[effectiveRunFontId],
     runItalic =
@@ -842,11 +853,13 @@ export function CanvasTextEditor({
         >
           {tr('清除装饰')}
         </button>
-        <input
-          aria-label={tr('选中文字颜色')}
-          type="color"
-          defaultValue="#222222"
-          onChange={(e) => patchStyle({ color: e.target.value })}
+        <ColorSwatchPicker
+          label={tr('选中文字颜色')}
+          value={runColor}
+          portalContainer={root.current}
+          commitPending={false}
+          onBeforeOpen={sync}
+          onChange={(color) => patchStyle({ color })}
         />
         <input
           aria-label={tr('选中文字字号')}
@@ -1033,7 +1046,7 @@ export function CanvasTextEditor({
           const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
           if (sketch && matchesTypefaceShortcut(e.nativeEvent)) {
             const { selectionStart, selectionEnd } = e.currentTarget
-            if (openTypefaceSelect(typeface.current)) {
+            if (openToolbarFontPicker()) {
               e.preventDefault()
               setSelection([selectionStart, selectionEnd])
             }

@@ -208,9 +208,9 @@ export function ComponentPanel({
       )}
       {n.componentSet && (
         <>
-          {sketch && <button type="button" disabled={locked || !members.length || isEffectivelyLocked(d, members[0], parents)}
-            onClick={() => editor.addVariant(members[0])}>{tr('添加变体')}</button>}
-          {sketch && variantAxisOrder(d,n,d.nodes[members[0]]?.component?.variants ?? {}).map(axis => variantAxis(axis))}
+          <button type="button" disabled={locked || !members.length || isEffectivelyLocked(d, members[0], parents)}
+            onClick={() => editor.addVariant(members[0])}>{tr('添加变体')}</button>
+          {variantAxisOrder(d,n,d.nodes[members[0]]?.component?.variants ?? {}).map(axis => variantAxis(axis))}
           <p className="muted">{locale === 'en' ? `${members.length} ${members.length === 1 ? 'variant' : 'variants'}` : `${members.length} 个变体`}</p>
           {!sketch && <div className="component-actions">
             <input

@@ -234,7 +234,9 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   }
   const layers = selection.flatMap(id => document.nodes[id] ?? [])
   const handoff = layers.filter(devStatusApplies)
-  const marked = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed')
+  const markedCount = handoff.filter(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed').length
+  const marked = handoff.length > 0 && markedCount === handoff.length
+  const mixed = markedCount > 0 && markedCount < handoff.length
   const locked = handoff.some(layer => devStatusLocked(document, layer.id))
   const generate = useCallback(() => {
     const result = devHandoffCode(document, page, selection, syntax, devUnit)
@@ -267,14 +269,18 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       <h3>{en ? 'Ready for dev' : '待开发'}</h3>
       <label className="dev-status-toggle">
         <input type="checkbox" role="switch" data-testid="dev-status-toggle"
+          ref={el => { if (el) el.indeterminate = mixed }}
           aria-label={en ? 'Toggle ready for dev status' : '切换待开发状态'}
+          aria-checked={mixed ? 'mixed' : marked}
           checked={marked} disabled={locked}
           onChange={() => { setDevStatus(editor, handoff.map(layer => layer.id), marked ? null : 'ready') }} />
-        <span>{marked
-          ? (handoff.every(layer => layer.devStatus === 'completed')
-            ? (en ? 'Completed' : '已完成')
-            : (en ? 'Ready for dev' : '待开发'))
-          : (en ? 'Mark as ready for dev' : '标为待开发')}</span>
+        <span>{mixed
+          ? (en ? 'Mixed (Ready for dev)' : '混合（待开发）')
+          : marked
+            ? (handoff.every(layer => layer.devStatus === 'completed')
+              ? (en ? 'Completed' : '已完成')
+              : (en ? 'Ready for dev' : '待开发'))
+            : (en ? 'Mark as ready for dev' : '标为待开发')}</span>
       </label>
     </section>}
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>

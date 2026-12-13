@@ -482,7 +482,7 @@ for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop
   await fire(thumb(1), 'pointerdown', 29)
   await fire(thumb(1), 'pointerup', 29)
   await fire(thumb(1), 'dblclick', 29)
-  const selectedOffset = uiMode === 'sketch' ? .5 : .29
+  const selectedOffset = .5
   expect(offsets()).toEqual([0, selectedOffset, 1])
   const snapped = editor.state.doc
   await fire(bar, 'pointerdown', 82)
@@ -511,11 +511,11 @@ for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop
   expect(editor.state.doc).toBe(inserted)
   await act(async () => editor.undo())
   expect(editor.state.doc).toBe(snapped)
-  if (uiMode === 'sketch') await act(async () => editor.undo())
+  await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(doc)
   expect(editor.canUndo).toBe(false)
   await act(async () => {
-    if (uiMode === 'sketch') editor.redo()
+    editor.redo()
     editor.redo()
     editor.redo()
   })

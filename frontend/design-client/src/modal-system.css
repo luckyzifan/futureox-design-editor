@@ -1378,8 +1378,8 @@ fieldset.dialog-card > legend + * {
 }
 
 .figma-font-trigger:hover:not(:disabled) {
-  border-color: #d0d5dd;
-  background: #efefef;
+  border-color: var(--workspace-border, #d0d5dd);
+  background: var(--workspace-hover, #efefef);
 }
 
 .figma-font-trigger:focus-visible,

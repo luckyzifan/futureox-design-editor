@@ -65,6 +65,7 @@
 .sketch-edit-variants-grid details { padding: 7px 9px; border-top: 1px solid var(--border, #ebebed); }
 .sketch-edit-variants-grid summary { cursor: pointer; font-weight: 500; }
 .sketch-variant-switch { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+.sketch-variant-switch input[role="switch"]:checked { background: #bd00dd; }
 .sketch-variant-switch input { accent-color: #bd00dd; }
 .editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set]:not(.selected) [data-layer-type-icon] { color: #a113be; }
 .editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set].selected [data-layer-type-icon] { color: inherit; }
@@ -96,7 +97,7 @@
     display: grid; grid-template-columns: 28px minmax(0,1fr) 58px auto;
     gap: 5px; align-items: center;
     input { min-width: 0; padding: 0 6px; height: 27px; font-variant-numeric: tabular-nums; }
-    input[type=color] { padding: 0; cursor: pointer; }
+    input[type=color], .color-swatch-trigger { padding: 0; width: 27px; height: 27px; border-radius: 6px; border: 1px solid var(--workspace-border, #d0d5dd); cursor: pointer; }
   }
   fieldset select { margin-top: 6px; width: 100%; height: 28px; padding: 0 6px; }
 }
