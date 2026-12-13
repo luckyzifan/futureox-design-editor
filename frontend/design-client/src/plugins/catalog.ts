@@ -1,4 +1,5 @@
 import { parsePluginManifest, type PluginEditorType, type PluginManifest } from './rich-host/manifest'
+import { isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 
 export type DeclaredPlugin = {
   grant: string
@@ -8,6 +9,8 @@ export type DeclaredPlugin = {
   name: string
   editorType: PluginEditorType[]
   capabilities: string[]
+  sketchFiles?: string[]
+  manifestPath?: string
 }
 
 const grantPattern = /^[0-9a-f-]{36}$/
@@ -31,10 +34,34 @@ export function acceptedDeclaredPlugins(
     const record = item as Record<string, unknown>
     const grant = record.grant
     const manifestText = record.manifestText
+    const manifestPath = typeof record.manifestPath === 'string' ? record.manifestPath : ''
+    const sketchFiles = Array.isArray(record.sketchFiles)
+      ? record.sketchFiles.filter((file): file is string => typeof file === 'string')
+      : undefined
     if (typeof grant !== 'string' || !grantPattern.test(grant) || seen.has(grant)) continue
     if (typeof manifestText !== 'string' || new TextEncoder().encode(manifestText).byteLength > 64 * 1024) continue
+    let raw: unknown
+    try { raw = JSON.parse(manifestText) } catch { continue }
+    if (isSketchPluginManifest(raw, manifestPath)) {
+      let sketch: ReturnType<typeof parseSketchManifest>
+      try { sketch = parseSketchManifest(raw) } catch { continue }
+      if (!wanted.includes('figma')) continue
+      seen.add(grant)
+      plugins.push({
+        grant,
+        id: sketch.id,
+        name: sketch.name,
+        displayName: sketch.name,
+        manifestText,
+        editorType: ['figma'],
+        capabilities: [],
+        ...(sketchFiles ? { sketchFiles } : {}),
+        ...(manifestPath ? { manifestPath } : {}),
+      })
+      continue
+    }
     let manifest: PluginManifest
-    try { manifest = parsePluginManifest(JSON.parse(manifestText), { desktopFolder: true }) } catch { continue }
+    try { manifest = parsePluginManifest(raw, { desktopFolder: true }) } catch { continue }
     if (!manifest.editorType.some(type => wanted.includes(type))) continue
     seen.add(grant)
     plugins.push({

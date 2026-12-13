@@ -2,32 +2,46 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { constants, watch } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES } from './plugin-source.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
 export const PLUGIN_UI_BYTES = 512 * 1024
+export const PLUGIN_ZIP_BYTES = 8 * 1024 * 1024
+export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 4 * 1024 * 1024
+export const PLUGIN_ZIP_ENTRIES = 200
 export const LOCAL_PLUGIN_SCAN_LIMIT = 64
 export const LOCAL_PLUGIN_ENABLE_LIMIT = 32
 const LOCAL_PLUGIN_WATCH_LIMIT = 128
 // A folder whose watch failed is watched again by the first scan after this long.
 const LOCAL_PLUGIN_WATCH_RETRY_MS = 5_000
 const suffixes = new Set(['js', 'mjs', 'html', 'json', 'css', 'svg'])
+const sketchSuffixes = new Set(['js', 'mjs', 'cocoascript', 'json'])
 const NAMED_UI_LIMIT = 16
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
+const EOCD_SIG = 0x06054b50
+const CD_SIG = 0x02014b50
+const LFH_SIG = 0x04034b50
 
-export function pluginRelativeParts(value, typeSource = false) {
-  if (typeof value !== 'string' || value.length < 1 || value.length > 128) throw new Error('Invalid plugin file')
+export function pluginRelativeParts(value, typeSource = false, sketchScript = false) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 180) throw new Error('Invalid plugin file')
   if (value.includes('\\') || value.includes('\0') || path.isAbsolute(value)) throw new Error('Invalid plugin file')
   const parts = value.split('/')
   if (parts.some(part => part === '' || part === '.' || part === '..')) throw new Error('Invalid plugin file')
-  const suffix = parts.at(-1).split('.').pop().toLowerCase()
-  if (!(suffixes.has(suffix) || typeSource && (suffix === 'ts' || suffix === 'tsx'))) throw new Error('Invalid plugin file')
+  const fileName = parts.at(-1)
+  const dot = fileName.lastIndexOf('.')
+  if (dot <= 0) throw new Error('Invalid plugin file')
+  const suffix = fileName.slice(dot + 1).toLowerCase()
+  const allowed = sketchScript
+    ? sketchSuffixes.has(suffix)
+    : suffixes.has(suffix) || (typeSource && (suffix === 'ts' || suffix === 'tsx'))
+  if (!allowed) throw new Error('Invalid plugin file')
   return parts
 }
 
 export function pluginFolderName(name) {
-  return typeof name === 'string' && name.length >= 1 && name.length <= 64 && !name.startsWith('.') &&
+  return typeof name === 'string' && name.length >= 1 && name.length <= 128 && !name.startsWith('.') &&
     !name.includes('/') && !name.includes('\\') && !name.includes('\0') && !/[\u0000-\u001f\u007f]/.test(name)
 }
 
@@ -54,13 +68,65 @@ function namedUiFiles(value) {
   }))
 }
 
+function parseManifestAllowedDomains(networkAccess) {
+  if (networkAccess == null) return []
+  if (typeof networkAccess !== 'object' || Array.isArray(networkAccess)) throw new Error('Invalid plugin manifest')
+  const list = networkAccess.allowedDomains
+  if (list == null) return []
+  if (!Array.isArray(list) || list.length > 40 || list.some(item => typeof item !== 'string' || item.length > 200)) {
+    throw new Error('Invalid plugin manifest')
+  }
+  return list.filter(item => item !== 'none')
+}
+
+export function isSketchPluginManifestObject(value, manifestPath = '') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  if (String(manifestPath).replaceAll('\\', '/').endsWith('Contents/Sketch/manifest.json')) return true
+  return (
+    value.api === undefined &&
+    value.main === undefined &&
+    Array.isArray(value.commands) &&
+    value.commands.some(cmd => !!cmd && typeof cmd === 'object' && typeof cmd.script === 'string')
+  )
+}
+
+function parseSketchDeclaredManifest(value) {
+  const name = typeof value.name === 'string' && value.name.trim()
+    ? requiredText(value.name, 120)
+    : 'Sketch Plugin'
+  const rawId = typeof value.identifier === 'string' && value.identifier.trim()
+    ? requiredText(value.identifier, 160)
+    : `sketch.local.${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+  if (!Array.isArray(value.commands) || value.commands.length === 0 || value.commands.length > 40) {
+    throw new Error('Invalid plugin manifest')
+  }
+  const scripts = []
+  for (const item of value.commands) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid plugin manifest')
+    if (item.script === undefined) continue
+    const normalized = String(item.script).trim().replaceAll('\\', '/').replace(/^\.\//, '')
+    scripts.push(pluginRelativeParts(normalized, false, true).join('/'))
+  }
+  if (!scripts.length) throw new Error('Invalid plugin manifest')
+  return {
+    id: rawId,
+    name,
+    sketch: true,
+    scripts: [...new Set(scripts)],
+    allowedDomains: [],
+  }
+}
+
 /** Same declaration rules as the client manifest parser. A valid manifest enables a plugin; it does not run it. */
-export function parseDeclaredPluginManifest(text) {
+export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.json' } = {}) {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
   let value
   try { value = JSON.parse(text) } catch { throw new Error('Invalid plugin manifest') }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid plugin manifest')
-  const name = requiredText(value.name, 64)
+  if (isSketchPluginManifestObject(value, manifestPath)) {
+    return parseSketchDeclaredManifest(value)
+  }
+  const name = requiredText(value.name, 80)
   const id = typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
     ? String(value.id) : requiredText(value.id, 128)
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) throw new Error('Invalid plugin manifest')
@@ -77,18 +143,67 @@ export function parseDeclaredPluginManifest(text) {
       editorType.includes('figjam') && editorType.includes('dev')) {
     throw new Error('Invalid plugin manifest')
   }
-  return { id, name, main, ui, ...(uiFiles ? { uiFiles } : {}) }
+  const allowedDomains = parseManifestAllowedDomains(value.networkAccess)
+  return { id, name, main, ui, ...(uiFiles ? { uiFiles } : {}), allowedDomains }
 }
 
-async function readLocalPluginManifest(root) {
-  const text = await readPluginFile(root, 'manifest.json')
+async function readLocalManifestDescriptor(root) {
+  let manifestPath = 'manifest.json'
+  let sketchPrefix = ''
+  let text
+  try {
+    text = await readPluginFile(root, 'manifest.json')
+  } catch (error) {
+    if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
+    text = await readPluginFile(root, 'Contents/Sketch/manifest.json')
+    manifestPath = 'Contents/Sketch/manifest.json'
+    sketchPrefix = 'Contents/Sketch'
+  }
   let manifest
-  try { manifest = JSON.parse(text) } catch { return text }
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return text
+  try { manifest = JSON.parse(text) } catch { return { manifestText: text, manifestPath, sketchPrefix } }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { manifestText: text, manifestPath, sketchPrefix }
+  }
+  if (isSketchPluginManifestObject(manifest, manifestPath)) {
+    if (typeof manifest.identifier === 'string' && manifest.identifier.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
+      throw new Error('Reserved local plugin id')
+    }
+    if (!Object.hasOwn(manifest, 'identifier') || !String(manifest.identifier ?? '').trim()) {
+      const identifier = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(root).digest('hex')
+      text = JSON.stringify({ ...manifest, identifier })
+    }
+    return { manifestText: text, manifestPath, sketchPrefix }
+  }
   if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) throw new Error('Reserved local plugin id')
-  if (Object.hasOwn(manifest, 'id')) return text
+  if (Object.hasOwn(manifest, 'id')) return { manifestText: text, manifestPath, sketchPrefix }
   const id = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(root).digest('hex')
-  return JSON.stringify({ ...manifest, id })
+  return { manifestText: JSON.stringify({ ...manifest, id }), manifestPath, sketchPrefix }
+}
+
+async function enumerateSketchFolderFiles(sketchRoot, maxFiles = 64) {
+  const found = []
+  async function walk(dir, relPrefix) {
+    const entries = await readdir(dir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (found.length >= maxFiles) return
+      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        const real = await realpath(full)
+        if (real !== full) continue
+        await walk(full, rel)
+      } else if (entry.isFile()) {
+        if (rel === 'manifest.json') continue
+        try {
+          const normalized = pluginRelativeParts(rel, false, true).join('/')
+          found.push(normalized)
+        } catch { /* Ignore non-script assets. */ }
+      }
+    }
+  }
+  await walk(sketchRoot, '')
+  return found.sort((a, b) => a.localeCompare(b, 'en'))
 }
 
 function limitOption(value, max) {
@@ -99,10 +214,10 @@ function limitOption(value, max) {
 
 /**
  * Scan one plugins directory. Each real child folder with a valid manifest and
- * its declared main/ui files is enabled. Symlinks, hidden folders, invalid
- * editorType lists, and files that leave the folder are not enabled. Nothing is
- * executed. A FigJam, Slides or Buzz-only manifest is valid and enabled; the
- * editor reports its missing surface when one is launched.
+ * its declared main/ui (or Sketch Contents/Sketch) files is enabled. Symlinks,
+ * hidden folders, invalid editorType lists, and files that leave the folder are
+ * not enabled. Nothing is executed. A FigJam, Slides or Buzz-only manifest is
+ * valid and enabled; the editor reports its missing surface when one is launched.
  */
 export async function scanDeclaredPlugins(root, options = {}) {
   const scanLimit = limitOption(options.scanLimit, LOCAL_PLUGIN_SCAN_LIMIT)
@@ -135,23 +250,47 @@ export async function scanDeclaredPlugins(root, options = {}) {
       if (rel !== name || path.isAbsolute(rel)) { skipped += 1; continue }
       options.watchFolders?.add(folderReal)
       if (plugins.length >= enableLimit) { skipped += 1; continue }
-      const manifestText = await readLocalPluginManifest(folderReal)
-      const manifest = parseDeclaredPluginManifest(manifestText)
+      const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(folderReal)
+      const manifest = parseDeclaredPluginManifest(manifestText, { manifestPath })
       if (seen.has(manifest.id)) { skipped += 1; continue }
-      if (options.watchFolders) {
-        for (const file of [manifest.main, ...Object.values(manifest.uiFiles ?? (manifest.ui ? { main: manifest.ui } : {}))]) {
-          await watchSourceParent(folderReal, file, options.watchFolders, file === manifest.main)
+      if (manifest.sketch) {
+        const sketchRoot = sketchPrefix ? path.join(folderReal, sketchPrefix) : folderReal
+        if (options.watchFolders && sketchPrefix) {
+          await watchSourceParent(folderReal, manifestPath, options.watchFolders, false)
         }
+        let remaining = PLUGIN_FILE_BYTES
+        for (const script of manifest.scripts) {
+          const content = await readPackageFile(sketchRoot, script, false, true)
+          remaining -= Buffer.byteLength(content, 'utf8')
+          if (remaining < 0) throw new Error('Sketch plugin scripts are too large')
+        }
+        const sketchFiles = await enumerateSketchFolderFiles(sketchRoot)
+        seen.add(manifest.id)
+        plugins.push({
+          id: manifest.id,
+          name: manifest.name,
+          manifestText,
+          manifestPath,
+          sketchPrefix,
+          sketchFiles,
+          root: folderReal,
+        })
+      } else {
+        if (options.watchFolders) {
+          for (const file of [manifest.main, ...Object.values(manifest.uiFiles ?? (manifest.ui ? { main: manifest.ui } : {}))]) {
+            await watchSourceParent(folderReal, file, options.watchFolders, file === manifest.main)
+          }
+        }
+        await readPluginEntry(folderReal, manifest.main, false)
+        const uiFiles = manifest.uiFiles ? Object.values(manifest.uiFiles) : manifest.ui ? [manifest.ui] : []
+        let remaining = PLUGIN_UI_BYTES
+        for (const ui of uiFiles) {
+          remaining -= Buffer.byteLength(await readPluginUiEntry(folderReal, ui), 'utf8')
+          if (remaining < 0) throw new Error('Plugin UI is too large')
+        }
+        seen.add(manifest.id)
+        plugins.push({ id: manifest.id, name: manifest.name, manifestText, manifestPath, root: folderReal })
       }
-      await readPluginEntry(folderReal, manifest.main, false)
-      const uiFiles = manifest.uiFiles ? Object.values(manifest.uiFiles) : manifest.ui ? [manifest.ui] : []
-      let remaining = PLUGIN_UI_BYTES
-      for (const ui of uiFiles) {
-        remaining -= Buffer.byteLength(await readPluginUiEntry(folderReal, ui), 'utf8')
-        if (remaining < 0) throw new Error('Plugin UI is too large')
-      }
-      seen.add(manifest.id)
-      plugins.push({ id: manifest.id, name: manifest.name, manifestText, root: folderReal })
     } catch { skipped += 1 }
   }
   return { plugins, skipped, truncated: names.length > scanLimit }
@@ -304,7 +443,7 @@ export function pluginUiSourcePaths(ui) {
 async function readFirstPluginFile(root, paths, typeSource) {
   let missing
   for (const candidate of paths) {
-    try { return await readPackageFile(root, candidate, typeSource) }
+    try { return await readPackageFile(root, candidate, typeSource, false) }
     catch (error) {
       if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
       missing ??= error
@@ -315,7 +454,7 @@ async function readFirstPluginFile(root, paths, typeSource) {
 
 async function readPluginEntry(root, main, compile) {
   if (entryFlavor(main) !== 'javascript') {
-    const source = await readPackageFile(root, main, true)
+    const source = await readPackageFile(root, main, true, false)
     if (entryFlavor(main) === 'tsx') {
       if (!compile) return source
       throw Object.assign(new Error(`${main} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
@@ -328,7 +467,7 @@ async function readPluginEntry(root, main, compile) {
     for (const candidate of pluginEntrySourcePaths(main)) {
       if (candidate === main) continue
       let source
-      try { source = await readPackageFile(root, candidate, entryFlavor(candidate) !== 'javascript') }
+      try { source = await readPackageFile(root, candidate, entryFlavor(candidate) !== 'javascript', false) }
       catch (candidateError) { if (candidateError?.code !== 'PLUGIN_FILE_MISSING') throw candidateError; continue }
       if (entryFlavor(candidate) === 'tsx') {
         if (!compile) return source
@@ -345,14 +484,14 @@ async function readPluginUiEntry(root, ui) {
 }
 
 export function readPluginFile(root, relative) {
-  return readPackageFile(root, relative, false)
+  return readPackageFile(root, relative, false, false)
 }
 
-async function readPackageFile(root, relative, typeSource) {
+async function readPackageFile(root, relative, typeSource, sketchScript) {
   const rootReal = await realpath(root)
   const rootStat = await lstat(rootReal)
   if (!rootStat.isDirectory()) throw new Error('Plugin folder is not a directory')
-  const candidate = path.resolve(rootReal, ...pluginRelativeParts(relative, typeSource))
+  const candidate = path.resolve(rootReal, ...pluginRelativeParts(relative, typeSource, sketchScript))
   let fileReal
   try { fileReal = await realpath(candidate) }
   catch (error) {
@@ -367,7 +506,9 @@ async function readPackageFile(root, relative, typeSource) {
   const stat = await lstat(fileReal)
   if (!stat.isFile()) throw new Error('Plugin file is not a file')
   const limit = typeSource ? PLUGIN_SOURCE_BYTES
-    : relative === 'manifest.json' ? PLUGIN_MANIFEST_BYTES : relative.endsWith('.html') ? PLUGIN_UI_BYTES : PLUGIN_FILE_BYTES
+    : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
+      ? PLUGIN_MANIFEST_BYTES
+      : relative.endsWith('.html') ? PLUGIN_UI_BYTES : PLUGIN_FILE_BYTES
   if (stat.size > limit) throw new Error('Plugin file is too large')
   const file = await open(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
@@ -386,6 +527,141 @@ async function readPackageFile(root, relative, typeSource) {
   } finally { await file.close() }
 }
 
+function safeZipEntryPath(name) {
+  const cleaned = String(name).replaceAll('\\', '/').replace(/^\.\//, '')
+  if (!cleaned || cleaned.startsWith('/') || cleaned.includes('\0')) return null
+  const parts = cleaned.split('/')
+  if (parts.some(part => !part || part === '.' || part === '..')) return null
+  return parts.join('/')
+}
+
+/** Host-side bounded ZIP extraction that never trusts header originalSize. */
+export function extractPluginArchiveBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 22) throw new Error('Plugin archive is not a valid zip')
+  if (bytes.byteLength > PLUGIN_ZIP_BYTES) throw new Error('Plugin archive is too large')
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let eocd = -1
+  const minOff = Math.max(0, buf.length - 65557)
+  for (let off = buf.length - 22; off >= minOff; off--) {
+    if (buf.readUInt32LE(off) !== EOCD_SIG) continue
+    if (off + 22 + buf.readUInt16LE(off + 20) === buf.length) { eocd = off; break }
+  }
+  if (eocd < 0) throw new Error('Plugin archive is not a valid zip')
+  const diskNo = buf.readUInt16LE(eocd + 4)
+  const cdDisk = buf.readUInt16LE(eocd + 6)
+  const entryCount = buf.readUInt16LE(eocd + 10)
+  const cdSize = buf.readUInt32LE(eocd + 12)
+  const cdOffset = buf.readUInt32LE(eocd + 16)
+  if (diskNo !== 0 || cdDisk !== 0 || entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff || cdOffset + cdSize > eocd) {
+    throw new Error('Plugin archive format is unsupported')
+  }
+  const files = new Map()
+  let cursor = cdOffset
+  const cdEnd = cdOffset + cdSize
+  let totalUncompressed = 0
+  let count = 0
+  for (let index = 0; index < entryCount; index++) {
+    if (cursor + 46 > cdEnd || buf.readUInt32LE(cursor) !== CD_SIG) throw new Error('Plugin archive is not a valid zip')
+    const flags = buf.readUInt16LE(cursor + 8)
+    const method = buf.readUInt16LE(cursor + 10)
+    const crc = buf.readUInt32LE(cursor + 16)
+    const compSize = buf.readUInt32LE(cursor + 20)
+    const origSize = buf.readUInt32LE(cursor + 24)
+    const nameLen = buf.readUInt16LE(cursor + 28)
+    const extraLen = buf.readUInt16LE(cursor + 30)
+    const commentLen = buf.readUInt16LE(cursor + 32)
+    const localOffset = buf.readUInt32LE(cursor + 42)
+    if (cursor + 46 + nameLen + extraLen + commentLen > cdEnd) throw new Error('Plugin archive is not a valid zip')
+    const rawName = buf.toString('utf8', cursor + 46, cursor + 46 + nameLen)
+    cursor += 46 + nameLen + extraLen + commentLen
+    if (rawName.endsWith('/')) continue
+    if ((flags & 1) !== 0 || compSize === 0xffffffff || origSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new Error('Plugin archive format is unsupported')
+    }
+    const rel = safeZipEntryPath(rawName)
+    if (!rel || rel === '__proto__' || files.has(rel)) throw new Error('Plugin archive contains an unsafe or duplicate path')
+    count += 1
+    if (count > PLUGIN_ZIP_ENTRIES) throw new Error('Plugin archive has too many files')
+    if (localOffset + 30 > cdOffset || buf.readUInt32LE(localOffset) !== LFH_SIG) throw new Error('Plugin archive is not a valid zip')
+    const lfhNameLen = buf.readUInt16LE(localOffset + 26)
+    const lfhExtraLen = buf.readUInt16LE(localOffset + 28)
+    const dataStart = localOffset + 30 + lfhNameLen + lfhExtraLen
+    const dataEnd = dataStart + compSize
+    if (dataStart > cdOffset || dataEnd > cdOffset || dataEnd < dataStart) throw new Error('Plugin archive is not a valid zip')
+    const remaining = PLUGIN_ZIP_UNCOMPRESSED_BYTES - totalUncompressed
+    const payload = buf.subarray(dataStart, dataEnd)
+    let inflated
+    if (method === 0) {
+      if (compSize > remaining) throw new Error('Plugin archive expands too far')
+      if (origSize !== compSize) throw new Error('Plugin archive header size mismatch')
+      if (nodeCrc32(payload) !== crc) throw new Error('Plugin archive checksum mismatch')
+      inflated = Buffer.from(payload)
+    } else if (method === 8) {
+      try {
+        inflated = inflateRawSync(payload, { maxOutputLength: remaining })
+      } catch (error) {
+        if (error?.code === 'ERR_BUFFER_TOO_LARGE' || /Cannot create a Buffer|maxOutputLength/i.test(String(error?.message))) {
+          throw new Error('Plugin archive expands too far')
+        }
+        throw new Error('Plugin archive is not a valid zip')
+      }
+      if (inflated.length !== origSize || nodeCrc32(inflated) !== crc) {
+        throw new Error('Plugin archive header size or checksum mismatch')
+      }
+    } else {
+      throw new Error('Plugin archive uses an unsupported compression method')
+    }
+    totalUncompressed += inflated.length
+    if (totalUncompressed > PLUGIN_ZIP_UNCOMPRESSED_BYTES) throw new Error('Plugin archive expands too far')
+    files.set(rel, inflated)
+  }
+  return files
+}
+
+async function readArchiveFileBytes(filePath) {
+  const real = await realpath(filePath)
+  const stat = await lstat(real)
+  if (!stat.isFile()) throw new Error('Plugin archive is not a regular file')
+  if (stat.size < 22 || stat.size > PLUGIN_ZIP_BYTES) throw new Error('Plugin archive is too large or invalid')
+  const fh = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const admitted = await fh.stat()
+    if (!admitted.isFile() || admitted.dev !== stat.dev || admitted.ino !== stat.ino || admitted.size > PLUGIN_ZIP_BYTES) {
+      throw new Error('Plugin archive changed while being read')
+    }
+    const buf = Buffer.allocUnsafe(admitted.size + 1)
+    let size = 0
+    while (size < buf.length) {
+      const res = await fh.read(buf, size, buf.length - size, size)
+      if (!res.bytesRead) break
+      size += res.bytesRead
+    }
+    if (size > admitted.size) throw new Error('Plugin archive changed while being read')
+    return { real, bytes: buf.subarray(0, size) }
+  } finally { await fh.close() }
+}
+
+function buildGrantMetadata(manifestText, manifestPath, sketchFiles = []) {
+  const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+  const declaredFiles = new Set()
+  if (parsed.sketch) {
+    for (const s of parsed.scripts) declaredFiles.add(s)
+    for (const s of sketchFiles) declaredFiles.add(s)
+  } else {
+    declaredFiles.add(parsed.main)
+    if (parsed.uiFiles) {
+      for (const file of Object.values(parsed.uiFiles)) declaredFiles.add(file)
+    } else if (parsed.ui) {
+      declaredFiles.add(parsed.ui)
+    }
+  }
+  return {
+    parsed,
+    declaredFiles,
+    allowedDomains: [...(parsed.allowedDomains ?? [])],
+  }
+}
+
 export function createPluginDirectoryHost() {
   const grants = new Map()
   let declared = new Map()
@@ -394,11 +670,79 @@ export function createPluginDirectoryHost() {
     async take(root) {
       const id = randomUUID()
       const rootReal = await realpath(root)
-      const manifestText = await readLocalPluginManifest(rootReal)
+      const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(rootReal)
+      const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      const sketchRoot = sketchPrefix ? path.join(rootReal, sketchPrefix) : rootReal
+      const sketchFiles = parsed.sketch ? await enumerateSketchFolderFiles(sketchRoot) : undefined
+      const meta = buildGrantMetadata(manifestText, manifestPath, sketchFiles ?? [])
       if (picked) grants.delete(picked)
       picked = id
-      grants.set(id, { root: rootReal, manifestText })
-      return { grant: id, manifestText, displayName: path.basename(rootReal) }
+      grants.set(id, {
+        kind: 'folder',
+        root: rootReal,
+        manifestText,
+        manifestPath,
+        sketchPrefix,
+        sketchFiles,
+        ...meta,
+      })
+      return {
+        grant: id,
+        manifestText,
+        displayName: path.basename(rootReal),
+        ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
+      }
+    },
+    /** Admit a user-picked .zip / .figma / .sketchplugin archive directly in main process.
+     * Storage scope binds to canonical archive path + manifest.id (not archive byte digest),
+     * so 1-byte plugin upgrades preserve user data while distinct archive files stay isolated. */
+    async takeArchive(filePath) {
+      const id = randomUUID()
+      const { real, bytes } = await readArchiveFileBytes(filePath)
+      const entries = extractPluginArchiveBytes(bytes)
+      const manifests = [...entries.keys()].filter(p => p === 'manifest.json' || p.endsWith('/manifest.json'))
+      if (manifests.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
+      const manifestPath = manifests[0]
+      const manifestBuf = entries.get(manifestPath)
+      if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
+      const manifestText = manifestBuf.toString('utf8')
+      const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
+      const archiveFiles = new Map()
+      const sketchFiles = parsed.sketch ? [] : undefined
+      for (const [fullPath, buf] of entries) {
+        if (!fullPath.startsWith(archiveRoot) || fullPath === manifestPath) continue
+        const rel = fullPath.slice(archiveRoot.length)
+        if (buf.includes(0)) continue
+        if (parsed.sketch) {
+          try {
+            const norm = pluginRelativeParts(rel, false, true).join('/')
+            archiveFiles.set(norm, buf.toString('utf8'))
+            sketchFiles.push(norm)
+          } catch { /* ignore non-script assets */ }
+        } else {
+          archiveFiles.set(rel, buf.toString('utf8'))
+        }
+      }
+      const meta = buildGrantMetadata(manifestText, manifestPath, sketchFiles ?? [])
+      if (picked) grants.delete(picked)
+      picked = id
+      grants.set(id, {
+        kind: 'archive',
+        root: real,
+        manifestText,
+        manifestPath,
+        sketchPrefix: '',
+        sketchFiles,
+        archiveFiles,
+        ...meta,
+      })
+      return {
+        grant: id,
+        manifestText,
+        displayName: path.basename(real),
+        ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
+      }
     },
     /** Refresh declarations and retain grants for unchanged packages and the picked folder. */
     enableDeclared(plugins) {
@@ -408,12 +752,41 @@ export function createPluginDirectoryHost() {
         if (enabled.length >= LOCAL_PLUGIN_ENABLE_LIMIT) break
         if (!plugin || typeof plugin.root !== 'string' || typeof plugin.id !== 'string' || typeof plugin.name !== 'string' || typeof plugin.manifestText !== 'string') continue
         if (next.has(plugin.id)) continue
+        const manifestPath = typeof plugin.manifestPath === 'string' ? plugin.manifestPath : 'manifest.json'
+        const sketchPrefix = typeof plugin.sketchPrefix === 'string' ? plugin.sketchPrefix : ''
+        const sketchFiles = Array.isArray(plugin.sketchFiles) ? plugin.sketchFiles : undefined
+        let meta
+        try { meta = buildGrantMetadata(plugin.manifestText, manifestPath, sketchFiles ?? []) } catch { continue }
         const previous = declared.get(plugin.id)
-        const unchanged = previous?.root === plugin.root && previous.manifestText === plugin.manifestText
+        const unchanged = previous?.root === plugin.root && previous.manifestText === plugin.manifestText && previous.manifestPath === manifestPath
         const grant = unchanged ? previous.grant : randomUUID()
-        if (!unchanged) grants.set(grant, { root: plugin.root, manifestText: plugin.manifestText })
-        next.set(plugin.id, { grant, root: plugin.root, manifestText: plugin.manifestText })
-        enabled.push({ grant, id: plugin.id, name: plugin.name, displayName: plugin.name, manifestText: plugin.manifestText })
+        if (!unchanged) {
+          grants.set(grant, {
+            kind: 'folder',
+            root: plugin.root,
+            manifestText: plugin.manifestText,
+            manifestPath,
+            sketchPrefix,
+            sketchFiles,
+            ...meta,
+          })
+        } else {
+          // Keep sketch file list fresh if helper scripts were added.
+          const existing = grants.get(grant)
+          if (existing && sketchFiles) {
+            existing.sketchFiles = sketchFiles
+            existing.declaredFiles = meta.declaredFiles
+          }
+        }
+        next.set(plugin.id, { grant, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
+        enabled.push({
+          grant,
+          id: plugin.id,
+          name: plugin.name,
+          displayName: plugin.name,
+          manifestText: plugin.manifestText,
+          ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
+        })
       }
       for (const [id, entry] of declared) {
         if (next.get(id)?.grant !== entry.grant) grants.delete(entry.grant)
@@ -425,22 +798,39 @@ export function createPluginDirectoryHost() {
       const entry = grants.get(id)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > 2) throw new Error('Invalid plugin read')
-      let main
-      try { main = parseDeclaredPluginManifest(entry.manifestText).main } catch { /* Existing file reads still validate paths. */ }
       const files = {}
-      for (const relative of paths) files[relative] = relative === main
-        ? await readPluginEntry(entry.root, relative, true)
-        : relative.endsWith('.html')
-          ? await readPluginUiEntry(entry.root, relative)
-          : await readPluginFile(entry.root, relative)
+      const readRoot = entry.sketchPrefix ? path.join(entry.root, entry.sketchPrefix) : entry.root
+      for (const relative of paths) {
+        if (typeof relative !== 'string' || !entry.declaredFiles.has(relative)) {
+          throw new Error('Plugin file is not declared in manifest')
+        }
+        if (entry.kind === 'archive') {
+          const text = await readArchiveEntry(entry, relative)
+          files[relative] = text
+        } else if (entry.parsed.sketch) {
+          files[relative] = await readPackageFile(readRoot, relative, false, true)
+        } else {
+          files[relative] = relative === entry.parsed.main
+            ? await readPluginEntry(entry.root, relative, true)
+            : relative.endsWith('.html')
+              ? await readPluginUiEntry(entry.root, relative)
+              : await readPluginFile(entry.root, relative)
+        }
+      }
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return { files }
+    },
+    /** Host-owned network allowlist derived strictly from the admitted manifest. */
+    allowedDomains(id) {
+      const entry = grants.get(id)
+      if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
+      return [...entry.allowedDomains]
     },
     storageScope(id) {
       const entry = grants.get(id)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
-      const plugin = parseDeclaredPluginManifest(entry.manifestText)
-      return createHash('sha256').update('folder-plugin\0').update(entry.root).update('\0').update(plugin.id).digest('hex')
+      const prefix = entry.kind === 'archive' ? 'archive-plugin\0' : 'folder-plugin\0'
+      return createHash('sha256').update(prefix).update(entry.root).update('\0').update(entry.parsed.id).digest('hex')
     },
     clear() {
       if (!picked) return
@@ -448,4 +838,38 @@ export function createPluginDirectoryHost() {
       picked = null
     },
   }
+}
+
+async function readArchiveEntry(entry, relative) {
+  const archiveFiles = entry.archiveFiles
+  if (entry.parsed.sketch) {
+    const content = archiveFiles.get(relative)
+    if (content === undefined) throw Object.assign(new Error(`Missing plugin file ${relative}`), { code: 'PLUGIN_FILE_MISSING' })
+    return content
+  }
+  if (relative === entry.parsed.main) {
+    if (archiveFiles.has(relative)) {
+      const content = archiveFiles.get(relative)
+      const flavor = entryFlavor(relative)
+      if (flavor === 'tsx') throw Object.assign(new Error(`${relative} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
+      return flavor === 'typescript' ? compilePluginTypeScript(content) : content
+    }
+    for (const candidate of pluginEntrySourcePaths(relative)) {
+      if (!archiveFiles.has(candidate)) continue
+      const content = archiveFiles.get(candidate)
+      const flavor = entryFlavor(candidate)
+      if (flavor === 'tsx') throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
+      return flavor === 'typescript' ? compilePluginTypeScript(content) : content
+    }
+    throw Object.assign(new Error(`Missing built plugin entry ${relative}. Build the plugin to generate the JavaScript named by main.`), { code: 'PLUGIN_FILE_MISSING' })
+  }
+  if (relative.endsWith('.html')) {
+    for (const candidate of pluginUiSourcePaths(relative)) {
+      if (archiveFiles.has(candidate)) return archiveFiles.get(candidate)
+    }
+    throw Object.assign(new Error(`Missing plugin file ${relative}`), { code: 'PLUGIN_FILE_MISSING' })
+  }
+  const content = archiveFiles.get(relative)
+  if (content === undefined) throw Object.assign(new Error(`Missing plugin file ${relative}`), { code: 'PLUGIN_FILE_MISSING' })
+  return content
 }

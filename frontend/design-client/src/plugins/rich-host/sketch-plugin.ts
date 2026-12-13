@@ -98,6 +98,8 @@ export function parseSketchManifest(raw: unknown): {
 const SKETCH_RUNTIME_SHIM = String.raw`
 function __createSketchRuntime(figma) {
   const appSettings = Object.create(null)
+  const sketchGroupIds = Object.create(null)
+  const sketchArtboardIds = Object.create(null)
 
   function parseSketchColor(input) {
     if (!input) return { r: 0, g: 0, b: 0, a: 1 }
@@ -274,7 +276,9 @@ function __createSketchRuntime(figma) {
       if (thickness !== null && thickness >= 0) node.strokeWeight = thickness
     }
     if (Array.isArray(styleObj.shadows)) {
-      node.effects = styleObj.shadows.map(function (sh) {
+      const existingEffects = Array.isArray(node.effects) ? node.effects : []
+      const preserved = existingEffects.filter(function (e) { return e && e.type !== 'DROP_SHADOW' })
+      const shadows = styleObj.shadows.map(function (sh) {
         const sc = parseSketchColor(sh && sh.color || '#00000040')
         return {
           type: 'DROP_SHADOW',
@@ -286,6 +290,7 @@ function __createSketchRuntime(figma) {
           blendMode: 'NORMAL',
         }
       })
+      node.effects = preserved.concat(shadows)
     }
     if (node.type === 'TEXT') {
       if (styleObj.textColor) {
@@ -316,6 +321,21 @@ function __createSketchRuntime(figma) {
         if (prop === 'borders') {
           const w = typeof node.strokeWeight === 'number' ? node.strokeWeight : 1
           return figmaFillsToSketch(node.strokes).map(function (b) { return Object.assign({}, b, { thickness: w }) })
+        }
+        if (prop === 'shadows') {
+          const effects = Array.isArray(node.effects) ? node.effects : []
+          return effects
+            .filter(function (e) { return e && e.type === 'DROP_SHADOW' })
+            .map(function (e) {
+              return {
+                enabled: e.visible !== false,
+                color: rgbaToSketchHex(e.color, e.color && typeof e.color.a === 'number' ? e.color.a : 1),
+                x: e.offset && typeof e.offset.x === 'number' ? e.offset.x : 0,
+                y: e.offset && typeof e.offset.y === 'number' ? e.offset.y : 0,
+                blur: typeof e.radius === 'number' ? e.radius : 0,
+                spread: typeof e.spread === 'number' ? e.spread : 0,
+              }
+            })
         }
         if (prop === 'fontSize' && node.type === 'TEXT') return node.fontSize
         if (prop === 'textColor' && node.type === 'TEXT') {
@@ -349,6 +369,9 @@ function __createSketchRuntime(figma) {
     if (node.type === 'GROUP') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
     if (node.type === 'FRAME') {
+      if (sketchGroupIds[node.id]) return 'Group'
+      try { if (typeof node.getPluginData === 'function' && node.getPluginData('sketch:layerType') === 'Group') return 'Group' } catch (_e) {}
+      if (sketchArtboardIds[node.id]) return 'Artboard'
       const p = node.parent
       return p && p.type === 'PAGE' ? 'Artboard' : 'Group'
     }
@@ -510,6 +533,7 @@ function __createSketchRuntime(figma) {
 
   function Artboard(opts) {
     const f = figma.createFrame()
+    sketchArtboardIds[f.id] = true
     f.name = opts && opts.name ? String(opts.name) : 'Artboard'
     if (opts && opts.background && opts.background.color) {
       f.fills = opts.background.enabled === false ? [] : [sketchFillToFigma(opts.background.color)]
@@ -519,6 +543,8 @@ function __createSketchRuntime(figma) {
 
   function Group(opts) {
     const f = figma.createFrame()
+    sketchGroupIds[f.id] = true
+    try { f.setPluginData('sketch:layerType', 'Group') } catch (_e) {}
     f.name = opts && opts.name ? String(opts.name) : 'Group'
     f.fills = []
     f.clipsContent = false
@@ -746,16 +772,16 @@ export function buildSketchPluginBundle(
   const main = `${SKETCH_RUNTIME_SHIM}
 (function() {
   const __rt = __createSketchRuntime(figma)
-  const __builtins = {
+  const __builtins = Object.assign(Object.create(null), {
     'sketch': __rt.sketch,
     'sketch/dom': __rt.dom,
     'sketch/ui': __rt.ui,
     'sketch/settings': __rt.settings,
     'sketch/async': __rt.async,
-  }
-  const __modules = {
+  })
+  const __modules = Object.assign(Object.create(null), {
     ${moduleEntries.join(',\n    ')}
-  }
+  })
   const __cache = Object.create(null)
 
   function __normalizePath(baseDir, request) {
@@ -775,15 +801,15 @@ export function buildSketchPluginBundle(
     const baseDir = slash < 0 ? '' : fromFile.slice(0, slash)
     return function require(spec) {
       const key = String(spec)
-      if (__builtins[key]) return __builtins[key]
+      if (Object.prototype.hasOwnProperty.call(__builtins, key)) return __builtins[key]
       const normalized = __normalizePath(baseDir, key.replace(/^\\.\\//, ''))
       const candidates = [normalized, normalized + '.js', normalized + '.json', normalized + '/index.js']
       let resolved = null
       for (let i = 0; i < candidates.length; i++) {
-        if (__modules[candidates[i]]) { resolved = candidates[i]; break }
+        if (Object.prototype.hasOwnProperty.call(__modules, candidates[i])) { resolved = candidates[i]; break }
       }
       if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
-      if (__cache[resolved]) return __cache[resolved].exports
+      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].exports
       const mod = { exports: {} }
       __cache[resolved] = mod
       const logFn = function() { console.log.apply(console, arguments) }

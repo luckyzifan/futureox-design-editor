@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { deflateRawSync } from 'node:zlib'
 import { createPluginDirectoryHost } from '../src/plugin-package.mjs'
 import { createPluginStorageHost } from '../src/plugin-storage-host.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
@@ -50,6 +51,148 @@ test('storage scopes come from canonical folder grants and opaque leases', async
     host.end(active)
     await assert.rejects(() => host.call(active, { kind: 'keys' }))
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+function buildStoredZip(files) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  const crcTable = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    crcTable[i] = c >>> 0
+  }
+  const crc32 = buf => {
+    let c = 0xffffffff
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  for (const [name, content] of Object.entries(files)) {
+    const nameBytes = Buffer.from(name, 'utf8')
+    const raw = Buffer.from(content, 'utf8')
+    const compressed = deflateRawSync(raw)
+    const crc = crc32(raw)
+    const local = Buffer.alloc(30 + nameBytes.length)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt32LE(raw.length, 22)
+    local.writeUInt16LE(nameBytes.length, 26)
+    nameBytes.copy(local, 30)
+    locals.push(local, compressed)
+
+    const cd = Buffer.alloc(46 + nameBytes.length)
+    cd.writeUInt32LE(0x02014b50, 0)
+    cd.writeUInt16LE(20, 4)
+    cd.writeUInt16LE(20, 6)
+    cd.writeUInt16LE(8, 10)
+    cd.writeUInt32LE(crc, 16)
+    cd.writeUInt32LE(compressed.length, 20)
+    cd.writeUInt32LE(raw.length, 24)
+    cd.writeUInt16LE(nameBytes.length, 28)
+    cd.writeUInt32LE(offset, 42)
+    nameBytes.copy(cd, 46)
+    centrals.push(cd)
+    offset += local.length + compressed.length
+  }
+  const cdBuf = Buffer.concat(centrals)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(Object.keys(files).length, 8)
+  eocd.writeUInt16LE(Object.keys(files).length, 10)
+  eocd.writeUInt32LE(cdBuf.length, 12)
+  eocd.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, cdBuf, eocd])
+}
+
+test('#2678 storage rejects archiveDigest, preserves scope across 1-byte archive upgrades, caps scopes, and purges uninstalled plugins', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-storage-2678-'))
+  try {
+    const directories = createPluginDirectoryHost()
+    const archiveA = path.join(root, 'plugin-a.zip')
+    const archiveB = path.join(root, 'plugin-b.zip')
+    const manifest = JSON.stringify({ id: 'shared.id', name: 'A', api: '1.0.0', main: 'code.js' })
+    await writeFile(archiveA, buildStoredZip({ 'manifest.json': manifest, 'code.js': 'figma.closePlugin("v1")' }))
+    await writeFile(archiveB, buildStoredZip({ 'manifest.json': manifest, 'code.js': 'figma.closePlugin("other")' }))
+
+    const grantA1 = await directories.takeArchive(archiveA)
+    const scopeA1 = directories.storageScope(grantA1.grant)
+    // 1-byte archive upgrade at same path preserves host-owned scope!
+    await writeFile(archiveA, buildStoredZip({ 'manifest.json': manifest, 'code.js': 'figma.closePlugin("v2!")' }))
+    const grantA2 = await directories.takeArchive(archiveA)
+    const scopeA2 = directories.storageScope(grantA2.grant)
+    assert.equal(scopeA2, scopeA1)
+
+    // Distinct archive path with identical manifest.id gets an isolated scope!
+    const grantB = await directories.takeArchive(archiveB)
+    const scopeB = directories.storageScope(grantB.grant)
+    assert.notEqual(scopeB, scopeA1)
+
+    // Mock SQLite store backing plugin-storage-host
+    const store = new Map()
+    const registryPath = path.join(root, 'scopes.json')
+    const scopesByGrant = new Map([
+      ['g1', '1'.repeat(64)],
+      ['g2', '2'.repeat(64)],
+      ['g3', '3'.repeat(64)],
+      ['g4', '4'.repeat(64)],
+    ])
+    const host = createPluginStorageHost({
+      folderScope: grant => {
+        const s = scopesByGrant.get(grant)
+        if (!s) throw Object.assign(new Error('Unknown grant'), { code: 'PLUGIN_GRANT' })
+        return s
+      },
+      registryPath: () => registryPath,
+      maxScopes: 3,
+      async request(method, params) {
+        const bucket = store.get(params.scope) ?? new Map()
+        store.set(params.scope, bucket)
+        if (method === 'plugin.storage.read' && params.operation.kind === 'keys') return [...bucket.keys()]
+        if (method === 'plugin.storage.write' && params.operation.kind === 'set') {
+          bucket.set(params.operation.key, params.operation.value)
+          return null
+        }
+        if (method === 'plugin.storage.write' && params.operation.kind === 'delete') {
+          bucket.delete(params.operation.key)
+          return null
+        }
+        return null
+      },
+    })
+
+    // Caller-supplied archiveDigest is strictly rejected
+    assert.throws(() => host.begin({ archiveDigest: 'a'.repeat(64) }), /Invalid desktop request|Invalid plugin storage origin/)
+
+    // Initial declared scan registers g1, g2, g3 as installed plugins
+    await host.reconcileDeclaredScopes(['1'.repeat(64), '2'.repeat(64), '3'.repeat(64)])
+    // Create 3 distinct scopes up to maxScopes = 3
+    for (const grant of ['g1', 'g2', 'g3']) {
+      const lease = host.begin({ folderGrant: grant })
+      await host.call(lease, { kind: 'set', key: key('token'), value: { kind: 'json', json: '"secret"' } })
+      host.end(lease)
+    }
+    // 4th distinct scope is blocked fail-closed (prevents 52-request 256 MiB SQLite DoS)
+    assert.throws(() => host.begin({ folderGrant: 'g4' }), error => error.code === 'PLUGIN_STORAGE_LIMIT')
+
+    // Reconciling declared scopes purges uninstalled g2 & g3 from SQLite and frees slots
+    const purged = await host.reconcileDeclaredScopes(['1'.repeat(64)])
+    assert.deepEqual(new Set(purged), new Set(['2'.repeat(64), '3'.repeat(64)]))
+    assert.equal(store.get('1'.repeat(64)).size, 1)
+    assert.equal(store.get('2'.repeat(64)).size, 0)
+    assert.equal(store.get('3'.repeat(64)).size, 0)
+
+    // Freed capacity now admits g4
+    const lease4 = host.begin({ folderGrant: 'g4' })
+    await host.call(lease4, { kind: 'set', key: key('fresh'), value: { kind: 'json', json: '1' } })
+    host.end(lease4)
+    assert.equal(store.get('4'.repeat(64)).size, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('plugin preferences persist across native processes and keep quotas atomic', { skip: !binary }, async () => {

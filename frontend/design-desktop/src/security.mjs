@@ -158,6 +158,7 @@ export function resultError(error, locale = 'zh-CN') {
     PLUGIN_STORAGE_INVALID: 'The plugin storage request was invalid.',
     PLUGIN_SOURCE_LIMIT: 'The plugin TypeScript entry exceeds the source limit.',
     PLUGIN_SOURCE_UNSUPPORTED: 'This TypeScript entry needs a built JavaScript bundle.',
+    PLUGIN_NETWORK_DENIED: 'The plugin request is outside its network permissions.',
   }
   return {
     status: code === 'CONFLICT' || code === 'WORKSPACE_CONFLICT' ? 'conflict' : 'error',

@@ -8,39 +8,59 @@ import {
   PLUGIN_UI_BYTES,
   createPluginCatalogWatcher,
   createPluginDirectoryHost,
+  extractPluginArchiveBytes,
   isWatchedFolderSelfRename,
   parseDeclaredPluginManifest,
   readPluginFile,
   scanDeclaredPlugins,
 } from '../src/plugin-package.mjs'
-import { createPluginUiHost, jsonPluginMessage, pluginUiSize, wrapPluginUiDocument } from '../src/plugin-ui.mjs'
+import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
+import { PLUGIN_UI_CSP, createPluginUiHost, jsonPluginMessage, pluginUiSize, wrapPluginUiDocument } from '../src/plugin-ui.mjs'
+import { deflateRawSync } from 'node:zlib'
 
-test('plugin folder reads stay inside the selected directory', async () => {
+test('plugin folder reads stay inside the selected directory and manifest-declared files only', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-'))
+  const missingRoot = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-missing-'))
   const outside = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-outside-'))
   try {
-    await writeFile(path.join(root, 'manifest.json'), '{"name":"Demo"}')
+    await writeFile(path.join(root, 'manifest.json'), JSON.stringify({
+      name: 'Demo', id: 'local.demo', api: '1.0.0', main: 'code.js', ui: 'nested/ui.html',
+      networkAccess: { allowedDomains: ['https://api.example.test'], devAllowedDomains: ['http://localhost:3000'] },
+    }))
     await writeFile(path.join(root, 'code.js'), 'figma.closePlugin()')
+    await writeFile(path.join(root, 'json'), '{"secret":"no-extension"}')
+    await writeFile(path.join(root, 'undeclared.js'), 'secret()')
     await mkdir(path.join(root, 'nested'))
     await writeFile(path.join(root, 'nested', 'ui.html'), '<p>UI</p>')
     await writeFile(path.join(outside, 'secret.js'), 'secret')
     await symlink(path.join(outside, 'secret.js'), path.join(root, 'escape.js'))
+    await writeFile(path.join(missingRoot, 'manifest.json'), JSON.stringify({
+      name: 'Missing Entry', id: 'local.missing-entry', api: '1.0.0', main: 'dist/code.js',
+    }))
     const host = createPluginDirectoryHost()
     const opened = await host.take(root)
     assert.equal(opened.displayName, path.basename(root))
     assert.match(opened.manifestText, /Demo/)
+    assert.deepEqual(host.allowedDomains(opened.grant), ['https://api.example.test'])
     const read = await host.read(opened.grant, ['code.js', 'nested/ui.html'])
     assert.equal(read.files['code.js'], 'figma.closePlugin()')
     assert.equal(read.files['nested/ui.html'], '<p>UI</p>')
-    await assert.rejects(() => host.read(opened.grant, ['dist/code.js']), error =>
-      error.code === 'PLUGIN_FILE_MISSING' && /Missing built plugin entry dist\/code\.js/.test(error.message) && !error.message.includes(root))
+    // #2678: read() fails closed on manifest.json, extensionless files, and undeclared siblings
+    await assert.rejects(() => host.read(opened.grant, ['manifest.json']), /not declared/)
+    await assert.rejects(() => host.read(opened.grant, ['json']), /not declared/)
+    await assert.rejects(() => host.read(opened.grant, ['undeclared.js']), /not declared/)
+    await assert.rejects(() => host.read(opened.grant, ['dist/code.js']), /not declared/)
     await assert.rejects(() => host.read(opened.grant, ['../secret.js']))
     await assert.rejects(() => readPluginFile(root, 'escape.js'))
     await assert.rejects(() => host.read('00000000-0000-4000-8000-000000000000', ['code.js']))
+    const missingOpened = await host.take(missingRoot)
+    await assert.rejects(() => host.read(missingOpened.grant, ['dist/code.js']), error =>
+      error.code === 'PLUGIN_FILE_MISSING' && /Missing built plugin entry dist\/code\.js/.test(error.message) && !error.message.includes(missingRoot))
     host.clear()
     await assert.rejects(() => host.read(opened.grant, ['code.js']))
   } finally {
     await rm(root, { recursive: true, force: true })
+    await rm(missingRoot, { recursive: true, force: true })
     await rm(outside, { recursive: true, force: true })
   }
 })
@@ -510,4 +530,338 @@ test('plugin catalog watcher does not rescan without end for a folder whose watc
   } finally {
     watcher.close()
   }
+})
+
+// ---- #2677 / #2678 / #2679 Desktop Security & Lifecycle Regression Tests ----
+
+test('#2677 plugin UI CSP resists <!--<head>--> comment injection and blocks data:/javascript:/file: navigations + preload IPC after navigation', async () => {
+  // Comment injection before real <head>
+  const commented = wrapPluginUiDocument('<!--<head>--><head><script>alert(1)</script></head>')
+  const cspIdx = commented.indexOf('http-equiv="Content-Security-Policy"')
+  const commentEnd = commented.indexOf('-->')
+  const realHead = commented.indexOf('<head>', commentEnd)
+  assert.ok(cspIdx > realHead, 'CSP meta must be injected into the real <head>, not inside the comment')
+
+  // Unclosed comment before fragment must not trap CSP
+  const unclosed = wrapPluginUiDocument('<!-- unclosed <head> comment')
+  assert.ok(unclosed.indexOf('http-equiv="Content-Security-Policy"') < unclosed.indexOf('<!--'))
+
+  // <template><head> and quoted attribute must not trap CSP; body tag starts synthetic <head> before it
+  const templated = wrapPluginUiDocument('<div data-x="<head>"></div><template><head></head></template><head><p>ok</p></head>')
+  assert.ok(templated.indexOf('http-equiv="Content-Security-Policy"') >= 0)
+  assert.ok(templated.indexOf('http-equiv="Content-Security-Policy"') < templated.indexOf('<div'))
+
+  // Navigation lock + response-header CSP + IPC revocation
+  const sent = []
+  const windows = []
+  const listeners = new Map()
+  let requestPolicy
+  let headersPolicy
+  const host = createPluginUiHost({
+    BrowserWindow: class extends EventEmitter {
+      constructor(options) {
+        super()
+        this.options = options
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: { url: '' },
+          setWindowOpenHandler() {},
+          send: (...args) => sent.push(args),
+        })
+        this.destroyed = false
+        windows.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      loadURL(url) {
+        this.url = url
+        this.webContents.mainFrame.url = url
+        return Promise.resolve()
+      }
+      close() { this.destroyed = true; this.emit('closed') }
+    },
+    session: {
+      fromPartition() {
+        return {
+          setPermissionRequestHandler() {},
+          webRequest: {
+            onBeforeRequest: fn => { requestPolicy = fn },
+            onHeadersReceived: fn => { headersPolicy = fn },
+          },
+        }
+      },
+    },
+    ipcMain: { on: (c, fn) => listeners.set(c, fn), handle: (c, fn) => listeners.set(c, fn) },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send: (c, v) => sent.push([c, v]),
+    network: () => ({ fetch: async () => ({ status: 200, headers: {}, url: 'https://api.example.test', base64: '' }), close() {} }),
+  })
+
+  await host.open({ html: '<!--<head>--><head></head><body>ok</body>', allowedDomains: ['https://api.example.test'] })
+  const win = windows[0]
+
+  // Response header enforces CSP
+  assert.equal(typeof headersPolicy, 'function')
+  let enforcedHeaders
+  headersPolicy({ responseHeaders: { 'Content-Security-Policy': ['default-src *'] } }, res => { enforcedHeaders = res })
+  assert.deepEqual(enforcedHeaders.responseHeaders['Content-Security-Policy'], [PLUGIN_UI_CSP])
+
+  // Initial URL permitted; foreign data:text/html, javascript:, file:, and remote navigations blocked
+  requestPolicy({ url: win.url, resourceType: 'mainFrame' }, res => assert.deepEqual(res, { cancel: false }))
+  for (const blocked of [
+    'data:text/html,<script>evil()</script>',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'https://evil.test/',
+  ]) {
+    requestPolicy({ url: blocked, resourceType: 'mainFrame' }, res => assert.deepEqual(res, { cancel: true }))
+  }
+
+  // will-navigate / will-redirect / will-attach-webview unconditionally call preventDefault
+  for (const evtName of ['will-navigate', 'will-redirect', 'will-attach-webview']) {
+    let prevented = false
+    win.webContents.emit(evtName, { preventDefault: () => { prevented = true } }, 'data:text/html,<p>x</p>')
+    assert.equal(prevented, true, `${evtName} must prevent navigation`)
+  }
+
+  // Active initial URL allowed on plugin-ui-fetch
+  const fetchHandler = listeners.get('design-desktop:plugin-ui-fetch')
+  const msgHandler = listeners.get('design-desktop:plugin-ui-message')
+  const trustedEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  assert.equal((await fetchHandler(trustedEvent, { url: 'https://api.example.test' })).ok, true)
+
+  // Spoofed/navigated senderFrame URL is rejected
+  const navigatedEvent = { sender: win.webContents, senderFrame: { url: 'data:text/html,<p>evil</p>' } }
+  assert.equal((await fetchHandler(navigatedEvent, { url: 'https://api.example.test' })).ok, false)
+
+  // If did-navigate fires to a foreign URL, preload IPC is permanently revoked
+  win.webContents.emit('did-navigate', {}, 'data:text/html,<p>evil</p>')
+  assert.equal((await fetchHandler(trustedEvent, { url: 'https://api.example.test' })).ok, false)
+  const beforeMsgs = sent.length
+  msgHandler(trustedEvent, { pluginMessage: { hijack: true } })
+  assert.equal(sent.length, beforeMsgs)
+  host.close()
+})
+
+test('#2679 plugin UI supports headless visible:false, queues early post() before load finishes, and preserves Uint8Array up to 4 MiB', async () => {
+  const sent = []
+  const windows = []
+  let resolveLoad
+  const host = createPluginUiHost({
+    BrowserWindow: class extends EventEmitter {
+      constructor(options) {
+        super()
+        this.options = options
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: { url: '' },
+          setWindowOpenHandler() {},
+          send: (...args) => sent.push(args),
+        })
+        this.destroyed = false
+        windows.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      loadURL(url) {
+        this.url = url
+        this.webContents.mainFrame.url = url
+        return new Promise(resolve => { resolveLoad = resolve })
+      }
+      close() { this.destroyed = true; this.emit('closed') }
+    },
+    session: { fromPartition() { return { setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {}, onHeadersReceived() {} } } } },
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+  })
+
+  const opening = host.open({ html: '<p>headless</p>', visible: false })
+  assert.equal(windows[0].options.show, false)
+  // Post before loadURL settles — must queue instead of dropping
+  const payload = new Uint8Array(128 * 1024)
+  payload[0] = 0x89
+  payload[payload.length - 1] = 0x42
+  host.post({ type: 'export', bytes: payload })
+  assert.equal(sent.length, 0)
+  resolveLoad()
+  await opening
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0][0], 'design-desktop:plugin-ui-deliver')
+  assert.ok(sent[0][1].pluginMessage.bytes instanceof Uint8Array)
+  assert.equal(sent[0][1].pluginMessage.bytes.length, 128 * 1024)
+  assert.equal(sent[0][1].pluginMessage.bytes[0], 0x89)
+  assert.equal(sent[0][1].pluginMessage.bytes[payload.length - 1], 0x42)
+
+  // jsonPluginMessage strips __proto__ and enforces 4 MiB cap
+  const sanitized = jsonPluginMessage(JSON.parse('{"ok":1,"__proto__":{"polluted":true}}'))
+  assert.equal(sanitized.ok, 1)
+  assert.equal(Object.hasOwn(sanitized, '__proto__'), false)
+  assert.throws(() => jsonPluginMessage(new Uint8Array(5 * 1024 * 1024)), /exceeds 4 MiB/)
+  host.close()
+})
+
+test('#2678 plugins-ui-open and plugins-fetch derive allowedDomains strictly from host grant and reject caller-supplied allowedDomains', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-ipc-plugin-'))
+  try {
+    await writePlugin(path.join(root, 'plugins', 'good'), {
+      name: 'Good Plugin', id: 'good.plugin', api: '1.0.0', main: 'code.js', ui: 'ui.html',
+      networkAccess: { allowedDomains: ['https://api.example.test'], devAllowedDomains: ['http://localhost:3000'] },
+    }, { 'code.js': 'figma.closePlugin()', 'ui.html': '<p>Hi</p>' })
+    const handlers = new Map()
+    const win = { isDestroyed: () => false, webContents: { send() {} } }
+    const desktopHost = createDesktopPluginHost({
+      app: { getPath: () => root },
+      BrowserWindow: class extends EventEmitter {
+        constructor(options) {
+          super()
+          this.options = options
+          this.webContents = Object.assign(new EventEmitter(), { mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} })
+        }
+        isDestroyed() { return false }
+        loadURL(url) { this.webContents.mainFrame.url = url; return Promise.resolve() }
+        close() { this.emit('closed') }
+      },
+      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+      ipcMain: { on() {}, handle() {} },
+      session: { fromPartition() { return { setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {}, onHeadersReceived() {} } } } },
+      here: root,
+      register: (name, fn) => handlers.set(name, fn),
+      sqliteCodec: null,
+      getBackend: () => ({ request: async () => [] }),
+      getWindow: () => win,
+      getInterfaceLocale: () => 'en',
+      isRendererReady: () => true,
+      isClosingOrQuitting: () => false,
+      isQuitRequested: () => false,
+      rebuildApplicationMenu: () => {},
+      sendCommand: () => {},
+    })
+
+    const listed = await handlers.get('plugins-list')(undefined)
+    assert.equal(listed.status, 'ok')
+    assert.equal(listed.plugins.length, 1)
+    const grant = listed.plugins[0].grant
+
+    // Caller-supplied allowedDomains MUST be rejected by strict record() validation
+    await assert.rejects(
+      () => handlers.get('plugins-ui-open')({ html: '<p>x</p>', allowedDomains: ['https://evil.test'] }),
+      /Invalid desktop request/,
+    )
+
+    // Opening with a valid host grant succeeds without caller allowedDomains
+    const opened = await handlers.get('plugins-ui-open')({ html: '<p>x</p>', visible: false, grant })
+    assert.equal(opened.status, 'ok')
+
+    // plugins-fetch refuses disallowed domains and never honors devAllowedDomains in production
+    await assert.rejects(
+      () => handlers.get('plugins-fetch')({ grant, url: 'https://evil.test/x', method: 'GET' }),
+      /network permissions/,
+    )
+    await assert.rejects(
+      () => handlers.get('plugins-fetch')({ grant, url: 'http://localhost:3000/dev', method: 'GET' }),
+      /network permissions/,
+    )
+    desktopHost.onWindowClosed()
+    desktopHost.closeWatcher()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('#2679 desktop folder loader admits .sketchplugin bundles and 65-80 char Figma plugin names', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-sketch-scan-'))
+  try {
+    const longName = 'A'.repeat(78)
+    await writePlugin(path.join(root, 'long-name'), {
+      name: longName, id: 'local.long-name', api: '1.0.0', main: 'code.js',
+    })
+    const sketchDir = path.join(root, 'Demo.sketchplugin', 'Contents', 'Sketch')
+    await mkdir(sketchDir, { recursive: true })
+    await writeFile(path.join(sketchDir, 'manifest.json'), JSON.stringify({
+      name: 'Demo Sketch',
+      identifier: 'com.example.demo.sketch',
+      commands: [{ name: 'Run Demo', identifier: 'run-demo', script: 'script.cocoascript', handler: 'onRun' }],
+    }))
+    await writeFile(path.join(sketchDir, 'script.cocoascript'), 'function onRun(context) { context.document.selectedPage }')
+    await writeFile(path.join(sketchDir, 'helper.js'), 'module.exports = { ok: true }')
+
+    const scanned = await scanDeclaredPlugins(root)
+    assert.deepEqual(scanned.plugins.map(p => p.id), ['com.example.demo.sketch', 'local.long-name'])
+    assert.equal(scanned.plugins[1].name, longName)
+    assert.deepEqual(scanned.plugins[0].sketchFiles, ['helper.js', 'script.cocoascript'])
+    assert.equal(scanned.plugins[0].manifestPath, 'Contents/Sketch/manifest.json')
+
+    const host = createPluginDirectoryHost()
+    const enabled = host.enableDeclared(scanned.plugins)
+    const sketchEntry = enabled.find(p => p.id === 'com.example.demo.sketch')
+    const read = await host.read(sketchEntry.grant, ['script.cocoascript', 'helper.js'])
+    assert.match(read.files['script.cocoascript'], /onRun/)
+    assert.match(read.files['helper.js'], /ok: true/)
+    await assert.rejects(() => host.read(sketchEntry.grant, ['manifest.json']), /not declared/)
+
+    // Direct picker take() also supports .sketchplugin folders
+    const picked = await host.take(path.join(root, 'Demo.sketchplugin'))
+    assert.equal(picked.manifestPath, 'Contents/Sketch/manifest.json')
+    assert.deepEqual(picked.sketchFiles, ['helper.js', 'script.cocoascript'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+function buildCraftedZip(entries) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const entry of entries) {
+    const nameBytes = Buffer.from(entry.name, 'utf8')
+    const data = entry.data
+    const declaredUncompressed = entry.declaredUncompressed ?? data.length
+    const declaredCompressed = entry.declaredCompressed ?? data.length
+    const method = entry.method ?? 0
+    const crc = entry.crc ?? 0
+    const local = Buffer.alloc(30 + nameBytes.length)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(method, 8)
+    local.writeUInt32LE(crc >>> 0, 14)
+    local.writeUInt32LE(declaredCompressed >>> 0, 18)
+    local.writeUInt32LE(declaredUncompressed >>> 0, 22)
+    local.writeUInt16LE(nameBytes.length, 26)
+    nameBytes.copy(local, 30)
+    locals.push(local, data)
+
+    const cd = Buffer.alloc(46 + nameBytes.length)
+    cd.writeUInt32LE(0x02014b50, 0)
+    cd.writeUInt16LE(20, 4)
+    cd.writeUInt16LE(20, 6)
+    cd.writeUInt16LE(method, 10)
+    cd.writeUInt32LE(crc >>> 0, 16)
+    cd.writeUInt32LE(declaredCompressed >>> 0, 20)
+    cd.writeUInt32LE(declaredUncompressed >>> 0, 24)
+    cd.writeUInt16LE(nameBytes.length, 28)
+    cd.writeUInt32LE(offset >>> 0, 42)
+    nameBytes.copy(cd, 46)
+    centrals.push(cd)
+    offset += local.length + data.length
+  }
+  const cdBuf = Buffer.concat(centrals)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(entries.length, 8)
+  eocd.writeUInt16LE(entries.length, 10)
+  eocd.writeUInt32LE(cdBuf.length >>> 0, 12)
+  eocd.writeUInt32LE(offset >>> 0, 16)
+  return Buffer.concat([...locals, cdBuf, eocd])
+}
+
+test('#2677 desktop archive extractor rejects forged originalSize=0 STORED and DEFLATE zip bombs fail-closed', () => {
+  // Forged originalSize = 0 on STORED entry
+  const storedBomb = buildCraftedZip([
+    { name: 'code.js', method: 0, data: Buffer.alloc(2 * 1024 * 1024, 0x41), declaredUncompressed: 0 },
+  ])
+  assert.throws(() => extractPluginArchiveBytes(storedBomb), /size mismatch|exceeds/)
+
+  // 16 MiB DEFLATE bomb with forged originalSize = 0
+  const deflatedBomb = deflateRawSync(Buffer.alloc(16 * 1024 * 1024, 0))
+  const bombZip = buildCraftedZip([
+    { name: 'code.js', method: 8, data: deflatedBomb, declaredCompressed: deflatedBomb.length, declaredUncompressed: 0 },
+  ])
+  assert.throws(() => extractPluginArchiveBytes(bombZip), /expands too far|exceeds|size mismatch/)
 })

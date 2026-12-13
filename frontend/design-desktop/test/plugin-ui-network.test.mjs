@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import test from 'node:test'
-import { createPluginUiNetwork } from '../src/plugin-ui-network.mjs'
+import { createPluginRuntimeNetwork, createPluginUiNetwork, isPublicSuffixHost, isRestrictedIp } from '../src/plugin-ui-network.mjs'
 import { createPluginUiHost } from '../src/plugin-ui.mjs'
 
 const url = 'https://cdn.example.test/icon'
@@ -105,4 +105,109 @@ test('the desktop UI fetch handler accepts only its active sandbox window and ma
   host.close()
   assert.equal(cancelled, true)
   assert.equal((await handler(active, query)).ok, false)
+})
+
+test('#2677 #2678 plugin-ui-network blocks IPv6 private/mapped/metadata IPs, public-suffix wildcards, and supports path-prefix rules', async () => {
+  for (const blockedIp of [
+    '::1', '::', 'fc00::1', 'fd00::1', 'fe80::1', 'fec0::1', 'ff02::1',
+    '::ffff:127.0.0.1', '::ffff:169.254.169.254', '::ffff:10.0.0.1',
+    '64:ff9b::127.0.0.1', '2001:db8::1', '127.0.0.1', '169.254.169.254', '10.0.0.5',
+  ]) {
+    assert.equal(isRestrictedIp(blockedIp), true, `Expected ${blockedIp} to be restricted`)
+  }
+  assert.equal(isRestrictedIp('93.184.216.34'), false)
+  assert.equal(isRestrictedIp('2606:2800:220:1:248:1893:25c8:1946'), false)
+
+  // Public-suffix wildcards rejected
+  for (const suffix of ['co.uk', 'com.cn', 'com', 'github.io', 'pages.dev', 'amazonaws.com']) {
+    assert.equal(isPublicSuffixHost(suffix), true, `Expected ${suffix} to be rejected as public suffix`)
+  }
+  assert.equal(isPublicSuffixHost('example.com'), false)
+
+  // Overly broad *.co.uk / *.github.io rules never match
+  const broad = createPluginUiNetwork(['https://*.co.uk', 'https://*.github.io'], {
+    lookup: async () => [{ address: publicAddress, family: 4 }],
+    request: () => { throw new Error('must not be called') },
+  })
+  await assert.rejects(() => broad.fetch({ url: 'https://bank.co.uk/api', method: 'GET' }))
+  await assert.rejects(() => broad.fetch({ url: 'https://victim.github.io/token', method: 'GET' }))
+
+  // Path-prefix allowlist permits exact prefix + subpaths, rejects sibling prefix /v10
+  const seenUrls = []
+  const pathScoped = createPluginUiNetwork(['https://api.example.test/v1/'], {
+    lookup: async () => [{ address: publicAddress, family: 4 }],
+    request(address, _options, callback) {
+      seenUrls.push(address.href)
+      return Object.assign(new EventEmitter(), {
+        end: () => callback(incoming({ headers: { 'access-control-allow-origin': '*' }, bytes: Buffer.from('ok') })),
+      })
+    },
+  })
+  assert.equal((await pathScoped.fetch({ url: 'https://api.example.test/v1/items', method: 'GET', accept: 'application/json' })).status, 200)
+  await assert.rejects(() => pathScoped.fetch({ url: 'https://api.example.test/v10/items', method: 'GET', accept: 'application/json' }))
+  await assert.rejects(() => pathScoped.fetch({ url: 'https://api.example.test/v2/items', method: 'GET', accept: 'application/json' }))
+  assert.deepEqual(seenUrls, ['https://api.example.test/v1/items'])
+})
+
+test('#2677 createPluginRuntimeNetwork blocks 307/308 POST redirect SSRF, IPv6 private DNS, custom ports, and strips cross-origin Authorization', async () => {
+  const calls = []
+  const runtimeNet = createPluginRuntimeNetwork({
+    lookup: async host => {
+      if (host === 'v6private.example.test') return [{ address: '::ffff:169.254.169.254', family: 6 }]
+      return [{ address: publicAddress, family: 4 }]
+    },
+    request(address, options, callback) {
+      calls.push({ url: address.href, method: options.method, headers: { ...options.headers } })
+      const outgoing = new EventEmitter()
+      outgoing.write = () => true
+      outgoing.end = () => {
+        if (address.href === 'https://api.example.test/ssrf-307') {
+          callback(incoming({ status: 307, headers: { location: 'http://169.254.169.254/latest/meta-data/' } }))
+          return
+        }
+        if (address.href === 'https://api.example.test/hop') {
+          callback(incoming({ status: 307, headers: { location: 'https://cdn.example.test/final' } }))
+          return
+        }
+        callback(incoming({ status: 200, headers: { 'content-type': 'application/json' }, bytes: Buffer.from('{"ok":true}') }))
+      }
+      return outgoing
+    },
+  })
+
+  // 307 POST redirect to metadata service MUST fail closed before contacting metadata IP
+  await assert.rejects(() => runtimeNet.fetch({
+    url: 'https://api.example.test/ssrf-307',
+    method: 'POST',
+    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    body: '{"a":1}',
+  }, ['https://api.example.test']))
+  assert.equal(calls.length, 1)
+
+  // Private IPv6 AAAA answer rejected
+  await assert.rejects(() => runtimeNet.fetch({
+    url: 'https://v6private.example.test/x',
+    method: 'GET',
+  }, ['https://*.example.test']))
+
+  // Arbitrary port rejected
+  await assert.rejects(() => runtimeNet.fetch({
+    url: 'https://api.example.test:9222/json',
+    method: 'GET',
+  }, ['https://api.example.test']))
+
+  // Cross-origin 307 redirect between two allowed domains strips Authorization
+  calls.length = 0
+  const ok = await runtimeNet.fetch({
+    url: 'https://api.example.test/hop',
+    method: 'POST',
+    headers: { authorization: 'Bearer secret', 'x-trace': '1' },
+    body: 'payload',
+  }, ['https://api.example.test', 'https://cdn.example.test'])
+  assert.equal(ok.status, 200)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].headers.authorization, 'Bearer secret')
+  assert.equal(calls[1].headers.authorization, undefined)
+  assert.equal(calls[1].headers['x-trace'], '1')
+  assert.equal(calls[1].method, 'POST')
 })

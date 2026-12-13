@@ -1,7 +1,7 @@
 import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
-import type { PluginStorage, PluginStorageRequest } from './client-storage'
+import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } from './client-storage'
 import { PluginApiError, PluginClosed } from './errors'
 import { matchNetworkAccess, type PluginFetch } from './network'
 import { PLUGIN_LIMITS } from './limits'
@@ -58,6 +58,10 @@ export type PluginHooks = {
   signal?: AbortSignal
   storage?: PluginStorage
   storageRequest?: PluginStorageRequest
+  /** Host-owned isolated storage namespace (overrides package-fingerprint default). */
+  storageScope?: string
+  /** Opt-in development mode for manifest.networkAccess.devAllowedDomains (off in production). */
+  allowDevDomains?: boolean
   /** Test double for declared-domain fetch. Production uses the platform fetch. */
   fetch?: PluginFetch
   /** Host font catalog. Production reads the desktop `fonts` bridge; the web build has none. */
@@ -116,9 +120,14 @@ export class PluginController {
       runtime.setMaxStackSize(PLUGIN_LIMITS.guestStackBytes)
       const context = runtime.newContext()
       release = () => { try { context.dispose() } finally { runtime.dispose() } }
+      const effectiveDomains = hooks?.allowDevDomains && bundle.manifest.devNetworkDomains?.length
+        ? [...bundle.manifest.networkDomains, ...bundle.manifest.devNetworkDomains]
+        : bundle.manifest.networkDomains
+      const effectiveStorageScope = hooks?.storageScope ?? bundleStorageScope(bundle)
       const session = createPluginSession(editor, {
         name: bundle.manifest.name,
         pluginId: bundle.manifest.id,
+        storageScope: effectiveStorageScope,
         command: hooks?.command,
         mode: launch.mode,
         codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
@@ -126,7 +135,7 @@ export class PluginController {
         uiHtml: bundle.ui,
         storage: hooks?.storage,
         storageRequest: hooks?.storageRequest,
-        networkDomains: bundle.manifest.networkDomains,
+        networkDomains: effectiveDomains,
         permissions: bundle.manifest.permissionsIgnored,
         parameters: hooks?.parameters ?? null,
         fetch: hooks?.fetch,
@@ -134,14 +143,16 @@ export class PluginController {
         fileKey: hooks?.fileKey ?? null,
         hooks,
       })
-      const controller = new PluginController(session, runtime, context, hooks?.fetch, bundle.manifest.networkDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError)
+      const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError)
       release = () => { session.abandonTurn(); controller.release() }
+      const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
       const host = context.newFunction('__host', (opHandle, payloadHandle) => {
         try {
           const op = context.getString(opHandle)
           if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
           const payloadText = context.getString(payloadHandle)
-          if (payloadText.length > PLUGIN_LIMITS.payloadBytes) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
+          const limit = op === 'postMessage' ? postMessagePayloadCap : PLUGIN_LIMITS.payloadBytes
+          if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
           const payload = JSON.parse(payloadText) as unknown
           const result = session.call(op, payload)
           return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
@@ -225,8 +236,10 @@ export class PluginController {
 
   deliver(message: unknown) {
     if (!this.context) throw new PluginApiError('plugin_closed', 'The plugin has finished')
-    const json = JSON.stringify(message ?? null)
-    if (json.length > PLUGIN_LIMITS.messageBytes) throw new PluginApiError('message_too_large', 'Plugin UI message is too large')
+    const packed = packHostBinaryMessage(message ?? null)
+    const json = JSON.stringify(packed)
+    const limit = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
+    if (json.length > limit) throw new PluginApiError('message_too_large', 'Plugin UI message is too large')
     return this.dispatch(`globalThis.__deliverPluginMessage(JSON.parse(${JSON.stringify(json)}))`)
   }
 
@@ -503,32 +516,160 @@ export class PluginController {
   }
 }
 
+const MAX_FETCH_BODY_BYTES = 1024 * 1024
+const MAX_FETCH_REDIRECTS = 5
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = []
+  const step = 0x8000
+  for (let i = 0; i < bytes.byteLength; i += step) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + step, bytes.byteLength))))
+  }
+  return btoa(chunks.join(''))
+}
+
+function packHostBinaryMessage(value: unknown, seen = new Set<unknown>(), depth = 0): unknown {
+  if (depth > 32) throw new PluginApiError('invalid_value', 'Plugin UI message exceeds nesting depth')
+  if (value === null || typeof value !== 'object') return value
+  if (value instanceof Uint8Array) return { __futureox_u8__: bytesToBase64(value) }
+  if (value instanceof ArrayBuffer) return { __futureox_u8__: bytesToBase64(new Uint8Array(value)) }
+  if (seen.has(value)) throw new PluginApiError('invalid_value', 'Plugin UI message cannot contain circular references')
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) return value.map(item => packHostBinaryMessage(item, seen, depth + 1))
+    const out: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      if (entry !== undefined) out[key] = packHostBinaryMessage(entry, seen, depth + 1)
+    }
+    return out
+  } finally {
+    seen.delete(value)
+  }
+}
+
+async function readBoundedResponseBytes(response: Response, limit: number): Promise<Uint8Array> {
+  const declared = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.byteLength > limit) throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
+    return bytes
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > limit) {
+        await reader.cancel().catch(() => {})
+        throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock?.()
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
 async function performPluginFetch(
   job: { url: string; method: string; headers: Record<string, string>; body: string | null },
   fetchImpl: PluginFetch | undefined,
   domains: readonly string[],
 ) {
-  const result = await (fetchImpl ?? platformFetch)(job.url, {
-    method: job.method, headers: job.headers, ...(job.body == null || job.method === 'GET' || job.method === 'HEAD' ? {} : { body: job.body }),
-  })
+  const initialDecision = matchNetworkAccess(job.url, domains)
+  if (!initialDecision.ok) throw new PluginApiError('network_denied', initialDecision.reason)
+  const result = fetchImpl
+    ? await fetchImpl(initialDecision.url.toString(), {
+        method: job.method,
+        headers: job.headers,
+        ...(job.body == null || job.method === 'GET' || job.method === 'HEAD' ? {} : { body: job.body }),
+      })
+    : await platformFetchBounded(initialDecision.url.toString(), {
+        method: job.method,
+        headers: job.headers,
+        ...(job.body == null || job.method === 'GET' || job.method === 'HEAD' ? {} : { body: job.body }),
+      }, domains)
   const decision = matchNetworkAccess(result.url, domains)
   if (!decision.ok) throw new PluginApiError('network_denied', 'Plugin fetch redirected outside declared domains')
-  if (result.body.byteLength > 1_000_000) throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
-  let binary = ''
-  for (const byte of result.body) binary += String.fromCharCode(byte)
-  return { ok: true, status: result.status, url: result.url, headers: result.headers, bodyBase64: btoa(binary) }
+  if (result.body.byteLength > MAX_FETCH_BODY_BYTES) throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
+  return { ok: true, status: result.status, url: result.url, headers: result.headers, bodyBase64: bytesToBase64(result.body) }
 }
 
-async function platformFetch(input: string, init: { method: string; headers: Record<string, string>; body?: string }) {
-  const response = await fetch(input, {
-    method: init.method, headers: init.headers, body: init.body, redirect: 'follow', credentials: 'omit',
-    signal: AbortSignal.timeout(8_000),
-  })
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  const headers: Record<string, string> = {}
-  const type = response.headers.get('content-type')
-  if (type) headers['content-type'] = type
-  return { status: response.status, url: response.url, headers, body: bytes }
+async function platformFetchBounded(
+  input: string,
+  init: { method: string; headers: Record<string, string>; body?: string },
+  domains: readonly string[],
+) {
+  let currentUrl = input
+  let currentMethod = init.method
+  let currentHeaders = { ...init.headers }
+  let currentBody = init.body
+  const signal = AbortSignal.timeout(8_000)
+  for (let hop = 0; hop <= MAX_FETCH_REDIRECTS; hop++) {
+    const response = await fetch(currentUrl, {
+      method: currentMethod,
+      headers: currentHeaders,
+      body: currentMethod === 'GET' || currentMethod === 'HEAD' ? undefined : currentBody,
+      redirect: 'manual',
+      credentials: 'omit',
+      signal,
+    })
+    const status = response.status
+    const isRedirect = status === 301 || status === 302 || status === 303 || status === 307 || status === 308
+    if (isRedirect) {
+      await response.body?.cancel?.().catch(() => {})
+      if (hop === MAX_FETCH_REDIRECTS) {
+        throw new PluginApiError('network_denied', 'Plugin fetch exceeded redirect limit')
+      }
+      const location = response.headers.get('location')
+      if (!location) throw new PluginApiError('network_denied', 'Plugin fetch redirect missing Location header')
+      let resolved: string
+      try { resolved = new URL(location, currentUrl).toString() } catch {
+        throw new PluginApiError('network_denied', 'Plugin fetch redirect target is invalid')
+      }
+      const nextDecision = matchNetworkAccess(resolved, domains)
+      if (!nextDecision.ok) {
+        throw new PluginApiError('network_denied', 'Plugin fetch redirected outside declared domains')
+      }
+      const nextOrigin = nextDecision.url.origin
+      const prevOrigin = new URL(currentUrl).origin
+      const nextHeaders = { ...currentHeaders }
+      if (nextOrigin !== prevOrigin) {
+        delete nextHeaders.authorization
+        delete nextHeaders['proxy-authorization']
+      }
+      const dropBody = status === 303 || ((status === 301 || status === 302) && currentMethod === 'POST')
+      if (dropBody) {
+        currentMethod = 'GET'
+        currentBody = undefined
+        delete nextHeaders['content-type']
+      }
+      currentHeaders = nextHeaders
+      currentUrl = nextDecision.url.toString()
+      continue
+    }
+    const bytes = await readBoundedResponseBytes(response, MAX_FETCH_BODY_BYTES)
+    const headers: Record<string, string> = {}
+    const type = response.headers.get('content-type')
+    if (type) headers['content-type'] = type
+    return { status, url: response.url || currentUrl, headers, body: bytes }
+  }
+  throw new PluginApiError('network_denied', 'Plugin fetch exceeded redirect limit')
 }
 
 export async function openPlugin(editor: Parameters<typeof createPluginSession>[0], bundle: PluginBundle, hooks?: PluginHooks) {

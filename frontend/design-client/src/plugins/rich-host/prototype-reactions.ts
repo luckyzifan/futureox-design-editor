@@ -16,7 +16,7 @@ function triggerOf(event: Interaction) {
     case 'while-hovering': return { type: 'ON_HOVER', delay: 0, deprecatedVersion: false }
     case 'while-pressing': return { type: 'ON_PRESS', delay: 0, deprecatedVersion: false }
     case 'key': return { type: 'ON_KEY_DOWN', keyCodes: event.key === 'Enter' ? [13] : [] }
-    case 'after-delay': return { type: 'AFTER_TIMEOUT', timeout: event.delayMs ?? 0 }
+    case 'after-delay': return { type: 'AFTER_TIMEOUT', timeout: (event.delayMs ?? 0) / 1000 }
   }
 }
 

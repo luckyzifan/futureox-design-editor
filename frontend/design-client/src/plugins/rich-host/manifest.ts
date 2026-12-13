@@ -36,6 +36,7 @@ export type PluginManifest = {
   networkIgnored: boolean
   networkDomains: string[]
   uiNetworkDomains?: string[]
+  devNetworkDomains?: string[]
   /** Declared permissions are recorded and not granted. */
   permissionsIgnored: string[]
 }
@@ -45,6 +46,8 @@ export type PluginBundle = {
   main: string
   ui: string | null
   uiFiles?: Readonly<Record<string, string>>
+  /** Host-derived isolated storage namespace. Never raw untrusted manifest.id alone. */
+  storageScope?: string
 }
 
 function text(value: unknown, label: string, max: number): string {
@@ -214,7 +217,7 @@ function namedUiFiles(value: unknown) {
 }
 
 /** Parse a Figma-style manifest. Network and permissions are not granted; the plugin can still load. */
-export function parsePluginManifest(value: unknown, { desktopFolder = false } = {}): PluginManifest {
+export function parsePluginManifest(value: unknown, { desktopFolder = false, allowDevDomains = false } = {}): PluginManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new PluginApiError('invalid_manifest', 'manifest.json must be an object')
   const record = value as Record<string, unknown>
@@ -235,18 +238,21 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false } = 
     throw new PluginApiError('invalid_manifest', 'documentAccess must be a string. The open document is already local.')
   let networkDomains: string[] = []
   let uiNetworkDomains: string[] = []
+  let devNetworkDomains: string[] = []
   const network = record.networkAccess
   if (network != null) {
     if (typeof network !== 'object' || Array.isArray(network))
       throw new PluginApiError('invalid_manifest', 'networkAccess must be an object')
     const access = network as Record<string, unknown>
     uiNetworkDomains = domainList(access.allowedDomains, 'allowedDomains')
-    networkDomains = [...uiNetworkDomains, ...domainList(access.devAllowedDomains, 'devAllowedDomains')]
-    if (networkDomains.length > 40) throw new PluginApiError('invalid_manifest', 'networkAccess lists too many domains')
+    devNetworkDomains = domainList(access.devAllowedDomains, 'devAllowedDomains')
+    if (uiNetworkDomains.length + devNetworkDomains.length > 40) throw new PluginApiError('invalid_manifest', 'networkAccess lists too many domains')
+    // Production mode never merges devAllowedDomains into networkDomains.
+    networkDomains = allowDevDomains ? [...uiNetworkDomains, ...devNetworkDomains] : [...uiNetworkDomains]
     if (access.reasoning !== undefined && typeof access.reasoning !== 'string')
       throw new PluginApiError('invalid_manifest', 'networkAccess.reasoning must be a string')
   }
-  const networkIgnored = networkDomains.length > 0
+  const networkIgnored = uiNetworkDomains.length > 0 || devNetworkDomains.length > 0
   let permissionsIgnored: string[] = []
   if (record.permissions !== undefined) {
     if (!Array.isArray(record.permissions) || record.permissions.some(item => typeof item !== 'string'))
@@ -259,6 +265,7 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false } = 
     name, id, api: '1.0.0', main, ui, ...(uiFiles ? { uiFiles } : {}), editorType, capabilities, codegenLanguages, parameters, commands,
     networkIgnored, networkDomains, permissionsIgnored,
     ...(uiNetworkDomains.length ? { uiNetworkDomains } : {}),
+    ...(devNetworkDomains.length ? { devNetworkDomains } : {}),
   }
 }
 

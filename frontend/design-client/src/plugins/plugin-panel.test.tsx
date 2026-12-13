@@ -247,7 +247,8 @@ test('a plugin UI crosses the desktop bridge with only the contracted keys', asy
       run!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       await vi.waitFor(() => { if (opened.length === 0) throw new Error('openUi was not called') })
     })
-    expect(opened).toEqual([{ html: uiHtml, width: 320, height: 200, title: 'QA UI', allowedDomains: ['https://cdn.example.test'] }])
+    expect(opened).toEqual([{ html: uiHtml, width: 320, height: 200, title: 'QA UI', grant }])
+    expect((opened[0] as Record<string, unknown>).allowedDomains).toBeUndefined()
   } finally {
     current.dispose()
   }
@@ -405,6 +406,150 @@ test('a plugin that finishes itself with closePlugin restores the panel load ent
       { token, operation: { kind: 'set', key: '0064006f006e0065', value: { kind: 'json', json: 'true' } } },
       { token },
     ])
+  } finally {
+    current.dispose()
+  }
+})
+
+test('#2679 headless showUI({ visible: false }) opens a hidden sandbox window and desktop fetch proxies via host grant', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const opened: unknown[] = []
+  const fetched: unknown[] = []
+  const uiHtml = '<!doctype html><p>Headless worker</p>'
+  const code = `
+    ;(async function () {
+      figma.showUI(__html__, { visible: false, width: 200, height: 150, title: 'Hidden' })
+      const res = await fetch('https://api.example.test/ping')
+      const data = await res.json()
+      figma.notify('fetched:' + data.ok)
+    })()
+  `
+  const manifest = JSON.stringify({
+    ...JSON.parse(manifestText),
+    networkAccess: { allowedDomains: ['https://api.example.test'] },
+  })
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText: manifest }] }),
+      read: async () => ({ status: 'ok' as const, files: { 'code.js': code, 'ui.html': uiHtml } }),
+      fetch: async (req: unknown) => {
+        fetched.push(req)
+        return {
+          status: 'ok' as const,
+          response: {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            url: 'https://api.example.test/ping',
+            base64: btoa('{"ok":"yes"}'),
+          },
+        }
+      },
+      openUi: async (request: unknown) => { opened.push(request); return { status: 'ok' as const } },
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Headless plugin'))
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} onClose={() => {}} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const run = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run')
+    await act(async () => {
+      run!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await vi.waitFor(() => {
+        if (opened.length === 0 || fetched.length === 0) throw new Error('waiting')
+        expect(current.state.message).toBe('fetched:yes')
+      })
+    })
+    expect(opened).toEqual([{ html: uiHtml, width: 200, height: 150, title: 'Hidden', visible: false, grant }])
+    expect(fetched).toEqual([{ grant, url: 'https://api.example.test/ping', method: 'GET', headers: {}, body: null }])
+  } finally {
+    current.dispose()
+  }
+})
+
+test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen and on menu launch, and runs .sketchplugin bundles', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const sketchGrant = '22222222-2222-4222-8222-222222222222'
+  const sketchManifest = JSON.stringify({
+    name: 'Late Sketch Plugin',
+    identifier: 'com.example.late.sketch',
+    commands: [{ name: 'Make Layer', identifier: 'make-layer', script: 'script.js', handler: 'onRun' }],
+  })
+  let plugins: Array<Record<string, unknown>> = []
+  let listCalls = 0
+  const desktop = {
+    plugins: {
+      list: async () => {
+        listCalls += 1
+        return { status: 'ok' as const, plugins }
+      },
+      read: async ({ grant: g }: { grant: string }) => {
+        if (g === sketchGrant) {
+          return {
+            status: 'ok' as const,
+            files: {
+              'script.js': 'const dom = require("sketch/dom"); module.exports = function onRun() { new dom.ShapePath({ name: "FromSketch", frame: { x: 10, y: 20, width: 50, height: 50 } }) }',
+            },
+          }
+        }
+        return { status: 'error' as const, code: 'PLUGIN_GRANT', message: 'missing' }
+      },
+      openUi: async () => ({ status: 'ok' as const }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Stale catalog'))
+  try {
+    // Initially mounted hidden with empty catalog (per #2625)
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open={false} onClose={() => {}} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(listCalls).toBe(1)
+
+    // User installs a new .sketchplugin later while panel stays mounted
+    plugins = [{
+      grant: sketchGrant,
+      id: 'com.example.late.sketch',
+      name: 'Late Sketch Plugin',
+      displayName: 'Late Sketch Plugin',
+      manifestText: sketchManifest,
+      manifestPath: 'Contents/Sketch/manifest.json',
+      sketchFiles: ['script.js'],
+    }]
+
+    // Native menu launch arrives with new grant — must refresh list() and run the Sketch plugin!
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open={false} launch={{ grant: sketchGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => {
+      expect(Object.values(current.state.doc.nodes).some(n => n.name === 'FromSketch')).toBe(true)
+    }, { timeout: 20_000 })
+    expect(listCalls).toBeGreaterThanOrEqual(2)
+
+    // Reopening panel also refreshes list() and shows the new Sketch plugin
+    const beforeReopen = listCalls
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open={true} launch={{ grant: sketchGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Late Sketch Plugin'))
+    expect(listCalls).toBeGreaterThan(beforeReopen)
   } finally {
     current.dispose()
   }
