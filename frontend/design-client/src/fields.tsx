@@ -317,9 +317,15 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const scrubHelp = tr("拖动调整数值；Shift 加速，Option 精细调整")
   const shownUnit = unitDescription ? tr(unitDescription) : undefined
   const field = <label className="number-field">
-    <span className="number-scrub" title={`${shownLabel}: ${scrubHelp}`} tabIndex={disabled ? -1 : 0} role="button" aria-disabled={disabled || undefined} aria-label={locale === 'en' ? `Adjust ${shownLabel} by dragging` : `拖动调整 ${shownLabel}`} aria-description={shownUnit ? `${scrubHelp}${locale === 'en' ? '; ' : '；'}${shownUnit}` : undefined}
+    {/* Pointer-only scrub handle. Keeping it out of the tab order prevents a
+        focused label from letting canvas digits/Backspace edit or delete the
+        selected layer; the input owns keyboard spinbutton semantics. */}
+    <span className="number-scrub" title={`${shownLabel}: ${scrubHelp}`} aria-disabled={disabled || undefined} aria-label={locale === 'en' ? `Adjust ${shownLabel} by dragging` : `拖动调整 ${shownLabel}`} aria-description={shownUnit ? `${scrubHelp}${locale === 'en' ? '; ' : '；'}${shownUnit}` : undefined}
       onPointerDown={event => {
-        if (startScrub(event)) event.currentTarget.focus()
+        if (startScrub(event)) {
+          input.current?.focus({ preventScroll: true })
+          input.current?.select()
+        }
       }}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>

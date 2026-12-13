@@ -91,9 +91,9 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     else effect.glass[key] = value
   })
   const settings = mode === 'sketch' ? [
-    { key: 'refraction', label: '扭曲', factor: 100, sliderLabel: '扭曲滑块' },
-    { key: 'depth', label: '深度', factor: 100 / sketchDepthScale, sliderLabel: '深度滑块' },
-    { key: 'dispersion', label: '色差', factor: 100, sliderLabel: '色差滑块' },
+    { key: 'refraction', label: '扭曲', factor: 100, sliderLabel: '扭曲滑块', reset: 50 },
+    { key: 'depth', label: '深度', factor: 100 / sketchDepthScale, sliderLabel: '深度滑块', reset: 50 * styleScale },
+    { key: 'dispersion', label: '色差', factor: 100, sliderLabel: '色差滑块', reset: 0 },
   ] as const : [
     { key: 'lightAngle', label: '光线角度', factor: 1 },
     { key: 'lightIntensity', label: '照明 %', factor: 100 },
@@ -133,6 +133,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
             unitDescription={distance ? styleDescription : undefined} diagnosticFamily={2}
             sliderLabel={'sliderLabel' in setting ? setting.sliderLabel : undefined}
             sliderStep={mode === 'sketch' ? 'any' : undefined}
+            sliderResetValue={'reset' in setting ? setting.reset : undefined}
             value={glass[key] * factor} min={angle ? -360 : 0} max={distance ? 1000 : angle ? 360 : 100}
             onChange={value => changeGlass(key, value / factor)}/>
           if (!angle) return field
@@ -145,6 +146,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
         <UnitNumberField label={tr(frostLabel)} historyLabel={frostLabel} diagnosticFamily={2}
           sliderLabel={mode === 'sketch' ? '模糊强度滑块' : undefined}
           sliderStep={mode === 'sketch' ? 'any' : undefined}
+          sliderResetValue={mode === 'sketch' ? 0 : undefined}
           unit="length" unitDescription={styleDescription} unitScale={styleScale} value={fx.radius}
           min={0} max={1000} onChange={value => onChange(effect => { effect.radius = value })}/>
         {mode === 'figma' ? <>

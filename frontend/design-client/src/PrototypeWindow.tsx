@@ -31,6 +31,22 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
     const escapeFallback = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
       if (event.key !== 'Escape') return
+      // Layered dismissal: the Preview Options disclosure (and any open
+      // popover) closes first. The player keeps the current frame, history and
+      // its own window close button for the next Escape.
+      const details = document.querySelector<HTMLDetailsElement>('.prototype-player details[open]')
+      if (details) {
+        event.preventDefault()
+        details.open = false
+        details.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+        return
+      }
+      const popover = document.querySelector<HTMLElement>('.prototype-player [popover]:popover-open')
+      if (popover) {
+        event.preventDefault()
+        try { popover.hidePopover() } catch { /* Older hosts keep the player. */ }
+        return
+      }
       event.preventDefault()
       void host.close()
     }

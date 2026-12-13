@@ -79,7 +79,7 @@ export function BlurEffectPanel({
     panel.showPopover?.()
     const position = () => {
       const box = trigger.getBoundingClientRect()
-      panel.style.left = `${Math.max(8, box.left - panel.offsetWidth - 8)}px`
+      panel.style.left = `${Math.max(8, Math.min(box.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
       panel.style.top = `${Math.max(8, Math.min(box.top, window.innerHeight - panel.offsetHeight - 8))}px`
     }
     const outside = (event: PointerEvent) => {

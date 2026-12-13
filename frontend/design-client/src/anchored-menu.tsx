@@ -43,7 +43,11 @@ export function AnchoredMenu({
     }
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    document.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      document.removeEventListener('scroll', place, true)
+    }
   }, [anchor, prefer, children])
   const box = anchor?.getBoundingClientRect()
   const hasAnchorBox = !!box && (box.width > 0 || box.height > 0)

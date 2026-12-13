@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { matrixString } from './geometry'
+import { rotatedResizeCursor } from './rotated-cursor'
 import type { DesignNode, Matrix } from './model'
 import { sampleTextPathAtDistance } from './typography-advanced'
 
@@ -83,7 +84,7 @@ export function TextPathHandlesSvg({
         fill="#0d99ff"
         stroke="#ffffff"
         strokeWidth={1.25 / zoom}
-        style={{ cursor: 'ew-resize' }}
+        style={{ cursor: rotatedResizeCursor(1, 0, matrix) }}
         pointerEvents="all"
         onPointerDown={e => {
           e.stopPropagation()
@@ -100,7 +101,7 @@ export function TextPathHandlesSvg({
         fill="#ffffff"
         stroke="#0d99ff"
         strokeWidth={1.5 / zoom}
-        style={{ cursor: 'ns-resize' }}
+        style={{ cursor: rotatedResizeCursor(0, 1, matrix) }}
         pointerEvents="all"
         onPointerDown={e => {
           e.stopPropagation()

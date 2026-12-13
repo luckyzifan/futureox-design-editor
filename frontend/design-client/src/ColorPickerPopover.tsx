@@ -542,6 +542,15 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const liveColor = liveSolidFill || liveGradient
   const editor = useContext(PendingEditContext)
   const panel = useRef<HTMLDivElement>(null), color = useRef<HTMLInputElement>(null), opacity = useRef<HTMLInputElement>(null)
+  // A native [popover] lives in the HTML top layer above every z-index portal.
+  // Opening the picker dismisses those panels instead of letting them cover
+  // the close button/alpha field on the picker's right edge.
+  useEffect(() => {
+    for (const element of document.querySelectorAll<HTMLElement>('[popover]:popover-open')) {
+      if (panel.current?.contains(element)) continue
+      try { element.hidePopover() } catch { /* Browser without popover retains z-index. */ }
+    }
+  }, [])
   const variableTrigger = useRef<HTMLButtonElement>(null)
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
   const notationTrigger = useRef<HTMLButtonElement>(null), notationMenu = useRef<HTMLDivElement>(null)

@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { X } from 'lucide-react'
 import { pageOfNode } from './canvas-navigation'
 import type { Editor } from './engine'
 import { MAX_TEXT_CODE_UNITS, type DesignNode } from './model'
@@ -89,11 +90,13 @@ export function SpecificationDialog({ editor, session, onClose }: {
     if (outcome.status === 'committed' || outcome.status === 'unchanged') onClose()
     else setFailure(outcome.status === 'rejected' ? outcome.message : copy.stale)
   }
-  return <div className="specification-backdrop" ref={backdrop}>
+  return <div className="specification-backdrop" ref={backdrop}
+    onPointerDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <section role="dialog" aria-modal="true" aria-labelledby={titleId} className="specification-editor"
       tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
       <header>
         <h2 id={titleId}>{isInsert ? copy.insert : copy.edit}</h2>
+        <button type="button" className="dialog-close-btn" aria-label={copy.cancel} onClick={onClose}><X size={15} /></button>
         <label>{copy.name}<input maxLength={MAX_SPECIFICATION_NAME_LENGTH} value={name}
           onChange={event => { setName(event.currentTarget.value); setFailure('') }} /></label>
       </header>

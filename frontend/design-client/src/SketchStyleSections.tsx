@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
 import { ColorInput } from './ColorInput'
@@ -117,6 +117,18 @@ export function SketchStyleSections({
     noiseTexture: true,
     colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
   })
+  // Expanded style sections belong to one layer; switching selection must not
+  // leak a previous layer's disclosure state into the next inspector.
+  useEffect(() => {
+    setOpenSections({
+      tints: true,
+      shadows: true,
+      innerShadows: true,
+      blur: true,
+      noiseTexture: true,
+      colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
+    })
+  }, [n.id])
   const toggleSection = (key: keyof typeof openSections) =>
     setOpenSections(current => ({ ...current, [key]: !current[key] }))
 
@@ -932,6 +944,7 @@ export function SketchStyleSections({
               unit="angle"
               formatValue={value => String(Number(value.toFixed(2)))}
               sliderLabel={en ? 'Hue slider' : '色相滑块'}
+              sliderResetValue={0}
               diagnosticFamily={2}
               min={-180}
               max={180}
@@ -944,6 +957,7 @@ export function SketchStyleSections({
               historyLabel="饱和度"
               unit="number"
               sliderLabel={en ? 'Saturation slider' : '饱和度滑块'}
+              sliderResetValue={1}
               diagnosticFamily={2}
               min={0}
               max={4}
@@ -956,6 +970,7 @@ export function SketchStyleSections({
               historyLabel="亮度"
               unit="number"
               sliderLabel={en ? 'Brightness slider' : '亮度滑块'}
+              sliderResetValue={0}
               diagnosticFamily={2}
               min={-1}
               max={1}
@@ -968,6 +983,7 @@ export function SketchStyleSections({
               historyLabel="对比度"
               unit="number"
               sliderLabel={en ? 'Contrast slider' : '对比度滑块'}
+              sliderResetValue={1}
               diagnosticFamily={2}
               min={0}
               max={4}

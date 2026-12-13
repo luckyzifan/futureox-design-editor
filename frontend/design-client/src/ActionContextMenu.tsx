@@ -49,6 +49,11 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
     className={['canvas-context-menu', className].filter(Boolean).join(' ')}
     style={{ left: position.x, top: position.y }}
     onPointerDown={event => event.stopPropagation()}
+    onPointerMove={event => {
+      if (event.pointerType !== 'mouse') return
+      const item = (event.target as Element | null)?.closest<HTMLElement>('[role^="menuitem"]:not(:disabled)')
+      if (item && document.activeElement !== item) item.focus({ preventScroll: true })
+    }}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
     onKeyDown={event => {
       event.stopPropagation()
@@ -59,13 +64,15 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
         return
       }
       if (event.key === 'Tab') { close.current(); return }
-      if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
+      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
       const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)')]
       if (!items.length) return
       const index = items.indexOf(document.activeElement as HTMLElement)
-      const step = event.key === 'ArrowDown' ? 1 : -1
-      const next = index < 0 ? (step === 1 ? 0 : items.length - 1) : (index + step + items.length) % items.length
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? items.length - 1
+        : index < 0 ? (event.key === 'ArrowDown' ? 0 : items.length - 1)
+        : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
       items[next].focus({ preventScroll: true })
     }}>
     {children}

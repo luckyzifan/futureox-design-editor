@@ -1708,6 +1708,22 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     return hoveredAdjacentFrame(doc, page, displayedHoverHit(world, true), parents)
   }
   const frameHoverActive = () => uiMode === 'figma' && editor.state.tool === 'frame' && !space.current && !textEdit
+  // The smart handles sit on or just outside a shape contour. While the
+  // selected layer is being approached, retain hover inside a small buffer so
+  // crossing the contour or a transparent fill does not unmount the handle.
+  const smartHandleHoverBuffer = (world: Point): { id: string; force: boolean } | null => {
+    if (state.selection.length !== 1) return null
+    const id = state.selection[0], node = state.doc.nodes[id]
+    if (!node || !['rectangle', 'ellipse', 'polygon', 'star', 'vector', 'frame'].includes(node.kind)) return null
+    const entry = getDisplayedScene()?.entry(id)
+    if (!entry) return null
+    const local = apply(inverse(entry.matrix), world), pad = 18 / displayViewRef.current.zoom
+    if (local.x < -pad || local.y < -pad || local.x > node.width + pad || local.y > node.height + pad) return null
+    if (node.kind !== 'frame') return { id, force: false }
+    const nearCorner = [[0, 0], [node.width, 0], [node.width, node.height], [0, node.height]]
+      .some(([x, y]) => Math.hypot(local.x - x, local.y - y) <= pad * 1.25)
+    return nearCorner ? { id, force: true } : null
+  }
   refreshHover.current = () => {
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
@@ -1717,7 +1733,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner') return
     if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
         performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
-      editor.hoverLayer(null, 'canvas')
+      editor.hoverLayer(null, 'canvas', true)
       return
     }
     let rect = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? hostRect.current : null
@@ -1729,13 +1745,22 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const point = rect ? { x: client.x - rect.left, y: client.y - rect.top } : null
     if (point && rect && point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height &&
         frameHoverActive()) {
-      editor.hoverLayer(frameHover(screenToWorld(displayedSnapshot.view, point), point), 'canvas')
+      editor.hoverLayer(frameHover(screenToWorld(displayedSnapshot.view, point), point), 'canvas', true)
       return
     }
     editor.hoverLayer(point && rect && point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height &&
       !space.current &&
       ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
-      ? displayedHoverHit(screenToWorld(displayedSnapshot.view, point), measureKeys.deep || (devInspect && state.tool === 'select')) : null, 'canvas')
+      ? (() => {
+          const world = screenToWorld(displayedSnapshot.view, point)
+          let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select'))
+          if (!hit && typeof document !== 'undefined') {
+            const titleEl = document.elementFromPoint?.(client.x, client.y)?.closest('[data-frame-title]')
+            hit = frameTitleHit(state.doc, state.page, titleEl?.getAttribute('data-frame-title')) ?? null
+          }
+          const buffer = smartHandleHoverBuffer(world)
+          return buffer && (buffer.force || !hit || hit === buffer.id) ? buffer.id : hit
+        })() : null, 'canvas', true)
   }
   // Navigation changes the content below a stationary pointer. Suppress hover
   // through wheel momentum, then pick once; do not churn between leaf/frame
@@ -1972,7 +1997,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const zoomFocusTarget = focusEffect?.zoomBlur && (zoomFocusCanvas || !editor.interactionActive)
     ? state.selection[0]
     : undefined
-  const hidePanChrome = uiMode === 'sketch' && spaceHeld &&
+  // Space+drag is a canvas gesture in both layouts; every overlay that can
+  // capture the pointer hides for the duration so the hand cursor and pan win.
+  const hidePanChrome = spaceHeld &&
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const liveTransformKind = ownedDrag
     ? (ownedDrag.kind === 'move' ? (ownedDrag.moved ? 'move' : undefined) : ownedDrag.kind)
@@ -4322,6 +4349,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       hoverPoint.current = null; editor.pointerLocation = null; editor.pointerScreen = null; editor.hoverLayer(null, 'canvas'); return
     }
     const pointerScreen = screenPoint(e)
+    // Frame titles are authored chrome, not node geometry; hit the owning
+    // frame directly so the title lights up and the hover outline tracks it.
+    const titleEl = e.target instanceof Element ? e.target.closest('[data-frame-title]') : null
+    if (titleEl && !drag.current && !pencil.current && !pendingSourceDrag.current && !utility.active()) {
+      const title = frameTitleHit(state.doc, state.page, titleEl.getAttribute('data-frame-title'))
+      if (title) {
+        hoverPoint.current = { x: e.clientX, y: e.clientY }
+        editor.pointerScreen = pointerScreen
+        editor.pointerLocation = screenToWorld(displayViewRef.current, pointerScreen)
+        editor.hoverLayer(title, 'canvas', true)
+        return
+      }
+    }
     if (pendingSourceDrag.current && pendingSourceDrag.current.pointerId === e.pointerId) {
       const pending = pendingSourceDrag.current
       pending.lastScreen = pointerScreen
@@ -5722,6 +5762,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.cancel()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.pointerCancel)
         if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
+        hoverPoint.current = null
+        editor.pointerLocation = null
+        editor.pointerScreen = null
+        editor.hoverLayer(null, 'canvas', true)
         drag.current = null
         setActiveTransformKind(null)
         setPanning(false)

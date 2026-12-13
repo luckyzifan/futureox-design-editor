@@ -125,7 +125,16 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
         // Restore the default width so reopening starts from the standard panel size.
         commit(defaultWidth()); onCollapse(); setMeasuredWidth(null); return
       }
-      setMeasuredWidth(start.next); commit(start.next) }}
+      // Persist what the viewport cap actually allowed, not the raw pointer
+      // delta. Removing the live min() lets the CSS cap resolve, and the
+      // layout read below clamps the stored preference to it. Headless test
+      // layouts report a zero box; fall back to the drag result there.
+      const shell = event.currentTarget.closest<HTMLElement>('.editor-shell')
+      shell?.style.removeProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width')
+      const panel = event.currentTarget.closest<HTMLElement>(side === 'left' ? '.adaptive-layers-shell' : '.properties-workspace')
+      const measured = panel?.getBoundingClientRect().width ?? 0
+      const actual = measured > 0 ? panelWidth(Math.round(Math.min(start.next, measured)), side) : start.next
+      setMeasuredWidth(actual); commit(actual) }}
     onDoubleClick={() => { if (blocked || !canResize()) return; commit(defaultWidth()); setPreview(null); setMeasuredWidth(null) }}
     onLostPointerCapture={event => { if (!drag.current) return; drag.current = null; setPreview(null); event.currentTarget.closest<HTMLElement>('.editor-shell')?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${width}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
     onPointerCancel={event => { drag.current = null; setPreview(null); event.currentTarget.closest<HTMLElement>('.editor-shell')?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${width}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}

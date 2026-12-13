@@ -105,7 +105,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     (context.platform === 'mac' ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey)
   return <div className="command-search-backdrop" data-ui-mode={uiMode} onPointerDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); closeCommandSearch() } }}>
     <section ref={dialog} className="command-search-dialog" data-ui-mode={uiMode} data-command-group={group ?? undefined}
-      role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`}
+      role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`} tabIndex={-1}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return

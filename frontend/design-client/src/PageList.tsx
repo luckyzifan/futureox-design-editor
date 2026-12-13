@@ -46,6 +46,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   }, [])
   const drag = useRef<{ mode: UiMode; pointer: number; y: number; height: number } | null>(null)
   const [hoverPage, setHoverPage] = useState<string | null>(null)
+  const [pageDrop, setPageDrop] = useState<{ id: string; after: boolean } | null>(null)
   const [search, setSearch] = useState('')
   const [filterOpen, setFilterOpen] = useState(false)
   const filterInput = useRef<HTMLInputElement>(null), filterToggle = useRef<HTMLButtonElement>(null)
@@ -79,9 +80,20 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
     const outside = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null) }
     const blur = () => setMenu(null)
+    const reposition = () => setMenu(null)
     document.addEventListener('pointerdown', outside, true); window.addEventListener('blur', blur)
-    return () => { document.removeEventListener('pointerdown', outside, true); window.removeEventListener('blur', blur) }
+    window.addEventListener('resize', reposition)
+    document.addEventListener('scroll', reposition, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true); window.removeEventListener('blur', blur)
+      window.removeEventListener('resize', reposition); document.removeEventListener('scroll', reposition, true)
+    }
   }, [menu])
+  useEffect(() => {
+    const blur = () => setHoverPage(null)
+    window.addEventListener('blur', blur)
+    return () => window.removeEventListener('blur', blur)
+  }, [])
   useEffect(() => { setMenu(null); dragging.current = null }, [editor.sessionGeneration, state.doc.id])
   useEffect(() => {
     if (open && filterOpen && uiMode === 'figma') filterInput.current?.focus()
@@ -209,8 +221,9 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         const selectedPage = selectedPages.has(page.id)
         return <div className={`page-row${selectedPage ? ' selected' : ''}`} key={page.id} draggable data-layer-drop-page={page.id}
           data-page-selected={selectedPage || undefined}
+          data-page-drop={pageDrop?.id === page.id ? pageDrop.after ? 'after' : 'before' : undefined}
           data-layer-drop-target={layerDropPage === page.id || undefined}
-          onMouseOver={() => setHoverPage(page.id)} onMouseLeave={() => setHoverPage(current => current === page.id ? null : current)}
+          onMouseOver={() => { if (!dragging.current) setHoverPage(page.id) }} onMouseLeave={() => setHoverPage(current => current === page.id ? null : current)}
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -221,12 +234,20 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           }}
           onDragStart={event => {
             if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
+            setHoverPage(null)
             dragging.current = { id: page.id, session: editor.sessionGeneration, document: editor.state.doc.id }
             event.dataTransfer.setData('application/x-forma-page', page.id); event.dataTransfer.effectAllowed = 'move'
-          }} onDragEnd={() => { dragging.current = null }}
-          onDragOver={event => { if (dragging.current && valid(dragging.current)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move' } }}
+          }} onDragEnd={() => { dragging.current = null; setPageDrop(null) }}
+          onDragOver={event => {
+            if (!dragging.current || !valid(dragging.current)) return
+            const box = event.currentTarget.getBoundingClientRect()
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+            setPageDrop({ id: page.id, after: event.clientY > box.y + box.height / 2 })
+          }}
+          onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setPageDrop(current => current?.id === page.id ? null : current) }}
           onDrop={event => {
-            event.preventDefault(); const payload = dragging.current; dragging.current = null
+            event.preventDefault(); const payload = dragging.current; dragging.current = null; setPageDrop(null)
             if (!payload || !valid(payload) || payload.id === page.id || !canMutatePages() ||
                 !commitPendingEdits(editor) || !valid(payload) || !canMutatePages()) return
             const after = event.clientY > event.currentTarget.getBoundingClientRect().y + event.currentTarget.getBoundingClientRect().height / 2

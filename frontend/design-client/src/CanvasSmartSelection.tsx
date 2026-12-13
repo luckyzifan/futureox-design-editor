@@ -41,9 +41,13 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   useEffect(()=>{cancel();setMarked([]);setHover(false)},[session,page,selectionKey,panel.tool])
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&active.current){e.preventDefault();e.stopImmediatePropagation();cancel()}}
-    window.addEventListener('keydown',key,true);window.addEventListener('blur',cancel)
-    return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',cancel)}
+    const blur=()=>{cancel();setHover(false)}
+    window.addEventListener('keydown',key,true);window.addEventListener('blur',blur)
+    return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}
   },[editor])
+  // Panning or zooming moves the dot band under a stationary pointer; the
+  // cached hover would otherwise paint handles at stale screen coordinates.
+  useEffect(()=>{setHover(false);setMarked([])},[view.x,view.y,view.zoom,size.width,size.height])
   useEffect(()=>{
     const refreshRect=()=>{
       const el=host.current

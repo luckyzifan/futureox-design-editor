@@ -226,7 +226,13 @@ body:has(:is(
   .frame-preset-backdrop,
   .batch-rename-backdrop,
   .shape-builder-backdrop,
-  .command-search-backdrop
+  .specification-backdrop,
+  .check-designs-backdrop,
+  .sketch-grid-backdrop,
+  .command-search-backdrop,
+  .canvas-context-menu,
+  .property-color-popover,
+  .figma-font-popover
 )) .editor-shell [popover]:popover-open {
   visibility: hidden !important;
   pointer-events: none !important;

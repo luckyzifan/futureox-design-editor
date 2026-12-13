@@ -1260,7 +1260,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </select>
                 {st.join === 'miter' && (
                   <label className="number-field">
-                    <span className="number-scrub" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
+                    <span className="number-scrub static" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
                     <DraftInput
                       aria-label={locale === 'en' ? 'Miter limit' : '尖角限制'}
                       placeholder={locale === 'en' ? 'Miter limit' : '尖角限制'}

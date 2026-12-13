@@ -51,8 +51,13 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     const place = () => {
       const box = trigger.getBoundingClientRect()
       const panel = trigger.closest('.inspector')?.getBoundingClientRect()
-      el.style.left = Math.max(8, (panel?.left ?? box.left) - 256) + 'px'
-      el.style.top = Math.max(8, Math.min(box.top - 8, window.innerHeight - 226)) + 'px'
+      const width = Math.min(256, window.innerWidth - 16)
+      const height = Math.min(226, window.innerHeight - 16)
+      el.style.width = `${width}px`
+      el.style.maxHeight = `${height}px`
+      el.style.overflowY = 'auto'
+      el.style.left = Math.max(8, Math.min((panel?.left ?? box.left) - width, window.innerWidth - width - 8)) + 'px'
+      el.style.top = Math.max(8, Math.min(box.top - 8, window.innerHeight - height - 8)) + 'px'
     }
     el.showPopover?.()
     place()
@@ -72,10 +77,12 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     document.addEventListener('pointerdown', outside, true)
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
       try { if (el.hidePopover && el.matches(':popover-open')) el.hidePopover() } catch { /* jsdom has no :popover-open */ }
     }
   }, [opened])

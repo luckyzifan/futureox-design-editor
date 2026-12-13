@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { apply, inverse, matrixString, worldMatrix } from './geometry'
+import { rotatedResizeCursor } from './rotated-cursor'
 import { screenToWorld, type CanvasCamera, type CanvasSize } from './canvas-camera'
 import { imagePixelMatrix, panImageTransform, resizeImageTransform } from './image-crop'
 import type { Bounds, DesignNode, Matrix, Point } from './model'
@@ -209,7 +210,7 @@ export function InteractiveCropSvg({
               fill="#ffffff"
               stroke="#0d99ff"
               strokeWidth={1.25 / zoom}
-              style={{ cursor: handle.cursor }}
+              style={{ cursor: rotatedResizeCursor(handle.rx - 0.5, handle.ry - 0.5, world) }}
               onPointerDown={event => begin(event, handle.id)}
               {...events}
             />

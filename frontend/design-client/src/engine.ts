@@ -326,6 +326,8 @@ export type EditorState = {
   pixelPreview: 0 | 1 | 2
   lastPixelPreview: 1 | 2
   message: string
+  /** Monotonic non-document counter so repeated identical notices re-key their toast. */
+  messageSerial: number
   messagePresentation?: MessagePresentation
   busy: boolean
   widthStroke: number
@@ -598,6 +600,7 @@ export class Editor {
       pixelPreview: 0,
       lastPixelPreview: 1,
       message: '就绪',
+      messageSerial: 0,
       busy: false,
       widthStroke: 0,
       pencil: defaultPencil(),
@@ -944,6 +947,8 @@ export class Editor {
     // Selection/camera updates do not shorten the existing notification lifetime.
     if (Object.prototype.hasOwnProperty.call(patch, 'message') &&
         !Object.prototype.hasOwnProperty.call(patch, 'messagePresentation')) next.messagePresentation = undefined
+    if (Object.prototype.hasOwnProperty.call(patch, 'message'))
+      next.messageSerial = (this.state.messageSerial ?? 0) + 1
     if(next.page!==this.state.page||next.doc.id!==this.state.doc.id){this.pointerLocation=null;this.pointerScreen=null}
     if (next.page !== this.state.page || (next.hover && patch.doc &&
       !interactivePath(next.doc, next.page, next.hover, next.hoverSource === 'layers').length)) {
@@ -2211,8 +2216,12 @@ export class Editor {
     finally { action.finish() }
   }
   clearSelection() { this.select([]) }
-  hoverLayer(id: string | null, source: 'canvas' | 'layers' = 'canvas') {
-    if (id === null && this.state.hoverSource !== source) return
+  hoverLayer(id: string | null, source: 'canvas' | 'layers' = 'canvas', clearForeign = false) {
+    // Canvas pointer movement may clear a stale hover published by the layer
+    // tree (the row can unmount through collapse/filter/virtualization before
+    // pointerleave fires). Pointerleave keeps the source guard to avoid
+    // flicker when entering the panel.
+    if (id === null && this.state.hoverSource !== source && !clearForeign) return
     if (id === this.state.hover && source === this.state.hoverSource) return
     if (id && !interactivePath(this.state.doc, this.state.page, id, source === 'layers', this.pickContext(this.state.doc).parents).length) id = null
     if (this.state.hover === id && this.state.hoverSource === (id ? source : null)) return

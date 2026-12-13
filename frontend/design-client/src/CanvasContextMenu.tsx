@@ -162,7 +162,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     if (!flyout || !menu || !owner) return
     const item = flyout.anchor.getBoundingClientRect(), rect = owner.getBoundingClientRect(), size = menu.getBoundingClientRect()
     const room = { width: window.innerWidth, height: window.innerHeight }
-    const left = rect.right + 4 + size.width <= room.width - 8 ? rect.right + 4 : rect.left - size.width - 4
+    // Butt the submenu against the parent by sharing the 1px border; a 4px
+    // gap let the pointer fall through and close the branch mid-travel.
+    const left = rect.right - 1 + size.width <= room.width - 8 ? rect.right - 1 : rect.left - size.width + 1
     setChildPosition(clampContextMenu({ x: left, y: item.top - 5 }, size, room))
   }, [flyout, position, locale, plugins ? pluginRows.length : 0])
   useLayoutEffect(() => {

@@ -33,7 +33,7 @@
   width: min(626px, 100%);
   max-height: min(500px, calc(100dvh - 32px));
   border-radius: 12px;
-  backdrop-filter: blur(18px);
+  /* The surface is opaque; filtering the canvas behind it only cost GPU time. */
   box-shadow: 0 18px 48px #0f172a28, 0 2px 8px #0f172a14;
 }
 .command-search-dialog header {

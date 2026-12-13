@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 
 export function editableOwnsKeyboard(target: EventTarget | null) {
-  return !!(target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"]')
+  // `role="button"` labels inside a number field are pointers only; if a host
+  // ever makes one focusable it must still not leak digits/Backspace to the
+  // canvas shortcut dispatcher.
+  return !!(target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"],[role="spinbutton"],.number-scrub')
 }
 
 /** Visible, enabled controls. Closed disclosure content, disabled fieldsets, and hidden inputs stay out of the cycle. */
