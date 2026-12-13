@@ -67,6 +67,7 @@ export type Drag = {
   /** null means a frame whose contents cannot be preserved independently. */
   commandCropFrame?: string | null
   kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'width' | 'parameter' | 'crop'
+  restoreToolAfterZoom?: Tool
   start: Point
   screen: Point
   view: CanvasCamera

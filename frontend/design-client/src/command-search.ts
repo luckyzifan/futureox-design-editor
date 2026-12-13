@@ -306,6 +306,48 @@ function phrase(locale: InterfaceLocale, zh: string, en: string) {
   return locale === 'en' ? en : zh
 }
 
+const SELECTION_ERROR_ZH: Readonly<Record<string, string>> = Object.freeze({
+  'Select at least one node': '没有选中图层',
+  'Selection or an affected ancestor/child is locked': '选区或父级已锁定',
+  'A selected node no longer exists': '所选图层已不存在',
+  'Selection has no page owner': '所选图层不属于当前页面',
+  'Selection has no valid parent': '所选图层没有有效的父级容器',
+  'Selection commands require one page': '操作需要同一页面内的图层',
+  'Selection coordinate basis cannot be inverted safely': '所选图层的坐标变换无法安全求逆',
+  'Auto-layout flow children must be positioned through layout controls': '自动布局流中的子图层需通过布局控件调整位置',
+  'Single-node alignment requires a finite node parent': '单个图层对齐需要位于画框或编组内',
+  'Distribution requires at least three nodes': '等距分布至少需要选择三个图层',
+  'Tidying requires at least two nodes': '整理排列至少需要选择两个图层',
+  'Detach the instance before changing its internal structure': '请先分离实例再修改其内部结构',
+  'Sections must be on a page or inside another section': '分区只能位于页面顶层或另一分区内',
+  'Grouping in auto-layout requires a layout-aware command': '自动布局内编组需要使用布局感知操作',
+  'Boolean containers require their dedicated structural operations': '布尔容器需使用专用结构操作',
+  'Component and instance containers require their dedicated structural operations': '组件与实例容器需使用专用结构操作',
+  'Only groups, frames, sections and boolean containers can be ungrouped': '仅编组、画框、分区和布尔容器可以取消编组',
+  'Components and instances cannot be ungrouped': '组件和实例不能直接取消编组',
+  'Ungrouping auto-layout topology requires a layout-aware command': '自动布局取消编组需要使用布局感知操作',
+  'Instance-internal children cannot be reparented': '实例内部子图层不能更改父级',
+  'Mask grouping requires at least two nodes': '蒙版编组至少需要选择两个图层',
+  'Layout commands cannot restructure components or edit instance internals': '布局命令不能重组组件或编辑实例内部结构',
+  'Bound or dependent layout geometry is not supported by this command': '此命令不支持含绑定或依赖关系的布局几何',
+  'Layout geometry must have a finite invertible basis': '布局几何必须具有有限且可逆的坐标变换',
+  'Changing the surrounding flow inside an active layout ancestor is not supported': '不支持在自动布局父级中更改外围流式结构',
+  'Removing layout inside a responsive ancestor is not supported for this selection': '当前选区不支持在响应式父级中移除自动布局',
+  'Derived ancestor layout is not supported': '不支持在派生父级中执行此布局操作',
+  'Ancestor basis must be finite and invertible': '父级坐标变换必须有限且可逆',
+  'Supply 1–1000 unique node identifiers': '请选择 1–1000 个不重复的图层',
+  'Layout affected subtree exceeds 10000 nodes': '受影响的布局子树超过 10000 个节点',
+  'layout.remove requires ordinary frames': '移除自动布局需要普通画框',
+  'Current geometry conflicts with min/max sizing constraints': '当前几何尺寸与最小/最大尺寸约束冲突',
+})
+
+function localizeSelectionError(message: string, locale: InterfaceLocale): string {
+  if (locale === 'en') return message
+  return Object.prototype.hasOwnProperty.call(SELECTION_ERROR_ZH, message)
+    ? SELECTION_ERROR_ZH[message]
+    : '当前选区不支持此操作'
+}
+
 function fold(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, ' ')
 }
@@ -361,6 +403,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (action.kind === 'effect') {
     const owned = mutable()
     if (owned) return owned
+    if (nodes.some(node => node.kind === 'slice')) {
+      return phrase(locale, '切片不支持效果', 'Slices do not support effects')
+    }
     if (action.effectKind === 'clear') {
       return nodes.some(node => node.effects.length > 0 || !!node.sketchFade || !!node.spatial)
         ? undefined : phrase(locale, '所选图层没有效果', 'Selected layers have no effects')
@@ -390,7 +435,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (nodes.every(node => node.effects.length >= 16)) {
       return phrase(locale, '效果数量已达上限（16）', 'Effect limit reached (16)')
     }
-    if (interfacePreference.getSnapshot().uiMode === 'sketch' &&
+    if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch' &&
       nodes.every(node => !canAddSketchEffect(action.effectKind as Effect['kind'], node.effects))) {
       return phrase(locale, '当前图层已存在同类效果', 'This effect kind is already applied')
     }
@@ -399,29 +444,38 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (action.kind === 'paint') {
     const owned = mutable()
     if (owned) return owned
+    if (nodes.some(node => node.kind === 'slice')) {
+      return phrase(locale, '切片不支持填充或描边', 'Slices do not support fills or strokes')
+    }
     if (action.op === 'clear') {
       const hasAny = action.target === 'fill' ? nodes.some(node => node.fills.length > 0) : nodes.some(node => node.strokes.length > 0)
       return hasAny ? undefined : phrase(locale, action.target === 'fill' ? '所选图层没有填充' : '所选图层没有描边', action.target === 'fill' ? 'Selected layers have no fills' : 'Selected layers have no strokes')
+    }
+    if (action.target === 'fill' && nodes.every(node => node.fills.length >= 16)) {
+      return phrase(locale, '填充数量已达上限（16）', 'Fill limit reached (16)')
+    }
+    if (action.target === 'stroke' && nodes.every(node => node.strokes.length >= 16)) {
+      return phrase(locale, '描边数量已达上限（16）', 'Stroke limit reached (16)')
     }
     return undefined
   }
   if (action.kind === 'align') {
     const kind = action.mode === 'distribute' ? 'distribute' : 'align'
     const result = selectionCommandAdmission(doc, editor.state.selection, kind, editor.parentMap())
-    return result.ok ? undefined : result.message
+    return result.ok ? undefined : localizeSelectionError(result.message, locale)
   }
   if (action.kind === 'geometry') {
     if (editor.state.selection.length < 2) return phrase(locale, '至少选择两个图层', 'Select at least two layers')
     const owned = mutable()
     if (owned) return owned
     if (action.operation === 'divide') {
-      if (nodes.some(node => container(node) || node.kind === 'text')) return '请选择形状或矢量图层'
+      if (nodes.some(node => container(node) || node.kind === 'text')) return phrase(locale, '请选择形状或矢量图层', 'Select shape or vector layers')
       const parents = editor.parentMap(), ids = editor.topSelection(), parent = parents.get(ids[0])
-      if (ids.some(id => parents.get(id) !== parent)) return '几何运算需要选择同一容器内的图层'
+      if (ids.some(id => parents.get(id) !== parent)) return phrase(locale, '几何运算需要选择同一容器内的图层', 'Boolean operations require layers in the same container')
       return undefined
     }
     const wrap = selectionCommandAdmission(doc, editor.state.selection, 'wrap', editor.parentMap())
-    return wrap.ok ? undefined : wrap.message
+    return wrap.ok ? undefined : localizeSelectionError(wrap.message, locale)
   }
   const command = action.command
   if (command === 'check-designs') return page?.children.length ? undefined
@@ -547,7 +601,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (!(nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none'))
       return phrase(locale, '选中的图层没有自动布局', 'The selection has no auto layout')
     try { prepareLayoutRemove(doc, editor.state.selection, { fresh: true }); return undefined }
-    catch (error) { if (error instanceof SelectionCommandError) return error.message; throw error }
+    catch (error) { if (error instanceof SelectionCommandError) return localizeSelectionError(error.message, locale); throw error }
   }
   if (command === 'fit-pixel-bounds' || command === 'round-to-pixel') return mutable()
   if (command === 'swap-fills-and-strokes') return mutable() ?? (selectedPaintSwap(editor)?.length ? undefined : phrase(locale, '选区没有可交换的填充或边框', 'No eligible fills or borders in the selection'))
@@ -555,7 +609,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     const owned = mutable()
     if (owned) return owned
     if (nodes.some(node => node.kind === 'text' || node.kind === 'slice' || node.instance || node.component || node.componentSet))
-      return '文字、切片和组件不能展平'
+      return phrase(locale, '文字、切片和组件不能展平', 'Text, slices and components cannot be flattened')
     return undefined
   }
   if (command === 'outline-stroke') {
@@ -566,8 +620,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     const owned = mutable()
     if (owned) return owned
-    if (nodes.some(node => container(node) || node.kind === 'text' || node.kind === 'slice')) return '请选择形状或矢量图层'
-    if (!nodes.some(node => node.strokes.some(stroke => stroke.visible && stroke.width > 0))) return '所选图层没有可轮廓化的描边'
+    if (nodes.some(node => container(node) || node.kind === 'text' || node.kind === 'slice')) return phrase(locale, '请选择形状或矢量图层', 'Select shape or vector layers')
+    if (!nodes.some(node => node.strokes.some(stroke => stroke.visible && stroke.width > 0))) return phrase(locale, '所选图层没有可轮廓化的描边', 'Selected layers have no visible stroke to outline')
     return undefined
   }
   if (command === 'image-expand' || command === 'image-vectorize') {
@@ -580,7 +634,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'convert-vector') {
     const owned = mutable()
     if (owned) return owned
-    if (!nodes.length || nodes.some(node => container(node) || node.kind === 'text')) return '请选择形状或矢量图层'
+    if (!nodes.length || nodes.some(node => container(node) || node.kind === 'text' || node.kind === 'slice')) return phrase(locale, '请选择形状或矢量图层', 'Select shape or vector layers')
     if (nodes.every(node => node.kind === 'vector')) return phrase(locale, '已经是矢量', 'Already a vector')
     return undefined
   }
@@ -621,14 +675,14 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (command === 'sketch-container-section') return mutable() ??
     phrase(locale, '请选择页面或分区中的画框、图形或编组', 'Select a frame, graphic or group on the page or in a section')
-  if (command === 'mask-selection') return mutable() ?? (editor.topSelection().length < 2 ? 'Mask grouping requires at least two nodes' : undefined)
+  if (command === 'mask-selection') return mutable() ?? (editor.topSelection().length < 2 ? phrase(locale, '蒙版编组至少需要选择两个图层', 'Mask grouping requires at least two nodes') : undefined)
   if (command === 'ignore-underlying-mask') return mutable() ??
     phrase(locale, '请选择可忽略底层蒙版的普通图层', 'Select a non-mask layer outside instance content')
   if (command === 'ungroup') {
     const owned = mutable()
     if (owned) return owned
     const result = selectionCommandAdmission(doc, editor.state.selection, 'unwrap', editor.parentMap())
-    return result.ok ? undefined : result.message
+    return result.ok ? undefined : localizeSelectionError(result.message, locale)
   }
   if (TEXT_COMMANDS.has(command)) {
     if (!nodes.length) return none
@@ -778,19 +832,20 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
       action: { kind: 'sketch-action', action: 'show-in-assets' },
     })
   }
-  const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective'; zh: string; en: string; aliases: readonly string[] }[] = [
+  const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective'; layout?: UiMode; zh: string; en: string; aliases: readonly string[] }[] = [
     { id: 'effect-add-drop-shadow', effectKind: 'shadow', zh: '添加投影', en: 'Add drop shadow', aliases: ['投影', '阴影', 'drop shadow', 'shadow', '效果', 'effect'] },
     { id: 'effect-add-inner-shadow', effectKind: 'inner-shadow', zh: '添加内阴影', en: 'Add inner shadow', aliases: ['内阴影', 'inner shadow', 'shadow', '效果', 'effect'] },
     { id: 'effect-add-layer-blur', effectKind: 'blur', zh: '添加图层模糊', en: 'Add layer blur', aliases: ['模糊', '图层模糊', '高斯模糊', 'blur', 'layer blur', 'gaussian blur', '效果', 'effect'] },
     { id: 'effect-add-background-blur', effectKind: 'background-blur', zh: '添加背景模糊', en: 'Add background blur', aliases: ['模糊', '背景模糊', 'background blur', 'backdrop blur', 'blur', '效果', 'effect'] },
-    { id: 'effect-add-motion-blur', effectKind: 'motion-blur', zh: '添加运动与变焦模糊', en: 'Add Motion & Zoom Blur', aliases: ['模糊', '运动模糊', '动感模糊', '变焦模糊', '缩放模糊', '添加运动和缩放模糊', 'motion blur', 'zoom blur', 'add motion blur', 'add motion & zoom blur', 'blur', '效果', 'effect'] },
-    { id: 'effect-add-fade', effectKind: 'fade', zh: '添加渐隐', en: 'Add Fade', aliases: ['淡化', '渐隐', '添加淡化', '添加淡出效果', 'fade', 'add fade', 'progressive alpha', '效果', 'effect'] },
+    { id: 'effect-add-motion-blur', effectKind: 'motion-blur', layout: 'sketch', zh: '添加运动与变焦模糊', en: 'Add Motion & Zoom Blur', aliases: ['模糊', '运动模糊', '动感模糊', '变焦模糊', '缩放模糊', '添加运动和缩放模糊', 'motion blur', 'zoom blur', 'add motion blur', 'add motion & zoom blur', 'blur', '效果', 'effect'] },
+    { id: 'effect-add-fade', effectKind: 'fade', layout: 'sketch', zh: '添加渐隐', en: 'Add Fade', aliases: ['淡化', '渐隐', '添加淡化', '添加淡出效果', 'fade', 'add fade', 'progressive alpha', '效果', 'effect'] },
     { id: 'effect-add-glass', effectKind: 'glass', zh: '添加玻璃效果', en: 'Add glass effect', aliases: ['玻璃', '液态玻璃', '毛玻璃', 'glass', 'liquid glass', '效果', 'effect'] },
     { id: 'effect-clear-all', effectKind: 'clear', zh: '清除全部效果', en: 'Remove all effects', aliases: ['删除效果', '移除效果', 'remove effects', 'clear effects'] },
     { id: 'effect-add-3d-transform', effectKind: 'pose', zh: '添加 3D 变换', en: 'Add 3D transform', aliases: ['3d', '3d transform', '3d 变换', '透视变换', 'rotate x', 'rotate y'] },
     { id: 'effect-add-perspective', effectKind: 'perspective', zh: '添加透视', en: 'Add perspective', aliases: ['perspective', '透视', 'camera', '相机'] },
   ]
   for (const item of quickEffects) {
+    if (item.layout && item.layout !== mode) continue
     push({ id: item.id, label: phrase(locale, item.zh, item.en), aliases: [item.zh, item.en, ...item.aliases], group: 'effects', action: { kind: 'effect', effectKind: item.effectKind } })
   }
   const quickPaints: readonly { id: string; target: 'fill' | 'stroke'; op: 'add' | 'clear'; zh: string; en: string; aliases: readonly string[] }[] = [
@@ -872,9 +927,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (entry.action.kind === 'effect') {
     if (!commitPendingEdits(editor)) return
     const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
-    if (!ids.length || lockedSelectionIds(editor).length) return
-    const uiMode = interfacePreference.getSnapshot().uiMode
+    if (!ids.length || lockedSelectionIds(editor).length || ids.some(id => editor.state.doc.nodes[id]?.kind === 'slice')) return
+    const uiMode = context.uiMode ?? interfacePreference.getSnapshot().uiMode
     const kind = entry.action.effectKind
+    if (uiMode !== 'sketch' && (kind === 'motion-blur' || kind === 'fade')) return
     if (kind === 'clear') {
       editor.update(ids, (node, draft) => {
         node.effects = []
@@ -919,17 +975,19 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (entry.action.kind === 'paint') {
     if (!commitPendingEdits(editor)) return
     const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
-    if (!ids.length || lockedSelectionIds(editor).length) return
+    if (!ids.length || lockedSelectionIds(editor).length || ids.some(id => editor.state.doc.nodes[id]?.kind === 'slice')) return
     const { target, op } = entry.action
     if (target === 'fill') {
       editor.update(ids, node => {
+        if (node.kind === 'slice') return
         if (op === 'clear') node.fills = []
-        else node.fills.push(paint('#d9d9d9'))
+        else if (node.fills.length < 16) node.fills.push(paint('#d9d9d9'))
       }, op === 'clear' ? '清除填充' : '添加填充')
     } else {
       editor.update(ids, node => {
+        if (node.kind === 'slice') return
         if (op === 'clear') node.strokes = []
-        else node.strokes.push(stroke('#000000', 1))
+        else if (node.strokes.length < 16) node.strokes.push(stroke('#000000', 1))
       }, op === 'clear' ? '清除描边' : '添加描边')
     }
     return

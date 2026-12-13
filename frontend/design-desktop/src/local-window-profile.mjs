@@ -3,7 +3,9 @@
 // Every deletion fails closed on strict realpath containment and non-symlink checks.
 import path from 'node:path'
 import {
+  copyFileSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -104,6 +106,75 @@ export function createLocalWindowProfile(workspaceRoot, { pid = process.pid, now
     // Non-fatal: the directory still cleans up on exit and via grace-window sweep.
   }
   return { root: canonicalRoot, profile }
+}
+
+export function resolvePrimaryUserDataProfile(dirPath) {
+  return canonicalDirectory(dirPath)
+}
+
+const SEED_MAX_FILES = 256
+const SEED_MAX_BYTES = 32 * 1024 * 1024
+const SEED_SINGLE_FILES = ['interface-locale.txt', 'window-state-v1.json']
+const SEED_PARTITION_DIRS = [
+  ['Partitions', 'forma-desktop', 'Local Storage'],
+]
+
+/** Seeds a newly created peer window profile with the primary profile's user
+ * preferences (locale, window/interface mode, Chromium Local Storage) while
+ * skipping LevelDB LOCK files and never following symlinks. Bounded in file
+ * count and byte size so a peer window starts with the user's preferences
+ * without risking corruption or runaway copies. */
+export function seedLocalWindowProfile(primaryProfile, peerProfile) {
+  const sourceRoot = canonicalDirectory(primaryProfile)
+  const targetRoot = canonicalDirectory(peerProfile)
+  if (!sourceRoot || !targetRoot || sourceRoot === targetRoot) {
+    return { copied: 0, skipped: 0 }
+  }
+  const budget = { files: 0, bytes: 0, copied: 0, skipped: 0 }
+
+  const copyRegularFile = (sourceFile, targetFile) => {
+    let info
+    try { info = lstatSync(sourceFile) } catch { return }
+    if (info.isSymbolicLink() || !info.isFile()) { budget.skipped++; return }
+    if (budget.files + 1 > SEED_MAX_FILES || budget.bytes + info.size > SEED_MAX_BYTES) {
+      budget.skipped++
+      return
+    }
+    try {
+      mkdirSync(path.dirname(targetFile), { recursive: true, mode: 0o700 })
+      copyFileSync(sourceFile, targetFile)
+      budget.files++
+      budget.bytes += info.size
+      budget.copied++
+    } catch {
+      budget.skipped++
+    }
+  }
+
+  const copyTree = (sourceDir, targetDir, depth = 0) => {
+    if (depth > 4) return
+    let info
+    try { info = lstatSync(sourceDir) } catch { return }
+    if (info.isSymbolicLink() || !info.isDirectory()) { budget.skipped++; return }
+    let entries
+    try { entries = readdirSync(sourceDir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      if (entry.name === 'LOCK' || entry.name === 'LOG' || entry.name === 'LOG.old') continue
+      if (entry.isSymbolicLink()) { budget.skipped++; continue }
+      const from = path.join(sourceDir, entry.name)
+      const to = path.join(targetDir, entry.name)
+      if (entry.isDirectory()) copyTree(from, to, depth + 1)
+      else if (entry.isFile()) copyRegularFile(from, to)
+    }
+  }
+
+  for (const filename of SEED_SINGLE_FILES) {
+    copyRegularFile(path.join(sourceRoot, filename), path.join(targetRoot, filename))
+  }
+  for (const segments of SEED_PARTITION_DIRS) {
+    copyTree(path.join(sourceRoot, ...segments), path.join(targetRoot, ...segments))
+  }
+  return { copied: budget.copied, skipped: budget.skipped }
 }
 
 /** Safely deletes a single `local-window-*` profile directory after strict

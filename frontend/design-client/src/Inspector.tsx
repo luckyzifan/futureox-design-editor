@@ -617,21 +617,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     uiMode === 'figma' ? kind === 'blur' || kind === 'background-blur' : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
   const dormant = uiMode === 'sketch' && dormantVariantSet(s.doc,n)
   const activeComponent = n.component || n.componentSet || n.instance || dormant
+  const canRepeat = !n.mask && n.kind !== 'slice'
   const extraLayerControls = uiMode === 'figma' ? <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} />
-    <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
+    {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
-    </details>
+    </details>}
   </> : <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} />
-    <RepeatPanel editor={editor} node={n} />
+    {(canRepeat || !!n.repeat) && <RepeatPanel editor={editor} node={n} />}
   </>
   return (
     <>
