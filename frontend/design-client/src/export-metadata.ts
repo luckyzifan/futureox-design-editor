@@ -8,6 +8,7 @@ import { filename, MAX_EXPORT_STEM_LENGTH } from './export-names'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { rectangularGradientBorder } from './stroke-profile'
+import { figReceipt } from './fig-document'
 
 export { defaultLayerExportSetting } from './model'
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
@@ -16,7 +17,7 @@ export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 export type ExportTarget = (
   | { kind: 'page'; padding?: number }
   | { kind: 'selection'; nodeIds: string[]; boundsMode?: 'layer-box' | 'text-ink' }
-  | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean }
+  | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean; includePageBackground?: boolean }
 ) & { fitTrimmed?: FitTrimmed }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
@@ -354,10 +355,28 @@ export function rotatedFrameViewport(frame: DesignNode, matrix: Matrix): { bound
   }
 }
 
+/** Figma slices capture the page canvas fill behind overlapping layers when the
+ * page background is visible (hidden page backgrounds carry alpha 0 and stay
+ * transparent). Sketch slices remain transparent unless explicitly filled (#2770). */
+export function figmaSliceIncludesPageBackground(
+  doc: DesignDocument,
+  node: DesignNode,
+  figmaMode = false,
+): boolean {
+  if (node.kind !== 'slice' || sketchTrimsExport(doc, node)) return false
+  return figmaMode || figReceipt(doc)?.source === 'figma'
+}
+
 export function layerPresetTarget(
   doc: DesignDocument, node: DesignNode, setting: Pick<ExportSetting, 'includeBoundingBox'>, figmaMode = false,
 ): ExportTarget {
-  if (node.kind === 'slice') return sliceExportTarget(doc, node.id)
+  if (node.kind === 'slice') {
+    const slice = sliceExportTarget(doc, node.id)
+    if (slice.kind === 'slice' && figmaSliceIncludesPageBackground(doc, node, figmaMode)) {
+      return { ...slice, includePageBackground: true }
+    }
+    return slice
+  }
   const boundsMode = setting.includeBoundingBox ? 'layer-box' : figmaMode && node.kind === 'text' ? 'text-ink' : undefined
   return { kind: 'selection', nodeIds: [node.id], ...(boundsMode ? { boundsMode } : {}) }
 }

@@ -155,8 +155,33 @@ struct ImageRegion {
     /// 8-bit and a color-managed document stays 16-bit, byte for byte.
     #[serde(default)]
     bit_depth: Option<u8>,
+    /// When true, paint the page's authored background behind the region
+    /// (visible page fill paints opaque/semi-transparent; hidden alpha-0 fill
+    /// stays transparent). Used for Figma slice exports (#2770).
+    #[serde(default)]
+    include_page_background: bool,
     #[serde(flatten)]
     region: RegionRequest,
+}
+
+/// Physical pixel density (`pHYs`, pixels per meter) for high-DPI PNG exports.
+/// Matches Figma Desktop's 72 DPI baseline (`Math.round(scale * 72 / 0.0254)`,
+/// e.g. `5669` px/m for 2x = 144 DPI). Omitted at <= 1x so baseline exports
+/// stay unchanged and downscaled bitmaps are never enlarged on re-import.
+pub(crate) fn png_pixel_dims(scale: f64) -> Option<png::PixelDimensions> {
+    if !scale.is_finite() || scale <= 1. + 1e-9 {
+        return None;
+    }
+    let ppu = (scale * (72.0 / 0.0254)).round();
+    if !ppu.is_finite() || ppu < 1. || ppu > u32::MAX as f64 {
+        return None;
+    }
+    let ppu = ppu as u32;
+    Some(png::PixelDimensions {
+        xppu: ppu,
+        yppu: ppu,
+        unit: png::Unit::Meter,
+    })
 }
 
 fn png_ihdr_depth(bytes: &[u8]) -> Option<u8> {
@@ -264,7 +289,11 @@ impl Engine {
         let bytes = if request.trim_transparent_pixels && let Some(fit) = request.fit_trimmed {
             trim::fit(self, request.region, fit, request.bit_depth)?
         } else {
-            let bytes = self.render_region_png_with_depth(&request.region, request.bit_depth)?;
+            let bytes = self.render_region_png_with_options(
+                &request.region,
+                request.bit_depth,
+                request.include_page_background,
+            )?;
             if request.trim_transparent_pixels {
                 trim::transparent_edges(bytes)?
             } else {
@@ -277,7 +306,7 @@ impl Engine {
     /// Standalone CPU PNG export, without editor, browser or platform state.
     /// Selection changes are temporary and restored even on a rendering error.
     pub fn render_region_png(&mut self, request: &RegionRequest) -> Result<Vec<u8>, String> {
-        self.render_region_png_with_depth(request, None)
+        self.render_region_png_with_options(request, None, false)
     }
 
     pub(crate) fn render_region_png_with_depth(
@@ -285,10 +314,20 @@ impl Engine {
         request: &RegionRequest,
         bit_depth: Option<u8>,
     ) -> Result<Vec<u8>, String> {
+        self.render_region_png_with_options(request, bit_depth, false)
+    }
+
+    pub(crate) fn render_region_png_with_options(
+        &mut self,
+        request: &RegionRequest,
+        bit_depth: Option<u8>,
+        include_page_background: bool,
+    ) -> Result<Vec<u8>, String> {
         let plan = region_plan(request.bounds, request.scale)?;
+        let pixel_dims = png_pixel_dims(request.scale);
         let mut value = serde_json::json!({
             "pageId": request.page_id, "width": plan.width, "height": plan.height,
-            "view": plan.view, "transparent": true, "grid": false,
+            "view": plan.view, "transparent": !include_page_background, "grid": false,
         });
         if let Some(profile) = request.raster_profile {
             value["rasterProfile"] = serde_json::to_value(profile).map_err(|e| e.to_string())?;
@@ -443,7 +482,11 @@ impl Engine {
             self.invalidate_page_projection();
         }
         let result = if managed {
-            self.render_color_png(&options, request.color_output.unwrap_or_default())
+            self.render_color_png_with_density(
+                &options,
+                request.color_output.unwrap_or_default(),
+                pixel_dims,
+            )
         } else {
             match unmanaged_byte_space(request.color_output) {
                 // One page-wide resolve policy and halo-aware tile path for every
@@ -502,9 +545,25 @@ impl Engine {
                     let frame = Rect::new(0, 0, options.width * density, options.height * density);
                     self.with_png_region(reduced, frame, |engine| {
                         if bit_depth == Some(16) {
-                            render_tiles_16(engine, &options, tile_width, rows, coherent, space)
+                            render_tiles_16_with_density(
+                                engine,
+                                &options,
+                                tile_width,
+                                rows,
+                                coherent,
+                                space,
+                                pixel_dims,
+                            )
                         } else {
-                            render_tiles(engine, &options, tile_width, rows, coherent, space)
+                            render_tiles_with_density(
+                                engine,
+                                &options,
+                                tile_width,
+                                rows,
+                                coherent,
+                                space,
+                                pixel_dims,
+                            )
                         }
                     })
                 }
@@ -1665,6 +1724,7 @@ fn begin_tagged_png<'a>(
         space,
         compact_backdrop,
         png::BitDepth::Eight,
+        None,
     )
 }
 fn begin_tagged_png_with_depth<'a>(
@@ -1674,11 +1734,13 @@ fn begin_tagged_png_with_depth<'a>(
     space: crate::color::ColorSpace,
     compact_backdrop: bool,
     bit_depth: png::BitDepth,
+    pixel_dims: Option<png::PixelDimensions>,
 ) -> Result<png::Writer<&'a mut Vec<u8>>, String> {
     use crate::color::ColorSpace;
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Rgba;
     info.bit_depth = bit_depth;
+    info.pixel_dims = pixel_dims;
     // The png encoder drops an ICC profile when `info.srgb` is set. Write the
     // sRGB chunk after the header so the profile is kept as well. Display P3
     // omits that chunk; cICP plus the P3 profile are the tag.
@@ -1852,6 +1914,17 @@ pub fn encode_color_png(
     settings: crate::color::ColorSettings,
     output: crate::color::ColorOutput,
 ) -> Result<Vec<u8>, String> {
+    encode_color_png_with_density(width, height, pixels, settings, output, None)
+}
+
+pub(crate) fn encode_color_png_with_density(
+    width: u32,
+    height: u32,
+    pixels: &[crate::blend::Pixel],
+    settings: crate::color::ColorSettings,
+    output: crate::color::ColorOutput,
+    pixel_dims: Option<png::PixelDimensions>,
+) -> Result<Vec<u8>, String> {
     use crate::color::ColorSpace;
     validate_size(width, height)?;
     settings.validate()?;
@@ -1890,6 +1963,7 @@ pub fn encode_color_png(
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Rgba;
     info.bit_depth = png::BitDepth::Sixteen;
+    info.pixel_dims = pixel_dims;
     // Keep ordinary ICC-aware viewers color-correct for SDR/wide-gamut exports.
     // HDR is described by cICP; a relative SDR ICC would misstate luminance.
     let profile = match output.space {
@@ -1995,6 +2069,18 @@ fn render_tiles(
     coherent: bool,
     space: crate::color::ColorSpace,
 ) -> Result<Vec<u8>, String> {
+    render_tiles_with_density(engine, options, tile_width, rows, coherent, space, None)
+}
+
+fn render_tiles_with_density(
+    engine: &mut Engine,
+    options: &RenderOptions,
+    tile_width: u32,
+    rows: u32,
+    coherent: bool,
+    space: crate::color::ColorSpace,
+    pixel_dims: Option<png::PixelDimensions>,
+) -> Result<Vec<u8>, String> {
     validate_size(options.width, options.height)?;
     let mut padding = backdrop_demand::BackdropDemand::new(engine, options)?;
     // The dependency plan bounds each tile independently. A wider large-page
@@ -2011,12 +2097,14 @@ fn render_tiles(
             .doc
             .as_ref()
             .is_some_and(|doc| crate::fidelity::has_full_frame_vector_backdrop(doc, options));
-    let mut writer = begin_tagged_png(
+    let mut writer = begin_tagged_png_with_depth(
         &mut output,
         options.width,
         options.height,
         space,
         compact_backdrop,
+        png::BitDepth::Eight,
+        pixel_dims,
     )?;
     let mut stats = Stats::default();
     {
@@ -2053,13 +2141,14 @@ fn render_tiles(
     Ok(output)
 }
 
-fn render_tiles_16(
+fn render_tiles_16_with_density(
     engine: &mut Engine,
     options: &RenderOptions,
     tile_width: u32,
     rows: u32,
     coherent: bool,
     space: crate::color::ColorSpace,
+    pixel_dims: Option<png::PixelDimensions>,
 ) -> Result<Vec<u8>, String> {
     validate_size(options.width, options.height)?;
     let mut padding = backdrop_demand::BackdropDemand::new(engine, options)?;
@@ -2076,6 +2165,7 @@ fn render_tiles_16(
         space,
         false,
         png::BitDepth::Sixteen,
+        pixel_dims,
     )?;
     let mut stats = Stats::default();
     {
@@ -3832,5 +3922,159 @@ mod png_depth {
         });
         let png8 = engine.render_region_png_json(&req8.to_string()).unwrap();
         assert_eq!(png8[24], 8);
+    }
+
+    #[test]
+    fn high_dpi_png_export_writes_phys_chunk_matching_figma_density_2769() {
+        let doc = serde_json::json!({
+            "schemaVersion": 19,
+            "id": "phys",
+            "name": "phys",
+            "pages": [{"id": "p", "name": "Page", "background": "#f2f2f2", "children": ["r"]}],
+            "nodes": {
+                "r": {
+                    "id": "r", "kind": "rectangle", "width": 139, "height": 110,
+                    "fills": [{"kind": "solid", "color": "#ff3344"}]
+                }
+            }
+        });
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let read_phys = |bytes: &[u8]| {
+            let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+                .read_info()
+                .unwrap();
+            (
+                reader.info().width,
+                reader.info().height,
+                reader
+                    .info()
+                    .pixel_dims
+                    .map(|d| (d.xppu, d.yppu, d.unit)),
+            )
+        };
+        let req = |engine: &mut crate::Engine, scale: f64, bit_depth: Option<u8>| {
+            let mut value = serde_json::json!({
+                "pageId": "p",
+                "bounds": {"x": 0, "y": 0, "width": 139, "height": 110},
+                "scale": scale
+            });
+            if let Some(depth) = bit_depth {
+                value["bitDepth"] = serde_json::json!(depth);
+            }
+            engine.render_region_png_json(&value.to_string()).unwrap()
+        };
+        assert_eq!(read_phys(&req(&mut engine, 1.0, None)), (139, 110, None));
+        assert_eq!(read_phys(&req(&mut engine, 0.5, None)), (70, 55, None));
+        assert_eq!(
+            read_phys(&req(&mut engine, 2.0, None)),
+            (278, 220, Some((5669, 5669, png::Unit::Meter)))
+        );
+        assert_eq!(
+            read_phys(&req(&mut engine, 3.0, None)),
+            (417, 330, Some((8504, 8504, png::Unit::Meter)))
+        );
+        // 16-bit and managed color PNGs also retain pHYs at 2x.
+        assert_eq!(
+            read_phys(&req(&mut engine, 2.0, Some(16))).2,
+            Some((5669, 5669, png::Unit::Meter))
+        );
+        let mut managed = doc.clone();
+        managed["colorManagement"] = serde_json::json!({
+            "documentSpace": "srgb",
+            "referenceWhiteNits": 203,
+            "peakLuminanceNits": 1000
+        });
+        engine.load_document(&managed.to_string()).unwrap();
+        let managed_2x = req(&mut engine, 2.0, None);
+        assert_eq!(
+            read_phys(&managed_2x).2,
+            Some((5669, 5669, png::Unit::Meter))
+        );
+        let managed_2x_8bit = req(&mut engine, 2.0, Some(8));
+        assert_eq!(
+            read_phys(&managed_2x_8bit).2,
+            Some((5669, 5669, png::Unit::Meter))
+        );
+        // Transparent-edge trimming also preserves pHYs at 2x.
+        engine.load_document(&doc.to_string()).unwrap();
+        let trimmed_2x = engine
+            .render_region_png_json(
+                &serde_json::json!({
+                    "pageId": "p",
+                    "bounds": {"x": -10, "y": -10, "width": 159, "height": 130},
+                    "scale": 2.0,
+                    "trimTransparentPixels": true
+                })
+                .to_string(),
+            )
+            .unwrap();
+        assert_eq!(
+            read_phys(&trimmed_2x),
+            (278, 220, Some((5669, 5669, png::Unit::Meter)))
+        );
+    }
+
+    #[test]
+    fn slice_png_export_honors_visible_and_hidden_page_background_2770() {
+        let make_doc = |background: &str| {
+            serde_json::json!({
+                "schemaVersion": 19,
+                "id": "slice-bg",
+                "name": "slice-bg",
+                "pages": [{"id": "p", "name": "Page", "background": background, "children": ["red", "blue"]}],
+                "nodes": {
+                    "red": {
+                        "id": "red", "kind": "rectangle", "width": 50, "height": 40,
+                        "transform": [1, 0, 0, 1, 20, 20],
+                        "fills": [{"kind": "solid", "color": "#ff0000"}]
+                    },
+                    "blue": {
+                        "id": "blue", "kind": "rectangle", "width": 50, "height": 40,
+                        "transform": [1, 0, 0, 1, 60, 45],
+                        "fills": [{"kind": "solid", "color": "color(srgb 0 0 1 / 0.5)"}]
+                    }
+                }
+            })
+        };
+        let mut engine = crate::Engine::new();
+        engine
+            .load_document(&make_doc("#f2f2f2").to_string())
+            .unwrap();
+        let render = |engine: &mut crate::Engine, include_page_background: bool| {
+            let req = serde_json::json!({
+                "pageId": "p",
+                "bounds": {"x": 0, "y": 0, "width": 139, "height": 110},
+                "scale": 1.0,
+                "includePageBackground": include_page_background
+            });
+            image::load_from_memory(&engine.render_region_png_json(&req.to_string()).unwrap())
+                .unwrap()
+                .into_rgba8()
+        };
+
+        // Visible #F2F2F2 page fill + includePageBackground: corners are RGBA(242,242,242,255) and whole output opaque.
+        let visible = render(&mut engine, true);
+        assert_eq!(visible.dimensions(), (139, 110));
+        assert_eq!(visible.get_pixel(0, 0).0, [242, 242, 242, 255]);
+        assert_eq!(visible.get_pixel(138, 109).0, [242, 242, 242, 255]);
+        assert_eq!(visible.get_pixel(30, 30).0, [255, 0, 0, 255]);
+        assert_eq!(visible.get_pixel(90, 65).0[3], 255);
+        assert!(visible.pixels().all(|px| px[3] == 255));
+
+        // Default (includePageBackground omitted/false) stays transparent.
+        let transparent_default = render(&mut engine, false);
+        assert_eq!(transparent_default.get_pixel(0, 0).0, [0, 0, 0, 0]);
+
+        // Hidden page background (alpha 0) with includePageBackground: true still exports transparent margins.
+        engine
+            .load_document(&make_doc("color(srgb 0.9490196 0.9490196 0.9490196 / 0)").to_string())
+            .unwrap();
+        let hidden = render(&mut engine, true);
+        assert_eq!(hidden.dimensions(), (139, 110));
+        assert_eq!(hidden.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_eq!(hidden.get_pixel(138, 109).0, [0, 0, 0, 0]);
+        assert_eq!(hidden.get_pixel(30, 30).0, [255, 0, 0, 255]);
+        assert!(hidden.get_pixel(90, 65).0[3] > 0 && hidden.get_pixel(90, 65).0[3] < 255);
     }
 }

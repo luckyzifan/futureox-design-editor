@@ -15,11 +15,12 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderResetValue, placeholder }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderResetValue, placeholder }: {
   label: string
   value: number
   onChange: (v: number) => void
   liveDimensionSteps?: boolean
+  disabled?: boolean
   resolveInput?: (text: string, original: number) => { value: number; unitChanged?: boolean; commit?: (value: number) => void } | undefined
   min?: number
   max?: number
@@ -185,9 +186,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const scrubHelp = tr("拖动调整数值；Shift 加速，Option 精细调整")
   const shownUnit = unitDescription ? tr(unitDescription) : undefined
   const field = <label className="number-field">
-    <span className="number-scrub" title={`${shownLabel}: ${scrubHelp}`} tabIndex={0} role="button" aria-label={locale === 'en' ? `Adjust ${shownLabel} by dragging` : `拖动调整 ${shownLabel}`} aria-description={shownUnit ? `${scrubHelp}${locale === 'en' ? '; ' : '；'}${shownUnit}` : undefined}
+    <span className="number-scrub" title={`${shownLabel}: ${scrubHelp}`} tabIndex={disabled ? -1 : 0} role="button" aria-disabled={disabled || undefined} aria-label={locale === 'en' ? `Adjust ${shownLabel} by dragging` : `拖动调整 ${shownLabel}`} aria-description={shownUnit ? `${scrubHelp}${locale === 'en' ? '; ' : '；'}${shownUnit}` : undefined}
       onPointerDown={event => {
-        if (event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return
+        if (disabled || event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return
         event.preventDefault(); event.stopPropagation(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId)
         scrub.current = { pointer: event.pointerId, x: event.clientX, base: original.current, session: editor?.sessionGeneration }
         editor?.begin(`调整 ${historyLabel}`)
@@ -202,7 +203,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       }} onPointerCancel={() => stopScrub(true)} onLostPointerCapture={() => stopScrub(true)}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
-    <input ref={input} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={shown(value)}
+    <input ref={input} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={shown(value)}
       onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
       onChange={(e) => { startDraft(); draftRevision.current++; diagnostic.start(); draft.current = e.currentTarget.value; dirty.current = true; setValidity(''); changed() }}
       onCompositionStart={() => { startDraft(); draftRevision.current++; diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
@@ -240,9 +241,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   </label>
   if (!sliderLabel) return field
   return <div className="number-field-with-slider">
-    <input type="range" aria-label={tr(sliderLabel)} min={min} max={max} step={sliderStep} value={value}
+    <input type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={min} max={max} step={sliderStep} value={value}
       onPointerDown={event => {
-        if (event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
+        if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
         event.stopPropagation()
         scrub.current = { pointer: event.pointerId, x: event.clientX, base: value, session: editor?.sessionGeneration }
         editor?.begin(`调整 ${historyLabel}`)

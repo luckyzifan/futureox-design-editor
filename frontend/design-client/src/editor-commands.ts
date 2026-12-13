@@ -19,6 +19,7 @@ import { requestSketchGridDialog, sketchLayoutShown } from './sketch-canvas-grid
 import { detach, pushInstanceChanges, resetInstance } from './components'
 import { requestRotateCopies } from './sketch-rotate-copies'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
+import { readPngDensityScaleFromDataUrl } from './image-import'
 import { convertSelectionToHotspot, removePrototypeLinks, setSketchNavigation, sketchWireSources, setPrototypeStart } from './sketch-prototype-actions'
 import { fitSelectionToPixelBounds, roundSelectionToPixels } from './sketch-pixel-alignment'
 import type { Editor } from './engine'
@@ -704,8 +705,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const image = new Image(); image.src = content.image; await image.decode()
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           if (image.naturalWidth * image.naturalHeight > 16_777_216) throw new Error('剪贴板图片像素过大')
-          const scale = mime === 'png' && content.pngScale === 2 ? 2 : 1
-          const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, image.naturalWidth / scale, image.naturalHeight / scale)
+          const density = mime === 'png' && content.pngScale === undefined ? readPngDensityScaleFromDataUrl(content.image) : null
+          const scaleX = mime === 'png' && content.pngScale === 2 ? 2 : (density?.x ?? 1)
+          const scaleY = mime === 'png' && content.pngScale === 2 ? 2 : (density?.y ?? 1)
+          const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, Math.max(1, image.naturalWidth / scaleX), Math.max(1, image.naturalHeight / scaleY))
           n.fills = [{ ...paint(), kind:'image', image:content.image, fit:'cover' }]
           doc.nodes[n.id] = n; doc.pages[0].children.push(n.id); normalized = packet(doc)
         } else if (content.text) {

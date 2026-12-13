@@ -773,6 +773,29 @@ fn effective_blend<'a>(node: &'a Node, paint: &'a Paint) -> &'a str {
     }
 }
 
+/// ISO 32000-1 Table 136/137 standard PDF blend mode names (PascalCase).
+fn pdf_blend_mode(blend: &str) -> &'static str {
+    match blend {
+        "normal" | "pass-through" => "Normal",
+        "multiply" => "Multiply",
+        "screen" => "Screen",
+        "overlay" => "Overlay",
+        "darken" => "Darken",
+        "lighten" => "Lighten",
+        "color-dodge" => "ColorDodge",
+        "color-burn" => "ColorBurn",
+        "hard-light" => "HardLight",
+        "soft-light" => "SoftLight",
+        "difference" => "Difference",
+        "exclusion" => "Exclusion",
+        "hue" => "Hue",
+        "saturation" => "Saturation",
+        "color" => "Color",
+        "luminosity" => "Luminosity",
+        _ => "Normal",
+    }
+}
+
 /// Fills with a paint. `ops` emits the path construction operators inside the
 /// caller's current coordinate system; the paint decides between direct color,
 /// a clipped shading, or a clipped image XObject.
@@ -1476,22 +1499,19 @@ impl Pdf {
     /// Empty when the state is the default (opaque normal), so ordinary
     /// opaque content never allocates an ExtGState object.
     fn gstate(&mut self, alpha: f64, blend: &str) -> Result<String, String> {
-        if alpha == 1. && blend == "normal" {
+        let mode = pdf_blend_mode(blend);
+        if alpha == 1. && mode == "Normal" {
             return Ok(String::new());
         }
-        let key = (alpha.to_bits(), blend.to_owned());
+        let key = (alpha.to_bits(), mode.to_owned());
         if let Some(name) = self.gstates.get(&key) {
             return Ok(name.clone());
         }
         let name = format!("/GS{}", self.gstate_list.len());
-        // Kernel blend identifiers pass through verbatim in lower case; PDF
-        // spells its standard modes capitalized, so strict viewers read an
-        // unknown name as Normal instead of rejecting the file.
         let body = format!(
-            "<< /Type /ExtGState /ca {} /CA {} /BM /{} >>",
+            "<< /Type /ExtGState /ca {} /CA {} /BM /{mode} >>",
             num(alpha)?,
             num(alpha)?,
-            blend
         );
         let number = self.add_object(body.into_bytes());
         self.gstates.insert(key, name.clone());
@@ -2942,5 +2962,56 @@ mod tests {
                 "expected shading object for {interpolation}"
             );
         }
+    }
+
+    #[test]
+    fn extgstate_emits_iso_pascal_case_blend_modes_never_lowercase_normal_2771() {
+        let doc = document(
+            json!({
+                "opaque": {
+                    "id": "opaque", "kind": "rectangle", "width": 60., "height": 50.,
+                    "transform": [1., 0., 0., 1., 10., 10.],
+                    "fills": [{"kind": "solid", "color": "#ff0000"}]
+                },
+                "translucent": {
+                    "id": "translucent", "kind": "rectangle", "width": 60., "height": 50.,
+                    "transform": [1., 0., 0., 1., 40., 30.],
+                    "opacity": 0.55,
+                    "blend": "normal",
+                    "fills": [{"kind": "solid", "color": "#0000ff"}]
+                },
+                "multiplied": {
+                    "id": "multiplied", "kind": "rectangle", "width": 20., "height": 20.,
+                    "transform": [1., 0., 0., 1., 10., 70.],
+                    "blend": "multiply",
+                    "fills": [{"kind": "solid", "color": "#00aa00"}]
+                },
+                "hardlight": {
+                    "id": "hardlight", "kind": "rectangle", "width": 20., "height": 20.,
+                    "transform": [1., 0., 0., 1., 35., 70.],
+                    "blend": "hard-light",
+                    "fills": [{"kind": "solid", "color": "#aa00aa", "opacity": 0.8}]
+                },
+                "colordodge": {
+                    "id": "colordodge", "kind": "rectangle", "width": 20., "height": 20.,
+                    "transform": [1., 0., 0., 1., 60., 70.],
+                    "blend": "color-dodge",
+                    "fills": [{"kind": "solid", "color": "#00aaaa"}]
+                }
+            }),
+            &["opaque", "translucent", "multiplied", "hardlight", "colordodge"],
+        );
+        let pdf = encode_pdf_vector(&doc, "p", 139., 110., None).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/MediaBox [0 0 139 110]"), "{text}");
+        assert!(text.contains("/ca 0.55 /CA 0.55 /BM /Normal"), "{text}");
+        assert!(text.contains("/BM /Multiply"), "{text}");
+        assert!(text.contains("/BM /HardLight"), "{text}");
+        assert!(text.contains("/BM /ColorDodge"), "{text}");
+        assert!(!text.contains("/BM /normal"), "must never emit lowercase /BM /normal");
+        assert!(!text.contains("/BM /multiply"), "must never emit lowercase /BM /multiply");
+        assert!(!text.contains("/BM /hard-light"), "must never emit kebab-case /BM /hard-light");
+        assert!(!text.contains("/BM /color-dodge"), "must never emit kebab-case /BM /color-dodge");
     }
 }

@@ -10,7 +10,7 @@ import { useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { immutableDocument } from './immutable-document'
 import type { DesignDocument } from './model'
-import { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
+import { figmaSliceIncludesPageBackground, pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
 import { translateProperty } from './property-interface-messages'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
@@ -84,10 +84,15 @@ export function exportRequestKey(input: {
   })
 }
 
-function selectionExportTarget(doc: DesignDocument, selection: readonly string[]): ExportTarget {
-  return selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice'
-    ? sliceExportTarget(doc, selection[0])
-    : { kind: 'selection', nodeIds: [...selection] }
+function selectionExportTarget(doc: DesignDocument, selection: readonly string[], figmaMode = false): ExportTarget {
+  if (selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice') {
+    const slice = sliceExportTarget(doc, selection[0])
+    if (slice.kind === 'slice' && figmaSliceIncludesPageBackground(doc, doc.nodes[selection[0]], figmaMode)) {
+      return { ...slice, includePageBackground: true }
+    }
+    return slice
+  }
+  return { kind: 'selection', nodeIds: [...selection] }
 }
 
 function snapshotExportDocument(doc: DesignDocument): DesignDocument {
@@ -205,7 +210,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         kind === 'page'
           ? { kind }
           : kind === 'selection'
-            ? selectionExportTarget(s.doc, s.selection)
+            ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma')
             : {
                 kind,
                 bounds: {
@@ -356,7 +361,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         kind === 'page'
           ? { kind, padding: Number(padding) }
           : kind === 'selection'
-            ? selectionExportTarget(document, selection)
+            ? selectionExportTarget(document, selection, uiMode === 'figma')
             : {
                 kind,
                 bounds: {
@@ -606,7 +611,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const pad = Number(padding)
       return { kind: 'page', padding: Number.isFinite(pad) ? pad : 0 }
     }
-    if (kind === 'selection') return s.selection.length ? selectionExportTarget(s.doc, s.selection) : null
+    if (kind === 'selection') return s.selection.length ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma') : null
     const bounds = { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) }
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0) return null
     return { kind: 'slice', bounds }

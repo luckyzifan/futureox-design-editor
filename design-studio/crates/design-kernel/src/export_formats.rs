@@ -41,10 +41,13 @@ pub fn transcode_with_quality(
         }
         let (width, height, rgba) = png_straight_rgba8(png, "Clipboard PNG")?;
         let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = png::ColorType::Rgba;
+        info.bit_depth = png::BitDepth::Eight;
+        info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
+        info.pixel_dims = crate::export::png_pixel_dims(scale);
+        let encoder = png::Encoder::with_info(&mut bytes, info)
+            .map_err(|error| error.to_string())?;
         encoder.write_header().and_then(|mut writer| writer.write_image_data(&rgba))
             .map_err(|error| error.to_string())?;
         return Ok(bytes);
