@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
@@ -122,7 +122,8 @@ const nativeCargoEnv = (() => {
   }
   return env
 })()
-// Run frontend typecheck + Vite bundle in parallel with native Cargo builds.
+// Run frontend typecheck + Vite bundle, the host entry bundling, and native
+// Cargo builds in parallel.
 await Promise.all([
   (async () => {
     await runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
@@ -148,6 +149,10 @@ await Promise.all([
       )
     })
   })(),
+  // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
+  // Packaging stages these over the raw entry copies; worker entries and
+  // runtime-read data files keep their standalone src layout.
+  runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
   runBuildCommandAsync(
     'cargo',
     [
@@ -287,6 +292,7 @@ await writeFile(
       nativeFeatures,
       renderExperiments: experiments,
       sources: inputs,
+      hostBundles: await hostBundleHashes(output),
     },
     null,
     2,

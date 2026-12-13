@@ -111,6 +111,15 @@ test('desktop preflight requires a current manifest, both renderer entries and n
       await assert.rejects(check(), /non-empty regular file/)
       await writeFile(file, contents)
     }
+    for (const name of ['main.mjs', 'preload.cjs']) {
+      const file = path.join(output, name)
+      const bytes = await readFile(file)
+      const changed = Buffer.from(bytes)
+      changed[0] ^= 1
+      await writeFile(file, changed)
+      await assert.rejects(check(), /host bundle/i)
+      await writeFile(file, bytes)
+    }
     const receipt = path.join(output, 'build-manifest.json')
     for (const [field, value] of Object.entries({ format: 2, arch: 'wrong', platform: 'wrong', profile: 'invalid' })) {
       await writeFile(receipt, JSON.stringify({ ...manifest, [field]: value }))

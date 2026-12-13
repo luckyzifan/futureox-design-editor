@@ -3,7 +3,7 @@ import { assertPackagedFfmpeg } from './ffmpeg-bundle.mjs'
 import { verifyMcp } from './mcp-bundle.mjs'
 import { verifyPackagedMcpTransport } from '../test/runtime/packaged-mcp-transport.mjs'
 import { verifyWasmIdentity } from './wasm-identity.mjs'
-import { buildInputs, targetCrtContract } from './build-inputs.mjs'
+import { BUNDLED_HOST_ENTRIES, buildInputs, hostBundleHashes, targetCrtContract } from './build-inputs.mjs'
 import { documentChildEnvironment } from '../src/document-capacity.mjs'
 import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
 import { auditReleasePackageProblems, buildComponentInventory } from './release-component-inventory.mjs'
@@ -104,6 +104,7 @@ try {
     'Build inputs changed; rebuild before packaging',
   )
   manifest.build = build
+  assert.deepEqual(await hostBundleHashes(path.join(desktop, 'dist')), build.hostBundles, 'Desktop host bundle hash mismatch')
   if (local) assert.equal(build.profile, 'release', 'The desktop package must use a release Rust sidecar')
   if (peImportsOnly) {
     assert.ok(staticMsvc, '--pe-imports-only requires a Windows build with the static MSVC CRT contract')
@@ -132,6 +133,8 @@ try {
   }
   asar.extractAll(archive, temporary)
   assertCleanRendererStaging(temporary)
+  // The packaged entry/preload are the bundled build artifacts, not the raw
+  // source copies; their provenance is the source-hashed build manifest.
   for (const [source, packaged, filter] of [
     [path.join(desktop, 'assets'), path.join(temporary, 'assets')],
     [path.join(desktop, 'src'), path.join(temporary, 'src'), packageSourceFilter(path.join(desktop, 'src'))],
@@ -144,7 +147,8 @@ try {
       'Packaged file inventory must match build inputs',
     )
     for (const name of names) {
-      const expected = sha(await readFile(path.join(source, name)))
+      const expected = source === path.join(desktop, 'src') && BUNDLED_HOST_ENTRIES.includes(name)
+        ? build.hostBundles[name] : sha(await readFile(path.join(source, name)))
       assert.equal(
         sha(await readFile(path.join(packaged, name))),
         expected,

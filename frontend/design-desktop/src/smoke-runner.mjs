@@ -24,6 +24,8 @@ export async function runDesktopSmoke({ app, window, backend, smokeProtocolFailu
     }
     const frame = surface();
     return { url: location.href, bridge: window.coreDesktop?.version,
+      crossOriginIsolated: globalThis.crossOriginIsolated,
+      sharedCancellation: typeof SharedArrayBuffer === 'function' && typeof Atomics.waitAsync === 'function',
       node: typeof window.require, process: typeof window.process,
       ready: ready(), home: home(), homeAlerts: homeAlerts(), requestedNewDesign, presentationReady: !!frame,
       text: document.body.innerText.slice(0, 1000), canvas: document.querySelectorAll('canvas').length,
@@ -41,6 +43,8 @@ export async function runDesktopSmoke({ app, window, backend, smokeProtocolFailu
   report.backendProtocol = health.protocolVersion
   if (
     report.bridge !== 1 ||
+    !report.crossOriginIsolated ||
+    !report.sharedCancellation ||
     report.node !== 'undefined' ||
     report.process !== 'undefined' ||
     smokeProtocolFailures !== 0 ||

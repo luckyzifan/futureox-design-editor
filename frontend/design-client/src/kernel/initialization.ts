@@ -81,7 +81,17 @@ export async function readKernelAsset(
   if (Number(response.headers.get('Content-Length')) > limit)
     throw new Error('内核资源超过大小限制')
   if (!response.body) throw new Error('内核资源内容为空')
-  const reader = response.body.getReader()
+  return readBoundedBody(response.body, limit, signal)
+}
+
+/** Bounded accumulation of one response branch; the byte limit is enforced on
+ * actual streamed chunks, never on the Content-Length claim alone. */
+async function readBoundedBody(
+  body: ReadableStream<Uint8Array>,
+  limit: number,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const reader = body.getReader()
   const chunks: Uint8Array[] = []
   let length = 0
   try {
@@ -103,4 +113,50 @@ export async function readKernelAsset(
   let offset = 0
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
   return bytes
+}
+
+/** Compile while the response arrives and certify those exact bytes. If the
+ * streaming compiler rejects them or the server uses a generic MIME, the
+ * buffered compiler receives the same admitted body. */
+export async function compileKernelAssetStreaming(
+  path: '/kernel/design_kernel_bg.wasm',
+  limit: number,
+  signal: AbortSignal,
+  sha256: (bytes: Uint8Array) => Promise<string | undefined>,
+): Promise<{ module: WebAssembly.Module; wasmSha256: string | undefined } | undefined> {
+  if (typeof WebAssembly.compileStreaming !== 'function' || typeof TransformStream !== 'function') return undefined
+  const response = await fetch(kernelAssetPath(path), { signal, mode: 'same-origin', redirect: 'error' })
+  if (!response.ok) throw new Error(`无法载入内核资源：HTTP ${response.status}`)
+  if (Number(response.headers.get('Content-Length')) > limit)
+    throw new Error('内核资源超过大小限制')
+  if (!response.body) throw new Error('内核资源内容为空')
+  let identityBody: ReadableStream<Uint8Array> = response.body
+  let streamed: Promise<WebAssembly.Module | undefined> = Promise.resolve(undefined)
+  const mime = (response.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase()
+  if (mime === 'application/wasm' && typeof response.body.tee === 'function') {
+    let length = 0
+    // Enforce the same byte limit before either tee branch can read a chunk.
+    const bounded = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        length += chunk.byteLength
+        if (length > limit) throw new Error('内核资源超过大小限制')
+        controller.enqueue(chunk)
+      },
+    }))
+    const [compileBody, bytesBody] = bounded.tee()
+    identityBody = bytesBody
+    streamed = Promise.resolve().then(() => WebAssembly.compileStreaming(
+      new Response(compileBody, { headers: { 'Content-Type': 'application/wasm' } }),
+    )).catch(() => {
+      void compileBody.cancel().catch(() => {})
+      return undefined
+    })
+  }
+  const bytes = await readBoundedBody(identityBody, limit, signal)
+  const compilation = streamed.then(module => {
+    if (signal.aborted) throw new Error('内核资源读取已取消')
+    return module ?? WebAssembly.compile(bytes.buffer as ArrayBuffer)
+  })
+  const [module, wasmSha256] = await Promise.all([compilation, sha256(bytes)])
+  return { module, wasmSha256 }
 }

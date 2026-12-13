@@ -421,7 +421,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     const deadline = Date.now() + 2000
     while (!state.quitCalls && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve))
     delete globalThis[key]
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }
   state.waitFor = async (predicate) => {
     const deadline = Date.now() + 2000
@@ -1815,13 +1815,17 @@ async function savedWorkspace(state) {
   return JSON.parse(await readFile(path.join(state.root, 'workspace-selection-v1.json'), 'utf8'))
 }
 
-test('workspace startup explicitly chooses original default, probes both SQLite stores, and preserves default backend paths', async () => {
+test('workspace startup explicitly chooses original default, proves both SQLite stores on the persistent backend, and preserves default backend paths', async () => {
   const state = await host()
   try {
     assert.equal(state.startupPrompts[0].title, '选择本地工作区')
     assert.ok(state.startupRequests.some(r => r.method === 'workspace.list'))
     assert.ok(state.startupRequests.some(r => r.method === 'catalog.list'))
-    assert.equal(state.startupStopCalls, 1)
+    // Cold start spawns exactly one backend: no throwaway probe sidecar is
+    // created or stopped before the persistent one.
+    assert.equal(state.startupStopCalls, 0)
+    assert.equal(state.backends.length, 1)
+    assert.equal(state.backends[0].startupTimeoutMs, 150_000)
     assert.equal(state.backends.at(-1).workspaceDb, path.join(state.root, 'workspace-v1.sqlite3'))
     assert.equal(state.backends.at(-1).catalogDb, path.join(state.root, 'catalog-v1.sqlite3'))
     assert.equal((await state.invoke('workspace-root-status')).isDefault, true)
@@ -2596,6 +2600,10 @@ test('design-app protocol serves all Home startup, manifest, branding, kernel, f
       assert.equal(response.headers.get('Content-Type'), mime, url)
       assert.equal(response.headers.get('Cache-Control'), cacheControl, url)
       assert.ok(response.headers.get('Content-Security-Policy')?.includes("default-src 'none'"))
+      // Cross-origin isolation activates SharedArrayBuffer + Atomics.waitAsync
+      // fast cancellation for every design-app document and asset.
+      assert.equal(response.headers.get('Cross-Origin-Opener-Policy'), 'same-origin', url)
+      assert.equal(response.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp', url)
     }
     const missing = await state.protocol(new Request('design-app://app/kernel/nonexistent.wasm'))
     assert.equal(missing.status, 404)

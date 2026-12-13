@@ -39,6 +39,7 @@ import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-li
 import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
+import module from 'node:module'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -101,6 +102,12 @@ import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createLocalCursorChat, validCursorChatText } from './local-cursor-chat.mjs'
+
+// V8 compile cache for the host module graph. Warm launches reuse compiled
+// bytecode instead of re-parsing every host module. Best-effort by design: an
+// unavailable or read-only cache directory is an optimization miss, never a
+// startup failure or a policy decision.
+try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
@@ -364,24 +371,46 @@ let backend
 let backendEpoch = 0
 const sqliteCodec = createWorkspaceSqliteCodec()
 let pendingWorkspaceRoot
+async function checkWorkspaceBackend(candidate, signal) {
+  const cancelled = () => Object.assign(new Error('Workspace check cancelled'), { code: 'WORKSPACE_PROBE_CANCELLED' })
+  if (signal?.aborted) throw cancelled()
+  const cancel = () => candidate.fail(cancelled())
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    const health = await candidate.request('health')
+    if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
+      throw new Error('Backend protocol mismatch')
+    await candidate.request('workspace.list', {})
+    await candidate.request('catalog.list', {})
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+async function stopCandidate(candidate) {
+  if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
+}
+async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
+  let pluginStorageDb
+  try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
+  catch {
+    try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
+    catch { console.warn('Local plugin storage profile is unavailable') }
+  }
+  backendEpoch += 1
+  const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, startupTimeoutMs: 150_000 })
+  sidecar.on?.('unavailable', () => { backendEpoch += 1 })
+  return sidecar
+}
 const workspaceRoots = new WorkspaceRoots({
   profileRoot: app.getPath('userData'), dialog, getWindow: () => window, locale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
+  // A workspace switch probes the candidate while the current session stays open.
   probe: async ({ recoveryDir, catalogDb, workspaceDb }, signal) => {
     const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec, startupTimeoutMs: signal ? 150_000 : 0 })
-    // This process belongs exclusively to the probe. Never interrupt the
-    // running editor backend or automatically retry an in-flight mutation.
-    const cancel = () => candidate.fail(Object.assign(new Error('Workspace check cancelled'), { code: 'WORKSPACE_PROBE_CANCELLED' }))
-    signal?.addEventListener('abort', cancel, { once: true })
     try {
-      const health = await candidate.request('health')
-      if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1) throw new Error('Backend protocol mismatch')
-      // Health alone succeeds when either SQLite store failed to open.
-      await candidate.request('workspace.list', {})
-      await candidate.request('catalog.list', {})
+      await checkWorkspaceBackend(candidate, signal)
     } finally {
-      signal?.removeEventListener('abort', cancel)
-      if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
+      await stopCandidate(candidate)
     }
   },
 })
@@ -2596,12 +2625,24 @@ else {
           setCloudPresentationLocale(savedLocale)
         }
       } catch { /* A missing preference file keeps the default locale. */ }
+      let verifiedBackend
       if (peerWindowId === undefined) {
         if (!smoke && !guiTest && !renderCheck && typeof app.setAsDefaultProtocolClient === 'function') {
           try { app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME) } catch { /* OS registration is best-effort in unpackaged dev runs. */ }
         }
-        const selected = await workspaceRoots.startup({ isolated: !!desktopProfile || !!renderCheck })
+        const selected = await workspaceRoots.startup({
+          isolated: !!desktopProfile || !!renderCheck,
+          openStores: async (config, signal) => {
+            const candidate = await createSessionBackend(config)
+            try { await checkWorkspaceBackend(candidate, signal) }
+            catch (error) { await stopCandidate(candidate); throw error }
+            verifiedBackend = candidate
+            return async () => { verifiedBackend = undefined; await stopCandidate(candidate) }
+          },
+        })
         if (!selected) { shutdownComplete = true; app.quit(); return }
+        // Own the accepted sidecar before later startup steps can fail.
+        backend = verifiedBackend
         workspaceRoot = selected.storagePath
         sweepOrphanedLocalWindowProfiles(workspaceRoot)
       } else {
@@ -2610,22 +2651,12 @@ else {
         await workspaceRoots.attachPeer(workspaceRoot)
         workspaceRoot = workspaceRoots.current.storagePath
       }
-      const { recoveryDir, catalogDb, workspaceDb } = workspaceRoots.config(workspaceRoots.current)
+      const config = workspaceRoots.config(workspaceRoots.current)
+      const { recoveryDir, workspaceDb } = config
       workspaceCacheScope = createHash('sha256').update(workspaceDb).digest('hex')
       await mkdir(recoveryDir, { recursive: true, mode: 0o700 })
-      let pluginStorageDb
-      try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
-      catch {
-        try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
-        catch { console.warn('Local plugin storage profile is unavailable') }
-      }
-      backendEpoch += 1
-      backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, startupTimeoutMs: 150_000 })
-      backend.on?.('unavailable', () => { backendEpoch += 1 })
-      const backendCheck = backend.request('health').then(health => {
-        if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
-          throw new Error('Backend protocol mismatch')
-      }).then(() => null, error => error)
+      backend ??= await createSessionBackend(config)
+      const backendCheck = verifiedBackend ? null : checkWorkspaceBackend(backend).then(() => null, error => error)
       hostReady = true
       const constrainWindow = () => constrainEditorWindow(window)
       screen.on('display-removed', constrainWindow)
@@ -2637,7 +2668,9 @@ else {
       screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
       if (pendingFiles.length) sendCommand('openPending')
-      if (!quitRequested) void pluginHost.loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
+      let pluginLoadPromise
+      if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
+      activePluginLoadPromise = pluginLoadPromise
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
         void ensureLinuxFdMimeRegistered().catch(() => {})
       }
@@ -2649,7 +2682,11 @@ else {
           title: desktopText[interfaceLocale].backendUnavailableTitle,
           message:
             desktopText[interfaceLocale].backendUnavailableMessage,
-          detail: desktopText[interfaceLocale].backendUnavailableDetail,
+          // A store-open failure carries a canonical workspace/catalog code;
+          // surface its bounded user message instead of the generic hint.
+          detail: typeof startupError?.code === 'string' && /^(?:WORKSPACE_|CATALOG_)/.test(startupError.code)
+            ? resultError(startupError).message
+            : desktopText[interfaceLocale].backendUnavailableDetail,
         })
       if (smoke) await runSmoke()
     })
@@ -2663,9 +2700,11 @@ else {
     })
 }
 
+let activePluginLoadPromise
 async function shutdown() {
   if (!shutdownPromise)
     shutdownPromise = (async () => {
+      await activePluginLoadPromise
       pluginHost.closeWatcher()
       petHost?.dispose()
       powerHost?.dispose()

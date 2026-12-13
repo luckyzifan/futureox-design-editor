@@ -1,9 +1,15 @@
 // Trusted startup policy, never authored metadata or a renderer/MCP parameter.
 import { totalmem, freemem } from 'node:os'
 import { readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 const MIB = 1024 * 1024
 const WASM_ADDRESS_BYTES = 4 * 1024 * MIB
+/** Pure macOS vm_stat accounting (free + inactive pages), matching the client
+ * and Rust parsers: capacity.rs deliberately excludes the speculative and
+ * purgeable counters, and compressed pages are already outside both counted
+ * queues. Shared by the async startup sampler and the cross-implementation
+ * negative-control tests. */
 export function macosAvailableMemoryBytes(text) {
   const size=/page size of ([0-9]+) bytes/.exec(text.split('\n')[0])?.[1]
   if(!size)return undefined
@@ -33,11 +39,26 @@ export function selectDocumentMemoryBytes({ total, available, constrained = 0, c
     throw new TypeError('CORE_DOCUMENT_MEMORY_BYTES exceeds the detected startup memory allowance')
   return value
 }
-function availableMemory() {
-  if(process.platform==='darwin'){
-    // Node's free-memory reading omits reclaimable inactive queues on macOS.
-    // Match native startup accounting, once, using a fixed OS executable.
-    try{const available=macosAvailableMemoryBytes(execFileSync('/usr/bin/vm_stat',[],{encoding:'utf8',env:{LC_ALL:'C'},timeout:1000,maxBuffer:16*1024}));if(available)return available}catch{}
+const execFileAsync = promisify(execFile)
+// Fixed OS utility only: no shell, no PATH resolution, bounded output (16 KiB)
+// and lifetime (1 s), matching the former synchronous spawn's bounds.
+const runVmStat = async () => (await execFileAsync('/usr/bin/vm_stat', [], {
+  encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: 1000, maxBuffer: 16 * 1024, windowsHide: true,
+})).stdout
+/** Async macOS sample. An unavailable utility, timeout, or invalid output
+ * yields undefined so the in-process fallback chain decides the allowance;
+ * the event loop is never blocked while the child runs. */
+export async function sampleMacosAvailableMemory(run = runVmStat) {
+  try { return macosAvailableMemoryBytes(await run()) } catch { return undefined }
+}
+async function availableMemory() {
+  if (process.platform === 'darwin') {
+    // Keep the original free+inactive accounting (parity with capacity.rs and
+    // the client parser) without the synchronous execFileSync startup stall:
+    // vm_stat runs asynchronously while Electron startup proceeds, and the
+    // top-level await below pins the result before any importer evaluates.
+    const available = await sampleMacosAvailableMemory()
+    if (available) return available
   }
   const reported = typeof process.availableMemory === 'function' ? process.availableMemory() : 0
   if (Number.isSafeInteger(reported) && reported > 0) return reported
@@ -47,13 +68,16 @@ function availableMemory() {
   return freemem()
 }
 // Sample once. Free-memory fluctuation must not change a document's accepted
-// capacity halfway through an atomic edit/save/reopen operation.
+// capacity halfway through an atomic edit/save/reopen operation. The top-level
+// await finalizes the pinned sample before importers (sidecar wire limits,
+// security bounds, host launch policy) evaluate; children inherit the exact
+// bytes and never resample.
 const inherited = process.env.CORE_DOCUMENT_MEMORY_INHERITED === '1'
 const inheritedBytes = Number(process.env.CORE_DOCUMENT_MEMORY_BYTES)
 if (inherited && (!Number.isSafeInteger(inheritedBytes) || inheritedBytes < MIB || inheritedBytes > WASM_ADDRESS_BYTES)) throw new TypeError('Invalid inherited document memory policy')
 export const STARTUP_MEMORY = Object.freeze(inherited ? {} : {
   total: totalmem(),
-  available: availableMemory(),
+  available: await availableMemory(),
   constrained: typeof process.constrainedMemory === 'function' ? process.constrainedMemory() : 0,
 })
 export const DOCUMENT_MEMORY_BYTES = inherited ? inheritedBytes : selectDocumentMemoryBytes({

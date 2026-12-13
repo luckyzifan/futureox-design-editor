@@ -1,9 +1,9 @@
 import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
-import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES } from './build-inputs.mjs'
 import { installSidecarLink } from './install-sidecar.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
-import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises'
+import { cp, mkdir, rm, readFile, writeFile, copyFile } from 'node:fs/promises'
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -25,9 +25,9 @@ const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` 
 const bundleIdBase = process.platform === 'win32' ? PRODUCT_ID : 'com.futureox.desgin'
 const bundleId = local ? bundleIdBase + '.local' : exact ? bundleIdBase + '.exact' : preview ? bundleIdBase + '.preview' : bundleIdBase
 // Fail before touching the staging directory or prior package.
-const buildManifest = await assertCurrentDesktopBuild(root)
-if (process.platform === 'win32' && buildManifest.crt !== undefined && buildManifest.crt !== 'static-msvc') {
-  throw new Error(`Windows desktop packaging requires static MSVC CRT (found crt=${String(buildManifest.crt)})`)
+const build = await assertCurrentDesktopBuild(root)
+if (process.platform === 'win32' && build.crt !== undefined && build.crt !== 'static-msvc') {
+  throw new Error(`Windows desktop packaging requires static MSVC CRT (found crt=${String(build.crt)})`)
 }
 if (!existsSync(path.join(root, 'third-party-notices/cargo')))
   throw new Error('Missing cargo third-party-notices directory for desktop packaging')
@@ -36,6 +36,15 @@ await rm(staging, { recursive: true, force: true })
 await mkdir(staging, { recursive: true })
 await cp(path.join(root, 'assets'), path.join(staging, 'assets'), { recursive: true })
 await cp(path.join(root, 'src'), path.join(staging, 'src'), { recursive: true, filter: packageSourceFilter(path.join(root, 'src')) })
+// Replace the raw entry copies with the bundled single-file startup artifacts
+// from the verified build. Worker entries, auxiliary preloads and runtime-read
+// data files keep their raw src layout beside the bundle, so every
+// import.meta.url-relative reference resolves exactly as in development.
+for (const name of BUNDLED_HOST_ENTRIES) {
+  const staged = path.join(staging, 'src', name)
+  await copyFile(path.join(root, 'dist', name), staged)
+  if (hashReadonlyFile(staged).sha256 !== build.hostBundles[name]) throw new Error(`Staged host bundle hash mismatch: ${name}`)
+}
 if (existsSync(path.join(root, 'dist/renderer/fidelity'))) throw new Error('Reference fixtures found in renderer output; rebuild before packaging')
 for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-shadow-verify.html']) {
   if (existsSync(path.join(root, 'dist/renderer', name))) throw new Error(`Verification page ${name} found in renderer output; rebuild before packaging`)
@@ -168,8 +177,8 @@ const outputs = await packager({
   prune: false,
   extraResource: [mcp, path.join(root, 'dist/sidecar'), path.join(root, 'dist/bin'), path.join(root, 'dist/fonts'), path.join(root, 'dist/futureox-noise-luts.v1.bin'), path.join(root, 'third-party-notices'), projectLicense],
 })
-const multiCallPackaged = Array.isArray(buildManifest.nativeFeatures) &&
-  buildManifest.nativeFeatures.includes('futureox-design-desktop-backend/multi-call')
+const multiCallPackaged = Array.isArray(build.nativeFeatures) &&
+  build.nativeFeatures.includes('futureox-design-desktop-backend/multi-call')
 const exeSuffix = process.platform === 'win32' ? '.exe' : ''
 for (const output of outputs) {
   if (multiCallPackaged) {

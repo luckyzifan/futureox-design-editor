@@ -28,6 +28,55 @@ test('first startup without a saved selection still asks; cancellation opens no 
   assert.deepEqual(f.prompts[0].buttons, ['选择本地目录…', '打开原默认工作区', '退出'])
 })
 
+test('startup retries a rejected SQLite root before publishing or saving the choice', async t => {
+  const f = await fixture(t)
+  const observations = []
+  f.choices.push(0, 0, 0)
+  f.selected.push(f.first, f.second)
+  const openStores = async ({ workspaceDb }) => {
+    observations.push(workspaceDb)
+    assert.equal(f.roots.current, undefined)
+    await assert.rejects(readFile(f.roots.selectionFile), { code: 'ENOENT' })
+    if (workspaceDb.startsWith(f.first + path.sep)) throw Object.assign(new Error(), { code: 'WORKSPACE_FUTURE_SCHEMA' })
+  }
+  const root = await f.roots.startup({ openStores })
+  assert.equal(root.rootPath, f.second)
+  assert.equal(observations.length, 2)
+  assert.deepEqual(f.prompts.map(prompt => prompt.type), ['question', 'error', 'question'])
+  assert.equal(JSON.parse(await readFile(f.roots.selectionFile, 'utf8')).rootPath, f.second)
+})
+
+test('failed store-open on resume offers the picker and keeps the saved selection on cancellation', async t => {
+  const f = await fixture(t)
+  await f.roots.initialize()
+  const selected = await f.roots.prepare(f.first)
+  await f.roots.persist(selected)
+  const before = await readFile(f.roots.selectionFile)
+  f.choices.push(3)
+  const root = await f.roots.startup({ openStores: async () => { throw new Error('SQLite open failed') } })
+  assert.equal(root, undefined)
+  assert.equal(f.roots.current, undefined)
+  assert.equal(f.prompts.length, 1)
+  assert.match(f.prompts[0].detail, /无法打开/)
+  assert.deepEqual(await readFile(f.roots.selectionFile), before)
+})
+
+test('startup releases an opened candidate if its directory changes before adoption', async t => {
+  const f = await fixture(t)
+  f.choices.push(0, 0, 2)
+  f.selected.push(f.first)
+  let closed = 0
+  const root = await f.roots.startup({ openStores: async () => {
+    await rename(f.first, f.first + '-moved')
+    await mkdir(f.first)
+    return async () => { closed++ }
+  } })
+  assert.equal(root, undefined)
+  assert.equal(closed, 1)
+  assert.equal(f.roots.current, undefined)
+  await assert.rejects(readFile(f.roots.selectionFile), { code: 'ENOENT' })
+})
+
 test('cancelled folder picker returns to startup choices, then explicit default preserves legacy data', async t => {
   const f = await fixture(t)
   await writeFile(path.join(f.profile, 'legacy-design.fd'), 'legacy unchanged')
@@ -75,7 +124,7 @@ test('restart resumes the last workspace without prompting; a missing directory 
   assert.equal(await third.startup(), undefined)
   assert.equal(f.prompts.length, 1)
   assert.deepEqual(f.prompts[0].buttons, ['继续上次工作区', '选择本地目录…', '打开原默认工作区', '退出'])
-  assert.ok(f.probes.length >= 1)
+  assert.equal(f.probes.length, 1)
 })
 
 test('choosing the legacy profile directly maps to original data rather than nested blank storage', async t => {
@@ -245,3 +294,41 @@ test('permission, startup timeout and database errors have distinct content-free
   assert.match(message('WORKSPACE_FUTURE_SCHEMA'), /版本检查/)
   assert.doesNotMatch(message('CATALOG_UNAVAILABLE'), /sensitive text/)
 })
+
+for (const choice of ['continue', 'cancel', 'dialog-error']) {
+  test(`a store that opens during slow-start confirmation follows the final choice (${choice})`, async t => {
+    const f = await fixture(t)
+    await f.roots.startup({ isolated: true })
+    await f.roots.persist(f.roots.current)
+    const selection = await readFile(f.roots.selectionFile)
+    const started = Promise.withResolvers(), opened = Promise.withResolvers()
+    const prompted = Promise.withResolvers(), answer = Promise.withResolvers()
+    const dialog = {
+      ...f.dialog,
+      async showMessageBox(prompt) {
+        if (prompt.type !== 'info') return { response: prompt.cancelId }
+        prompted.resolve()
+        return answer.promise
+      },
+    }
+    const roots = new WorkspaceRoots({ profileRoot: f.profile, dialog })
+    let discarded = 0
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const opening = roots.startup({ openStores: async (_config, signal) => {
+      started.resolve(signal)
+      return opened.promise
+    } })
+    const signal = await started.promise
+    t.mock.timers.tick(15_000)
+    await prompted.promise
+    opened.resolve(async () => { discarded++ })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(roots.current, undefined)
+    if (choice === 'dialog-error') answer.reject(new Error('Dialog closed'))
+    else answer.resolve({ response: choice === 'continue' ? 0 : 1 })
+    assert.equal((await opening)?.storagePath, choice === 'continue' ? f.profile : undefined)
+    assert.equal(signal.aborted, choice !== 'continue')
+    assert.equal(discarded, choice === 'continue' ? 0 : 1)
+    assert.deepEqual(await readFile(f.roots.selectionFile), selection)
+  })
+}

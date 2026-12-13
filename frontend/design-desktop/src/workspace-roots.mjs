@@ -230,13 +230,14 @@ export class WorkspaceRoots {
     const selection = await (window ? this.dialog.showOpenDialog(window, options) : this.dialog.showOpenDialog(options))
     return selection.canceled || selection.filePaths.length !== 1 ? undefined : selection.filePaths[0]
   }
-  async probeStartup(root) {
+  async probeStartup(root, openStores = (config, signal) => this.probe(config, signal)) {
     for (;;) {
       // A retry is a new admission, including the saved directory identity.
       await this.verify(root)
       const controller = new AbortController()
-      const result = Promise.resolve().then(() => this.probe(this.config(root), controller.signal))
-        .then(() => null, error => error ?? failure())
+      let discard
+      const result = Promise.resolve().then(() => openStores(this.config(root), controller.signal))
+        .then(release => { discard = release; return null }, error => error ?? failure())
       let timer, outcome
       try {
         const slow = Symbol('slow')
@@ -259,32 +260,47 @@ export class WorkspaceRoots {
       } finally {
         clearTimeout(timer)
         if (typeof outcome === 'symbol') { controller.abort(); await result }
+        // The store may have finished opening while the slow-start dialog
+        // waited for a choice. A cancelled or failed dialog cannot adopt it.
+        if (controller.signal.aborted && typeof discard === 'function') await discard()
       }
-      if (outcome === null) return
+      if (outcome === null) return discard
       if (outcome?.code !== 'BACKEND_TIMEOUT') throw outcome
       const retry = await this.dialog.showMessageBox({
-        type: 'warning', title: '工作区检查超时', message: workspaceRootError(outcome).message,
+        type: 'warning', title: '工作区检查超时', message: workspaceRootError(outcome, this.locale()).message,
         buttons: ['重试', '返回选择'], defaultId: 0, cancelId: 1, noLink: true,
       })
       if (retry.response !== 0) throw outcome
     }
   }
-  async startup({ isolated = false } = {}) {
+  async startup({ isolated = false, openStores } = {}) {
     await this.initialize()
     if (isolated) { this.current = await this.prepare(); return this.current }
+    // The host may keep the verified sidecar for this session. Release it if
+    // the directory changes during the open or the selection cannot be saved.
+    const accept = async (root, remember) => {
+      const discard = await this.probeStartup(root, openStores)
+      try {
+        await this.verify(root)
+        if (remember) await this.persist(root)
+      } catch (error) {
+        if (typeof discard === 'function') await discard()
+        throw error
+      }
+      this.current = root
+      return root
+    }
     let previous, warning = ''
     try { previous = await this.saved() } catch { warning = this.text().unreadable }
     // A readable saved selection resumes directly instead of asking on every
     // launch. The picker still covers first run, unreadable records and failed
-    // resumes (missing directory, probe failure); switching later keeps the
+    // resumes (missing directory, stale identity or store-open failure); switching later keeps the
     // existing staged workspace command.
     if (!warning && previous) {
       try {
         const selected = previous.kind === 'directory' ? previous.rootPath : undefined
         const resumed = await this.prepare(selected, previous.kind === 'directory' ? previous : undefined, { resumeExisting: true })
-        await this.probeStartup(resumed); await this.verify(resumed)
-        this.current = resumed
-        return resumed
+        return await accept(resumed, false)
       } catch (error) { warning = workspaceRootError(error, this.locale()).message }
     }
     while (true) {
@@ -308,11 +324,9 @@ export class WorkspaceRoots {
           if (selected === undefined) continue
           root = await this.prepare(selected)
         }
-        await this.probeStartup(root); await this.verify(root); await this.persist(root)
-        this.current = root
-        return root
+        return await accept(root, true)
       } catch (error) {
-        warning = workspaceRootError(error).message
+        warning = workspaceRootError(error, this.locale()).message
         if (!['BACKEND_TIMEOUT', 'WORKSPACE_PROBE_CANCELLED'].includes(error?.code))
           await this.dialog.showMessageBox({ type: 'error', title: '工作区未打开', message: warning, buttons: ['重新选择'], noLink: true })
       }
@@ -326,6 +340,9 @@ export class WorkspaceRoots {
     const selected = useDefault ? undefined : await this.chooseDirectory()
     if (!useDefault && selected === undefined) return { status: 'cancelled' }
     const root = await this.prepare(selected)
+    // A user-initiated switch still proves the candidate stores open in a
+    // short-lived candidate backend before the current root is abandoned and
+    // the app relaunches. Startup instead retains its verified backend.
     if (root.storagePath !== this.current.storagePath) await this.probe(this.config(root))
     await this.verify(root)
     const selectionId = randomUUID()

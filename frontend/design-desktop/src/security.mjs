@@ -49,6 +49,21 @@ export function assertSender(event, window) {
   }
 }
 
+// The renderer/font roots are fixed host configuration, never caller input.
+// Resolve each root once (promise-cached so concurrent first requests share
+// one syscall); every request still realpaths the candidate and re-checks
+// containment, so symlink escapes inside the bundle remain fail-closed.
+const resolvedRoots = new Map()
+function resolvedRoot(root) {
+  let pending = resolvedRoots.get(root)
+  if (!pending) {
+    pending = realpath(root)
+    resolvedRoots.set(root, pending)
+    pending.catch(() => resolvedRoots.delete(root))
+  }
+  return pending
+}
+
 export async function resourcePath(root, value) {
   if (!isAppResource(value)) throw new Error('Invalid resource origin')
   const url = new URL(value)
@@ -57,7 +72,7 @@ export async function resourcePath(root, value) {
   if (name.includes('\\') || name.includes('\0') || name.split('/').includes('..')) {
     throw new Error('Invalid resource path')
   }
-  const rootPath = await realpath(root)
+  const rootPath = await resolvedRoot(root)
   const candidate = await realpath(path.resolve(rootPath, `.${name}`))
   const relative = path.relative(rootPath, candidate)
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {

@@ -1,6 +1,6 @@
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
 import initKernel, { validate_document_json, configure_document_capacity } from '../generated/design-kernel/design_kernel'
-import { InitializationGate, readKernelAsset } from './initialization'
+import { InitializationGate, compileKernelAssetStreaming, readKernelAsset } from './initialization'
 import { admissibleSharedKernelModule, type SharedKernelModule } from './module-sharing'
 
 let ready = false
@@ -110,6 +110,15 @@ export function initializeKernelModule(wasm?: Uint8Array | WebAssembly.Module, m
         if (offeredModule === offered) offeredModule = undefined
         throw error
       }
+    }
+    // Compile and hash the same fetched body. The streaming loader also owns
+    // buffered fallback once it has opened a response.
+    const streamed = raw ? undefined
+      : await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal, kernelResourceSha256)
+    lease.assertCurrent()
+    if (streamed) {
+      await install(streamed.module, streamed.wasmSha256, true)
+      return
     }
     const bytes = raw ? new Uint8Array(raw) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
     lease.assertCurrent()
