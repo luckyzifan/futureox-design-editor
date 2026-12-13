@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import { NativeRenderFrame } from './native-render-frame.mjs'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { MAX_FRAME_BYTES } from './security.mjs'
+import { MAX_FRAME_BYTES, hasHostPathOrOsError } from './security.mjs'
 import { DOCUMENT_BYTE_LIMIT, documentChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
@@ -139,25 +139,18 @@ export class NativeRenderProcess {
       ...(this.gpuWorkingBudgetMiB !== undefined ? { CORE_GPU_WORKING_BUDGET_MIB: String(this.gpuWorkingBudgetMiB) } : {}),
       ...(this.pipelineCacheDir ? { FUTUREOX_PIPELINE_CACHE_DIR: this.pipelineCacheDir } : {}),
     }
-    const hasHostPolicyEnv = Object.keys(hostPolicyEnv).length > 0
     // The renderer expands component documents under the same trusted startup
-    // budget as the backend/preparation children. Without this, a Windows host
-    // has no runtime reading and the kernel falls back to 512 MiB.
+    // budget as the backend/preparation children and receives a sanitized child
+    // environment free of dynamic-loader or Electron runtime injection keys.
+    const childEnv = {
+      ...documentChildEnvironment(process.env),
+      ...hostPolicyEnv,
+    }
     try {
       this.proc = this.spawn(this.binaryPath, args, {
         stdio: ['pipe', 'pipe', 'pipe'],
-        ...(this.platform === 'win32' ? {
-          windowsHide: true,
-          env: {
-            ...documentChildEnvironment(process.env),
-            ...hostPolicyEnv,
-          },
-        } : hasHostPolicyEnv ? {
-          env: {
-            ...process.env,
-            ...hostPolicyEnv,
-          },
-        } : {}),
+        ...(this.platform === 'win32' ? { windowsHide: true } : {}),
+        env: childEnv,
       })
     } catch (error) {
       void this.releaseFrameSlot()
@@ -469,11 +462,22 @@ export class NativeRenderProcess {
  * process.resourcesPath when packaged). A missing binary is not fatal: the
  * handlers report { ok: false } and the renderer keeps its WASM worker path.
  */
+function safeNativeRenderIpcError(error) {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned || hasHostPathOrOsError(cleaned)) return 'Native render request failed'
+  if (error instanceof NativeRenderBridgeError) return cleaned.slice(0, 240)
+  if (/^(?:Bridge stopped|Native render|Invalid document|Untrusted desktop IPC sender)/i.test(cleaned)) {
+    return cleaned.slice(0, 240)
+  }
+  return 'Native render request failed'
+}
+
 export function registerNativeRender(ipcMain, options) {
   const { resourcesRoot, cpuOnly = false, timeoutMs, gpuPreference, pipelineCacheDir, assertSender } = options
   const { binary, font } = nativeRenderPaths(resourcesRoot)
   const binaryPath = existsSync(binary) ? binary : undefined
-  if (!binaryPath) console.warn(`原生渲染桥:design-render 未安装于 ${binary},native-render:* 调用将返回错误`)
+  if (!binaryPath) console.warn('原生渲染桥:design-render 未安装,native-render:* 调用将返回错误')
   const fontPath = existsSync(font) ? font : undefined
   const backend = cpuOnly ? 'cpu' : process.platform === 'darwin' ? 'metal' : 'auto'
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
@@ -508,7 +512,7 @@ export function registerNativeRender(ipcMain, options) {
     })
   }
   const session = () => {
-    if (!binaryPath) throw new Error(`design-render binary not installed at ${binary}`)
+    if (!binaryPath) throw new NativeRenderBridgeError('NATIVE_RENDER_UNAVAILABLE', 'Native render binary is not installed')
     const { gpuWorkingBudgetMiB } = options
     if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
       protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL,
@@ -531,7 +535,7 @@ export function registerNativeRender(ipcMain, options) {
         return { ok: true, ...(await action(...args)) }
       } catch (error) {
         const code = typeof error?.code === 'string' ? { code: error.code } : {}
-        return { ok: false, error: String(error), ...code }
+        return { ok: false, error: safeNativeRenderIpcError(error), ...code }
       }
     })
   }

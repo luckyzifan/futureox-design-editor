@@ -39,11 +39,11 @@ import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMe
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { constants as fsConstants, existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { readFile, writeFile, mkdir, open, realpath, stat } from 'node:fs/promises'
+import { lstat, readFile, writeFile, mkdir, open, realpath } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   APP_URL,
@@ -346,6 +346,7 @@ const MIME = {
 let smokeProtocolFailures = 0
 let window
 let backend
+let backendEpoch = 0
 const sqliteCodec = createWorkspaceSqliteCodec()
 let pendingWorkspaceRoot
 const workspaceRoots = new WorkspaceRoots({
@@ -394,8 +395,8 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window)
-const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument())
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window, () => backendEpoch)
+const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch)
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
   getWindow: () => window,
@@ -466,7 +467,7 @@ const openDesignFileFilters = () => [
 ]
 let sketchInspectionEpoch = 0
 
-function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath) {
+function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath, { readOnly = false } = {}) {
   const handle = randomUUID()
   // Bound retained grants; old renderer capabilities are not accepted forever.
   // The bound must exceed a realistic workspace of open disk documents: open
@@ -477,7 +478,7 @@ function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePa
     const unused = [...grants.keys()].find((key) => key !== activeHandle)
     if (unused) grants.delete(unused)
   }
-  grants.set(handle, { path: filePath, hash, directoryHandle, pendingPath, sourcePath })
+  grants.set(handle, { path: filePath, hash, directoryHandle, pendingPath, sourcePath, readOnly: Boolean(readOnly) })
   return handle
 }
 async function lookup(handle, metadataOnly = false) {
@@ -491,7 +492,7 @@ function cancelled() {
 }
 async function sourceTarget(handle) {
   const target = validHandle(handle) && grants.get(handle)
-  if (!target?.accepted) throw Object.assign(new Error('No accepted source file'), { code: 'SOURCE_UNAVAILABLE' })
+  if (!target?.accepted || target.readOnly) throw Object.assign(new Error('No accepted source file'), { code: 'SOURCE_UNAVAILABLE' })
   const location = { path: target.path }
   if (target.directoryHandle) location.directoryId = (await directoryGrants.lookup(target.directoryHandle)).directoryId
   return { target, location }
@@ -692,14 +693,27 @@ registerMethods('design-agent', designAgent, [
   ['config-get', 'getConfig', true], ['config-set', 'setConfig'],
   ['privacy-test', 'testPrivacy'], ['usage', 'usage', true], ['usage-reset', 'resetUsage', true],
 ])
-register('design-agent-stream-abort', value => designAgent.abortStream(value?.streamId), false)
+register('design-agent-stream-abort', value => {
+  const params = value === undefined ? {} : record(value, ['streamId'])
+  return designAgent.abortStream(typeof params.streamId === 'string' ? params.streamId : '')
+}, false)
 ipcMain.handle('design-desktop:design-agent-stream', async (event, value) => {
   assertSender(event, window)
-  const streamId = typeof value?.streamId === 'string' && value.streamId ? value.streamId : randomUUID()
-  const sender = event.sender
-  return designAgent.stream({ ...(value && typeof value === 'object' ? value : {}), streamId }, ev => {
-    if (!sender.isDestroyed()) sender.send('design-desktop:design-agent-stream-event', { streamId, event: ev })
-  })
+  try {
+    const params = record(value, [
+      'streamId', 'sessionId', 'providerId', 'model', 'system',
+      'messages', 'tools', 'temperature', 'maxTokens', 'thinking',
+    ])
+    const streamId = typeof params.streamId === 'string' && params.streamId.length > 0 && params.streamId.length <= 128
+      ? params.streamId
+      : randomUUID()
+    const sender = event.sender
+    return await designAgent.stream({ ...params, streamId }, ev => {
+      if (!sender.isDestroyed()) sender.send('design-desktop:design-agent-stream-event', { streamId, event: ev })
+    })
+  } catch (error) {
+    return resultError(error, interfaceLocale)
+  }
 })
 const externalMcp = createExternalMcpHost({
   storePath: () => path.join(app.getPath('userData'), 'mcp.json'),
@@ -974,6 +988,7 @@ const closeNativePreparation = registerNativePreparation(ipcMain, {
   resolveSourceSnapshot: (token, senderId) => largeDocuments.resolveCanvasSnapshot(token, senderId),
   sourceBitmaps: senderId=>largeDocuments.bitmapGrant(senderId,workspaceRoots.config(workspaceRoots.current).recoveryDir),
   utilityProcess,
+  isPackaged: app.isPackaged,
 })
 registerVideoEncode(ipcMain, {
   packaged: () => app.isPackaged,
@@ -1319,6 +1334,70 @@ register('catalog-open', async (value) => {
     displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened) }
 })
 
+async function assertNoAncestorSymlinks(targetDir) {
+  let current = path.resolve(targetDir)
+  for (let depth = 0; depth < 128; depth++) {
+    const parent = path.dirname(current)
+    if (parent === current) break
+    const allowMacOsRootSymlink = process.platform === 'darwin' && (current === '/var' || current === '/tmp')
+    if (!allowMacOsRootSymlink) {
+      const info = await lstat(current)
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw Object.assign(new Error('Selected path traverses a symbolic link'), { code: 'INVALID_PATH' })
+      }
+    }
+    current = parent
+  }
+}
+function hasHiddenPathSegment(targetPath) {
+  const parsed = path.parse(targetPath)
+  const rest = targetPath.slice(parsed.root.length)
+  return rest.split(/[\\/]+/).some(segment => segment.startsWith('.'))
+}
+function isInsideDirectory(candidate, dir) {
+  if (!dir) return false
+  const rel = path.relative(dir, candidate)
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel))
+}
+async function admitPickedFilePath(rawPath, allowedExtensions) {
+  if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > 32768 || rawPath.includes('\0') || !path.isAbsolute(rawPath)) {
+    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
+  }
+  const ext = path.extname(rawPath).toLowerCase()
+  if (!allowedExtensions.has(ext)) {
+    throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
+  }
+  const leafInfo = await lstat(rawPath).catch(error => {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
+    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
+  })
+  if (leafInfo.isSymbolicLink() || !leafInfo.isFile()) {
+    throw Object.assign(new Error('Symbolic links and non-regular files are not supported'), { code: 'INVALID_PATH' })
+  }
+  await assertNoAncestorSymlinks(path.dirname(rawPath))
+  const resolvedParent = await realpath(path.dirname(rawPath))
+  const resolved = path.join(resolvedParent, path.basename(rawPath))
+  const recheck = await lstat(resolved)
+  if (recheck.isSymbolicLink() || !recheck.isFile() || recheck.dev !== leafInfo.dev || recheck.ino !== leafInfo.ino) {
+    throw Object.assign(new Error('Selected file changed during admission'), { code: 'INVALID_PATH' })
+  }
+  if (hasHiddenPathSegment(rawPath) || hasHiddenPathSegment(resolved)) {
+    throw Object.assign(new Error('Hidden files and directories cannot be opened directly'), { code: 'INVALID_PATH' })
+  }
+  const privateRoots = new Set()
+  for (const candidate of [app.getPath('userData'), sharedProfileRoot, workspaceRoot, workspaceRoots.current?.storagePath]) {
+    if (typeof candidate === 'string' && candidate) {
+      privateRoots.add(await realpath(candidate).catch(() => path.resolve(candidate)))
+    }
+  }
+  for (const dir of privateRoots) {
+    if (isInsideDirectory(resolved, dir)) {
+      throw Object.assign(new Error('Application profile files cannot be opened directly'), { code: 'INVALID_PATH' })
+    }
+  }
+  return resolved
+}
+
 registerMethods('large-document', largeDocuments, [
   'status', 'open', 'read', 'children',
   ['canvas-layout', 'canvasLayout'], ['canvas-snapshot', 'canvasSnapshot'],
@@ -1326,10 +1405,10 @@ registerMethods('large-document', largeDocuments, [
   'apply', 'project', 'scene', ['scene-commit', 'sceneCommit'], ['commit-canvas', 'commitCanvas'],
   'export', 'close', 'cancel', 'progress',
 ])
-register('large-document-open-file', value => {
+register('large-document-open-file', async value => {
   const selected = record(value, ['path'])
-  if (typeof selected.path !== 'string' || selected.path.length > 32768 || !path.isAbsolute(selected.path)) throw Error('Invalid selected file')
-  return largeDocuments.open(undefined, selected.path)
+  const verified = await admitPickedFilePath(selected.path, new Set(['.json', '.sketch']))
+  return largeDocuments.open(undefined, verified)
 }, false)
 register('large-document-undo', value => largeDocuments.history('undo', value), false)
 register('large-document-redo', value => largeDocuments.history('redo', value), false)
@@ -1362,11 +1441,11 @@ register('sketch-inspect', async (value) => {
   return { status: 'ok', ...sketchInspection(result, documentId, epoch, path.basename(selected)) }
 })
 
-async function readPortableDesign(selected) {
+async function readPortableDesign(selected, { readOnly = false } = {}) {
   const opened = await backend.request('open', { path: requireFd(selected) })
   return {
     status: 'ok',
-    handle: grant(opened.path, opened.hash),
+    handle: grant(opened.path, opened.hash, undefined, undefined, opened.path, { readOnly }),
     displayName: path.basename(opened.path),
     documentJson: publishedDocumentJson(opened),
   }
@@ -1407,8 +1486,8 @@ async function readNativeImport(selected) {
   if (!isImage && !IMPORT_DESIGN_EXTENSIONS.has(extension)) {
     throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
   }
-  const info = await stat(selected)
-  if (!info.isFile()) {
+  const info = await lstat(selected)
+  if (info.isSymbolicLink() || !info.isFile()) {
     throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
   }
   if ((extension === '.json' || extension === '.sketch') && info.size > LARGE_DOCUMENT_BYTES) {
@@ -1420,7 +1499,8 @@ async function readNativeImport(selected) {
   if (info.size > limit) {
     throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
   }
-  const file = await open(selected, 'r')
+  const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
+  const file = await open(selected, openFlags)
   const changed = () => Object.assign(new Error('Selected file changed while opening'), { code: 'FILE_CHANGED' })
   try {
     const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
@@ -1444,7 +1524,10 @@ async function readNativeImport(selected) {
     await file.close()
   }
 }
-register('open-picked-fd', (value) => readPortableDesign(record(value, ['path']).path))
+register('open-picked-fd', async (value) => {
+  const verified = await admitPickedFilePath(record(value, ['path']).path, new Set(['.fd']))
+  return readPortableDesign(verified, { readOnly: true })
+})
 register('open-pending', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const selected = pendingFiles[0]
@@ -2315,7 +2398,8 @@ else {
       } else {
         // The spawning native host supplied this root. Peers cannot change it or
         // persist the main profile's selection, and keep their own Electron profile.
-        workspaceRoots.current = { kind: 'peer', rootPath: path.basename(workspaceRoot) === '.futureox-workspace' ? path.dirname(workspaceRoot) : workspaceRoot, storagePath: workspaceRoot }
+        await workspaceRoots.attachPeer(workspaceRoot)
+        workspaceRoot = workspaceRoots.current.storagePath
       }
       const { recoveryDir, catalogDb, workspaceDb } = workspaceRoots.config(workspaceRoots.current)
       workspaceCacheScope = createHash('sha256').update(workspaceDb).digest('hex')
@@ -2326,7 +2410,9 @@ else {
         try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
         catch { console.warn('Local plugin storage profile is unavailable') }
       }
+      backendEpoch += 1
       backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, startupTimeoutMs: 150_000 })
+      backend.on?.('unavailable', () => { backendEpoch += 1 })
       const backendCheck = backend.request('health').then(health => {
         if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
           throw new Error('Backend protocol mismatch')

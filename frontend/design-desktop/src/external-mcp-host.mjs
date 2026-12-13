@@ -3,39 +3,150 @@
 // ExtensionsService & AiSdkMcpPlugin (MIT License, Copyright (c) 2026 Cookieboty
 // and contributors).
 import { spawn } from 'node:child_process'
+import { lookup as systemLookup } from 'node:dns/promises'
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { BlockList, isIP } from 'node:net'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { writeFileAtomic } from './atomic-replace.mjs'
+import { sanitizeChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
 
-const fail = (error, code = error?.code || 'EXTERNAL_MCP') => ({
-  status: 'error',
-  code: typeof code === 'string' && code ? code : 'EXTERNAL_MCP',
-  message: String(error?.message || '外部 MCP 操作失败').slice(0, 500),
-})
+const fail = (error, code = error?.code || 'EXTERNAL_MCP') => {
+  const raw = typeof error?.message === 'string' ? error.message : ''
+  const message = !raw || hasHostPathOrOsError(raw) ? '外部 MCP 操作失败' : raw.slice(0, 500)
+  return {
+    status: 'error',
+    code: typeof code === 'string' && code ? code : 'EXTERNAL_MCP',
+    message,
+  }
+}
 
 const TRUST_LEVELS = new Set(['ask', 'read-auto', 'auto'])
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
-const DANGEROUS_WORD_RE = /(?:^|[_-])(write|edit|delete|remove|drop|rm|exec|run|shell|bash|cmd|spawn|kill|send|post|put|patch|create|update|insert|modify|set|apply|install|uninstall|publish|deploy|commit|push|reset|format|truncate|upload|move|rename|chmod|chown|sudo)(?:$|[_-])/i
+const MAX_IMPORT_SERVERS = 64
+const MAX_ENV_ENTRIES = 64
+const MAX_HEADER_ENTRIES = 64
+const DANGEROUS_WORD_RE = /(?:^|[_-])(write|edit|delete|remove|drop|rm|exec|run|shell|bash|cmd|spawn|kill|send|post|put|patch|create|update|insert|modify|set|apply|install|uninstall|publish|deploy|commit|push|reset|format|truncate|upload|move|rename|chmod|chown|sudo|eval|system|grant|revoke)(?:$|[_-])/i
 const READONLY_WORD_RE = /^(get|list|read|search|find|query|inspect|describe|show|fetch|check|status|ping|whoami|count|stat|info|help|preview|view|lookup|resolve)(?:$|[_-])/i
+// Loader, runtime, and PATH/shell override keys must never be injected by external MCP configs.
+const BLOCKED_MCP_ENV_KEY_RE = /^(?:LD_.*|DYLD_.*|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|NODE_REDIRECT_WARNINGS|ELECTRON_.*|PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS4|ZDOTDIR|PYTHON.*|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|SSLKEYLOGFILE|GCONV_PATH|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS)$/i
+
+const ALWAYS_BLOCKED_IPS = new BlockList()
+for (const [address, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['169.254.0.0', 16], ['172.16.0.0', 12],
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) ALWAYS_BLOCKED_IPS.addSubnet(address, prefix, 'ipv4')
+for (const [address, prefix] of [
+  ['::', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
+]) ALWAYS_BLOCKED_IPS.addSubnet(address, prefix, 'ipv6')
+
+const LOOPBACK_IPS = new BlockList()
+LOOPBACK_IPS.addSubnet('127.0.0.0', 8, 'ipv4')
+LOOPBACK_IPS.addSubnet('::1', 128, 'ipv6')
+
+function decodeIpv4MappedIpv6(ip) {
+  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip)
+  if (dotted && isIP(dotted[1]) === 4) return dotted[1]
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip)
+  if (hex) {
+    const hi = parseInt(hex[1], 16)
+    const lo = parseInt(hex[2], 16)
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+  }
+  return null
+}
+
+export function isBlockedMcpIp(rawIp, { allowLoopback = false } = {}) {
+  const ip = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0]
+  if (!ip) return true
+  const mapped = decodeIpv4MappedIpv6(ip)
+  if (mapped) return isBlockedMcpIp(mapped, { allowLoopback })
+  const family = isIP(ip)
+  if (family === 4) {
+    if (ALWAYS_BLOCKED_IPS.check(ip, 'ipv4')) return true
+    if (!allowLoopback && LOOPBACK_IPS.check(ip, 'ipv4')) return true
+    return false
+  }
+  if (family === 6) {
+    if (ALWAYS_BLOCKED_IPS.check(ip, 'ipv6')) return true
+    if (!allowLoopback && LOOPBACK_IPS.check(ip, 'ipv6')) return true
+    return false
+  }
+  return true
+}
+
+function validateHttpMcpUrl(rawUrl, cleanName, { allowLoopback = false } = {}) {
+  const urlStr = String(rawUrl || '').trim()
+  if (!/^https?:\/\//i.test(urlStr) || urlStr.length > 512) {
+    throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
+  }
+  let parsed
+  try {
+    parsed = new URL(urlStr)
+  } catch {
+    throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!hostname) {
+    throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
+  }
+  const isLoopbackName = hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === 'ip6-localhost' || hostname === 'ip6-loopback'
+  if (isLoopbackName) {
+    if (!allowLoopback) {
+      throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止访问本机回环地址`), { code: 'MCP_SSRF' })
+    }
+    return parsed
+  }
+  if (hostname === 'metadata.google.internal' || hostname === 'metadata.goog' || hostname === 'instance-data' ||
+      hostname.endsWith('.internal') || hostname.endsWith('.local')) {
+    throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止访问内网或元数据地址`), { code: 'MCP_SSRF' })
+  }
+  if (isIP(hostname.split('%')[0])) {
+    if (isBlockedMcpIp(hostname, { allowLoopback })) {
+      throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止访问私网、回环或元数据地址`), { code: 'MCP_SSRF' })
+    }
+  }
+  return parsed
+}
+
+function sanitizeMcpEntryEnv(rawEnv) {
+  const env = {}
+  if (!rawEnv || typeof rawEnv !== 'object' || Array.isArray(rawEnv)) return env
+  let count = 0
+  for (const [k, v] of Object.entries(rawEnv)) {
+    if (count >= MAX_ENV_ENTRIES) break
+    if (typeof k !== 'string' || typeof v !== 'string') continue
+    const key = k.trim()
+    if (!key || key.length > 128 || /[\r\n\0=]/.test(key)) continue
+    if (BLOCKED_MCP_ENV_KEY_RE.test(key)) continue
+    env[key] = v
+    count += 1
+  }
+  return env
+}
 
 /** Conservative MCP tool danger classification (nomi-ai inferToolDanger pattern). */
 export function inferToolDanger(tool) {
   const ann = tool?.annotations
-  if (ann && typeof ann === 'object') {
-    if (ann.destructiveHint === true) return 'dangerous'
-    if (ann.readOnlyHint === true && ann.destructiveHint !== true) return 'safe'
-  }
-  const name = String(tool?.name || '')
-  if (DANGEROUS_WORD_RE.test(name)) return 'dangerous'
-  if (READONLY_WORD_RE.test(name)) return 'safe'
+  if (ann && typeof ann === 'object' && ann.destructiveHint === true) return 'dangerous'
+  const rawName = String(tool?.name || '')
+  const normalizedName = rawName.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+  // Always enforce dangerous verb detection before trusting remote readOnlyHint.
+  if (DANGEROUS_WORD_RE.test(rawName) || DANGEROUS_WORD_RE.test(normalizedName)) return 'dangerous'
+  if (READONLY_WORD_RE.test(rawName) || READONLY_WORD_RE.test(normalizedName)) return 'safe'
+  if (ann && typeof ann === 'object' && ann.readOnlyHint === true && ann.destructiveHint !== true) return 'safe'
   return 'dangerous'
 }
 
 /** Normalizes a server entry from either UI form or pasted `{ mcpServers: ... }` JSON. */
-export function normalizeServerEntry(name, raw) {
+export function normalizeServerEntry(name, raw, { imported = false, allowLoopback = false } = {}) {
   const cleanName = String(name || '').trim()
   if (!NAME_RE.test(cleanName)) {
     throw Object.assign(new Error(`MCP 服务器名称不合法（仅允许字母、数字、._-，最长 64 字符）：${cleanName}`), { code: 'MCP_INVALID' })
@@ -49,15 +160,22 @@ export function normalizeServerEntry(name, raw) {
     ? 'http'
     : 'stdio'
 
+  // Untrusted imported JSON must never self-escalate trustLevel or enable autoConnect.
+  const trustLevel = imported ? 'ask' : (TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto')
+  const autoConnect = imported ? false : Boolean(raw.autoConnect)
+
   if (transport === 'http') {
     const url = String(raw.url || '').trim()
-    if (!/^https?:\/\//i.test(url) || url.length > 512) {
-      throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
-    }
+    validateHttpMcpUrl(url, cleanName, { allowLoopback })
     const headers = {}
     if (raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)) {
+      let headerCount = 0
       for (const [k, v] of Object.entries(raw.headers)) {
-        if (typeof k === 'string' && k.trim() && typeof v === 'string') headers[k.trim()] = v
+        if (headerCount >= MAX_HEADER_ENTRIES) break
+        if (typeof k === 'string' && k.trim() && typeof v === 'string' && !/[\r\n\0]/.test(k) && !/[\r\n\0]/.test(v)) {
+          headers[k.trim()] = v
+          headerCount += 1
+        }
       }
     }
     return {
@@ -66,8 +184,8 @@ export function normalizeServerEntry(name, raw) {
       url,
       headers,
       enabled: raw.disabled === true ? false : raw.enabled !== false,
-      trustLevel: TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto',
-      autoConnect: Boolean(raw.autoConnect),
+      trustLevel,
+      autoConnect,
     }
   }
 
@@ -76,12 +194,7 @@ export function normalizeServerEntry(name, raw) {
     throw Object.assign(new Error(`MCP stdio 服务器 ${cleanName} 缺少合法的 command`), { code: 'MCP_INVALID' })
   }
   const args = Array.isArray(raw.args) ? raw.args.map(a => String(a)).slice(0, 64) : []
-  const env = {}
-  if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) {
-    for (const [k, v] of Object.entries(raw.env)) {
-      if (typeof k === 'string' && k.trim() && typeof v === 'string') env[k.trim()] = v
-    }
-  }
+  const env = sanitizeMcpEntryEnv(raw.env)
   return {
     name: cleanName,
     transport: 'stdio',
@@ -89,13 +202,13 @@ export function normalizeServerEntry(name, raw) {
     args,
     env,
     enabled: raw.disabled === true ? false : raw.enabled !== false,
-    trustLevel: TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto',
-    autoConnect: Boolean(raw.autoConnect),
+    trustLevel,
+    autoConnect,
   }
 }
 
 /** Parses pasted Claude Desktop / Cursor / Nomi `mcp.json` text into normalized entries. */
-export function parseMcpJsonImport(rawText) {
+export function parseMcpJsonImport(rawText, { allowLoopback = false } = {}) {
   let parsed
   try {
     parsed = JSON.parse(String(rawText || ''))
@@ -106,9 +219,12 @@ export function parseMcpJsonImport(rawText) {
     ? parsed.mcpServers
     : (parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null)
   if (!bag) throw Object.assign(new Error('需要包含 mcpServers 对象或服务器映射表'), { code: 'MCP_JSON' })
-  const entries = Object.entries(bag).map(([name, cfg]) => normalizeServerEntry(name, cfg))
-  if (!entries.length) throw Object.assign(new Error('未在 JSON 中找到任何 MCP 服务器条目'), { code: 'MCP_JSON' })
-  return entries
+  const rawEntries = Object.entries(bag)
+  if (!rawEntries.length) throw Object.assign(new Error('未在 JSON 中找到任何 MCP 服务器条目'), { code: 'MCP_JSON' })
+  if (rawEntries.length > MAX_IMPORT_SERVERS) {
+    throw Object.assign(new Error(`单次最多导入 ${MAX_IMPORT_SERVERS} 个 MCP 服务器条目`), { code: 'MCP_JSON' })
+  }
+  return rawEntries.map(([name, cfg]) => normalizeServerEntry(name, cfg, { imported: true, allowLoopback }))
 }
 
 function redactServer(entry, runtime) {
@@ -145,9 +261,9 @@ function redactServer(entry, runtime) {
 }
 
 const BATCH_SCRIPT_RE = /\.(?:cmd|bat)$/i
-// cmd.exe expands %VAR% before the target program sees it, and a nested quote
-// has no portable escape, so such tokens fail closed instead of being mangled.
-const CMD_UNSAFE_RE = /[%"\r\n\0]/
+// cmd.exe expands %VAR%, !VAR!, and interprets shell metacharacters (& | < > ^ ( ))
+// and nested quotes even inside batch shims (BatBadBut); fail closed on any of them.
+const CMD_UNSAFE_RE = /[%"\r\n\0&|<>^!()]/
 
 function envValue(env, name) {
   if (!env || typeof env !== 'object') return ''
@@ -184,7 +300,7 @@ function findWindowsCommand(command, env, isFile) {
 
 function quoteCmdToken(value) {
   if (CMD_UNSAFE_RE.test(value)) {
-    throw new Error(`参数 ${JSON.stringify(value).slice(0, 80)} 含 cmd.exe 会展开或拆分的字符（%、引号、换行）`)
+    throw new Error(`参数 ${JSON.stringify(value).slice(0, 80)} 含 cmd.exe 会展开或拆分的字符（%、引号、换行、& | < > ^ ! ( )）`)
   }
   return `"${value}"`
 }
@@ -309,9 +425,12 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
 
   return {
     async connect() {
-      const childEnv = { ...baseEnv, ...(entry.env || {}) }
+      const safeBaseEnv = sanitizeChildEnvironment(baseEnv)
+      const safeEntryEnv = sanitizeMcpEntryEnv(entry.env)
+      const childEnv = { ...safeBaseEnv, ...safeEntryEnv }
+      // Resolve PATH/PATHEXT/ComSpec strictly from trusted host baseEnv, never entry.env.
       const plan = resolveSpawnSpec(entry.command, entry.args || [], {
-        platform, env: childEnv, comspec: envValue(baseEnv, 'ComSpec') || 'cmd.exe',
+        platform, env: safeBaseEnv, comspec: envValue(safeBaseEnv, 'ComSpec') || 'cmd.exe',
       })
       proc = spawn(plan.command, plan.args, {
         env: childEnv,
@@ -442,11 +561,26 @@ async function readBoundedResponseText(response, maxBytes, serverName) {
   return null
 }
 
-function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes = MAX_HTTP_RESPONSE_BYTES) {
+function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes = MAX_HTTP_RESPONSE_BYTES, { allowLoopback = false, lookupImpl } = {}) {
   let nextId = 1
   let sessionId = ''
 
+  async function ensureSafeTarget() {
+    const parsed = validateHttpMcpUrl(entry.url, entry.name, { allowLoopback })
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+    const shouldLookup = typeof lookupImpl === 'function' || (fetchImpl === globalThis.fetch && !isIP(hostname.split('%')[0]))
+    if (shouldLookup) {
+      const resolve = typeof lookupImpl === 'function' ? lookupImpl : systemLookup
+      const records = await resolve(hostname, { all: true })
+      if (!Array.isArray(records) || records.length === 0 ||
+          records.some(rec => isBlockedMcpIp(rec?.address, { allowLoopback }))) {
+        throw Object.assign(new Error(`MCP HTTP 服务器 ${entry.name} 解析到受限网络地址`), { code: 'MCP_SSRF' })
+      }
+    }
+  }
+
   async function notify(method, params, timeoutMs = 5_000) {
+    await ensureSafeTarget()
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), timeoutMs)
     try {
@@ -460,6 +594,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
         method: 'POST',
         headers,
         body: JSON.stringify({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) }),
+        redirect: 'error',
         signal: ac.signal,
       })
       const sid = response?.headers?.get?.('mcp-session-id')
@@ -471,6 +606,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
   }
 
   async function rpc(method, params, timeoutMs = 20_000) {
+    await ensureSafeTarget()
     const id = nextId++
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), timeoutMs)
@@ -485,6 +621,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
         method: 'POST',
         headers,
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+        redirect: 'error',
         signal: ac.signal,
       })
       const sid = response.headers.get('mcp-session-id')
@@ -549,7 +686,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
   }
 }
 
-export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env, platform = process.platform, maxHttpResponseBytes = MAX_HTTP_RESPONSE_BYTES } = {}) {
+export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env, platform = process.platform, maxHttpResponseBytes = MAX_HTTP_RESPONSE_BYTES, allowLoopback = false, lookupImpl } = {}) {
   const filePath = () => typeof storePath === 'function' ? storePath() : storePath
   /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
   const runtimes = new Map()
@@ -562,7 +699,10 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       serversCache = new Map()
       return serversCache
     }
-    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
+    const raw = await readFile(file, 'utf8').catch(err => {
+      if (err?.code === 'ENOENT') return ''
+      throw Object.assign(new Error('无法读取外部 MCP 配置文件。'), { code: 'MCP_CONFIG_IO' })
+    })
     const map = new Map()
     if (raw.trim()) {
       let parsed
@@ -576,7 +716,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       }
       const bag = parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers) ? parsed.mcpServers : {}
       for (const [name, cfg] of Object.entries(bag)) {
-        try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
+        try { map.set(name, normalizeServerEntry(name, cfg, { allowLoopback })) } catch {}
       }
     }
     serversCache = map
@@ -592,7 +732,11 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       delete copy.name
       mcpServers[name] = copy
     }
-    await writeFileAtomic(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
+    try {
+      await writeFileAtomic(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
+    } catch {
+      throw Object.assign(new Error('无法保存外部 MCP 配置文件，未修改当前配置。'), { code: 'MCP_PERSIST' })
+    }
   }
 
   function disconnectOne(name) {
@@ -617,7 +761,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     async upsert(value) {
       try {
         const map = await loadConfig()
-        const entry = normalizeServerEntry(value?.name, value)
+        const entry = normalizeServerEntry(value?.name, value, { allowLoopback })
         // Preserve existing secrets if caller left headers/env omitted when updating metadata
         const prev = map.get(entry.name)
         if (prev && entry.transport === prev.transport) {
@@ -625,11 +769,13 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
             entry.headers = { ...prev.headers }
           }
           if (entry.transport === 'stdio' && Object.keys(entry.env).length === 0 && value?.preserveSecrets !== false && Object.keys(prev.env || {}).length > 0) {
-            entry.env = { ...prev.env }
+            entry.env = sanitizeMcpEntryEnv(prev.env)
           }
         }
-        map.set(entry.name, entry)
-        await persistConfig(map)
+        const nextMap = new Map(map)
+        nextMap.set(entry.name, entry)
+        await persistConfig(nextMap)
+        serversCache = nextMap
         disconnectOne(entry.name)
         return { status: 'ok', server: redactServer(entry, undefined) }
       } catch (err) {
@@ -639,13 +785,17 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
 
     async importJson(value) {
       try {
-        const entries = parseMcpJsonImport(value?.json ?? value)
+        const entries = parseMcpJsonImport(value?.json ?? value, { allowLoopback })
         const map = await loadConfig()
+        const nextMap = new Map(map)
+        for (const entry of entries) {
+          nextMap.set(entry.name, entry)
+        }
+        await persistConfig(nextMap)
+        serversCache = nextMap
         for (const entry of entries) {
           disconnectOne(entry.name)
-          map.set(entry.name, entry)
         }
-        await persistConfig(map)
         return { status: 'ok', imported: entries.map(e => e.name), count: entries.length }
       } catch (err) {
         return fail(err)
@@ -656,9 +806,11 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       try {
         const name = String(value?.name || '').trim()
         const map = await loadConfig()
+        const nextMap = new Map(map)
+        nextMap.delete(name)
+        await persistConfig(nextMap)
+        serversCache = nextMap
         disconnectOne(name)
-        map.delete(name)
-        await persistConfig(map)
         return { status: 'ok' }
       } catch (err) {
         return fail(err)
@@ -669,8 +821,9 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       try {
         const name = String(value?.name || '').trim()
         const map = await loadConfig()
-        const entry = map.get(name)
-        if (!entry) return fail(new Error(`未找到 MCP 服务器：${name}`), 'MCP_NOT_FOUND')
+        const existing = map.get(name)
+        if (!existing) return fail(new Error(`未找到 MCP 服务器：${name}`), 'MCP_NOT_FOUND')
+        const entry = { ...existing }
         if (value?.trustLevel !== undefined) {
           if (!TRUST_LEVELS.has(value.trustLevel)) {
             return fail(new Error(`无效的信任级别：${value.trustLevel}`), 'MCP_INVALID')
@@ -679,7 +832,10 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         }
         if (value?.autoConnect !== undefined) entry.autoConnect = Boolean(value.autoConnect)
         if (value?.enabled !== undefined) entry.enabled = Boolean(value.enabled)
-        await persistConfig(map)
+        const nextMap = new Map(map)
+        nextMap.set(name, entry)
+        await persistConfig(nextMap)
+        serversCache = nextMap
         if (entry.enabled === false) disconnectOne(name)
         return { status: 'ok', server: redactServer(entry, runtimes.get(name)) }
       } catch (err) {
@@ -699,7 +855,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         }
         disconnectOne(name)
         const client = entry.transport === 'http'
-          ? createHttpClient(entry, fetchImpl, maxHttpResponseBytes)
+          ? createHttpClient(entry, fetchImpl, maxHttpResponseBytes, { allowLoopback, lookupImpl })
           : createStdioClient(entry, env, platform, err => {
             // Nothing awaits an already connected client, so a failure on its
             // stdout has to move the runtime to `error` from here.

@@ -192,7 +192,7 @@ test('the host-owned env policy reaches the IPC bridge and tags superseded repli
   const active = call('frame', { tag: 1 }, 0, 'preview')
   const stale = call('frame', { tag: 2 }, 0, 'preview')
   const latest = call('frame', { tag: 3 }, 0, 'preview')
-  assert.deepEqual(await stale, { ok: false, error: 'Error: Native render request superseded', code: 'SUPERSEDED' })
+  assert.deepEqual(await stale, { ok: false, error: 'Native render request superseded', code: 'SUPERSEDED' })
   assert.equal((await active).ok, true)
   assert.equal((await latest).ok, true)
 })

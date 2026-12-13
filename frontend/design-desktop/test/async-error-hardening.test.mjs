@@ -52,7 +52,7 @@ test('external-mcp-host supersedes racing concurrent connect() calls cleanly (#2
       }
     }
     const host = createExternalMcpHost({ storePath: file, fetchImpl })
-    const added = await host.upsert({ name: 'svc', transport: 'http', url: 'http://127.0.0.1:9999/mcp' })
+    const added = await host.upsert({ name: 'svc', transport: 'http', url: 'https://mcp.example.test/mcp' })
     assert.equal(added.status, 'ok')
 
     const firstConnect = host.connect({ name: 'svc' })

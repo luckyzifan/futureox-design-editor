@@ -2568,3 +2568,63 @@ test('renderer console-message never forwards raw GPU/imageLevel logs when CORE_
     await state.dispose()
   }
 })
+
+test('#2765 & #2766: picked-file IPC blocks profile/hidden/symlink paths, grants read-only .fd handles, and validates design-agent-stream', async () => {
+  const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-picked-outside-')))
+  try {
+    // 1. Sensitive file inside userData must be rejected by large-document-open-file & open-picked-fd.
+    const secretJson = path.join(state.root, 'design-agent-providers.json')
+    await writeFile(secretJson, '{"providers":[{"apiKey":"sk-secret"}]}')
+    const profileDeny = await state.invoke('large-document-open-file', { path: secretJson })
+    assert.equal(profileDeny.status, 'error')
+    assert.equal(profileDeny.code, 'INVALID_PATH')
+    assert.equal(state.requests.some(r => r.method === 'large.open'), false)
+
+    // 2. Hidden dot-directory file outside userData must be rejected.
+    const dotDir = path.join(outside, '.docker')
+    await mkdir(dotDir, { recursive: true })
+    const dockerCfg = path.join(dotDir, 'config.json')
+    await writeFile(dockerCfg, '{"auths":{"registry":"secret"}}')
+    const hiddenDeny = await state.invoke('large-document-open-file', { path: dockerCfg })
+    assert.equal(hiddenDeny.status, 'error')
+    assert.equal(hiddenDeny.code, 'INVALID_PATH')
+
+    // 3. Regular .fd outside userData opens read-only: document-accept + source-save must fail closed!
+    const outsideFd = path.join(outside, 'dropped.fd')
+    await writeFile(outsideFd, '{"schemaVersion":1}')
+    const picked = await state.invoke('open-picked-fd', { path: outsideFd })
+    assert.equal(picked.status, 'ok')
+    assert.equal((await state.invoke('document-accept', { handle: picked.handle })).status, 'ok')
+    const overwriteAttempt = await state.invoke('source-save', { handle: picked.handle, documentJson: '{"schemaVersion":1,"name":"pwned"}' })
+    assert.equal(overwriteAttempt.status, 'error')
+    assert.equal(overwriteAttempt.code, 'SOURCE_UNAVAILABLE')
+    assert.equal(state.requests.some(r => r.method === 'save'), false)
+
+    // 4. Leaf symlink in readNativeImport (open-file-dialog) and open-picked-fd must fail closed on POSIX.
+    if (process.platform !== 'win32') {
+      const realSvg = path.join(outside, 'real.svg')
+      const linkSvg = path.join(outside, 'link.svg')
+      await writeFile(realSvg, '<svg xmlns="http://www.w3.org/2000/svg"/>')
+      await symlink(realSvg, linkSvg)
+      state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [linkSvg] })
+      const symImport = await state.invoke('open-file-dialog')
+      assert.equal(symImport.status, 'error')
+      assert.equal(symImport.code, 'INVALID_PATH')
+
+      const linkFd = path.join(outside, 'link.fd')
+      await symlink(outsideFd, linkFd)
+      const symFd = await state.invoke('open-picked-fd', { path: linkFd })
+      assert.equal(symFd.status, 'error')
+      assert.equal(symFd.code, 'INVALID_PATH')
+    }
+
+    // 5. design-agent-stream validates payload keys and wraps errors via resultError.
+    const badStream = await state.invoke('design-agent-stream', { sessionId: 's', evilKey: 'nope' })
+    assert.equal(badStream.status, 'error')
+    assert.equal(badStream.code, 'INVALID_REQUEST')
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
+})

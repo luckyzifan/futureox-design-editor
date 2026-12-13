@@ -19,12 +19,11 @@ test('default FRB1 is correlated and FIFO with exact owned bytes',async t=>{
  const f=fixture(t),load=f.bridge.load('{}'),frame=f.bridge.frame({width:1,height:1}),stats=f.bridge.stats()
  assert.deepEqual(f.spawns[0][1],['--serve','--backend','cpu','--serve-protocol','frb1']);assert.equal(f.writes.length,1)
  const env = f.spawns[0][2].env
- if (process.platform === 'win32') {
-   assert.equal(env.CORE_DOCUMENT_MEMORY_BYTES, String(DOCUMENT_MEMORY_BYTES))
-   assert.equal(env.CORE_DOCUMENT_MEMORY_INHERITED, '1')
- } else if (process.platform === 'linux') {
+ assert.equal(env.CORE_DOCUMENT_MEMORY_BYTES, String(DOCUMENT_MEMORY_BYTES))
+ assert.equal(env.CORE_DOCUMENT_MEMORY_INHERITED, '1')
+ if (process.platform === 'linux') {
    assert.ok(JSON.parse(env.FUTUREOX_FONT_FALLBACKS).dirs.includes('/usr/share/fonts'))
- } else assert.equal(env, undefined)
+ }
  f.reply({type:'loaded'});await load
  f.reply({type:'frame',width:1,height:1,encoding:'rgba8',stats:{label:'中文'}},Uint8Array.of(0,1,254,255))
  const value=await frame;assert.deepEqual(value.rgba,Uint8Array.of(0,1,254,255));assert.equal(value.encoding,'rgba8');assert.equal(value.rgba.byteOffset,0);assert.equal(value.rgba.buffer.byteLength,4)

@@ -341,7 +341,8 @@ test('missing agent, early exit, a taken port, and a failed health check stay bo
       return host.status()
     })
     assert.equal(early.code, 'AGENT_EXIT')
-    assert.match(early.message, /agent-left-early/)
+    assert.match(early.message, /退出码 9/)
+    assert.equal(early.message.includes('agent-left-early'), false)
 
     const portBin = await executable(dir, 'port-agent', '#!/bin/sh\necho "AGENT_PORT 127.0.0.1:1 Address already in use (os error 98)" >&2\nexit 1\n')
     const taken = await expectBounded(() => {

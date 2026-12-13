@@ -48,6 +48,17 @@ function usesCaptureExportTimeout(kind, request) {
   return CAPTURE_EXPORT_METHODS.has(method) || method.startsWith('export.') || method.endsWith('.export') || method.endsWith('.exportArtifact')
 }
 
+// Strip ASCII control chars, line/paragraph separators, and Unicode BiDi
+// override/isolate controls so untrusted document names cannot spoof native
+// confirmation dialogs.
+const UNSAFE_DISPLAY_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+const MAX_DISPLAY_NAME_CHARS = 128
+export function sanitizeAutomationDisplayName(value, maxChars = MAX_DISPLAY_NAME_CHARS) {
+  return Array.from(String(value ?? '').replace(UNSAFE_DISPLAY_CHARS_RE, ' ').replace(/\s+/g, ' ').trim())
+    .slice(0, maxChars)
+    .join('')
+}
+
 function validateEditor(value) {
   if (!ownKeys(value, ['documentId', 'session', 'name', 'methods']) || typeof value.documentId !== 'string' || !value.documentId || value.documentId.length > 256 || !Number.isSafeInteger(value.session) || value.session < 0 || typeof value.name !== 'string' || value.name.length > 256 || !Array.isArray(value.methods) || value.methods.length > 256) throw fail('INVALID_EDITOR', 'Invalid editor registration')
   const names = new Set()
@@ -56,7 +67,9 @@ function validateEditor(value) {
     names.add(method.name)
   }
   if (Buffer.byteLength(JSON.stringify(value)) > MAX_AUTOMATION_FRAME_BYTES) throw fail('FRAME_TOO_LARGE', 'Editor registration exceeds the limit')
-  return structuredClone(value)
+  const cloned = structuredClone(value)
+  cloned.name = sanitizeAutomationDisplayName(cloned.name)
+  return cloned
 }
 
 /** Ephemeral, explicitly enabled local endpoint. No TCP, discovery file, or durable credential. */
@@ -403,16 +416,18 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       const rootInfo = rootAtPrompt ? await workspace.status() : undefined
       const en = english()
       const access = scope === 'write' ? (en ? 'read and edit' : '读取和编辑') : (en ? 'read-only' : '只读')
+      const safeRootName = sanitizeAutomationDisplayName(rootInfo?.displayName) || (en ? 'current workspace' : '当前工作区')
+      const safeEditorLabel = sanitizeAutomationDisplayName(editor.name) || sanitizeAutomationDisplayName(editor.documentId) || 'design'
       const grantDetail = Object.keys(grants).length
         ? (en
-          ? `Additional explicitly selected access for workspace “${String(rootInfo?.displayName ?? 'current workspace').slice(0, 256)}”: ${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', ')}. Workspace access is bound to the current root; workspace changes and history restoration require separate confirmations. `
-          : `已额外选择工作区“${String(rootInfo?.displayName ?? '当前工作区').slice(0, 256)}”的访问：${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join('、')}。工作区访问绑定当前根目录；切换工作区或恢复历史需要单独确认。`)
+          ? `Additional explicitly selected access for workspace “${safeRootName}”: ${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', ')}. Workspace access is bound to the current root; workspace changes and history restoration require separate confirmations. `
+          : `已额外选择工作区“${safeRootName}”的访问：${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join('、')}。工作区访问绑定当前根目录；切换工作区或恢复历史需要单独确认。`)
         : ''
       const confirmation = await dialog.showMessageBox(window, {
         type: 'question', title: en ? 'Local design automation' : '本机设计自动化',
         message: en
-          ? `Allow ${access} access to “${editor.name || editor.documentId}”?`
-          : `允许对“${editor.name || editor.documentId}”进行${access}访问？`,
+          ? `Allow ${access} access to “${safeEditorLabel}”?`
+          : `允许对“${safeEditorLabel}”进行${access}访问？`,
         detail: en
           ? `${grantDetail}Only local clients with the temporary connection details can connect. Access ends when disabled, the design changes, or this window closes. Edit access can change the open document through undoable design commands. No arbitrary file-system, shell, or network commands are exposed.`
           : `${grantDetail}只有持有临时连接信息的本机客户端可以连接。停用、设计变更或关闭此窗口后访问结束。编辑权限只能通过可撤销的设计命令修改当前文档，不会开放任意文件系统、shell 或网络命令。`,

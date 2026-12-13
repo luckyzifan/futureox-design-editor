@@ -63,12 +63,18 @@ export const DOCUMENT_MEMORY_BYTES = inherited ? inheritedBytes : selectDocument
 export const DOCUMENT_REPRESENTATION_RESERVE = 8
 export const DOCUMENT_BYTE_LIMIT = Math.floor(DOCUMENT_MEMORY_BYTES / DOCUMENT_REPRESENTATION_RESERVE)
 export const DOCUMENT_TRANSFER_BYTES = DOCUMENT_BYTE_LIMIT * 2 + 64 * 1024
+// Strip dynamic-loader, Node runtime injection, and Electron host variables
+// before spawning native child processes.
+const DANGEROUS_CHILD_ENV_RE = /^(?:ELECTRON_.*|NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i
+export const sanitizeChildEnvironment = env => Object.fromEntries(
+  Object.entries(env || {}).filter(([key]) => !DANGEROUS_CHILD_ENV_RE.test(key)),
+)
 // Children inherit this exact admission, rather than independently resampling.
-export const documentChildEnvironment = env => ({ ...env, CORE_DOCUMENT_MEMORY_BYTES: String(DOCUMENT_MEMORY_BYTES), CORE_DOCUMENT_MEMORY_INHERITED: '1' })
+export const documentChildEnvironment = env => ({ ...sanitizeChildEnvironment(env), CORE_DOCUMENT_MEMORY_BYTES: String(DOCUMENT_MEMORY_BYTES), CORE_DOCUMENT_MEMORY_INHERITED: '1' })
 // New Windows launch paths share the pinned allowance. Existing native
-// launchers on other hosts keep their original environment.
+// launchers on other hosts keep their sanitized environment.
 export const windowsDocumentChildEnvironment = (env, platform = process.platform) =>
-  platform === 'win32' ? documentChildEnvironment(env) : env
+  platform === 'win32' ? documentChildEnvironment(env) : sanitizeChildEnvironment(env)
 
 // Count the plain JSON carrier before allocating its serialized string. This is
 // deliberately a codec check, not document validation or a second scene model.

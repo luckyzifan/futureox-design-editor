@@ -115,12 +115,25 @@ export function pngFrameBuffers(frames) {
   let total = 0
   return frames.map((frame, index) => {
     let buffer
-    try {
-      buffer = Buffer.isBuffer(frame) ? frame : Buffer.from(frame)
-    } catch {
-      buffer = Buffer.alloc(0)
+    if (Buffer.isBuffer(frame)) {
+      if (frame.length < 8 || frame.length > VIDEO_LIMITS.maxFrameBytes) {
+        throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
+      }
+      buffer = frame
+    } else if (ArrayBuffer.isView(frame)) {
+      if (frame.byteLength < 8 || frame.byteLength > VIDEO_LIMITS.maxFrameBytes) {
+        throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
+      }
+      buffer = Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength)
+    } else if (frame instanceof ArrayBuffer) {
+      if (frame.byteLength < 8 || frame.byteLength > VIDEO_LIMITS.maxFrameBytes) {
+        throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
+      }
+      buffer = Buffer.from(frame)
+    } else {
+      throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
     }
-    if (!Buffer.isBuffer(buffer) || buffer.length < 8 || buffer.length > VIDEO_LIMITS.maxFrameBytes || !buffer.subarray(0, 8).equals(PNG_MAGIC)) {
+    if (!buffer.subarray(0, 8).equals(PNG_MAGIC)) {
       throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
     }
     total += buffer.length
@@ -190,6 +203,16 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
   }
 }
 
+const SAFE_VIDEO_ENCODE_ERRORS = {
+  FFMPEG_UNAVAILABLE: 'Bundled FFmpeg is not installed',
+  BACKEND_UNAVAILABLE: 'Desktop backend is not running',
+  BACKEND_TIMEOUT: 'Video encoding timed out',
+  INVALID_REQUEST: 'Invalid video encode request',
+  TOO_LARGE: 'Video encode input exceeds the size limit',
+  BUSY: 'Another video encode is already running',
+  VIDEO_ENCODE_FAILED: 'FFmpeg encode failed',
+}
+
 export function createVideoEncoder({ getSidecar, resolvePath }) {
   let active = false
   let decoding = false
@@ -225,7 +248,10 @@ export function createVideoEncoder({ getSidecar, resolvePath }) {
           audio: value.audio,
         })
       } catch (error) {
-        return { status: 'error', code: error.code || 'VIDEO_ENCODE_FAILED', message: error.message || 'FFmpeg encode failed' }
+        const code = typeof error?.code === 'string' && Object.hasOwn(SAFE_VIDEO_ENCODE_ERRORS, error.code)
+          ? error.code
+          : 'VIDEO_ENCODE_FAILED'
+        return { status: 'error', code, message: SAFE_VIDEO_ENCODE_ERRORS[code] }
       } finally {
         active = false
       }

@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
-const SOURCE: &[u8] = br#"{ "edit" : {"name":"before","payload":0}, "cold":1844674407370955161600000, "signed":-0.0 }"#;
+const SOURCE: &[u8] = br#"{ "edit" : {"name":"before","payload":0}, "cold":1844674407370955161600000, "signed":-0.0, "schemaVersion":1, "pages":[], "nodes":{} }"#;
 
 struct Fixture {
     root: PathBuf,
@@ -149,7 +149,7 @@ fn duplicate_rule_diagnostics_do_not_echo_arbitrary_key_or_value_content() {
 
 #[test]
 fn legacy_duplicate_source_opens_but_resubmitted_ambiguous_fragment_refuses() {
-    let legacy = br#"{"edit":{"name":"before","payload":{"deep":{"x":1,"\u0078":2}}},"cold":-0.0}"#;
+    let legacy = br#"{"edit":{"name":"before","payload":{"deep":{"x":1,"\u0078":2}}},"cold":-0.0,"schemaVersion":1,"pages":[],"nodes":{}}"#;
     let f = Fixture::new(legacy);
     let draft = f.read()["json"].as_str().unwrap().replace("before", "after");
     // The unchanged duplicate-bearing value is deliberately not normalized or

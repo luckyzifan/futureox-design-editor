@@ -4,10 +4,26 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { formatForNativePath } from './kernel-admission.mjs'
 const fields = (v, keys) => { if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('Invalid Sketch session arguments'); return v }
+const DEFINITIVELY_ABSENT_SKETCH_RE = /unknown sketch session owner|no active sketch session/i
+const TRANSPORT_OR_BUSY_CODES = new Set(['BACKEND_UNAVAILABLE', 'BACKEND_TIMEOUT', 'BUSY'])
+function isDefinitivelyAbsentSketch(error) {
+  if (!error || error.outcomeUnknown === true) return false
+  if (typeof error.code === 'string' && TRANSPORT_OR_BUSY_CODES.has(error.code)) return false
+  return DEFINITIVELY_ABSENT_SKETCH_RE.test(String(error.message || ''))
+}
+
 /** One process/window-scoped native session. No futureox-desgin handle or write API. */
 export class SketchSessionHost {
-  #active; #epoch = 0; #busy = false
-  constructor(request, dialog, currentWindow) { this.request = request; this.dialog = dialog; this.currentWindow = currentWindow }
+  #active; #epoch = 0; #busy = false; #backendEpoch
+  constructor(request, dialog, currentWindow, backendEpoch = undefined) { this.request = request; this.dialog = dialog; this.currentWindow = currentWindow; this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined }
+  #clearIfSidecarRestarted() {
+    if (!this.#active || !this.#backendEpoch) return false
+    if (this.#active.backendEpoch !== undefined && this.#backendEpoch() !== this.#active.backendEpoch) {
+      this.#active = undefined
+      return true
+    }
+    return false
+  }
   async #exclusive(action) {
     if (this.#busy) throw new Error('Sketch session operation is busy')
     this.#busy = true
@@ -22,15 +38,24 @@ export class SketchSessionHost {
   }
   async open(value) { return this.#exclusive(async () => {
     if (value !== undefined) throw new Error('Unexpected arguments')
+    this.#clearIfSidecarRestarted()
     if (this.#active) {
       const active = this.#active
       if (active.window !== this.currentWindow()) throw new Error('Sketch session belongs to another window')
       let status
       try { status = admit(await this.request('sketch.session.status', { owner: active.status.owner }), active.status.owner) }
-      catch { throw Object.assign(new Error('Retained Sketch open outcome is still uncertain'), { code: 'SKETCH_OPEN_UNCERTAIN' }) }
-      if (!status.active) { this.#active = undefined; return { status: 'cancelled' } }
-      active.status = status
-      return { status: 'ok', ...status, displayName: active.displayName }
+      catch (statusError) {
+        if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(statusError))) {
+          this.#active = undefined
+        } else {
+          throw Object.assign(new Error('Retained Sketch open outcome is still uncertain'), { code: 'SKETCH_OPEN_UNCERTAIN' })
+        }
+      }
+      if (this.#active === active) {
+        if (!status.active) { this.#active = undefined; return { status: 'cancelled' } }
+        active.status = status
+        return { status: 'ok', ...status, displayName: active.displayName }
+      }
     }
     if (this.#epoch >= Number.MAX_SAFE_INTEGER) throw new Error('Sketch session epoch exhausted')
     const window = this.currentWindow(), epoch = ++this.#epoch
@@ -39,14 +64,22 @@ export class SketchSessionHost {
     const file = selected.filePaths[0]
     if (formatForNativePath(file) !== 'sketch') throw new Error('Choose a .sketch file')
     const owner = { kernel_id: 'sketch', document_schema: 'sketch-native-v1', document_id: randomUUID(), session_epoch: epoch }
+    const openedBackendEpoch = this.#backendEpoch?.()
     // Retain identity even when a reply is lost; do not retry or overwrite the native slot.
-    this.#active = { window, displayName: path.basename(file), status: { owner, active: true, revision: 0, savedRevision: 0, saveUncertain: false, undoCount: 0, redoCount: 0, layers: [], layersTruncated: false, dirty: false, persistence: 'memory-only-unsaved' } }
+    this.#active = { window, backendEpoch: openedBackendEpoch, displayName: path.basename(file), status: { owner, active: true, revision: 0, savedRevision: 0, saveUncertain: false, undoCount: 0, redoCount: 0, layers: [], layersTruncated: false, dirty: false, persistence: 'memory-only-unsaved' } }
     let status
     try { status = admit(await this.request('sketch.session.open', { path: file, documentId: owner.document_id, sessionEpoch: epoch }), owner) }
     catch (error) {
-      if ((['SKETCH_SESSION_FAILED', 'UNKNOWN_METHOD', 'INVALID_REQUEST'].includes(error?.code) && error.outcomeUnknown !== true) || error?.outcomeUnknown === false) { this.#active = undefined; throw error }
+      if ((['SKETCH_SESSION_FAILED', 'UNKNOWN_METHOD', 'INVALID_REQUEST'].includes(error?.code) && error.outcomeUnknown !== true) || error?.outcomeUnknown === false || this.#clearIfSidecarRestarted()) { this.#active = undefined; throw error }
       try { status = admit(await this.request('sketch.session.status', { owner }), owner) }
-      catch { throw Object.assign(new Error('Sketch open outcome is uncertain; reopen this dialog to reconcile the retained session, not replay open'), { code: 'SKETCH_OPEN_UNCERTAIN' }) }
+      catch (statusError) {
+        if (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(statusError)) {
+          this.#active = undefined
+          throw error
+        }
+        throw Object.assign(new Error('Sketch open outcome is uncertain; reopen this dialog to reconcile the retained session, not replay open'), { code: 'SKETCH_OPEN_UNCERTAIN' })
+      }
+      if (!status.active) { this.#active = undefined; return { status: 'cancelled' } }
     }
     this.#active.status = status
     if (window !== this.currentWindow() || window.isDestroyed()) {
@@ -118,9 +151,18 @@ export class SketchSessionHost {
   }
   async status(value) { return this.#exclusive(async () => {
     fields(value, ['owner'])
+    this.#clearIfSidecarRestarted()
     const active = this.#active
     if (!active || active.window !== this.currentWindow() || !equalOwner(value.owner, active.status.owner)) throw new Error('Inactive Sketch session')
-    active.status = admit(await this.request('sketch.session.status', { owner: active.status.owner }), active.status.owner)
+    try {
+      active.status = admit(await this.request('sketch.session.status', { owner: active.status.owner }), active.status.owner)
+    } catch (error) {
+      if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(error))) {
+        this.#active = undefined
+        throw new Error('Inactive Sketch session')
+      }
+      throw error
+    }
     if (!active.status.active) this.#active = undefined
     return { status: 'ok', ...active.status }
   }) }
@@ -164,10 +206,17 @@ export class SketchSessionHost {
     return { status: 'ok' }
   }) }
   async beforeWindowClose() {
+    this.#clearIfSidecarRestarted()
     if (!this.#active) return true
     const s = this.#active.status
     try { return (await this.close({ owner: s.owner, expectedRevision: s.revision, discard: true })).status === 'ok' }
-    catch { return false } // An uncertain or busy session never silently permits window close.
+    catch (error) {
+      if (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(error)) {
+        this.#active = undefined
+        return true
+      }
+      return false // An uncertain or busy session never silently permits window close.
+    }
   }
   async dispose() {
     const active = this.#active

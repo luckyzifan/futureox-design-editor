@@ -21,16 +21,33 @@ export function admitLargeStatus(value, expected) {
   return value
 }
 
+const DEFINITIVELY_ABSENT_LARGE_RE = /no large document is open|no active large document|stale or foreign large document/i
+const TRANSPORT_OR_BUSY_CODES = new Set(['BACKEND_UNAVAILABLE', 'BACKEND_TIMEOUT', 'BUSY'])
+function isDefinitivelyAbsentLarge(error) {
+  if (!error || error.outcomeUnknown === true) return false
+  if (typeof error.code === 'string' && TRANSPORT_OR_BUSY_CODES.has(error.code)) return false
+  return DEFINITIVELY_ABSENT_LARGE_RE.test(String(error.message || ''))
+}
+
 /** Native dialogs grant paths. Renderer content receives only a session owner
  * and bounded JSON fragments; no arbitrary path or RPC method is forwarded. */
 export class LargeDocumentHost {
-  #active; #epoch = 0; #busy = false
+  #active; #epoch = 0; #busy = false; #backendEpoch
   // Same-revision material scenes are immutable. Remember a few so a direction
   // reversal restores the previous token instead of building and publishing
   // another scene. A new revision or document drops the map. Only the active
   // snapshot remains resolvable; remembered entries are not extra capabilities.
   #rememberedScenes = new Map()
-  constructor(request, dialog, window, cancel, locale = () => 'zh-CN') { this.request = request; this.dialog = dialog; this.window = window; this.cancelWork=cancel; this.locale = locale }
+  constructor(request, dialog, window, cancel, locale = () => 'zh-CN', backendEpoch = undefined) { this.request = request; this.dialog = dialog; this.window = window; this.cancelWork=cancel; this.locale = locale; this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined }
+  #clearIfSidecarRestarted() {
+    if (!this.#active || !this.#backendEpoch) return false
+    if (this.#active.backendEpoch !== undefined && this.#backendEpoch() !== this.#active.backendEpoch) {
+      this.#rememberedScenes.clear()
+      this.#active = undefined
+      return true
+    }
+    return false
+  }
   #dialogText() {
     return this.locale() === 'en'
       ? { open: 'Open a large JSON / Sketch file (edit on demand)', exportSelection: 'Export selection as Sketch', exportAll: 'Export complete file' }
@@ -73,19 +90,45 @@ export class LargeDocumentHost {
   }
   async status(value) {
     if (value !== undefined) throw Error('Unexpected large document status arguments')
+    this.#clearIfSidecarRestarted()
     const active = this.#active
     if (!active || active.window !== this.window() || active.window.isDestroyed()) return { status: 'cancelled' }
-    active.status = admitLargeStatus(await this.request('large.status', { owner: active.status.owner, expectedRevision: active.status.revision }), active.status.owner)
-    return { status: 'ok', ...active.status }
+    try {
+      active.status = admitLargeStatus(await this.request('large.status', { owner: active.status.owner, expectedRevision: active.status.revision }), active.status.owner)
+      active.uncertain = false
+      return { status: 'ok', ...active.status }
+    } catch (error) {
+      if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentLarge(error))) {
+        this.#rememberedScenes.clear()
+        this.#active = undefined
+        return { status: 'cancelled' }
+      }
+      throw error
+    }
   }
   async open(value, selectedPath) { return this.#exclusive(async () => {
     if (value !== undefined) throw Error('Unexpected large document open arguments')
+    if (selectedPath !== undefined && (typeof selectedPath !== 'string' || selectedPath.length === 0 || selectedPath.length > 32768 || selectedPath.includes('\0') || !path.isAbsolute(selectedPath))) {
+      throw Error('Invalid selected file')
+    }
+    this.#clearIfSidecarRestarted()
     if (this.#active) {
-      if (selectedPath) throw Error('Close the current large document before opening another')
       const active = this.#active
       if (active.window !== this.window()) throw Error('Large document belongs to another window')
-      active.status = admitLargeStatus(await this.request('large.status', { owner: active.status.owner, expectedRevision: active.status.revision }), active.status.owner)
-      return { status:'ok', ...active.status }
+      if (selectedPath && !active.uncertain) throw Error('Close the current large document before opening another')
+      try {
+        active.status = admitLargeStatus(await this.request('large.status', { owner: active.status.owner, expectedRevision: active.status.revision }), active.status.owner)
+        active.uncertain = false
+        if (selectedPath) throw Error('Close the current large document before opening another')
+        return { status:'ok', ...active.status }
+      } catch (error) {
+        if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentLarge(error))) {
+          this.#rememberedScenes.clear()
+          this.#active = undefined
+        } else {
+          throw error
+        }
+      }
     }
     const window = this.window(), selected = selectedPath ? {canceled:false,filePaths:[selectedPath]} : await this.dialog.showOpenDialog(window, {
       title:this.#dialogText().open, properties:['openFile'], filters:[{name:'JSON / Sketch',extensions:['json','sketch']}],
@@ -95,19 +138,21 @@ export class LargeDocumentHost {
     if(!['json','sketch'].includes(format))throw Error('Choose a JSON or Sketch source')
     if (this.#epoch >= Number.MAX_SAFE_INTEGER) throw Error('Large document session epoch exhausted')
     const owner = { documentId:randomUUID(), sessionEpoch:++this.#epoch }
+    const openedBackendEpoch = this.#backendEpoch?.()
     this.#rememberedScenes.clear()
-    this.#active={window,sourcePath:selected.filePaths[0],opening:true,status:{owner,revision:0,name:path.basename(selected.filePaths[0]),format,expandedBytes:0,maxExpandedBytes:0,indexedObjects:0,dirty:false,undoCount:0,redoCount:0}}
+    this.#active={window,backendEpoch:openedBackendEpoch,uncertain:false,sourcePath:selected.filePaths[0],opening:true,status:{owner,revision:0,name:path.basename(selected.filePaths[0]),format,expandedBytes:0,maxExpandedBytes:0,indexedObjects:0,dirty:false,undoCount:0,redoCount:0}}
     let result
     try{result=admitLargeStatus(await this.request('large.open', {path:selected.filePaths[0],...owner,...(format==='sketch'?{openingPreview:true}:{})}), owner)}
     catch(error){
       if(this.#active){this.#active.opening=false;if(this.#active.snapshot?.openingMaterial!==undefined)this.#active.snapshot=undefined}
-      if(error?.outcomeUnknown!==true){this.#rememberedScenes.clear();this.#active=undefined}
+      if(error?.outcomeUnknown!==true || this.#clearIfSidecarRestarted()){this.#rememberedScenes.clear();this.#active=undefined}
+      else if(this.#active){this.#active.uncertain=true}
       throw error
     }
     if (window !== this.window() || window.isDestroyed()) {
       await this.request('large.close',{owner,expectedRevision:result.revision}); this.#rememberedScenes.clear(); this.#active=undefined;return {status:'cancelled'}
     }
-    this.#active.opening=false; this.#active.status=result; return {status:'ok',...result}
+    this.#active.opening=false; this.#active.uncertain=false; this.#active.status=result; return {status:'ok',...result}
   }) }
   async openingView(value) {
     fields(value,['owner','offset','cursor','detailCursor','pageId','material','viewport','viewportDensity','viewportAnchor'])

@@ -179,6 +179,17 @@ export class WorkspaceRoots {
     await this.verify(root)
     return root
   }
+  async attachPeer(storagePath) {
+    if (typeof storagePath !== 'string' || !path.isAbsolute(storagePath) || storagePath.includes('\0')) throw failure()
+    const resolvedStorage = await realpath(storagePath)
+    const storageIdentity = await directory(resolvedStorage)
+    const rootPath = path.basename(resolvedStorage) === WORKSPACE_DIRECTORY ? path.dirname(resolvedStorage) : resolvedStorage
+    const rootIdentity = await directory(rootPath)
+    const root = { kind: 'peer', rootPath, storagePath: resolvedStorage, rootIdentity, storageIdentity }
+    await this.verify(root)
+    this.current = root
+    return root
+  }
   async verify(root) {
     if (!sameIdentity(root.rootIdentity, await directory(root.rootPath)) || !sameIdentity(root.storageIdentity, await directory(root.storagePath))) throw failure('WORKSPACE_ROOT_STALE')
     for (const basename of ['workspace-v1.sqlite3', 'catalog-v1.sqlite3']) {

@@ -575,11 +575,9 @@ fn autosave_recovery_stale_temp_with_newer_clock_does_not_roll_back_published() 
     assert_eq!(restored.document["name"], "current");
     assert_eq!(restored.document, document("current"));
     assert_eq!(fs::read(&published).unwrap(), current_bytes);
-    // The rejected stale temp is retained unchanged, not silently consumed.
-    assert_eq!(
-        fs::read(recovery.join(".fd-write-stale.tmp")).unwrap(),
-        serde_json::to_vec(&stale).unwrap()
-    );
+    // The rejected stale temp is already superseded by the newer published
+    // snapshot and must be deleted so it does not leak toward RECOVERY_DIRECTORY_ENTRIES (#2767).
+    assert!(!recovery.join(".fd-write-stale.tmp").exists());
 }
 
 #[test]
@@ -633,7 +631,10 @@ fn autosave_recovery_explicit_discard_does_not_revive_interrupted_writes() {
         backend.recovery_read("other").unwrap().entry.hash,
         other.hash
     );
-    assert_eq!(fs::read(&other_temp).unwrap(), other_bytes);
+    // Superseded duplicate temp for `other` was cleaned up during startup
+    // reconciliation while the published `other.recovery.json` stays intact (#2767).
+    assert!(!other_temp.exists());
+    assert_eq!(fs::read(recovery.join("other.recovery.json")).unwrap(), other_bytes);
     assert_eq!(fs::read(&partial).unwrap(), partial_bytes);
     assert_eq!(fs::read(&original).unwrap(), original_bytes);
 }

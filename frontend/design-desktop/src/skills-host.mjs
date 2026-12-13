@@ -3,17 +3,23 @@
 // Copyright (c) 2026 Cookieboty and contributors): only lightweight name +
 // description are injected upfront; full Markdown instructions are read on
 // demand when invoked via `/skill` or `design_skill_load`.
-import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { writeFileAtomic } from './atomic-replace.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
 
 const MAX_SKILL_BYTES = 64 * 1024
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 
-const fail = (error, code = error?.code || 'SKILLS') => ({
-  status: 'error',
-  code: typeof code === 'string' && code ? code : 'SKILLS',
-  message: String(error?.message || '技能操作失败').slice(0, 500),
-})
+const fail = (error, code = error?.code || 'SKILLS') => {
+  const raw = typeof error?.message === 'string' ? error.message : ''
+  const message = !raw || hasHostPathOrOsError(raw) ? '技能操作失败' : raw.slice(0, 500)
+  return {
+    status: 'error',
+    code: typeof code === 'string' && code ? code : 'SKILLS',
+    message,
+  }
+}
 
 export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   {
@@ -206,9 +212,27 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
           return fail(new Error('技能内容不能为空且不超过 64 KiB'), 'SKILL_INVALID')
         }
         const content = `---\nname: ${slug}\ntitle: ${title}\ndescription: ${description}\n---\n\n${body}\n`
-        const targetDir = path.join(dir, slug)
-        await mkdir(targetDir, { recursive: true })
-        await writeFile(path.join(targetDir, 'SKILL.md'), content, 'utf8')
+        await mkdir(dir, { recursive: true })
+        const realRoot = await realpath(dir)
+        const targetDir = path.join(realRoot, slug)
+        const dirStat = await lstat(targetDir).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
+        if (dirStat) {
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+            return fail(new Error('技能目录不安全，拒绝写入'), 'SKILL_UNSAFE_PATH')
+          }
+        } else {
+          await mkdir(targetDir)
+        }
+        const realTargetDir = await realpath(targetDir)
+        if (!realTargetDir.startsWith(realRoot + path.sep)) {
+          return fail(new Error('技能目录超出允许范围，拒绝写入'), 'SKILL_UNSAFE_PATH')
+        }
+        const skillFile = path.join(realTargetDir, 'SKILL.md')
+        const fileStat = await lstat(skillFile).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
+        if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
+          return fail(new Error('技能文件是符号链接或非普通文件，拒绝覆写'), 'SKILL_UNSAFE_PATH')
+        }
+        await writeFileAtomic(skillFile, content, { mode: 0o600 })
         return { status: 'ok', name: slug }
       } catch (err) {
         return fail(err)

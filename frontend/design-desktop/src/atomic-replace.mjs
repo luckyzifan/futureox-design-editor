@@ -2,8 +2,9 @@
 // scanners, indexers, and Explorer previews briefly hold a destination open, so
 // a rename over it fails with an access or sharing violation (Win32 5/32/33)
 // and then succeeds moments later. The Rust side retries the same errors.
-import { renameSync } from 'node:fs'
-import { chmod, mkdir, rename as renameAsync, rm, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { constants, renameSync } from 'node:fs'
+import { mkdir, open, rename as renameAsync, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 const TRANSIENT_RENAME_CODES = new Set(['EACCES', 'EPERM', 'EBUSY', 'EEXIST'])
@@ -25,12 +26,22 @@ export async function renameWithRetry(from, to, { rename = renameAsync, wait = p
 export async function writeFileAtomic(targetPath, data, { mode, platform = process.platform } = {}) {
   const dir = path.dirname(targetPath)
   await mkdir(dir, { recursive: true })
-  const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`)
-  await writeFile(tmp, data, mode !== undefined ? { mode } : undefined)
+  const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${randomBytes(12).toString('hex')}.tmp`)
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+    (platform === 'win32' ? 0 : (constants.O_NOFOLLOW || 0))
+  const handle = await open(tmp, flags, mode ?? 0o666)
+  let closed = false
   try {
+    if (mode !== undefined && platform !== 'win32') {
+      await handle.chmod(mode)
+    }
+    await handle.writeFile(data)
+    await handle.sync()
+    await handle.close()
+    closed = true
     await renameWithRetry(tmp, targetPath, { platform })
-    if (mode !== undefined) await chmod(targetPath, mode).catch(() => {})
   } catch (error) {
+    if (!closed) await handle.close().catch(() => {})
     await rm(tmp, { force: true }).catch(() => {})
     throw error
   }

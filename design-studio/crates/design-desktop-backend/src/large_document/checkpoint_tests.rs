@@ -3,7 +3,7 @@ use super::*;
 use std::sync::atomic::AtomicUsize;
 
 const SOURCE: &[u8] =
-    br#"{"name":"before","unknown":-0.0,"big":9007199254740993}"#;
+    br#"{"name":"before","unknown":-0.0,"big":9007199254740993,"schemaVersion":1,"pages":[],"nodes":{}}"#;
 
 struct Fixture {
     root: PathBuf,

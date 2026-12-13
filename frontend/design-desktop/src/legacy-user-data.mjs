@@ -1,5 +1,7 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { closeSync, constants, copyFileSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
+import { renameWithRetrySync } from './atomic-replace.mjs'
 
 // The desktop app was renamed in 3917bba91 (2026-10-13): Forma* →
 // futureox-desgin*. Electron homes every durable store (catalog/workspace
@@ -12,7 +14,7 @@ export const LEGACY_PRODUCT_NAMES = ['Forma Local', 'Forma', 'Forma Preview', 'F
 export const LEGACY_MIGRATION_MARKER = 'legacy-migration-v1.json'
 
 const DB_STEMS = ['catalog-v1', 'workspace-v1']
-const SQLITE_SIDECARS = ['sqlite3-wal', 'sqlite3-shm']
+const SQLITE_SIDECARS = ['sqlite3-wal', 'sqlite3-shm', 'sqlite3-journal']
 
 function durableMtime(dir) {
   let latest = -Infinity
@@ -86,6 +88,27 @@ export function planLegacyUserDataMigration({
   return null
 }
 
+function writeFileAtomicSync(targetPath, data) {
+  const dir = path.dirname(targetPath)
+  mkdirSync(dir, { recursive: true })
+  const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${randomBytes(12).toString('hex')}.tmp`)
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+    (process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW || 0))
+  let fd
+  try {
+    fd = openSync(tmp, flags, 0o600)
+    writeSync(fd, data, 0, 'utf8')
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = undefined
+    renameWithRetrySync(tmp, targetPath)
+  } catch (error) {
+    if (fd !== undefined) { try { closeSync(fd) } catch {} }
+    try { unlinkSync(tmp) } catch {}
+    throw error
+  }
+}
+
 /** Execute a plan. Never overwrites: every destination was verified missing at
  * planning time, and the copy still refuses existing targets. */
 export function runLegacyUserDataMigration(plan) {
@@ -93,11 +116,11 @@ export function runLegacyUserDataMigration(plan) {
   const copied = []
   for (const entry of plan.entries) {
     mkdirSync(path.dirname(entry.to), { recursive: true })
-    if (entry.kind === 'dir') cpSync(entry.from, entry.to, { recursive: true, force: false })
-    else copyFileSync(entry.from, entry.to)
+    if (entry.kind === 'dir') cpSync(entry.from, entry.to, { recursive: true, force: false, errorOnExist: true })
+    else copyFileSync(entry.from, entry.to, constants.COPYFILE_EXCL)
     copied.push(path.relative(plan.userData, entry.to))
   }
-  writeFileSync(
+  writeFileAtomicSync(
     plan.marker,
     `${JSON.stringify({ source: plan.source, copied, at: new Date().toISOString() }, null, 2)}\n`,
   )
