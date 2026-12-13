@@ -171,13 +171,15 @@
 }
 .editor-shell[data-window-controls="inset"]:not([data-document-chooser]) > .local-home::after {
   content: "";
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 0;
   right: 0;
   height: 38px;
   -webkit-app-region: drag;
-  z-index: 1;
+  z-index: 30;
+  background: color-mix(in srgb, var(--workspace-canvas) 82%, transparent);
+  backdrop-filter: saturate(150%) blur(14px);
 }
 
 /* Thumbnails, format badges, pin/star, folders, batch delete, drag-drop, and Sketch/Figma adaptation (#2161) */

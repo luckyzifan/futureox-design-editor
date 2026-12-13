@@ -48,6 +48,14 @@
   .canvas-workspace:not(:has(.source-canvas-status)) .import-notice { top: 64px; }
   .canvas-workspace:has(.source-canvas-status) .import-notice { top: auto; bottom: 16px; }
   .export-region-prompt { top: 64px; }
+  /* Every top canvas HUD starts below the 52px floating toolbar. The vertical
+     ruler starts below the horizontal one so it cannot pierce the toolbar. */
+  :is(.canvas-outlines-banner, .shape-builder-canvas-hud, .guide-properties, .canvas-text-error) {
+    top: calc(var(--sketch-ruler-inset) + 28px);
+  }
+  .shape-builder-canvas-hud { z-index: 26; }
+  .canvas-ruler.vertical { top: var(--sketch-ruler-inset); }
+  .canvas-ruler.vertical + .ruler-origin, .ruler-origin { top: var(--sketch-ruler-inset); }
   .sketch-inactive-corner:not(:hover) { opacity: 0; }
   .selection-size-pill { fill: #595bff; }
   .editor-header .sketch-workspace-switch, .editor-header .header-right {
@@ -99,9 +107,9 @@
     border: 0;
     border-radius: 22px;
     padding: 0 4px;
-    background: rgb(255 255 255 / 86%);
-    backdrop-filter: blur(18px);
-    box-shadow: inset 0 0 0 1px #fff9, 0 2px 9px #14141f12;
+    background: rgb(255 255 255 / 74%);
+    backdrop-filter: saturate(180%) blur(18px);
+    box-shadow: inset 0 1px 0 #ffffffd9, inset 0 0 0 1px #ffffff8a, 0 0 0 1px rgb(0 0 0 / 12%), 0 2px 9px #14141f12;
   }
   .sketch-window-tools .tool-group:empty { display: none; }
   .editor-header .sketch-window-tools .tool-group:has(> :only-child) { padding: 0; }
@@ -117,8 +125,10 @@
   .editor-header .sketch-window-zoom { grid-column: 3; margin: 0 8px; -webkit-app-region: no-drag; }
   .editor-header .sketch-window-zoom .view-menu > summary { display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 87px; padding: 0 13px; font-size: 13px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease; }
   .editor-header .sketch-window-zoom .view-menu > summary:hover { background: rgb(255 255 255 / 98%); color: var(--workspace-text); box-shadow: inset 0 0 0 1px #fff, 0 3px 10px #14141f1c; }
-  .editor-header .header-right { grid-column: 4; }
+  .editor-header .header-right { grid-column: 4; gap: 2px; min-width: 0; }
   .sketch-prototype-actions { display: flex; margin-right: auto; flex: none; background: #f8f8f9; box-shadow: none; -webkit-app-region: no-drag; }
+  .sketch-prototype-actions > button { width: 32px; height: 30px; }
+  .editor-header .header-right > * { flex: none; }
   .sketch-prototype-actions > button:hover:enabled { background: #eeeef1; }
   .editor-header .header-right .locale-switch select {
     field-sizing: content; width: auto; min-width: 0; max-width: none; font-size: 11px;
@@ -141,7 +151,7 @@
   .adaptive-layers-shell, .adaptive-layers-shell .layers-panel,
   .properties-workspace, .properties-content, .properties-content .inspector { background: var(--workspace-panel); }
   .layers-panel, .layers-panel .layer-list { padding: 0; }
-  .page-list-body { max-height: min(28vh, 225px); }
+  .page-list-body { max-height: none; }
   .sketch-document-rename { flex: 1; min-width: 0; }
   .sketch-document-rename input { width: 100%; padding: 2px 5px; }
   .canvas-empty { display: none; }
@@ -179,23 +189,30 @@
   }
   .sketch-document-list .workspace-tab [role=tab] { height: 25px; justify-content: flex-start; box-shadow: none; padding: 0 9px; gap: 7px; font-size: 11.5px; color: inherit; }
   .sketch-document-list .workspace-tab.active { color: var(--workspace-selected-ink); background: var(--workspace-selected); }
-  .sketch-document-list .workspace-tab-close { opacity: 0; }
-  .sketch-document-list .workspace-tab:is(:hover, :focus-within) .workspace-tab-close { opacity: 1; }
-  .layers-pages { max-height: 40%; }
+  .sketch-document-list .workspace-tab-close { opacity: 0; pointer-events: none; }
+  .sketch-document-list .workspace-tab:is(:hover, :focus-within) .workspace-tab-close { opacity: 1; pointer-events: auto; }
+  .layers-pages { max-height: none; }
   .layers-pages .pages { padding: 0 8px; gap: 0; border: 0; }
   .layers-pages .page-row { position: relative; gap: 0; height: 25px; }
-  .layers-pages .page { padding: 0 8px; text-align: left; height: 25px; font-size: 11.5px; border-radius: 8px; flex: 1; }
+  .layers-pages .page { padding: 0 54px 0 8px; text-align: left; height: 25px; font-size: 11.5px; border-radius: 8px; flex: 1; min-width: 0; }
   .layers-pages .page.active { background: #f1f1f3; color: var(--workspace-text); font-weight: 500; }
   .layers-pages .page-dot { display: none; }
-  .layers-pages :is(.page-options,.page-ai) { position: absolute; right: 0; top: 0; height: 25px; opacity: 0; background: transparent; }
+  .layers-pages :is(.page-options,.page-ai) { position: absolute; right: 0; top: 0; height: 25px; opacity: 0; pointer-events: none; background: var(--workspace-panel); box-shadow: -8px 0 8px var(--workspace-panel); }
   .layers-pages :is(.page-options,.page-ai):hover:not(:disabled) { background: var(--workspace-hover); }
   .layers-pages .page-ai { right: 24px; }
-  .page-row:is(:hover,:focus-within) :is(.page-ai,.page-options) { opacity: 1; }
+  .layers-pages .page-row:is(:hover,:focus-within) :is(.page-ai,.page-options) { opacity: 1; pointer-events: auto; }
+  .layers-pages .page-row[data-page-drop]::after {
+    content: ""; position: absolute; left: 4px; right: 4px; height: 2px;
+    background: var(--workspace-accent); border-radius: 2px; pointer-events: none;
+  }
+  .layers-pages .page-row[data-page-drop="before"]::after { top: -1px; }
+  .layers-pages .page-row[data-page-drop="after"]::after { bottom: -1px; }
   .layers-panel .layer-row {
     margin-inline: 8px; width: calc(100% - 16px); gap: 4px; min-height: 0;
     border: 0; border-radius: 8px; font-size: 11.5px;
   }
-  .layer-row .disclosure { width: 10px; min-width: 0; padding: 0; opacity: 0; }
+  .layer-row .disclosure { width: 14px; min-width: 14px; padding: 0; opacity: 0; flex: none; }
+  .layer-row .disclosure svg { flex: none; }
   .layer-row:is(:hover,:focus-within) .disclosure:not(:disabled) { opacity: 1; }
   .layer-row[data-sketch-container][aria-level="1"] .layer-name { font-weight: 600; }
   .layers-panel .layer-row.selected { color: white; }
@@ -328,11 +345,14 @@
     opacity: 0; pointer-events: none; accent-color: var(--workspace-accent);
   }
   .sketch-appearance-opacity .number-field-with-slider::after {
-    content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 6px;
+    content: ""; position: absolute; right: -4px; top: 100%; width: 140px; height: 7px;
   }
   .sketch-appearance-opacity:is(:hover,:focus-within) input[type=range] { opacity: 1; pointer-events: auto; }
   .sketch-appearance-opacity .number-field { width: 100%; }
   .sketch-style-row .sketch-style-header { padding-left: 2px; }
+  .sketch-style-disclosure { border-radius: 4px; transition: color 120ms ease, background-color 120ms ease; }
+  .sketch-style-disclosure:hover { color: var(--workspace-text); background: var(--workspace-hover); }
+  .sketch-style-disclosure > svg { transition: transform 120ms ease; }
   .inspector .paint-options .field-grid,
   .inspector details .field-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -358,11 +378,6 @@
   .editor-shell[data-ui-mode="sketch"] .sketch-window-tools .tool-group {
     --sketch-tool-size: 32px;
     padding-inline: 2px;
-  }
-}
-@container sketch-tools (max-width: 770px) {
-  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-group > button.sketch-secondary-tool {
-    display: none;
   }
 }
 @container sketch-tools (max-width: 520px) {
@@ -544,6 +559,18 @@
   --workspace-selected-ink: var(--sketch-link);
   --workspace-accent: #8283ff;
   --workspace-danger: #f0655c;
+  /* The canvas and home surfaces must follow the dark appearance too; the
+     light tokens otherwise leave LocalHome/ActivityBanner at ~1.4:1. */
+  --workspace-canvas: #1e1e1f;
+  --workspace-surface: var(--sketch-panel);
+  --workspace-surface-subtle: var(--sketch-field);
+  --workspace-bg: var(--sketch-panel);
+  --workspace-ink: var(--sketch-ink);
+  --workspace-text-muted: var(--sketch-secondary);
+  --workspace-control: var(--sketch-field);
+  --text-muted: var(--sketch-secondary);
+  --muted: var(--sketch-secondary);
+  --control-bg: var(--sketch-field);
 
   .editor-shell[data-ui-mode="sketch"] {
     --workspace-panel: var(--sketch-panel);
@@ -589,7 +616,8 @@
     .editor-header .sketch-window-zoom .view-menu > summary,
     .sketch-prototype-actions, .editor-header .sketch-asset-switch,
     .editor-header .sketch-workspace-switch .ui-mode-switch {
-      background: #1a1a1af2; color: var(--sketch-ink); box-shadow: inset 0 0 0 1px var(--sketch-line), 0 2px 8px #0003;
+      background: #1a1a1ac4; color: var(--sketch-ink); backdrop-filter: saturate(150%) blur(18px);
+      box-shadow: inset 0 1px 0 #ffffff1f, inset 0 0 0 1px #ffffff24, 0 2px 8px #0003;
     }
     .editor-header .floating-toolbar.sketch-window-tools :is(.tool-group > button, .tool-popover > button),
     .editor-header :is(.header-right,.sketch-workspace-switch) :is(button,select,summary),
@@ -702,6 +730,45 @@
   .shape-builder-canvas-hud button:hover:not(:disabled) { background: #3a3a3e; color: #ffffff; }
   .canvas-context-menu[data-ui-mode="sketch"] button:not(:disabled):is(:focus-visible,:hover,[aria-expanded=true]) {
     background-color: var(--menu-accent); color: white;
+  }
+  /* Error banners inside every modal/portal share the dark semantic palette.
+     The light #fef3f2 background with #ededee text measured 1.08:1. */
+  :is(.remote-modal, .design-tools, .plugin-panel, .frame-preset-panel, .batch-rename-dialog,
+      .shape-builder-dialog, .modal-backdrop, .settings-dialog, .dialog, .modal-card, [role=dialog]) [role="alert"] {
+    background: #3b1619; border-color: #7f2a2f; color: #ffb4b4;
+  }
+  .properties-tab-buttons > [role=tab][aria-selected=true] {
+    background: #3a3a3e; color: #ffffff;
+    box-shadow: inset 0 -2px 0 var(--workspace-accent);
+  }
+  /* Docked and floating surfaces that previously referenced undefined or
+     light-only tokens. */
+  .variables-workspace, .variables-panel, .variables-panel aside,
+  .variables-panel .variables-table th { background: var(--sketch-panel); color: var(--sketch-ink); }
+  .variables-panel .variables-layout, .variables-panel .variables-table-scroll,
+  .variables-panel .variables-table th, .variables-panel .variables-table td { border-color: var(--sketch-line); }
+  .animation-panel, .image-fill-mode-bar, .opentype-visual-panel,
+  .rich-text-toolbar, .pen-hint, .pencil-controls, .comment-popover, .canvas-text-error,
+  .prototype-native .prototype-player > header {
+    background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  :is(.animation-panel, .animation-player) :is(input,select,textarea,.animation-curve-card,.animation-curve-svg,.animation-export-code) {
+    background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .animation-player { background: var(--sketch-panel); color: var(--sketch-ink); }
+  :is(.animation-panel, .image-fill-mode-bar, .opentype-visual-panel, .rich-text-toolbar,
+      .pen-hint, .pencil-controls, .comment-popover, .canvas-text-error) :is(h2,h3,h4,p,span,label,small) {
+    color: inherit;
+  }
+  .rich-text-toolbar button, .pen-hint button, .pencil-controls button, .comment-popover button {
+    background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .image-fill-mode-bar button[aria-pressed=true] { background: #3a3a3e; color: #ffffff; }
+  /* The Sketch dark primary uses a deeper accent so white text clears 4.5:1. */
+  .local-home-actions button:first-child,
+  [data-testid="home-new-design"],
+  .editor-shell .header-right > .primary {
+    background: #4b4ddb; border-color: #4b4ddb; color: #ffffff;
   }
 }
 .editor-shell[data-ui-mode=sketch] .properties-workspace .inspector {
@@ -1015,21 +1082,31 @@
    container does not affect them. */
 .editor-header .floating-toolbar.sketch-window-tools { container-type: inline-size; min-width: 0; }
 @container (width < 910px) {
-  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3 { display: none; }
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-3) { display: none; }
 }
 @container (width < 700px) {
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
-  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2 { display: none; }
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-3),
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-2) { display: none; }
 }
 @container (width < 550px) {
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-3),
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,
-  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1 { display: none; }
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-2),
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-1) { display: none; }
 }
 @container (width < 410px) {
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-group[data-sketch-tools="create"],
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-4,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-4),
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-3),
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,
-  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1 { display: none; }
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-2),
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1,
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-1) { display: none; }
 }

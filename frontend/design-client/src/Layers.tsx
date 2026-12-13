@@ -301,6 +301,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const [context, setContext] = useState<{ x: number; y: number; id: string } | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string | null; position: LayerDropPosition } | null>(null)
+  const [dragRow, setDragRow] = useState<string | null>(null)
   const sweep = useRef<{ pointer: number; kind: 'locked' | 'visible'; value: boolean; ids: string[]; session: number; page: string; document: string; revision: number } | null>(null)
   const [sweepView, setSweepView] = useState<typeof sweep.current>(null)
   const [layerDropPage, setLayerDropPage] = useState<string>()
@@ -314,6 +315,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       selectionAnchor.current = s.selection.at(-1) ?? null
   }, [s.selection, s.doc.id, s.page])
   const dragged = useRef<{ session: number; page: string; document: string; ids: string[]; pageSelection?: string[]; revision?: number } | null>(null)
+  useEffect(() => {
+    const clear = () => { if (editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers') }
+    window.addEventListener('blur', clear)
+    return () => { window.removeEventListener('blur', clear); clear() }
+  }, [editor])
   const pointerDrag = useRef<{ pointer: number; target: HTMLElement; x: number; y: number; id: string; moved: boolean;
     range?: { initial: string[]; rows: string[] };
     plan?: {parent:string;before?:string}; targetPage?: string } | null>(null)
@@ -355,7 +361,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }
   const cancelPointerDrag = (keepRange = false) => {
     const active = pointerDrag.current, payload = dragged.current
-    pointerDrag.current = null; dragged.current = null; setDrop(null)
+    pointerDrag.current = null; dragged.current = null; setDrop(null); setDragRow(null)
     setLayerDropPage(undefined)
     try {
       if (active?.target.hasPointerCapture?.(active.pointer)) active.target.releasePointerCapture?.(active.pointer)
@@ -465,6 +471,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const wasMoved = active.moved
     if (!wasMoved) editor.select(payload.pageSelection ?? payload.ids)
     active.moved = true
+    setDragRow(active.id)
     const pageRow = underPointer?.closest<HTMLElement>('[data-layer-drop-page]')
     active.targetPage = undefined
     if (pageRow && panel.current?.contains(pageRow)) {
@@ -642,6 +649,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
   const layerQuery = search
   const activeTypeFilters = typeFilters.size > 0
+  // Rows can disappear through search/filter/virtualization without a
+  // pointerleave; never leave the canvas painting a ghost layer hover.
+  useEffect(() => {
+    if (editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
+  }, [editor, layerQuery, typeFilters, expansion])
   const filterRelated = uiMode === 'sketch' && relatedOnly
   const allRows = useMemo(() => {
     if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, visualFlow)
@@ -1089,6 +1101,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         onPointerMove={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) moveSweep(event); else moveLayerPointer(event) }}
         onPointerUp={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) endSweep(event); else endLayerPointer(event) }}
         onPointerCancel={() => { sweep.current = null; setSweepView(null); cancelPointerDrag() }}
+        onPointerLeave={() => { if (editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers') }}
         onLostPointerCapture={handleLostLayerCapture}
         onDragOver={(event) => {
           if ((event.target as Element).closest('[role="treeitem"]') || !dropPlan(null, 'below')) return
@@ -1104,6 +1117,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         }}
       >
         <div ref={innerList} style={{ height: rows.length * rowHeight, position: 'relative' }}>
+          {drop?.id === null && <div className="layer-drop-bottom" style={{ top: rows.length * rowHeight - 2 }} aria-hidden="true" />}
           {(() => {
             const layerParents = editor.parentMap(s.doc)
             const sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? new Set(sweepView.ids) : null
@@ -1182,6 +1196,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 data-testid={`layer-${id}`}
                 data-hovered={s.hover === id || checkHighlight?.has(id) ? 'true' : 'false'}
                 data-drop-position={drop?.id === id ? drop.position : undefined}
+                data-dragging={dragRow === id ? 'true' : undefined}
                 onPointerEnter={() => editor.hoverLayer(id, 'layers')}
                 onPointerLeave={() => editor.hoverLayer(null, 'layers')}
                 className={`layer-row ${selected ? 'selected' : ''} ${shownHidden ? 'hidden-layer' : ''} ${inheritedLocked ? 'inherited-lock' : ''}`}
@@ -1194,9 +1209,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   left: 0,
                   right: 0,
                   paddingLeft: padLeft,
-                  boxShadow: drop?.id === id ? drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)'
-                    : drop.position === 'first-child' ? undefined
-                    : `inset 0 ${drop.position === 'above' ? 2 : -2}px var(--workspace-accent)` : undefined,
+                  ['--layer-indent' as string]: `${padLeft}px`,
+                  boxShadow: drop?.id === id && drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)' : undefined,
                   // The gap under an expanded container draws the child-level
                   // insertion line indented one step past its header row.
                   backgroundImage: firstChildDrop ? 'linear-gradient(var(--workspace-accent), var(--workspace-accent))' : undefined,
@@ -1235,10 +1249,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)) }
+                  setDragRow(id)
                   e.dataTransfer.setData('application/x-forma-layer', id)
                   e.dataTransfer.effectAllowed = 'move'
                 }}
-                onDragEnd={() => { dragged.current = null; setDrop(null) }}
+                onDragEnd={() => { dragged.current = null; setDrop(null); setDragRow(null) }}
                 onDragOver={(event) => {
                   const bounds = event.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (event.clientY - bounds.top) / bounds.height, expanded || !!layerQuery.trim())
                   event.preventDefault(); event.stopPropagation()

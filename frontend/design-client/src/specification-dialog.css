@@ -9,6 +9,12 @@
 }
 .specification-editor h2, .specification-editor h3 { margin: 0; }
 .specification-editor header { display: grid; gap: 8px; }
+.specification-editor { position: relative; }
+.specification-editor header .dialog-close-btn {
+  position: absolute; top: 10px; right: 10px; display: grid; place-items: center;
+  width: 24px; height: 24px; padding: 0; border: 1px solid var(--workspace-border);
+  border-radius: 6px; background: var(--workspace-field); color: inherit;
+}
 .specification-editor label { display: grid; gap: 5px; }
 .specification-editor input, .specification-editor textarea {
   box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid var(--workspace-border);

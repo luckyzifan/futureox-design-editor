@@ -12,6 +12,9 @@ import { SketchStartPoints } from './SketchStartPoints'
 export function SketchPrototypePopup({ editor, armed, english, preview, playStart, close }: {
   editor: Editor; armed: boolean; english: boolean; preview?: () => void; playStart?: (id: string) => void; close: () => void
 }) {
+  // The 设计/原型 tab already owns closing the docked inspector; keep the prop
+  // for hosts that still pass it without rendering a duplicate ×.
+  void close
   const { doc, selection } = editor.state
   const [options, setOptions] = useState<{ frame: string; source?: string }>()
   const frame = options && doc.nodes[options.frame]
@@ -24,7 +27,7 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
     <header>
       {visible && <button type="button" data-testid="overlay-back" aria-label={english ? 'Back' : '返回'}
         onClick={() => { if (commitPendingEdits(editor)) setOptions(undefined) }}><ChevronLeft size={15} /></button>}
-      <strong>{visible ? (english ? 'Overlay Options' : '覆盖层选项') : title}</strong>
+      {visible && <strong>{english ? 'Overlay Options' : '覆盖层选项'}</strong>}
       {visible && source && sketchFlowOverlay(doc, source)?.settings &&
         <button type="button" disabled={!sketchWireSources(editor).includes(source.id)}
           title={english ? 'Reset overlay position' : '重置覆盖层位置'}
@@ -38,7 +41,6 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
           }}><RotateCcw size={15} /></button>}
       <button type="button" aria-label={english ? 'Preview Prototype' : '预览交互原型'} disabled={!preview}
         title={formatShortcutCombo('Mod+P', shortcutPlatform())} onClick={preview}><Play size={14}/></button>
-      <button type="button" aria-label={english ? 'Close Prototyping' : '关闭原型设计'} onClick={close}>×</button>
     </header>
     {visible ? <SketchOverlayOptions editor={editor} frame={frame} source={source} english={english} />
       : <>

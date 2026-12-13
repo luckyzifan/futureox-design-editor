@@ -32,6 +32,18 @@ import {
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { canUseSketchFade } from './SketchFadeSection'
 
+/** Pick a resize cursor from the node's transformed axis instead of assuming
+ * the local axis stays screen-aligned after rotation. */
+function rotatedCursor(axis: 'x' | 'y', matrix: Matrix): string {
+  const x = axis === 'x' ? matrix[0] : matrix[2]
+  const y = axis === 'x' ? matrix[1] : matrix[3]
+  const angle = Math.abs(Math.atan2(y, x) * 180 / Math.PI) % 180
+  if (angle < 22.5 || angle >= 157.5) return 'ew-resize'
+  if (angle < 67.5) return 'nwse-resize'
+  if (angle < 112.5) return 'ns-resize'
+  return 'nesw-resize'
+}
+
 export function CanvasMaterialAndShapeHandlesSvg({
   showTransformHandles,
   canTransform,
@@ -135,29 +147,36 @@ export function CanvasMaterialAndShapeHandlesSvg({
           if (!handles.length) return null
           return handles.map(({ field, point, history, title }) => {
             const p = apply(chromeSelected[0].matrix, point)
+            const cursor = field === 'points' ? rotatedCursor('y', chromeSelected[0].matrix) : 'crosshair'
+            const beginShapeDrag = (e: React.PointerEvent) => {
+              e.stopPropagation()
+              onStartParameter(e, undefined, n.id)
+              if (dragRef.current?.kind === 'parameter') {
+                dragRef.current.parameter = field
+                editor.begin(history)
+              }
+            }
             return (
-              <circle
-                key={field}
-                data-testid={`shape-${field}-handle`}
-                data-node-id={n.id}
-                cx={p.x}
-                cy={p.y}
-                r={5 / zoom}
-                fill="white"
-                stroke={selectionColor}
-                strokeWidth={1 / zoom}
-                style={{ cursor: field === 'points' ? 'ns-resize' : 'crosshair' }}
-                onPointerDown={(e) => {
-                  e.stopPropagation()
-                  onStartParameter(e, undefined, n.id)
-                  if (dragRef.current?.kind === 'parameter') {
-                    dragRef.current.parameter = field
-                    editor.begin(history)
-                  }
-                }}
-              >
-                <title>{title}</title>
-              </circle>
+              <g key={field} data-shape-handle={field} data-node-id={n.id}>
+                {/* A 22px screen-space hit target keeps the handle reachable
+                    while the pointer crosses outside the authored contour. */}
+                <circle cx={p.x} cy={p.y} r={11 / zoom} fill="transparent" stroke="none"
+                  data-shape-handle-hit={field} style={{ cursor }} onPointerDown={beginShapeDrag} />
+                <circle
+                  data-testid={`shape-${field}-handle`}
+                  data-node-id={n.id}
+                  cx={p.x}
+                  cy={p.y}
+                  r={5 / zoom}
+                  fill="white"
+                  stroke={selectionColor}
+                  strokeWidth={1 / zoom}
+                  style={{ cursor, pointerEvents: 'none' }}
+                  onPointerDown={beginShapeDrag}
+                >
+                  <title>{title}</title>
+                </circle>
+              </g>
             )
           })
         })()}

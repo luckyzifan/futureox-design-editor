@@ -4,7 +4,7 @@ import type { canvasOverlayCommands } from './canvas-overlay-commands'
 import type { Drag, FrameTitleEditState } from './canvas-types'
 import type { Editor, EditorState } from './engine'
 import type { CanvasSceneSnapshots } from './canvas-scene-snapshots'
-import { apply, matrixString, type scene, worldMatrix } from './geometry'
+import { apply, contours, matrixString, type scene, worldMatrix } from './geometry'
 import { layoutGridRectangles } from './grid-overlay'
 import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-overlay'
 import type { StrokeHandle } from './kernel/picking'
@@ -426,9 +426,31 @@ export function CanvasSceneAnnotationsSvg({
           !dragRef.current &&
           (() => {
             const e = currentScene.entry(hover)
-            if (!e || !state.doc.nodes[hover]) return null
+            const node = state.doc.nodes[hover]
+            if (!e || !node) return null
+            const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor : HOVER_BLUE
             const points = selectionMemberCorners(state.doc, hover, e.matrix)
             if (!points) return null
+            // Text hover is Figma's bottom underline; masks keep their green
+            // role outline. Shapes use the authored contour instead of a box.
+            if (node.kind === 'text') {
+              const a = apply(e.matrix, { x: 0, y: node.height }), b = apply(e.matrix, { x: node.width, y: node.height })
+              return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover}
+                d={`M${a.x} ${a.y} L${b.x} ${b.y}`} stroke={color} strokeWidth={2 / zoom}
+                fill="none" pointerEvents="none" />
+            }
+            const authored = ['ellipse', 'polygon', 'star', 'vector'].includes(node.kind) && !node.mask
+              ? contours(node).filter(ring => ring.length > 2)
+              : []
+            if (authored.length) {
+              const d = authored.map(ring => ring.map((point, index) => {
+                const world = apply(e.matrix, point)
+                return `${index ? 'L' : 'M'}${world.x} ${world.y}`
+              }).join(' ') + ' Z').join(' ')
+              return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover}
+                d={d} fill="none" stroke={color} strokeWidth={2 / zoom} strokeLinejoin="round"
+                fillRule="evenodd" pointerEvents="none" />
+            }
             const d = crispOutlinePath(points, displayView, HOVER_STROKE_PX)
             if (!d) return null
             return (
@@ -437,7 +459,7 @@ export function CanvasSceneAnnotationsSvg({
                 data-chrome="hover"
                 data-node-id={hover}
                 d={d}
-                fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE}
+                fill={color}
                 stroke="none"
                 shapeRendering="crispEdges"
                 pointerEvents="none"

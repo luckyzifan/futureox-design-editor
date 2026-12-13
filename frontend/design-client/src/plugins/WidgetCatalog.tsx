@@ -50,7 +50,7 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: 
   const status = widgets === null ? copy.loading : widgets === 'unavailable' ? copy.unavailable :
     widgets.length === 0 ? copy.empty : matches.length === 0 ? copy.noMatch : ''
 
-  return <div ref={backdrop} className="plugin-panel-backdrop"
+  return <div ref={backdrop} className="plugin-panel-backdrop is-modal"
     onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby={title}
       tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>

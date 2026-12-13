@@ -343,6 +343,18 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .editor-shell .layers-panel .layer-row {
   border-radius: 5px;
 }
+.editor-shell .layers-panel .layer-row[data-dragging="true"] { opacity: .55; cursor: grabbing; }
+.editor-shell .layers-panel .layer-row[data-drop-position="above"]::after,
+.editor-shell .layers-panel .layer-row[data-drop-position="below"]::after {
+  content: ""; position: absolute; height: 2px; left: var(--layer-indent, 8px); right: 8px;
+  background: var(--workspace-accent); border-radius: 2px; pointer-events: none;
+}
+.editor-shell .layers-panel .layer-row[data-drop-position="above"]::after { top: -1px; }
+.editor-shell .layers-panel .layer-row[data-drop-position="below"]::after { bottom: -1px; }
+.editor-shell .layers-panel .layer-drop-bottom {
+  position: absolute; left: 8px; right: 8px; height: 2px; background: var(--workspace-accent);
+  border-radius: 2px; pointer-events: none;
+}
 .editor-shell[data-ui-mode] .layers-panel .layer-row.selected {
   background: var(--workspace-selected);
   box-shadow: inset 2px 0 0 var(--workspace-accent);
@@ -693,6 +705,9 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .dev-inspector-title { padding-inline: 12px; }
 .dev-inspector {
   height: 100%;
+  width: 100%;
+  flex: 1;
+  min-width: 0;
   overflow: auto;
   background: var(--workspace-panel);
   color: var(--workspace-text);

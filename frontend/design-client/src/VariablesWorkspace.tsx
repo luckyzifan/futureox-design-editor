@@ -11,13 +11,15 @@ type Place = { x: number; y: number; width: number; height: number }
 function clampPlace(place: Place): Place {
   const roomWidth = window.innerWidth
   const roomHeight = window.innerHeight
+  const headerBottom = typeof document === 'undefined' ? 0 : document.querySelector('.editor-header')?.getBoundingClientRect().bottom ?? 0
+  const minTop = Math.max(8, headerBottom)
   const width = Math.min(Math.max(320, place.width), Math.max(320, roomWidth - 16))
   const height = Math.min(Math.max(240, place.height), Math.max(240, roomHeight - 16))
   return {
     width,
     height,
     x: Math.max(8, Math.min(place.x, Math.max(8, roomWidth - width - 8))),
-    y: Math.max(8, Math.min(place.y, Math.max(8, roomHeight - height - 8))),
+    y: Math.max(minTop, Math.min(place.y, Math.max(minTop, roomHeight - height - 8))),
   }
 }
 

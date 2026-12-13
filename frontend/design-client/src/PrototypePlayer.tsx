@@ -1111,6 +1111,14 @@ export function PrototypePlayer({
       options.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
       return
     }
+    // Any other open disclosure (for example the narrow More toolbar menu)
+    // is the next layer before overlays or the preview window itself.
+    const disclosure = backdrop.current?.querySelector<HTMLDetailsElement>('details[open]')
+    if (disclosure) {
+      disclosure.open = false
+      disclosure.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+      return
+    }
     if (state.pendingLink) {
       setState(s => ({ ...s, pendingLink: undefined }))
       return
@@ -1914,26 +1922,26 @@ export function PrototypePlayer({
               disabled={!state.history.length && !state.overlays.length}
               onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}>
               <ChevronLeft size={17} /></button>}
-            {nativePreview && <button type="button" data-testid="prototype-flag" aria-pressed={isStart}
+            {nativePreview && <button type="button" data-testid="prototype-flag" className="prototype-narrow-toolbar" aria-pressed={isStart}
               disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
               aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
               title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
               onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
             {picker && <>
-              <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
+              <select className="prototype-frame-select prototype-narrow-toolbar" aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
                 onChange={event => restartFrom(event.currentTarget.value)}>
                 {!!picker.starts.length && <optgroup label={locale === 'en' ? 'Start Points' : '起点'}>
                   {picker.starts.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
                 </optgroup>}
-                {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.name}>
+                {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.id === editorPage ? (locale === 'en' ? `Current Page · ${page.name}` : `当前页 · ${page.name}`) : (locale === 'en' ? `Other Pages · ${page.name}` : `其他页面 · ${page.name}`)}>
                   {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
                 </optgroup>)}
               </select>
-              {nativePreview && <button type="button" data-testid="prototype-reveal"
+              {nativePreview && <button type="button" data-testid="prototype-reveal" className="prototype-narrow-toolbar"
                 aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
                 title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
                 onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16} /></button>}
-              <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
+              <select className="prototype-display-select prototype-narrow-toolbar" aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
                 onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
                 <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　{formatShortcutCombo('Shift+0', shortcutPlatform())}</option>
                 <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　{formatShortcutCombo('Shift+1', shortcutPlatform())}</option>
@@ -1960,6 +1968,32 @@ export function PrototypePlayer({
                   onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
               </div>
             </details>}
+            {/* 350pt Sketch previews fold frame/start/display controls into a
+                More menu instead of shrinking them past usable widths. */}
+            <details className="prototype-window-more">
+              <summary aria-label={locale === 'en' ? 'More toolbar items' : '更多工具栏项'} title={locale === 'en' ? 'More toolbar items' : '更多工具栏项'}><Ellipsis size={17} /></summary>
+              <div>
+                {nativePreview && <button type="button" aria-pressed={isStart}
+                  disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
+                  onClick={() => nativePreview.onFlag(current, !isStart)}>{locale === 'en' ? 'Use as Start Point' : '设为起点'}</button>}
+                {picker && <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
+                  onChange={event => { restartFrom(event.currentTarget.value); event.currentTarget.closest('details')!.open = false }}>
+                  {!!picker.starts.length && <optgroup label={locale === 'en' ? 'Start Points' : '起点'}>
+                    {picker.starts.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                  </optgroup>}
+                  {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.id === editorPage ? (locale === 'en' ? `Current Page · ${page.name}` : `当前页 · ${page.name}`) : (locale === 'en' ? `Other Pages · ${page.name}` : `其他页面 · ${page.name}`)}>
+                    {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                  </optgroup>)}
+                </select>}
+                {nativePreview && <button type="button" onClick={() => { nativePreview.onReveal(current); }}>{locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}</button>}
+                <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
+                  onChange={event => { setDisplayMode(event.currentTarget.value); event.currentTarget.closest('details')!.open = false; closeButton.current?.focus() }}>
+                  <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}</option>
+                  <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}</option>
+                  <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}</option>
+                </select>
+              </div>
+            </details>
             <button type="button" data-testid="prototype-restart" title={`${tr('重新开始')} (R)`} aria-label={tr('重新开始')} onClick={() => restartFrom()}>
               {native ? <RotateCcw size={15} /> : tr('重新开始')}
             </button>

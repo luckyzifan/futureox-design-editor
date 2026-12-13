@@ -52,6 +52,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   useEffect(()=>{setRulerOrigin({x:0,y:0});setGuidesLocked(false);originDrag.current=null},[editor.sessionGeneration])
   useEffect(()=>setRulerMenu(null),[editor.sessionGeneration,page,shown,guidesHidden,uiMode])
   useEffect(()=>{if(guidesHidden)setHoverGuide(null)},[guidesHidden])
+  useEffect(()=>{setHoverGuide(null)},[view.x,view.y,view.zoom])
   const hoverViewX = hoverGuide ? view.x : 0
   const hoverViewY = hoverGuide ? view.y : 0
   const hoverViewZoom = hoverGuide ? view.zoom : 1
@@ -77,8 +78,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();cancel();setSelected(null)}
       if(['Delete','Backspace'].includes(e.key)&&!active.current){e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
     }
-    window.addEventListener('keydown',key,true);window.addEventListener('pointerdown',down,true);window.addEventListener('blur',cancel)
-    return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('blur',cancel)}
+    const blur=()=>{cancel();setHoverGuide(null)}
+    window.addEventListener('keydown',key,true);window.addEventListener('pointerdown',down,true);window.addEventListener('blur',blur)
+    return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('blur',blur)}
   },[editor,selected,shown,guidesHidden,guidesLocked])
   if(!shown)return null
   const screenPoint=(e:{clientX:number;clientY:number})=>{const b=host.current!.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top}}

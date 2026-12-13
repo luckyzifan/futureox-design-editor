@@ -19,8 +19,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
   const ids=editor.topSelection(),id=ids.length===1?ids[0]:null,n=id?panel.doc.nodes[id]:undefined
   const cancel=()=>{const a=active.current;active.current=null;setFeedback(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setInput(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode])
-  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&(active.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};window.addEventListener('keydown',key,true);window.addEventListener('blur',cancel);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',cancel)}},[editor,input])
+  useEffect(()=>{cancel();setInput(null);setHoverKey(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode])
+  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&(active.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setHoverKey(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
   useEffect(()=>{
     if(!input)return
     const outside=(e:PointerEvent)=>{
@@ -36,6 +36,13 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
     return { matrix: worldMatrix(panel.doc, id), handles: layoutHandles(panel.doc, id) }
   }, [panel.doc, id, n])
   if(!id||!n?.layout||!layoutGeometry||panel.tool!=='select')return null
+  // Locked layers never expose layout edits, including when a parent is
+  // locked. The gesture path is unreachable while this render is gated.
+  if (n.locked) return null
+  const parentMap = editor.parentMap(panel.doc)
+  for (let parent = parentMap.get(id); parent; parent = parentMap.get(parent)) {
+    if (panel.doc.nodes[parent]?.locked) return null
+  }
   const nodeId = id, nodeLayout = n.layout
   const matrix=layoutGeometry.matrix
   // When the layers overlap, the geometric gap can disappear during preview.
@@ -48,7 +55,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
   const inputMin = inputProperty ? layoutGapMinimum(nodeLayout.mode, inputProperty, uiMode) : 0
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const start=(e:React.PointerEvent,h:LayoutHandle)=>{
-    e.stopPropagation();const action=utilityAction(editor,CanvasAction.layoutHandle);if(e.button!==0||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
+    e.stopPropagation();const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||e.button!==0||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
     e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);setInput(null);editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')
     const inv=inverse(matrix);active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,id:nodeId,handle:h,layout:structuredClone(nodeLayout),inverse:inv,view:{...view},start:apply(inv,point(e)),moved:false}
   }
@@ -68,6 +75,14 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
   const capsuleHandle=handles.find(handle=>handle.key===(activeKey??hoverKey))
   const capsuleText=activeKey&&feedback?feedback:capsuleHandle?readout(capsuleHandle.value):null
   const capsulePoint=capsuleHandle?screen(capsuleHandle.point):null
+  const cursorFor=(axis:'x'|'y',m:Matrix)=>{
+    const x=axis==='x'?m[0]:m[2],y=axis==='x'?m[1]:m[3]
+    const angle=Math.abs(Math.atan2(y,x)*180/Math.PI)%180
+    if(angle<22.5||angle>=157.5)return 'ew-resize'
+    if(angle<67.5)return 'nwse-resize'
+    if(angle<112.5)return 'ns-resize'
+    return 'nesw-resize'
+  }
   const bandOf=(band:LayoutHandle['band'])=>{
     if(band.width<=0.01||band.height<=0.01)return null
     return [band,{x:band.x+band.width,y:band.y},{x:band.x+band.width,y:band.y+band.height},{x:band.x,y:band.y+band.height}]
@@ -84,7 +99,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
         return points&&<polygon key={`band-${h.key}`} data-testid={`layout-highlight-${h.key}`} points={points} pointerEvents="none"
           fill={uiMode==='sketch'?'url(#layout-band-hatch)':'rgba(242,78,170,0.28)'}/>
       })}
-      {handles.map(h=>{const p=screen(h.point);return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} onPointerEnter={()=>setHoverKey(h.key)} onPointerLeave={()=>setHoverKey(key=>key===h.key?null:key)} style={{cursor:h.axis==='x'?'ew-resize':'ns-resize'}}>
+      {handles.map(h=>{const p=screen(h.point);return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} onPointerEnter={()=>setHoverKey(h.key)} onPointerLeave={()=>setHoverKey(key=>key===h.key?null:key)} style={{cursor:cursorFor(h.axis,matrix)}}>
       <rect x={p.x-6} y={p.y-6} width={12} height={12} fill="transparent"/>
       <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
     </g>})}

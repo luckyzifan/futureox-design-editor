@@ -942,7 +942,7 @@ export function KernelSurface(props: SurfaceProps) {
           document/export pixels. Transparent pages and a cold/failed renderer
           must still have a stable, opaque surface beneath their content. */}
       <div className="kernel-workspace-backdrop" aria-hidden="true"
-        style={{ position: 'absolute', inset: 0, pointerEvents: 'none', backgroundColor: '#f5f5f5' }} />
+        style={{ position: 'absolute', inset: 0, pointerEvents: 'none', backgroundColor: 'var(--workspace-canvas, #f5f5f5)' }} />
       {[...gpuSources].map((source) => {
         const held = holdGpu && presented?.computeBackend === source
         return <ProgressiveSurface key={`gpu:${source}`}

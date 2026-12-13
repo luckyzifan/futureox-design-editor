@@ -252,11 +252,17 @@ export function VectorPathHover({
     }
     host.addEventListener('pointermove', onMove)
     host.addEventListener('pointerleave', clear)
+    // Window blur, wheel zoom, and a live pan invalidate the cached screen
+    // sample just like leaving the host.
+    window.addEventListener('blur', clear)
+    host.addEventListener('wheel', clear, { passive: true })
     return () => {
       alive = false
       cancelAnimationFrame(frame)
       host.removeEventListener('pointermove', onMove)
       host.removeEventListener('pointerleave', clear)
+      window.removeEventListener('blur', clear)
+      host.removeEventListener('wheel', clear)
     }
   }, [editor, hostRef, probeRef, tool])
   return (

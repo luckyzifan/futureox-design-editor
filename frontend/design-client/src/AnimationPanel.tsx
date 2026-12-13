@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
 import { MotionPathControls } from './MotionPathControls'
+import { useModalOwnership } from './modal-keyboard'
 import { MotionTextControls } from './MotionTextControls'
 import { MotionAudioControls } from './MotionAudioControls'
 import { mixMotionAudio, useMotionAudio } from './motion-audio'
@@ -1097,6 +1098,7 @@ export function AnimationPreview({
   const videoReady = useVideoEncodeAvailable()
   useMotionAudio(clip, clock.current, playing, time, epoch, speed, setError)
   const modal = useRef<HTMLDivElement>(null)
+  useModalOwnership(modal, modal)
   const previewPixelRatio = Math.min(2, Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1))
   useEffect(() => {
     const previous = window.document.activeElement
@@ -1321,6 +1323,12 @@ export function AnimationPreview({
       role="dialog"
       aria-label={tr('动画预览')}
       aria-modal="true"
+      onPointerDown={event => {
+        if (event.target !== event.currentTarget) return
+        event.preventDefault()
+        stopSession()
+        onClose()
+      }}
       onKeyUpCapture={(e) => e.stopPropagation()}
       onKeyDownCapture={(e) => {
         e.stopPropagation()

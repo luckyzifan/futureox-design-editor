@@ -12,6 +12,17 @@
   --workspace-field: #f6f1ea;
   --workspace-danger: #b63a42;
   --workspace-inspector-width: 241px;
+  /* Semantic aliases used by panels and portals. Defining them once keeps
+     dark-mode overrides scoped to the tokens rather than per component. */
+  --workspace-surface: var(--workspace-panel);
+  --workspace-surface-subtle: var(--workspace-field);
+  --workspace-bg: var(--workspace-panel);
+  --workspace-ink: var(--workspace-text);
+  --workspace-text-muted: var(--workspace-muted);
+  --workspace-control: var(--workspace-field);
+  --text-muted: var(--workspace-muted);
+  --muted: var(--workspace-muted);
+  --control-bg: var(--workspace-field);
   --workspace-shadow: 0 1px 2px #1c19170a, 0 12px 32px #1c191714;
   --workspace-ease: cubic-bezier(0.2, 0, 0, 1);
   --panel: var(--workspace-panel);
@@ -897,6 +908,10 @@ main {
   grid-column: 1 / -1;
   min-width: 0;
 }
+/* Figma UI3 keeps the W/H sizing selects side by side inside the 240px
+   inspector; only ordinary labeled selects span both columns. */
+.field-grid.figma-sizing-modes > .labeled-select { grid-column: auto; }
+.field-grid.figma-sizing-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .labeled-select {
   display: flex;
   align-items: center;
@@ -1080,7 +1095,7 @@ main {
 .interactive-crop-bar {
   position: absolute;
   left: 50%;
-  bottom: calc(max(82px, var(--floating-toolbar-status-clearance, 82px)) + var(--editor-bottom-chrome, 0px));
+  bottom: max(82px, var(--floating-toolbar-status-clearance, 82px));
   transform: translateX(-50%);
   z-index: 24;
   display: flex;
@@ -1700,6 +1715,7 @@ footer button {
 }
 .canvas-eraser,
 .canvas-eyedropper,
+.canvas-paint-bucket,
 .canvas-bucket,
 .canvas-measure,
 .canvas-slice,
@@ -1784,7 +1800,7 @@ footer button {
 .view-menu > summary::-webkit-details-marker {
   display: none;
 }
-.canvas-overview { position: absolute; z-index: 10; right: 24px; bottom: 24px; border-radius: 7px; background: var(--workspace-panel); border: 1px solid var(--workspace-border); box-shadow: 0 2px 10px #0002; cursor: crosshair; }
+.canvas-overview { position: absolute; z-index: 10; right: 56px; bottom: 24px; border-radius: 7px; background: var(--workspace-panel); border: 1px solid var(--workspace-border); box-shadow: 0 2px 10px #0002; cursor: crosshair; }
 .canvas-overview-layer { fill: var(--workspace-field); stroke: var(--workspace-border); }
 .canvas-overview-viewport { fill: #4597f712; stroke: #4597f7; pointer-events: none; }
 .layout-grid-editor { min-width: 0; margin: 6px 0; padding: 8px; border: 1px solid var(--workspace-border); border-radius: 7px; }
@@ -1999,7 +2015,7 @@ footer button {
 .canvas-workspace .pencil-controls { top: 57px; left: 28px; z-index: 14; max-width: calc(100% - 40px); gap: 6px; padding: 7px; }
 .editor-shell[data-ui-mode="sketch"] .canvas-workspace .pencil-controls { top: 78px; }
 .editor-shell[data-ui-mode="sketch"] .interactive-crop-bar,
-.editor-shell[data-ui-mode="sketch"] .vector-edit-bar { bottom: calc(16px + var(--editor-bottom-chrome, 0px)); }
+.editor-shell[data-ui-mode="sketch"] .vector-edit-bar { bottom: max(82px, var(--floating-toolbar-status-clearance, 82px)); }
 .editor-workspace .layers-panel .layer-row:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
 .file-menu { z-index: 50; max-height: calc(100dvh - 76px); overflow: auto; }
 .menu-scrim { z-index: 40; }
@@ -2066,6 +2082,31 @@ footer button {
 }
 .glass-settings-header button, .glass-settings-trigger { display: grid; place-items: center; padding: 4px; }
 .glass-settings-popover .glass-fields { grid-template-columns: minmax(0, 1fr); padding: 8px 12px 12px; }
+/* Six stacked sliders in a 254px popover: the label keeps a readable minimum
+   and the range gets the full second row instead of crushing the scrub text. */
+.glass-settings-popover .number-field-with-slider {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.glass-settings-popover .number-field-with-slider > .number-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.glass-settings-popover .number-field-with-slider .number-scrub {
+  flex: 1 1 auto;
+  min-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.glass-settings-popover .number-field-with-slider .number-field input {
+  flex: 0 1 64px;
+  width: auto;
+  min-width: 48px;
+}
+.glass-settings-popover .number-field-with-slider > input[type="range"] { grid-row: 2; }
 .glass-light-toggle { display: flex; align-items: center; gap: 6px; }
 .graphic-template-list { display: grid; gap: 3px; }
 .graphic-template-list button {
@@ -2104,6 +2145,7 @@ footer button {
 .page-search { margin-bottom:4px; }
 
 .number-scrub { cursor:ew-resize; touch-action:none; user-select:none; }
+.number-scrub.static { cursor: default; }
 .number-scrub:focus-visible { outline:2px solid #168bff; outline-offset:2px; }
 
 .selection-color-row { display:flex; align-items:center; gap:8px; margin:6px 0; }
@@ -2138,6 +2180,13 @@ footer button {
 
 /* Navigation feedback is immediate, independent of the render worker. */
 .canvas.canvas-space-held { cursor: grab; }
+.canvas.canvas-space-held:active { cursor: grabbing; }
+/* Space-pan outranks the zoom tool's zoom-out cursor and any handle cursor. */
+.canvas.canvas-zoom.canvas-space-held,
+.canvas.canvas-zoom.canvas-space-held.canvas-zoom-out { cursor: grab; }
+.canvas.canvas-space-held * { cursor: inherit !important; }
+.canvas.canvas-space-held.canvas-panning,
+.canvas.canvas-space-held.canvas-panning * { cursor: grabbing !important; }
 .canvas.canvas-panning { cursor: grabbing; }
 .canvas.canvas-object-dragging { cursor: grabbing; }
 .canvas.canvas-alt-duplicate, .canvas.canvas-alt-duplicate.canvas-object-dragging { cursor: copy; }
@@ -2268,6 +2317,9 @@ footer button {
 .editor-shell .document-title > .brand { grid-column: 1; grid-row: 1; flex: 0 0 24px; width: 24px; height: 24px; min-width: 24px; min-height: 24px; margin: 0; padding: 0; gap: 0; align-self: center; z-index: 31; }
 .editor-shell .document-title > .brand .brand-mark { width: 22px; height: 22px; }
 .editor-shell .brand strong, .editor-shell .brand > svg, .editor-shell .header-divider { display: none; }
+/* The Figma file menu keeps its disclosure chevron: the icon-only brand is
+   otherwise indistinguishable from a plain document icon. */
+.editor-shell[data-ui-mode="figma"] .brand > svg { display: inline-flex; }
 .editor-shell .editor-header .document-title { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-rows: 32px; align-items: center; flex: 1 1 auto; gap: 6px; height: 32px; min-width: 0; margin: 0; padding: 0 4px; background: transparent; border: 0; }
 .editor-shell .document-title input { grid-column: 3; grid-row: 1; width: 100%; min-width: 0; height: 28px; padding: 0 4px; font-weight: 600; font-size: 12px; text-overflow: ellipsis; background: transparent; }
 .editor-shell .document-title .document-location { display: block; grid-column: 2; grid-row: 1; justify-self: start; flex: 0 0 auto; min-width: max-content; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 2px; font-size: 11px; }
@@ -2325,6 +2377,14 @@ footer button {
 .zoom-steps button { flex: 1; }
 .editor-shell > footer { position: absolute; grid-column: 3; grid-row: 3; bottom: calc(78px + var(--editor-bottom-chrome, 0px)); left: 14px; height: auto; max-width: min(360px, 46%); padding: 2px 8px; background: color-mix(in srgb, var(--workspace-panel) 92%, transparent); border: 0; border-radius: 8px; pointer-events: none; z-index: 6; }
 .editor-shell > footer > div { display: none; }
+.editor-shell > footer .footer-notice-dismiss {
+  pointer-events: auto; flex: none; width: 18px; height: 18px; min-width: 18px; padding: 0;
+  margin-left: 4px; border: 0; border-radius: 4px; background: transparent;
+  color: inherit; font-size: 14px; line-height: 1;
+}
+.editor-shell > footer .footer-notice-dismiss:hover { background: var(--workspace-hover); }
+.editor-shell > footer[data-dismiss="true"] { pointer-events: auto; }
+.editor-shell > footer[data-dismiss="true"]:hover { animation-play-state: paused; }
 .editor-shell .floating-toolbar { bottom: 12px; }
 .editor-shell > .animation-panel { grid-column: 1 / -1; grid-row: 4; }
 .editor-shell.chrome-hide-layers { grid-template-columns: 0px 0 minmax(0, 1fr) var(--workspace-inspector-width); }
@@ -2399,6 +2459,11 @@ footer button {
 .constraint-box .constraint-edge { position: absolute; padding: 0; background: #c8cdd4; border-radius: 1px; transition: background-color 120ms ease; }
 .constraint-box .constraint-edge:not([aria-pressed=true]):hover:not(:disabled) { background: color-mix(in srgb, var(--workspace-accent) 55%, #c8cdd4); }
 .constraint-box .constraint-edge[aria-pressed=true] { background: var(--workspace-accent); }
+/* The visible 3px rails get a 14px transparent hit target without moving them. */
+.constraint-box:not(.sketch-constraint-box) .constraint-edge::before {
+  content: ""; position: absolute; inset: -7px;
+}
+.constraint-box:not(.sketch-constraint-box) .constraint-edge.edge-center::before { inset: -5px; }
 .constraint-box .edge-top, .constraint-box .edge-bottom { left: 18px; right: 18px; height: 3px; }
 .constraint-box .edge-top { top: 8px; }
 .constraint-box .edge-bottom { bottom: 8px; }
@@ -2425,6 +2490,13 @@ footer button {
 
 /* Shared controls stay readable at the density of a desktop design tool. */
 .workspace-rail { gap: 6px; }
+/* Figma docks Pages/Assets into the tab strip; the rail keeps their slots so
+   opening Tools never shifts the button under the pointer. */
+.workspace-rail button.rail-slot-hidden { visibility: hidden; pointer-events: none; }
+.workspace-tool-panel .workspace-tool-list button.active,
+.workspace-tool-panel .workspace-tool-list button[aria-pressed="true"] {
+  color: var(--workspace-accent); background: var(--workspace-selected);
+}
 .workspace-rail button { color: var(--workspace-muted); }
 .workspace-rail button span { font-size: 11px; }
 .workspace-rail-divider { height: 1px; margin: 1px 7px 3px; background: var(--workspace-border); }
@@ -2586,6 +2658,27 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .connector-bound-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--workspace-muted); }
 .connector-swap-btn { align-self: flex-start; }
 .property-variable-field { grid-template-columns: minmax(0, 1fr); }
+.property-variable-slot { position: relative; }
+/* Figma treats the variable action as a small diamond beside the value, not
+   a second row that doubles the W/H field height. */
+.property-variable-field { position: relative; padding-right: 19px; }
+.property-variable-field > button[aria-expanded] {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 17px; height: 17px; min-height: 0;
+  padding: 0; border: 0; border-radius: 4px; background: transparent;
+  color: var(--workspace-muted); font-size: 0; line-height: 1;
+}
+.property-variable-field > button[aria-expanded]::before { content: "◈"; font-size: 12px; }
+.property-variable-field > button[aria-expanded]:is(:hover,:focus-visible) {
+  color: var(--workspace-accent); background: var(--workspace-hover);
+}
+.property-variable-slot > .variable-picker {
+  position: absolute; z-index: 40; top: calc(100% + 4px); left: 0;
+  width: min(240px, calc(100vw - 32px)); padding: 6px;
+  background: var(--workspace-panel); color: var(--workspace-text);
+  border: 1px solid var(--workspace-border); border-radius: 8px;
+  box-shadow: var(--workspace-shadow);
+}
 .property-variable-slot > button, .property-variable-field > button { justify-self: start; }
 .variable-capsule { display: flex; gap: 6px; align-items: center; max-width: 100%; min-width: 0; }
 .variable-capsule b, .variable-capsule span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2625,7 +2718,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .geometry-proportion input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
 .sketch-appearance-opacity { margin: 8px 0; }
 .number-field-with-slider { display: grid; grid-template-columns: minmax(0, 1fr) minmax(72px, 38%); gap: 8px; align-items: center; }
-.number-field-with-slider > input[type="range"] { margin: 0; width: 100%; min-width: 0; cursor: ew-resize; accent-color: #ec6427; }
+.number-field-with-slider > input[type="range"] { margin: 0; width: 100%; min-width: 0; cursor: ew-resize; accent-color: var(--workspace-accent, #0d99ff); }
 .number-field-with-slider .number-field input { min-width: 0; flex: 1; }
 .sketch-layer-style { display: grid; gap: 6px; margin: 0 0 10px; }
 .sketch-layer-style > label { display: grid; gap: 4px; color: var(--workspace-muted); font-size: 12px; }
@@ -3146,7 +3239,7 @@ html[data-reduced-motion=true] .animation-modal * {
 .canvas-context-menu [role=separator] { background: #ffffff1f; }
 .canvas-context-menu .context-danger { color: #ff8a80; }
 .canvas-context-menu .context-danger:hover:not(:disabled),
-.canvas-context-menu .context-danger:focus-visible { background: #0d99ff; color: #fff; }
+.canvas-context-menu .context-danger:focus-visible { background: var(--workspace-danger, #b63a42); color: #fff; }
 
 .export-region-picker {position:absolute;inset:0;z-index:60;overflow:hidden;cursor:crosshair;touch-action:none;outline:none;}
 .export-region-prompt {position:absolute;top:14px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:7px 12px;border-radius:8px;background:#292929;color:white;box-shadow:0 2px 10px #0003;cursor:default;font-size:12px;font-variant-numeric:tabular-nums;}
@@ -4129,7 +4222,7 @@ html[data-reduced-motion=true] .animation-modal * {
 .vector-edit-bar {
   position: absolute;
   left: 50%;
-  bottom: calc(max(82px, var(--floating-toolbar-status-clearance, 82px)) + var(--editor-bottom-chrome, 0px));
+  bottom: max(82px, var(--floating-toolbar-status-clearance, 82px));
   transform: translateX(-50%);
   z-index: 24;
   display: flex;
@@ -4522,4 +4615,77 @@ input[type="checkbox"][role="switch"]:disabled {
   canvas {
     forced-color-adjust: none;
   }
+}
+
+/* Disabled controls must not advertise a click. These ten surfaces previously
+   kept hover highlights and pointer cursors while disabled. */
+:is(.workspace-actions-menu, .multi-boolean-menu, .sketch-shared-style, .sketch-fade-popup,
+    .plugin-panel, .batch-rename-dialog, .design-tools, .rich-text-toolbar,
+    .shortcut-reference, .opentype-chip) button:disabled {
+  pointer-events: none;
+  cursor: default;
+  background-color: transparent;
+}
+/* Compact press feedback for tool and primary controls. */
+.editor-shell .floating-toolbar > .tool-group > button:not(:disabled):active,
+.editor-shell .sketch-window-tools button:not(:disabled):active,
+.editor-shell .header-right > .primary:not(:disabled):active,
+.editor-shell .property-card button:not(:disabled):active {
+  transform: translateY(1px) scale(.985);
+  filter: brightness(.94);
+}
+.editor-shell .header-right > .primary {
+  transition: background-color 120ms ease, color 120ms ease, filter 120ms ease, transform 80ms ease;
+}
+summary:focus-visible, .nomi-model-popover-search input:focus-visible {
+  outline: 2px solid var(--workspace-accent);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .editor-shell .layers-panel .layer-row:hover:not([data-dragging="true"]),
+  .editor-shell .sketch-window-tools button:hover:not(:disabled) { transition: background-color 90ms ease, color 90ms ease; }
+}
+
+/* macOS Reduce Transparency: every backdrop-filter gets an opaque fallback. */
+@media (prefers-reduced-transparency: reduce) {
+  :is(.settings-backdrop, .batch-rename-backdrop, .frame-preset-backdrop, .shape-builder-backdrop,
+      .modal-backdrop, .plugin-panel-backdrop, .command-search-dialog, .sketch-window-tools .tool-group,
+      .sketch-window-zoom .view-menu > summary, .sketch-prototype-actions, .figma-font-popover,
+      .property-color-popover, .editor-header .header-right, .local-home::after) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .sketch-window-tools .tool-group,
+  .sketch-window-zoom .view-menu > summary,
+  .sketch-prototype-actions,
+  .figma-font-popover,
+  .property-color-popover {
+    background: var(--workspace-panel) !important;
+  }
+}
+
+/* Readable light-mode secondary text and placeholders in the inspector. */
+:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
+  color: #5f6673;
+}
+:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector input::placeholder,
+:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector textarea::placeholder {
+  color: #6b7280;
+  opacity: 1;
+}
+/* Dark scrollbar thumbs lighten on hover, matching macOS overlay scrollers. */
+:root[data-sketch-appearance="dark"] .editor-shell *::-webkit-scrollbar-thumb:hover,
+:root[data-sketch-appearance="dark"] .editor-shell * {
+  scrollbar-color: #6a6a72 transparent;
+}
+
+/* The reduced-motion preference also covers body-portalled dialogs. */
+html[data-reduced-motion="true"] :is(
+  .modal-backdrop, .settings-backdrop, .plugin-panel-backdrop, .check-designs-backdrop,
+  .sketch-grid-backdrop, .specification-backdrop, .command-search-backdrop,
+  .property-color-popover, .figma-font-popover, .animation-modal, .local-home
+) * {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
 }

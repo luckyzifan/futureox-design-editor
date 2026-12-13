@@ -8,8 +8,8 @@
   --workspace-border: #e6e6e6;
   --workspace-hover: #f5f5f5;
   --workspace-field: #f5f5f5;
-  --workspace-accent: #0d99ff;
-  --workspace-accent-hover: #007be5;
+  --workspace-accent: #0b74d1;
+  --workspace-accent-hover: #0a66bd;
   --figma-component-purple: #9747ff;
   --workspace-selected: #e5f4ff;
   --workspace-selected-ink: #1e1e1e;
@@ -589,6 +589,16 @@
   padding: 4px 6px;
   gap: 4px;
   border-radius: 11px;
+  /* At 1024×700 the draw toolbelt must stay one scrollable row rather than
+     folding into a two-row 66px block over the canvas. */
+  @media (min-width: 901px) {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+    & > .tool-group { flex-wrap: nowrap; }
+    &::-webkit-scrollbar { display: none; }
+  }
   background: #ffffff;
   border-color: var(--workspace-border);
   box-shadow: var(--workspace-shadow);
@@ -1522,14 +1532,14 @@
   min-width: 0;
 }
 .figma-line-height-cell > select {
-  flex: 0 0 68px;
-  min-width: 64px;
+  flex: 0 1 52px;
+  min-width: 0;
   height: 28px;
   padding-inline: 4px;
 }
 .figma-line-height-cell > .number-field {
   flex: 1;
-  min-width: 0;
+  min-width: 64px;
 }
 .figma-type-align-row {
   display: flex;
@@ -1694,7 +1704,7 @@
 .editor-shell[data-ui-mode="figma"] .paint-row-drag-handle {
   position: absolute;
   top: 4px;
-  left: 0;
+  left: 2px;
   display: grid;
   place-items: center;
   width: 13px;

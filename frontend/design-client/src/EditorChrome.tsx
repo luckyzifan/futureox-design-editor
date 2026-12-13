@@ -215,10 +215,13 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     .filter(button => !button.closest('.figma-view-zoom') &&
       (button.getClientRects().length || !button.closest('.sketch-secondary-tool')))
   const show = (button: HTMLButtonElement, immediate: boolean) => {
-    if (!host.current?.contains(button) || !button.dataset.tooltip || button.getAttribute('aria-expanded') === 'true') return
+    if (!host.current?.contains(button) || button.disabled || !button.dataset.tooltip || button.getAttribute('aria-expanded') === 'true') return
     if (candidate.current === button && !immediate) return
     clearTimeout(timer.current); candidate.current = button
-    const present = () => { if (button.isConnected && candidate.current === button) setHint({ button, text: button.dataset.tooltip! }) }
+    // Warm handoff: while a tooltip is already visible, moving across adjacent
+    // buttons swaps immediately instead of waiting another 450ms.
+    if (!immediate && hint) immediate = true
+    const present = () => { if (button.isConnected && !button.disabled && candidate.current === button) setHint({ button, text: button.dataset.tooltip! }) }
     if (immediate) present(); else { setHint(null); timer.current = setTimeout(present, 450) }
   }
   useEffect(() => {
@@ -254,7 +257,13 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       setPosition(old => old.left === left && old.top === top ? old : { left, top })
     }
     place(); window.addEventListener('resize', place)
+    // A control disabled or unmounted mid-hover never receives pointerleave;
+    // observe the toolbar subtree and tear the portal down immediately.
+    const dismiss = () => { if (!button.isConnected || button.disabled) hide() }
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(dismiss) : null
+    if (observer && host.current) observer.observe(host.current, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] })
     return () => {
+      observer?.disconnect()
       window.removeEventListener('resize', place)
       const remaining = (button.getAttribute('aria-describedby') || '').split(/\s+/).filter(value => value && value !== id)
       if (remaining.length) button.setAttribute('aria-describedby', remaining.join(' ')); else button.removeAttribute('aria-describedby')
@@ -336,6 +345,10 @@ export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariable
     {!dockedSections && <>
     <button type="button" title={text.pagesAndLayers} aria-label={text.layers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.layers}</span>}</button>
     <button type="button" title={text.componentsAndAssets} aria-label={text.assets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.assets}</span>}</button>
+    </>}
+    {dockedSections && <>
+    <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Layers size={19} aria-hidden="true" /></button>
+    <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Shapes size={19} aria-hidden="true" /></button>
     </>}
     <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.tools}</span>}</button>
     <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-label={text.variables} aria-pressed={!!variablesOpen}

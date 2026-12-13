@@ -54,18 +54,27 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     panel.showPopover?.()
     const position = () => {
       const box = button.getBoundingClientRect()
-      panel.style.left = `${Math.max(8, box.left - panel.offsetWidth - 8)}px`
+      panel.style.left = `${Math.max(8, Math.min(box.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
       panel.style.top = `${Math.max(8, Math.min(box.top, window.innerHeight - panel.offsetHeight - 8))}px`
     }
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !panel.contains(event.target) && !button.contains(event.target)) close()
     }
+    // The manual popover may open while focus stays on its trigger; Escape
+    // must work even when the click that opened it left focus outside.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('.property-color-popover')) return
+      event.preventDefault(); event.stopPropagation(); close(true)
+    }
     position()
     document.addEventListener('pointerdown', outside, true)
+    window.addEventListener('keydown', escape, true)
     window.addEventListener('resize', position)
     window.addEventListener('scroll', position, true)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('keydown', escape, true)
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
       if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()
@@ -117,7 +126,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
         </select></label>
         {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`origin-${axis}`}
           label={label(`原点 ${axis}`, `Origin ${axis}`)} value={pose.origin[index] * 100} min={0} max={100} unit="percent"
-          formatValue={value => `${Number(value.toFixed(6))}%`}
+          formatValue={value => String(Number(value.toFixed(6)))}
           onChange={value => change('修改 3D 原点', spatial => { if (spatial.pose) spatial.pose.origin[index] = value / 100 })} />)}
         {(['X', 'Y', 'Z'] as const).map(axis => <NumberField key={axis} label={label(`${axis} 旋转`, `${axis} rotation`)}
           value={pose[`rotate${axis}`]} min={-36000} max={36000} unit="angle"

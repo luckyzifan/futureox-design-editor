@@ -248,7 +248,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
   const { Layers: WorkspaceLayers, FileMenu: WorkspaceFileMenu } = workspaceLayoutHosts[uiMode]
-  const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => false)
+  const agentDock = useSyncExternalStore(subscribeAgentDock, getAgentDock, () => getAgentDock())
+  const agentDockOpen = agentDock.open
+  // A floating dock is position:fixed and no longer occupies the right
+  // inspector column; only the docked state may hide/replace that column.
+  const agentDockDocked = agentDock.open && !agentDock.floating
   // The docked chat module loads on the first open; afterwards the dock stays
   // mounted (hidden when closed) exactly like the previous always-mounted
   // static import, so toggling never restarts a chat session.
@@ -920,6 +924,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     beginDesktopOpening,
   ) : undefined)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  // Successful operation notices clear themselves; error/blocked messages stay
+  // until the user acts. Re-keying by version also replays the Sketch toast
+  // transition for the same text.
+  useEffect(() => {
+    if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
+    if (/失败|错误|无法|不能|请先|请结束|请一次/.test(s.message)) return
+    const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
+    return () => window.clearTimeout(timer)
+  }, [s.message, s.messageSerial, s.busy, s.messagePresentation])
   const pageMoveFeedback = uiMode === 'figma' && !s.busy && s.messagePresentation?.status.key === 'layersMovedToPage'
   const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)
   // Body-portaled backdrops read the shell's mode attributes through <body>
@@ -2573,7 +2586,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <ChevronDown size={13} />
           </button>
   }
-  const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockOpen
+  const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockDocked
   const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
   vectorLatch.current = vectorChrome.latched
   const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
@@ -2636,20 +2649,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const insertResource = () => requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
   const toolGroups: WorkspaceToolGroup[] = [
     { label: english ? 'Create' : '创建', items: tools.filter(item => ['frame', 'rectangle', 'ellipse', 'pen', 'text'].includes(item.id)).map(item => ({
-      label: item.label, icon: item.icon, shortcut: item.key, disabled: toolbarDisabled || figmaDev,
+      label: item.label, icon: item.icon, shortcut: item.key, disabled: toolbarDisabled || figmaDev, active: s.tool === item.id,
       activate: () => chooseTool(item.id),
-    })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, activate: insertResource }]) },
+    })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, active: false, activate: insertResource }]) },
     { label: toolbarText.utilityTools, items: [
       ...utilityTools.map(({ id, label, icon, key }) => ({
-        label, icon, shortcut: key, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool(id),
+        label, icon, shortcut: key, disabled: toolbarDisabled || figmaDev, active: s.tool === id, activate: () => chooseTool(id),
       })),
-      { label: codeToolLabel, icon: Braces, shortcut: codeToolKey, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool('code-block') },
+      { label: codeToolLabel, icon: Braces, shortcut: codeToolKey, disabled: toolbarDisabled || figmaDev, active: s.tool === 'code-block', activate: () => chooseTool('code-block') },
     ] },
     { label: english ? 'Document' : '文档', items: [
-      { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
-      { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
-      { label: english ? 'Motion' : '动效', icon: Clapperboard, activate: () => { setFigmaDrawMode(false); setShowAnimation(true) } },
-      { label: english ? 'Plugins' : '插件', icon: Puzzle, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
+      { label: english ? 'Styles' : '样式', icon: Palette, active: false, activate: () => setShowTools('styles') },
+      { label: english ? 'Libraries' : '资源库', icon: LibraryBig, active: false, activate: openLibraries },
+      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: false, activate: () => { setFigmaDrawMode(false); setShowAnimation(true) } },
+      { label: english ? 'Plugins' : '插件', icon: Puzzle, active: false, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
     ] },
   ]
   const propertyHost = {
@@ -2757,7 +2770,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     />
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
-  const hideRightChrome = figmaChromeHidden || (!agentDockOpen && !selectionShowsInspector)
+  const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
   const workspaceStatus = <>
     <span
       className={`save-status ${saveStatusDetail ? 'error' : ''}`}
@@ -2798,7 +2811,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-cpu-only={desktop?.renderPolicy?.cpuOnly || renderExecutionPolicy.cpuOnly ? 'true' : undefined}
       data-sketch-assets={sketchComponentsVisible ? '' : undefined}
       data-document-chooser={documentChooserActive || undefined}
-      className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockOpen ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}
+      className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockDocked ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}
       data-history-backend={editor.historyBackend} data-history-operation={editor.historyOperationMode} data-history-frame-bytes={editor.historyFrameBytes}
       data-desktop-ready={desktop ? String(ready) : undefined}
       data-editor-ready={String(ready)}
@@ -3643,14 +3656,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
-      <footer key={uiMode === 'sketch' ? `sketch-status-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
+      <footer key={uiMode === 'sketch' ? `sketch-status-${s.messageSerial}-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
         data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
           (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
         hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
-        <span role={pageMoveFeedback ? 'status' : undefined}>
+        <span role="status" aria-live="polite">
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
           {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
         </span>
+        {s.message && !s.busy && <button type="button" className="footer-notice-dismiss" aria-label={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
+          title={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
+          onClick={() => editor.set({ message: '就绪', messagePresentation: undefined })}>×</button>}
         {uiMode !== 'figma' && <div>
           {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}
           <span>·</span>
