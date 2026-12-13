@@ -27,7 +27,7 @@ import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
-import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopPendingFile, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'close' | 'tab'
@@ -991,7 +991,7 @@ export class DesktopSession {
 
   async start(
     onPendingOpened?: () => void,
-    { deferLatest = false, onPendingDelegated }: { deferLatest?: boolean; onPendingDelegated?: (payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>) => Promise<boolean | void> | boolean | void } = {},
+    { deferLatest = false, deferPending = false, onPendingDelegated }: { deferLatest?: boolean; deferPending?: boolean; onPendingDelegated?: (payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>) => Promise<boolean | void> | boolean | void } = {},
   ) {
     this.publish()
     let openedInitialDocument = false
@@ -1037,7 +1037,7 @@ export class DesktopSession {
     })
     this.started = true
     if (openedInitialDocument) onPendingOpened?.()
-    if (this.bridge.openPendingDocument && await this.openPending(onPendingDelegated)) onPendingOpened?.()
+    if (!deferPending && this.bridge.openPendingDocument && await this.openPending(onPendingDelegated)) onPendingOpened?.()
     if (this.editor.state.version !== 0 && this.dirty) await this.updateRecovery()
     return result
   }
@@ -1225,9 +1225,11 @@ export class DesktopSession {
     let handled = opened
     if (delegated && onDelegated && !this.disposed) {
       const delegatedResult = await onDelegated(delegated)
-      handled = delegatedResult !== false
+      handled = delegatedResult === true
+      if (delegatedResult !== false && remaining > 0 && !this.disposed) void this.openPending(onDelegated)
+    } else if (opened && remaining > 0 && !this.disposed) {
+      void this.openPending(onDelegated)
     }
-    if (handled && remaining > 0 && !this.disposed) void this.openPending(onDelegated)
     return handled
   }
 

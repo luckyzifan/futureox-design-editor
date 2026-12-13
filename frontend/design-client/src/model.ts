@@ -501,10 +501,20 @@ export function defaultLayerExportSetting(): ExportSetting {
   return { id: uid(), format: 'png', scale: 1, suffix: '' }
 }
 export function exportSuffixHasForbiddenCharacters(value: string): boolean {
-  return Array.from(value).some(character => {
+  if (Array.from(value).some(character => {
     const code = character.charCodeAt(0)
-    return code <= 31 || (code >= 127 && code <= 159) || '\\/:*?"<>|'.includes(character)
-  })
+    return code <= 31 || (code >= 127 && code <= 159) || '\\:*?"<>|'.includes(character)
+  })) return true
+  if (value.includes('/')) {
+    if (value.startsWith('/') || value.includes('//')) return true
+    const segments = value.split('/')
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index]
+      if (segment === '.' || segment === '..') return true
+      if (segment === '' && index + 1 < segments.length) return true
+    }
+  }
+  return false
 }
 export type ConnectorEndpoint={point:Point;nodeId?:string;anchor?:Point}
 export type SpatialPose = {

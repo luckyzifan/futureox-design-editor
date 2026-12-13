@@ -941,17 +941,27 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           normalized = packet(imported.document)
         } else if (content.image) {
           assertSize(content.image)
-          const mime = /^data:image\/(png|jpeg|webp);base64,/.exec(content.image)?.[1]
+          const mime = /^data:image\/(png|jpeg|webp|gif|tiff|heic);base64,/.exec(content.image)?.[1]
           if (!mime) throw new Error('剪贴板图片格式不支持')
-          const image = new Image(); image.src = content.image; await image.decode()
-          if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-          let pixelWidth = image.naturalWidth, pixelHeight = image.naturalHeight
-          const { hasKnownStillRasterMagic, admitRasterDataUrl } = await import('./image-import')
-          if (hasKnownStillRasterMagic(content.image)) {
-            const admitted = await admitRasterDataUrl(content.image, editor.state.doc.colorManagement)
+          let pixelWidth = 0, pixelHeight = 0
+          if (mime === 'gif' || mime === 'tiff' || mime === 'heic') {
+            const { trustedRasterSize } = await import('./image-import')
+            const info = await trustedRasterSize(content.image, editor.state.doc.colorManagement)
             if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-            pixelWidth = admitted.width
-            pixelHeight = admitted.height
+            pixelWidth = info.width
+            pixelHeight = info.height
+          } else {
+            const image = new Image(); image.src = content.image; await image.decode()
+            if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+            pixelWidth = image.naturalWidth
+            pixelHeight = image.naturalHeight
+            const { hasKnownStillRasterMagic, admitRasterDataUrl } = await import('./image-import')
+            if (hasKnownStillRasterMagic(content.image)) {
+              const admitted = await admitRasterDataUrl(content.image, editor.state.doc.colorManagement)
+              if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+              pixelWidth = admitted.width
+              pixelHeight = admitted.height
+            }
           }
           if (pixelWidth * pixelHeight > 16_777_216) throw new Error('剪贴板图片像素过大')
           const density = mime === 'png' && content.pngScale === undefined ? readPngDensityScaleFromDataUrl(content.image) : null

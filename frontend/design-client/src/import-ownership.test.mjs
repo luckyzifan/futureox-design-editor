@@ -124,7 +124,7 @@ test('production imports capture ownership before read/hash/verify and wire canc
   assert.match(input, /request\.isLatest\(\) && editor\.state\.doc\.id === document\.id/)
   // A prepared document is adopted before its first frame; the home view only
   // leaves while that adoption is still the latest request.
-  assert.match(app, /desktopSession\.replace\(input, adoption\.isCurrent, isPreparedDocument\(input\) \? \(\) => \{\s+if \(adoption\.isLatest\(\) && editor\.state\.doc\.id === input\.id\) \{\s+onAdopted\?\.\(\)\s+setShowHome\(false\)\s+\}\s+\} : undefined\)/)
+  assert.match(app, /desktopSession\.replace\(input, adoption\.isCurrent, isPreparedDocument\(input\) \? \(\) => \{\s+if \(adoption\.isLatest\(\) && editor\.state\.doc\.id === input\.id\) \{[\s\S]*?onAdopted\?\.\(\)\s+setShowHome\(false\)\s+\}\s+\} : undefined\)/)
   // A tab close has its own branch; a window close retires the owned import
   // unless a large document or a source copy keeps the editor busy.
   const closeHandler = app.slice(app.indexOf('desktop?.onCloseRequested(({ requestId, intent }) => {'))
@@ -166,15 +166,15 @@ function switchHarness() {
       diagnostics.push(args)
       return recordLocalError(...args)
     },
-    switchLifetime: { current: 0 }, switchGate: { current: null },
+    switchLifetime: { current: 0 }, switchGate: { current: null }, enteredCanvas: { current: false },
     useEffect: setup => { cleanup = setup() },
     commitPendingEdits: () => true, cancelPendingOperations: () => {}, hasPendingEdits: () => false,
-    initializePicking: async () => {}, localOpen: async () => null,
+    initializePicking: async () => {}, ensureKernelLayoutEngine: async () => {}, localOpen: async () => null,
     prepareDocument: document => ({ snapshot: () => document }),
     localSave: async document => ({ document, revision: 1 }), localSelect: async () => {},
     saver: { save: async () => {}, open: () => {} },
     uid: () => 'backup-id', copyName: name => name,
-    ...Object.fromEntries(['setSwitching', 'setRemoteId', 'setRevision', 'setMenu', 'setLocalFiles', 'setShowHome', 'setReady']
+    ...Object.fromEntries(['setSwitching', 'setRemoteId', 'setRevision', 'setMenu', 'setLocalFiles', 'setShowHome', 'setHomeOpenedSession', 'setReady']
       .map(name => [name, value => changes.push([name, value])])),
   })
   const setup = () => vm.runInContext(lifecycle[0], context)
@@ -187,7 +187,7 @@ test('rejected preview settlement leaves the existing request and document untou
   const h = switchHarness(), currentDocument = h.current.state.doc
   const existing = h.fileImports.begin(h.current), calls = []
   h.current.settleOwnedPropertyPreview = reason => { calls.push(['settle', reason]); return false }
-  for (const name of ['commitPendingEdits', 'cancelPendingOperations', 'initializePicking', 'localOpen', 'prepareDocument', 'localSave', 'localSelect'])
+  for (const name of ['commitPendingEdits', 'cancelPendingOperations', 'initializePicking', 'ensureKernelLayoutEngine', 'localOpen', 'prepareDocument', 'localSave', 'localSelect'])
     h.context[name] = () => { assert.fail(`${name} must not run after rejected settlement`) }
   h.current.load = () => { assert.fail('adoption must not run after rejected settlement') }
   assert.equal(await h.switchDocument({ id: 'rejected' }, undefined, false), false)
@@ -211,7 +211,7 @@ for (const invalidate of ['new selection', 'same-ID reopening']) {
       else h.current.sessionGeneration++
       return true
     }
-    for (const name of ['cancelPendingOperations', 'initializePicking', 'localOpen', 'prepareDocument', 'localSave', 'localSelect'])
+    for (const name of ['cancelPendingOperations', 'initializePicking', 'ensureKernelLayoutEngine', 'localOpen', 'prepareDocument', 'localSave', 'localSelect'])
       h.context[name] = () => { assert.fail(`${name} must not run after settlement retires ownership`) }
     h.current.load = () => { assert.fail('adoption must not run after settlement retires ownership') }
     assert.equal(await h.switchDocument({ id: 'retired' }, undefined, false, request), false)

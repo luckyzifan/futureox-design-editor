@@ -27,12 +27,17 @@ test('export suffix admission rejects controls and filename separators while ret
  const d=blank(),n=node('rectangle');d.schemaVersion=8;d.nodes[n.id]=n;d.pages[0].children=[n.id]
  n.exportSettings=[{id:uid(),format:'png',scale:1,suffix:''}]
  const controls=[...Array.from({length:32},(_,index)=>String.fromCharCode(index)),...Array.from({length:33},(_,index)=>String.fromCharCode(index+127))]
- for(const character of [...controls,...'\\/:*?"<>|']){
+ for(const character of [...controls,...'\\:*?"<>|']){
   const suffix=`detail${character}2x`;n.exportSettings[0].suffix=suffix
   expect(exportSuffixHasForbiddenCharacters(suffix)).toBe(true)
   expect(()=>validateDocument(d)).toThrow('图层导出设置无效')
  }
- for(const suffix of ['-图像 @2x','-😀','_detail',String.fromCharCode(32,126,160)]){
+ for(const badPath of ['/leading','a//b','../escape','a/../b','./dot']){
+  n.exportSettings[0].suffix=badPath
+  expect(exportSuffixHasForbiddenCharacters(badPath)).toBe(true)
+  expect(()=>validateDocument(d)).toThrow('图层导出设置无效')
+ }
+ for(const suffix of ['-图像 @2x','-😀','_detail','mdpi/','icons/2x/',String.fromCharCode(32,126,160)]){
   n.exportSettings[0].suffix=suffix
   expect(exportSuffixHasForbiddenCharacters(suffix)).toBe(false)
   expect(validateDocument(d)).toBe(d)
@@ -75,7 +80,9 @@ test('SVG selection isolates descendants and parent transforms while honoring fr
  expect(svg.box).toEqual({x:120.375,y:80.875,width:80,height:60});expect(svg.source).toContain('width="160"');expect(svg.source).toContain('A40 30');expect(svg.source).not.toContain(other.id)
  const exported=await exportImage(d,d.pages[0].id,'svg',2,undefined,undefined,target)
  expect(await exported.blob.text()).toBe(svg.source)
- expect(svgSource(d,d.pages[0].id,{kind:'slice',bounds:{x:.125,y:.375,width:50,height:40}}).source).toContain('viewBox="0.125 0.375 50 40"')
+ const sliceSvg = svgSource(d,d.pages[0].id,{kind:'slice',bounds:{x:.125,y:.375,width:50,height:40}}).source
+ expect(sliceSvg).toContain('viewBox="0 0 50 40"')
+ expect(sliceSvg).toContain('transform="translate(-0.125 -0.375)"')
 })
 test('Sketch export settings accept source-only formats and zero scale without admitting invalid ranges',()=>{
  const d=blank(),n=node('rectangle');d.schemaVersion=10;d.nodes[n.id]=n;d.pages[0].children=[n.id]

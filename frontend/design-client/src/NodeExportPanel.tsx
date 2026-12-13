@@ -10,9 +10,12 @@ import {
   nextLayerExportSetting,
   formatLayerExportStem,
   fitSketchExport,
+  readLayerExportOptions,
   readSketchExportSize,
+  setLayerExportOptions,
   setSketchExportSize,
   sketchExportScale,
+  type LayerExportColorProfile,
   type SketchExportSize,
   hasSubpixelExportBounds,
   SKETCH_EPS_REASON,
@@ -32,6 +35,7 @@ import {
   setSliceBackgroundColor,
   setSliceExportGroupContentsOnly,
   sliceParentContainerId,
+  supportsLayerRasterRegion,
   subtreeNeedsExplicitColorEncoding,
   type ExportAffixMode,
   type SketchExportPresetId,
@@ -96,6 +100,10 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const [webpLossless, setWebpLossless] = useState(true)
   const [webpQuality, setWebpQuality] = useState(90)
   const [revealToken, setRevealToken] = useState<string | null>(null)
+  const [openOptionsId, setOpenOptionsId] = useState<string | null>(null)
+  const [showLivePreview, setShowLivePreview] = useState(false)
+  const [livePreview, setLivePreview] = useState<{ url: string; width?: number; height?: number; label?: string } | null>(null)
+  const livePreviewUrl = useRef<string | null>(null)
   const desktop = desktopBridge()
   const hasNativeSave = Boolean(desktop?.saveExportFile)
   const hasNativeFolder = Boolean(desktop?.saveExportFolder)
@@ -155,6 +163,65 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
   useEffect(()=>{release();setPreviews([]);setMessage('')},[node,editor.state.doc,editor.state.page,approximate,selectedSampling,selected,figmaMode])
+  useEffect(()=>{setOpenOptionsId(null)},[node.id,figmaMode])
+  useEffect(() => {
+    const revokeLive = () => {
+      if (livePreviewUrl.current) {
+        URL.revokeObjectURL(livePreviewUrl.current)
+        livePreviewUrl.current = null
+      }
+    }
+    if (!showLivePreview || !hasSettings) {
+      revokeLive()
+      setLivePreview(null)
+      return
+    }
+    const firstIndex = (node.exportSettings || []).findIndex(item => item.format !== 'eps')
+    if (firstIndex < 0) {
+      revokeLive()
+      setLivePreview(null)
+      return
+    }
+    const setting = node.exportSettings![firstIndex]
+    const size = readSketchExportSize(editor.state.doc, node, firstIndex)
+    if (size.value === 0) {
+      revokeLive()
+      setLivePreview(null)
+      return
+    }
+    const controller = new AbortController()
+    let active = true
+    void (async () => {
+      try {
+        const { exportImage, layerExportTarget, rasterExportBounds } = await import('./export')
+        const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
+        const target = (!row.contentsOnly || row.useAbsoluteBounds)
+          ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
+          : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
+        const box = rasterExportBounds(editor.state.doc, editor.state.page, target, setting.format)
+        const scale = sketchExportScale(size, box)
+        const outW = Math.max(1, Math.round(box.width * scale))
+        const outH = Math.max(1, Math.round(box.height * scale))
+        const previewScale = Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height)))
+        const previewFormat = setting.format === 'svg' ? 'svg' : 'png'
+        const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
+        const colorOutput = layerExportColorOutput(editor.state.doc, node.id, rowEnc)
+        const asset = await exportImage(editor.state.doc, editor.state.page, previewFormat, Math.max(0.05, previewScale), colorOutput, controller.signal, target)
+        if (!active || controller.signal.aborted) return
+        revokeLive()
+        const url = URL.createObjectURL(asset.blob)
+        livePreviewUrl.current = url
+        setLivePreview({ url, width: outW, height: outH, label: `${outW} × ${outH}` })
+      } catch {
+        if (active) setLivePreview(null)
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+      revokeLive()
+    }
+  }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode])
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
@@ -227,12 +294,14 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       // Ordinary sRGB uses the same explicit clip encoding as the top bar.
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
-      const colorOutput=layerExportColorOutput(request.document,node.id,selected)
-      const {exportImage,compatibleSketchSvg,rasterExportBounds,filename}=await import('./export')
+      const {exportImage,compatibleSketchSvg,layerExportTarget,rasterExportBounds,filename}=await import('./export')
       const batch = settings.map((setting, i) => {
         const format = layerExportEncoder(setting.format, figmaMode)
         if (format === 'eps') throw new Error(SKETCH_EPS_REASON)
-        const target = layerPresetTarget(request.document, layer, setting, figmaMode)
+        const rowOpts = readLayerExportOptions(request.document, layer, i)
+        const target = (!rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
+          ? layerExportTarget(request.document, request.page, layer, i)
+          : layerPresetTarget(request.document, layer, setting, figmaMode)
         const box = rasterExportBounds(request.document, request.page, target, format)
         const size = readSketchExportSize(request.document, layer, i)
         if (size.value === 0)
@@ -250,8 +319,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       for (const [settingIndex, {setting, format, target, box, size, scale, pixels}] of batch.entries()) {
         setMessage(en?`Rendering ${settingIndex + 1} of ${batch.length}…`:`正在渲染第 ${settingIndex + 1}/${batch.length} 项…`)
         const { document: source } = request
+        const rowOpts = readLayerExportOptions(source, layer, settingIndex)
+        const rowEncoding: 'srgb' | 'display-p3' | '' = rowOpts.colorProfile === 'DISPLAY_P3'
+          ? 'display-p3' : rowOpts.colorProfile === 'SRGB' ? 'srgb' : selected
+        const colorOutput = layerExportColorOutput(source, node.id, rowEncoding)
         let document = source
-        if (format === 'png' && selectedSampling === 'figma' && !source.colorManagement) {
+        if (format === 'png' && target.kind === 'selection' && selectedSampling === 'figma' && !source.colorManagement) {
           if (layer.vectorGeometry?.cornerSource) document = { ...source, rasterProfile: 'figma' }
           else if (supportsFigmaRoundedPng(source, layer, figmaMode)) {
             const width = Math.ceil(box.width * scale)
@@ -267,13 +340,19 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
         const fitted = format === 'svg' || format === 'pdf-vector' ? target : fitSketchExport(target, size, remaining + pixels)
-        const rasterOpts = { jpegQuality, jpegMatteColor, webpLossless, webpQuality }
+        const effectiveJpegQuality = jpegQuality < 100 ? jpegQuality : rowOpts.jpegQuality
+        const rasterOpts = { jpegQuality: effectiveJpegQuality, jpegMatteColor, webpLossless, webpQuality }
         const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
         const customWebp = format === 'webp' && needsLossyWebpTranscode(rasterOpts)
         const needsTranscode = customJpeg || customWebp
+        const runOptions = {
+          jpegQuality: format === 'jpeg' ? effectiveJpegQuality : undefined,
+          svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
+          svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
+        }
         const rawAsset = format==='svg' && approximate
           ? compatibleSketchSvg(document,request.page,fitted,scale)
-          : await exportImage(document, request.page, needsTranscode ? 'png' : format, scale, colorOutput, request.signal, fitted)
+          : await exportImage(document, request.page, needsTranscode ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
         let blob = rawAsset.blob
         if (needsTranscode && (format === 'jpeg' || format === 'webp')) {
           const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, rasterOpts)
@@ -582,6 +661,15 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             }
           })
         }}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
+        {figmaMode && <button
+          type="button"
+          className="node-export-options-trigger"
+          aria-label={indexed('导出选项', 'Export options', i)}
+          aria-expanded={openOptionsId === setting.id}
+          title={en ? 'Export settings' : '导出选项'}
+          disabled={busy || exportLocked}
+          onClick={() => setOpenOptionsId(current => current === setting.id ? null : setting.id)}
+        >⋯</button>}
         <button type="button" disabled={busy || exportLocked} aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
           if(commitPendingEdits(editor))update((s,target,doc)=>{
             const idx=s.findIndex(item=>item.id===setting.id)
@@ -592,25 +680,86 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           })
         }}>−</button>
         </fieldset>
-        {figmaMode && node.kind !== 'slice' && <label className="check-row">
-          <input
-            type="checkbox"
-            aria-label={indexed('包含图层边界框', 'Include bounding box', i)}
-            checked={setting.includeBoundingBox === true}
-            disabled={busy || exportLocked}
-            onChange={event => {
-              const include = event.currentTarget.checked
-              if (!commitPendingEdits(editor)) return
-              update(settings => {
-                const preset = settings.find(item => item.id === setting.id)
-                if (!preset) return
-                if (include) preset.includeBoundingBox = true
-                else delete preset.includeBoundingBox
-              })
-            }}
-          />
-          {en ? 'Include bounding box' : '包含图层边界框'}
-        </label>}
+        {figmaMode && openOptionsId === setting.id && (() => {
+          const rowOptions = readLayerExportOptions(editor.state.doc, node, i)
+          const patchRow = (patch: Parameters<typeof setLayerExportOptions>[3]) => {
+            if (!commitPendingEdits(editor)) return
+            update((settings, target, doc) => {
+              const idx = settings.findIndex(item => item.id === setting.id)
+              if (idx >= 0) {
+                setLayerExportOptions(doc, target, idx, patch)
+                if (patch.useAbsoluteBounds !== undefined) {
+                  if (patch.useAbsoluteBounds) settings[idx].includeBoundingBox = true
+                  else delete settings[idx].includeBoundingBox
+                }
+              }
+            })
+          }
+          return <div className="node-export-options-popover" role="group" aria-label={indexed('导出选项面板', 'Export options panel', i)}>
+            {node.kind !== 'slice' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
+              <input type="checkbox" checked={rowOptions.contentsOnly} disabled={busy || exportLocked}
+                onChange={e => patchRow({ contentsOnly: e.currentTarget.checked })} />
+              {en ? 'Ignore overlapping layers' : '忽略重叠图层'}
+            </label>}
+            {node.kind === 'text' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
+              <input type="checkbox" checked={rowOptions.useAbsoluteBounds} disabled={busy || exportLocked}
+                onChange={e => patchRow({ useAbsoluteBounds: e.currentTarget.checked })} />
+              {en ? 'Include bounding box' : '包含边界框'}
+            </label>}
+            <label className="node-export-encoding">
+              {en ? 'Color profile' : '色彩配置'}
+              <select aria-label={indexed('色彩配置', 'Color profile', i)} value={rowOptions.colorProfile} disabled={busy || exportLocked}
+                onChange={e => patchRow({ colorProfile: e.currentTarget.value as LayerExportColorProfile })}>
+                <option value="DOCUMENT">{en ? 'Same as current (Document)' : '与文档一致'}</option>
+                <option value="SRGB">sRGB</option>
+                <option value="DISPLAY_P3">Display P3</option>
+              </select>
+            </label>
+            {setting.format === 'svg' && <>
+              <label className="check-row">
+                <input type="checkbox" checked={rowOptions.svgIncludeId} disabled={busy || exportLocked}
+                  onChange={e => patchRow({ svgIncludeId: e.currentTarget.checked })} />
+                {en ? 'Include "id" attribute' : '包含 "id" 属性'}
+              </label>
+              <label className="check-row">
+                <input type="checkbox" checked={rowOptions.svgOutlineText} disabled={busy || exportLocked}
+                  onChange={e => patchRow({ svgOutlineText: e.currentTarget.checked })} />
+                {en ? 'Outline text' : '文字转轮廓'}
+              </label>
+            </>}
+            {supportsNativePng && setting.format === 'png' && (
+              <label className="node-export-encoding">{tr('PNG 采样')} <select aria-label={tr('PNG 采样')}
+                value={selectedSampling} disabled={busy}
+                onChange={event => setPngSampling(event.currentTarget.value as 'figma' | 'document')}>
+                <option value="figma">{tr('Figma 兼容')}</option>
+                <option value="document">{tr('文档采样')}</option>
+              </select></label>
+            )}
+          </div>
+        })()}
+        {!figmaMode && (setting.format === 'jpeg' || setting.format === 'jpg') && (() => {
+          const rowOptions = readLayerExportOptions(editor.state.doc, node, i)
+          return <label className="node-export-quality-row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, marginTop: 4 }}>
+            <span>{en ? 'Quality' : 'JPG 质量'}</span>
+            <input
+              type="range"
+              aria-label={indexed('JPG 质量', 'JPG quality', i)}
+              min={1}
+              max={100}
+              step={1}
+              value={rowOptions.jpegQuality}
+              disabled={busy || exportLocked}
+              onChange={e => {
+                const quality = Number(e.currentTarget.value)
+                update((settings, target, doc) => {
+                  const idx = settings.findIndex(item => item.id === setting.id)
+                  if (idx >= 0) setLayerExportOptions(doc, target, idx, { jpegQuality: quality })
+                })
+              }}
+            />
+            <span>{rowOptions.jpegQuality}%</span>
+          </label>
+        })()}
       </div>
     })}
     {!figmaMode && hasSettings && (
@@ -637,7 +786,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             : '将尺寸或位置设为全像素，以获得尺寸准确、清晰的导出项'}
       </p>
     )}
-    {supportsNativePng && node.exportSettings?.some(setting => setting.format === 'png') &&
+    {!figmaMode && supportsNativePng && node.exportSettings?.some(setting => setting.format === 'png') &&
       <label className="node-export-encoding">{tr('PNG 采样')} <select aria-label={tr('PNG 采样')}
         value={selectedSampling} disabled={busy}
         onChange={event=>setPngSampling(event.currentTarget.value as 'figma' | 'document')}>
@@ -718,11 +867,33 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         )}
       </div>
     )}
-    {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate('single')}>{tr('导出此图层…')}</button>}
-    {(node.exportSettings?.length ?? 0) > 1 && hasNativeFolder && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate('folder')}>{en ? 'Export to folder…' : '导出到文件夹…'}</button>}
-    {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(false)}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
+    {figmaMode && !!node.exportSettings?.length && (
+      <button type="button" className="wide-button" disabled={blocked} onClick={() => void generate((node.exportSettings?.length ?? 0) > 1 ? 'folder' : 'single')}>
+        {busy ? tr('生成中…') : (en ? `Export ${node.name}` : `导出 ${node.name}`)}
+      </button>
+    )}
+    {!figmaMode && node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate('single')}>{tr('导出此图层…')}</button>}
+    {!figmaMode && (node.exportSettings?.length ?? 0) > 1 && hasNativeFolder && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate('folder')}>{en ? 'Export to folder…' : '导出到文件夹…'}</button>}
+    {!figmaMode && !!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(false)}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
     {busy && <button type="button" className="wide-button" onClick={()=>owner.current.close()}>{tr('取消导出')}</button>}
     {revealToken && <button type="button" className="wide-button" onClick={()=>void revealSavedExport(revealToken)}>{en ? 'Reveal in folder' : '在文件夹中显示'}</button>}
+    {hasSettings && (
+      <details className="node-export-live-preview" open={showLivePreview} onToggle={e => setShowLivePreview(e.currentTarget.open)}>
+        <summary>{en ? 'Preview' : '预览'}</summary>
+        {showLivePreview && (
+          <div className="node-export-live-preview-box">
+            {livePreview ? (
+              <>
+                <div className="export-checkerboard-thumb">
+                  <img src={livePreview.url} alt={en ? `Preview of ${node.name}` : `${node.name} 导出预览`} />
+                </div>
+                {livePreview.label && <span className="muted">{livePreview.label}</span>}
+              </>
+            ) : <span className="muted">{en ? 'Rendering preview…' : '正在生成预览…'}</span>}
+          </div>
+        )}
+      </details>
+    )}
     {node.exportSettings?.some(s => s.format === 'eps') && <p role="note" className="muted">{tr(SKETCH_EPS_REASON)}</p>}
     {colorNotice && <p role="note" className="muted">{colorNotice}</p>}
     {p3Svg && svgMode==='none' && !colorNotice && <p role="note" className="muted">{en

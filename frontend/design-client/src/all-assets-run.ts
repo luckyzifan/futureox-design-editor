@@ -12,8 +12,8 @@ import {
   type AllAssetScope,
   type AllAssetTask,
 } from './all-assets-plan'
-import { createExportSession, exportImage, type ExportSession } from './export'
-import { fitSketchExport, layerExportColorOutput, layerPresetTarget } from './export-metadata'
+import { createExportSession, exportImage, layerExportTarget, type ExportSession } from './export'
+import { fitSketchExport, layerExportColorOutput, layerPresetTarget, readLayerExportOptions } from './export-metadata'
 import {
   needsCustomJpegTranscode,
   needsLossyWebpTranscode,
@@ -111,17 +111,28 @@ export async function encodeAllAssetTask(
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
   const isVector = format === 'svg' || format === 'pdf-vector'
   const exportScale = isVector ? 1 : task.scale
-  const presetTarget = layerPresetTarget(document, node, task, task.figmaMode === true)
+  const settingIndex = node.exportSettings?.findIndex(s => s.id === task.settingId) ?? -1
+  const rowOptions = settingIndex >= 0 ? readLayerExportOptions(document, node, settingIndex) : undefined
+  const presetTarget = settingIndex >= 0 && rowOptions && (!rowOptions.contentsOnly || rowOptions.useAbsoluteBounds)
+    ? layerExportTarget(document, task.pageId, node, settingIndex)
+    : layerPresetTarget(document, node, task, task.figmaMode === true)
   const target = isVector
     ? presetTarget
     : fitSketchExport(presetTarget, task.absoluteSize, remainingPixels)
-  const colorOutput = layerExportColorOutput(document, node.id, encoding)
+  const runOptions = rowOptions ? {
+    jpegQuality: format === 'jpeg' ? rowOptions.jpegQuality : undefined,
+    svgIncludeId: format === 'svg' ? rowOptions.svgIncludeId : undefined,
+    svgOutlineText: format === 'svg' ? rowOptions.svgOutlineText : undefined,
+  } : undefined
+  const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
+    : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding
+  const colorOutput = layerExportColorOutput(document, node.id, effectiveEncoding)
   const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOptions)
   const lossyWebp = format === 'webp' && needsLossyWebpTranscode(rasterOptions)
   const renderFormat = customJpeg || lossyWebp ? 'png' : format
   const asset = session
-    ? await session.exportImage(task.pageId, renderFormat, exportScale, colorOutput, target)
-    : await exportImage(document, task.pageId, renderFormat, exportScale, colorOutput, signal, target)
+    ? await session.exportImage(task.pageId, renderFormat, exportScale, colorOutput, target, runOptions)
+    : await exportImage(document, task.pageId, renderFormat, exportScale, colorOutput, signal, target, runOptions)
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const finalBlob = customJpeg
     ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, rasterOptions)).blob

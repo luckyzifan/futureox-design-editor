@@ -214,7 +214,7 @@ test('NodeExportPanel removes static JPEG/WebP disclaimers, exposes quality/matt
     expect(target.backgroundColor).toBe('#ffffff')
 
     // Single export triggers Electron native Save Dialog instead of silent download
-    const exportBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '导出此图层…')!
+    const exportBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '导出 Icon Slice' || b.textContent === '导出此图层…')!
     await act(async () => { exportBtn.click() })
     await vi.waitFor(() => expect(saveExportFile).toHaveBeenCalledTimes(1))
     expect(saveExportFile.mock.calls[0][0].defaultName).toBe('Icon Slice.jpg')

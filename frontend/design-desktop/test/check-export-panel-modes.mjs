@@ -106,6 +106,34 @@ try {
   await scale.scrollIntoViewIfNeeded()
   await page.screenshot({ path: path.join(shots, 'figma-512w.png') })
 
+  // #1946: Figma per-row options popover, single Export [Layer] button, collapsible live Preview,
+  // Place Image in File menu (and Sketch Data Populate hidden in Figma mode), and All Assets thumbnails + folder export
+  await expect(panel.locator('details.node-export-live-preview summary')).toBeVisible()
+  await expect(panel.getByRole('button', { name: '预览并导出此图层', exact: true })).toHaveCount(0)
+  await panel.getByRole('button', { name: '导出选项 1', exact: true }).click()
+  const optionsPopover = panel.getByRole('group', { name: '导出选项面板 1' })
+  await expect(optionsPopover).toContainText('忽略重叠图层')
+  await expect(optionsPopover).toContainText('包含边界框')
+  await panel.getByRole('button', { name: '导出选项 1', exact: true }).click()
+  checked('Figma per-row options popover and collapsible preview work')
+
+  await page.locator('button.brand').click()
+  const figmaFileMenu = page.locator('.file-menu')
+  await expect(figmaFileMenu).toBeVisible()
+  await expect(figmaFileMenu).toContainText('置入图片')
+  await expect(figmaFileMenu).not.toContainText('数据填充')
+  await page.locator('.menu-scrim').click({ position: { x: 800, y: 400 } })
+  await expect(figmaFileMenu).toHaveCount(0)
+  checked('Figma File menu exposes Place Image and hides Sketch Data Populate')
+
+  await canvas.focus()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+e' : 'Control+Shift+e')
+  await expect(page.locator('.all-assets-thumb.export-checkerboard-thumb').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /导出到文件夹/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.all-assets-thumb.export-checkerboard-thumb')).toHaveCount(0)
+  checked('All Assets dialog displays checkerboard thumbnails and folder export')
+
   await page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
   await expect(page.locator('.app-shell')).toHaveAttribute('data-ui-mode', 'sketch')
   await expect.poll(async () => panel.getByLabel('导出格式 1', { exact: true }).locator('option').evaluateAll(options => options.map(option => option.value))).toEqual([
@@ -113,7 +141,11 @@ try {
   ])
   await expect(panel.getByLabel('导出预设', { exact: true })).toBeVisible()
   await expect(panel.getByLabel('前后缀模式 1', { exact: true })).toBeVisible()
-  checked('Sketch export row includes EPS and keeps its presets')
+  await panel.getByLabel('导出预设', { exact: true }).selectOption('android')
+  await expect(panel.getByLabel('导出前缀 1', { exact: true })).toHaveValue('mdpi/')
+  await panel.getByLabel('导出格式 1', { exact: true }).selectOption('jpeg')
+  await expect(panel.getByLabel('JPG 质量 1', { exact: true })).toBeVisible()
+  checked('Sketch export row includes EPS, Android mdpi/ presets, and JPG quality slider')
   await panel.getByLabel('导出格式 1', { exact: true }).scrollIntoViewIfNeeded()
   await page.screenshot({ path: path.join(shots, 'sketch-eps.png') })
 

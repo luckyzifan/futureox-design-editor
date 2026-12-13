@@ -57,7 +57,7 @@ test('rejects invalid budgets before browser decoding', async t => {
 })
 test('rejects unsupported type and oversized encoded files', async t => {
   const env = browser(t)
-  await assert.rejects(imageData(file('image/svg+xml')), /PNG、JPEG、WebP、GIF 或 TIFF/)
+  await assert.rejects(imageData(file('image/svg+xml')), /PNG、JPEG、WebP、GIF、TIFF 或 HEIC/)
   await assert.rejects(imageData(file('image/png', 8 * 1024 * 1024 + 1)), /8 MB/)
   assert.equal(env.decodes(), 0)
 })
@@ -107,7 +107,7 @@ test('resolves PNG, JPEG and WebP from filename when native dialog omits MIME ty
 test('distinguishes unsupported format, oversized file, and corrupt .png decode failure (#2314)', async t => {
   const decodeErr = new Error('The source image cannot be decoded')
   browser(t, { data: 'data:application/octet-stream;base64,bm90LWEtcG5n', decodeError: decodeErr })
-  await assert.rejects(imageData({ name: 'notes.txt', type: '', size: 12 }), /仅支持 PNG、JPEG、WebP、GIF 或 TIFF/)
+  await assert.rejects(imageData({ name: 'notes.txt', type: '', size: 12 }), /仅支持 PNG、JPEG、WebP、GIF、TIFF 或 HEIC/)
   await assert.rejects(
     imageData({ name: 'notes.txt', type: '', size: 12 }),
     err => !/8 MB/.test(String(err)),

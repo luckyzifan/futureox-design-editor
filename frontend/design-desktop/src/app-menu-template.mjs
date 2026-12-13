@@ -94,6 +94,11 @@ export function buildApplicationMenuTemplate({
         { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
         { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
         { label: 'Export PNG @2x', click: () => sendCommand('export-png') },
+        ...(figmaMenu ? [
+          { label: 'Place Image…', accelerator: 'CmdOrCtrl+Shift+K', registerAccelerator: false, click: () => sendCommand('place-image') },
+        ] : []),
+        { label: 'Export Figma (.fig)', click: () => sendCommand('export-fig') },
+        { label: 'Export Sketch (.sketch)', click: () => sendCommand('export-sketch') },
         { type: 'separator' },
         { label: 'Page Setup…', click: () => sendCommand('page-setup') },
         { label: 'Print…', ...(sketchMenu ? {} : { accelerator: 'CmdOrCtrl+P', registerAccelerator: false }), click: () => sendCommand('print-document') },

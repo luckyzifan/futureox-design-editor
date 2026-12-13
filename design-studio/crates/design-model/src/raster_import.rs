@@ -8,12 +8,13 @@
 //! or re-encodes the stored bytes.
 use image::metadata::Orientation;
 
-pub const EMBEDDED_IMAGE_PREFIXES: [&str; 5] = [
+pub const EMBEDDED_IMAGE_PREFIXES: [&str; 6] = [
     "data:image/png;base64,",
     "data:image/jpeg;base64,",
     "data:image/webp;base64,",
     "data:image/gif;base64,",
     "data:image/tiff;base64,",
+    "data:image/heic;base64,",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,15 +24,17 @@ pub enum RasterKind {
     Webp,
     Gif,
     Tiff,
+    Heic,
 }
 
 pub fn declared_kind(uri: &str) -> Option<RasterKind> {
-    const KINDS: [RasterKind; 5] = [
+    const KINDS: [RasterKind; 6] = [
         RasterKind::Png,
         RasterKind::Jpeg,
         RasterKind::Webp,
         RasterKind::Gif,
         RasterKind::Tiff,
+        RasterKind::Heic,
     ];
     EMBEDDED_IMAGE_PREFIXES
         .iter()
@@ -47,12 +50,14 @@ pub fn has_embedded_image_prefix(uri: &str) -> bool {
 pub struct Container {
     pub gif: bool,
     pub tiff_orientation: Option<Orientation>,
+    pub heic: bool,
 }
 
 /// Reject any known container magic whose format disagrees with the declared
-/// MIME prefix (for example JPEG/WebP saved as `.png`, or GIF/TIFF disguised as
-/// PNG/JPEG/WebP), plus BigTIFF. Unknown/corrupt PNG/JPEG/WebP bytes without a
-/// conflicting magic header fall through to the existing decoder error.
+/// MIME prefix (for example JPEG/WebP saved as `.png`, or GIF/TIFF/HEIC
+/// disguised as PNG/JPEG/WebP), plus BigTIFF. Unknown/corrupt PNG/JPEG/WebP
+/// bytes without a conflicting magic header fall through to the existing
+/// decoder error.
 pub fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(), String> {
     if is_bigtiff(bytes) {
         return Err("BigTIFF is not a supported single-page TIFF".into());
@@ -63,6 +68,8 @@ pub fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(), String
         (RasterKind::Gif, _) => Err("GIF bytes do not match the declared image type".into()),
         (RasterKind::Tiff, Some(RasterKind::Tiff)) => Ok(()),
         (RasterKind::Tiff, _) => Err("TIFF bytes do not match the declared image type".into()),
+        (RasterKind::Heic, Some(RasterKind::Heic)) => Ok(()),
+        (RasterKind::Heic, _) => Err("HEIC bytes do not match the declared image type".into()),
         (declared, Some(actual)) if declared != actual => {
             Err("Image bytes do not match the declared type".into())
         }
@@ -81,6 +88,8 @@ pub fn detected_kind(bytes: &[u8]) -> Option<RasterKind> {
         Some(RasterKind::Gif)
     } else if is_classic_tiff(bytes) {
         Some(RasterKind::Tiff)
+    } else if is_heic(bytes) {
+        Some(RasterKind::Heic)
     } else {
         None
     }
@@ -94,17 +103,27 @@ pub fn inspect_container(bytes: &[u8]) -> Result<Container, String> {
         return Ok(Container {
             gif: true,
             tiff_orientation: None,
+            heic: false,
         });
     }
     if is_classic_tiff(bytes) {
         return Ok(Container {
             gif: false,
             tiff_orientation: Some(tiff_single_page(bytes)?),
+            heic: false,
+        });
+    }
+    if is_heic(bytes) {
+        return Ok(Container {
+            gif: false,
+            tiff_orientation: None,
+            heic: true,
         });
     }
     Ok(Container {
         gif: false,
         tiff_orientation: None,
+        heic: false,
     })
 }
 
@@ -113,6 +132,8 @@ pub fn decode_failure(container: &Container, error: impl std::fmt::Display) -> S
         format!("GIF decode failed: {error}")
     } else if container.tiff_orientation.is_some() {
         format!("TIFF decode failed: {error}")
+    } else if container.heic {
+        format!("HEIC decode failed: {error}")
     } else {
         error.to_string()
     }
@@ -128,6 +149,15 @@ fn is_jpeg(bytes: &[u8]) -> bool {
 
 fn is_webp(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+}
+
+fn is_heic(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(
+            &bytes[8..12],
+            b"heic" | b"heif" | b"heix" | b"mif1" | b"msf1" | b"miaf"
+        )
 }
 
 fn is_gif(bytes: &[u8]) -> bool {

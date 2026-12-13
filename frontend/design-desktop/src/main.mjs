@@ -67,8 +67,10 @@ import {
   exportDialogName,
   normalizeExportChoice,
   publishAssetExportFolder,
+  publishAssetsDirectory,
   publishPdfSet,
   publishProductExport,
+  validateAssetDirectoryEntries,
   validatePdfSet,
   readAssetExportFolder,
   validateProductExport,
@@ -540,7 +542,7 @@ function rememberExportReveal(targetPath) {
 }
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
 const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.jam', '.deck', '.sketch', '.pdf'])
-const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff'])
+const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif'])
 const RASTER_IMPORT_BYTE_LIMIT = 8 * 1024 * 1024
 const SVG_IMPORT_BYTE_LIMIT = 48 * 1024 * 1024
 const IMPORT_INPUT_MAX_BYTES = 1024 ** 3
@@ -557,7 +559,7 @@ const openFileFilters = () => [
   { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
   ...fileFilters(),
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
-  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff'] },
+  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1)) },
   { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
 ]
 const openDesignFileFilters = () => [
@@ -709,6 +711,15 @@ function requireFd(filePath) {
   }
   return filePath
 }
+const NATIVE_PENDING_IMPORT_EXTENSIONS = new Set(['.sketch', '.fig'])
+function isNativeOpenablePath(filePath) {
+  if (typeof filePath !== 'string' || filePath.length > 32 * 1024 || filePath.includes('\0') || !path.isAbsolute(filePath)) return false
+  const ext = path.extname(filePath).toLowerCase()
+  return ext === '.fd' || NATIVE_PENDING_IMPORT_EXTENSIONS.has(ext)
+}
+const windowlessOpenFilters = () => [
+  { name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd', 'sketch', 'fig'] },
+]
 function noteRecent(filePath) {
   if (!isSupportedLaunchFilePath(filePath, process.platform)) return
   if (process.platform === 'darwin' || process.platform === 'win32') {
@@ -1248,7 +1259,7 @@ register('renderer-ready', (value) => {
   flushPendingDeepLinks()
   // The renderer pulls the power snapshot through 'power-state' on start and
   // receives later transitions as pushes; no initial push changes send order.
-  return { status: 'ok' }
+  return pendingFiles.length ? { status: 'ok', hasPendingOpen: true } : { status: 'ok' }
 }, false)
 
 // Native design-render (Metal/wgpu) serve-mode bridge: opt-in renderer path
@@ -2110,6 +2121,31 @@ function registerProductExport(name, action) {
     finally { productExportActive = false }
   }, false)
 }
+registerProductExport('export-assets-directory', async (value, text) => {
+  const params = record(value, ['entries'])
+  let validated
+  try { validated = validateAssetDirectoryEntries(params.entries) }
+  catch (error) {
+    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected('assets-zip') }
+    }
+    throw error
+  }
+  const selection = await dialog.showOpenDialog(window, {
+    title: text.chooseExportFolder,
+    properties: ['openDirectory', 'createDirectory'],
+  })
+  if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
+  try {
+    const published = await publishAssetsDirectory(selection.filePaths[0], validated)
+    return { status: 'ok', count: published.count, displayName: published.displayName }
+  } catch (error) {
+    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected('assets-zip') }
+    }
+    throw error
+  }
+})
 registerProductExport('export-product-file', async (value, text) => {
   const params = record(value, ['kind', 'filename', 'bytes'])
   const kind = params.kind

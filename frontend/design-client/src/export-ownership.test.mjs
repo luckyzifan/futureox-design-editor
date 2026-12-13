@@ -77,8 +77,12 @@ function harness() {
     beginEditorAction, CanvasAction, ActionSource, ActionOutcome, ActionReason, desktopPet,
     request: { current: null }, kind: 'selection', format: 'png', gamut: 'srgb', figmaTarget: 'document',
     producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
-    pngDepth: 8, exportArtboards: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
+    pngDepth: 8, exportArtboards: false, separateArtboardsActive: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
     compression: 'none', textMode: 'outlines', embedFonts: false,
+    transparentBackground: false, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90,
+    needsCustomJpegTranscode: () => false, needsLossyWebpTranscode: () => false,
+    selectionExportTarget: (_doc, selection) => ({ kind: 'selection', nodeIds: [...selection] }),
+    reportDesktopProgress() {}, setRevealToken() {},
     tx: zh => zh,
     padding: '40', region: { x: '0', y: '0', width: '10', height: '10' }, scales: [1],
     structuredClone, AbortController, URL: urlApi, urls: { current: [] }, setAssets() {}, setStatus() {}, release() {},
@@ -215,10 +219,10 @@ test('production wiring shares the owner and synchronously handles preview/panel
   assert.equal(colorElements.length, 1, 'exactly one ColorPanel must receive the shared owner')
   assert.doesNotMatch(colorElements[0].slice(1), /</, 'unexpected nested JSX in ColorPanel wiring')
   assert.match(colorElements[0], /\bexports=\{exports\}(?=\s|\/>)/)
-  assert.match(app, /onClick=\{\(\) => exports\.close\(\)\}/)
+  assert.match(app, /on(?:Click|Close)=\{\(\) => exports\.close\(\)\}/)
   assert.doesNotMatch(app + color, /setExportAsset|URL\.createObjectURL/)
   assert.match(color, /useLayoutEffect\(\(\) =>[\s\S]*exports\.cancel\(exportRequest\.current\)[\s\S]*exportRequest\.current = null/)
-  assert.match(color, /if \(e\.key === 'Escape'\) closePanel\(\)/)
+  assert.match(color, /modalKeyDown\(e,\s*closePanel\)|if \(e\.key === 'Escape'\) closePanel\(\)/)
   assert.match(color, /onClick=\{closePanel\}/)
 })
 

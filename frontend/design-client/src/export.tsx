@@ -15,7 +15,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectB
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -466,6 +466,12 @@ function entryStrokeExpandedBounds(doc: DesignDocument, entry: SceneEntry, cache
   return value
 }
 
+function checkedExportRegion(box: Bounds): Bounds {
+  if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0 ||
+      Math.max(Math.abs(box.x), Math.abs(box.y), box.width, box.height) > 1e9) throw new Error('导出边界无效')
+  return { ...box }
+}
+
 function targetBoundsWithCache(
   doc: DesignDocument,
   pageId: string,
@@ -474,12 +480,7 @@ function targetBoundsWithCache(
 ): Bounds {
   doc = unwrapExportSource(doc)
   if (target.kind === 'page') return exportBounds(doc, pageId, target.padding ?? 40)
-  if (target.kind === 'slice') {
-    const b = target.bounds
-    if (![b.x, b.y, b.width, b.height].every(Number.isFinite) || b.width <= 0 || b.height <= 0 ||
-      Math.max(Math.abs(b.x), Math.abs(b.y), b.width, b.height) > 1e9) throw new Error('切片边界无效')
-    return { ...b }
-  }
+  if (target.kind === 'slice') return checkedExportRegion(target.bounds)
   const ids = new Set(target.nodeIds)
   if (!ids.size || ids.size > 1000) throw new Error('请选择当前页面的 1–1000 个可见图层')
   let index: PageSceneIndex | undefined
@@ -512,6 +513,7 @@ function targetBoundsWithCache(
     for (const id of ids) {
       if (!bySourceId.get(id)?.length) throw new Error('请选择当前页面的 1–1000 个可见图层')
     }
+    if (target.bounds) return checkedExportRegion(target.bounds)
     const matched = ids.size === 1
       ? bySourceId.get(target.nodeIds[0])!
       : [...ids].flatMap((id) => bySourceId.get(id)!)
@@ -529,6 +531,7 @@ function targetBoundsWithCache(
   const entries = scene(spatialDoc, pageId).filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
   if (new Set(entries.map((e) => repeatSourceId(spatialDoc, e.id))).size !== ids.size)
     throw new Error('请选择当前页面的 1–1000 个可见图层')
+  if (target.bounds) return checkedExportRegion(target.bounds)
   if (entries.length === 1) {
     const viewport = selectionViewport(spatialDoc.nodes[entries[0].id], entries[0], target.boundsMode)
     if (viewport) return viewport
@@ -550,7 +553,25 @@ export function targetBounds(doc: DesignDocument, pageId: string, target: Export
 /** Use the PNG region for both budget checks and rendering. */
 export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png'): Bounds {
   const bounds = targetBounds(doc, pageId, target)
-  return format === 'png' ? sketchGroupPngBounds(doc, target, bounds) : bounds
+  return format === 'png' && !(target.kind === 'selection' && target.bounds) ? sketchGroupPngBounds(doc, target, bounds) : bounds
+}
+
+/** Keep the selection isolated unless the raster preset opts into a page crop. */
+export function layerExportTarget(doc: DesignDocument, pageId: string, layer: DesignNode, index: number): ExportTarget {
+  if (layer.kind === 'slice') return sliceExportTarget(doc, layer.id)
+  const target = { kind: 'selection' as const, nodeIds: [layer.id] }
+  const setting = layer.exportSettings?.[index]
+  if (!setting || !supportsLayerRasterRegion(setting.format)) return target
+  const options = readLayerExportOptions(doc, layer, index)
+  if (options.contentsOnly && !options.useAbsoluteBounds) return target
+  const layout = resolveExportLayout(doc)
+  const laidOut = layout.nodes[layer.id]
+  const resolved = options.useAbsoluteBounds && laidOut
+    ? { ...target, bounds: pointBounds(boxPoints({ x: 0, y: 0, width: laidOut.width, height: laidOut.height })
+      .map(point => apply(worldMatrix(layout, layer.id), point))) }
+    : target
+  return options.contentsOnly ? resolved
+    : { kind: 'slice', bounds: rasterExportBounds(layout, pageId, resolved, setting.format) }
 }
 
 function targetName(doc: DesignDocument, target: ExportTarget) {
@@ -815,6 +836,11 @@ export type ExportImageAsset = {
 }
 
 export type FigmaPngTarget = 'browser' | 'mcp'
+export type LayerExportRunOptions = {
+  jpegQuality?: number
+  svgIncludeId?: boolean
+  svgOutlineText?: boolean
+}
 
 export const MAX_RASTER_BATCH_PIXELS = 64e6
 
@@ -825,7 +851,7 @@ export type ExportSession = {
     scale?: number,
     colorOutput?: import('./color').ColorOutput,
     target?: ExportTarget,
-    quality?: number,
+    qualityOrRunOptions?: number | LayerExportRunOptions,
     pngDepth?: 8 | 16,
   ) => Promise<ExportImageAsset>
   exportPdfVector: (
@@ -890,7 +916,8 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
     const bg = target.backgroundColor ? `:bg=${target.backgroundColor}` : ''
     return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}`
   }
-  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}`
+  const region = target.bounds ? `:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}` : ''
+  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}`
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
@@ -1012,9 +1039,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const renderInput = materialView
         ? cachedProjectAxes(materialView.document, pageId, axes?.transform)
         : exportDoc
-      const frameBounds = resolvedTarget.kind === 'selection' ? axes?.bounds : undefined
+      const explicitSelectionBounds = resolvedTarget.kind === 'selection' && !!resolvedTarget.bounds
+      const frameBounds = resolvedTarget.kind === 'selection' && !explicitSelectionBounds ? axes?.bounds : undefined
       const rawBounds = pageRegion ?? frameBounds ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
-      const box = pageRegion ? rawBounds : (isPng ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
+      const box = pageRegion ? rawBounds : (isPng && !explicitSelectionBounds ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
       const sliceBackdrop = resolvedTarget.kind === 'slice' && resolvedTarget.backgroundColor
         ? withExportBackdrop(renderInput, pageId, box, resolvedTarget.backgroundColor)
         : undefined
@@ -1192,9 +1220,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     scale = format === 'png' ? 2 : 1,
     colorOutput,
     target = { kind: 'page' },
-    quality,
+    qualityOrRunOptions,
     pngDepth,
   ) => {
+    const runOptions = typeof qualityOrRunOptions === 'object' ? qualityOrRunOptions : undefined
+    const quality = typeof qualityOrRunOptions === 'number' ? qualityOrRunOptions : runOptions?.jpegQuality
     if (!['png', 'svg', 'jpeg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
     if (format === 'pdf-vector') {
@@ -1207,13 +1237,13 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 SVG 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG')
     const { authored } = await ensurePrepared()
-    const { source, issues } = svgSourceFromAuthored(
+    const { source: rawSource, issues } = svgSourceFromAuthored(
       authored,
       pageId,
       target,
       scale,
       undefined,
-      'outlines',
+      runOptions?.svgOutlineText === false ? 'editable' : 'outlines',
       'references',
       false,
       4 * 1024 * 1024,
@@ -1222,6 +1252,14 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
+    let source = rawSource
+    if (runOptions?.svgIncludeId && target.kind === 'selection' && target.nodeIds.length === 1) {
+      const layer = authored.nodes[target.nodeIds[0]]
+      if (layer?.name) {
+        const safeId = layer.name.replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[^A-Za-z_]/, '_$&')
+        source = source.replace(/<svg\b/, `<svg id="${safeId}"`)
+      }
+    }
     return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
   }
 
@@ -1259,12 +1297,12 @@ export async function exportImage(
   colorOutput?: import('./color').ColorOutput,
   signal?: AbortSignal,
   target: ExportTarget = { kind: 'page' },
-  quality?: number,
+  qualityOrRunOptions?: number | LayerExportRunOptions,
   pngDepth?: 8 | 16,
 ): Promise<ExportImageAsset> {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportImage(pageId, format, scale, colorOutput, target, quality, pngDepth)
+    return await session.exportImage(pageId, format, scale, colorOutput, target, qualityOrRunOptions, pngDepth)
   } finally {
     session.dispose()
   }

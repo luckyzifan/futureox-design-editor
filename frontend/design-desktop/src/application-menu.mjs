@@ -224,6 +224,7 @@ export function buildSketchMenus({
       { type: 'separator' },
       { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
       { label: 'Slice', click: () => sendCommand('set-tool-slice') },
+      { label: 'Image…', click: () => sendCommand('place-image') },
       { type: 'separator' },
       { label: 'Frame Template…', click: () => sendCommand('sketch-insert-frame-template') },
       { label: 'Graphic Template…', click: () => sendCommand('sketch-insert-graphic-template') },

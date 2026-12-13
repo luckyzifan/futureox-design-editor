@@ -18,6 +18,7 @@ export type DesktopOpenDialogResult =
 export type DesktopPendingResult =
   | (DesktopFile & { kind?: 'fd' })
   | (Exclude<DesktopOpenDialogResult, { kind: 'fd' }> & { pendingCount?: number })
+export type DesktopPendingFile = DesktopPendingResult
 export type DesktopFont = { id: string; family: string; style: string; postscript: string; index: number; sourceIndex?: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default: number }> }
 export type DesktopFontData = { font: DesktopFont; data: string; index: number; sourceIndex: number; extracted: boolean }
 /** Chunked `fonts.list`: `complete === false` means more pages remain. Older
@@ -31,9 +32,9 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; manifestPath?: string }
-export type PluginStorageOrigin = { folderGrant: string } | { sample: true }
+export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
   pick(): Promise<DesktopResult<PluginDirectoryGrant>>
   pickArchive?(): Promise<DesktopResult<PluginDirectoryGrant>>
@@ -538,7 +539,7 @@ export interface DesktopBridge {
   setProgressBar?(progress: number): Promise<DesktopResult>
   clearRepresentedFile?(): Promise<DesktopResult>
   printDocument?(request: DesktopPrintRequest): Promise<DesktopResult<{ displayName?: string }>>
-  rendererReady?(): Promise<DesktopResult>
+  rendererReady?(): Promise<DesktopResult<{ hasPendingOpen?: true }>>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {
     list(): Promise<DesktopResult<DesktopFontListing>>
@@ -658,6 +659,10 @@ export interface DesktopBridge {
   }): Promise<DesktopResult<{ displayName: string }>>
   /** Save a validated asset bundle to a host-selected location. */
   exportAssetFolder?(request: { filename: string; bytes: Uint8Array }): Promise<DesktopResult<{ displayName: string }>>
+  /** Writes validated preset assets (including safe relative subdirectories) into one user-chosen folder. */
+  exportAssetsDirectory?(request: {
+    entries: { path: string; bytes: Uint8Array }[]
+  }): Promise<DesktopResult<{ count: number; displayName: string }>>
   /** Single-file native Save dialog with host validation and atomic write. */
   saveExportFile?(request: {
     defaultName: string

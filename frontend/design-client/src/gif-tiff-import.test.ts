@@ -92,7 +92,7 @@ test('corrupt GIF and TIFF are rejected before the canvas changes', async () => 
   const before = editor.state.doc
   await expect(imageData(new File([new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])], 'broken.gif', { type: 'image/gif' }))).rejects.toThrow(/GIF decode failed/)
   await expect(imageData(new File([new Uint8Array([0x49, 0x49, 0x2a, 0x00])], 'broken.tiff', { type: 'image/tiff' }))).rejects.toThrow(/TIFF/)
-  await expect(appendImageFiles(editor, [new File([gifBytes], 'notes.gif', { type: 'text/plain' })], anchor)).rejects.toThrow(/PNG、JPEG、WebP、GIF 或 TIFF/)
+  await expect(appendImageFiles(editor, [new File([gifBytes], 'notes.gif', { type: 'text/plain' })], anchor)).rejects.toThrow(/PNG、JPEG、WebP、GIF、TIFF 或 HEIC/)
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
   editor.dispose()

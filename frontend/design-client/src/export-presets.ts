@@ -59,11 +59,11 @@ export const DEFAULT_EXPORT_PRESETS: readonly ExportPreset[] = Object.freeze([
     name: 'Android (mdpi–xxxhdpi)',
     builtin: true,
     items: Object.freeze([
-      Object.freeze({ scale: 1, suffix: 'mdpi_', format: 'png' as const, mode: 'prefix' as const }),
-      Object.freeze({ scale: 1.5, suffix: 'hdpi_', format: 'png' as const, mode: 'prefix' as const }),
-      Object.freeze({ scale: 2, suffix: 'xhdpi_', format: 'png' as const, mode: 'prefix' as const }),
-      Object.freeze({ scale: 3, suffix: 'xxhdpi_', format: 'png' as const, mode: 'prefix' as const }),
-      Object.freeze({ scale: 4, suffix: 'xxxhdpi_', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 1, suffix: 'mdpi/', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 1.5, suffix: 'hdpi/', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 2, suffix: 'xhdpi/', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 3, suffix: 'xxhdpi/', format: 'png' as const, mode: 'prefix' as const }),
+      Object.freeze({ scale: 4, suffix: 'xxxhdpi/', format: 'png' as const, mode: 'prefix' as const }),
     ]),
   }),
   Object.freeze({
