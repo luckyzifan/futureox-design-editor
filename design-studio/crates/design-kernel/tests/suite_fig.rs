@@ -14,6 +14,9 @@ mod fig_instance_overrides;
 #[path = "fig_local_assets_export.rs"]
 mod fig_local_assets_export;
 
+#[path = "fig_mesh_text_path_export.rs"]
+mod fig_mesh_text_path_export;
+
 #[path = "fig_miter_page_background.rs"]
 mod fig_miter_page_background;
 

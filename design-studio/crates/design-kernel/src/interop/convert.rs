@@ -13339,6 +13339,11 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         ));
     }
     let mut source = boolean_worksets::source_view(doc)?;
+    if source.nodes.values().any(|node| node.text_path.is_some()) {
+        return Err(Error::Unsupported(
+            "Sketch export cannot preserve text on a path; save FD to retain editability or export PNG for visual output".into(),
+        ));
+    }
     if source.nodes.values().any(|n| n.auto_corners) {
         // Sketch's CLI paints the archived radius without a layout edit.
         // Project current container geometry without mutating the author.

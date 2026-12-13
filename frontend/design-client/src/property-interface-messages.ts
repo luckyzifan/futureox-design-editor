@@ -298,6 +298,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "平衡": "Balance",
   "避免末行孤词": "Pretty",
   "末尾截断": "Truncate text",
+  "限制行数": "Limit lines",
+  "最大行数": "Max lines",
   "对齐": "Alignment",
   "段落间距": "Paragraph spacing",
   "首行缩进": "First-line indent",
