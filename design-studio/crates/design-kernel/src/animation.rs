@@ -459,9 +459,10 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
     let paints = |a: &[Paint], b: &[Paint]| {
         a.len() == b.len()
             && a.iter().zip(b).all(|(a, b)| {
+                // A keyframe may toggle a fill's visibility. The sampled value
+                // is a step at the next keyframe, not an incompatible pose.
                 a.kind == b.kind
                     && a.blend == b.blend
-                    && a.visible == b.visible
                     && a.fit == b.fit
                     && a.image == b.image
                     && a.stops.len() == b.stops.len()
@@ -489,9 +490,10 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
         }
         _ => false,
     };
-    let det = |m: Transform| m.0[0] * m.0[3] - m.0[1] * m.0[2];
-    det(a.transform).signum() == det(b.transform).signum()
-        && paints(&a.fills, &b.fills)
+    // A reflection keyframe is a continuous flip through a collapsed axis, so
+    // the determinant sign may change inside one track. Paint/effect visibility
+    // is likewise a sampled step instead of an incompatible topology.
+    paints(&a.fills, &b.fills)
         && a.strokes.len() == b.strokes.len()
         && a.strokes.iter().zip(&b.strokes).all(|(a, b)| {
             a.align == b.align
@@ -500,7 +502,6 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
                 && a.cap == b.cap
                 && a.join == b.join
                 && a.dash == b.dash
-                && a.visible == b.visible
                 && a.width_profile == b.width_profile
                 && paints(
                     std::slice::from_ref(&a.paint),
@@ -510,7 +511,6 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
         && a.effects.len() == b.effects.len()
         && a.effects.iter().zip(&b.effects).all(|(a, b)| {
             a.kind == b.kind
-                && a.visible == b.visible
                 && a.glass.is_some() == b.glass.is_some()
                 && a.gradient_blur.as_ref().map(|g| g.smooth)
                     == b.gradient_blur.as_ref().map(|g| g.smooth)
@@ -755,11 +755,22 @@ fn transform_around_pivot(
     pivot_b: [f64; 2],
     pivot_out: [f64; 2],
 ) -> Transform {
+    // Keep the vertical scale positive and carry a reflection in the signed
+    // horizontal scale. A 1 → -1 flip then interpolates continuously through
+    // a collapsed (but still invertible) x axis instead of snapping only at
+    // the final sample. The canonical form reproduces the same endpoint
+    // matrices: R(θ+π)·diag(-sx,-sy) = R(θ)·diag(sx,sy).
     let decompose = |m: Transform| {
         let [a, b, c, d, x, y] = m.0;
-        let sx = a.hypot(b);
-        let sy = (a * d - b * c) / sx;
-        [x, y, b.atan2(a), sx, sy, (a * c + b * d) / (sx * sy)]
+        let mut sx = a.hypot(b);
+        let mut sy = (a * d - b * c) / sx;
+        let mut angle = b.atan2(a);
+        if sy < 0. {
+            angle += std::f64::consts::PI;
+            sx = -sx;
+            sy = -sy;
+        }
+        [x, y, angle, sx, sy, (a * c + b * d) / (sx * sy)]
     };
     let da = decompose(a);
     let db = decompose(b);
@@ -770,8 +781,13 @@ fn transform_around_pivot(
     }
     let angle = da[2] + (delta + turns * tau) * t;
     let (s, c) = angle.sin_cos();
-    let sx = clamp_finite(mix(da[3], db[3], t), 0.0001, 1e6);
-    let sy = clamp_finite(mix(da[4], db[4], t).abs(), 0.0001, 1e6) * da[4].signum();
+    let mut sx = clamp_finite(mix(da[3], db[3], t), -1e6, 1e6);
+    if sx.abs() < 0.0001 {
+        // A reflection passes through a singular axis exactly at the midpoint.
+        // Keep the sampled pose invertible while preserving the flip direction.
+        sx = if da[3] + db[3] >= 0. { 0.0001 } else { -0.0001 };
+    }
+    let sy = clamp_finite(mix(da[4], db[4], t), 0.0001, 1e6);
     let shear = clamp_finite(mix(da[5], db[5], t), -1e4, 1e4);
     let m0 = clamp_finite(c * sx, -1e7, 1e7);
     let m1 = clamp_finite(s * sx, -1e7, 1e7);

@@ -1,0 +1,25 @@
+'use strict'
+// Sandboxed preload for the assistant pop-out window. It exposes only the
+// fixed snapshot/prompt relay, never the editor bridge, filesystem or raw IPC.
+const { contextBridge, ipcRenderer } = require('electron')
+
+function isEvent(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  if (!['prompt', 'draft', 'close'].includes(value.kind)) return false
+  if (value.kind === 'close') return Object.keys(value).length === 1
+  return Object.keys(value).length === 2 && typeof value.text === 'string' && value.text.length <= 20000
+}
+
+contextBridge.exposeInMainWorld('coreAssistant', Object.freeze({
+  read: () => ipcRenderer.invoke('design-assistant:read'),
+  event: value => {
+    if (!isEvent(value)) throw new TypeError('Invalid assistant window event')
+    return ipcRenderer.invoke('design-assistant:event', value)
+  },
+  subscribe: callback => {
+    if (typeof callback !== 'function') throw new TypeError('Expected a callback')
+    const listener = (_event, value) => callback(value)
+    ipcRenderer.on('design-assistant:state', listener)
+    return () => ipcRenderer.removeListener('design-assistant:state', listener)
+  },
+}))

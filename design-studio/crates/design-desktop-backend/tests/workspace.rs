@@ -779,3 +779,65 @@ async fn cancelled_lock_wait_has_no_partial_revision_and_identical_retry_is_safe
     );
     reopened.close().await;
 }
+
+#[tokio::test]
+async fn permanent_delete_and_empty_trash_remove_rows_assets_and_history() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    store.commit(&document(), None, "c1").await.unwrap();
+    // An active document cannot be purged before it enters the trash.
+    assert_eq!(
+        store.purge(ID, 1, "purge-active").await.unwrap_err().code,
+        "WORKSPACE_NOT_TRASHED"
+    );
+    let trashed = store.trash(ID, 1, "trash", true).await.unwrap();
+    assert_eq!(
+        store.purge(ID, 1, "purge-stale").await.unwrap_err().code,
+        "WORKSPACE_CONFLICT"
+    );
+    let purged = store.purge(ID, trashed.revision, "purge").await.unwrap();
+    assert_eq!(purged, trashed);
+    // The same mutation replays the receipt after every document row is gone.
+    assert_eq!(
+        store.purge(ID, trashed.revision, "purge").await.unwrap(),
+        purged
+    );
+    // An unknown mutation for a document that no longer exists fails closed.
+    assert_eq!(
+        store.purge(ID, trashed.revision, "other").await.unwrap_err().code,
+        "WORKSPACE_NOT_FOUND"
+    );
+    assert_eq!(store.read(ID, None).await.unwrap_err().code, "WORKSPACE_NOT_FOUND");
+    assert!(store.list(true).await.unwrap()["documents"].as_array().unwrap().is_empty());
+
+    let second = "10000000-0000-0000-0000-000000000003";
+    let mut other = document();
+    other["id"] = json!(second);
+    store.commit(&other, None, "second").await.unwrap();
+    store.trash(second, 1, "trash-second", true).await.unwrap();
+    let emptied = store.empty_trash().await.unwrap();
+    assert_eq!(emptied["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(emptied["documents"][0]["id"], json!(second));
+    assert!(emptied["reclaimedBytes"].as_u64().is_some());
+    assert!(emptied["bytesAfter"].as_u64().unwrap() <= emptied["bytesBefore"].as_u64().unwrap());
+    assert!(store.list(true).await.unwrap()["documents"].as_array().unwrap().is_empty());
+    assert!(f.db().is_file());
+    let mut connection = f.connection().await;
+    let revisions: i64 = sqlx::query_scalar("SELECT count(*) FROM revisions")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    let assets: i64 = sqlx::query_scalar("SELECT count(*) FROM assets")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    let milestones: i64 = sqlx::query_scalar("SELECT count(*) FROM revision_milestones")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!((revisions, assets, milestones), (0, 0, 0));
+    store.close().await;
+    let reopened = WorkspaceStore::open(&f.db()).await.unwrap();
+    assert_eq!(reopened.list(true).await.unwrap()["documents"], json!([]));
+    reopened.close().await;
+}

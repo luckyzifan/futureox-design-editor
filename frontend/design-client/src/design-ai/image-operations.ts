@@ -3,6 +3,7 @@ import { contoursToNetwork } from '../geometry'
 import { node, paint, type DesignNode, type Point } from '../model'
 import { findNodePageId } from './design-changes'
 import { vectorizeBitmap, type VectorizeMode, type VectorizeResult } from './bitmap-vectorize'
+import { expandedPixelSize, mirrorExpandPixels } from './image-expand'
 
 const MAX_TRACE_SIDE = 768
 const INSERT_GAP = 24
@@ -100,6 +101,82 @@ export function commitTracedImage(editor: Editor, source: DesignNode, result: Ve
   if (commit.status !== 'committed') throw new Error('矢量路径没有通过文档校验，原图没有改动。')
   editor.notify(`已生成 ${children.length} 组可编辑矢量路径，可单步撤销`)
   return { frameId: frame.id, pathCount: children.length, groupCount: children.length }
+}
+
+const MAX_EXPAND_SIDE = 4096
+
+/** Decode at (bounded) native resolution for a 1:1 content extension. */
+export function decodeImageForExpand(uri: string, maxSide = MAX_EXPAND_SIDE): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => {
+      const width = image.naturalWidth, height = image.naturalHeight
+      if (!width || !height) { reject(new Error('图片尺寸无效，无法扩图。')); return }
+      const scale = Math.min(1, maxSide / Math.max(width, height))
+      const targetWidth = Math.max(1, Math.round(width * scale))
+      const targetHeight = Math.max(1, Math.round(height * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = targetWidth; canvas.height = targetHeight
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      if (!context) { reject(new Error('当前环境无法读取图片像素，原图没有改动。')); return }
+      context.clearRect(0, 0, targetWidth, targetHeight)
+      context.drawImage(image, 0, 0, targetWidth, targetHeight)
+      try {
+        resolve({ width: targetWidth, height: targetHeight, data: context.getImageData(0, 0, targetWidth, targetHeight).data })
+      } catch { reject(new Error('图片像素读取失败，原图没有改动。')) }
+    }
+    image.onerror = () => reject(new Error('图片无法解码，原图没有改动。'))
+    image.src = uri
+  })
+}
+
+function encodePixels(image: { width: number; height: number; data: Uint8ClampedArray }): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width; canvas.height = image.height
+    const context = canvas.getContext('2d')
+    if (!context) { reject(new Error('当前环境无法生成扩图，原图没有改动。')); return }
+    const data = context.createImageData(image.width, image.height)
+    data.data.set(image.data)
+    context.putImageData(data, 0, 0)
+    resolve(canvas.toDataURL('image/png'))
+  })
+}
+
+/** Expand a picture layer and fill the new canvas by mirroring its edges.
+ * The source region is copied 1:1; no generative model is called. */
+export async function commitExpandedImageContent(editor: Editor, source: DesignNode, aspect: ExpandAspect) {
+  const fillIndex = source.fills.findIndex(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
+  if (fillIndex < 0) throw new Error('选中的图层没有可扩展的图片填充。')
+  const paintId = source.fills[fillIndex].id
+  const decoded = await decodeImageForExpand(source.fills[fillIndex].image!)
+  const size = expandedSize(source.width, source.height, aspect)
+  const nextWidth = Math.round(size.width * 100) / 100
+  const nextHeight = Math.round(size.height * 100) / 100
+  if (nextWidth === source.width && nextHeight === source.height) throw new Error('当前已经是这个比例，原图没有改动。')
+  const pixels = expandedPixelSize(decoded, source.width, source.height, { width: nextWidth, height: nextHeight })
+  const expanded = mirrorExpandPixels(decoded, pixels.width, pixels.height)
+  const uri = await encodePixels(expanded)
+  const commit = editor.change(`扩图（${aspect}）`, draft => {
+    const target = draft.nodes[source.id]
+    if (!target) throw new Error('源图层已不存在。')
+    const fill = target.fills.find(item => item.id === paintId) ?? target.fills.find(item => item.visible && item.kind === 'image')
+    if (!fill) throw new Error('源图层的图片填充已不存在。')
+    target.width = nextWidth
+    target.height = nextHeight
+    fill.kind = 'image'
+    fill.image = uri
+    fill.fit = 'stretch'
+    fill.visible = true
+    delete fill.transform
+    delete fill.tile
+    delete fill.adjust
+    delete fill.video
+    delete fill.mesh
+  }, [source.id])
+  if (commit.status !== 'committed') throw new Error('扩图没有通过文档校验，原图没有改动。')
+  editor.notify(`已按 ${aspect} 镜像延伸边缘并扩展到 ${Math.round(nextWidth)}×${Math.round(nextHeight)}，可单步撤销`)
+  return { width: nextWidth, height: nextHeight, capped: pixels.capped }
 }
 
 export type ExpandAspect = '1:1' | '4:3' | '16:9' | '9:16'

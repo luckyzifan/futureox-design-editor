@@ -120,6 +120,7 @@ import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
+import { createAssistantWindow } from './assistant-window.mjs'
 
 // V8 compile cache for the host module graph. Warm launches reuse compiled
 // bytecode instead of re-parsing every host module. Best-effort by design: an
@@ -965,6 +966,13 @@ const prototypeWindow = createPrototypeWindow({
   session, BrowserWindow, ipcMain, shell, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
   root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
 })
+const assistantWindow = createAssistantWindow({
+  session, BrowserWindow, ipcMain, getWindow: () => window, root: rendererRoot,
+  preload: path.join(here, 'assistant-preload.cjs'), mime: MIME,
+})
+register('assistant-open', value => assistantWindow.open(value), false)
+register('assistant-update', value => assistantWindow.update(value), false)
+register('assistant-close', () => assistantWindow.close(), false)
 register('prototype-open', prototypeWindow.open, false)
 register('prototype-update', prototypeWindow.update, false)
 register('prototype-close', value => {
@@ -1507,6 +1515,15 @@ register('workspace-trash', async (value) => {
   workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.expectedRevision)
   if (r.deleted !== undefined && typeof r.deleted !== 'boolean') throw new Error('Invalid trash state')
   return workspacePublic(await backend.request('workspace.trash', { ...r, sessionId: localSessionId }))
+}, 'workspace')
+register('workspace-purge', async (value) => {
+  const r = record(value, ['id', 'expectedRevision', 'mutationId'])
+  workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.expectedRevision)
+  return workspacePublic(await backend.request('workspace.purge', { ...r, sessionId: localSessionId }))
+}, 'workspace')
+register('workspace-empty-trash', async (value) => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  return { status: 'ok', ...await backend.request('workspace.emptyTrash', {}) }
 }, 'workspace')
 register('workspace-revisions', async (value) => {
   const r = record(value, ['id', 'beforeRevision'])
@@ -2763,6 +2780,7 @@ async function buildWindow() {
       clearEditorMenuState()
       applyWindowProgress(ownedWindow, -1)
       prototypeWindow.close()
+      assistantWindow.close()
       void automationBridge.close()
     }
   })
@@ -2771,6 +2789,7 @@ async function buildWindow() {
     clearEditorMenuState()
     applyWindowProgress(ownedWindow, -1)
     prototypeWindow.close()
+    assistantWindow.close()
     void automationBridge.close()
     pluginHost.clearStorage()
     dirty = true
@@ -2841,6 +2860,7 @@ async function buildWindow() {
   window.on('closed', () => {
     memoryGovernor.stop()
     prototypeWindow.close()
+    assistantWindow.close()
     designAi.dispose()
     designAgent.dispose()
     externalMcp.dispose()

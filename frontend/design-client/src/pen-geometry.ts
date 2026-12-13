@@ -7,6 +7,14 @@ import { splitEdge } from './vector'
 export const PEN_BLUE = '#0d99ff'
 export const PEN_HIT_PX = 8
 
+export type PenSnapshot = {
+  network: Network
+  last: string | null
+  first: string | null
+  outgoing: Point | undefined
+  closed: boolean
+}
+
 export type PenDraft = {
   network: Network
   last: string | null
@@ -14,6 +22,77 @@ export type PenDraft = {
   outgoing?: Point
   /** True after the path is closed onto its first point with at least a triangle. */
   closed?: boolean
+  /** Per-point draft snapshots for drawing-time ⌘Z. They never include the
+   * authored node before the first pen gesture, so undo cannot eat existing
+   * geometry. */
+  undo?: PenSnapshot[]
+  redo?: PenSnapshot[]
+}
+
+export function penSnapshot(draft: PenDraft): PenSnapshot {
+  return {
+    network: structuredClone(draft.network),
+    last: draft.last,
+    first: draft.first,
+    outgoing: draft.outgoing ? { ...draft.outgoing } : undefined,
+    closed: !!draft.closed,
+  }
+}
+
+/** Record the state before a point/handle/delete gesture without adding an
+ * entry for every pointer move inside it. */
+export function recordPenStep<T extends PenDraft>(before: PenDraft, after: T): T {
+  return { ...after, undo: [...(before.undo ?? []), penSnapshot(before)], redo: [] }
+}
+
+export function undoPenDraft<T extends PenDraft>(pen: T): T | null {
+  const undo = pen.undo ?? []
+  const previous = undo.at(-1)
+  if (!previous) return null
+  return {
+    ...pen,
+    network: structuredClone(previous.network),
+    last: previous.last,
+    first: previous.first,
+    outgoing: previous.outgoing ? { ...previous.outgoing } : undefined,
+    closed: previous.closed,
+    undo: undo.slice(0, -1),
+    redo: [...(pen.redo ?? []), penSnapshot(pen)],
+  }
+}
+
+export function redoPenDraft<T extends PenDraft>(pen: T): T | null {
+  const redo = pen.redo ?? []
+  const next = redo.at(-1)
+  if (!next) return null
+  return {
+    ...pen,
+    network: structuredClone(next.network),
+    last: next.last,
+    first: next.first,
+    outgoing: next.outgoing ? { ...next.outgoing } : undefined,
+    closed: next.closed,
+    undo: [...(pen.undo ?? []), penSnapshot(pen)],
+    redo: redo.slice(0, -1),
+  }
+}
+
+/** Move one anchor together with both incident handles. Holding Space during
+ * a handle drag repositions the point instead of changing its curve. */
+export function translatePenAnchor<T extends PenDraft>(draft: T, vertexId: string, delta: Point): T {
+  if (!Number.isFinite(delta.x) || !Number.isFinite(delta.y) ||
+      (delta.x === 0 && delta.y === 0)) return draft
+  const next = structuredClone(draft)
+  const vertex = next.network.vertices.find(item => item.id === vertexId)
+  if (!vertex) return draft
+  vertex.x += delta.x
+  vertex.y += delta.y
+  for (const edge of next.network.edges) {
+    if (edge.from === vertexId && edge.c1) { edge.c1.x += delta.x; edge.c1.y += delta.y }
+    if (edge.to === vertexId && edge.c2) { edge.c2.x += delta.x; edge.c2.y += delta.y }
+  }
+  if (next.outgoing) { next.outgoing.x += delta.x; next.outgoing.y += delta.y }
+  return next
 }
 
 export function constrainToAngles(origin: Point, point: Point, step = Math.PI / 4): Point {

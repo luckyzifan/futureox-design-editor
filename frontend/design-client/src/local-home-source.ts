@@ -13,6 +13,8 @@ export type HomeDocumentOps = {
   duplicate?:(id:string)=>Promise<boolean>
   trash?:(id:string,revision:number)=>Promise<boolean>
   restore?:(id:string,revision:number)=>Promise<boolean>
+  purge?:(id:string,revision:number)=>Promise<boolean>
+  emptyTrash?:()=>Promise<{purged:number;reclaimedBytes:number}>
   exportFile?:(id:string,revision:number)=>Promise<boolean>
   reveal?:(id:string)=>Promise<boolean>
 }
@@ -27,10 +29,11 @@ export type HomeSource = {
   preview?:(entry:HomeEntry)=>Promise<string | undefined>
   ops?:HomeDocumentOps
 }
-type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'activeDocumentId'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'>
+type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'activeDocumentId'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'> &
+  Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'>>
 /** Capability routing only. No backend, authentication, document decoding or
  * preview generation while listing metadata. Opening retains existing guards. */
-export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean> }): HomeSource {
+export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps; listDeleted?:()=>Promise<HomeEntry[]>; listTrash?:()=>Promise<HomeEntry[]> }): HomeSource {
   if (!desktop) return {kind:'web-local',...web}
   if (!desktop.supportsWorkspace) return {kind:'desktop-files',list:async()=>[],open:async()=>false}
   return {kind:'desktop-workspace',currentId:desktop.activeDocumentId,list:async limit=>{
@@ -52,6 +55,13 @@ export function localHomeSource(desktop: DesktopHomeSession | null | undefined, 
     duplicate:id=>desktop.duplicateWorkspaceFile(id),
     trash:(id,revision)=>trashResult(desktop,id,revision,true),
     restore:(id,revision)=>trashResult(desktop,id,revision,false),
+    ...(desktop.purgeWorkspaceFile ? { purge:async(id,revision)=>{
+      const result=await desktop.purgeWorkspaceFile!({id,revision})
+      if(result.status==='cancelled')return false
+      if(result.status!=='ok')throw new Error(result.message)
+      return true
+    }} : {}),
+    ...(desktop.emptyWorkspaceTrash ? { emptyTrash:()=>desktop.emptyWorkspaceTrash!() } : {}),
   }}
 }
 

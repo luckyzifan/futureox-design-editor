@@ -91,6 +91,9 @@ export type Drag = {
   >
   vertex?: string
   vertices?: string[]
+  /** A pen handle drag has used Alt to break its mirrored pair; releasing Alt
+   * before the next pointer move must keep the broken handle. */
+  penAltBreak?: boolean
   edge?: string
   control?: 'c1' | 'c2'
   widthHandle?: StrokeHandle

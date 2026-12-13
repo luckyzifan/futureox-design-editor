@@ -532,3 +532,40 @@ fn rotated_aspect_locked_child_stretches_along_parent_axis_not_perpendicular() {
     // Idempotent on re-solve
     assert_eq!(layout::changes(&serde_json::to_string(&d).unwrap(), &Fonts::new()).unwrap(), "{}");
 }
+
+#[test]
+fn uniform_grid_justify_borders_and_authored_hug_stay_stable_across_solves() {
+    let mut p = parent(400., 300., "grid");
+    p["layout"]["columns"] = json!(2);
+    p["layout"]["padding"] = json!([0, 0, 0, 0]);
+    p["layout"]["gap"] = json!(10);
+    p["layout"]["justify"] = json!("end");
+    p["layout"]["align"] = json!("start");
+    p["layout"]["bordersAffectLayout"] = json!(true);
+    p["sizing"] = json!({"width":"fixed","height":"hug"});
+    let mut bottom_only = shape("b1", 50., 40.);
+    bottom_only["strokes"] = json!([{"width":10,"align":"outside","paint":{"kind":"solid","color":"#000000"}}]);
+    bottom_only["strokeWeights"] = json!([0, 0, 10, 0]);
+    let mut d = doc(p, vec![bottom_only, shape("b2", 50., 40.)]);
+    d.schema_version = 38;
+    solve(&mut d);
+    // `justify:end` positions each child inside its 195-wide cell; the
+    // bottom-only outside stroke must not shift the child's own origin.
+    close(d.nodes["b1"].width, 50.);
+    close(d.nodes["b1"].height, 40.);
+    close(d.nodes["b1"].transform.0[4], 145.);
+    close(d.nodes["b1"].transform.0[5], 0.);
+    close(d.nodes["b2"].transform.0[4], 350.);
+    close(d.nodes["b2"].transform.0[5], 0.);
+    // Hug height = 40 + the bottom-only outside stroke outset.
+    close(d.nodes["p"].width, 400.);
+    close(d.nodes["p"].height, 50.);
+    // The authored Hug mode is not rewritten to Fixed by the solve.
+    assert_eq!(d.nodes["p"].sizing.as_ref().unwrap().width, SizeMode::Fixed);
+    assert_eq!(d.nodes["p"].sizing.as_ref().unwrap().height, SizeMode::Hug);
+    solve(&mut d);
+    close(d.nodes["b1"].transform.0[4], 145.);
+    close(d.nodes["b1"].transform.0[5], 0.);
+    close(d.nodes["p"].height, 50.);
+    close(d.nodes["p"].width, 400.);
+}

@@ -2442,7 +2442,17 @@ export class Editor {
         while (ancestor && rendered.nodes[ancestor] && !blocks(ancestor)) ancestor = renderParents.get(ancestor)
         if (ancestor && rendered.nodes[ancestor]) continue
       }
-      if (!kernelHitWorld(n, p, e.matrix, viewZoom)) continue
+      let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
+      if (!onTarget && n.mask && !n.locked && n.maskChain === undefined &&
+          (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) {
+        // An unlocked empty-alpha mask has no visible fill/stroke to hit, yet
+        // its mask group must stay reselectable from the canvas after a
+        // deselection. Fall back to its oriented box, keeping locked fixtures
+        // and mask-chain layers on their existing contracts.
+        onTarget = pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
+          .map(point => apply(e.matrix, point))])
+      }
+      if (!onTarget) continue
       if (priority === 'smallest') { hovered = e; hoverOwner ??= owner(e); continue }
       if (deep) return repeatSourceId(d, e.id)
       const candidate = shallowSelectionHit(d, this.state.selection, e.id, [...e.ancestors, e.id], parents)

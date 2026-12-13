@@ -13,7 +13,7 @@ import {
 } from './model'
 import type { Editor } from './engine'
 import { canvasDropFrame } from './canvas-drop'
-import { inverse, multiply, worldMatrix } from './geometry'
+import { apply, inverse, worldMatrix } from './geometry'
 
 export type ImageFillMode = 'fill' | 'fit' | 'crop' | 'tile'
 
@@ -418,7 +418,20 @@ export function placeImageInRect(editor: Editor, item: PlaceImageItem, rect: Bou
     const containerId = canvasDropFrame(doc, pageId, [imageNode.id], { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, true)
     const container = containerId ? doc.nodes[containerId] : undefined
     if (container) {
-      imageNode.transform = multiply(inverse(worldMatrix(doc, container.id)), imageNode.transform)
+      const world = worldMatrix(doc, container.id)
+      const inverseWorld = inverse(world)
+      // Place the image in the container's own axes. Applying the full inverse
+      // to the world rectangle baked a counter-rotation into a rotated frame
+      // and a negative determinant into a flipped one; the child then stayed
+      // visually axis-aligned instead of living upright in the frame.
+      const centre = apply(inverseWorld, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 })
+      const scaleX = Math.hypot(world[0], world[1]) || 1
+      const scaleY = Math.hypot(world[2], world[3]) || 1
+      const width = Math.max(0.01, rect.width / scaleX)
+      const height = Math.max(0.01, rect.height / scaleY)
+      imageNode.width = width
+      imageNode.height = height
+      imageNode.transform = [1, 0, 0, 1, centre.x - width / 2, centre.y - height / 2]
       container.children.push(imageNode.id)
     } else page.children.push(imageNode.id)
     createdId = imageNode.id

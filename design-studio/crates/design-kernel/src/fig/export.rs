@@ -483,6 +483,64 @@ fn stroke_cap_enum(cap: &str, marker: crate::stroke::Marker) -> &'static str {
     }
 }
 
+fn marker_style_enum(marker: crate::stroke::Marker, cap: &str) -> &'static str {
+    use crate::stroke::Marker;
+    match marker {
+        Marker::Arrow => "ARROW_LINES",
+        Marker::Triangle => "ARROW_EQUILATERAL",
+        Marker::Diamond => "DIAMOND_FILLED",
+        Marker::Circle => "CIRCLE_FILLED",
+        Marker::Square => "SQUARE_FILLED",
+        Marker::Bar => "BAR",
+        Marker::None => match cap {
+            "round" => "ROUND",
+            "square" => "SQUARE",
+            _ => "NONE",
+        },
+    }
+}
+
+/// FIG stores a start/end cap per endpoint vertex style. An open chain can
+/// therefore represent a double arrow (or any distinct start marker) exactly:
+/// the two endpoint vertices point at `strokeCap` entries in the vector's
+/// style override table. Closed shapes and mixed stroke styles stay fail-closed.
+fn endpoint_cap_styles(
+    net: &Network,
+    stroke: &crate::scene::Stroke,
+) -> Result<Option<(Vec<u32>, Vec<Value>)>, Error> {
+    use crate::stroke::Marker;
+    if stroke.start_marker == Marker::None && stroke.end_marker == Marker::None {
+        return Ok(None);
+    }
+    let Some((start, end)) = crate::fig_geometry::single_open_chain_endpoints(net) else {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve start/end markers on a branched or closed vector".into(),
+        ));
+    };
+    let line_cap = matches!(stroke.cap.as_str(), "round" | "square");
+    if line_cap && stroke.start_marker != Marker::None && stroke.end_marker != Marker::None {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve two markers with a round or square line cap".into(),
+        ));
+    }
+    let start_cap = marker_style_enum(stroke.start_marker, &stroke.cap);
+    let end_cap = marker_style_enum(stroke.end_marker, &stroke.cap);
+    let mut styles = vec![0_u32; net.vertices.len()];
+    let table = if start_cap == end_cap {
+        styles[start] = 1;
+        styles[end] = 1;
+        vec![json!({ "styleID": 1, "strokeCap": start_cap })]
+    } else {
+        styles[start] = 1;
+        styles[end] = 2;
+        vec![
+            json!({ "styleID": 1, "strokeCap": start_cap }),
+            json!({ "styleID": 2, "strokeCap": end_cap }),
+        ]
+    };
+    Ok(Some((styles, table)))
+}
+
 fn stroke_join_enum(join: &str) -> &'static str {
     match join {
         "round" => "ROUND",
@@ -511,7 +569,7 @@ fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
         .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
 }
 
-fn encode_network_blob(net: &Network) -> Result<Vec<u8>, Error> {
+fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>) -> Result<Vec<u8>, Error> {
     let mut v_index = HashMap::with_capacity(net.vertices.len());
     for (idx, v) in net.vertices.iter().enumerate() {
         v_index.insert(v.id.as_str(), idx as u32);
@@ -563,8 +621,16 @@ fn encode_network_blob(net: &Network) -> Result<Vec<u8>, Error> {
     push_u32(&mut out, net.vertices.len() as u32);
     push_u32(&mut out, net.edges.len() as u32);
     push_u32(&mut out, nr);
-    for v in &net.vertices {
-        push_u32(&mut out, 0);
+    if vertex_styles.is_some_and(|styles| styles.len() != net.vertices.len()) {
+        return Err(Error::Unsupported(
+            "FIG export vertex styles do not cover the network".into(),
+        ));
+    }
+    for (index, v) in net.vertices.iter().enumerate() {
+        push_u32(
+            &mut out,
+            vertex_styles.map_or(0, |styles| styles[index]),
+        );
         push_f32(&mut out, v.x);
         push_f32(&mut out, v.y);
     }
@@ -2083,13 +2149,17 @@ impl<'a> FigExporter<'a> {
             m.insert("overrideKey".into(), guid_json(gid));
         }
 
+        // A start marker is represented by endpoint vertex styles, which a
+        // compact LINE record cannot carry. Promote marker-bearing lines (both
+        // horizontal and diagonal) to an exact VECTOR path.
         let line_needs_vector = !self.legacy_sketch_lines
             && n.kind == "line"
-            && (n.network.as_ref().is_some_and(|net| {
+            && ((n.network.as_ref().is_some_and(|net| {
                 net.vertices.len() >= 2
                     && !net.edges.is_empty()
                     && net.vertices.iter().any(|vertex| vertex.y.abs() > 1e-6)
-            }) || n.height > 0.01);
+            }) || n.height > 0.01)
+                || n.strokes.iter().any(|stroke| !stroke.start_marker.is_none()));
         let fig_type = if n.component.is_some() {
             "SYMBOL"
         } else if n.instance.is_some() {
@@ -2251,11 +2321,14 @@ impl<'a> FigExporter<'a> {
         }
 
         // Vector geometry / network blobs
+        let mut endpoint_styles: Option<(Vec<u32>, Vec<Value>)> = None;
         if fig_type == "VECTOR" {
             // Legacy diagonal line nodes without a network still need their
             // real box diagonal instead of becoming a horizontal 0-height line.
             let synthetic_line =
-                (n.kind == "line" && n.network.is_none() && n.height > 0.01).then(|| Network {
+                (n.kind == "line" && n.network.is_none()
+                    && (n.height > 0.01 || n.strokes.iter().any(|stroke| !stroke.start_marker.is_none())))
+                    .then(|| Network {
                     filled_faces: None,
                     curve_modes: None,
                     vertices: vec![
@@ -2280,21 +2353,31 @@ impl<'a> FigExporter<'a> {
                     fill_rule: "evenodd".into(),
                 });
             if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
-                let blob_id = self.push_blob(encode_network_blob(net)?);
-                m.insert(
-                    "vectorData".into(),
-                    json!({
-                        "vectorNetworkBlob": blob_id,
-                        "normalizedSize": {
-                            "x": n.width.max(0.01),
-                            "y": n.height.max(0.01),
-                        },
-                    }),
-                );
+                if let Some(first) = n.strokes.first()
+                    && (!first.start_marker.is_none()
+                        || matches!(first.end_marker, crate::stroke::Marker::Bar | crate::stroke::Marker::Square))
+                {
+                    endpoint_styles = endpoint_cap_styles(net, first)?;
+                }
+                let blob_id = self.push_blob(encode_network_blob(
+                    net,
+                    endpoint_styles.as_ref().map(|(styles, _)| styles.as_slice()),
+                )?);
+                let mut vector_data = json!({
+                    "vectorNetworkBlob": blob_id,
+                    "normalizedSize": {
+                        "x": n.width.max(0.01),
+                        "y": n.height.max(0.01),
+                    },
+                });
+                if let Some((_, table)) = &endpoint_styles {
+                    vector_data["styleOverrideTable"] = Value::Array(table.clone());
+                }
+                m.insert("vectorData".into(), vector_data);
             } else if let Some(vg) = &n.vector_geometry {
                 let (fill_path, stroke_path) = vg.paths().map_err(Error::Malformed)?;
                 let net = path_to_stroke_network(&stroke_path);
-                let net_blob_id = self.push_blob(encode_network_blob(&net)?);
+                let net_blob_id = self.push_blob(encode_network_blob(&net, None)?);
                 m.insert(
                     "vectorData".into(),
                     json!({
@@ -2365,15 +2448,18 @@ impl<'a> FigExporter<'a> {
                     || st.cap != first.cap
                     || st.join != first.join
                     || st.miter_limit != first.miter_limit
+                    || st.start_marker != first.start_marker
                     || st.end_marker != first.end_marker
                     || st.dash != first.dash
                     || st.dash_offset != 0.
                     || st.center_dashes
                     || st.width_profile != first.width_profile
-                    // FIG has one strokeCap field: a start marker and a square
-                    // marker cannot round-trip (SQUARE means a line cap).
-                    || !st.start_marker.is_none()
-                    || matches!(st.end_marker, crate::stroke::Marker::Bar | crate::stroke::Marker::Square)
+                    // Without per-endpoint vertex styles FIG has one strokeCap
+                    // field: a start marker or Square/Bar marker cannot
+                    // round-trip (SQUARE means a line cap).
+                    || (endpoint_styles.is_none()
+                        && (!st.start_marker.is_none()
+                            || matches!(st.end_marker, crate::stroke::Marker::Bar | crate::stroke::Marker::Square)))
             }) {
                 return Err(Error::Unsupported(format!(
                     "FIG export cannot preserve stroke geometry on layer {}",
@@ -2385,7 +2471,14 @@ impl<'a> FigExporter<'a> {
             m.insert("strokeAlign".into(), json!(stroke_align_enum(&first.align)));
             m.insert(
                 "strokeCap".into(),
-                json!(stroke_cap_enum(&first.cap, first.end_marker)),
+                json!(stroke_cap_enum(
+                    &first.cap,
+                    if endpoint_styles.is_some() {
+                        crate::stroke::Marker::None
+                    } else {
+                        first.end_marker
+                    },
+                )),
             );
             m.insert("strokeJoin".into(), json!(stroke_join_enum(&first.join)));
             m.insert("miterLimit".into(), json!(first.miter_limit));

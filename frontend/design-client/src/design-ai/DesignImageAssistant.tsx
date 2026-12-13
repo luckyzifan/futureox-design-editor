@@ -12,6 +12,7 @@ import {
 import type { DesignAiBridge, DesignAiModel, DesignAiResult, DesignAiVariant, DesignAiVariantCount } from './types'
 import {
   commitExpandedImage,
+  commitExpandedImageContent,
   commitTracedImage,
   expandAspectFor,
   expandedSize,
@@ -44,6 +45,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   const [result, setResult] = useState<DesignAiResult | null>(null), [inserted, setInserted] = useState(false)
   const [pickedIndices, setPickedIndices] = useState<number[]>([])
   const [expandAspect, setExpandAspect] = useState<ExpandAspect>('1:1')
+  const [expandFill, setExpandFill] = useState<'mirror' | 'transparent'>('mirror')
   const [traceMode, setTraceMode] = useState<VectorizeMode>('color')
   const [trace, setTrace] = useState<VectorizeResult | null>(null)
   const [expanded, setExpanded] = useState<{ width: number; height: number } | null>(null)
@@ -106,10 +108,14 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     setBusy(true); setError(''); setStage('')
     try {
       owner()
-      const size = commitExpandedImage(editor, selectedImage.node, expandAspect)
+      const size = expandFill === 'mirror'
+        ? await commitExpandedImageContent(editor, selectedImage.node, expandAspect)
+        : commitExpandedImage(editor, selectedImage.node, expandAspect)
       if (generation.current !== token) return
       setExpanded(size)
-      setStage(`已按 ${expandAspect} 扩展到 ${Math.round(size.width)}×${Math.round(size.height)}，原图像素保留，可单步撤销。`)
+      setStage(expandFill === 'mirror'
+        ? `已按 ${expandAspect} 镜像延伸边缘并扩展到 ${Math.round(size.width)}×${Math.round(size.height)}，原图区域像素不变，可单步撤销。`
+        : `已按 ${expandAspect} 扩展到 ${Math.round(size.width)}×${Math.round(size.height)}，原图像素保留，可单步撤销。`)
     } catch (failure) {
       if (generation.current === token) setError(failure instanceof Error ? failure.message : '扩图失败，原图没有改动。')
     } finally {
@@ -339,13 +345,17 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     )}
     {(mode === 'decompose' || mode === 'edit') && <small>{tr(selected ? '将使用选中图层的原始图片；新结果另建画板，保留原图。' : '先关闭面板，选中一个图片图层，再回来操作。')}</small>}
     {(mode === 'expand' || mode === 'vectorize') && <small>{tr(selected
-      ? '本机操作：不调用图片生成服务。预览、取消和提交后的撤销都不改变源图层像素。'
+      ? '本机操作：不调用图片生成服务。扩图可选镜像延伸或透明画布；预览、取消和提交后的撤销都不改变源图层的原始像素。'
       : '先关闭面板，选中一个 PNG / JPEG / WebP 图片图层，再回来操作。')}</small>}
     {mode === 'expand' && selectedImage && expandPreview && (
       <div className="design-ai-local-op" data-local-op="expand">
         <label>{tr('目标比例')}<select aria-label={tr('目标比例')} value={expandAspect} disabled={busy}
           onChange={event => { setExpandAspect(event.target.value as ExpandAspect); setExpanded(null) }}>
           <option value="1:1">1:1</option><option value="4:3">4:3</option><option value="16:9">16:9</option><option value="9:16">9:16</option>
+        </select></label>
+        <label>{tr('新增区域')}<select aria-label={tr('新增区域')} value={expandFill} disabled={busy}
+          onChange={event => { setExpandFill(event.target.value === 'transparent' ? 'transparent' : 'mirror'); setExpanded(null) }}>
+          <option value="mirror">{tr('镜像延伸原图内容')}</option><option value="transparent">{tr('透明画布')}</option>
         </select></label>
         <small role="status">
           {tr(`当前 ${Math.round(selectedImage.node.width)}×${Math.round(selectedImage.node.height)} · 扩展后 ${Math.round(expandPreview.width)}×${Math.round(expandPreview.height)}`)}
@@ -372,6 +382,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
           {trace && <button type="button" disabled={busy} onClick={() => void commitTrace()}>{tr('提交为矢量路径')}</button>}
           {trace && <button type="button" disabled={busy} onClick={() => { setTrace(null); setStage('已取消矢量预览，原图没有改动。') }}>{tr('取消预览')}</button>}
         </div>
+        {trace?.approximation && <small role="status">{tr('照片或渐变会近似为纯色轮廓；需要精确渐变的区域请保留原图。')}</small>}
         {trace && (
           <div className="design-ai-trace-preview" data-path-count={trace.pathCount}>
             <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(trace.svg)}`} alt={tr('矢量预览')} />

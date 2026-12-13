@@ -352,3 +352,43 @@ test('a starter template and the open design libraries use the home sections', a
  expect(document.querySelector('.local-home-libraries')?.textContent).toContain('Team Kit')
  expect(document.querySelector('.local-home')?.textContent).toContain('资源面板')
 })
+
+test('empty trash and permanent delete require a confirmation and refresh the trash list', async () => {
+ const purged: string[] = []
+ const emptyTrash = vi.fn(async () => ({ purged: 1, reclaimedBytes: 8192 }))
+ const entryOps = {
+  ...ops(),
+  restore: vi.fn(async () => true),
+  purge: vi.fn(async (id: string) => { purged.push(id); return true }),
+  emptyTrash,
+ }
+ source = { ...source, ops: entryOps, listDeleted: vi.fn(async () => [records[2]]) }
+ await render()
+ await act(async () => button('回收站').click())
+ await act(async () => { await Promise.resolve() })
+ expect(names()).toEqual(['Trashed'])
+ // Single-item permanent delete.
+ await act(async () => entryMenu('Trashed').click())
+ await act(async () => menuItem('永久删除').click())
+ expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+ expect(entryOps.purge).not.toHaveBeenCalled()
+ await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="home-confirm-purge"]')!.click(); await Promise.resolve(); await Promise.resolve() })
+ expect(purged).toEqual(['c'])
+ expect(entryOps.purge).toHaveBeenCalledWith('c', 2)
+ // Empty trash is disabled while nothing is listed, and confirmed when present.
+ vi.mocked(source.listDeleted!).mockResolvedValue([])
+ await act(async () => button('最近').click())
+ await act(async () => button('回收站').click())
+ await act(async () => { await Promise.resolve() })
+ expect(document.querySelector<HTMLButtonElement>('[data-testid="home-empty-trash"]')!.disabled).toBe(true)
+ vi.mocked(source.listDeleted!).mockResolvedValue([records[2]])
+ await act(async () => button('最近').click())
+ await act(async () => button('回收站').click())
+ await act(async () => { await Promise.resolve() })
+ const empty = document.querySelector<HTMLButtonElement>('[data-testid="home-empty-trash"]')!
+ expect(empty.disabled).toBe(false)
+ await act(async () => empty.click())
+ expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+ await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="home-confirm-purge"]')!.click(); await Promise.resolve(); await Promise.resolve() })
+ expect(emptyTrash).toHaveBeenCalledOnce()
+})

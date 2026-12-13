@@ -47,6 +47,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'plugins',
       'setAppearance',
       'prototypePreview',
+      'assistantWindow',
       'petConfigure',
       'petEvent',
       'onPetStatus',
@@ -136,6 +137,14 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
   )
   assert.equal(Object.isFrozen(api.designAi),true)
   assert.deepEqual(Object.keys(api.designAi).sort(),['cancel','configure','run','status'])
+  assert.equal(Object.isFrozen(api.assistantWindow), true)
+  assert.deepEqual(Object.keys(api.assistantWindow).sort(), ['close', 'open', 'subscribe', 'update'])
+  await api.assistantWindow.open({ locale: 'en' })
+  assert.deepEqual(calls.at(-1), ['design-desktop:assistant-open', { locale: 'en' }])
+  await api.assistantWindow.update({ locale: 'en' })
+  assert.deepEqual(calls.at(-1), ['design-desktop:assistant-update', { locale: 'en' }])
+  await api.assistantWindow.close()
+  assert.deepEqual(calls.at(-1), ['design-desktop:assistant-close', undefined])
   assert.equal(Object.isFrozen(api.memory), true)
   assert.deepEqual(Object.keys(api.memory).sort(), ['onPressure'])
   assert.equal(api.version, 1)

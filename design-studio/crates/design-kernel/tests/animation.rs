@@ -298,7 +298,7 @@ fn invalid_tracks_and_incompatible_topology_are_rejected() {
             2 => d.animations[0].duration_ms = 0.,
             3 => {
                 d.animations[0].tracks[0].keyframes[1].value.transform =
-                    Transform([1., 0., 0., -1., 0., 0.])
+                    Transform([0., 0., 0., 0., 0., 0.])
             }
             4 => d.animations[0].tracks[0].rotation_turns = i32::MIN,
             5 => {
@@ -551,4 +551,89 @@ fn spacing_reflow_keeps_existing_position_tracks() {
     assert!((at0.nodes["c"].transform.0[4] - 133.).abs() < 1e-6, "untracked child follows gap 24");
     assert!((at500.nodes["c"].transform.0[4] - 229.).abs() < 1e-6, "untracked child follows gap 72");
     assert!((doc.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
+}
+
+#[test]
+fn flip_keyframes_interpolate_through_a_collapsed_axis_and_keep_invertible_samples() {
+    let mut d = document();
+    let a = Pose::from(&d.nodes["r"]);
+    let mut b = a.clone();
+    b.transform = Transform([-1., 0., 0., 1., 32.125, 9.375]);
+    d.animations = vec![Clip {
+        id: "flip".into(),
+        name: "Flip".into(),
+        page_id: "p".into(),
+        motion: None,
+        duration_ms: 1000.,
+        delay_ms: 0.,
+        repeat: Repeat::Once,
+        tracks: vec![Track {
+            node_id: "r".into(),
+            rotation_turns: 0,
+            keyframes: vec![
+                Keyframe { time_ms: 0., value: a.clone(), easing: Easing::Linear },
+                Keyframe { time_ms: 1000., value: b.clone(), easing: Easing::Linear },
+            ],
+        }],
+    }];
+    d.validate().unwrap();
+    let at = |time_ms: f64| {
+        animation::sample(
+            &d,
+            &Sample { clip_id: "flip".into(), time_ms },
+        )
+        .unwrap()
+        .0
+    };
+    // The flip is continuous and reaches the exact authored endpoint.
+    let quarter = at(250.);
+    assert!((quarter.nodes["r"].transform.0[0] - 0.5).abs() < 1e-6);
+    let midpoint = at(500.);
+    assert!(midpoint.nodes["r"].transform.0[0].abs() < 1e-3);
+    let three_quarter = at(750.);
+    assert!((three_quarter.nodes["r"].transform.0[0] + 0.5).abs() < 1e-6);
+    assert_eq!(at(1000.).nodes["r"].transform.0, b.transform.0);
+}
+
+#[test]
+fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
+    let mut d = document();
+    let a = Pose::from(&d.nodes["r"]);
+    let mut b = a.clone();
+    b.fills[0].visible = false;
+    b.opacity = 0.5;
+    d.animations = vec![Clip {
+        id: "fade".into(),
+        name: "Fade".into(),
+        page_id: "p".into(),
+        motion: None,
+        duration_ms: 1000.,
+        delay_ms: 0.,
+        repeat: Repeat::Once,
+        tracks: vec![Track {
+            node_id: "r".into(),
+            rotation_turns: 0,
+            keyframes: vec![
+                Keyframe { time_ms: 0., value: a, easing: Easing::Linear },
+                Keyframe { time_ms: 1000., value: b, easing: Easing::Linear },
+            ],
+        }],
+    }];
+    d.validate().unwrap();
+    let before = animation::sample(
+        &d,
+        &Sample { clip_id: "fade".into(), time_ms: 999. },
+    )
+    .unwrap()
+    .0;
+    assert_eq!(before.nodes["r"].fills[0].visible, true);
+    assert!((before.nodes["r"].opacity - 0.5005).abs() < 1e-3);
+    let after = animation::sample(
+        &d,
+        &Sample { clip_id: "fade".into(), time_ms: 1000. },
+    )
+    .unwrap()
+    .0;
+    assert_eq!(after.nodes["r"].fills[0].visible, false);
+    assert!((after.nodes["r"].opacity - 0.5).abs() < 1e-6);
 }

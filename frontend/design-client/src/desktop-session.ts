@@ -253,6 +253,63 @@ export class DesktopSession {
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { trace.finish() }
   }
+  private forgetPurgedDocument(id: string) {
+    this.forgetWorkspaceSnapshot(id)
+    this.workspaceHeads.delete(id)
+    if (this.workspaceDeltaBase?.document.id === id) this.workspaceDeltaBase = undefined
+    this.workspacePreviews.delete(id)
+    this.presentedWorkspaceRevisions.delete(id)
+    this.editor.forgetSketchSmartLayoutPause?.(id)
+    this.editor.forgetDocumentHistory?.(id)
+    this.sourceBindings.delete(id)
+    this.sourceSavedGeneration.delete(id)
+    this.sourceSavedText.delete(id)
+    this.sourceDirtyDocuments.delete(id)
+    this.editedDocuments.delete(id)
+    this.localDrafts.delete(id)
+    if (this.tabsValue.some(tab => tab.id === id)) {
+      this.tabsValue = this.tabsValue.filter(tab => tab.id !== id)
+      this.tabListeners.forEach(listener => listener())
+    }
+  }
+  /** Permanently delete one trashed document after the Home confirmation. */
+  async purgeWorkspaceFile(document: Pick<WorkspaceDocument, 'id' | 'revision'>) {
+    const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, 332)
+    try {
+      const store = this.bridge.workspace
+      if (!store?.purge) throw new Error('本机文档库不支持永久删除')
+      if (document.id === this.currentDocument.id) throw new Error('请先打开其他设计，再永久删除')
+      const result = await store.purge({
+        id: document.id, expectedRevision: document.revision, mutationId: crypto.randomUUID(),
+      })
+      if (result.status === 'ok') this.forgetPurgedDocument(document.id)
+      trace.result(result.status === 'ok' ? ActionOutcome.observed : result.status === 'cancelled' ? ActionOutcome.cancelled : ActionOutcome.rejected, result.status === 'ok' ? ActionReason.none : ActionReason.validation)
+      return result
+    } catch (error) {
+      trace.result(ActionOutcome.rejected, ActionReason.validation)
+      throw error
+    } finally { trace.finish() }
+  }
+  /** Permanently delete every trashed document; the host also VACUUMs SQLite. */
+  async emptyWorkspaceTrash(): Promise<{ purged: number; reclaimedBytes: number }> {
+    const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, 333)
+    try {
+      const store = this.bridge.workspace
+      if (!store?.emptyTrash) throw new Error('本机文档库不支持清空回收站')
+      const result = await store.emptyTrash()
+      if (result.status !== 'ok') {
+        trace.result(result.status === 'cancelled' ? ActionOutcome.cancelled : ActionOutcome.rejected, ActionReason.validation)
+        if (result.status === 'cancelled') return { purged: 0, reclaimedBytes: 0 }
+        throw new Error(result.message)
+      }
+      for (const document of result.documents) this.forgetPurgedDocument(document.id)
+      trace.result(ActionOutcome.observed, ActionReason.none)
+      return { purged: result.documents.length, reclaimedBytes: result.reclaimedBytes ?? 0 }
+    } catch (error) {
+      trace.result(ActionOutcome.rejected, ActionReason.validation)
+      throw error
+    } finally { trace.finish() }
+  }
   /** Home-level metadata write on a document that is not open in the editor.
    * Reads the fresh head, re-encodes through the same codec path as Save, and
    * commits against that head revision; it never adopts or leaves the current

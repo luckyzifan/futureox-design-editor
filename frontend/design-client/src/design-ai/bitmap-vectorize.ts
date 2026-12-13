@@ -25,6 +25,8 @@ export type VectorizeResult = {
   groups: VectorizeGroup[]
   pathCount: number
   svg: string
+  /** True when a photographic/gradient source was reduced to solid contours. */
+  approximation?: boolean
 }
 
 export type VectorizeOptions = { mode?: VectorizeMode; maxColors?: number; tolerance?: number }
@@ -41,7 +43,10 @@ function quantizedBuckets(image: VectorizeImage, mode: VectorizeMode) {
   const buckets = new Map<string, Bucket>()
   const { data } = image
   for (let i = 0; i + 3 < data.length; i += 4) {
-    if (data[i + 3] < 128) continue
+    // Anti-aliased edge pixels weight their colour instead of contributing a
+    // full sample; fully transparent pixels carry no visible material.
+    const weight = data[i + 3] / 255
+    if (weight <= 0) continue
     const r = data[i], g = data[i + 1], b = data[i + 2]
     let key: string
     let bucket: Bucket
@@ -62,11 +67,11 @@ function quantizedBuckets(image: VectorizeImage, mode: VectorizeMode) {
     }
     const existing = buckets.get(key)
     if (existing) {
-      existing.r += addR
-      existing.g += addG
-      existing.b += addB
-      existing.count += 1
-    } else buckets.set(key, { r: addR, g: addG, b: addB, count: 1 })
+      existing.r += addR * weight
+      existing.g += addG * weight
+      existing.b += addB * weight
+      existing.count += weight
+    } else buckets.set(key, { r: addR * weight, g: addG * weight, b: addB * weight, count: weight })
   }
   return [...buckets.values()]
     .map(bucket => ({ r: bucket.r / bucket.count, g: bucket.g / bucket.count, b: bucket.b / bucket.count, count: bucket.count }))
@@ -84,6 +89,47 @@ function nearest(palette: Bucket[], r: number, g: number, b: number, mode: Vecto
     if (next < distance) { distance = next; best = index }
   }
   return best
+}
+
+/** Deterministic two-pass palette refinement. Solid artwork is unchanged (the
+ * buckets already equal their colours); photographs and gradients gain a few
+ * usable bands instead of one arbitrary bucket average. */
+function refinePalette(image: VectorizeImage, palette: Bucket[], mode: VectorizeMode) {
+  if (mode !== 'color' || palette.length < 2) return palette
+  const { data } = image
+  let current = palette
+  for (let pass = 0; pass < 2; pass += 1) {
+    const sums = current.map(() => ({ r: 0, g: 0, b: 0, count: 0 }))
+    for (let i = 0; i + 3 < data.length; i += 4) {
+      const weight = data[i + 3] / 255
+      if (weight <= 0) continue
+      const index = nearest(current, data[i], data[i + 1], data[i + 2], mode)
+      const slot = sums[index]
+      slot.r += data[i] * weight
+      slot.g += data[i + 1] * weight
+      slot.b += data[i + 2] * weight
+      slot.count += weight
+    }
+    const next = current.map((bucket, index) => sums[index].count > 0
+      ? { r: sums[index].r / sums[index].count, g: sums[index].g / sums[index].count, b: sums[index].b / sums[index].count, count: bucket.count }
+      : bucket)
+    current = next
+  }
+  return current
+}
+
+function chaikin(points: Array<{ x: number; y: number }>, iterations: number) {
+  let current = points
+  for (let pass = 0; pass < iterations; pass += 1) {
+    const next: Array<{ x: number; y: number }> = []
+    for (let i = 0; i < current.length; i += 1) {
+      const a = current[i], b = current[(i + 1) % current.length]
+      next.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 })
+      next.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 })
+    }
+    current = next
+  }
+  return current
 }
 
 type Edge = { x1: number; y1: number; x2: number; y2: number }
@@ -121,7 +167,10 @@ function traceMask(mask: Uint8Array, width: number, height: number, tolerance: n
         if (!next) break
         edge = next
       }
-      const cleaned = simplifyClosed(points, tolerance)
+      // Dense pixel staircases (circles, photos, anti-aliased diagonals) get one
+      // Chaikin pass before RDP. Rectangles/triangles stay sharp.
+      const smoothed = points.length > 12 && tolerance > 0 ? chaikin(points, 1) : points
+      const cleaned = simplifyClosed(smoothed, tolerance)
       if (cleaned.length >= 3 && Math.abs(polygonArea(cleaned)) >= MIN_CONTOUR_AREA) loops.push(cleaned)
     }
   }
@@ -180,12 +229,18 @@ function pointSegmentDistance(point: { x: number; y: number }, a: { x: number; y
 
 export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions = {}): VectorizeResult {
   const mode = options.mode ?? 'color'
-  const maxColors = Math.max(2, Math.min(MAX_COLORS, options.maxColors ?? (mode === 'mono' ? 2 : 3)))
   const tolerance = Math.max(0, Math.min(8, options.tolerance ?? 0.75))
   const width = Math.max(1, Math.floor(image.width))
   const height = Math.max(1, Math.floor(image.height))
   if (image.data.length < width * height * 4) throw new Error('位图数据不完整，无法矢量化。')
-  const palette = quantizedBuckets(image, mode).slice(0, maxColors)
+  const allBuckets = quantizedBuckets(image, mode)
+  // Photos keep more bands (up to the renderer's 8-colour budget); flat art
+  // keeps the historical 3-colour result instead of shredding into noise.
+  const defaultColors = mode === 'mono' ? 2 : mode === 'color'
+    ? (allBuckets.length > 16 ? 6 : allBuckets.length > 6 ? 4 : 3)
+    : 3
+  const maxColors = Math.max(2, Math.min(MAX_COLORS, options.maxColors ?? defaultColors))
+  const palette = refinePalette(image, allBuckets, mode).slice(0, maxColors)
   if (!palette.length) return { width, height, mode, palette: [], groups: [], pathCount: 0, svg: '' }
 
   const masks = palette.map(() => new Uint8Array(width * height))
@@ -217,6 +272,7 @@ export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions
     groups,
     pathCount,
     svg: svg ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${svg}</svg>` : '',
+    ...(mode === 'color' && allBuckets.length > 16 ? { approximation: true } : {}),
   }
 }
 

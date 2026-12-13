@@ -45,7 +45,7 @@ export default defineConfig(async ({ command }) => {
     build: {
       sourcemap: process.env.VITE_SOURCEMAP !== '0',
       rolldownOptions: {
-        input: ['index.html', 'prototype.html'].map(entry => fileURLToPath(new URL(entry, import.meta.url))),
+        input: ['index.html', 'prototype.html', 'assistant.html'].map(entry => fileURLToPath(new URL(entry, import.meta.url))),
         output: {
           codeSplitting: {
             groups: [
