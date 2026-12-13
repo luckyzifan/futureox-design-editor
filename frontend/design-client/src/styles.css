@@ -2655,7 +2655,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .paint-opacity-trigger { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .paint-color-row .paint-opacity-trigger { min-width: max-content; }
 .paint-opacity-field { display: flex; align-items: center; gap: 6px; }
-.property-color-popover { position: fixed; z-index: 3000; width: min(252px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 10px 8px 12px; box-sizing: border-box; border: 1px solid #e6e6e6; border-radius: 13px; background: #fff; color: #1e1e1e; box-shadow: 0 12px 40px #0000002e; display: grid; grid-template-columns: auto 1fr auto; gap: 8px 6px; align-items: center; }
+.property-color-popover { position: fixed; z-index: 3000; width: min(252px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; overflow-x: hidden; padding: 10px 8px 12px; box-sizing: border-box; border: 1px solid #e6e6e6; border-radius: 13px; background: #fff; color: #1e1e1e; box-shadow: 0 12px 40px #0000002e; display: grid; grid-template-columns: auto 1fr auto; gap: 8px 6px; align-items: center; }
 .property-color-popover > :not(.property-color-close):not(.property-color-tabs):not(.property-color-add) { grid-column: 1 / -1; }
 .property-color-close { grid-column: 3; grid-row: 1; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: #444; font-size: 16px; transition: background-color 120ms ease, color 120ms ease; }
 .property-color-close:hover:not(:disabled), .property-color-add:hover:not(:disabled), .property-color-dropper:hover:not(:disabled) { background: color-mix(in srgb, currentColor 10%, transparent); }
@@ -2666,7 +2666,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-add { grid-column: 2; grid-row: 1; justify-self: end; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: #444; transition: background-color 120ms ease, color 120ms ease; }
 .property-color-popover label { display: grid; gap: 4px; font-size: 11px; }
 .property-color-popover label.adjust-row { display: grid; grid-template-columns: 78px 1fr 32px; gap: 6px; align-items: center; }
-.property-color-popover input:not([type="range"]), .property-color-popover select { width: 100%; min-width: 0; box-sizing: border-box; background: #f3f3f3; border: 0; border-radius: 6px; color: inherit; }
+.property-color-popover input:not([type="range"]):not(.property-color-raw), .property-color-popover select { width: 100%; min-width: 0; box-sizing: border-box; background: #f3f3f3; border: 0; border-radius: 6px; color: inherit; }
 .property-color-popover input[aria-invalid="true"] { outline: 1px solid #fb7185; }
 .property-color-kinds { display: flex; justify-content: space-between; gap: 1px; }
 .property-color-kinds button { width: 22px; height: 22px; flex: 0 0 22px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: #333; padding: 0; transition: background-color 120ms ease, color 120ms ease; }
@@ -2747,7 +2747,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .properties-content .stop-row .number-field input,
 .properties-content .multi-fill-row .number-field input { min-width: 0; width: 0; flex: 1 1 auto; }
 .selection-spacing-fields.field-grid { grid-template-columns: minmax(0, 1fr); }
-.property-color-raw { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+.property-color-popover input.property-color-raw, .property-color-raw { position: absolute; width: 1px; height: 1px; min-width: 0; padding: 0; border: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); pointer-events: none; }
 .property-color-alpha input { text-align: right; }
 .property-color-libraries { display: grid; gap: 6px; }
 .property-color-swatches { display: flex; flex-wrap: wrap; gap: 6px; }

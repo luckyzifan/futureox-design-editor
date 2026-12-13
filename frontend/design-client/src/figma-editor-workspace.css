@@ -1258,9 +1258,38 @@
   border-radius: 0;
   background: transparent;
 }
+.figma-paint-item > .paint-editor {
+  display: contents;
+}
+.figma-paint-item > .paint-editor > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.figma-paint-item > .paint-editor > .paint-color-row {
+  grid-column: 1;
+  grid-row: 1;
+}
+.figma-paint-item > .figma-paint-row-actions {
+  grid-column: 2;
+  grid-row: 1;
+}
 .editor-shell[data-ui-mode="figma"] .figma-paint-item .paint-color-row {
   margin: 2px 0 4px;
   min-height: 28px;
+}
+.editor-shell[data-ui-mode="figma"] .figma-paint-item .paint-color-row[data-gradient],
+.editor-shell[data-ui-mode="figma"] .figma-paint-item .paint-editor[data-non-solid="true"] > .paint-color-row {
+  padding: 0 5px;
+  gap: 4px;
+}
+.figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions,
+.figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions .mini-actions {
+  gap: 1px;
+}
+.figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions > button,
+.figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions .mini-actions > button {
+  width: 20px;
+  min-width: 20px;
 }
 .figma-paint-row-actions {
   display: inline-flex;

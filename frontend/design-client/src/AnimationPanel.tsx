@@ -214,7 +214,7 @@ export function Timeline({
         </div>
       </div>
       {clip.tracks.map((track) => {
-        const nodeName = editor.snapshot().doc.nodes[track.nodeId]?.name || track.nodeId,
+        const nodeName = editor.snapshot().doc.nodes[track.nodeId]?.name || tr('图层'),
           active =
             track.keyframes.filter((k) => k.timeMs <= time).at(-1) || track.keyframes[0]
         const kind = active?.easing.kind || 'linear'
@@ -223,7 +223,7 @@ export function Timeline({
             className="animation-track"
             key={track.nodeId}
             role="group"
-            aria-label={tr(`轨道 ${track.nodeId}`)}
+            aria-label={tr(`轨道 ${nodeName}`)}
             onDoubleClick={(e) => {
               if ((e.target as HTMLElement).closest('button')) return
               const rect = (e.currentTarget as HTMLElement)
@@ -270,7 +270,7 @@ export function Timeline({
                 return (
                   <button
                     type="button"
-                    aria-label={`${track.nodeId} ${Math.round(liveTime)}ms`}
+                    aria-label={`${nodeName} ${Math.round(liveTime)}ms`}
                     aria-pressed={
                       (selectedKey?.nodeId === track.nodeId &&
                         selectedKey.timeMs === keyframe.timeMs) ||
@@ -843,7 +843,7 @@ export function AnimationPreview({
 }
 
 export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: () => void }) {
-  const { tr } = useProfessionalDialogText()
+  const { tr, locale } = useProfessionalDialogText()
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     clips = s.doc.animations?.filter((c) => c.pageId === s.page) || []
   const [selected, setSelected] = useState(''),
@@ -888,7 +888,7 @@ export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: (
           disabled={!s.selection.length}
           onClick={() => {
             try {
-              const next = createClip(s.doc, s.page, s.selection, includeDescendants)
+              const next = createClip(s.doc, s.page, s.selection, includeDescendants, locale)
               editor.change('创建动画', (d) => {
                 d.animations = [...(d.animations || []), next]
               })

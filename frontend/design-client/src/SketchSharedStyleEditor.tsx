@@ -46,8 +46,8 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
   const update = (patch: (s: LayerStyle, draft: DesignDocument) => void) => {
     if (editor && !disabled) editAssetStyles(editor, doc, [id], (s, draft) => patch(s, draft))
   }
-  const field = (name: string, value: number, min: number, max: number, write: (value: number) => void, percent = false) =>
-    <label><span>{name}</span><DraftInput aria-label={name} editor={editor} inputMode="decimal"
+  const field = (name: string, value: number, min: number, max: number, write: (value: number) => void, percent = false, className?: string) =>
+    <label className={className}><span>{name}</span><DraftInput aria-label={name} editor={editor} inputMode="decimal"
       value={String(+value.toFixed(5)) + (percent ? '%' : '')} onFocus={e => e.target.select()}
       normalize={raw => percent ? raw.trim().replace(/%$/, '') + '%' : raw.trim()}
       validate={raw => {
@@ -99,8 +99,8 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
             validate={raw => raw === auto || Number(raw) === 0 || Number(raw) >= .1 && Number(raw) <= 40960}
             onCommit={raw => setHeight(raw === auto ? 0 : Number(raw))} />
         </label>
-        {field(t('段距', 'Paragraph spacing'), attr.paragraphSpacing ?? 0, 0, 10000, paragraphSpacing => patch({ paragraphSpacing }))}
-        {field(t('缩进', 'Indent'), attr.paragraphIndent ?? 0, -10000, 10000, paragraphIndent => patch({ paragraphIndent }))}
+        {field(t('段距', 'Paragraph spacing'), attr.paragraphSpacing ?? 0, 0, 10000, paragraphSpacing => patch({ paragraphSpacing }), false, 'asset-style-wide')}
+        {field(t('缩进', 'Indent'), attr.paragraphIndent ?? 0, -10000, 10000, paragraphIndent => patch({ paragraphIndent }), false, 'asset-style-wide')}
       </div>
       <label className="shared-corner-switch">
         <input type="checkbox" checked={attr.includeColor !== false} onChange={e => {

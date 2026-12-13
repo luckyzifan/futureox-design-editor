@@ -377,7 +377,7 @@ export function SketchAssetBrowser({
                   }}
                 >
                   {path ? <Folder size={16} /> : icon}
-                  <span>{path ? leaf(path) : t('所有', 'All ') + title}</span>
+                  <span>{path ? leaf(path) : t('所有', 'All ') + (en && title === 'Component' ? 'Components' : title)}</span>
                 </button>
               )}
             </div>

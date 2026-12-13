@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
@@ -6,12 +6,171 @@ import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
 import { allParents, type ParentMap } from './geometry'
-import { uid, type DesignDocument, type DesignNode, type LocalReview } from './model'
+import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSetting, type LocalReview, type Paint, type Stroke } from './model'
 import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
 import { propertyUnits } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
 
 export { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES }
+
+/** Human-readable label for a variable or style binding path so raw internal
+ * property paths (`fills.0.color`, `strokes.0.paint.color`, etc.) are never
+ * exposed in Dev Mode UI (AGENTS.md Rule 4). */
+export function formatDevTokenPath(path: string, en: boolean): string {
+  const fillColor = /^fills\.(\d+)\.color$/.exec(path)
+  if (fillColor) {
+    const idx = Number(fillColor[1]) + 1
+    return en ? (idx === 1 ? 'Fill color' : `Fill ${idx} color`) : (idx === 1 ? '填充颜色' : `填充 ${idx} 颜色`)
+  }
+  const fillOpacity = /^fills\.(\d+)\.opacity$/.exec(path)
+  if (fillOpacity) {
+    const idx = Number(fillOpacity[1]) + 1
+    return en ? (idx === 1 ? 'Fill opacity' : `Fill ${idx} opacity`) : (idx === 1 ? '填充不透明度' : `填充 ${idx} 不透明度`)
+  }
+  const strokeColor = /^strokes\.(\d+)\.paint\.color$/.exec(path)
+  if (strokeColor) {
+    const idx = Number(strokeColor[1]) + 1
+    return en ? (idx === 1 ? 'Stroke color' : `Stroke ${idx} color`) : (idx === 1 ? '描边颜色' : `描边 ${idx} 颜色`)
+  }
+  const strokeWidth = /^strokes\.(\d+)\.width$/.exec(path)
+  if (strokeWidth) {
+    const idx = Number(strokeWidth[1]) + 1
+    return en ? (idx === 1 ? 'Stroke width' : `Stroke ${idx} width`) : (idx === 1 ? '描边粗细' : `描边 ${idx} 粗细`)
+  }
+  const effectColor = /^effects\.(\d+)\.color$/.exec(path)
+  if (effectColor) {
+    const idx = Number(effectColor[1]) + 1
+    return en ? `Effect ${idx} color` : `效果 ${idx} 颜色`
+  }
+  const effectRadius = /^effects\.(\d+)\.radius$/.exec(path)
+  if (effectRadius) {
+    const idx = Number(effectRadius[1]) + 1
+    return en ? `Effect ${idx} blur` : `效果 ${idx} 模糊`
+  }
+  const radiiMatch = /^radii\.(\d+)$/.exec(path)
+  if (radiiMatch) {
+    const corners = en ? ['Top-left radius', 'Top-right radius', 'Bottom-right radius', 'Bottom-left radius']
+      : ['左上圆角', '右上圆角', '右下圆角', '左下圆角']
+    return corners[Number(radiiMatch[1])] ?? (en ? 'Corner radius' : '圆角')
+  }
+  const padMatch = /^layout\.padding\.(\d+)$/.exec(path)
+  if (padMatch) {
+    const edges = en ? ['Padding top', 'Padding right', 'Padding bottom', 'Padding left']
+      : ['上内边距', '右内边距', '下内边距', '左内边距']
+    return edges[Number(padMatch[1])] ?? (en ? 'Padding' : '内边距')
+  }
+  const named: Record<string, readonly [zh: string, en: string]> = {
+    fills: ['填充样式', 'Fill style'],
+    strokes: ['描边样式', 'Stroke style'],
+    effects: ['效果样式', 'Effect style'],
+    textStyle: ['文字样式', 'Text style'],
+    width: ['宽度变量', 'Width token'],
+    height: ['高度变量', 'Height token'],
+    opacity: ['不透明度变量', 'Opacity token'],
+    cornerRadius: ['圆角变量', 'Corner radius token'],
+    fontSize: ['字号变量', 'Font size token'],
+    text: ['文本变量', 'Text token'],
+    visible: ['可见性变量', 'Visibility token'],
+    'layout.gap': ['间距变量', 'Gap token'],
+    'layout.lineGap': ['换行间距变量', 'Wrap gap token'],
+    'textStyle.letterSpacing': ['字距变量', 'Letter spacing token'],
+    'textStyle.lineHeight': ['行高变量', 'Line height token'],
+    'textStyle.paragraphSpacing': ['段距变量', 'Paragraph spacing token'],
+  }
+  if (Object.hasOwn(named, path)) return named[path][en ? 1 : 0]
+  return en ? 'Bound token' : '绑定变量'
+}
+
+function summarizeDevPaint(paint: Paint, en: boolean, formatNumber: (n: number) => string): string | null {
+  if (!paint.visible) return null
+  const alphaSuffix = paint.opacity < 1 ? ` · ${formatNumber(paint.opacity * 100)}%` : ''
+  if (paint.kind === 'solid') {
+    return paint.color ? `${paint.color}${alphaSuffix}` : null
+  }
+  if (paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') {
+    const kindLabels: Record<'linear' | 'radial' | 'angular' | 'diamond', readonly [string, string]> = {
+      linear: ['线性渐变', 'Linear gradient'],
+      radial: ['径向渐变', 'Radial gradient'],
+      angular: ['角度渐变', 'Angular gradient'],
+      diamond: ['菱形渐变', 'Diamond gradient'],
+    }
+    const stops = (paint.stops ?? [])
+      .map(stop => `${stop.color} ${formatNumber(stop.offset * 100)}%`)
+      .join(', ')
+    const angleText = paint.kind === 'linear' || paint.kind === 'angular'
+      ? ` ${formatNumber(paint.angle ?? 0)}°`
+      : ''
+    return `${kindLabels[paint.kind][en ? 1 : 0]}${angleText}${stops ? ` (${stops})` : ''}${alphaSuffix}`
+  }
+  if (paint.kind === 'mesh') {
+    const dims = paint.mesh ? ` ${paint.mesh.rows}×${paint.mesh.columns}` : ''
+    return `${en ? 'Mesh gradient' : '网格渐变'}${dims}${alphaSuffix}`
+  }
+  if (paint.kind === 'image') {
+    const fitLabels: Record<string, readonly [string, string]> = {
+      cover: ['填充', 'Fill'],
+      contain: ['适应', 'Fit'],
+      stretch: ['拉伸', 'Stretch'],
+    }
+    const fit = fitLabels[paint.fit ?? 'cover']?.[en ? 1 : 0] ?? (en ? 'Fill' : '填充')
+    return `${paint.video ? (en ? 'Video' : '视频') : (en ? 'Image' : '图片')} (${fit})${alphaSuffix}`
+  }
+  return null
+}
+
+function summarizeDevStroke(
+  stroke: Stroke,
+  en: boolean,
+  scaleStyle: number,
+  formatLength: (px: number) => string,
+  formatNumber: (n: number) => string,
+): string | null {
+  if (!stroke.visible || !stroke.paint.visible) return null
+  const alignLabels: Record<Stroke['align'], readonly [string, string]> = {
+    inside: ['内部', 'Inside'],
+    center: ['居中', 'Center'],
+    outside: ['外部', 'Outside'],
+  }
+  const paintSummary = summarizeDevPaint(stroke.paint, en, formatNumber)
+  const parts = [
+    formatLength(stroke.width * scaleStyle),
+    alignLabels[stroke.align]?.[en ? 1 : 0] ?? stroke.align,
+    ...(paintSummary ? [paintSummary] : []),
+  ]
+  return parts.join(' · ')
+}
+
+function summarizeDevEffect(
+  fx: Effect,
+  en: boolean,
+  scaleStyle: number,
+  formatLength: (px: number) => string,
+): [string, string] | null {
+  if (!fx.visible) return null
+  if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
+    const label = fx.kind === 'shadow' ? (en ? 'Drop shadow' : '投影') : (en ? 'Inner shadow' : '内阴影')
+    const x = formatLength((fx.x ?? 0) * scaleStyle)
+    const y = formatLength((fx.y ?? 0) * scaleStyle)
+    const blur = formatLength((fx.radius ?? 0) * scaleStyle)
+    const spread = fx.spread ? ` / ${formatLength(fx.spread * scaleStyle)}` : ''
+    const color = fx.color ? ` · ${fx.color}` : ''
+    return [label, `X ${x}, Y ${y}, ${en ? 'Blur' : '模糊'} ${blur}${spread}${color}`]
+  }
+  if (fx.kind === 'gaussian-blur' || fx.kind === 'background-blur' || fx.kind === 'motion-blur' || fx.kind === 'zoom-blur') {
+    const labels: Record<string, readonly [string, string]> = {
+      'gaussian-blur': ['图层模糊', 'Layer blur'],
+      'background-blur': ['背景模糊', 'Background blur'],
+      'motion-blur': ['动感模糊', 'Motion blur'],
+      'zoom-blur': ['缩放模糊', 'Zoom blur'],
+    }
+    const radius = formatLength((fx.radius ?? 0) * scaleStyle)
+    return [labels[fx.kind][en ? 1 : 0], radius]
+  }
+  if (fx.kind === 'glass') {
+    return [en ? 'Glass' : '液态玻璃', formatLength((fx.radius ?? 0) * scaleStyle)]
+  }
+  return null
+}
 
 function BoxModel({ document, node, parents, locale, unit }: {
   document: DesignDocument; node: DesignNode; parents: ParentMap; locale: string; unit: DevUnit
@@ -223,6 +382,13 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
 }) {
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
+  const [exportingKey, setExportingKey] = useState<string | null>(null)
+  const [exportStatus, setExportStatus] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const devUnit = useDevUnit()
   const syntaxLabel = { css: 'CSS', swiftui: 'SwiftUI', compose: 'Compose' }[syntax]
   const en = locale === 'en'
@@ -245,8 +411,47 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   }, [document, page, selection, syntax, devUnit])
   useEffect(() => { generate() }, [generate])
   const exports = layers.flatMap(layer => devExportRows(layer).map((row, index) => ({
-    ...row, key: layer.id + ':' + index, name: layer.name,
+    ...row,
+    key: layer.id + ':' + index,
+    name: layer.name,
+    layer,
+    setting: layer.exportSettings?.[index] as ExportSetting,
+    settingIndex: index,
   })))
+  const exportPreset = async (row: (typeof exports)[number]) => {
+    if (exportingKey !== null || !row.setting) return
+    setExportingKey(row.key)
+    setExportStatus(null)
+    try {
+      const [{ exportImage, filename }, { formatLayerExportStem, layerPresetTarget, readSketchExportAffixMode, SKETCH_EPS_REASON }, { layerExportEncoder }, { download }] =
+        await Promise.all([
+          import('./export'),
+          import('./export-metadata'),
+          import('./layer-export-choices'),
+          import('./persistence'),
+        ])
+      const encoder = layerExportEncoder(row.setting.format, true)
+      if (encoder === 'eps') throw new Error(SKETCH_EPS_REASON)
+      const target = layerPresetTarget(document, row.layer, row.setting, true)
+      const scale = encoder === 'svg' || encoder === 'pdf-vector' ? 1 : (row.setting.scale > 0 ? row.setting.scale : 1)
+      const asset = await exportImage(document, page, encoder, scale, undefined, undefined, target)
+      const affixMode = readSketchExportAffixMode(document, row.layer, row.settingIndex)
+      const naming = encoder === 'svg' || encoder === 'pdf-vector' ? { ...row.setting, scale: 1 } : row.setting
+      const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : row.setting.format
+      const outName = `${filename(formatLayerExportStem(row.layer.name, naming, affixMode))}.${ext}`
+      download(outName, asset.blob)
+      if (mounted.current) {
+        setExportStatus({ kind: 'status', text: en ? `Exported ${outName}` : `已导出 ${outName}` })
+      }
+    } catch (error) {
+      if (mounted.current) {
+        const detail = error instanceof Error ? error.message : String(error)
+        setExportStatus({ kind: 'alert', text: en ? `Export failed: ${detail}` : `导出失败：${detail}` })
+      }
+    } finally {
+      if (mounted.current) setExportingKey(null)
+    }
+  }
   const unitSelector = (
     <div className="dev-unit-bar">
       <label>
@@ -292,21 +497,40 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           // matching Inspector.tsx rather than raw unscaled local numbers.
           const units = propertyUnits(document, layer.id, parents)
           const bounds = selectionParentBounds(document, layer.id)
+          const radii = layer.radii ?? [0, 0, 0, 0]
+          const hasRadius = radii.some(r => r > 0)
+          const uniformRadius = hasRadius && radii.every(r => Math.abs(r - radii[0]) <= 1e-6)
+          const radiusText = hasRadius
+            ? (uniformRadius
+              ? formatLength(radii[0] * units.style)
+              : radii.map(r => formatLength(r * units.style)).join(' / '))
+            : null
           return [
           ['X', formatLength(bounds.x * units.parentX)],
           ['Y', formatLength(bounds.y * units.parentY)],
           [en ? 'Width' : '宽度', formatLength(layer.width * units.x)],
           [en ? 'Height' : '高度', formatLength(layer.height * units.y)],
           [en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`],
+          ...(radiusText ? [[en ? 'Corner radius' : '圆角', radiusText]] : []),
           ...(layer.layout ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'horizontal' ? units.x : units.y))]] : []),
           ...(layer.kind === 'text' ? [
             [en ? 'Font' : '字体', document.fonts?.[layer.textStyle?.fontId ?? 'default']?.family ?? 'Inter'],
             [en ? 'Font size' : '字号', formatLength(layer.fontSize * units.style)],
           ] : []),
-          ...layer.fills.flatMap(fill => fill.visible && fill.kind === 'solid' && fill.color
-            ? [[en ? 'Fill' : '填充', fill.color]] : []),
+          ...layer.fills.flatMap(fill => {
+            const summary = summarizeDevPaint(fill, en, formatNumber)
+            return summary ? [[en ? 'Fill' : '填充', summary]] : []
+          }),
+          ...layer.strokes.flatMap(st => {
+            const summary = summarizeDevStroke(st, en, units.style, formatLength, formatNumber)
+            return summary ? [[en ? 'Stroke' : '描边', summary]] : []
+          }),
+          ...layer.effects.flatMap(fx => {
+            const summary = summarizeDevEffect(fx, en, units.style, formatLength)
+            return summary ? [summary] : []
+          }),
           ...devTokenRows(document, layer).flatMap(token => [
-            [token.path, token.name],
+            [formatDevTokenPath(token.path, en), token.name],
             ...(token.web ? [['Web', token.web]] : []),
             ...(token.ios ? [['iOS', token.ios]] : []),
             ...(token.android ? [['Android', token.android]] : []),
@@ -352,9 +576,20 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     </section>
     <section aria-label={en ? 'Export' : '切图'} className="dev-export">
       <h3>{en ? 'Export' : '切图'}</h3>
-      {exports.length > 0 && <ul>{exports.map(row => <li key={row.key}>
-        {row.name} · {row.format} @{row.scale}x{row.suffix ? ' ' + row.suffix : ''}
+      {exports.length > 0 && <ul>{exports.map(row => <li key={row.key} className="dev-export-row">
+        <span>{row.name} · {row.format} @{row.scale}x{row.suffix ? ' ' + row.suffix : ''}</span>
+        <button
+          type="button"
+          className="dev-export-btn"
+          data-testid={`dev-export-preset-${row.settingIndex}`}
+          disabled={exportingKey !== null}
+          aria-label={en ? `Export ${row.name} ${row.format} @${row.scale}x` : `导出 ${row.name} ${row.format} @${row.scale}x`}
+          onClick={() => void exportPreset(row)}
+        >
+          {exportingKey === row.key ? (en ? 'Exporting…' : '导出中…') : (en ? 'Export' : '导出')}
+        </button>
       </li>)}</ul>}
+      {exportStatus && <p role={exportStatus.kind}>{exportStatus.text}</p>}
       <button type="button" onClick={() => void dispatchEditorCommand(editor, 'copy-as-png')}>{en ? 'Copy PNG' : '复制 PNG'}</button>
     </section>
   </div>

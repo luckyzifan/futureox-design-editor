@@ -758,7 +758,10 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   color: inherit;
   background: var(--workspace-hover);
 }
-.dev-export ul { margin: 0 0 8px; padding-inline-start: 16px; }
+.dev-export ul { margin: 0 0 8px; padding-inline-start: 0; list-style: none; display: grid; gap: 4px; }
+.dev-export-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+.dev-export-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-export-btn { flex: none; padding: 2px 8px; font-size: 11px; border-radius: 5px; }
 .prototype-inline {
   position: fixed;
   z-index: 92;
@@ -782,10 +785,10 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .prototype-inline-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   height: 40px;
   min-height: 40px;
-  padding: 0 8px 0 12px;
+  padding: 0 6px 0 8px;
   margin: 0 !important;
   background: #2c2d33;
   border-radius: 11px 11px 0 0;
@@ -796,8 +799,8 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 }
 .prototype-inline-header:active { cursor: grabbing; }
 .prototype-inline-header strong {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 64px;
   font-size: 12px;
   font-weight: 600;
   color: #f3f4f6;
@@ -805,14 +808,25 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.prototype-inline-header .prototype-header-group {
+  gap: 1px;
+}
+.prototype-inline-header .prototype-icon-btn {
+  width: 22px;
+  height: 22px;
+}
 .prototype-inline-pager {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  font-size: 11px;
+  gap: 1px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: rgba(243, 244, 246, 0.78);
   flex-shrink: 0;
+}
+.prototype-inline-pager .prototype-icon-btn {
+  width: 20px;
+  height: 22px;
 }
 .prototype-inline-stage {
   flex: 1;
@@ -851,7 +865,8 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 }
 
 /* Figma Present Mode — full-viewport dark/adaptive presentation stage */
-.feature-backdrop.prototype-present-stage {
+.feature-backdrop.prototype-present-stage,
+body[data-window-controls="inset"] .feature-backdrop.prototype-present-stage {
   padding: 0;
   background: #1e1e1e;
 }
@@ -912,8 +927,9 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   min-width: 0;
 }
 .prototype-header-left {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 28px;
+  overflow: hidden;
   gap: 8px;
 }
 .prototype-header-left strong {
@@ -961,9 +977,46 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .prototype-player .prototype-icon-btn:hover:not(:disabled) {
   background: var(--proto-hover, rgba(255, 255, 255, 0.12)) !important;
 }
+.prototype-player .prototype-icon-btn.prototype-text-btn {
+  width: auto;
+  min-width: 28px;
+  padding: 0 7px !important;
+  font-size: 11px;
+  font-weight: 500;
+}
 .prototype-player .prototype-icon-btn[aria-pressed="true"] {
   background: rgba(13, 153, 255, 0.24) !important;
   color: #5cc0ff;
+}
+.prototype-player.prototype-present[data-stage-tone="light"] .prototype-icon-btn[aria-pressed="true"] {
+  background: rgba(13, 110, 253, 0.14) !important;
+  color: #0044a8 !important;
+}
+.prototype-narrow-only {
+  display: none;
+}
+@media (max-width: 560px) {
+  .prototype-player.prototype-present > .prototype-present-header {
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .prototype-present-header .prototype-header-right {
+    gap: 2px;
+  }
+  .prototype-present-header .prototype-narrow-hide {
+    display: none !important;
+  }
+  .prototype-present-header .prototype-figma-options > summary {
+    padding: 0 6px;
+    font-size: 11px;
+    max-width: 108px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .prototype-narrow-only {
+    display: grid;
+  }
 }
 .prototype-player .prototype-icon-btn:disabled,
 .prototype-player .prototype-chip-btn:disabled {
@@ -1004,7 +1057,8 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   user-select: none;
 }
 .prototype-inline-card .prototype-figma-options > summary {
-  width: 28px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   background: transparent;
 }
@@ -1103,7 +1157,8 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   font-weight: 500;
 }
 .prototype-present[data-stage-tone="light"] .prototype-option-actions button[aria-pressed="true"] {
-  color: #0d6efd !important;
+  background: rgba(13, 110, 253, 0.14) !important;
+  color: #0044a8 !important;
 }
 
 .prototype-present-body {
@@ -1162,7 +1217,8 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   font-weight: 600;
 }
 .prototype-present[data-stage-tone="light"] .prototype-flows-sidebar button.active {
-  color: #0d6efd;
+  background: rgba(13, 110, 253, 0.14);
+  color: #0044a8;
 }
 .prototype-flows-sidebar button span:last-child {
   overflow: hidden;

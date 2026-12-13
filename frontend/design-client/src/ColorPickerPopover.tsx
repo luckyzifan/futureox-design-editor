@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
-import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
+import { cancelCanvasColorPicker, hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
 import type { PaintColorTarget } from './property-preview'
 import { MAX_GRADIENT_STOPS, paint, type Blend, type Matrix, type Paint } from './model'
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
@@ -416,12 +416,13 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(opacityValue.trim()) && Number(opacityValue) >= 0 && Number(opacityValue) <= 100) {
     lastValidOpacity.current = Number(opacityValue)
   }
-  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const [position, setPosition] = useState<{ left: number; top: number; maxHeight?: number }>({ left: 8, top: 8 })
   const composing = useRef(false), drag = useRef<{ pointerId: number; color: string; opacity: string } | null>(null)
   const draft = { color: colorValue, opacity: opacityValue }
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const parsed = documentPickerColor(draft.color, documentSpace)
   const editable = !!parsed?.editable
+  const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && (parsed.alpha === undefined || Math.abs(parsed.alpha - 1) <= 1e-6)
   const hsb = parsed ? rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255) : null
   const hue = hsb && hsb.s > 0.001 ? hsb.h : heldHue
   useEffect(() => { if (hsb && hsb.s > 0.001) setHeldHue(hsb.h) }, [draft.color])
@@ -437,28 +438,44 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
       const overlapsToolbarHoriz = !!toolbarBox && toolbarBox.width > 0 && predictedLeft < toolbarBox.right + 8 && predictedLeft + width > toolbarBox.left - 8
       const bottomClearance = overlapsToolbarHoriz ? Math.ceil(window.innerHeight - toolbarBox.top + 8) : 8
-      setPosition(placeColorPopover({
+      const clearance = Math.max(8, bottomClearance)
+      const maxHeight = Math.max(120, window.innerHeight - 8 - clearance)
+      const contentHeight = panel.current
+        ? Math.max(box?.height ?? 0, panel.current.scrollHeight ? panel.current.scrollHeight + 2 : 0)
+        : 0
+      const panelHeight = contentHeight > 0 ? Math.min(maxHeight, contentHeight) : Math.min(maxHeight, 520)
+      const placed = placeColorPopover({
         triggerLeft: rect?.left ?? 8,
         triggerTop: rect?.top ?? 8,
-        panelHeight: box?.height || 520,
+        panelHeight,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         inspectorLeft: dockLeft,
-        bottomClearance,
-      }))
+        bottomClearance: clearance,
+      })
+      setPosition(previous => (
+        previous.left === placed.left && previous.top === placed.top && previous.maxHeight === maxHeight
+          ? previous
+          : { ...placed, maxHeight }
+      ))
     }
     const onScroll = (event: Event) => {
       if (panel.current && event.target instanceof Node && panel.current.contains(event.target)) return
       place()
     }
     place()
+    const observer = typeof ResizeObserver !== 'undefined' && panel.current
+      ? new ResizeObserver(() => place())
+      : null
+    if (observer && panel.current) observer.observe(panel.current)
     window.addEventListener('resize', place)
     document.addEventListener('scroll', onScroll, true)
     return () => {
+      observer?.disconnect()
       window.removeEventListener('resize', place)
       document.removeEventListener('scroll', onScroll, true)
     }
-  }, [trigger, tab, notation, variablesOpen, namingStyle])
+  }, [trigger, tab, notation, variablesOpen, namingStyle, depth, parsed?.space, eightBitSrgb, error, displayMode, clipped, kind, isVideo])
   useLayoutEffect(() => {
     (focusOpacity ? opacity : color).current?.focus({ preventScroll: true })
     return () => { if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true }) }
@@ -539,17 +556,22 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const colorSpace = editable ? parsed?.space : undefined
   const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
     [hue, colorSpace, backgroundRgb])
-  const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && (parsed.alpha === undefined || Math.abs(parsed.alpha - 1) <= 1e-6)
   const isMedia = kind === 'image' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
     className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
-    data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ ...position, outline: 'none' }}
+    data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left, top: position.top, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
       if (eyedropperChord(event, platform)) { event.preventDefault(); event.stopPropagation(); onSample(); return }
       if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z')) {
+        if (event.key === 'Escape' && editor && hasCanvasColorPicker(editor)) {
+          event.preventDefault()
+          event.stopPropagation()
+          cancelCanvasColorPicker(editor)
+          return
+        }
         if (event.key === 'Escape' && (menu || variablesOpen || namingStyle)) {
           const restoreNotation = menu
           event.preventDefault(); event.stopPropagation(); setMenu(false); setVariablesOpen(false)
@@ -581,9 +603,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       }
       if (event.key === 'Tab') {
         const controls = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)') ?? [])]
+          .filter(element => element.tabIndex >= 0 && !element.closest('[hidden],[inert]'))
         const first = controls[0], last = controls.at(-1)
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+        if (!first) return
+        if (event.shiftKey && (document.activeElement === first || !controls.includes(document.activeElement as HTMLElement))) { event.preventDefault(); last?.focus() }
+        else if (!event.shiftKey && (document.activeElement === last || !controls.includes(document.activeElement as HTMLElement))) { event.preventDefault(); first?.focus() }
       }
     }}
     onPointerDownCapture={event => {
@@ -749,7 +773,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
               }} />
             </label>
           })}</div>}
-        {channelNotation && editable && <input ref={color} className="property-color-raw" aria-label={tr('填充颜色值')} value={draft.color} spellCheck={false}
+        {channelNotation && editable && <input ref={color} className="property-color-raw" tabIndex={-1} aria-label={tr('填充颜色值')} value={draft.color} spellCheck={false}
           aria-invalid={!valid} onChange={event => updateColorText(event.target.value)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} />}

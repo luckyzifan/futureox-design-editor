@@ -90,19 +90,23 @@ export function LibraryPreview({editor,base,selection,scope,close}:LibrarySessio
       </label>
       {(kind==='symbol'||kind==='all' && rows.some(r=>!r.kind)) && <label className="check-row"><input type="checkbox" checked={preserve} onChange={e=>setPreserve(e.target.checked)}/>
         {label('保留实例尺寸','Preserve dimensions')}</label>}
-      <div className="sketch-library-matches">{rows.map(row=>
-        <label key={libraryRowKey(row)} data-replace-library-kind={row.kind??'symbol'} data-replace-library-id={row.id} title={row.field || row.id}>
+      <div className="sketch-library-matches">{rows.map(row => {
+        const pageName = base.pages.find(p => p.id === row.page)?.name ?? ''
+        const nodeName = base.nodes[row.id]?.name ?? ''
+        const rowTitle = `${pageName} / ${nodeName}${row.label ? ' · ' + row.label : ''}`
+        return <label key={libraryRowKey(row)} data-replace-library-kind={row.kind??'symbol'} data-replace-library-id={row.id} title={rowTitle}>
           <input type="checkbox" disabled={!row.to} checked={!!row.to && !excluded.has(libraryRowKey(row))} onChange={e=>{
             const copy=new Set(excluded)
             if(e.target.checked)copy.delete(libraryRowKey(row))
             else copy.add(libraryRowKey(row))
             setExcluded(copy)
           }}/>
-          <span><strong>{base.pages.find(p=>p.id===row.page)?.name} / {base.nodes[row.id].name}</strong>
+          <span><strong>{pageName} / {nodeName}</strong>
             <small>{row.kind==='layer' ? label('图层样式','Layer Style')+' · ' : row.kind==='text'
               ? label('文字样式','Text Style')+' · ' : row.kind==='color' ? label('颜色变量','Color Variable')+' · ' : ''}{row.label}</small></span>
           {row.problem && <small role="status">{messages[row.problem][en?1:0]}</small>}
-        </label>)}</div>
+        </label>
+      })}</div>
       <p role="status">{rows.length ? label(`将替换 ${selected.length} 个${kind==='symbol'?'实例':'项目'}，保留 ${rows.length-selected.length} 个${kind==='symbol'?'实例':'项目'}。`,
         `Replace ${selected.length} and keep ${rows.length-selected.length}.`)
         : label('此范围内没有来自该库的项目。','No items from this library in the selected scope.')}</p>

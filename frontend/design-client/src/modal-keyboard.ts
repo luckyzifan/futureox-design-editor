@@ -4,14 +4,25 @@ export function editableOwnsKeyboard(target: EventTarget | null) {
   return !!(target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"]')
 }
 
-/** Visible, enabled controls. Closed disclosure content and hidden inputs stay out of the cycle. */
+/** Visible, enabled controls. Closed disclosure content, disabled fieldsets, and hidden inputs stay out of the cycle. */
 export function modalTabStops(root: ParentNode): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], summary, [tabindex]')].filter(element => {
     if ('disabled' in element && (element as HTMLButtonElement).disabled) return false
     if (element.getAttribute('aria-hidden') === 'true' || element.closest('[hidden],[inert]')) return false
     if (element.tabIndex < 0) return false
-    const details = element.closest('details')
-    if (details && !details.open && element.tagName !== 'SUMMARY') return false
+    const disabledFieldset = element.closest('fieldset[disabled]')
+    if (disabledFieldset) {
+      const firstLegend = disabledFieldset.querySelector(':scope > legend')
+      if (!firstLegend || !firstLegend.contains(element)) return false
+    }
+    let ancestor: HTMLElement | null = element.parentElement
+    while (ancestor && ancestor !== root) {
+      if (ancestor.tagName === 'DETAILS' && !(ancestor as HTMLDetailsElement).open) {
+        const isDirectSummary = element.tagName === 'SUMMARY' && element.parentElement === ancestor
+        if (!isDirectSummary) return false
+      }
+      ancestor = ancestor.parentElement
+    }
     return true
   })
 }
@@ -33,12 +44,17 @@ function isolateModal(container: HTMLElement) {
 
 /** Move focus into a dialog, keep Tab inside it, and restore the opener on close.
  * Background siblings are inert so Esc and Tab are not delivered to the page chrome. */
-export function useModalOwnership(container: RefObject<HTMLElement | null>, focus: RefObject<HTMLElement | null>, returnFocus?: HTMLElement | null) {
+export function useModalOwnership(
+  container: RefObject<HTMLElement | null>,
+  focus: RefObject<HTMLElement | null>,
+  returnFocus?: HTMLElement | null,
+  active = true,
+) {
   const restore = useRef<HTMLElement | null>(null)
   restore.current = returnFocus ?? null
   useLayoutEffect(() => {
     const root = container.current
-    if (!root) return
+    if (!active || !root) return
     const preferred = restore.current
     const opener = preferred?.isConnected ? preferred
       : document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
@@ -68,14 +84,19 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
         blurTimer = null
       }
     }
+    const view = root.ownerDocument.defaultView
+    const NodeCtor = view?.Node ?? (typeof Node !== 'undefined' ? Node : undefined)
+    const ElementCtor = view?.Element ?? (typeof Element !== 'undefined' ? Element : undefined)
+    const isNode = (value: unknown): value is Node => !!value && (NodeCtor ? value instanceof NodeCtor : typeof (value as Node).nodeType === 'number')
+    const isElement = (value: unknown): value is Element => !!value && (ElementCtor ? value instanceof ElementCtor : (value as Node).nodeType === 1)
     const ownsNode = (node: EventTarget | null) =>
-      node instanceof Node && (
+      isNode(node) && (
         root.contains(node) ||
         // Inline color dialogs are owned popovers rendered at body level.
-        (node instanceof Element && !!node.closest('.property-color-popover'))
+        (isElement(node) && !!node.closest('.property-color-popover'))
       )
     const retain = (event: FocusEvent) => {
-      if (retaining || !(event.target instanceof Node)) return
+      if (retaining || !isNode(event.target)) return
       cancelPendingBlur()
       if (ownsNode(event.target)) return
       home()
@@ -87,7 +108,7 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
     // relatedTarget stays inside the modal and defer genuine blur recovery to a
     // macrotask after Blink commits the next activeElement.
     const retainAfterBlur = (event: FocusEvent) => {
-      if (retaining || !(event.target instanceof Node) || !root.contains(event.target)) return
+      if (retaining || !isNode(event.target) || !root.contains(event.target)) return
       if (ownsNode(event.relatedTarget)) {
         cancelPendingBlur()
         return
@@ -95,8 +116,8 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
       cancelPendingBlur()
       blurTimer = setTimeout(() => {
         blurTimer = null
-        const active = document.activeElement
-        if (!root.isConnected || (active && active !== document.body && ownsNode(active))) return
+        const activeEl = document.activeElement
+        if (!root.isConnected || (activeEl && activeEl !== document.body && ownsNode(activeEl))) return
         home()
       }, 0)
     }
@@ -113,7 +134,7 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
       document.body.style.overflow = overflow
       if (opener?.isConnected && opener !== document.body && !opener.closest('[inert]')) opener.focus({ preventScroll: true })
     }
-  }, [container, focus])
+  }, [container, focus, active])
 }
 
 export function modalOwnsKeyboard(target: EventTarget | null) {

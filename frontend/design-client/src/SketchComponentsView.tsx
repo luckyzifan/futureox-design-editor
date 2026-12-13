@@ -1,5 +1,5 @@
 import { Orbit, Scan, LayoutGrid, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
-import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { placeSketchTemplate } from './sketch-templates'
 import { sketchSymbolItems } from './sketch-variants'
 import { validColor } from './color'
@@ -116,6 +116,21 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const [creatingColor, setCreatingColor] = useState(false)
   const [colorName, setColorName] = useState('')
   const [colorValue, setColorValue] = useState('#007aff')
+  const colorFormRef = useRef<HTMLFormElement>(null)
+  const newColorButtonRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!creatingColor) return
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as Element | null
+      if (!target) return
+      if (colorFormRef.current?.contains(target) || newColorButtonRef.current?.contains(target)) return
+      if (target.closest('.property-color-popover')) return
+      setCreatingColor(false)
+    }
+    globalThis.document.addEventListener('pointerdown', dismiss, true)
+    return () => globalThis.document.removeEventListener('pointerdown', dismiss, true)
+  }, [creatingColor])
 
   const items = useMemo(() => itemsFor(document, category).map(item => ({...item, keywords:assetDescription(document,category,item.id)})), [document, category])
   const needle = query.trim().toLocaleLowerCase()
@@ -151,7 +166,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const applyTextStyle = (styleId: string) => {
     if (!activeEditor || !selectedTextIds.length || !canMutate()) return
-    const result = activeEditor.change('应用文字样式', draft => {
+    const result = activeEditor.change(en ? 'Apply text style' : '应用文字样式', draft => {
       const style = draft.designSystem?.styles[styleId]
       if (style?.kind !== 'text') return
       for (const targetId of selectedTextIds) {
@@ -169,7 +184,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     if (!activeEditor || !canMutate()) return
     const point = placementPoint(activeEditor)
     const layer = keyboardPlacedNode('text', point, activeEditor.state.snapPixels)
-    const result = activeEditor.change('置入文字样式', draft => {
+    const result = activeEditor.change(en ? 'Insert text style' : '置入文字样式', draft => {
       const style = draft.designSystem?.styles[styleId]
       if (style?.kind !== 'text') return
       layer.name = style.name
@@ -187,7 +202,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const applyLayerStyle = (styleId: string) => {
     if (!activeEditor || !selectedStyleTargetIds.length || !canMutate()) return
-    const result = activeEditor.change('应用共享样式', draft => {
+    const result = activeEditor.change(en ? 'Apply shared style' : '应用共享样式', draft => {
       const style = draft.designSystem?.styles[styleId]
       if (!style || (style.kind !== 'paint' && style.kind !== 'effect')) return
       for (const targetId of selectedStyleTargetIds) {
@@ -208,7 +223,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     if (!activeEditor || !canMutate()) return
     const point = placementPoint(activeEditor)
     const layer = keyboardPlacedNode('rectangle', point, activeEditor.state.snapPixels)
-    const result = activeEditor.change('置入图层样式', draft => {
+    const result = activeEditor.change(en ? 'Insert layer style' : '置入图层样式', draft => {
       const style = draft.designSystem?.styles[styleId]
       if (!style || (style.kind !== 'paint' && style.kind !== 'effect')) return
       layer.name = style.name
@@ -239,7 +254,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         }
         node.bindings = {...node.bindings, 'fills.0.color':item.id}
         clearWholeTextRunColor(node)
-      }, '应用颜色变量')
+      }, en ? 'Apply color variable' : '应用颜色变量')
       returnToCanvas()
       return
     }
@@ -248,7 +263,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     layer.name = item.name
     layer.fills = [paint(swatchColor)]
     layer.bindings = {'fills.0.color':item.id}
-    const result = activeEditor.change('置入颜色色板', draft => {
+    const result = activeEditor.change(en ? 'Insert color swatch' : '置入颜色色板', draft => {
       insertKeyboardPlacedNode(draft, activeEditor.state.page, layer)
     }, [layer.id])
     if (result.status === 'committed') {
@@ -299,11 +314,11 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
               const target = sketchComponentCategories[next][0]
               onCategory(target)
               event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
-            }}><CategoryIcon size={19} aria-hidden="true" /><span>{label === '图层样式' && locale === 'en' ? 'Layer styles' : tr(label)}</span></button>)}
+            }}><CategoryIcon size={19} aria-hidden="true" /><span>{label === '图层样式' && locale === 'en' ? 'Layer styles' : label === '组件' && locale === 'en' ? 'Components' : tr(label)}</span></button>)}
       </div>
       <div className="sketch-components-controls">
         {category === 'color' && activeEditor && (
-          <button type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
+          <button ref={newColorButtonRef} type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
             aria-label={en ? 'New Color Variable' : '新建颜色变量'} onClick={openCreateColor}>
             <Plus size={19} aria-hidden="true" />
           </button>
@@ -327,12 +342,12 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       </div>
     </div>
     {category === 'color' && creatingColor && activeEditor && (
-      <form className="sketch-color-variable-form" onSubmit={event => {
+      <form ref={colorFormRef} className="sketch-color-variable-form" onSubmit={event => {
         event.preventDefault()
         const title = colorName.trim()
         const normalized = colorValue.trim()
         if (!title || !validColor(normalized,!!document.colorManagement) || !canMutate()) return
-        const result = activeEditor.change('新建颜色变量', draft => {
+        const result = activeEditor.change(en ? 'New color variable' : '新建颜色变量', draft => {
           createSketchSwatch(draft,title,normalized)
         })
         if (result.status === 'committed') {
@@ -357,7 +372,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     <SketchAssetBrowser key={document.id+':'+category} id={id} doc={document} items={items}
       editor={activeEditor ?? undefined} commandRef={commandRef} category={category} en={en}
       initialAssetId={initialAssetId}
-      title={category==='layer' && en ? 'Layer styles' : tr(active[1])} needle={needle}
+      title={category === 'layer' && en ? 'Layer styles' : category === 'symbols' && en ? 'Components' : tr(active[1])} needle={needle}
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
       returnToCanvas={returnToCanvas} insert={insert} actions={item=>
         <span className="sketch-component-actions">

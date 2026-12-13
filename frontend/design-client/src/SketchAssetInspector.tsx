@@ -1,6 +1,7 @@
 import { useState, type RefObject } from 'react'
 import { Copy } from 'lucide-react'
 import { notationChannels } from './color-field'
+import { desktopBridge } from './desktop'
 import { ActionContextMenu } from './ActionContextMenu'
 import { SketchSharedStyleEditor } from './SketchSharedStyleEditor'
 import { SketchAssetSpectrum } from './SketchAssetSpectrum'
@@ -203,7 +204,20 @@ export function SketchAssetInspector({
                     onClick={async () => {
                       setCopy(undefined)
                       try {
-                        await navigator.clipboard.writeText(text)
+                        const clipboard = desktopBridge()?.clipboard
+                        if (clipboard) {
+                          const result = await clipboard.write({ text })
+                          if (result.status === 'cancelled') {
+                            editor?.notify(t('已取消复制', 'Copy cancelled'))
+                            return
+                          }
+                          if (result.status !== 'ok') throw new Error(result.message)
+                        } else if (navigator.clipboard?.writeText) {
+                          await navigator.clipboard.writeText(text)
+                        } else {
+                          throw new Error('Clipboard unavailable')
+                        }
+                        editor?.notify(t(`已复制 ${label}`, `Copied ${label}`))
                       } catch {
                         editor?.notify(t('无法拷贝颜色', 'Could not copy color'))
                       }

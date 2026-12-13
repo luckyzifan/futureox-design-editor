@@ -9,8 +9,10 @@ import { importDesignBytes, type StructuredImportFormat } from './import-design-
 import { type DesignDocument, validateDocument } from './model'
 import { immutableDocument } from './immutable-document'
 import { readWorkspacePatch, type WorkspacePatch } from './workspace-patch'
+import { interfacePreference } from './interface-preference'
 export { localSave } from './local-store'
 import { localOpen } from './local-store'
+const pmsg = (zh: string, en: string) => (interfacePreference.getSnapshot().locale === 'en' ? en : zh)
 export async function localRead(): Promise<DesignDocument | null> {
   return (await localOpen())?.document || null
 }
@@ -74,7 +76,7 @@ export class BackendError extends Error {
 export class Backend {
   constructor(private readonly cloud?: { bridge: DesktopCloudBridge; handle: string }) {}
   private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
-    if (!this.cloud) throw Error('桌面离线模式不连接云端文件服务')
+    if (!this.cloud) throw Error(pmsg('桌面离线模式不连接云端文件服务', 'Offline desktop mode does not connect to the cloud file service'))
     const { bridge, handle } = this.cloud, signal = options.signal
     signal?.throwIfAborted()
     const callId = crypto.randomUUID()
@@ -84,10 +86,10 @@ export class Backend {
       const result = await bridge.request({ handle, callId, method: options.method ?? 'GET',
         target: path, body: typeof options.body === 'string' ? options.body : undefined })
       signal?.throwIfAborted()
-      if (result.status !== 'ok') throw Error(result.status === 'cancelled' ? '云端请求已取消' : result.message)
+      if (result.status !== 'ok') throw Error(result.status === 'cancelled' ? pmsg('云端请求已取消', 'Server request was cancelled') : result.message)
       if (result.httpStatus < 200 || result.httpStatus >= 300) {
         const error = result.data as { error?: string } | undefined
-        throw new BackendError(result.httpStatus, error?.error || '云端请求失败')
+        throw new BackendError(result.httpStatus, error?.error || pmsg('云端请求失败', 'Server request failed'))
       }
       return result.data as T
     } finally { signal?.removeEventListener('abort', cancel) }
@@ -99,7 +101,7 @@ export class Backend {
     const next = await this.request<RemoteChange>(`/documents/${encodeURIComponent(id)}/changes?after=${revision}`, { signal })
     if (!next || !Number.isSafeInteger(next.revision) || next.revision < revision ||
         next.patch !== null && next.revision !== revision + 1)
-      throw Error('服务器版本更新无效')
+      throw Error(pmsg('服务器版本更新无效', 'Invalid server revision update'))
     return { revision: next.revision, patch: next.patch === null ? null : readWorkspacePatch(next.patch) }
   }
   async edit(id: string, revision: number, requestId: string, patch: WorkspacePatch,
@@ -110,7 +112,7 @@ export class Backend {
     if (!receipt || !Number.isSafeInteger(receipt.revision) || receipt.revision <= revision ||
         (receipt.revision === revision + 1 ? !!receipt.merged :
           receipt.merged?.id !== id || receipt.merged?.document?.id !== id || receipt.merged?.revision !== receipt.revision))
-      throw Error('服务器编辑回执无效')
+      throw Error(pmsg('服务器编辑回执无效', 'Invalid server edit receipt'))
     return receipt
   }
   async get(id: string, signal?: AbortSignal): Promise<RemoteDocument> {
@@ -118,7 +120,7 @@ export class Backend {
   }
   async getVersion(id: string, revision: number, signal: AbortSignal): Promise<RemoteDocument> {
     const result = checkedRemoteDocument(await this.request(`/documents/${encodeURIComponent(id)}/versions/${revision}`, { signal }), id)
-    if (result.revision !== revision) throw Error('服务器历史版本响应无效')
+    if (result.revision !== revision) throw Error(pmsg('服务器历史版本响应无效', 'Invalid server version response'))
     return result
   }
   async save(doc: DesignDocument, revision: number, options: { signal?: AbortSignal; requestId?: string } = {}): Promise<RemoteDocument> {
@@ -128,7 +130,7 @@ export class Backend {
       method: 'PUT', body: JSON.stringify({ document: doc, revision, requestId: options.requestId ?? crypto.randomUUID() }),
       signal: options.signal,
     }), doc.id)
-    if (result.revision !== revision + 1) throw Error('服务器保存回执无效')
+    if (result.revision !== revision + 1) throw Error(pmsg('服务器保存回执无效', 'Invalid server save receipt'))
     return result
   }
 }
@@ -137,6 +139,6 @@ function checkedRemoteDocument(value: unknown, id: string): RemoteDocument {
   const result = value as RemoteDocument | undefined
   if (!result || result.id !== id || result.document?.id !== id ||
       !Number.isSafeInteger(result.revision) || result.revision < 1)
-    throw Error('服务器文档响应无效')
+    throw Error(pmsg('服务器文档响应无效', 'Invalid server document response'))
   return result
 }

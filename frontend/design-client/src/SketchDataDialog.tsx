@@ -30,7 +30,7 @@ export function SketchDataDialog({
   // wheel view must not re-render the dataset list. doc/selection changes
   // still publish a new snapshot.
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
-  const datasets = listSketchDatasets(s.doc)
+  const datasets = listSketchDatasets(s.doc, locale)
   const dialog = useRef<HTMLElement>(null)
   const firstControl = useRef<HTMLSelectElement>(null)
   const dataFileInput = useRef<HTMLInputElement>(null)
@@ -104,6 +104,7 @@ export function SketchDataDialog({
         datasetId: activeDataset.id,
         order,
         field: field || undefined,
+        locale,
       })
       setError('')
       setStatus(
@@ -119,7 +120,7 @@ export function SketchDataDialog({
 
   const handleRefresh = () => {
     try {
-      const res = refreshSketchData(editor)
+      const res = refreshSketchData(editor, undefined, undefined, locale)
       setError('')
       setStatus(tx(`已刷新 ${res.refreshed} 个已绑定图层的数据`, `Refreshed ${res.refreshed} bound layer(s)`))
     } catch (e) {

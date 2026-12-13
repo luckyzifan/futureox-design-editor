@@ -194,7 +194,18 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     }
   }, [value])
   const shownLabel = tr(label)
-  const shownCaption = caption === undefined ? shownLabel : tr(caption)
+  const resolvedUnitSuffix = unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)
+  const rawCaption = caption === undefined ? shownLabel : tr(caption)
+  const shownCaption = caption === undefined && resolvedUnitSuffix
+    ? rawCaption.replace(
+        resolvedUnitSuffix === '%'
+          ? /\s*(?:\(%\)|（%）|%)\s*$/
+          : resolvedUnitSuffix === '°'
+            ? /\s*(?:\(°\)|（°）|°)\s*$/
+            : /$^/,
+        '',
+      ) || rawCaption
+    : rawCaption
   const scrubHelp = tr("拖动调整数值；Shift 加速，Option 精细调整")
   const shownUnit = unitDescription ? tr(unitDescription) : undefined
   const field = <label className="number-field">
@@ -254,8 +265,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         }
       }}
     />
-    {(unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)) && (
-      <span className="number-unit" aria-hidden="true">{unitSuffix ?? (unit === 'percent' ? '%' : '°')}</span>
+    {resolvedUnitSuffix && (
+      <span className="number-unit" aria-hidden="true">{resolvedUnitSuffix}</span>
     )}
   </label>
   if (!sliderLabel) return field

@@ -142,9 +142,10 @@ describe('timeline interactions', () => {
             playheadMs: null,
           }),
         )
+    const nodeName = editor.state.doc.nodes[nodeId].name
     const keyAt = (tree: any, ms: number) =>
-      find(tree, (v) => v.props?.['aria-label'] === `${nodeId} ${ms}ms`)
-    return { editor, nodeId, renderTL, keyAt, onTime }
+      find(tree, (v) => v.props?.['aria-label'] === `${nodeName} ${ms}ms`)
+    return { editor, nodeId, nodeName, renderTL, keyAt, onTime }
   }
 
   test('dragging a keyframe commits one editor.change and lands on the snapped time', () => {
@@ -205,8 +206,8 @@ describe('timeline interactions', () => {
   })
 
   test('double-clicking empty lane space records a keyframe of the current pose', () => {
-    const { editor, renderTL, keyAt, onTime, nodeId } = timelineHarness()
-    const row = find(renderTL(), (v) => v.props?.['aria-label'] === `轨道 ${nodeId}`)
+    const { editor, renderTL, onTime, nodeId, nodeName } = timelineHarness()
+    const row = find(renderTL(), (v) => v.props?.['aria-label'] === `轨道 ${nodeName}`)
     row.props.onDoubleClick({
       target: { closest: () => null },
       currentTarget: { querySelector: () => lane },
@@ -219,9 +220,10 @@ describe('timeline interactions', () => {
   })
 
   test('ruler ticks and keyframe positions are labeled and ratio-positioned', () => {
-    const { renderTL, keyAt, nodeId } = timelineHarness()
+    const { renderTL, keyAt, nodeId, nodeName } = timelineHarness()
     const tree = renderTL()
-    expect(find(tree, (v) => v.props?.['aria-label'] === `轨道 ${nodeId}`)).toBeDefined()
+    expect(find(tree, (v) => v.props?.['aria-label'] === `轨道 ${nodeName}`)).toBeDefined()
+    expect(find(tree, (v) => v.props?.['aria-label'] === `轨道 ${nodeId}`)).toBeUndefined()
     const first = keyAt(tree, 0)
     expect(first.props.style.left).toBe('0%')
     expect(keyAt(tree, 1000).props.style.left).toBe('100%')
