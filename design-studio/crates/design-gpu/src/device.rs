@@ -891,17 +891,16 @@ impl NativeGpu {
         };
         let (vector_source, byte_source, area_source) = shader_sources;
         // Specialize before fingerprinting the program for the device cache.
-        let byte_source = if std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING")
-            .is_ok_and(|value| value == "1")
-        {
-            Cow::Owned(byte_source.replacen(
-                "const SMP_POINT_FAST:bool=false;",
-                "const SMP_POINT_FAST:bool=true;",
-                1,
-            ))
-        } else {
-            byte_source
-        };
+        let byte_source =
+            if std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING").is_ok_and(|value| value == "1") {
+                Cow::Owned(byte_source.replacen(
+                    "const SMP_POINT_FAST:bool=false;",
+                    "const SMP_POINT_FAST:bool=true;",
+                    1,
+                ))
+            } else {
+                byte_source
+            };
         let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
         let compile_journal = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
@@ -1629,8 +1628,64 @@ impl NativeGpu {
             Err(std::mem::take(&mut *errors).join("\n"))
         }
     }
+    const CURVE_PAGE_WORDS: usize = 1024;
+
+    /// Coalesce dirty fixed-size curve pages and trim unchanged boundary words.
+    /// Every comparison checks exact IEEE-754 `u32` bit patterns (`f32::to_bits`).
+    fn diff_curve_word_pages(
+        resident: &[u32],
+        words: &[f32],
+        page_words: usize,
+    ) -> Vec<(usize, usize)> {
+        let step = page_words.max(1);
+        let prev_len = resident.len();
+        let mut spans = Vec::new();
+        let mut run_start: Option<usize> = None;
+        let mut run_end = 0usize;
+        let flush = |r_start: usize, r_end: usize, spans: &mut Vec<(usize, usize)>| {
+            let mut first = r_start;
+            while first < r_end && first < prev_len && resident[first] == words[first].to_bits() {
+                first += 1;
+            }
+            if first >= r_end {
+                return;
+            }
+            let mut end = r_end;
+            if end <= prev_len {
+                while end > first && resident[end - 1] == words[end - 1].to_bits() {
+                    end -= 1;
+                }
+            }
+            if end > first {
+                spans.push((first, end));
+            }
+        };
+        let mut p_start = 0usize;
+        while p_start < words.len() {
+            let p_end = (p_start + step).min(words.len());
+            let dirty = p_end > prev_len
+                || resident[p_start..p_end]
+                    .iter()
+                    .zip(&words[p_start..p_end])
+                    .any(|(&prev, &next)| prev != next.to_bits());
+            if dirty {
+                if run_start.is_none() {
+                    run_start = Some(p_start);
+                }
+                run_end = p_end;
+            } else if let Some(r_start) = run_start.take() {
+                flush(r_start, run_end, &mut spans);
+            }
+            p_start = p_end;
+        }
+        if let Some(r_start) = run_start {
+            flush(r_start, run_end, &mut spans);
+        }
+        spans
+    }
+
     /// Keep one storage buffer for analytic segments. Identical pan/drag words
-    /// skip the upload; a moved subtree writes only the differing span.
+    /// skip the upload; dirty 4 KiB pages coalesce and trim to exact spans.
     fn sync_curves(&self, values: &[f32]) -> (wgpu::Buffer, usize, usize) {
         let empty = [0.; 4];
         let words = if values.is_empty() {
@@ -1668,34 +1723,24 @@ impl NativeGpu {
             entry.words.extend(words.iter().map(|word| word.to_bits()));
             return (entry.buffer.clone(), entry.capacity, logical);
         }
-        let mut first = 0;
-        let shared = entry.words.len().min(words.len());
-        while first < shared && entry.words[first] == words[first].to_bits() {
-            first += 1;
-        }
-        let unchanged_prefix = first == shared && words.len() <= entry.words.len();
-        if unchanged_prefix {
+        let spans = Self::diff_curve_word_pages(&entry.words, words, Self::CURVE_PAGE_WORDS);
+        if spans.is_empty() {
             return (entry.buffer.clone(), entry.capacity, 0);
         }
-        let end = if words.len() > entry.words.len() {
-            words.len()
-        } else {
-            let mut end = words.len();
-            while end > first && entry.words[end - 1] == words[end - 1].to_bits() {
-                end -= 1;
+        let mut uploaded = 0usize;
+        for (first, end) in spans {
+            let bytes = floats(&words[first..end]);
+            self.queue
+                .write_buffer(&entry.buffer, (first * 4) as u64, &bytes);
+            if entry.words.len() < end {
+                entry.words.resize(end, 0);
             }
-            end
-        };
-        let bytes = floats(&words[first..end]);
-        self.queue
-            .write_buffer(&entry.buffer, (first * 4) as u64, &bytes);
-        if entry.words.len() < end {
-            entry.words.resize(end, 0);
+            for (slot, word) in entry.words[first..end].iter_mut().zip(&words[first..end]) {
+                *slot = word.to_bits();
+            }
+            uploaded += (end - first) * 4;
         }
-        for (slot, word) in entry.words[first..end].iter_mut().zip(&words[first..end]) {
-            *slot = word.to_bits();
-        }
-        (entry.buffer.clone(), entry.capacity, (end - first) * 4)
+        (entry.buffer.clone(), entry.capacity, uploaded)
     }
 
     /// Synchronous, bounded native render. Invoke from a bounded blocking worker
@@ -3218,13 +3263,9 @@ impl<'a> Frame<'a> {
         {
             return Err("Fused plane inputs must share one rectangle".into());
         }
-        let feedback = |set: &[Surface; 4]| {
-            set.iter().any(|s| targets.iter().any(|t| s.id == t.id))
-        };
-        if feedback(primary)
-            || secondary.is_some_and(feedback)
-            || tertiary.is_some_and(feedback)
-        {
+        let feedback =
+            |set: &[Surface; 4]| set.iter().any(|s| targets.iter().any(|t| s.id == t.id));
+        if feedback(primary) || secondary.is_some_and(feedback) || tertiary.is_some_and(feedback) {
             return Err("GPU texture feedback loop".into());
         }
         // The fused fragments carry the byte path's terminal rounding, which
@@ -4295,5 +4336,47 @@ mod tests {
         assert!(wgsl.contains("fn atan2RN("));
         assert!(!wgsl.contains("atan2(uv.y"));
         assert!(!wgsl.contains("sqrt(12.*variance+1.)"));
+    }
+
+    #[test]
+    fn paged_curve_diff_skips_clean_pages_coalesces_adjacent_and_preserves_signed_zero() {
+        let len = 8 * NativeGpu::CURVE_PAGE_WORDS;
+        let base: Vec<f32> = (0..len).map(|i| (i as f32) * 0.25 + 1.0).collect();
+        let mut resident: Vec<u32> = base.iter().map(|v| v.to_bits()).collect();
+
+        // Identical buffer -> zero dirty spans.
+        assert!(
+            NativeGpu::diff_curve_word_pages(&resident, &base, NativeGpu::CURVE_PAGE_WORDS)
+                .is_empty()
+        );
+
+        // Two distant words (page 0 and page 7) -> two 1-word spans, skipping 6 clean pages.
+        let mut edited = base.clone();
+        edited[12] = -0.0;
+        resident[12] = 0.0_f32.to_bits();
+        edited[len - 5] = 999.5;
+        let spans =
+            NativeGpu::diff_curve_word_pages(&resident, &edited, NativeGpu::CURVE_PAGE_WORDS);
+        assert_eq!(spans, vec![(12, 13), (len - 5, len - 4)]);
+        for (start, end) in spans {
+            for (slot, word) in resident[start..end].iter_mut().zip(&edited[start..end]) {
+                *slot = word.to_bits();
+            }
+        }
+        let expected_bits: Vec<u32> = edited.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(resident, expected_bits);
+
+        // Adjacent dirty pages (page 2 and page 3) coalesce into one trimmed span.
+        edited[2 * NativeGpu::CURVE_PAGE_WORDS + 100] = 42.0;
+        edited[3 * NativeGpu::CURVE_PAGE_WORDS + 20] = -42.0;
+        let coalesced =
+            NativeGpu::diff_curve_word_pages(&resident, &edited, NativeGpu::CURVE_PAGE_WORDS);
+        assert_eq!(
+            coalesced,
+            vec![(
+                2 * NativeGpu::CURVE_PAGE_WORDS + 100,
+                3 * NativeGpu::CURVE_PAGE_WORDS + 21
+            )]
+        );
     }
 }

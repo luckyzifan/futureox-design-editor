@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
-import { intersects, unionBounds } from './geometry'
+import { intersectBounds, intersects, unionBounds } from './geometry'
 import { apply } from './commands/affine'
 import { retainedCaptureGeometry } from './retained-board-capture'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
@@ -32,15 +32,6 @@ function finiteBox(box: Bounds): boolean {
 function axisAligned(matrix: Matrix): boolean {
   return matrix.length === 6 && matrix.every(Number.isFinite) &&
     Math.abs(matrix[1]) < 1e-6 && Math.abs(matrix[2]) < 1e-6 && matrix[0] > 1e-6 && matrix[3] > 1e-6
-}
-
-function intersectBounds(a: Bounds, b: Bounds): Bounds | null {
-  const x = Math.max(a.x, b.x)
-  const y = Math.max(a.y, b.y)
-  const right = Math.min(a.x + a.width, b.x + b.width)
-  const bottom = Math.min(a.y + a.height, b.y + b.height)
-  if (!(right > x) || !(bottom > y)) return null
-  return { x, y, width: right - x, height: bottom - y }
 }
 
 function flows(node: DesignNode | undefined): boolean {

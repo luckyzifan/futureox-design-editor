@@ -9,3 +9,5 @@ from the start of the PairSet, as specified by OpenType. Keep the full PairSet
 slice for those offsets and the record slice for the glyph search. Reject
 inverted hinting device ranges and widen the inclusive length calculation.
 [Upstream source](https://github.com/harfbuzz/ttf-parser) · [OpenType GPOS specification](https://learn.microsoft.com/en-us/typography/opentype/otspec184/gpos#value-record)
+
+Explicitly annotate 7 elided return lifetimes (`mismatched_lifetime_syntaxes`) in `lib.rs`, `cff1.rs`, `glyf.rs`, `gpos.rs`, `math.rs`, `stat.rs`, and `var_store.rs` to keep builds warning-free on Rust 1.89+ without changing runtime semantics.

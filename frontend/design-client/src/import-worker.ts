@@ -1,6 +1,5 @@
 import { assertImportInputBytes } from './import-input-policy'
 import { assertDocumentBytes, pinDocumentCapacity } from './document-capacity'
-import { importFig, retainFigTextBoxes } from './import-fig'
 import { finalizeFigWarnings } from './import-warnings'
 import { abeezeeLineBreakDiagnostic, fontDigestDiagnostic, fontDownloadFor, matchBundledImportFonts, retainedFontWarnings } from './bundled-import-fonts'
 import { initializeKernelModule, offerKernelModuleShare, validateKernelDocument } from './kernel/module'
@@ -159,6 +158,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
           return
         } catch { /* A stale or damaged cache falls through to the source. */ }
       }
+      const { importFig, retainFigTextBoxes } = await import('./import-fig')
       const { instanceTextLayouts, ...fig } = importFig(bytes,name)
       result = fig
       const fonts=await matchBundledImportFonts(result.document, undefined, instanceTextLayouts)

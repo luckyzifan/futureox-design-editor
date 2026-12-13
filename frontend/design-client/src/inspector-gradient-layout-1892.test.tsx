@@ -99,6 +99,32 @@ test('switching to a linear gradient keeps the popover open and replaces the sol
   editor.dispose()
 })
 
+test.each(['figma', 'sketch'] as const)('%s admits gradients from imported solids without stored stops', async uiMode => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode })
+  const doc = blank('Imported solid fill')
+  const rect = node('rectangle', 0, 0, 80, 60)
+  rect.fills = [{ ...paint('#d9d9d9'), stops: [] }]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([rect.id])
+    const container = mount(editor)
+    host!.dataset.uiMode = uiMode
+    await act(async () => container.querySelector<HTMLButtonElement>('.paint-color-row .color-swatch-trigger')!.click())
+    for (const [label, kind] of [
+      ['线性渐变', 'linear'], ['径向渐变', 'radial'], ['角度渐变', 'angular'], ['菱形渐变', 'diamond'],
+    ]) {
+      await act(async () => document.querySelector<HTMLButtonElement>(`.property-color-popover button[aria-label="${label}"]`)!.click())
+      expect(container.querySelector('.paint-gradient-name')?.textContent).toBe(label)
+      expect(document.querySelectorAll('.property-color-popover .gradient-stop-thumb')).toHaveLength(2)
+      const fill = editor.authoredDocument.nodes[rect.id].fills[0]
+      expect(fill.kind).toBe(kind)
+      expect(fill.stops[0]).toEqual({ offset: 0, color: '#d9d9d9' })
+    }
+  } finally { editor.dispose() }
+})
+
 test('a full ellipse shows 360 sweep and compact arc captions', () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const doc = blank('Ellipse arc')

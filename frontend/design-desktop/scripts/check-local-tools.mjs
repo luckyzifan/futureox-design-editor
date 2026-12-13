@@ -2,13 +2,14 @@
 // filesystem bridge, persistence or drawing mocks; no sandbox-relaxing retry.
 import { waitForWorkspaceSave } from './lib/workspace-save.mjs'
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createCanvasE2eDriver, installNativeInputObserver, verifyPackagedHostSecurity } from './lib/canvas-e2e-driver.mjs'
+import { sha256File as hash } from './lib/hash-file.mjs'
 import { requirePlatform } from './lib/runner-platform.mjs'
 import { buildInputs } from './build-inputs.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
@@ -57,11 +58,6 @@ const profileRoot = path.join(output, `profiles-${runId}`)
 await mkdir(profileRoot, { mode: 0o700 })
 const inputs = [], checks = [], errors = [], logs = []
 let app, page, probe, peerApp, profile, saved, kernelSaved, closed = false
-const hash = async filename => {
-  const value = createHash('sha256')
-  for await (const bytes of createReadStream(filename)) value.update(bytes)
-  return value.digest('hex')
-}
 const recordInput = async (type, detail) => {
   inputs.push({ sequence: inputs.length + 1, at: new Date().toISOString(), type, ...detail })
   await writeFile(path.join(output, 'inputs.json'), JSON.stringify(inputs, null, 2))
@@ -128,97 +124,20 @@ try {
   page = await app.firstWindow({ timeout: 30000 })
   page.on('pageerror', error => errors.push(String(error)))
   await page.waitForURL(/^design-app:/, { waitUntil: 'domcontentloaded', timeout: 30000 })
-  const host = await app.evaluate(({ app, BrowserWindow }) => {
-    const window = BrowserWindow.getAllWindows().find(value => value.webContents.getURL().startsWith('design-app:'))
-    if (!window) throw Error('Owned design window is absent')
-    const p = window.webContents.getLastWebPreferences()
-    return { packaged: app.isPackaged, appPath: app.getAppPath(), profile: app.getPath('userData'),
-      argv: process.argv, versions: process.versions,
-      preferences: { sandbox: p.sandbox, contextIsolation: p.contextIsolation, webSecurity: p.webSecurity,
-        nodeIntegration: p.nodeIntegration, nodeIntegrationInWorker: p.nodeIntegrationInWorker, nodeIntegrationInSubFrames: p.nodeIntegrationInSubFrames } }
-  })
-  profile = await realpath(host.profile)
-  const relativeProfile = path.relative(await realpath(profileRoot), profile)
-  assert.ok(relativeProfile && !relativeProfile.startsWith('..') && !path.isAbsolute(relativeProfile), 'Electron did not use the owned UUID profile')
-  assert.equal(host.packaged, true)
-  assert.equal(await realpath(host.appPath), await realpath(archive))
-  assert.ok(host.argv.includes('--desktop-gui-test'))
-  assert.ok(!host.argv.some(arg => /(?:no-sandbox|disable-web-security|disable-setuid-sandbox)/.test(arg)))
-  assert.deepEqual(host.preferences, { sandbox: true, contextIsolation: true, webSecurity: true,
-    nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false })
-  report.host = host
+  const verifiedHost = await verifyPackagedHostSecurity(app, { archive, profileRoot })
+  profile = verifiedHost.profile
+  report.host = verifiedHost.host
   await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready', 'true', { timeout: 30000 })
   assert.deepEqual(await page.evaluate(() => ({ require: typeof window.require, process: typeof window.process, bridge: window.coreDesktop?.version })),
     { require: 'undefined', process: 'undefined', bridge: 1 })
   checked('actual packaged window retains sandbox, context isolation and web security in its owned profile')
   const canvas = page.getByTestId('canvas'), title = page.getByLabel('文档名称', { exact: true })
-  const settle = async (timeout = 30000) => {
-    await expect.poll(async () => {
-      const error = await page.locator('.kernel-status.error').allTextContents()
-      if (error.length) return `error: ${error.join('; ')}`
-      return await page.locator('.kernel-presentation').getAttribute('data-presentation-ready')
-    }, { timeout }).toBe('true')
-  }
-  const key = async value => { await recordInput('keyboard.press', { value }); await page.keyboard.press(value) }
-  const mouse = async (operation, point, options) => {
-    await recordInput(`mouse.${operation}`, { ...point, ...(options || {}) })
-    if (operation === 'move' || operation === 'click') await page.mouse[operation](point.x, point.y, options)
-    else await page.mouse[operation](options)
-  }
-  const click = async (label, locator) => {
-    await expect(locator).toBeVisible()
-    await locator.scrollIntoViewIfNeeded()
-    const box = await locator.boundingBox(); assert.ok(box, `No bounds for ${label}`)
-    await mouse('click', { x: box.x + box.width / 2, y: box.y + box.height / 2, target: label })
-  }
-  const modifier = async (value, held) => {
-    await recordInput(`keyboard.${held ? 'down' : 'up'}`, { value })
-    await page.keyboard[held ? 'down' : 'up'](value)
-  }
-  const observeNativeInput = ()=>{
-    window.__nativeInputEvidence=[]
-    for(const type of ['keydown','keyup','pointerdown','pointerup','wheel','pointercancel','lostpointercapture'])document.addEventListener(type,event=>{
-      const el=event.target
-      window.__nativeInputEvidence.push({at:Date.now(),type,pointerId:event.pointerId,deltaX:event.deltaX,deltaY:event.deltaY,key:event.key,code:event.code,trusted:event.isTrusted,buttons:event.buttons,x:event.clientX,y:event.clientY,shift:event.shiftKey,alt:event.altKey,meta:event.metaKey,ctrl:event.ctrlKey,target:el.tagName,aria:el.getAttribute?.('aria-label'),title:el.closest?.('button')?.getAttribute('title'),testid:el.closest?.('[data-testid]')?.getAttribute('data-testid'),canvas:document.querySelector('[data-testid="canvas"]')?.className})
-    },true)
-  }
-  await page.addInitScript(observeNativeInput)
-  await page.evaluate(observeNativeInput)
+  await installNativeInputObserver(page)
   const authoredName = `Electron Tools ${runId.slice(0, 8)}`
-  let activeName=authoredName
-  const stored = (name = activeName) => page.evaluate(async name => {
-    const list = await window.coreDesktop.workspace.list()
-    if (list.status !== 'ok') throw Error(list.message || 'Workspace list failed')
-    const entry = list.documents.find(document => document.name === name)
-    if (!entry) return null
-    const opened = await window.coreDesktop.workspace.open({ id: entry.id })
-    if (opened.status !== 'ok') throw Error(opened.message || 'Workspace open failed')
-    return { ...opened, document: JSON.parse(opened.documentJson) }
-  }, name)
-  const saveCount = async count => {
-    await expect.poll(async () => Object.keys((await stored())?.document.nodes || {}).length, { timeout: 15000 }).toBe(count)
-    await waitForWorkspaceSave(page, expect, 15000)
-    await settle()
-    return await stored()
-  }
-  const selection = async (...ids) => {
-    await expect(page.locator('[role="treeitem"][aria-selected="true"]')).toHaveCount(ids.length)
-    for (const id of ids) await expect(page.getByTestId(`layer-${id}`)).toHaveAttribute('aria-selected', 'true')
-  }
-  const point = async (x, y) => { const b = await canvas.boundingBox(); assert.ok(b); return { x: b.x + b.width * x, y: b.y + b.height * y } }
-  const center = async node => {
-    const b = await canvas.boundingBox(); assert.ok(b)
-    const view = await page.locator('.kernel-presentation').evaluate(el => ({ x: +el.dataset.cameraX, y: +el.dataset.cameraY, zoom: +el.dataset.cameraZoom }))
-    assert.ok([view.x, view.y, view.zoom].every(Number.isFinite))
-    return { x: b.x + view.x + (node.transform[4] + node.width / 2) * view.zoom,
-      y: b.y + view.y + (node.transform[5] + node.height / 2) * view.zoom }
-  }
-  const draw = async (tool, start, end) => {
-    await click('canvas focus', canvas); await key(tool)
-    await expect(canvas).toHaveClass(new RegExp(`canvas-${tool === 'o' ? 'ellipse' : 'rectangle'}`))
-    await recordInput('presentation.before-draw', { ready: await page.locator('.kernel-presentation').getAttribute('data-presentation-ready') })
-    await mouse('move', start); await mouse('down', {}); await mouse('move', end, { steps: 8 }); await mouse('up', {})
-  }
+  let activeName = authoredName
+  const { settle, key, mouse, click, modifier, stored, saveCount, selection, point, center, draw } = createCanvasE2eDriver({
+    page, expect, canvas, recordInput, getDefaultName: () => activeName,
+  })
   await settle()
   await click('document name',title);await key('Meta+A');await page.keyboard.type(authoredName);await key('Enter');await canvas.focus();await key('Meta+A');await key('Backspace');await saveCount(0)
   const savedWhen=async check=>{await expect.poll(async()=>check((await stored())?.document),{timeout:20000}).toBe(true);await settle();return (await stored()).document}

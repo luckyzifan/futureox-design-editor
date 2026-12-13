@@ -1,0 +1,204 @@
+// Local plugin directory, catalog watcher, SQLite plugin storage, and Plugin UI IPC host.
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { desktopText } from './native-locale.mjs'
+import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
+import { createPluginStorageHost } from './plugin-storage-host.mjs'
+import { compilePluginTypeScript } from './plugin-source.mjs'
+import { createPluginUiHost } from './plugin-ui.mjs'
+import { record } from './security.mjs'
+import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
+
+function publicDeclaredPlugin(plugin) {
+  return {
+    grant: plugin.grant,
+    id: plugin.id,
+    name: plugin.name,
+    displayName: plugin.displayName,
+    manifestText: plugin.manifestText,
+  }
+}
+
+export function createDesktopPluginHost({
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  session,
+  here,
+  register,
+  sqliteCodec,
+  getBackend,
+  getWindow,
+  getProfileRoot = () => app.getPath('userData'),
+  getInterfaceLocale,
+  isRendererReady,
+  isClosingOrQuitting,
+  isQuitRequested,
+  rebuildApplicationMenu,
+  sendCommand,
+}) {
+  let pluginDirectories = null
+  let pluginUi = null
+  let localPlugins = []
+  let pluginScan = null
+  let pluginCatalogWatcher = null
+  let pendingPluginLaunch = null
+
+  function pluginDirectoryHost() {
+    if (!pluginDirectories) pluginDirectories = createPluginDirectoryHost()
+    return pluginDirectories
+  }
+
+  const pluginStorage = createPluginStorageHost({
+    folderScope: grant => pluginDirectoryHost().storageScope(grant),
+    request: async (method, params, bytes, assertCurrent) => {
+      const backend = getBackend()
+      if (bytes < SQLITE_OFFTHREAD_BYTES) return backend.request(method, params)
+      const id = randomUUID()
+      const prepared = await sqliteCodec.encodeRequest(id, method, params)
+      assertCurrent()
+      return backend.requestFrame(method, id, prepared.frame, prepared.wireBytes)
+    },
+  })
+
+  function loadDeclaredPlugins() {
+    if (pluginScan) return pluginScan
+    pluginScan = (async () => {
+      const profile = getProfileRoot()
+      pluginCatalogWatcher ??= createPluginCatalogWatcher(profile, async () => {
+        try {
+          await pluginScan
+          if (!isQuitRequested()) await loadDeclaredPlugins()
+        } catch {
+          console.warn('Local plugin refresh skipped')
+        }
+      })
+      const watchFolders = new Set()
+      let scanned
+      try {
+        scanned = await scanDeclaredPlugins(path.join(profile, 'plugins'), { watchFolders })
+      } catch {
+        scanned = { plugins: [], skipped: 0, truncated: false }
+        console.warn('Local plugin scan skipped')
+      }
+      pluginCatalogWatcher.update(watchFolders)
+      const next = pluginDirectoryHost().enableDeclared(scanned.plugins)
+      const changed = next.length !== localPlugins.length || next.some((plugin, index) => plugin.grant !== localPlugins[index]?.grant)
+      localPlugins = next
+      if (changed) {
+        rebuildApplicationMenu()
+        console.log(`LOCAL_PLUGINS_ENABLED ${localPlugins.length}${scanned.skipped ? ` skipped ${scanned.skipped}` : ''}${scanned.truncated ? ' truncated' : ''}`)
+      }
+    })().finally(() => { pluginScan = null })
+    return pluginScan
+  }
+
+  function pluginUiHost() {
+    if (!pluginUi) pluginUi = createPluginUiHost({
+      BrowserWindow,
+      session,
+      ipcMain,
+      preloadPath: path.join(here, 'plugin-ui-preload.cjs'),
+      send: (channel, value) => {
+        const win = getWindow()
+        if (win && !win.isDestroyed()) win.webContents.send(channel, value)
+      },
+    })
+    return pluginUi
+  }
+
+  register('plugins-pick', async () => {
+    const selected = await dialog.showOpenDialog({
+      title: desktopText[getInterfaceLocale()].openPlugin,
+      properties: ['openDirectory'],
+    })
+    if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
+    return { status: 'ok', ...await pluginDirectoryHost().take(selected.filePaths[0]) }
+  }, false)
+  register('plugins-list', async value => {
+    if (value !== undefined) throw new Error('Unexpected arguments')
+    await loadDeclaredPlugins()
+    return { status: 'ok', plugins: localPlugins.map(publicDeclaredPlugin) }
+  }, false)
+  register('plugins-read', async value => {
+    record(value, ['grant', 'paths'])
+    return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
+  }, false)
+  register('plugins-compile-source', async value => {
+    const { source } = record(value, ['source'])
+    return { status: 'ok', script: await compilePluginTypeScript(source) }
+  }, false)
+  register('plugins-storage-begin', async value => {
+    const { source } = record(value, ['source'])
+    return { status: 'ok', token: pluginStorage.begin(source) }
+  }, false)
+  register('plugins-storage-call', async value => {
+    const { token, operation } = record(value, ['token', 'operation'])
+    return { status: 'ok', value: await pluginStorage.call(token, operation) }
+  }, false)
+  register('plugins-storage-end', async value => {
+    pluginStorage.end(record(value, ['token']).token)
+    return { status: 'ok' }
+  }, false)
+  register('plugins-ui-open', async value => {
+    record(value, ['html', 'width', 'height', 'title', 'allowedDomains'])
+    await pluginUiHost().open({ ...value, parent: getWindow() })
+    return { status: 'ok' }
+  }, false)
+  register('plugins-ui-post', async value => {
+    record(value, ['pluginMessage'])
+    pluginUiHost().post(value.pluginMessage)
+    return { status: 'ok' }
+  }, false)
+  register('plugins-ui-close', async value => {
+    if (value !== undefined) throw new Error('Unexpected arguments')
+    if (pluginUi) pluginUi.close()
+    return { status: 'ok' }
+  }, false)
+  register('plugins-ui-resize', async value => {
+    const { width, height } = record(value, ['width', 'height'])
+    if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error('Plugin UI size must be finite')
+    pluginUi?.resize(width, height)
+    return { status: 'ok' }
+  }, false)
+  register('plugins-ui-visible', async value => {
+    const { visible } = record(value, ['visible'])
+    if (typeof visible !== 'boolean') throw new Error('Plugin UI visibility must be boolean')
+    pluginUi?.setVisible(visible)
+    return { status: 'ok' }
+  }, false)
+
+  function flushPluginLaunch() {
+    const win = getWindow()
+    if (!pendingPluginLaunch || !win || win.isDestroyed() || !isRendererReady()) return
+    const grant = pendingPluginLaunch
+    pendingPluginLaunch = null
+    win.webContents.send('design-desktop:plugin-launch', { grant })
+  }
+
+  function launchDeclaredPlugin(grant) {
+    if (!localPlugins.some(plugin => plugin.grant === grant)) return
+    if (isClosingOrQuitting()) return
+    pendingPluginLaunch = grant
+    sendCommand('plugins')
+    flushPluginLaunch()
+  }
+
+  return {
+    getLocalPlugins: () => localPlugins,
+    loadDeclaredPlugins,
+    flushPluginLaunch,
+    launchDeclaredPlugin,
+    clearStorage: () => pluginStorage.clear(),
+    onWindowClosed() {
+      if (pluginUi) pluginUi.close()
+      if (pluginDirectories) pluginDirectories.clear()
+      pluginStorage.clear()
+      pendingPluginLaunch = null
+    },
+    closeWatcher() {
+      pluginCatalogWatcher?.close()
+    },
+  }
+}

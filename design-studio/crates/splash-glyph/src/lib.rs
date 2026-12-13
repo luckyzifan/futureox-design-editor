@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ptr;
 use std::sync::Arc;
 
-const MAX_FACE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_FACES: usize = 8;
+const MAX_FACE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FACES: usize = 48;
 const MAX_GLYPH_ENTRIES: usize = 4096;
 const MAX_GLYPH_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SINGLE_GLYPH_CACHE_BYTES: usize = 256 * 1024;
@@ -51,6 +51,7 @@ struct Entry {
     #[allow(dead_code)]
     bytes: Arc<Vec<u8>>,
     face: FT_Face,
+    last_use: u64,
 }
 
 impl Drop for Entry {
@@ -64,7 +65,9 @@ impl Drop for Entry {
 
 struct Cache {
     library: FT_Library,
-    faces: Vec<([u8; 32], u32, Box<Entry>)>,
+    faces: HashMap<([u8; 32], u32), Box<Entry>>,
+    face_bytes: usize,
+    face_clock: u64,
     glyphs: HashMap<GlyphKey, CachedGlyph>,
     glyph_ages: BTreeMap<u64, GlyphKey>,
     glyph_bytes: usize,
@@ -96,7 +99,9 @@ fn ensure_cache(slot: &mut Option<Cache>) -> Option<&mut Cache> {
         }
         *slot = Some(Cache {
             library,
-            faces: Vec::new(),
+            faces: HashMap::new(),
+            face_bytes: 0,
+            face_clock: 0,
             glyphs: HashMap::new(),
             glyph_ages: BTreeMap::new(),
             glyph_bytes: 0,
@@ -180,23 +185,29 @@ fn with_face<T>(
     CACHE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let cache = ensure_cache(&mut slot)?;
-        if let Some(pos) = cache
-            .faces
-            .iter()
-            .position(|(found, found_index, _)| *found == digest && *found_index == index)
-        {
-            let entry = cache.faces.remove(pos);
-            let face = entry.2.face;
-            cache.faces.push(entry);
-            return body(face);
+        let face_key = (digest, index);
+        if let Some(entry) = cache.faces.get_mut(&face_key) {
+            cache.face_clock = cache.face_clock.wrapping_add(1);
+            entry.last_use = cache.face_clock;
+            return body(entry.face);
         }
         if bytes.len() > MAX_FACE_BYTES {
             return None;
         }
         while cache.faces.len() >= MAX_FACES
-            || cache.faces.iter().map(|entry| entry.2.bytes.len()).sum::<usize>() + bytes.len() > MAX_FACE_BYTES
+            || cache.face_bytes.saturating_add(bytes.len()) > MAX_FACE_BYTES
         {
-            cache.faces.remove(0);
+            let Some(oldest_key) = cache
+                .faces
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_use)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            if let Some(removed) = cache.faces.remove(&oldest_key) {
+                cache.face_bytes = cache.face_bytes.saturating_sub(removed.bytes.len());
+            }
         }
         let owned = Arc::clone(bytes);
         let mut face = ptr::null_mut();
@@ -212,10 +223,17 @@ fn with_face<T>(
         if err != 0 || face.is_null() {
             return None;
         }
-        cache
-            .faces
-            .push((digest, index, Box::new(Entry { bytes: owned, face })));
-        body(cache.faces.last()?.2.face)
+        cache.face_clock = cache.face_clock.wrapping_add(1);
+        cache.face_bytes = cache.face_bytes.saturating_add(owned.len());
+        cache.faces.insert(
+            face_key,
+            Box::new(Entry {
+                bytes: owned,
+                face,
+                last_use: cache.face_clock,
+            }),
+        );
+        body(face)
     })
 }
 

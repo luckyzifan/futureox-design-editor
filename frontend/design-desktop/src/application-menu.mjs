@@ -2,6 +2,12 @@
 // Keep platform explicit via arguments so unit tests mocking process.platform
 // inside main.mjs continue to exercise darwin, win32, and linux branches.
 
+function sendIfEnabled(sendCommand, command) {
+  return function (menuItem) {
+    if ((menuItem ?? this)?.enabled !== false) sendCommand(command)
+  }
+}
+
 export const editorMenuCommands = Object.freeze([
   'undo', 'redo', 'cut', 'copy', 'delete', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
   'copy-as-png', 'copy-as-svg', 'copy-properties', 'sketch-copy-css', 'split-vector',
@@ -147,7 +153,7 @@ export function buildSketchSelectSubmenu(sendCommand, renameFormat = false) {
     { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
     // Sketch 2026 opens the batch sheet for one or many layers.
     { label: 'Rename All…', click: () => sendCommand('rename-all') },
-    { label: 'Rename with Last Format', enabled: renameFormat, click: () => sendCommand('rename-with-last-format') },
+    { label: 'Rename with Last Format', enabled: renameFormat, click: sendIfEnabled(sendCommand, 'rename-with-last-format') },
   ]
 }
 
@@ -196,15 +202,15 @@ export function buildSketchMenus({
     label: 'Layer',
     submenu: [
       { id: 'sketch-edit-source', label: sketchLibraryEdit === 'none' ? 'Edit' : 'Edit in Library',
-        enabled: sketchLibraryEdit !== 'unavailable', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
+        enabled: sketchLibraryEdit !== 'unavailable', accelerator: 'CmdOrCtrl+Enter', click: sendIfEnabled(sendCommand, 'edit-selection') },
       { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
       { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
       { label: 'Component', submenu: [
         { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
         { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },
         { id: 'sketch-reset-overrides', label: 'Reset Overrides', click: () => sendCommand('reset-instance') },
-        { id: 'editor-detach-instance', label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
-        { id: 'editor-sketch-detach-all-contents', label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
+        { id: 'editor-detach-instance', label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'detach-instance') },
+        { id: 'editor-sketch-detach-all-contents', label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'sketch-detach-all-contents') },
         { type: 'separator' },
         { id: 'sketch-unlink-from-library', label: 'Unlink from Library', click: () => sendCommand('sketch-unlink-from-library') },
         { id: 'sketch-view-external-components', label: 'View External Components…', click: () => sendCommand('sketch-view-external-components') },
@@ -250,7 +256,7 @@ export function buildSketchMenus({
         { label: sketchPathAction === 'open' ? 'Open Path' : 'Close Path',
           enabled: sketchPathAction !== 'none',
           accelerator: sketchPathAction === 'close' ? 'Alt+Command+O' : undefined, registerAccelerator: false,
-          click: () => sendCommand(sketchPathAction === 'open' ? 'open-path' : 'close-path') },
+          click: sendIfEnabled(sendCommand, sketchPathAction === 'open' ? 'open-path' : 'close-path') },
         { label: 'Scissors', click: () => sendCommand('set-tool-cut') },
         { label: 'Offset…', click: () => sendCommand('set-tool-offset-path') },
         { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
@@ -449,11 +455,11 @@ export function buildSketchMenus({
         { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
       ] },
       { type: 'separator' },
-      { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: () => sendCommand('group') },
+      { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'group') },
       { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', registerAccelerator: false, click: () => sendCommand('frame-selection') },
       { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
       { label: 'Group as Section', accelerator: 'Control+S', registerAccelerator: false, click: () => sendCommand('section-selection') },
-      { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', registerAccelerator: false, click: () => sendCommand('ungroup') },
+      { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'ungroup') },
     ],
   }]
 }
@@ -498,7 +504,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { label: 'Join Selection', accelerator: 'CmdOrCtrl+J', registerAccelerator: false, click: () => sendCommand('join-paths') },
       { label: 'Smooth Join Selection', accelerator: platform === 'darwin' ? 'Shift+Command+J' : undefined, registerAccelerator: false, click: () => sendCommand('smooth-join') },
       { label: 'Delete and Heal Selection', accelerator: platform === 'darwin' ? 'Shift+Backspace' : 'Shift+Delete', registerAccelerator: false, click: () => sendCommand('delete-and-heal') },
-      { id: 'editor-split-vector', label: 'Split Vector', click: () => sendCommand('split-vector') },
+      { id: 'editor-split-vector', label: 'Split Vector', click: sendIfEnabled(sendCommand, 'split-vector') },
       { type: 'separator' },
       { label: 'Close Path', click: () => sendCommand('close-path') },
       { label: 'Simplify Vector', click: () => sendCommand('simplify-vector') },

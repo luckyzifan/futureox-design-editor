@@ -584,8 +584,8 @@ test('AssetsPanel strips redundant Component Set prefix and Figma App wires side
     const cards = [...mount.querySelectorAll<HTMLButtonElement>('.component-set-variants .component-asset')]
     expect(cards).toHaveLength(2)
     expect(cards[0].getAttribute('aria-label')).toBe('Button / Primary')
-    expect(cards[0].querySelector('strong')?.textContent).toBe('◇ Primary')
-    expect(cards[1].querySelector('strong')?.textContent).toBe('◇ Secondary')
+    expect(cards[0].querySelector('strong')?.textContent).toBe('❖ Primary')
+    expect(cards[1].querySelector('strong')?.textContent).toBe('❖ Secondary')
   } finally {
     editor.dispose()
   }

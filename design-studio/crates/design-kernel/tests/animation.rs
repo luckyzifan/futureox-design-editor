@@ -36,6 +36,7 @@ fn animated() -> Document {
         id: "move".into(),
         name: "Move".into(),
         page_id: "p".into(),
+        motion: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
@@ -100,6 +101,80 @@ fn cpu_cull_classification_follows_animation_samples_and_the_authored_view() {
     assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
     options.animation = None;
     assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
+}
+
+#[test]
+fn motion_path_and_text_sample_without_changing_static_pixels_or_roundtrip() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":40,"id":"motion","name":"Motion",
+        "pages":[{"id":"p","name":"Motion","background":"#ffffff","children":["line","closed","text"]}],
+        "nodes":{
+            "line":{"id":"line","kind":"line","transform":[1,0,0,1,12,12],"width":84,"height":0.01,
+                "strokes":[{"paint":{"kind":"solid","color":"#ad0034"},"width":4,"align":"center"}]},
+            "closed":{"id":"closed","kind":"vector","transform":[1,0,0,1,12,28],"width":40,"height":28,
+                "vectorGeometry":{"fillRule":"nonzero","fill":[{"move":[0,0]},{"line":[40,0]},{"line":[40,28]},{"line":[0,28]},"close"]},
+                "fills":[{"kind":"solid","color":"#2255ad"}],
+                "strokes":[{"paint":{"kind":"solid","color":"#ffb020"},"width":4,"align":"center"}]},
+            "text":{"id":"text","kind":"text","transform":[1,0,0,1,12,64],"width":136,"height":70,
+                "fontSize":16,"text":"A é Word\nNew line","fills":[{"kind":"solid","color":"#182533"}]}
+        }
+    })).unwrap();
+    let pose = Pose::from(&doc.nodes["line"]);
+    doc.animations = vec![serde_json::from_value(json!({
+        "id":"motion","name":"Motion","pageId":"p","durationMs":1000,
+        "tracks":[{"nodeId":"line","keyframes":[{"timeMs":0,"value":pose}]}],
+        "motion":{
+            "pathTrims":[
+                {"nodeId":"line","end":[{"timeMs":0,"value":0},{"timeMs":1000,"value":1}]},
+                {"nodeId":"closed","start":[{"timeMs":0,"value":0.25},{"timeMs":1000,"value":0}],
+                    "end":[{"timeMs":0,"value":0.25},{"timeMs":1000,"value":1}]}
+            ],
+            "textAnimations":[{"nodeId":"text","effects":[
+                {"property":"opacity","unit":"character","amount":0,"durationMs":320,"staggerMs":45},
+                {"property":"x","unit":"word","amount":-16,"durationMs":320,"staggerMs":90},
+                {"property":"y","unit":"line","amount":6,"durationMs":420,"staggerMs":70},
+                {"property":"x","unit":"paragraph","amount":8,"durationMs":240,"staggerMs":100,"reverse":true}
+            ]}],
+            "audioAssets":{"asset":{"format":"wav","durationMs":800,"data":"UklGRi4AAABXQVZF"}},
+            "audio":[{"id":"audio","assetId":"asset","name":"Sound","startMs":30,"offsetMs":20,"durationMs":400,"volume":0.6}]
+        }
+    })).unwrap()];
+    doc.validate().unwrap();
+    let encoded = futureox_design_kernel::binfmt::encode(&doc);
+    assert_eq!(futureox_design_kernel::binfmt::decode(&encoded).unwrap(), doc);
+    let mut too_old = doc.clone();
+    too_old.schema_version = 39;
+    assert!(too_old.validate().unwrap_err().contains("schema 40"));
+    let mut invalid = doc.clone();
+    invalid.animations[0].motion.as_mut().unwrap().audio[0].offset_ms = 700.;
+    assert!(invalid.validate().unwrap_err().contains("Invalid motion audio"));
+
+    let mut engine = Engine::new();
+    engine.load_font(include_bytes!("../../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let mut options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p","width":148,"height":140,"transparent":true,"view":{"x":0,"y":0,"zoom":1},
+        "rasterProfile":"analytic"
+    })).unwrap();
+    let reference = |pixels: &[u8], x: usize, y: usize| {
+        let index = (y * 148 + x) * 4;
+        [pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]]
+    };
+    let unanimated = engine.render_unretained(&options).unwrap();
+    let mut frames = Vec::new();
+    for time_ms in [0., 500., 1000., 500.] {
+        options.animation = Some(Sample { clip_id: "motion".into(), time_ms });
+        frames.push(engine.render_unretained(&options).unwrap());
+    }
+    assert_eq!(reference(&frames[0], 27, 40), reference(&unanimated, 27, 40));
+    assert_eq!(reference(&frames[0], 20, 12)[3], 0);
+    assert_eq!(reference(&frames[1], 20, 12), reference(&unanimated, 20, 12));
+    assert_eq!(reference(&frames[1], 90, 12)[3], 0);
+    assert_ne!(frames[0], frames[1]);
+    assert_eq!(frames[2], unanimated);
+    assert_eq!(frames[1], frames[3]);
+    options.animation = None;
+    assert_eq!(engine.render_unretained(&options).unwrap(), unanimated);
 }
 
 fn sample(d: &Document, t: f64) -> Document {
@@ -349,6 +424,7 @@ fn spacing_document() -> (Document, Pose, Pose) {
         id: "move".into(),
         name: "Move".into(),
         page_id: "p".into(),
+        motion: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,

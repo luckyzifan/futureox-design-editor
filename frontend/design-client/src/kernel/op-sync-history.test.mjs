@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { compileEditOps, augmentedDocumentJson, PAGES_ROOT_ID } from './op-sync.ts'
 import { createGraphHistoryState } from './graph-history-state.ts'
+import { producePoseDocument } from '../document-patch.ts'
 
 const clone = value => structuredClone(value)
 function node(id, children = []) {
@@ -103,6 +104,18 @@ test('document/page edits route complete data, with no false anchor or assumed s
     assert.equal(history.undo().revision, 2); assertProjection(graph, before)
     assert.equal(history.redo().revision, 3); assertProjection(graph, after)
   }
+})
+
+test('Node pose edits use the default budget outside Vite', () => {
+  const before = document()
+  const patch = { transform: [1, 0, 0, 1, 5, 7] }
+  const after = producePoseDocument(before, { a: patch })
+  assert.deepEqual(after.nodes.a.transform, patch.transform)
+  const ids = Array.from({length:257}, (_, index) => 'shape-' + index)
+  for (const id of ids) before.nodes[id] = node(id)
+  const patches = count => Object.fromEntries(ids.slice(0,count).map(id => [id,patch]))
+  assert.ok(producePoseDocument(before, patches(256)))
+  assert.equal(producePoseDocument(before, patches(257)), undefined)
 })
 
 test('new nested child keeps final sibling position and exact transform payload', () => {

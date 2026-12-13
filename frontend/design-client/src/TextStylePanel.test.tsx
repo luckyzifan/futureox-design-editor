@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import React from 'react'
 import { readFile } from 'node:fs/promises'
 import { Editor } from './engine'
-import { blank, defaultTextStyle, node, validateDocument } from './model'
+import { blank, defaultSizing, defaultTextStyle, node, validateDocument } from './model'
 import { emptySystem } from './design-system'
 import { bundledTypefaceOptions } from './bundled-import-fonts'
 import { kernelTextLayout } from './kernel/picking'
@@ -187,6 +187,31 @@ test('variation rows add, validate wght as reserved, and commit valid axes only'
   find(tree, byLabel('变体轴数值 1')).props.onBlur()
   expect(f.editor.state.doc.nodes[f.text.id].textStyle?.variations).toEqual([{ tag: 'wdth', value: 700 }])
   expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
+})
+
+test('max-lines control appears with ending truncation and toggles a bounded value', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.updateProperties([f.text.id], (n) => {
+    n.text = 'First line\nSecond line'
+    n.textRuns = []
+    n.width = 260
+    n.height = 256
+    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, truncation: 'ending', wrap: true }
+    n.sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
+  }, '修改文字排版')
+  const limit = () => find(panel(f, h), byLabel('限制行数'))
+  const field = () => find(panel(f, h), (el: any) => el?.props?.label === '最大行数')
+  const laidOutLines = () => kernelTextLayout(f.editor.state.doc.nodes[f.text.id]).lines.length
+  expect(limit()).toBeTruthy(); expect(limit().props.checked).toBe(false); expect(field()).toBeUndefined()
+  expect(laidOutLines()).toBe(2)
+  limit().props.onChange({ target: { checked: true } })
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.maxLines).toBe(1)
+  expect(field()?.props?.value).toBe(1)
+  expect(laidOutLines()).toBe(1)
+  limit().props.onChange({ target: { checked: false } })
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle).not.toHaveProperty('maxLines')
+  expect(laidOutLines()).toBe(2)
 })
 
 test('writing mode toggles vertical and clearing returns to the unset default', async () => {

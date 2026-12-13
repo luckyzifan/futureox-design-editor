@@ -386,56 +386,8 @@ fn stale() -> BackendError {
         "This font changed or is no longer available. Refresh the font list before importing.",
     )
 }
-fn checked_name(value: &str) -> Option<&str> {
-    let text = value.trim();
-    (!text.is_empty() && !text.chars().any(char::is_control) && text.chars().count() <= 200)
-        .then_some(text)
-}
-
-fn ascii_mac_roman_name(name: ttf_parser::name::Name<'_>) -> Option<&str> {
-    if name.platform_id != ttf_parser::PlatformId::Macintosh
-        || name.encoding_id != 0
-        || !name.name.iter().all(|byte| matches!(*byte, b' '..=b'~'))
-    {
-        return None;
-    }
-    checked_name(std::str::from_utf8(name.name).ok()?)
-}
-
 fn name(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
-    for id in ids {
-        let mut fallback = None;
-        for name in face.names().into_iter().filter(|name| name.name_id == *id) {
-            let Some(text) = name.to_string() else {
-                continue;
-            };
-            let Some(text) = checked_name(&text) else {
-                continue;
-            };
-            if name.language_id == 0x0409 {
-                return Some(text.into());
-            }
-            if fallback.is_none() {
-                fallback = Some(text.into());
-            }
-        }
-        if fallback.is_some() {
-            return fallback;
-        }
-    }
-    // Installed faces such as macOS Helvetica keep some names in Mac Roman.
-    // Read its printable ASCII subset after looking for Unicode names.
-    for id in ids {
-        if let Some(text) = face
-            .names()
-            .into_iter()
-            .filter(|name| name.name_id == *id)
-            .find_map(ascii_mac_roman_name)
-        {
-            return Some(text.into());
-        }
-    }
-    None
+    futureox_design_kernel::font::sfnt::face_name_value(face, ids)
 }
 fn describe(bytes: &[u8], id: String, source_index: u32) -> Result<Font> {
     let face = ttf_parser::Face::parse(bytes, source_index)
@@ -493,74 +445,14 @@ fn describe(bytes: &[u8], id: String, source_index: u32) -> Result<Font> {
 /// RPC never accepts a caller-supplied directory. fontconfig files outside
 /// these roots are not consulted.
 pub(crate) fn system_roots() -> Option<Vec<PathBuf>> {
-    let mut roots = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        roots.push(PathBuf::from("/System/Library/Fonts"));
-        roots.push(PathBuf::from("/Library/Fonts"));
-        for asset_root in [
-            "/System/Library/AssetsV2/com_apple_MobileAsset_Font8",
-            "/System/Library/AssetsV2/com_apple_MobileAsset_Font7",
-        ] {
-            if let Ok(entries) = fs::read_dir(asset_root) {
-                for entry in entries.flatten() {
-                    let asset_data = entry.path().join("AssetData");
-                    if asset_data.join("PingFang.ttc").is_file() {
-                        roots.push(asset_data);
-                    }
-                }
-            }
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = PathBuf::from(home);
-            if home.is_absolute() {
-                roots.push(home.join("Library/Fonts"));
-            }
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        roots.push(PathBuf::from("/usr/local/share/fonts"));
-        roots.push(PathBuf::from("/usr/share/fonts"));
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-            let xdg = PathBuf::from(xdg);
-            if xdg.is_absolute() {
-                roots.push(xdg.join("fonts"));
-            }
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = PathBuf::from(home);
-            if home.is_absolute() {
-                roots.push(home.join(".local/share/fonts"));
-                roots.push(home.join(".fonts"));
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        roots.push(windows_font_directory());
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let local = PathBuf::from(local);
-            if local.is_absolute() {
-                roots.push(local.join("Microsoft").join("Windows").join("Fonts"));
-            }
-        }
-    }
-    if roots.is_empty() {
-        None
-    } else {
-        Some(roots)
-    }
+    let roots = futureox_design_kernel::font::standard_system_font_roots();
+    if roots.is_empty() { None } else { Some(roots) }
 }
 
 /// `%WINDIR%\Fonts`: the directory registry value data is relative to.
 #[cfg(target_os = "windows")]
 fn windows_font_directory() -> PathBuf {
-    std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .map(|windir| windir.join("Fonts"))
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"))
+    futureox_design_kernel::font::windows_font_directory()
 }
 
 /// One host font registry read. Values are the raw data of
@@ -659,17 +551,9 @@ fn font_file_key(path: &Path) -> String {
     }
 }
 
-/// A registry value is either a bare file name relative to the font directory
-/// or an absolute path / UNC share. Drive letters and UNC roots are detected by
-/// text so the rule does not depend on the compiling host.
 #[cfg(any(target_os = "windows", test))]
 fn rooted_font_path(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/');
-    drive || value.starts_with("\\\\") || value.starts_with("//") || Path::new(value).is_absolute()
+    futureox_design_kernel::font::is_rooted_font_path(value)
 }
 
 /// Resolve one registry value to a candidate font file. Returns `None` for
@@ -1357,6 +1241,7 @@ mod tests {
     }
     #[test]
     fn mac_roman_names_require_printable_ascii_and_the_exact_platform() {
+        use futureox_design_kernel::font::sfnt::ascii_mac_roman_name;
         use ttf_parser::{PlatformId, name::Name};
 
         let record = Name {

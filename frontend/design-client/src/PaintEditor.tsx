@@ -92,6 +92,16 @@ function stillPaint(paint: Paint): Paint {
   return rest
 }
 
+function paintWithKind(base: Paint, next: Paint['kind']): Paint {
+  const { mesh, adjust, tile, ...rest } = stillPaint(base)
+  if (next === 'mesh') return { ...rest, kind: next, mesh: mesh ?? defaultMeshGradient() }
+  if (next === 'image') return { ...rest, kind: next, adjust, tile }
+  const stops = isEditableGradient(next) && rest.stops.length < 2
+    ? [{ offset: 0, color: rest.color }, { offset: 1, color: '#f5b8dc' }]
+    : rest.stops
+  return { ...rest, kind: next, stops }
+}
+
 function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
   const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
   return stops.some(s => alpha(s.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
@@ -135,11 +145,7 @@ export function PaintEditor({
     if (typeof patch?.color === 'string') base.color = patch.color
     if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
     if (next === 'none') onChange({ ...base, visible: false })
-    else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
-    else {
-      const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
-      onChange({ ...withoutMesh, kind: next, visible: true })
-    }
+    else onChange(paintWithKind({ ...base, visible: true }, next))
     const keepOpen = patch?.keepOpen && isEditableGradient(next)
     if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
     setGradientPicker(keepOpen ? { focusOpacity: false } : null)
@@ -184,11 +190,8 @@ export function PaintEditor({
             if (kind === 'video') chooseVideo?.()
             else if (kind === 'noise-image') {
               onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
-            } else if (kind === 'mesh') {
-              onChange({ ...stillPaint(p), kind: 'mesh', mesh: p.mesh ?? defaultMeshGradient() })
             } else {
-              const { mesh: _mesh, ...withoutMesh } = stillPaint(p)
-              onChange({ ...withoutMesh, kind: kind as Paint['kind'] })
+              onChange(paintWithKind(p, kind as Paint['kind']))
             }
           }}
         >

@@ -45,11 +45,6 @@ if (process.argv[2] === 'stage') {
       await cp(join(binaries, file), join(host, 'dist', dest, file))
       stamp[source] = await sha(join(host, 'dist', dest, file))
     }
-    if (process.platform === 'darwin') {
-      const helper = join(out, 'futureox-sketch-font-outlines')
-      if (bit === '0') execFileSync('xcrun', ['swiftc', '-O', join(root, 'design-studio/crates/design-kernel/native/sketch_font_outline.swift'), '-o', helper])
-      await cp(helper, join(host, 'dist/bin/futureox-sketch-font-outlines'))
-    }
     await writeFile(join(host, 'staged.json'), JSON.stringify({ ...stamp, profile }))
   }
 } else {
@@ -83,7 +78,7 @@ if (process.argv[2] === 'stage') {
           const boundary = 'this.device.queue.writeBuffer(this.vertices!, offset, data))'
           return replaceOnce(code, boundary, boundary + `
             const counts = (globalThis as any).__vertexAB
-            counts.curveBytes += curveUpdate?.data.byteLength ?? 0
+            counts.curveBytes += curveUploadedBytes
             counts.withCurves += Number(curves.byteLength > 0)`)
         }
         if (!id.endsWith('/kernel/gpu/resident-geometry.ts')) return

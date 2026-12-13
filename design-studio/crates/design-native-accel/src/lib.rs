@@ -56,8 +56,86 @@ unsafe extern "C" {
     fn futureox_simd_base64_decoded_len(buf: *const u8, len: usize) -> i64;
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_simd {
+    use core::arch::wasm32::{
+        u8x16_bitmask, u8x16_eq, u8x16_ge, u8x16_le, u8x16_lt, u8x16_splat, v128_and, v128_any_true,
+        v128_load, v128_or,
+    };
+
+    #[inline]
+    pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
+        let len = bytes.len();
+        let mut i = 0;
+        let v_min = u8x16_splat(0x20);
+        let v_max = u8x16_splat(0x80);
+        let v_quote = u8x16_splat(b'"');
+        let v_slash = u8x16_splat(b'\\');
+        while i + 16 <= len {
+            // SAFETY: `i + 16 <= len` guarantees 16 readable bytes in `bytes`.
+            let chunk = unsafe { v128_load(bytes.as_ptr().add(i).cast()) };
+            let bad = v128_or(
+                v128_or(u8x16_lt(chunk, v_min), u8x16_ge(chunk, v_max)),
+                v128_or(u8x16_eq(chunk, v_quote), u8x16_eq(chunk, v_slash)),
+            );
+            if v128_any_true(bad) {
+                break;
+            }
+            i += 16;
+        }
+        i + super::scalar_json_plain_ascii_prefix(&bytes[i..])
+    }
+
+    #[inline]
+    pub fn canonical_base64_decoded_len(bytes: &[u8]) -> Option<usize> {
+        let len = bytes.len();
+        if len < 4 || len % 4 != 0 {
+            return None;
+        }
+        let pad = if bytes[len - 1] == b'=' {
+            if bytes[len - 2] == b'=' { 2 } else { 1 }
+        } else {
+            0
+        };
+        let body = len - pad;
+        let mut i = 0;
+        let c_upper_a = u8x16_splat(b'A');
+        let c_upper_z = u8x16_splat(b'Z');
+        let c_lower_a = u8x16_splat(b'a');
+        let c_lower_z = u8x16_splat(b'z');
+        let c_digit_0 = u8x16_splat(b'0');
+        let c_digit_9 = u8x16_splat(b'9');
+        let c_plus = u8x16_splat(b'+');
+        let c_slash = u8x16_splat(b'/');
+        while i + 16 <= body {
+            // SAFETY: `i + 16 <= body <= len` guarantees 16 readable bytes.
+            let v = unsafe { v128_load(bytes.as_ptr().add(i).cast()) };
+            let ok_upper = v128_and(u8x16_ge(v, c_upper_a), u8x16_le(v, c_upper_z));
+            let ok_lower = v128_and(u8x16_ge(v, c_lower_a), u8x16_le(v, c_lower_z));
+            let ok_digit = v128_and(u8x16_ge(v, c_digit_0), u8x16_le(v, c_digit_9));
+            let ok_sym = v128_or(u8x16_eq(v, c_plus), u8x16_eq(v, c_slash));
+            let ok = v128_or(v128_or(ok_upper, ok_lower), v128_or(ok_digit, ok_sym));
+            if u8x16_bitmask(ok) != 0xFFFF {
+                return None;
+            }
+            i += 16;
+        }
+        for &b in &bytes[i..body] {
+            super::scalar_base64_sextet(b)?;
+        }
+        if pad == 1 && (super::scalar_base64_sextet(bytes[len - 2])? & 0b11) != 0 {
+            return None;
+        }
+        if pad == 2 && (super::scalar_base64_sextet(bytes[len - 3])? & 0b1111) != 0 {
+            return None;
+        }
+        Some((len / 4) * 3 - pad)
+    }
+}
+
 /// Returns the length of the leading plain JSON ASCII run (`0x20..0x80` without
-/// `"` or `\`). Accelerated by 16-byte NEON/SSE2 SIMD on native hosts.
+/// `"` or `\`). Accelerated by 64/16-byte NEON, AVX2/SSE2 SIMD on native hosts
+/// and `v128` SIMD on `wasm32 +simd128`.
 #[inline]
 pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
@@ -67,6 +145,12 @@ pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
             // function does not retain the pointer or read past `len`.
             let count = unsafe { futureox_simd_json_plain_ascii_prefix(bytes.as_ptr(), bytes.len()) };
             return count.min(bytes.len());
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if bytes.len() >= 16 {
+            return wasm_simd::json_plain_ascii_prefix(bytes);
         }
     }
     scalar_json_plain_ascii_prefix(bytes)
@@ -82,6 +166,12 @@ pub fn canonical_base64_decoded_len(bytes: &[u8]) -> Option<usize> {
             // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` reads.
             let decoded = unsafe { futureox_simd_base64_decoded_len(bytes.as_ptr(), bytes.len()) };
             return usize::try_from(decoded).ok();
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if bytes.len() >= 16 {
+            return wasm_simd::canonical_base64_decoded_len(bytes);
         }
     }
     scalar_canonical_base64_decoded_len(bytes)
@@ -187,6 +277,10 @@ pub enum OutlineSegment {
 #[cfg(target_os = "macos")]
 mod macos_coretext {
     use super::OutlineSegment;
+    use std::cell::RefCell;
+    use std::ffi::{CString, c_char};
+
+    const MAX_CMDS: usize = 4096;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -196,10 +290,25 @@ mod macos_coretext {
         coords: [f32; 6],
     }
 
+    // Reuse one per-thread 114 KiB scratch buffer instead of heap-allocating
+    // and zeroing 4,096 commands on every glyph outline lookup.
+    thread_local! {
+        static OUTLINE_SCRATCH: RefCell<Vec<RawOutlineCmd>> = const { RefCell::new(Vec::new()) };
+    }
+
     unsafe extern "C" {
         fn futureox_macos_pingfang_available() -> i32;
         fn futureox_macos_pingfang_outline(
             display: i32,
+            glyph: u16,
+            expected_units: i32,
+            out_cmds: *mut RawOutlineCmd,
+            capacity: usize,
+            out_advance: *mut f64,
+        ) -> i32;
+        fn futureox_macos_system_font_outline(
+            postscript: *const c_char,
+            optical_size: f64,
             glyph: u16,
             expected_units: i32,
             out_cmds: *mut RawOutlineCmd,
@@ -213,25 +322,11 @@ mod macos_coretext {
         unsafe { futureox_macos_pingfang_available() != 0 }
     }
 
-    pub fn outline(
-        display: bool,
-        glyph: u16,
-        expected_units: i32,
+    fn decode_raw_outline(
+        raw: &[RawOutlineCmd],
+        count: i32,
+        advance: f64,
     ) -> Option<(Vec<OutlineSegment>, f64)> {
-        const MAX_CMDS: usize = 4096;
-        let mut raw = vec![RawOutlineCmd::default(); MAX_CMDS];
-        let mut advance = 0.0_f64;
-        // SAFETY: `raw` has capacity `MAX_CMDS` and `advance` is a valid stack `f64`.
-        let count = unsafe {
-            futureox_macos_pingfang_outline(
-                i32::from(display),
-                glyph,
-                expected_units,
-                raw.as_mut_ptr(),
-                raw.len(),
-                &mut advance,
-            )
-        };
         if count <= 0 || (count as usize) > MAX_CMDS {
             return None;
         }
@@ -257,6 +352,70 @@ mod macos_coretext {
         }
         Some((segments, advance))
     }
+
+    fn with_scratch(
+        fill: impl FnOnce(*mut RawOutlineCmd, usize, &mut f64) -> i32,
+    ) -> Option<(Vec<OutlineSegment>, f64)> {
+        OUTLINE_SCRATCH.with(|cell| {
+            let mut raw = cell.borrow_mut();
+            if raw.len() < MAX_CMDS {
+                raw.resize(MAX_CMDS, RawOutlineCmd::default());
+            }
+            let mut advance = 0.0_f64;
+            let count = fill(raw.as_mut_ptr(), MAX_CMDS, &mut advance);
+            decode_raw_outline(&raw, count, advance)
+        })
+    }
+
+    pub fn outline(
+        display: bool,
+        glyph: u16,
+        expected_units: i32,
+    ) -> Option<(Vec<OutlineSegment>, f64)> {
+        with_scratch(|ptr, cap, advance| {
+            // SAFETY: `ptr` points to `cap == MAX_CMDS` writable elements and `advance` is valid.
+            unsafe {
+                futureox_macos_pingfang_outline(
+                    i32::from(display),
+                    glyph,
+                    expected_units,
+                    ptr,
+                    cap,
+                    advance,
+                )
+            }
+        })
+    }
+
+    pub fn system_font_outline(
+        postscript: &str,
+        optical_size: f64,
+        glyph: u16,
+        expected_units: i32,
+    ) -> Option<(Vec<OutlineSegment>, f64)> {
+        if postscript.is_empty()
+            || postscript.len() >= 128
+            || !optical_size.is_finite()
+            || !(0.5..4096.0).contains(&optical_size)
+        {
+            return None;
+        }
+        let c_name = CString::new(postscript).ok()?;
+        with_scratch(|ptr, cap, advance| {
+            // SAFETY: `c_name` is a NUL-terminated UTF-8 string, `ptr` has `cap` elements, and `advance` is valid.
+            unsafe {
+                futureox_macos_system_font_outline(
+                    c_name.as_ptr(),
+                    optical_size,
+                    glyph,
+                    expected_units,
+                    ptr,
+                    cap,
+                    advance,
+                )
+            }
+        })
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -281,6 +440,26 @@ pub fn macos_pingfang_outline(
 #[cfg(not(target_os = "macos"))]
 pub fn macos_pingfang_outline(
     _display: bool,
+    _glyph: u16,
+    _expected_units: i32,
+) -> Option<(Vec<OutlineSegment>, f64)> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_system_font_outline(
+    postscript: &str,
+    optical_size: f64,
+    glyph: u16,
+    expected_units: i32,
+) -> Option<(Vec<OutlineSegment>, f64)> {
+    macos_coretext::system_font_outline(postscript, optical_size, glyph, expected_units)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn macos_system_font_outline(
+    _postscript: &str,
+    _optical_size: f64,
     _glyph: u16,
     _expected_units: i32,
 ) -> Option<(Vec<OutlineSegment>, f64)> {
@@ -356,6 +535,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn simd_scanners_match_scalar_above_64_byte_unrolled_threshold() {
+        let mut buf = vec![b'A'; 192];
+        for pos in [0, 15, 16, 31, 32, 47, 48, 63, 64, 65, 127, 128, 191] {
+            buf.fill(b'A');
+            buf[pos] = b'"';
+            assert_eq!(json_plain_ascii_prefix(&buf), pos);
+            buf[pos] = b'!';
+            assert_eq!(canonical_base64_decoded_len(&buf), None);
+        }
+        buf.fill(b'A');
+        assert_eq!(json_plain_ascii_prefix(&buf), 192);
+        assert_eq!(canonical_base64_decoded_len(&buf), Some(144));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn in_process_coretext_pingfang_extracts_valid_outlines_and_rejects_bad_units() {
@@ -373,5 +567,16 @@ mod tests {
         assert!(macos_pingfang_outline(false, 217, upem + 1).is_none());
         // Glyph 0 (.notdef) must return None.
         assert!(macos_pingfang_outline(false, 0, upem).is_none());
+        // Generalized LRU lookup rejects invalid inputs and resolves cached named fonts.
+        assert!(macos_system_font_outline("", 16.0, 1, 1000).is_none());
+        assert!(macos_system_font_outline("Nonexistent-Futureox-Font", 16.0, 1, 1000).is_none());
+        if let Some((sys_segs, sys_adv)) = macos_system_font_outline("Helvetica", 16.0, 36, 2048) {
+            assert!(!sys_segs.is_empty());
+            assert!(sys_adv > 0.0);
+            // Second hit exercises the thread-safe LRU cache hit path.
+            let (sys_segs2, sys_adv2) = macos_system_font_outline("Helvetica", 16.0, 36, 2048).unwrap();
+            assert_eq!(sys_segs, sys_segs2);
+            assert_eq!(sys_adv, sys_adv2);
+        }
     }
 }

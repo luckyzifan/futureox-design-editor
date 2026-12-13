@@ -1,5 +1,6 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { apply, inverse, multiply, boxPoints, bounds } from './commands/affine'
+import { intersectBounds } from './geometry'
 import { captureBoardFrame, retainedCaptureGeometry } from './retained-board-capture'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { formatAngleDegrees } from './selection-handles'
@@ -115,15 +116,6 @@ const backdropKinds = new Set(['background-blur', 'glass'])
 
 function boundsOverlap(a: Bounds, b: Bounds): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-}
-
-function intersectBounds(a: Bounds, b: Bounds): Bounds | null {
-  const x = Math.max(a.x, b.x)
-  const y = Math.max(a.y, b.y)
-  const right = Math.min(a.x + a.width, b.x + b.width)
-  const bottom = Math.min(a.y + a.height, b.y + b.height)
-  if (!(right > x) || !(bottom > y)) return null
-  return { x, y, width: right - x, height: bottom - y }
 }
 
 function axisAligned(matrix: Matrix): boolean {

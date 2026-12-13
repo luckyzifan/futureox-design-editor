@@ -3,19 +3,14 @@
 // Adapted from Cookieboty/nomi-ai KnowledgePanel & KnowledgeService (MIT License,
 // Copyright (c) 2026 Cookieboty and contributors).
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { writeFileAtomic } from './atomic-replace.mjs'
+import { createAtomicJsonStore, createHostErrorFormatter } from './atomic-json-store.mjs'
 import { tokenizeTextTerms } from './text-tokenize.mjs'
 
 const MAX_DOCS = 80
 const MAX_DOC_CHARS = 200_000
 const CHUNK_TARGET = 560
 
-const fail = (error, code = error?.code || 'DESIGN_KB') => ({
-  status: 'error',
-  code: typeof code === 'string' && code ? code : 'DESIGN_KB',
-  message: String(error?.message || '知识库操作失败').slice(0, 500),
-})
+const fail = createHostErrorFormatter('DESIGN_KB', '知识库操作失败')
 
 export function chunkMarkdown(title, content) {
   const clean = String(content || '').replace(/\r\n/g, '\n').trim()
@@ -58,39 +53,14 @@ export function chunkMarkdown(title, content) {
 const termsOf = text => tokenizeTextTerms(text)
 
 export function createDesignKnowledgeHost({ storePath } = {}) {
-  const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
-  let cache = null
-
-  async function load() {
-    if (cache) return cache
-    const file = filePath()
-    if (!file) {
-      cache = { docs: [] }
-      return cache
-    }
-    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
-    if (!raw.trim()) {
-      cache = { docs: [] }
-      return cache
-    }
-    let parsed
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      throw Object.assign(new Error('本机知识库文件已损坏，未覆盖或清空现有文档。'), { code: 'KNOWLEDGE_STORE_CORRUPT' })
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw Object.assign(new Error('本机知识库文件格式无效，未覆盖现有文档。'), { code: 'KNOWLEDGE_STORE_CORRUPT' })
-    }
-    cache = { docs: Array.isArray(parsed.docs) ? parsed.docs : [] }
-    return cache
-  }
-
-  async function persist(state) {
-    const file = filePath()
-    if (!file) return
-    await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
-  }
+  const { load, persist } = createAtomicJsonStore({
+    storePath,
+    emptyState: () => ({ docs: [] }),
+    normalize: parsed => ({ docs: Array.isArray(parsed.docs) ? parsed.docs : [] }),
+    corruptCode: 'KNOWLEDGE_STORE_CORRUPT',
+    corruptMessage: '本机知识库文件已损坏，未覆盖或清空现有文档。',
+    invalidMessage: '本机知识库文件格式无效，未覆盖现有文档。',
+  })
 
   function statsOf(state) {
     let enabledDocs = 0

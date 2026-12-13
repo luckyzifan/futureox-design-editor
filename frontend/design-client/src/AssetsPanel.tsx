@@ -162,7 +162,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     >
       <ComponentMiniPreview doc={doc} item={n} />
       <span className="component-asset-meta">
-        <strong title={n.name}>◇ {shortName}</strong>
+        <strong title={n.name}><span aria-hidden="true">{uiMode === 'figma' ? '❖' : '◇'}</span> {shortName}</strong>
         <small title={family(doc, n.id)?.name || tr('本地组件')}>
           {family(doc, n.id)?.name || tr('本地组件')}
           {Object.keys(n.component!.variants).length

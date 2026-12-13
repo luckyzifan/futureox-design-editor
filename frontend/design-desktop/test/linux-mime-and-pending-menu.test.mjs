@@ -71,6 +71,6 @@ test('File menu hides pending item when queue is empty and uses platform-neutral
   const localizedZh = localizeNativeMenu([{ label: 'Open Pending External File' }], 'zh-CN')
   assert.equal(localizedZh[0].label, '打开等待中的外部文件')
 
-  const mainSource = await readFile(mainMjsPath, 'utf8')
-  assert.match(mainSource, /pendingFiles\.length > 0 \? \[\{ label: pendingNativeFileMenuLabel\(process\.platform\)/)
+  const menuSource = await readFile(new URL('../src/app-menu-template.mjs', import.meta.url), 'utf8')
+  assert.match(menuSource, /pendingFiles\.length > 0 \? \[\{ label: pendingNativeFileMenuLabel\(platform\)/)
 })

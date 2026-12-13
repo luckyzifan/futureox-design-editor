@@ -3,24 +3,15 @@
 // host flag and an HTTPS feed, and the emitted configuration is disabled by
 // default so an installed app makes no outbound update request unless someone
 // turned it on. The runtime consumer is a separate, host-owned concern.
-import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseKeyValueArgs } from './lib/cli-args.mjs'
+import { sha256File } from './lib/hash-file.mjs'
 
 export const UPDATE_PRODUCT = 'futureox-design'
 export const UPDATE_CHANNEL = 'stable'
-
-function sha256File(file) {
-  const hash = createHash('sha256')
-  return new Promise((resolve, reject) => {
-    const stream = createReadStream(file)
-    stream.on('error', reject)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex')))
-  })
-}
 
 export function updateFeedRecord({ version, archive, baseUrl, enabled, channel = UPDATE_CHANNEL, sha256, size }) {
   if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(version ?? '')) throw new Error('A release version such as 0.1.0 is required')
@@ -83,12 +74,7 @@ export async function writeUpdateFeed({ archive, version, outDir, baseUrl, enabl
 }
 
 export function parseUpdateArgs(argv) {
-  const options = {}
-  for (const arg of argv) {
-    const match = /^--([a-z-]+)(?:=(.*))?$/.exec(arg)
-    if (match) options[match[1]] = match[2] ?? true
-  }
-  return options
+  return parseKeyValueArgs(argv)
 }
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
