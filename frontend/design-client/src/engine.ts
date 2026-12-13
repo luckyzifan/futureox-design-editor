@@ -36,7 +36,7 @@ import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
 import { sameSelectionPivot, type SelectionPivot } from './selection-pivot'
 import { selectedTopLevelFrameId } from './canvas-navigation'
-import { pageMoveRoots } from './layer-drop'
+import { canReparentRoots, pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchSourcePropertyFilter } from './sketch-source-overrides'
@@ -2893,11 +2893,13 @@ export class Editor {
       while (names.has(name)) name = copyName(base, ` ${++next}`)
     }
     const content = this.copyGraph(page.children), copied = { ...cloneValue(page), id: uid(), name, children: [] as string[] }
-    const target = layout === 'figma' ? page.id : copied.id
+    const activePage = this.state.page
+    const target = layout === 'figma' ? activePage : copied.id
+    const nextSelection = target === activePage ? this.state.selection : []
     const result = this.change('复制页面', d => {
       d.pages.splice(d.pages.findIndex(value => value.id === id) + 1, 0, copied)
       duplicateGraph(d, content, { page: copied.id })
-    }, [])
+    }, nextSelection)
     if (result.status !== 'committed') return false
     if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === copied.id) ||
         !this.state.doc.pages.some(page => page.id === target)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
@@ -3096,6 +3098,7 @@ export class Editor {
       return true
     })
     if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || isEffectivelyLocked(d, parent, parents) : !d.pages.some(p => p.id === parent))) return
+    if (!canReparentRoots(d, parent, roots, parents)) return
     if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canNestSketchRoots(d.nodes[parent], roots.map(id => d.nodes[id]))) return
     let ancestor: string | undefined = parent
     while (ancestor) {
@@ -3120,9 +3123,25 @@ export class Editor {
       const list = next.nodes[parent]?.children || next.pages.find(p => p.id === parent)!.children
       const at = before ? list.indexOf(before) : -1
       list.splice(at < 0 ? list.length : at, 0, ...roots)
+      const targetNode = next.nodes[parent]
+      const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
       for (const id of roots) {
-        next.nodes[id].transform = multiply(pm, transforms.get(id)!)
-        if (next.nodes[id].constraints) next.nodes[id].constraints = { ...next.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
+        const moved = next.nodes[id]
+        moved.transform = multiply(pm, transforms.get(id)!)
+        if (moved.constraints) moved.constraints = { ...moved.constraints, referenceWidth: null, referenceHeight: null }
+        if (!targetNode && moved.mask) {
+          moved.mask = false
+          delete moved.maskType
+          if (moved.maskChain === 'start') delete moved.maskChain
+        }
+        if (!targetAutoLayout && moved.sizing) {
+          const sizing = { ...moved.sizing }
+          let changed = false
+          if (sizing.width === 'fill') { sizing.width = 'fixed'; changed = true }
+          if (sizing.height === 'fill') { sizing.height = 'fixed'; changed = true }
+          if (sizing.absolute) { sizing.absolute = false; changed = true }
+          if (changed) moved.sizing = sizing
+        }
       }
     }, roots)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }

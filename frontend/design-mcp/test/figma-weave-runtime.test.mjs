@@ -304,9 +304,13 @@ test('create_session mints/binds session UUID and create_branch creates an isola
   assert.equal(branch.result.isLocalBranch, true)
   assert.equal(branch.result.branchId, 'doc-branched-copy')
   assert.equal(branch.result.documentHandle, 'handle-branch-1')
+  assert.equal(branch.result.rootHandle, 'root-handle-1')
   assert.notEqual(branch.result.fileKey, FILE_KEY)
   assert.notEqual(branch.result.sessionId, session.result.sessionId)
   assert.equal(calls.some(call => call.method === 'batch.apply'), false)
+  // Must call document.export with 'native-json', never unsupported 'json'
+  const exportCall = calls.find(call => call.method === 'document.export')
+  assert.deepEqual(exportCall.params, { format: 'native-json' })
 
   // Branch metadata and sessionId are usable without mutating the source document
   const branchMeta = await facade.callTool('get_metadata', {
@@ -320,7 +324,7 @@ test('create_session mints/binds session UUID and create_branch creates an isola
 })
 
 test('Loopback Streamable HTTP works end-to-end with unauthenticated local client, create_session, create_branch, and local:* Weave tools', async t => {
-  const { facade } = createTestFacade({ localWeave: false })
+  const { facade } = createTestFacade({ localWeave: false, withWorkspaceCopy: true })
   const server = await startLoopbackFigmaMcp({ backend: facade, port: 0, localWeave: true })
   t.after(async () => {
     await server.close()
@@ -362,4 +366,76 @@ test('Loopback Streamable HTTP works end-to-end with unauthenticated local clien
   assert.equal(weaveCall.result.isError, false)
   assert.equal(weaveCall.result.structuredContent.result.tools.length >= 5, true)
   assert.ok(new LocalWeaveRuntime() instanceof LocalWeaveRuntime)
+})
+
+test('create_branch fails closed by default (localWeave=false) and when no real workspace copy can be persisted (#2634)', async t => {
+  // Default localWeave=false MUST return unsupported_remote_capability even when document.export and workspace.importCopy are exposed
+  const { facade: defaultFacade, calls: defaultCalls } = createTestFacade({ localWeave: false, withWorkspaceCopy: true })
+  t.after(() => defaultFacade.close())
+  const deniedDefault = await defaultFacade.callTool('create_branch', { fileKey: FILE_KEY, branchName: 'should-not-bypass' })
+  assert.equal(deniedDefault.ok, false)
+  assert.equal(deniedDefault.error.code, 'unsupported_remote_capability')
+  assert.deepEqual(defaultCalls, [])
+
+  // Opt-in localWeave=true without workspace copy capability MUST fail closed instead of returning a phantom branch
+  const { facade: noWorkspaceFacade } = createTestFacade({ localWeave: true, withWorkspaceCopy: false })
+  t.after(() => noWorkspaceFacade.close())
+  const deniedNoCopy = await noWorkspaceFacade.callTool('create_branch', { fileKey: FILE_KEY, branchName: 'phantom-check' })
+  assert.equal(deniedNoCopy.ok, false)
+  assert.equal(deniedNoCopy.error.code, 'unsupported_remote_capability')
+  assert.equal(noWorkspaceFacade.weaveRuntime.branches.size, 0)
+
+  // Opt-in localWeave=true when document.export fails MUST fail closed
+  const failingExport = new FigmaFacade({
+    execute: async request => {
+      if (request.method === 'document.get') return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: {} }
+      if (request.method === 'document.export') return { ok: false, method: request.method, documentId: DOC_ID, session: 2, revision: 7, error: { code: 'invalid_params', message: 'export failed' } }
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: {} }
+    },
+    methods: ['document.get', 'document.export', 'workspace.importCopy'].map(name => ({ name })),
+    scope: 'write',
+    localWeave: true,
+    workspaceRootHandle: 'root-handle-1',
+  })
+  t.after(() => failingExport.close())
+  const exportFailed = await failingExport.callTool('create_branch', { fileKey: FILE_KEY, branchName: 'export-err' })
+  assert.equal(exportFailed.ok, false)
+  assert.equal(exportFailed.error.code, 'invalid_params')
+  assert.equal(failingExport.weaveRuntime.branches.size, 0)
+
+  // Opt-in localWeave=true can resolve rootHandle from workspace.root.status when workspaceRootHandle is not pre-wired
+  const seenFormats = []
+  const viaRootStatus = new FigmaFacade({
+    execute: async request => {
+      if (request.method === 'document.get') return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: {} }
+      if (request.method === 'workspace.root.status') return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { rootHandle: 'granted-root-99' } }
+      if (request.method === 'document.export') {
+        seenFormats.push(request.params.format)
+        return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { content: JSON.stringify({ id: DOC_ID }) } }
+      }
+      if (request.method === 'workspace.importCopy') {
+        assert.equal(request.params.rootHandle, 'granted-root-99')
+        return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { documentId: 'doc-copy-99', documentHandle: 'handle-copy-99' } }
+      }
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { pages: [] } }
+    },
+    methods: ['document.get', 'page.list', 'workspace.root.status', 'document.export', 'workspace.importCopy'].map(name => ({ name })),
+    scope: 'write',
+    localWeave: true,
+  })
+  t.after(() => viaRootStatus.close())
+  const okBranch = await viaRootStatus.callTool('create_branch', { fileKey: FILE_KEY, branchName: 'real-copy' })
+  assert.equal(okBranch.ok, true)
+  assert.equal(okBranch.result.rootHandle, 'granted-root-99')
+  assert.equal(okBranch.result.documentHandle, 'handle-copy-99')
+  assert.deepEqual(seenFormats, ['native-json'])
+
+  // weave_upload_asset respects the single-asset 512 KiB ceiling aligned with HTTP body limits
+  const oversized = await viaRootStatus.callTool('weave_upload_asset', {
+    recipeId: 'local:asset-inspect',
+    content: `<svg>${'x'.repeat(520 * 1024)}</svg>`,
+    mimeType: 'image/svg+xml',
+  })
+  assert.equal(oversized.ok, false)
+  assert.equal(oversized.error.code, 'invalid_params')
 })

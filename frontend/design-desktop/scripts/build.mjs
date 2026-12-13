@@ -137,6 +137,7 @@ await Promise.all([
         { env: { ...process.env,
           VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
           VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
+          VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
           ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
       )
     })

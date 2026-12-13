@@ -13,7 +13,8 @@ import { isRequestId } from './framing.mjs'
 
 export { loopbackAddressAllowed }
 export const DEFAULT_FIGMA_MCP_PORT = 3845
-const MAX_BODY = 1024 * 1024
+export const HTTP_MAX_BODY_BYTES = 1024 * 1024
+const MAX_BODY = HTTP_MAX_BODY_BYTES
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const MAX_SESSIONS = 8
 const MAX_PENDING_REQUESTS = 32
@@ -253,6 +254,7 @@ export async function startLoopbackFigmaMcp({
   let closing = false
   function retire(id, session) {
     if (sessions.get(id) === session) sessions.delete(id)
+    source?.clearSessionState?.(id)
     return session.close()
   }
   function expireSessions() {
@@ -263,6 +265,7 @@ export async function startLoopbackFigmaMcp({
   }
   const revoke = () => {
     assets.clear()
+    source?.codeConnectStores?.clear?.()
     for (const [id, session] of sessions) void retire(id, session)
   }
   if (sharedBackend.terminalSignal?.aborted) revoke()
@@ -462,6 +465,7 @@ export async function startLoopbackFigmaMcp({
       closing = true
       sharedBackend.terminalSignal?.removeEventListener('abort', revoke)
       assets.clear()
+      source?.codeConnectStores?.clear?.()
       await Promise.all([...sessions].map(([id, session]) => retire(id, session)))
       server.closeIdleConnections?.()
       const forceTimer = setTimeout(() => server.closeAllConnections(), 50)

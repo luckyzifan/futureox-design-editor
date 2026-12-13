@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
-import { blank, defaultLayout, defaultSizing, node, uid } from './model'
+import { blank, defaultLayout, defaultSizing, node, stroke, uid } from './model'
 import { emptySystem } from './design-system'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 import { kernelLayout } from './kernel/picking'
@@ -127,4 +127,35 @@ test('settled design-system token bindings keep single-page edits scoped without
   expect(moved.status).toBe('committed')
   expect(full).not.toHaveBeenCalled()
   for (const id of coldIds) expect(editor.state.doc.nodes[id]).toBe(before.nodes[id])
+})
+
+test('#2639 bordersAffectLayout re-resolves incrementally on container stroke and child strokeWeights edits', () => {
+  const { doc, frame, child } = assetFile()
+  doc.schemaVersion = 30
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0], bordersAffectLayout: true }
+  frame.sizing = { ...defaultSizing(), width: 'fixed', height: 'fixed' }
+  frame.width = 200
+  frame.height = 80
+  child.width = 40
+  child.height = 20
+  child.sizing = { ...defaultSizing(), width: 'fixed', height: 'fixed' }
+  const editor = new Editor(doc)
+  editors.push(editor)
+
+  // Adding an inside container stroke must re-resolve layout and inset the child.
+  const withContainerStroke = editor.change('容器内描边', d => {
+    d.nodes[frame.id].strokes = [{ ...stroke('#111111', 10), align: 'inside' }]
+  })
+  expect(withContainerStroke.status).toBe('committed')
+  expect(editor.state.doc.nodes[child.id].transform[4]).toBe(10)
+  expect(editor.state.doc.nodes[child.id].transform[5]).toBe(10)
+
+  // Adding a left-only outside child stroke via strokeWeights must re-resolve and offset only X.
+  const withChildSideStroke = editor.change('子项单边描边', d => {
+    d.nodes[child.id].strokes = [{ ...stroke('#222222', 6), align: 'outside' }]
+    d.nodes[child.id].strokeWeights = [0, 0, 0, 6]
+  })
+  expect(withChildSideStroke.status).toBe('committed')
+  expect(editor.state.doc.nodes[child.id].transform[4]).toBe(16)
+  expect(editor.state.doc.nodes[child.id].transform[5]).toBe(10)
 })

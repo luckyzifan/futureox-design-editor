@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
+import { isMetadataNodeId, isSimpleNodeId, normalizeNodeId } from './figma-ids.mjs'
 
 /** Desktop and Dev Mode Figma MCP names that the base facade does not own.
  *
@@ -20,6 +21,10 @@ export const UNSUPPORTED_REMOTE_CAPABILITY = 'unsupported_remote_capability'
 
 const READ_ANNOTATIONS = Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false })
 const WRITE_ANNOTATIONS = Object.freeze({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false })
+const FILE_KEY_PROPERTY = Object.freeze({
+  type: 'string', minLength: 1, maxLength: 512,
+  description: 'Figma-shaped fileKey accepted for schema compatibility; this server operates on the enabled local document.',
+})
 
 export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
   {
@@ -28,7 +33,8 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
     mutates: false,
     annotations: READ_ANNOTATIONS,
     properties: {
-      nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Local component or instance id from get_metadata.' },
+      fileKey: FILE_KEY_PROPERTY,
+      nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Component or instance node id from get_metadata (such as 1:2) or local Futureox node id.' },
       nodeIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 128 } },
     },
     required: [],
@@ -39,7 +45,8 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
     mutates: false,
     annotations: READ_ANNOTATIONS,
     properties: {
-      nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Local component or instance id from get_metadata.' },
+      fileKey: FILE_KEY_PROPERTY,
+      nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Component or instance node id from get_metadata (such as 1:2) or local Futureox node id.' },
       nodeIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 128 } },
     },
     required: [],
@@ -50,6 +57,7 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
     mutates: false,
     annotations: READ_ANNOTATIONS,
     properties: {
+      fileKey: FILE_KEY_PROPERTY,
       nodeId: { type: 'string', minLength: 1, maxLength: 128 },
       limit: { type: 'integer', minimum: 1, maximum: 100 },
     },
@@ -61,7 +69,8 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
     mutates: false,
     annotations: READ_ANNOTATIONS,
     properties: {
-      nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Local node id from get_metadata. Figma cloud node ids are rejected.' },
+      fileKey: FILE_KEY_PROPERTY,
+      nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Node id from get_metadata (such as 1:2 or 1-2) or local Futureox node id.' },
       recursive: { type: 'boolean', description: 'Include tracks and interactions for descendants of nodeId that are readable from the current page.' },
     },
     required: ['nodeId', 'fileKey'],
@@ -90,11 +99,12 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
   },
   {
     name: 'add_code_connect_map',
-    description: 'Map a local component or instance to a code component. This writes the bounded process-local Code Connect map for the open document, not the Figma cloud Code Connect store, and never modifies the design document. nodeId must identify a local main component or instance. A mutationId replay returns the earlier result; a different payload for the same mutationId, or a second mapping for the same node and label, returns a conflict unless replace is true.',
+    description: 'Map a local component or instance to a code component. This writes the bounded session-scoped Code Connect map for the open document, not the Figma cloud Code Connect store, and never modifies the design document. nodeId must identify a local main component or instance (either its get_metadata id such as 1:2 or its local node id). A mutationId replay returns the earlier result; a different payload for the same mutationId, or a second mapping for the same node and label, returns a conflict unless replace is true.',
     mutates: true,
     annotations: WRITE_ANNOTATIONS,
     properties: {
-      nodeId: { type: 'string', minLength: 1, maxLength: 128 },
+      fileKey: FILE_KEY_PROPERTY,
+      nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Component or instance node id from get_metadata (such as 1:2) or local Futureox node id.' },
       source: { type: 'string', minLength: 1, maxLength: 2048 },
       componentName: { type: 'string', minLength: 1, maxLength: 512 },
       label: { type: 'string', minLength: 1, maxLength: 128 },
@@ -107,16 +117,17 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
   },
   {
     name: 'send_code_connect_mappings',
-    description: 'Confirm suggested Code Connect mappings in the process-local map. Each mapping must match a mapping added with add_code_connect_map at the current document revision. A changed document revision returns stale_revision and confirms nothing; an unknown mapping returns not_found. This never modifies the design document or the Figma cloud Code Connect store.',
+    description: 'Confirm suggested Code Connect mappings in the session-scoped map. Each mapping must match a mapping added with add_code_connect_map at the current document revision. A changed document revision returns stale_revision and confirms nothing; an unknown mapping returns not_found. This never modifies the design document or the Figma cloud Code Connect store.',
     mutates: true,
     annotations: WRITE_ANNOTATIONS,
     properties: {
+      fileKey: FILE_KEY_PROPERTY,
       mappings: {
         type: 'array', minItems: 1, maxItems: 100,
         items: {
           type: 'object', additionalProperties: true,
           properties: {
-            nodeId: { type: 'string', minLength: 1, maxLength: 128 },
+            nodeId: { type: 'string', minLength: 1, maxLength: 128, description: 'Component or instance node id from get_metadata (such as 1:2) or local Futureox node id.' },
             source: { type: 'string', minLength: 1, maxLength: 2048 },
             componentName: { type: 'string', minLength: 1, maxLength: 512 },
             label: { type: 'string', minLength: 1, maxLength: 128 },
@@ -135,7 +146,7 @@ export const FIGMA_DESKTOP_WRITE_TOOLS = new Set(['add_code_connect_map', 'send_
 const FIGMA_DESKTOP_READ_TOOLS = new Set(FIGMA_DESKTOP_TOOL_SPECS.filter(spec => !FIGMA_DESKTOP_WRITE_TOOLS.has(spec.name)).map(spec => spec.name))
 const SPEC_BY_NAME = new Map(FIGMA_DESKTOP_TOOL_SPECS.map(spec => [spec.name, spec]))
 
-const IGNORED = new Set(['fileKey', 'clientFrameworks', 'clientLanguages', 'skillNames', 'dir'])
+const IGNORED = new Set(['clientFrameworks', 'clientLanguages', 'skillNames', 'dir'])
 const FIGMA_NODE_ID = /^(?:I\d+[:-]\d+(?:;\d+[:-]\d+)*|T\d+[:-]\d+(?:;\d+[:-]\d+)*|\d+[:-]\d+)$/
 const MOTION_CLIP_LIMIT = 8
 const MOTION_TRACK_LIMIT = 24
@@ -147,26 +158,62 @@ const MOTION_NODE_LIMIT = 500
 const MOTION_PROTOTYPE_EVENTS = 32
 const CODE_CONNECT_MAPPINGS = 2000
 const CODE_CONNECT_MUTATIONS = 200
-const CODE_CONNECT_DOCUMENTS = 8
+const CODE_CONNECT_STORES = 64
 
-/** Bounded process-local Code Connect map. Not a document store and not durable.
- * Keyed by the live document id; each mapping records the document revision it
- * was added at so confirmation can enforce a real revision contract. */
-const codeConnectStores = new Map()
+/** Fallback per-facade Code Connect map for non-FigmaFacade test doubles.
+ * Real FigmaFacade instances own their own `facade.codeConnectStores` Map
+ * and clear it on session retirement, grant revocation, and close(). */
+const fallbackCodeConnectStores = new WeakMap()
 
-function documentStore(documentId) {
-  let store = codeConnectStores.get(documentId)
+function storesForFacade(facade) {
+  if (facade && facade.codeConnectStores instanceof Map) return facade.codeConnectStores
+  if (!facade || typeof facade !== 'object') return new Map()
+  let stores = fallbackCodeConnectStores.get(facade)
+  if (!stores) {
+    stores = new Map()
+    fallbackCodeConnectStores.set(facade, stores)
+  }
+  return stores
+}
+
+function storeKeyFor(sessionKey, documentId, session = 0) {
+  return `${sessionKey ?? ''}\u0000${documentId ?? ''}\u0000${Number.isSafeInteger(session) ? session : 0}`
+}
+
+function sessionKeyFor(facade, context) {
+  return context?.localSessionId ?? facade?.localSessionId ?? ''
+}
+
+export function clearCodeConnectSession(facade, sessionKey) {
+  if (!facade || typeof sessionKey !== 'string' || !sessionKey) return
+  const stores = storesForFacade(facade)
+  const prefix = `${sessionKey}\u0000`
+  for (const key of [...stores.keys()]) {
+    if (key.startsWith(prefix)) stores.delete(key)
+  }
+}
+
+function peekDocumentStore(facade, fences, context) {
+  const stores = storesForFacade(facade)
+  const key = storeKeyFor(sessionKeyFor(facade, context), fences.documentId, fences.session)
+  return stores.get(key) ?? null
+}
+
+function documentStore(facade, fences, context) {
+  const stores = storesForFacade(facade)
+  const key = storeKeyFor(sessionKeyFor(facade, context), fences.documentId, fences.session)
+  let store = stores.get(key)
   if (store) {
-    codeConnectStores.delete(documentId)
-    codeConnectStores.set(documentId, store)
+    stores.delete(key)
+    stores.set(key, store)
     return store
   }
-  while (codeConnectStores.size >= CODE_CONNECT_DOCUMENTS) {
-    const oldest = codeConnectStores.keys().next().value
-    codeConnectStores.delete(oldest)
+  while (stores.size >= CODE_CONNECT_STORES) {
+    const oldest = stores.keys().next().value
+    stores.delete(oldest)
   }
   store = { mappings: new Map(), mutations: new Map(), revision: 0 }
-  codeConnectStores.set(documentId, store)
+  stores.set(key, store)
   return store
 }
 
@@ -242,9 +289,11 @@ function labelSelected(labels, label) {
   return mapped ? labels.has(mapped) : false
 }
 
-/** Mappings already stored for these nodes. Omit frameworks, or pass `unknown`, to use the stored Dev Mode labels. A comma-separated clientFrameworks string filters by Code Connect label. */
-export function codeConnectMappingsFor(documentId, nodeIds, frameworks) {
-  const store = codeConnectStores.get(documentId)
+/** Mappings already stored for these nodes within a scoped Code Connect store.
+ * Omit frameworks, or pass `unknown`, to use the stored Dev Mode labels.
+ * A comma-separated clientFrameworks string filters by Code Connect label. */
+export function codeConnectMappingsFor(documentId, nodeIds, frameworks, { stores, sessionKey = '', session = 0 } = {}) {
+  const store = stores instanceof Map ? stores.get(storeKeyFor(sessionKey, documentId, session)) : null
   if (!store || !Array.isArray(nodeIds)) return []
   const wanted = new Set(nodeIds.filter(id => typeof id === 'string'))
   const labels = codeConnectLabelFilter(frameworks)
@@ -300,9 +349,23 @@ function unsupported(name, capability, hint, identity = {}, details = {}) {
     identity, { capability, docs: FIGMA_DESKTOP_DOC, ...details })
 }
 
-function figmaNodeIdRejection(name, nodeId) {
-  if (!isFigmaCloudNodeId(nodeId)) return null
-  return failure(name, 'unsupported_figma_node_id', `${name} works on local Futureox node ids, not Figma-shaped ids such as 1:2. Pass the local id from node.get or the selection.`)
+function isFigmaShapedNodeId(value) {
+  if (typeof value !== 'string') return false
+  const normalized = normalizeNodeId(value)
+  return isSimpleNodeId(normalized) || isMetadataNodeId(normalized)
+}
+
+async function resolveToolNodeId(facade, rawId, context, fences, toolName) {
+  if (!isFigmaShapedNodeId(rawId) || typeof facade?.resolveNode !== 'function') {
+    return { ok: true, localId: rawId, requestedId: rawId }
+  }
+  const resolved = await facade.resolveNode(rawId, context, fences, { allowLocalId: true })
+  if (typeof resolved.error === 'string') return { ok: false, response: failure(toolName, 'invalid_params', resolved.error, fences) }
+  if (!resolved.ok) return { ok: false, response: remap(resolved, toolName) }
+  if (resolved.missing) {
+    return { ok: false, response: failure(toolName, 'not_found', `Node ${normalizeNodeId(rawId)} is not in this document.`, fences) }
+  }
+  return { ok: true, localId: resolved.localId, figmaId: resolved.figmaId, requestedId: rawId }
 }
 
 function nodePayload(result) {
@@ -352,36 +415,43 @@ async function readNode(facade, id, context, fence) {
 }
 
 async function codeConnectMap(facade, args, context) {
-  const invalid = unknownArguments(args, new Set(['nodeId', 'nodeIds']))
+  const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'nodeIds']))
   if (invalid) return failure('get_code_connect_map', 'invalid_params', invalid)
+  const fileKeyProblem = optionalText(args.fileKey, 'fileKey', 512)
+  if (fileKeyProblem) return failure('get_code_connect_map', 'invalid_params', fileKeyProblem)
   const target = await requestedIds(facade, args, context, 'get_code_connect_map')
   if (target.failure) return target.failure
   if (target.boundary) return target.boundary
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'get_code_connect_map')
-  const store = documentStore(fences.documentId)
+  const store = peekDocumentStore(facade, fences, context)
   const mappings = []
   const unresolved = []
   const unmapped = []
-  for (const id of target.ids.slice(0, 100)) {
+  for (const requestedId of target.ids.slice(0, 100)) {
+    const resolved = await resolveToolNodeId(facade, requestedId, context, fences, 'get_code_connect_map')
+    if (!resolved.ok) return resolved.response
+    const id = resolved.localId
     const read = await readNode(facade, id, context, fences)
     if (read.response && !read.response.ok) return remap(read.response, 'get_code_connect_map')
     const identity = read.node ? componentIdentity(read.node) : null
     const candidates = [id, identity?.componentId].filter(value => typeof value === 'string')
     let found = null
-    for (const candidate of candidates) {
-      for (const mapping of store.mappings.values()) {
-        if (mapping.nodeId === candidate) { found = mapping; break }
+    if (store) {
+      for (const candidate of candidates) {
+        for (const mapping of store.mappings.values()) {
+          if (mapping.nodeId === candidate) { found = mapping; break }
+        }
+        if (found) break
       }
-      if (found) break
     }
     if (!found) {
-      if (identity) unmapped.push(id)
-      else unresolved.push(id)
+      if (identity) unmapped.push(requestedId)
+      else unresolved.push(requestedId)
       continue
     }
     mappings.push({
-      requestedNodeId: id, mappingNodeId: found.nodeId, componentId: found.componentId,
+      requestedNodeId: requestedId, mappingNodeId: found.nodeId, componentId: found.componentId,
       componentName: found.componentName, source: found.source, label: found.label,
       snippet: found.snippet, version: found.version, confirmed: found.confirmed,
       documentRevision: found.documentRevision, stale: found.documentRevision !== fences.revision,
@@ -394,13 +464,15 @@ async function codeConnectMap(facade, args, context) {
   return done('get_code_connect_map', fences, {
     format: 'futureox.figma-code-connect.v1', mappings, unmappedNodeIds: unmapped, nonComponentNodeIds: unresolved,
     documentRevision: fences.revision,
-    note: 'Process-local Futureox Code Connect map bound to this MCP process and the listed document revision. This is not the Figma cloud Code Connect service.',
+    note: 'Session-scoped Futureox Code Connect map bound to this MCP session and the listed document revision. This is not the Figma cloud Code Connect service.',
   })
 }
 
 async function codeConnectSuggestions(facade, args, context) {
-  const invalid = unknownArguments(args, new Set(['nodeId', 'nodeIds']))
+  const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'nodeIds']))
   if (invalid) return failure('get_code_connect_suggestions', 'invalid_params', invalid)
+  const fileKeyProblem = optionalText(args.fileKey, 'fileKey', 512)
+  if (fileKeyProblem) return failure('get_code_connect_suggestions', 'invalid_params', fileKeyProblem)
   const target = await requestedIds(facade, args, context, 'get_code_connect_suggestions')
   if (target.failure) return target.failure
   if (target.boundary) return target.boundary
@@ -409,22 +481,27 @@ async function codeConnectSuggestions(facade, args, context) {
   if (!facade.methodNames.has('node.get'))
     return unsupported('get_code_connect_suggestions', 'Figma Code Connect suggestions',
       'This session does not expose node.get, so local component identity cannot be read.', fences)
-  const store = documentStore(fences.documentId)
+  const store = peekDocumentStore(facade, fences, context)
   const suggestions = []
   const ignored = []
-  for (const id of target.ids.slice(0, 100)) {
+  for (const requestedId of target.ids.slice(0, 100)) {
+    const resolved = await resolveToolNodeId(facade, requestedId, context, fences, 'get_code_connect_suggestions')
+    if (!resolved.ok) return resolved.response
+    const id = resolved.localId
     const read = await readNode(facade, id, context, fences)
     if (read.response && !read.response.ok) return remap(read.response, 'get_code_connect_suggestions')
     const node = read.node ?? {}
     const identity = componentIdentity(node)
-    if (!identity) { ignored.push(id); continue }
+    if (!identity) { ignored.push(requestedId); continue }
     let stored = null
-    for (const mapping of store.mappings.values()) {
-      if (mapping.nodeId === identity.componentId) { stored = mapping; break }
+    if (store) {
+      for (const mapping of store.mappings.values()) {
+        if (mapping.nodeId === identity.componentId) { stored = mapping; break }
+      }
     }
     if (stored?.confirmed) continue
     suggestions.push({
-      nodeId: id, componentId: identity.componentId, role: identity.role,
+      nodeId: requestedId, componentId: identity.componentId, role: identity.role,
       componentName: stored?.componentName ?? (typeof node.name === 'string' ? node.name : ''),
       source: stored?.source ?? null, label: stored?.label ?? null,
       status: stored ? 'suggested' : 'unmapped',
@@ -447,18 +524,18 @@ async function codeConnectSuggestions(facade, args, context) {
   return done('get_code_connect_suggestions', fences, {
     format: 'futureox.figma-code-connect-suggestions.v1', suggestions, ignoredNodeIds: ignored,
     status: 'suggestions', documentRevision: fences.revision,
-    note: 'Suggestions come from local component identity and the process-local Code Connect map. This is not the Figma cloud Code Connect suggestion engine.',
+    note: 'Suggestions come from local component identity and the session-scoped Code Connect map. This is not the Figma cloud Code Connect suggestion engine.',
   })
 }
 
-function mappingFingerprint(value) {
-  return JSON.stringify([value.nodeId, value.source, value.componentName, value.label, value.snippet ?? null, value.version ?? null, value.replace === true])
+function mappingFingerprint(value, resolvedNodeId) {
+  return JSON.stringify([resolvedNodeId, value.source, value.componentName, value.label, value.snippet ?? null, value.version ?? null, value.replace === true])
 }
 
 async function addCodeConnectMap(facade, args, context) {
-  const invalid = unknownArguments(args, new Set(['nodeId', 'source', 'componentName', 'label', 'snippet', 'version', 'mutationId', 'replace']))
+  const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'source', 'componentName', 'label', 'snippet', 'version', 'mutationId', 'replace']))
   if (invalid) return failure('add_code_connect_map', 'invalid_params', invalid)
-  for (const [key, max] of [['nodeId', 128], ['source', 2048], ['componentName', 512], ['label', 128]]) {
+  for (const [key, max] of [['fileKey', 512], ['nodeId', 128], ['source', 2048], ['componentName', 512], ['label', 128]]) {
     const problem = text(args[key], key, max)
     if (problem) return failure('add_code_connect_map', 'invalid_params', problem)
   }
@@ -470,23 +547,26 @@ async function addCodeConnectMap(facade, args, context) {
     return failure('add_code_connect_map', 'invalid_params', 'mutationId must be 1-128 ASCII letters, digits, hyphens, or underscores')
   if (args.replace !== undefined && typeof args.replace !== 'boolean')
     return failure('add_code_connect_map', 'invalid_params', 'replace must be a boolean')
-  if (figmaNodeIdRejection('add_code_connect_map', args.nodeId)) return figmaNodeIdRejection('add_code_connect_map', args.nodeId)
   if (facade.scope !== 'write')
     return failure('add_code_connect_map', 'read_only', 'This connection is read-only. Enable read and edit access to write Code Connect mappings.')
 
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'add_code_connect_map')
-  const store = documentStore(fences.documentId)
-  const replay = replayMutation(store, 'add_code_connect_map', args.mutationId, mappingFingerprint(args))
+  const store = documentStore(facade, fences, context)
+  const resolved = await resolveToolNodeId(facade, args.nodeId, context, fences, 'add_code_connect_map')
+  if (!resolved.ok) return resolved.response
+  const localId = resolved.localId
+  const fingerprint = mappingFingerprint(args, localId)
+  const replay = replayMutation(store, 'add_code_connect_map', args.mutationId, fingerprint)
   if (replay) return replay
-  const read = await readNode(facade, args.nodeId, context, fences)
+  const read = await readNode(facade, localId, context, fences)
   if (read.response && !read.response.ok) return remap(read.response, 'add_code_connect_map')
   if (!read.node)
     return failure('add_code_connect_map', 'method_unavailable', 'node.get is not available in this Design API session, so component identity cannot be verified.', fences)
   const identity = componentIdentity(read.node)
   if (!identity)
     return failure('add_code_connect_map', 'not_a_component', 'nodeId must identify a local main component or instance. Plain layers have no Code Connect mapping.', fences)
-  const key = `${args.nodeId}\u0000${args.label}`
+  const key = `${localId}\u0000${args.label}`
   const existing = store.mappings.get(key)
   if (existing) {
     const same = existing.source === args.source && existing.componentName === args.componentName &&
@@ -511,7 +591,7 @@ async function addCodeConnectMap(facade, args, context) {
           ? 'The identical local Code Connect mapping was rebound to the current document revision and must be confirmed again.'
           : 'The identical local Code Connect mapping already exists at this document revision. Nothing changed.',
       })
-      rememberMutation(store, args.mutationId, mappingFingerprint(args), response)
+      rememberMutation(store, args.mutationId, fingerprint, response)
       return response
     }
   }
@@ -520,7 +600,7 @@ async function addCodeConnectMap(facade, args, context) {
   }
   store.revision += 1
   const mapping = {
-    id: randomUUID(), documentId: fences.documentId, nodeId: args.nodeId, componentId: identity.componentId,
+    id: randomUUID(), documentId: fences.documentId, nodeId: localId, componentId: identity.componentId,
     componentName: args.componentName, source: args.source, label: args.label,
     snippet: args.snippet, version: args.version, documentRevision: fences.revision,
     catalogRevision: store.revision, confirmed: false, confirmedRevision: null,
@@ -529,9 +609,9 @@ async function addCodeConnectMap(facade, args, context) {
   const response = done('add_code_connect_map', fences, {
     format: 'futureox.figma-code-connect.v1', mapping: publicMapping(mapping), stored: true,
     replaced: existing !== undefined, documentRevision: fences.revision,
-    note: 'Stored in the process-local Futureox Code Connect map for this document. The design document was not modified and no Figma cloud service was contacted.',
+    note: 'Stored in the session-scoped Futureox Code Connect map for this document. The design document was not modified and no Figma cloud service was contacted.',
   })
-  rememberMutation(store, args.mutationId, mappingFingerprint(args), response)
+  rememberMutation(store, args.mutationId, fingerprint, response)
   return response
 }
 
@@ -548,8 +628,10 @@ function sendFingerprint(mappings) {
 }
 
 async function sendCodeConnectMappings(facade, args, context) {
-  const invalid = unknownArguments(args, new Set(['mappings', 'mutationId']))
+  const invalid = unknownArguments(args, new Set(['fileKey', 'mappings', 'mutationId']))
   if (invalid) return failure('send_code_connect_mappings', 'invalid_params', invalid)
+  const fileKeyProblem = text(args.fileKey, 'fileKey', 512)
+  if (fileKeyProblem) return failure('send_code_connect_mappings', 'invalid_params', fileKeyProblem)
   if (!Array.isArray(args.mappings) || !args.mappings.length || args.mappings.length > 100)
     return failure('send_code_connect_mappings', 'invalid_params', 'mappings must contain 1-100 mapping objects')
   for (const [index, value] of args.mappings.entries()) {
@@ -558,8 +640,6 @@ async function sendCodeConnectMappings(facade, args, context) {
       const problem = text(value[key], `mappings[${index}].${key}`, max)
       if (problem) return failure('send_code_connect_mappings', 'invalid_params', problem)
     }
-    const rejection = figmaNodeIdRejection('send_code_connect_mappings', value.nodeId)
-    if (rejection) return rejection
   }
   if (args.mutationId !== undefined && (typeof args.mutationId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(args.mutationId)))
     return failure('send_code_connect_mappings', 'invalid_params', 'mutationId must be 1-128 ASCII letters, digits, hyphens, or underscores')
@@ -568,11 +648,18 @@ async function sendCodeConnectMappings(facade, args, context) {
 
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'send_code_connect_mappings')
-  const store = documentStore(fences.documentId)
-  const replay = replayMutation(store, 'send_code_connect_mappings', args.mutationId, sendFingerprint(args.mappings))
+  const store = documentStore(facade, fences, context)
+  const resolvedMappings = []
+  for (const value of args.mappings) {
+    const resolved = await resolveToolNodeId(facade, value.nodeId, context, fences, 'send_code_connect_mappings')
+    if (!resolved.ok) return resolved.response
+    resolvedMappings.push({ ...value, nodeId: resolved.localId })
+  }
+  const fingerprint = sendFingerprint(resolvedMappings)
+  const replay = replayMutation(store, 'send_code_connect_mappings', args.mutationId, fingerprint)
   if (replay) return replay
   const records = []
-  for (const [index, value] of args.mappings.entries()) {
+  for (const [index, value] of resolvedMappings.entries()) {
     const record = store.mappings.get(`${value.nodeId}\u0000${value.label}`)
     if (!record)
       return failure('send_code_connect_mappings', 'not_found',
@@ -599,9 +686,9 @@ async function sendCodeConnectMappings(facade, args, context) {
   const response = done('send_code_connect_mappings', fences, {
     format: 'futureox.figma-code-connect.v1', mappings: records.map(publicMapping),
     confirmed: changed.length, unchanged: records.length - changed.length, documentRevision: fences.revision,
-    note: 'Confirmed the process-local Futureox Code Connect map at this document revision. The design document was not modified and no Figma cloud service was contacted.',
+    note: 'Confirmed the session-scoped Futureox Code Connect map at this document revision. The design document was not modified and no Figma cloud service was contacted.',
   })
-  rememberMutation(store, args.mutationId, sendFingerprint(args.mappings), response)
+  rememberMutation(store, args.mutationId, fingerprint, response)
   return response
 }
 
@@ -642,12 +729,10 @@ function motionTrack(clip, track, keyframeBudget) {
 }
 
 async function motionContext(facade, args, context) {
-  const invalid = unknownArguments(args, new Set(['nodeId', 'recursive']))
+  const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'recursive']))
   if (invalid) return failure('get_motion_context', 'invalid_params', invalid)
   const problem = text(args.nodeId, 'nodeId', 128)
   if (problem) return failure('get_motion_context', 'invalid_params', problem)
-  const rejection = figmaNodeIdRejection('get_motion_context', args.nodeId)
-  if (rejection) return rejection
   if (typeof args.fileKey !== 'string' || !args.fileKey.trim() || args.fileKey.length > 512)
     return failure('get_motion_context', 'invalid_params', 'fileKey is required by the Figma-shaped schema and is ignored locally')
   if (args.recursive !== undefined && typeof args.recursive !== 'boolean')
@@ -661,16 +746,19 @@ async function motionContext(facade, args, context) {
 
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'get_motion_context')
+  const resolved = await resolveToolNodeId(facade, args.nodeId, context, fences, 'get_motion_context')
+  if (!resolved.ok) return resolved.response
+  const targetLocalId = resolved.localId
   if (facade.methodNames.has('node.get')) {
-    const node = await facade.call('node.get', { id: args.nodeId }, context, fences)
+    const node = await facade.call('node.get', { id: targetLocalId }, context, fences)
     if (!node.ok) return remap(node, 'get_motion_context')
   }
-  const ids = new Set([args.nodeId])
+  const ids = new Set([targetLocalId])
   let subtreeTruncated = false
   if (args.recursive && facade.methodNames.has('node.find')) {
     let cursor
     for (let page = 0; page < MOTION_PAGE_LIMIT; page++) {
-      const found = await facade.call('node.find', { rootId: args.nodeId, limit: 100, ...(cursor ? { cursor } : {}) }, context, fences)
+      const found = await facade.call('node.find', { rootId: targetLocalId, limit: 100, ...(cursor ? { cursor } : {}) }, context, fences)
       if (!found.ok) break
       for (const entry of Array.isArray(found.result?.nodes) ? found.result.nodes : []) {
         if (typeof entry?.id === 'string' && ids.size < MOTION_NODE_LIMIT) ids.add(entry.id)
@@ -756,8 +844,10 @@ async function motionContext(facade, args, context) {
 }
 
 function figjam(facade, args, context) {
-  const invalid = unknownArguments(args, new Set(['nodeId', 'limit']))
+  const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'limit']))
   if (invalid) return failure('get_figjam', 'invalid_params', invalid)
+  const fileKeyProblem = optionalText(args.fileKey, 'fileKey', 512)
+  if (fileKeyProblem) return failure('get_figjam', 'invalid_params', fileKeyProblem)
   if (args.nodeId !== undefined) {
     const problem = text(args.nodeId, 'nodeId', 128)
     if (problem) return failure('get_figjam', 'invalid_params', problem)

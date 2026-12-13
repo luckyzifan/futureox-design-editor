@@ -30,6 +30,7 @@ export function createDesktopPluginHost({
   sqliteCodec,
   getBackend,
   getWindow,
+  getProfileRoot = () => app.getPath('userData'),
   getInterfaceLocale,
   isRendererReady,
   isClosingOrQuitting,
@@ -64,7 +65,7 @@ export function createDesktopPluginHost({
   function loadDeclaredPlugins() {
     if (pluginScan) return pluginScan
     pluginScan = (async () => {
-      const profile = app.getPath('userData')
+      const profile = getProfileRoot()
       pluginCatalogWatcher ??= createPluginCatalogWatcher(profile, async () => {
         try {
           await pluginScan

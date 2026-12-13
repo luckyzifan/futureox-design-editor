@@ -1,4 +1,5 @@
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
+import { allParents } from '../geometry'
 import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode } from '../model'
 import { equalValue } from '../document-patch'
 import { indexSelection, assertUnlocked, assertStructuralParent, SelectionCommandError,
@@ -66,20 +67,11 @@ function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], in
 }
 export function layoutCommandAdmission(doc: DesignDocument, ids: readonly string[], intent: 'add' | 'remove' = 'add') {
   const index = layoutAffectedAdmission(doc, ids, intent)
-  // A fixed frame keeps its footprint in the parent flow when its internal
-  // arrangement changes. Wrapping siblings or freezing a parent-sized child
-  // can alter the surrounding flow and still needs its own admission.
-  const target = ids.length === 1 ? doc.nodes[ids[0]] : undefined
-  const fixedFrame = target?.kind === 'frame' && !target.component && !target.graphic &&
-    (target.sizing?.width ?? 'fixed') === 'fixed' && (target.sizing?.height ?? 'fixed') === 'fixed'
   for (const id of index.ids) {
     for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at)) {
       const p = doc.nodes[at]
-      if (active(p) && (!fixedFrame || p.board || p.connector || p.textPath))
-        reject('unsupported_layout_topology', 'Changing the surrounding flow inside an active layout ancestor is not supported')
-      if (!fixedFrame && intent === 'remove' && active(doc.nodes[id]) && (p.sizing?.width === 'hug' || p.sizing?.height === 'hug'))
-        reject('unsupported_layout_topology', 'Removing layout inside a responsive ancestor is not supported for this selection')
-      if (p.component || p.componentSet || boundGeometry(p, intent)) reject('unsupported_layout_topology', 'Derived ancestor layout is not supported')
+      if (p.board || p.connector || p.textPath)
+        reject('unsupported_layout_topology', 'Derived ancestor layout is not supported')
       if (!p.transform.every(Number.isFinite) || Math.abs(p.transform[0] * p.transform[3] - p.transform[1] * p.transform[2]) < 1e-12) reject('unsupported_transform', 'Ancestor basis must be finite and invertible')
     }
   }
@@ -125,7 +117,7 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
     const children = childOrder(doc, target.children, options.mode, options.order ?? 'scene')
     return { pageId: index.pageId, target: target.id, layout, childOrder: children, changed: target.kind !== 'frame' || !equalValue(target.layout, layout) || !equalValue(target.children, children) }
   }
-  const wrap = prepareSelectionWrap(doc, index.ids, state, index), wrapper = node('frame', 0, 0, wrap.width, wrap.height)
+  const wrap = prepareSelectionWrap(doc, index.ids, state, index, { allowLayoutParent: true }), wrapper = node('frame', 0, 0, wrap.width, wrap.height)
   if (options.id !== undefined) {
     if (!options.id.trim() || options.id.length > 128 || ['__proto__', 'constructor', 'prototype'].includes(options.id)) reject('invalid_params', 'Invalid wrapper identifier')
     wrapper.id = options.id
@@ -161,6 +153,7 @@ export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[],
   return { pageId: index.pageId, ids: [...ids], changedIds: ids.filter(id => active(doc.nodes[id])) }
 }
 export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
+  const parents = allParents(doc)
   for (const id of plan.changedIds) {
     const n = doc.nodes[id]
     const layout = n.layout!
@@ -172,7 +165,17 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
         if (path === 'layout' || path.startsWith('layout.')) delete n.bindings[path]
       if (!Object.keys(n.bindings).length) delete n.bindings
     }
-    n.sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
+    const parentId = parents.get(id)
+    const inActiveParent = !!parentId && !!doc.nodes[parentId] && active(doc.nodes[parentId])
+    const prev = n.sizing
+    n.sizing = {
+      ...defaultSizing(),
+      ...prev,
+      width: prev && inActiveParent && (prev.width === 'fill' || prev.width === 'relative') ? prev.width : 'fixed',
+      height: prev && inActiveParent && (prev.height === 'fill' || prev.height === 'relative') ? prev.height : 'fixed',
+    }
+    if (n.sizing.width !== 'relative') delete n.sizing.widthRatio
+    if (n.sizing.height !== 'relative') delete n.sizing.heightRatio
     for (const childId of n.children) {
       const child = doc.nodes[childId]
       if (child.sizing) {

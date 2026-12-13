@@ -34,15 +34,20 @@ test('inferToolDanger classifies MCP tools conservatively like nomi-ai', () => {
 
 test('external-mcp-host imports mcp.json, connects to HTTP MCP, hides secrets, and calls tools', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ext-mcp-'))
+  const seenMethods = []
   const server = createServer((req, res) => {
     let raw = ''
     req.on('data', chunk => { raw += chunk })
     req.on('end', () => {
       const msg = JSON.parse(raw)
+      seenMethods.push(msg.method)
       res.setHeader('content-type', 'application/json')
       res.setHeader('mcp-session-id', 'sess-ext-1')
       if (msg.method === 'initialize') {
         res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1.0' } } }))
+      } else if (msg.method === 'notifications/initialized') {
+        res.writeHead(202)
+        res.end()
       } else if (msg.method === 'tools/list') {
         res.end(JSON.stringify({
           jsonrpc: '2.0',
@@ -92,6 +97,7 @@ test('external-mcp-host imports mcp.json, connects to HTTP MCP, hides secrets, a
     const connected = await host.connect({ name: 'brand' })
     assert.equal(connected.status, 'ok')
     assert.equal(connected.server.connected, true)
+    assert.deepEqual(seenMethods.slice(0, 3), ['initialize', 'notifications/initialized', 'tools/list'])
     assert.equal(connected.server.tools.length, 2)
     assert.equal(connected.server.tools[0].danger, 'safe')
     assert.equal(connected.server.tools[1].danger, 'dangerous')
@@ -110,6 +116,19 @@ test('external-mcp-host imports mcp.json, connects to HTTP MCP, hides secrets, a
     assert.equal(trusted.server.trustLevel, 'auto')
     assert.equal(trusted.server.autoConnect, true)
     assert.equal(trusted.server.connected, true)
+
+    // Disabling via setTrust must disconnect immediately, and connect() must refuse disabled servers (#2634)
+    const disabled = await host.setTrust({ name: 'brand', enabled: false })
+    assert.equal(disabled.status, 'ok')
+    assert.equal(disabled.server.enabled, false)
+    assert.equal(disabled.server.connected, false)
+    assert.equal(disabled.server.status, 'idle')
+    const refusedConnect = await host.connect({ name: 'brand' })
+    assert.equal(refusedConnect.status, 'error')
+    assert.equal(refusedConnect.code, 'MCP_DISABLED')
+    const refusedCall = await host.call({ server: 'brand', tool: 'get_brand_tokens', arguments: {} })
+    assert.equal(refusedCall.status, 'error')
+    assert.equal(refusedCall.code, 'MCP_DISCONNECTED')
   } finally {
     host.dispose()
     server.closeAllConnections?.()

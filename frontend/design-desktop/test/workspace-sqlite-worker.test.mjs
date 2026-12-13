@@ -218,3 +218,41 @@ test('multipart codec joins UTF-8 across owned and pooled views without detachin
     await codec.close()
   }
 })
+
+test('request framing does not collide with sentinel-shaped mutationId or arbitrary param values (#2635)', async () => {
+  const { deflateSync } = await import('node:zlib')
+  const codec = createWorkspaceSqliteCodec()
+  try {
+    const source = { schemaVersion: 6, id: 'doc-1', name: '设计', nodes: { a: { id: 'a' } } }
+    const documentJson = JSON.stringify(source)
+    const sentinelMutationId = '__FUTUREOX_RAW_DOC_SENTINEL__'
+
+    const encodedJson = await codec.encodeRequest('req-sentinel-json', 'workspace.commit', {
+      mutationId: sentinelMutationId,
+      expectedRevision: 3,
+      documentJson,
+    })
+    const parsedJson = JSON.parse(Buffer.from(encodedJson.frame).toString('utf8'))
+    assert.equal(parsedJson.id, 'req-sentinel-json')
+    assert.equal(parsedJson.method, 'workspace.commit')
+    assert.equal(parsedJson.params.mutationId, sentinelMutationId)
+    assert.equal(parsedJson.params.expectedRevision, 3)
+    assert.deepEqual(parsedJson.params.document, source)
+    assert.equal(parsedJson.scheduling, true)
+
+    const encodedDeflate = await codec.encodeRequest('req-sentinel-deflate', 'workspace.commit', {
+      mutationId: sentinelMutationId,
+      documentDeflate: deflateSync(Buffer.from(documentJson, 'utf8')),
+    })
+    const parsedDeflate = JSON.parse(Buffer.from(encodedDeflate.frame).toString('utf8'))
+    assert.equal(parsedDeflate.params.mutationId, sentinelMutationId)
+    assert.deepEqual(parsedDeflate.params.document, source)
+
+    // Also verify framing when params has no other fields besides documentJson
+    const encodedOnlyDoc = await codec.encodeRequest('req-only-doc', 'workspace.commit', { documentJson })
+    const parsedOnlyDoc = JSON.parse(Buffer.from(encodedOnlyDoc.frame).toString('utf8'))
+    assert.deepEqual(parsedOnlyDoc.params, { document: source })
+  } finally {
+    await codec.close()
+  }
+})

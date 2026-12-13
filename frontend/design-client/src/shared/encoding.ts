@@ -20,8 +20,8 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 /** Decode standard base64 to raw bytes, preferring native Uint8Array.fromBase64 when available. */
-export function base64ToBytes(encoded: string): Uint8Array {
-  const ctor = Uint8Array as typeof Uint8Array & { fromBase64?: (b64: string) => Uint8Array }
+export function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
+  const ctor = Uint8Array as typeof Uint8Array & { fromBase64?: (b64: string) => Uint8Array<ArrayBuffer> }
   if (typeof ctor.fromBase64 === 'function') return ctor.fromBase64(encoded)
   const binary = atob(encoded)
   const bytes = new Uint8Array(binary.length)

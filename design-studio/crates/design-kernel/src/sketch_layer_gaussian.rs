@@ -676,6 +676,7 @@ impl SketchLayerGaussian {
         Ok(values)
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn validated(&self) -> Option<Self> {
         let radius = self.margin as f64 / 3.;
         if let Some(rotation) = self.rotation {

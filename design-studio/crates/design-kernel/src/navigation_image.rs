@@ -11,6 +11,7 @@ use base64::Engine as _;
 use image::{ImageDecoder, ImageEncoder};
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct NavigationImage {
     pub width: u32,
     pub height: u32,

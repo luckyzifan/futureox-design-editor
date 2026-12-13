@@ -176,6 +176,8 @@ test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target
 
     assert.deepEqual(renderExperiments({}), [])
     assert.deepEqual(renderExperiments({ VITE_DESIGN_ADAPTIVE_PAN_TILES: 'true' }), [])
+    assert.deepEqual(renderExperiments({ VITE_DESIGN_SPATIAL_SOLID_BATCH: 'true' }), [])
+    assert.deepEqual(renderExperiments({ VITE_DESIGN_SPATIAL_SOLID_BATCH: '1' }), ['VITE_DESIGN_SPATIAL_SOLID_BATCH'])
     assert.deepEqual(renderExperiments({ VITE_DESIGN_RIGID_SIBLING_SELECTION: '1' }), ['VITE_DESIGN_RIGID_SIBLING_SELECTION'])
     assert.deepEqual(renderExperiments({ VITE_DESIGN_ADAPTIVE_PAN_TILES: '1', VITE_DESIGN_RIGID_SIBLING_SELECTION: '1' }),
       ['VITE_DESIGN_ADAPTIVE_PAN_TILES', 'VITE_DESIGN_RIGID_SIBLING_SELECTION'])

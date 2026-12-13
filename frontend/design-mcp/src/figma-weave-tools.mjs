@@ -500,7 +500,7 @@ export async function callCompatibilityTool({
   if (name === 'create_branch') {
     const problem = compatibilityArgumentsProblem('create_branch', args)
     if (problem) return failure('create_branch', 'invalid_params', problem)
-    if (weaveRuntime && (localWeave || (facade?.methodNames?.has('workspace.importCopy') && facade?.methodNames?.has('document.export')))) {
+    if (weaveRuntime && localWeave) {
       return weaveRuntime.createBranch(args, { facade, context })
     }
     return createBranch(args)

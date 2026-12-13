@@ -7,10 +7,24 @@ import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { colorPlan, documentColorChoices, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
-import { selectionColors } from './selection-colors'
+import { selectionColors, type SelectionColor } from './selection-colors'
 import './sketch-variants.css'
 
 type Draft = {value:string; percent:string; variable:string}
+function initialColorPercent(doc:DesignDocument, color?:SelectionColor):string {
+  const first=color?.uses[0]
+  if(!first) return '100'
+  const node=doc.nodes[first.id]
+  if(!node) return '100'
+  const parts=first.path.split('.')
+  parts.pop()
+  let at:unknown=node
+  for(const key of parts) at=at && typeof at==='object' ? (at as Record<string,unknown>)[key] : undefined
+  const opacity=at && typeof at==='object' && typeof (at as {opacity?:unknown}).opacity==='number'
+    ? (at as {opacity:number}).opacity : undefined
+  if(opacity===undefined || !Number.isFinite(opacity)) return '100'
+  return String(Number((100*Math.max(0,Math.min(1,opacity))).toFixed(2)))
+}
 export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDocument;close:()=>void}) {
   const en=useInterfacePreferences().locale==='en'
   const label=(zh:string,english:string)=>en?english:zh
@@ -19,7 +33,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   useModalOwnership(dialog,input)
   const [find,setFind]=useState<Draft>(()=>{
     const color=selectionColors(doc,editor.state.selection,true)[0]
-    return {value:color?.color??'#000000',percent:'100',variable:color?.variable??''}
+    return {value:color?.color??'#000000',percent:initialColorPercent(doc,color),variable:color?.variable??''}
   })
   const [replace,setReplace]=useState(find)
   const [create,setCreate]=useState<string>()
@@ -55,7 +69,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       </div>
       {!!palette.length && (search || create===undefined) && <select aria-label={caption+label('文档颜色',' document color')}
         value={(() => {
-          const key = draft.variable ? `var:${draft.variable}` : `color:${/^[0-9a-f]{6}$/i.test(draft.value) ? '#' + draft.value.replace(/^#/, '').toLowerCase() : draft.value}`
+          const key = draft.variable ? `var:${draft.variable}` : `color:${/^#?[0-9a-f]{6}$/i.test(draft.value) ? '#' + draft.value.replace(/^#/, '').toLowerCase() : draft.value}`
           return palette.some(item => item.key === key) ? key : ''
         })()}
         onChange={e=>{
@@ -67,7 +81,13 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
         {palette.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
       </select>}
       {!!vars.length && (search || create===undefined) && <select aria-label={caption+label('变量',' variable')} value={draft.variable}
-        onChange={e=>patch({variable:e.target.value})}>
+        onChange={e=>{
+          const nextVar=e.target.value
+          if(!nextVar) { patch({variable:'',value}); return }
+          let nextColor=''
+          try { if(system) nextColor=String(variableValue(system,nextVar)) } catch {}
+          patch({variable:nextVar,value:nextColor})
+        }}>
         <option value="">{label('自定义颜色','Custom Color')}</option>
         {vars.map(([id,v])=><option key={id} value={id}>{system!.collections[v.collection].name} / {v.name}</option>)}
       </select>}

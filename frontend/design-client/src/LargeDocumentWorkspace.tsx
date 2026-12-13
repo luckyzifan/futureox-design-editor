@@ -18,7 +18,7 @@ import { documentPreparationRuntime } from './document-preparation-identity'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { desktopBridge, type LargeDocumentBridge, type LargeDocumentRow, type LargeDocumentPageRange, type LargeDocumentStatus, type DesktopResult } from './desktop'
 import { apply, bounds, boxPoints, SpatialIndex, unionBounds } from './geometry'
-import { sourceSceneEdits } from './source-scene-patch'
+import { sourceSceneEdits, sourceSubtreeEdits } from './source-scene-patch'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { validSourceObjectKey } from './source-object-key'
@@ -293,14 +293,22 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(!automatic&&(editor.authoredDocument!==current||hasPendingEdits(editor)))throw Error('编辑仍在进行，自动保存完成后可切换。')
       return
     }
-    const changes=sourceSceneEdits(original,current)
-    const json=JSON.stringify(changes)
+    const subtree=sourceSubtreeEdits(original,current,row.id,row.kind==='page'&&pageRange!==null)
+    const properties=subtree?undefined:sourceSceneEdits(original,current)
+    const json=JSON.stringify(subtree??properties)
     if(new TextEncoder().encode(json).length>2*1024**2)throw Error('本次修改超过 2 MiB，请减少同时修改的图层。')
-    if(Object.keys(changes).length){
+    if(subtree||(properties&&Object.keys(properties).length)){
       const next=admitted(await bridge.sceneCommit({...request(),key:row.key,json}))
       // Native returns the root resolved in the newly built index. A missing
       // receipt must not bind an old ordinal to the new source revision.
       if(!validSourceObjectKey(next.key))throw Error('保存回执缺少有效的源对象位置；当前画布已保留，请刷新源文件状态后重选。')
+      const range = next.pageRange
+      if (range) {
+        if (!Number.isSafeInteger(range.offset) || !Number.isSafeInteger(range.end) || !Number.isSafeInteger(range.totalRoots)
+          || range.offset < 0 || range.end < range.offset || range.totalRoots < range.end
+          || range.nextOffset !== (range.end < range.totalRoots ? range.end : null)) throw Error('无效的源页面窗口回执')
+        setPageRange(range)
+      }
       updateStatus(next,editedKeys.length?editedKeys:undefined);const rebound={...row,key:next.key};activeRef.current=rebound;setActive(rebound)
     }
     baseline.current=current
@@ -932,7 +940,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       })}{!busy&&rows.length===0&&<p className="source-list-empty">{tr(filter?'没有匹配的页面或画板':'没有可显示的页面或画板')}</p>}</div>
       {total>100&&<div className="source-list-paging"><button aria-label={tr('上一页')} disabled={busy||offset===0} onClick={()=>setOffset(Math.max(0,offset-100))}><ChevronLeft size={14}/></button><span>{offset+1}–{Math.min(offset+100,total)} / {total}</span><button aria-label={tr('下一页')} disabled={busy||offset+100>=total} onClick={()=>setOffset(offset+100)}><ChevronRight size={14}/></button></div>}
     </>}
-    {active&&pageRange&&(pageRange.offset>0||pageRange.nextOffset!==null)&&<nav className="source-page-range" aria-label={tr('页面分段')}><span title={active.name}>{tr(`内容 ${pageRange.offset+1}–${pageRange.end} / ${pageRange.totalRoots}`)}</span><button aria-label={tr('上一部分')} title={tr('上一部分')} disabled={busy||!active.previousRanges?.length} onClick={()=>{const previous=active.previousRanges!,range=previous.at(-1)!;requestLoad({...active,sceneOffset:range.offset,sceneLimit:range.limit,previousRanges:previous.slice(0,-1)})}}><ChevronLeft size={14}/></button><button aria-label={tr('下一部分')} title={tr('下一部分')} disabled={busy||pageRange.nextOffset===null} onClick={()=>requestLoad({...active,sceneOffset:pageRange.nextOffset!,previousRanges:[...(active.previousRanges??[]),{offset:pageRange.offset,limit:pageRange.end-pageRange.offset}]})}><ChevronRight size={14}/></button></nav>}
+    {active&&pageRange&&(pageRange.offset>0||pageRange.nextOffset!==null)&&<nav className="source-page-range" aria-label={tr('页面分段')}><span title={active.name}>{pageRange.end>pageRange.offset?tr(`内容 ${pageRange.offset+1}–${pageRange.end} / ${pageRange.totalRoots}`):tr('当前分段无图层')}</span><button aria-label={tr('上一部分')} title={tr('上一部分')} disabled={busy||!active.previousRanges?.length} onClick={()=>{const previous=active.previousRanges!,range=previous.at(-1)!;requestLoad({...active,sceneOffset:range.offset,sceneLimit:range.limit,previousRanges:previous.slice(0,-1)})}}><ChevronLeft size={14}/></button><button aria-label={tr('下一部分')} title={tr('下一部分')} disabled={busy||pageRange.nextOffset===null} onClick={()=>requestLoad({...active,sceneOffset:pageRange.nextOffset!,previousRanges:pageRange.end>pageRange.offset?[...(active.previousRanges??[]),{offset:pageRange.offset,limit:pageRange.end-pageRange.offset}]:active.previousRanges})}><ChevronRight size={14}/></button></nav>}
     <footer className="source-history"><span>{tr('全部内容随文件导出')}</span><button aria-label={tr('撤销已保存修改')} title={tr('撤销已保存修改')} disabled={busy||!status?.undoCount} onClick={()=>void history('undo')}><Undo2 size={14}/></button><button aria-label={tr('重做已保存修改')} title={tr('重做已保存修改')} disabled={busy||!status?.redoCount} onClick={()=>void history('redo')}><Redo2 size={14}/></button></footer>
   </section>
   const earlyDisplay=!active && !nativeSnapshot && focusedMaterial!==undefined &&

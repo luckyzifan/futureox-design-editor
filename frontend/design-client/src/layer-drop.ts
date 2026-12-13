@@ -1,7 +1,7 @@
 import { allParents, type ParentMap } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
-import { container, type DesignDocument } from './model'
+import { container, type DesignDocument, type DesignNode } from './model'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 
 export type LayerDropPosition = 'above' | 'inside' | 'first-child' | 'below'
@@ -41,6 +41,84 @@ export function pageMoveRoots(doc: DesignDocument, page: string, selected: reado
   }
 }
 
+function subtreeNodes(doc: DesignDocument, roots: readonly string[]): DesignNode[] {
+  const result: DesignNode[] = []
+  const stack = [...roots]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const node = doc.nodes[id]
+    if (!node) continue
+    result.push(node)
+    for (const child of node.children) stack.push(child)
+  }
+  return result
+}
+
+function referencesComponent(doc: DesignDocument, componentId: string, targets: ReadonlySet<string>): boolean {
+  const stack = [componentId]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()!
+    if (targets.has(id)) return true
+    if (seen.has(id)) continue
+    seen.add(id)
+    const comp = doc.nodes[id]
+    if (!comp) continue
+    for (const node of subtreeNodes(doc, [id])) {
+      if (node.instance?.componentId) stack.push(node.instance.componentId)
+      for (const override of Object.values(node.instance?.overrides ?? {}))
+        if (typeof override.swapComponent === 'string') stack.push(override.swapComponent)
+    }
+  }
+  return false
+}
+
+/** Structural invariants shared by layer-tree drop targets and Editor.reparentMany. */
+export function canReparentRoots(doc: DesignDocument, parent: string, roots: readonly string[], parents: ParentMap = allParents(doc)): boolean {
+  if (!roots.length) return false
+  const rootNodes: DesignNode[] = []
+  for (const id of roots) {
+    const node = doc.nodes[id]
+    if (!node || node.instanceOrigin) return false
+    const oldParent = parents.get(id)
+    for (let at: string | undefined = oldParent; at && doc.nodes[at]; at = parents.get(at)) {
+      const ancestor = doc.nodes[at]
+      if (ancestor.instance || ancestor.instanceOrigin) return false
+    }
+    rootNodes.push(node)
+  }
+  const target = doc.nodes[parent]
+  if (!target) return doc.pages.some(p => p.id === parent)
+  if (!container(target)) return false
+  const enclosingComponents = new Set<string>()
+  let enclosingComponentSet = false
+  for (let at: string | undefined = parent; at && doc.nodes[at]; at = parents.get(at)) {
+    const ancestor = doc.nodes[at]
+    if (ancestor.instance || ancestor.instanceOrigin) return false
+    if (ancestor.component) enclosingComponents.add(at)
+    if (ancestor.componentSet) enclosingComponentSet = true
+  }
+  if (rootNodes.some(node => node.kind === 'section') && (target.kind !== 'section' || !!target.componentSet))
+    return false
+  if (target.componentSet && !rootNodes.every(node => !!node.component))
+    return false
+  if (enclosingComponents.size || enclosingComponentSet) {
+    for (const node of subtreeNodes(doc, roots)) {
+      if (node.componentSet) return false
+      if (enclosingComponents.size) {
+        if (node.component) return false
+        if (node.instance && referencesComponent(doc, node.instance.componentId, enclosingComponents)) return false
+        for (const override of Object.values(node.instance?.overrides ?? {}))
+          if (typeof override.swapComponent === 'string' && referencesComponent(doc, override.swapComponent, enclosingComponents)) return false
+      }
+    }
+  }
+  return true
+}
+
 /** Freeform rows run front-to-back. Auto-layout rows run in flow order.
  * `before` is the storage sibling the drop is inserted ahead of. */
 export function layerDropPlan(doc: DesignDocument, page: string, dragged: readonly string[], target: string | null,
@@ -56,6 +134,7 @@ export function layerDropPlan(doc: DesignDocument, page: string, dragged: readon
   if (!parent || (doc.nodes[parent] ? !container(doc.nodes[parent]) : parent !== page)) return
   for (let id: string | undefined = parent; id; id = parents.get(id))
     if (selected.has(id) || doc.nodes[id]?.locked) return
+  if (!canReparentRoots(doc, parent, dragged, parents)) return
   const currentChildren = doc.nodes[parent]?.children || doc.pages.find(p => p.id === parent)?.children || []
   const siblings = currentChildren.filter(id => !selected.has(id))
   const flow = layerFlowOrder(doc.nodes[parent], figmaFlow)

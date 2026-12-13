@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { inspectMediaDimensions } from './figma-shared.mjs'
 import { isRecord } from './framing.mjs'
-import { fileKeyForDocument } from './figma-ids.mjs'
+import { fileKeyForDocument, isMetadataNodeId, isSimpleNodeId, normalizeNodeId } from './figma-ids.mjs'
 
 /** Figma remote/catalog tool names that the core Figma-shaped facade did not
  * list. Every entry keeps the public Figma tool name and the documented input
@@ -23,7 +23,13 @@ import { fileKeyForDocument } from './figma-ids.mjs'
 
 export const UNSUPPORTED_REMOTE_CAPABILITY = 'unsupported_remote_capability'
 export const UPLOAD_ASSET_LIMIT = 60
-export const UPLOAD_ASSET_BYTES = 10 * 1024 * 1024
+/** Single inline asset raw/UTF-8 byte ceiling (512 KiB -> <= ~699 KiB base64),
+ * aligned with the 1 MiB loopback HTTP body cap (MAX_BODY in figma-http.mjs). */
+export const UPLOAD_ASSET_BYTES = 512 * 1024
+export const UPLOAD_ASSET_DATA_URL_MAX_LENGTH = 700_000
+/** Combined encoded payload ceiling across all inline assets in one request,
+ * leaving headroom for the JSON-RPC envelope inside the 1 MiB HTTP body cap. */
+export const UPLOAD_BATCH_ENCODED_BYTES = 896 * 1024
 export const FIGMA_REMOTE_DOC = 'docs/FIGMA_MCP_FACADE.md#listed-remote-only-tools'
 const COMMENT_SCAN_LIMIT = 2000
 const COMMENT_PAGE_LIMIT = 100
@@ -108,7 +114,7 @@ export const REMOTE_FIGMA_TOOLS = Object.freeze([
     },
     ttlSeconds: { type: 'integer', minimum: 30, maximum: 604800 },
   }, ['fileKey']),
-  tool('upload_assets', 'Import up to 60 assets of at most 10 MB each into the local document. This local server has no upload-URL endpoint: pass assets inline with dataUrl (PNG, JPEG, GIF, WebP) or SVG content. SVG becomes editable vector layers through svg.import; raster becomes a rectangle with the exact embedded image fill. Every asset in the call is staged in one batch.apply against the revision read before the call, so a revision conflict commits none of them. nodeId or nodeIds select a parent container, not an existing fill. scaleMode and batchCommit are accepted and do not split the upload into separate commits.', {
+  tool('upload_assets', 'Import up to 60 inline assets (at most 512 KiB each, 896 KiB combined encoded payload per call to fit within the 1 MiB loopback HTTP request body limit) into the local document. This local server has no upload-URL endpoint: pass assets inline with dataUrl (PNG, JPEG, GIF, WebP) or SVG content. SVG becomes editable vector layers through svg.import; raster becomes a rectangle with the exact embedded image fill. Every asset in the call is staged in one batch.apply against the revision read before the call, so a revision conflict commits none of them. nodeId or nodeIds select a parent container, not an existing fill. scaleMode and batchCommit are accepted and do not split the upload into separate commits.', {
     count: { type: 'integer', minimum: 1, maximum: UPLOAD_ASSET_LIMIT },
     currentPageId: ID,
     nodeId: ID,
@@ -122,8 +128,8 @@ export const REMOTE_FIGMA_TOOLS = Object.freeze([
         properties: {
           name: { type: 'string', minLength: 1, maxLength: 200 },
           mimeType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'] },
-          dataUrl: { type: 'string', minLength: 1, maxLength: 14000000, pattern: '^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$' },
-          content: { type: 'string', minLength: 1, maxLength: 10485760 },
+          dataUrl: { type: 'string', minLength: 1, maxLength: UPLOAD_ASSET_DATA_URL_MAX_LENGTH, pattern: '^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$' },
+          content: { type: 'string', minLength: 1, maxLength: UPLOAD_ASSET_BYTES },
         },
       },
     },
@@ -458,6 +464,25 @@ function commentThread(review) {
   }
 }
 
+function isFigmaShapedId(value) {
+  if (typeof value !== 'string') return false
+  const normalized = normalizeNodeId(value)
+  return isSimpleNodeId(normalized) || isMetadataNodeId(normalized)
+}
+
+async function resolveRemoteId(facade, rawId, context, identity, toolName, failure) {
+  if (rawId === undefined || !isFigmaShapedId(rawId) || typeof facade?.resolveNode !== 'function') {
+    return { ok: true, localId: rawId }
+  }
+  const resolved = await facade.resolveNode(rawId, context, identity, { allowLocalId: true })
+  if (typeof resolved.error === 'string') return { ok: false, response: failure(toolName, 'invalid_params', resolved.error, identity) }
+  if (!resolved.ok) return { ok: false, response: { ...resolved, method: toolName } }
+  if (resolved.missing) {
+    return { ok: false, response: failure(toolName, 'not_found', `Node ${normalizeNodeId(rawId)} is not in this document.`, identity ?? resolved.identity) }
+  }
+  return { ok: true, localId: resolved.localId, identity: resolved.identity }
+}
+
 async function getComments(facade, args, context, { failure, done, identityOf }) {
   const problem = remoteToolArgumentsProblem('get_comments', args)
   if (problem) return failure('get_comments', 'invalid_params', problem)
@@ -465,16 +490,22 @@ async function getComments(facade, args, context, { failure, done, identityOf })
     if (args[key] !== undefined) return failure('get_comments', 'unsupported_filter', `${key} has no local equivalent. Local reviews store a fixed author label, no mentions, no read/unread state, and no separate thread-starter records. Filter by pageId, nodeId, resolved, or threadId instead.`)
   if (!facade.methodNames.has('review.list'))
     return failure('get_comments', 'comments_unavailable', 'review.list is not available in this Design API session. This local document has no readable comment model in the current grant.')
+  const resolvedPage = await resolveRemoteId(facade, args.pageId, context, undefined, 'get_comments', failure)
+  if (!resolvedPage.ok) return resolvedPage.response
+  const resolvedNode = await resolveRemoteId(facade, args.nodeId, context, resolvedPage.identity, 'get_comments', failure)
+  if (!resolvedNode.ok) return resolvedNode.response
+  const pageId = resolvedPage.localId
+  const nodeId = resolvedNode.localId
   const offset = args.offset ?? 0
   const limit = args.limit ?? 50
-  const scan = args.nodeId !== undefined || args.resolved !== undefined || args.threadId !== undefined
-  let identity = null
+  const scan = nodeId !== undefined || args.resolved !== undefined || args.threadId !== undefined
+  let identity = resolvedNode.identity ?? resolvedPage.identity ?? null
   let rows = []
   if (scan) {
     let at = 0
     while (at < COMMENT_SCAN_LIMIT) {
       context.signal?.throwIfAborted()
-      const listed = await facade.call('review.list', { ...(args.pageId ? { pageId: args.pageId } : {}), offset: at, limit: COMMENT_PAGE_LIMIT }, context, identity ?? undefined)
+      const listed = await facade.call('review.list', { ...(pageId ? { pageId } : {}), offset: at, limit: COMMENT_PAGE_LIMIT }, context, identity ?? undefined)
       if (!listed.ok) return listed
       identity = identity ?? identityOf(listed)
       const items = Array.isArray(listed.result?.items) ? listed.result.items : []
@@ -483,12 +514,12 @@ async function getComments(facade, args, context, { failure, done, identityOf })
       at = listed.result.nextOffset
     }
     rows = rows.filter(review =>
-      (args.nodeId === undefined || review.nodeId === args.nodeId) &&
+      (nodeId === undefined || review.nodeId === nodeId) &&
       (args.resolved === undefined || review.resolved === args.resolved) &&
       (args.threadId === undefined || review.id === args.threadId))
     if (rows.length > COMMENT_SCAN_LIMIT) rows = rows.slice(0, COMMENT_SCAN_LIMIT)
   } else {
-    const listed = await facade.call('review.list', { ...(args.pageId ? { pageId: args.pageId } : {}), offset, limit }, context)
+    const listed = await facade.call('review.list', { ...(pageId ? { pageId } : {}), offset, limit }, context, identity ?? undefined)
     if (!listed.ok) return listed
     identity = identityOf(listed)
     rows = Array.isArray(listed.result?.items) ? listed.result.items : []
@@ -626,7 +657,10 @@ async function searchDesignSystem(facade, args, context, { failure, done, identi
 async function getContextForCodeConnect(facade, args, context, { failure, done, identityOf }) {
   const problem = remoteToolArgumentsProblem('get_context_for_code_connect', args)
   if (problem) return failure('get_context_for_code_connect', 'invalid_params', problem)
-  const node = await facade.call('node.get', { id: args.nodeId }, context)
+  const resolved = await resolveRemoteId(facade, args.nodeId, context, undefined, 'get_context_for_code_connect', failure)
+  if (!resolved.ok) return resolved.response
+  const targetId = resolved.localId
+  const node = await facade.call('node.get', { id: targetId }, context, resolved.identity)
   if (!node.ok) return node
   const identity = identityOf(node)
   const source = isRecord(node.result?.node) ? node.result.node : {}
@@ -634,7 +668,7 @@ async function getContextForCodeConnect(facade, args, context, { failure, done, 
   let template = {}
   let instanceIds = []
   if (component && facade.methodNames.has('component.get')) {
-    const detail = await facade.call('component.get', { componentId: args.nodeId }, context, identity)
+    const detail = await facade.call('component.get', { componentId: targetId }, context, identity)
     if (!detail.ok) return detail
     template = isRecord(detail.result?.template) ? detail.result.template : {}
     instanceIds = Array.isArray(detail.result?.instanceIds) ? detail.result.instanceIds.slice(0, 100) : []
@@ -642,10 +676,10 @@ async function getContextForCodeConnect(facade, args, context, { failure, done, 
   let descendants = []
   let descendantsTruncated = false
   if (facade.methodNames.has('node.find')) {
-    const found = await facade.call('node.find', { rootId: args.nodeId, limit: 100 }, context, identity)
+    const found = await facade.call('node.find', { rootId: targetId, limit: 100 }, context, identity)
     if (!found.ok) return found
     const nodes = Array.isArray(found.result?.nodes) ? found.result.nodes : []
-    descendants = nodes.filter(entry => entry.id !== args.nodeId).slice(0, 100).map(entry => ({
+    descendants = nodes.filter(entry => entry.id !== targetId).slice(0, 100).map(entry => ({
       id: entry.id, name: entry.name, kind: entry.kind, parentId: entry.parentId ?? null,
     }))
     descendantsTruncated = found.result?.nextCursor !== null && found.result?.nextCursor !== undefined
@@ -654,7 +688,7 @@ async function getContextForCodeConnect(facade, args, context, { failure, done, 
     format: 'futureox.component-context.v1',
     fileKeyIgnored: args.fileKey !== undefined,
     node: {
-      id: node.result?.id ?? args.nodeId, name: node.result?.name, kind: node.result?.kind,
+      id: node.result?.id ?? targetId, name: node.result?.name, kind: node.result?.kind,
       width: node.result?.width, height: node.result?.height, childCount: node.result?.childCount,
     },
     isComponent: component !== null,
@@ -710,16 +744,18 @@ function prepareAsset(asset, index) {
   const isSvg = asset.mimeType === 'image/svg+xml' || (hasContent && asset.mimeType === undefined)
   if (isSvg) {
     if (!hasContent || hasDataUrl) return { error: `assets[${index}] is SVG and requires content text, not dataUrl` }
-    if (Buffer.byteLength(asset.content) > UPLOAD_ASSET_BYTES) return { error: `assets[${index}] exceeds 10 MB`, code: 'asset_too_large' }
-    return { kind: 'svg', name: assetName(asset, index), content: asset.content }
+    const contentBytes = Buffer.byteLength(asset.content, 'utf8')
+    if (contentBytes > UPLOAD_ASSET_BYTES) return { error: `assets[${index}] exceeds 512 KiB`, code: 'asset_too_large' }
+    return { kind: 'svg', name: assetName(asset, index), content: asset.content, encodedBytes: Buffer.byteLength(JSON.stringify(asset.content), 'utf8') }
   }
   if (!hasDataUrl || hasContent) return { error: `assets[${index}] is raster and requires a base64 dataUrl, not content` }
   const info = rasterInfo(asset.dataUrl)
   if (!info) return { error: `assets[${index}].dataUrl must be a PNG, JPEG, GIF, or WebP base64 data URL` }
-  if (info.bytes.byteLength > UPLOAD_ASSET_BYTES) return { error: `assets[${index}] exceeds 10 MB`, code: 'asset_too_large' }
+  if (info.bytes.byteLength > UPLOAD_ASSET_BYTES) return { error: `assets[${index}] exceeds 512 KiB`, code: 'asset_too_large' }
   if (asset.mimeType !== undefined && asset.mimeType !== info.mime) return { error: `assets[${index}].mimeType ${asset.mimeType} does not match ${info.mime}` }
   return {
     kind: 'raster', name: assetName(asset, index), mime: info.mime, dataUrl: asset.dataUrl,
+    encodedBytes: Buffer.byteLength(asset.dataUrl, 'utf8'),
     width: Number.isFinite(info.width) && info.width > 0 ? info.width : 512,
     height: Number.isFinite(info.height) && info.height > 0 ? info.height : 512,
   }
@@ -792,9 +828,14 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
   if (args.count !== undefined && args.count !== args.assets.length)
     return failure('upload_assets', 'invalid_params', 'count must equal the number of inline assets')
   const prepared = []
+  let totalEncodedBytes = 0
   for (let index = 0; index < args.assets.length; index++) {
     const asset = prepareAsset(args.assets[index], index)
     if (asset.error) return failure('upload_assets', asset.code ?? 'invalid_params', asset.error)
+    totalEncodedBytes += asset.encodedBytes
+    if (totalEncodedBytes > UPLOAD_BATCH_ENCODED_BYTES) {
+      return failure('upload_assets', 'asset_too_large', 'Combined inline assets exceed 896 KiB (within the 1 MiB HTTP request body limit). Split into smaller batches.')
+    }
     prepared.push(asset)
   }
   const requiredMethods = ['batch.apply']
@@ -804,8 +845,27 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
   if (missing) return failure('upload_assets', 'method_unavailable', `${missing} is not available in this Design API session, so the upload was not started. Nothing was imported.`)
   const fences = await facade.fences(context)
   if (!fences.ok) return fences
+  const resolvedPage = await resolveRemoteId(facade, args.currentPageId, context, fences, 'upload_assets', failure)
+  if (!resolvedPage.ok) return resolvedPage.response
+  const resolvedParent = await resolveRemoteId(facade, args.nodeId, context, fences, 'upload_assets', failure)
+  if (!resolvedParent.ok) return resolvedParent.response
+  let resolvedNodeIds
+  if (Array.isArray(args.nodeIds)) {
+    resolvedNodeIds = []
+    for (const rawNodeId of args.nodeIds) {
+      const resolved = await resolveRemoteId(facade, rawNodeId, context, fences, 'upload_assets', failure)
+      if (!resolved.ok) return resolved.response
+      resolvedNodeIds.push(resolved.localId)
+    }
+  }
+  const resolvedArgs = {
+    ...args,
+    ...(resolvedPage.localId !== undefined ? { currentPageId: resolvedPage.localId } : {}),
+    ...(resolvedParent.localId !== undefined ? { nodeId: resolvedParent.localId } : {}),
+    ...(resolvedNodeIds !== undefined ? { nodeIds: resolvedNodeIds } : {}),
+  }
   context.signal?.throwIfAborted()
-  const operations = prepared.map((asset, index) => assetOperation(asset, index, args))
+  const operations = prepared.map((asset, index) => assetOperation(asset, index, resolvedArgs))
   // One expectedRevision for the whole call. batch.apply stages every
   // operation and publishes one undo entry, or publishes nothing. A later
   // item must not observe a revision the previous item already advanced.
@@ -818,7 +878,7 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
   const staged = Array.isArray(result.result?.operations) ? result.result.operations : null
   if (!staged || staged.length !== prepared.length)
     return failure('upload_assets', 'invalid_backend', 'Design API committed the upload without one result per asset. Read the document before another upload.', identityOf(result), { committed: true, imported: [] })
-  const imported = prepared.map((asset, index) => importedAsset(asset, staged[index], index, args))
+  const imported = prepared.map((asset, index) => importedAsset(asset, staged[index], index, resolvedArgs))
   return done('upload_assets', identityOf(result), {
     format: 'futureox.local-upload.v1',
     assets: imported,

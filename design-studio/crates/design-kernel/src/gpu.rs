@@ -511,6 +511,7 @@ pub(crate) struct SourceCompileContext {
     pub(crate) stage_children:Arc<Vec<String>>,pub(crate) reserved_bytes:usize,
     pub(crate) page_paint_rects:Option<Vec<[f64;4]>>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl PageProperties {pub(crate) fn has_zoom(&self)->bool{self.has_zoom}}
 
 #[derive(Clone, Copy)]
@@ -719,6 +720,7 @@ impl ProgramCache {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct PoseAreaJob {
     id: String,
     shape: ProgramShape,

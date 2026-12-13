@@ -1,5 +1,3 @@
-import { useSyncExternalStore } from 'react'
-
 /** MSGridSheet-style regular canvas grid settings. These are view chrome only:
  * they never travel into the document, exports or readback. */
 export type CanvasGridSettings = Readonly<{
@@ -49,28 +47,4 @@ export function updateCanvasGridSettings(patch: Partial<CanvasGridSettings>) {
   snapshot = sanitize({ ...current, ...patch }, current)
   try { storage()?.setItem(KEY, JSON.stringify(snapshot)) } catch { /* memory-only session */ }
   notify()
-}
-export function useCanvasGridSettings() {
-  return useSyncExternalStore(subscribeCanvasGridSettings, canvasGridSettings, () => DEFAULT_CANVAS_GRID_SETTINGS)
-}
-/** The sheet stays renderer-owned so the native menu and the view dropdown
- * share one entry point; the dialog self-closes when the editor unmounts. */
-let open = false
-const openListeners = new Set<() => void>()
-export function canvasGridSheetOpen() {
-  return open
-}
-export function subscribeCanvasGridSheet(listener: () => void) {
-  openListeners.add(listener)
-  return () => { openListeners.delete(listener) }
-}
-export function requestCanvasGridSheet() {
-  if (open) return
-  open = true
-  openListeners.forEach(listener => listener())
-}
-export function closeCanvasGridSheet() {
-  if (!open) return
-  open = false
-  openListeners.forEach(listener => listener())
 }

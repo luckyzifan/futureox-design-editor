@@ -1,11 +1,45 @@
 use super::*;
+/// Handles bound by the native source session to existing archive members.
+/// The source layer codec can preserve a link without opening its pixels.
+pub type SketchImageLinks = BTreeMap<String, (String, [u32; 2])>;
+
 pub(super) struct ExportedImages {
+    source_links: Option<SketchImageLinks>,
     pub(super) archive_version: u32,
     pub(super) flow_homes: BTreeSet<String>,
     pub(super) font_weight_axes: BTreeMap<String, bool>,
     pub(super) color_settings: Option<ColorSettings>,
     pub(super) entries: Vec<(String, Vec<u8>)>,
     pub(super) seen: std::collections::HashSet<String>,
+}
+
+impl ExportedImages {
+    fn image_extent(&self, uri: &str) -> Option<[f64; 2]> {
+        if let Some((_, extent)) = self.source_links.as_ref().and_then(|links| links.get(uri)) {
+            return Some(extent.map(f64::from));
+        }
+        data_uri_bytes(uri).and_then(|(_, bytes)| bitmap_extent(&bytes))
+    }
+
+    fn image_reference(&mut self, uri: &str) -> Result<Option<(String, Option<[f64; 2]>)>> {
+        if let Some(links) = self.source_links.as_ref() {
+            if let Some((member, extent)) = links.get(uri) {
+                return Ok(Some((member.clone(), Some(extent.map(f64::from)))));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::source_bitmap_pixels::is_source(uri) {
+                return Err(Error::Unsupported("The image is outside the current source working set".into()));
+            }
+        }
+        let Some((_, bytes)) = data_uri_bytes(uri) else { return Ok(None) };
+        let extent = bitmap_extent(&bytes);
+        let name = sha1_hex(&bytes);
+        let member = format!("images/{name}");
+        if self.seen.insert(name) {
+            self.entries.push((member.clone(), bytes));
+        }
+        Ok(Some((member, extent)))
+    }
 }
 
 /// Export straight coordinates in the Sketch document's SDR profile. Alpha is
@@ -183,22 +217,24 @@ pub(super) fn export_source_paint(
                 let center = radial_matrix.point(crate::math::Point::new(0.5, 0.5));
                 let edge = radial_matrix.point(crate::math::Point::new(1., 0.5));
                 ([center.x, center.y], [edge.x, edge.y])
+            } else if matches!(paint.kind.as_str(), "angular" | "diamond") {
+                let (sin, cos) = paint.angle.to_radians().sin_cos();
+                let center = radial_matrix.point(crate::math::Point::new(0.5, 0.5));
+                let edge = radial_matrix.point(crate::math::Point::new(
+                    0.5 + 0.5 * cos,
+                    0.5 + 0.5 * sin,
+                ));
+                ([center.x, center.y], [edge.x, edge.y])
             } else if let Some(matrix) = paint.transform {
-                if paint.kind == "linear" {
-                    let inverse = matrix
-                        .inverse()
-                        .map_err(|e| Error::Unsupported(e.to_string()))?;
-                    let (a, b, c) = (inverse.0[0], inverse.0[2], inverse.0[4]);
-                    let norm = a * a + b * b;
-                    let d = [a / norm, b / norm];
-                    let t = (a + b) * 0.5 + c;
-                    let p = [0.5 - t * d[0], 0.5 - t * d[1]];
-                    (p, [p[0] + d[0], p[1] + d[1]])
-                } else {
-                    let a = matrix.point(crate::math::Point::new(0., 0.5));
-                    let b = matrix.point(crate::math::Point::new(1., 0.5));
-                    ([a.x, a.y], [b.x, b.y])
-                }
+                let inverse = matrix
+                    .inverse()
+                    .map_err(|e| Error::Unsupported(e.to_string()))?;
+                let (a, b, c) = (inverse.0[0], inverse.0[2], inverse.0[4]);
+                let norm = a * a + b * b;
+                let d = [a / norm, b / norm];
+                let t = (a + b) * 0.5 + c;
+                let p = [0.5 - t * d[0], 0.5 - t * d[1]];
+                (p, [p[0] + d[0], p[1] + d[1]])
             } else {
                 let (sin, cos) = paint.angle.to_radians().sin_cos();
                 let length = cos.abs() + sin.abs();
@@ -302,11 +338,11 @@ pub(super) fn export_source_paint(
             let Some(uri) = paint.image.as_deref() else {
                 return Ok(None);
             };
-            let Some((mime, bytes)) = data_uri_bytes(uri) else {
+            let Some((member, extent)) = images.image_reference(uri)? else {
                 return Ok(None);
             };
             let pattern_scale = if paint.tile.as_ref().is_some_and(|t| t.is_active()) {
-                sketch_pattern_scale(paint, bitmap_extent(&bytes)).ok_or_else(|| {
+                sketch_pattern_scale(paint, extent).ok_or_else(|| {
                     Error::Unsupported(
                         "Sketch cannot preserve pattern spacing/offset/stagger".into(),
                     )
@@ -314,12 +350,6 @@ pub(super) fn export_source_paint(
             } else {
                 1.
             };
-            let name = sha1_hex(&bytes);
-            if images.seen.insert(name.clone()) {
-                images.entries.push((format!("images/{name}"), bytes));
-            }
-            let ext = mime.rsplit('/').next().unwrap_or("png");
-            let _ = ext;
             // Inverse of the import mapping: tiling (Paint.tile) archives as
             // Tile(0) with a uniform authored cell scale; otherwise fit picks
             // Fill(1)/Stretch(2)/Fit(3). Never replay a stale imported scale
@@ -336,7 +366,7 @@ pub(super) fn export_source_paint(
             Some(json!({
                 "_class": "fill", "isEnabled": paint.visible, "fillType": 4,
                 "color": hex_to_rgba("#000000", 1., images.color_settings.unwrap_or_default())?,
-                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": format!("images/{name}")},
+                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": member},
                 "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
                 "patternFillType": pattern_fill_type, "patternTileScale": pattern_scale,
                 "contextSettings": {"_class": "graphicsContextSettings", "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.), "isProgressive": false}
@@ -1673,11 +1703,7 @@ pub(super) fn export_prepared_layer(
             && n.fills.len() == 1
         {
             let p = &n.fills[0];
-            let extent = p
-                .image
-                .as_deref()
-                .and_then(data_uri_bytes)
-                .and_then(|(_, b)| bitmap_extent(&b));
+            let extent = p.image.as_deref().and_then(|uri| images.image_extent(uri));
             let same_aspect = extent.is_some_and(|size| {
                 (n.width * size[1] - n.height * size[0]).abs()
                     <= 1e-10 * n.width.max(n.height) * size[0].max(size[1])
@@ -1761,16 +1787,30 @@ pub(super) fn export_prepared_layer(
                     }
                 }
             }
-            value["fileFormat"] = json!(setting.format);
+            let sketch_format = match setting.format.to_ascii_lowercase().as_str() {
+                "jpeg" => "jpg".to_string(),
+                "pdf-vector" => "pdf".to_string(),
+                other => other.to_string(),
+            };
+            value["fileFormat"] = json!(sketch_format);
             value["scale"] = json!(setting.scale);
             value["name"] = json!(setting.suffix);
             value
         })
         .collect();
+    let layer_options = node
+        .and_then(|n| sketch_binding(doc, n, "sketchExportLayerOptions"))
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v <= 2)
+        .unwrap_or(0);
+    let included_layer_ids: Vec<String> = node
+        .and_then(|n| sketch_binding(doc, n, "sketchExportIncludedLayerIds"))
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .unwrap_or_default();
     layer.insert(
         "exportOptions".into(),
         json!({
-            "_class": "exportOptions", "includedLayerIds": [], "layerOptions": 0,
+            "_class": "exportOptions", "includedLayerIds": included_layer_ids, "layerOptions": layer_options,
             "shouldTrim": node.is_some_and(|n| sketch_binding(doc, n, SKETCH_TRIM_EXPORT) == Some("true")),
             "exportFormats": export_formats
         }),
@@ -2602,35 +2642,88 @@ pub(super) fn export_prepared_layer(
                 layer.insert("presetItemType".into(), json!(0));
                 layer.insert("resizesContent".into(), json!(false));
                 // 21 号 P1-10: layout grid. Native dicts cover axis/count/
-                // gutter/margin; the kernel-only color/opacity ride userInfo
+                // gutter/margin across both legacy `layout_grid` and modern
+                // `layout_grids`; the kernel-only color/opacity ride userInfo
                 // (Sketch keeps grid appearance in app preferences).
+                let mut all_grids: Vec<&crate::scene::LayoutGrid> = Vec::new();
                 if let Some(grid) = &n.layout_grid {
-                    match grid.axis.as_str() {
-                        "uniform" => {
-                            let cell = grid.tracks(n.width).first().copied().unwrap_or(8.);
-                            layer.insert(
-                                "grid".into(),
-                                json!({"_class": "simpleGrid", "isEnabled": grid.visible,
-                                       "gridSize": cell, "thickGridTimes": 1}),
-                            );
-                        }
-                        axis => {
-                            let extent = if axis == "row" { n.height } else { n.width };
-                            let track = grid.tracks(extent).first().copied().unwrap_or(1.);
-                            layer.insert(
-                                "layout".into(),
-                                json!({"_class": "layoutGrid", "isEnabled": grid.visible,
-                                       "drawVertical": axis != "row",
-                                       "drawHorizontal": axis == "row",
-                                       "drawHorizontalLines": false,
-                                       "numberOfColumns": grid.count,
-                                       "columnWidth": track,
-                                       "gutterWidth": if axis == "row" { 0. } else { grid.gutter },
-                                       "gutterHeight": if axis == "row" { grid.gutter } else { 20. },
-                                       "guttersOutside": false,
-                                       "horizontalOffset": grid.margin}),
-                            );
-                        }
+                    all_grids.push(grid);
+                }
+                all_grids.extend(n.layout_grids.iter());
+                if !all_grids.is_empty() {
+                    if let Some(uniform) = all_grids
+                        .iter()
+                        .copied()
+                        .find(|g| g.axis == "uniform" && g.visible)
+                        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "uniform"))
+                    {
+                        let cell = if uniform.count == 0 {
+                            uniform.section_size.unwrap_or(8.)
+                        } else {
+                            uniform.section_size.unwrap_or_else(|| {
+                                uniform.tracks(n.width).first().copied().unwrap_or(8.)
+                            })
+                        };
+                        layer.insert(
+                            "grid".into(),
+                            json!({"_class": "simpleGrid", "isEnabled": uniform.visible,
+                                   "gridSize": cell, "thickGridTimes": 1}),
+                        );
+                    }
+                    let col_grid = all_grids
+                        .iter()
+                        .copied()
+                        .find(|g| g.axis == "column" && g.visible)
+                        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "column"));
+                    let row_grid = all_grids
+                        .iter()
+                        .copied()
+                        .find(|g| g.axis == "row" && g.visible)
+                        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "row"));
+                    if col_grid.is_some() || row_grid.is_some() {
+                        let primary = col_grid.or(row_grid).unwrap();
+                        let extent = if col_grid.is_some() {
+                            n.width
+                        } else {
+                            n.height
+                        };
+                        let count = if primary.count == 0 {
+                            primary.spans(extent).len().clamp(1, 64) as u32
+                        } else {
+                            primary.count
+                        };
+                        let track = primary
+                            .section_size
+                            .filter(|_| primary.alignment.as_deref() != Some("stretch"))
+                            .unwrap_or_else(|| {
+                                primary.tracks(extent).first().copied().unwrap_or(1.)
+                            });
+                        let (draw_vertical, draw_horizontal, is_enabled, gutter_width, gutter_height) =
+                            match (col_grid, row_grid) {
+                                (Some(col), Some(row)) => (
+                                    col.visible,
+                                    row.visible,
+                                    col.visible || row.visible,
+                                    col.gutter,
+                                    row.gutter,
+                                ),
+                                (Some(col), None) => (true, false, col.visible, col.gutter, 20.),
+                                (None, Some(row)) => (false, true, row.visible, 0., row.gutter),
+                                (None, None) => unreachable!(),
+                            };
+                        layer.insert(
+                            "layout".into(),
+                            json!({"_class": "layoutGrid", "isEnabled": is_enabled,
+                                   "drawVertical": draw_vertical,
+                                   "drawHorizontal": draw_horizontal,
+                                   "drawHorizontalLines": false,
+                                   "numberOfColumns": count,
+                                   "columnWidth": track,
+                                   "gutterWidth": gutter_width,
+                                   "gutterHeight": gutter_height,
+                                   "guttersOutside": false,
+                                   "horizontalOffset": primary.margin}),
+                        );
                     }
                     note_lossy(&mut lossy, "layout-grid-color-not-in-sketch-document");
                 }
@@ -3510,16 +3603,12 @@ pub(super) fn export_prepared_layer(
             "bitmap" => {
                 if let Some(paint) = bitmap_paint.and_then(|index| n.fills.get(index))
                     && let Some(uri) = paint.image.as_deref()
-                    && let Some((_, bytes)) = data_uri_bytes(uri)
+                    && let Some((member, _)) = images.image_reference(uri)?
                 {
-                    let name = sha1_hex(&bytes);
-                    if images.seen.insert(name.clone()) {
-                        images.entries.push((format!("images/{name}"), bytes));
-                    }
                     layer.insert(
                         "image".into(),
                         json!({"_class": "MSJSONFileReference",
-                                        "_ref_class": "MSImageData", "_ref": format!("images/{name}")}),
+                                        "_ref_class": "MSImageData", "_ref": member}),
                     );
                 }
             }
@@ -4328,6 +4417,7 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
         ));
     }
     let mut images = ExportedImages {
+        source_links: None,
         flow_homes: start_points::ids(doc),
         // Field diffs must not migrate an existing source archive.
         archive_version: 0,
@@ -4460,6 +4550,36 @@ pub(super) fn sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
+    validate_sketch_new_source_layer(node, !node.export_settings.is_empty())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub const SKETCH_EXPORT_PRESET_BINDINGS: [&str; 2] = ["sketchExportFormatFields", SKETCH_TRIM_EXPORT];
+
+/// A duplication can carry an existing export preset, including its retained
+/// native format fields. The baseline is the host's selected source graph.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_sketch_new_layer_in_source(
+    node: &Node,
+    baseline: &Document,
+    edited: &Document,
+) -> Result<()> {
+    let metadata = SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(edited, node, key));
+    let has_preset = !node.export_settings.is_empty() || metadata.iter().any(Option::is_some);
+    let unsupported_preset = has_preset && !baseline.nodes.values().any(|old| {
+        old.export_settings.len() == node.export_settings.len()
+            && old.export_settings.iter().zip(node.export_settings.iter()).all(|(old, new)| {
+                old.format == new.format
+                    && old.scale.to_bits() == new.scale.to_bits()
+                    && old.suffix == new.suffix
+            })
+            && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key)) == metadata
+    });
+    validate_sketch_new_source_layer(node, unsupported_preset)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_sketch_new_source_layer(node: &Node, unsupported_preset: bool) -> Result<()> {
     let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing)
         || (node.instance.is_some() && node.smoothing != 0.)
     {
@@ -4483,7 +4603,7 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
         Some("textPath")
     } else if node.path_offset != 0. {
         Some("pathOffset")
-    } else if !node.export_settings.is_empty() {
+    } else if unsupported_preset {
         Some("exportSettings")
     } else {
         None
@@ -5023,6 +5143,31 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>> {
 }
 
 pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
+    encode_sketch(doc, None)
+}
+
+/// Encode the editable page into Sketch layer objects. An admitted link keeps
+/// its original resource name. This returns layer objects only because the
+/// owning archive transaction supplies the referenced bitmap members.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> Result<Vec<Value>> {
+    let bytes = encode_sketch(doc, Some(links.clone()))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|error| Error::NotAZip(error.to_string()))?;
+    let header: Value = serde_json::from_reader(archive.by_name("document.json")
+        .map_err(|_| Error::MissingPart("document.json".into()))?)
+        .map_err(|error| Error::MalformedJson(error.to_string()))?;
+    let reference = header.pointer("/pages/0/_ref").and_then(Value::as_str)
+        .ok_or_else(|| Error::MissingPart("working page reference".into()))?;
+    let path = format!("{}.json", reference.trim_end_matches(".json"));
+    let page: Value = serde_json::from_reader(archive.by_name(&path)
+        .map_err(|_| Error::MissingPart("working page".into()))?)
+        .map_err(|error| Error::MalformedJson(error.to_string()))?;
+    page.get("layers").and_then(Value::as_array).cloned()
+        .ok_or_else(|| Error::MissingPart("working layers".into()))
+}
+
+fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
         return Err(Error::Unsupported(
             "Sketch export cannot preserve editable 3D effects".into(),
@@ -5109,6 +5254,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         160
     };
     let mut images = ExportedImages {
+        source_links,
         flow_homes: start_points::ids(doc),
         archive_version,
         font_weight_axes: BTreeMap::new(),

@@ -49,6 +49,7 @@ export default defineConfig(async ({ command }) => {
         output: {
           codeSplitting: {
             groups: [
+              { name: 'vite-preload', test: /vite\/preload-helper/ },
               { name: 'vendor-react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/ },
               { name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/ },
               { name: 'vendor-quickjs', test: /node_modules[\\/](?:quickjs-emscripten-core|@jitl[\\/]quickjs-wasmfile-release-sync|@jitl[\\/]quickjs-ffi-types)[\\/]/ },

@@ -3,6 +3,7 @@ import { decodeSketchImportCopy } from './sketch'
 import { importFileInWorker } from '../import-file-worker'
 import { FIG_WARNINGS_TRUNCATED } from '../import-warnings'
 import { admitDocumentSync } from '../document-admission'
+import { base64ToBytes } from '../shared/encoding'
 
 // Reserve enough framing space for both the external request and the trusted
 // renderer response. The input is data only: no paths, resource URLs or fetches.
@@ -52,8 +53,9 @@ export async function prepareWorkspaceFigImportCopy(params: Record<string, unkno
     const paddingAt = text.indexOf('=')
     if (text.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(text) || (paddingAt !== -1 && !['=', '=='].includes(text.slice(paddingAt))) || btoa(atob(text)) !== text)
       throw Error('Invalid archive base64')
-    const bytes = Uint8Array.from(atob(text), character => character.charCodeAt(0))
-    const report = await importFileInWorker(bytes.buffer, 'Imported FIG.fig', 'fig', signal)
+    const bytes = base64ToBytes(text)
+    const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer
+    const report = await importFileInWorker(buffer, 'Imported FIG.fig', 'fig', signal)
     signal.throwIfAborted()
     const encoder = new TextEncoder()
     if (!Array.isArray(report.warnings) || report.warnings.length > 128 ||

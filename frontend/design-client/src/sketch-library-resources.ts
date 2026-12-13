@@ -1,6 +1,9 @@
 import type { DesignSystem, LibraryPackage } from './design-system'
 import type { Typography } from './sketch-shared-style'
-import { paint, uid, type DesignNode } from './model'
+import { applySharedCorners, type SharedCorners } from './sketch-shared-corners'
+import { cloneValue } from './draft'
+import { equalValue } from './document-patch'
+import { paint, uid, type DesignDocument, type DesignNode } from './model'
 
 type Swatch = {do_objectID:string; name:string; value:unknown}
 type ForeignSwatch = {libraryID:string; remoteSwatchID:string; localSwatch:Swatch}
@@ -11,13 +14,14 @@ const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
  * while replacing its value from the original library definition. */
 export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) {
   const incoming=pkg.document.designSystem
-  const source=incoming?.sketchContainers
-  if (!source || !incoming) return
-  const target=system.sketchContainers ??= {}
+  if (!incoming) return
+  const source=incoming.sketchContainers
   const namespace=(id:string)=>pkg.id+'/'+id
-  const ids=source.sketchSwatchVariables as Record<string,string>|undefined
-  const raw=(source.sharedSwatches as {objects?:Swatch[]}|undefined)?.objects
+  const ensureTarget=()=>system.sketchContainers ??= {}
+  const ids=source?.sketchSwatchVariables as Record<string,string>|undefined
+  const raw=(source?.sharedSwatches as {objects?:Swatch[]}|undefined)?.objects
   if (ids && Array.isArray(raw)) {
+    const target=ensureTarget()
     const owned={...target.sketchSwatchVariables as Record<string,string>}
     const entries=[...(target.foreignSwatches ?? []) as ForeignSwatch[]]
     const existing=new Map<string,number>()
@@ -47,30 +51,43 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
     target.foreignSwatches=entries
     target.sketchSwatchVariables=owned
   }
-  // Only a native library's own shared definitions acquire its identity.
+  // Only a library's own shared definitions acquire its identity.
   // Already-foreign entries continue to belong to their original library.
-  const fidelity=source.sharedStyleFidelity as Record<string,{ nativeCornerSettings?:unknown }>|undefined
-  if (!fidelity) return
+  // Do not gate sketchInstalledStyles on sharedStyleFidelity: Futureox-authored
+  // libraries and .sketch files without fidelity metadata still own their styles.
+  const fidelity=source?.sharedStyleFidelity as Record<string,{ nativeCornerSettings?:unknown }>|undefined
   const foreign=new Set<string>()
-  for (const table of ['foreignTextStyles','foreignLayerStyles']) {
-    const records=source[table]
-    if(Array.isArray(records)) for(const row of records) foreign.add(row?.localSharedStyle?.do_objectID)
-  }
-  const styles={...target.sketchInstalledStyles as Record<string,string>}
-  const localFidelity={...target.sharedStyleFidelity as Record<string,Record<string,unknown>>}
-  for (const id of Object.keys(incoming.styles)) {
-    if(!uuid.test(id) || foreign.has(id) || !Object.hasOwn(fidelity,id)) continue
-    const key=namespace(id)
-    styles[key]=pkg.id
-    const corners=fidelity[id]?.nativeCornerSettings
-    if (corners !== undefined) localFidelity[key]={...localFidelity[key], nativeCornerSettings:structuredClone(corners)}
-    else if (localFidelity[key]) {
-      const { nativeCornerSettings:_, ...rest }=localFidelity[key]
-      localFidelity[key]=rest
+  if (source) {
+    for (const table of ['foreignTextStyles','foreignLayerStyles']) {
+      const records=source[table]
+      if(Array.isArray(records)) for(const row of records) foreign.add(row?.localSharedStyle?.do_objectID)
     }
   }
-  if(Object.keys(styles).length) target.sketchInstalledStyles=styles
-  if(Object.keys(localFidelity).length) target.sharedStyleFidelity=localFidelity
+  const existingStyles=system.sketchContainers?.sketchInstalledStyles as Record<string,string>|undefined
+  const existingFidelity=system.sketchContainers?.sharedStyleFidelity as Record<string,Record<string,unknown>>|undefined
+  const styles={...existingStyles}
+  const localFidelity={...existingFidelity}
+  let wroteStyle=false, wroteFidelity=false
+  for (const [id,style] of Object.entries(incoming.styles)) {
+    if (!id || id.includes('/') || foreign.has(id)) continue
+    if (style.kind!=='paint' && style.kind!=='text') continue
+    const key=namespace(id)
+    styles[key]=pkg.id
+    wroteStyle=true
+    if (fidelity && Object.hasOwn(fidelity,id)) {
+      const corners=fidelity[id]?.nativeCornerSettings
+      if (corners !== undefined) {
+        localFidelity[key]={...localFidelity[key], nativeCornerSettings:structuredClone(corners)}
+        wroteFidelity=true
+      } else if (localFidelity[key]) {
+        const { nativeCornerSettings:_, ...rest }=localFidelity[key]
+        localFidelity[key]=rest
+        wroteFidelity=true
+      }
+    }
+  }
+  if (wroteStyle && Object.keys(styles).length) ensureTarget().sketchInstalledStyles=styles
+  if (wroteFidelity && Object.keys(localFidelity).length) ensureTarget().sharedStyleFidelity=localFidelity
 }
 
 // Sketch stores the source size with the style, FD stores it on the layer.
@@ -113,4 +130,90 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
     if (lineHeightChanged && p.minimumLineHeight === p.maximumLineHeight && Math.abs(p.minimumLineHeight - previousHeight) < 1e-8)
       p.minimumLineHeight = p.maximumLineHeight = after.lineHeightPixels ?? 0
   }
+}
+
+function resolveInstanceOverrideTarget(doc: DesignDocument, owner: DesignNode, key: string): DesignNode | undefined {
+  if (key === '$root') return owner
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.instanceOrigin?.owner === owner.id && candidate.instanceOrigin.key === key) return candidate
+  }
+  const compId = owner.instance?.componentId
+  if (!compId) return undefined
+  const segments = key.split('/')
+  let currentComp: string | undefined = compId
+  for (let i = 0; i < segments.length; i++) {
+    const comp = currentComp ? doc.nodes[currentComp] : undefined
+    if (!comp) return undefined
+    const seg = segments[i]
+    const stack = [...comp.children]
+    let matched: DesignNode | undefined
+    while (stack.length) {
+      const id = stack.pop()!
+      const n = doc.nodes[id]
+      if (!n) continue
+      if ((n.componentKey || n.id) === seg) { matched = n; break }
+      if (!n.instance) for (const child of n.children) stack.push(child)
+    }
+    if (!matched) return undefined
+    if (i === segments.length - 1) return matched
+    const prefix = segments.slice(0, i + 1).join('/')
+    const swapped = owner.instance?.overrides[prefix]?.swapComponent
+    currentComp = typeof swapped === 'string' ? swapped : matched.instance?.componentId
+  }
+  return undefined
+}
+
+/** Sync inherited typography (including fill color and text runs) into an
+ * instance override record when its linked library text style updates. */
+export function syncInstanceOverrideTextStyle(doc: DesignDocument, owner: DesignNode, key: string, from: unknown, to: unknown) {
+  const ov = owner.instance?.overrides[key]
+  if (!ov || !from || !to) return
+  const base = resolveInstanceOverrideTarget(doc, owner, key)
+  if (base && base.kind !== 'text') return
+  const scratch = {
+    kind: 'text' as const,
+    fontSize: typeof ov.fontSize === 'number' ? ov.fontSize : base?.fontSize ?? 16,
+    fills: cloneValue((Array.isArray(ov.fills) ? ov.fills : base?.fills) ?? []),
+    textStyle: ov.textStyle && typeof ov.textStyle === 'object' ? cloneValue(ov.textStyle) : base?.textStyle ? cloneValue(base.textStyle) : undefined,
+    textRuns: Array.isArray(ov.textRuns) ? cloneValue(ov.textRuns) : base?.textRuns ? cloneValue(base.textRuns) : undefined,
+    styleRefs: ov.styleRefs ?? base?.styleRefs,
+    bindings: ov.bindings ?? base?.bindings,
+  } as DesignNode
+  const before = {
+    fontSize: scratch.fontSize,
+    fills: cloneValue(scratch.fills),
+    textStyle: cloneValue(scratch.textStyle),
+    textRuns: cloneValue(scratch.textRuns),
+  }
+  inheritSketchTypography(scratch, from, to)
+  if (scratch.fontSize !== before.fontSize) ov.fontSize = scratch.fontSize
+  if (!equalValue(scratch.fills, before.fills)) ov.fills = scratch.fills
+  if (!equalValue(scratch.textStyle, before.textStyle) && scratch.textStyle) ov.textStyle = scratch.textStyle
+  if (!equalValue(scratch.textRuns, before.textRuns) && scratch.textRuns) ov.textRuns = scratch.textRuns
+}
+
+/** Sync shared corners into an instance override record when its linked
+ * library layer style updates. */
+export function syncInstanceOverrideSharedCorners(doc: DesignDocument, owner: DesignNode, key: string, corners?: SharedCorners) {
+  if (!corners?.enabled) return
+  const ov = owner.instance?.overrides[key]
+  if (!ov) return
+  const base = resolveInstanceOverrideTarget(doc, owner, key)
+  if (!base || !['rectangle', 'frame'].includes(base.kind)) return
+  const scratch = {
+    kind: base.kind,
+    radii: [...((Array.isArray(ov.radii) ? ov.radii : base.radii) as DesignNode['radii'])],
+    smoothing: typeof ov.smoothing === 'number' ? ov.smoothing : base.smoothing,
+    autoCorners: ov.autoCorners === null ? undefined : (ov.autoCorners ?? base.autoCorners),
+    cornerStyle: ov.cornerStyle === null ? undefined : (ov.cornerStyle ?? base.cornerStyle),
+    cornerStyles: ov.cornerStyles === null ? undefined : (ov.cornerStyles ?? base.cornerStyles),
+  } as DesignNode
+  applySharedCorners(scratch, corners)
+  ov.radii = [...scratch.radii]
+  ov.smoothing = scratch.smoothing
+  if (scratch.autoCorners) ov.autoCorners = true
+  else if (ov.autoCorners !== undefined || base.autoCorners) (ov as Record<string, unknown>).autoCorners = null
+  if (scratch.cornerStyle) ov.cornerStyle = scratch.cornerStyle
+  else if (ov.cornerStyle !== undefined || base.cornerStyle) (ov as Record<string, unknown>).cornerStyle = null
+  if (ov.cornerStyles !== undefined || base.cornerStyles) (ov as Record<string, unknown>).cornerStyles = null
 }

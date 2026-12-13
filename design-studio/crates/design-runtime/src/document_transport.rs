@@ -1,6 +1,11 @@
 //! Private desktop multipart framing. Aggregate admission is independent of the
 //! fixed per-frame limit; assembly owns one resource-bounded request at a time.
+#[cfg(test)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futureox_design_native_accel::{
+    base64_encode, canonical_base64_decode_slice,
+};
+#[cfg(test)]
 use futureox_design_native_accel::canonical_base64_decoded_len;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -77,7 +82,16 @@ impl Assembler {
         {
             return Err(invalid());
         }
-        let decoded_len = canonical_base64_decoded_len(c.data.as_bytes()).ok_or_else(invalid)?;
+        let b64 = c.data.as_bytes();
+        if b64.len() < 4 || b64.len() % 4 != 0 {
+            return Err(invalid());
+        }
+        let pad = if b64[b64.len() - 1] == b'=' {
+            if b64[b64.len() - 2] == b'=' { 2 } else { 1 }
+        } else {
+            0
+        };
+        let decoded_len = (b64.len() / 4) * 3 - pad;
         if decoded_len == 0 || decoded_len > CHUNK_BYTES {
             return Err(invalid());
         }
@@ -93,20 +107,25 @@ impl Assembler {
             || c.offset != assembled.len()
             || decoded_len > total.saturating_sub(assembled.len())
         {
+            if assembled.is_empty() {
+                self.active = None;
+            }
             return Err(invalid());
         }
         // Reserve only arriving, admitted bytes. A claimed total alone does not
-        // allocate memory; allocation failure leaves the old durable head intact.
-        let max_estimate = (c.data.len() / 4) * 3;
+        // allocate memory; allocation or decode failure leaves the old durable head intact.
         let old_len = assembled.len();
         assembled
-            .try_reserve(max_estimate)
+            .try_reserve(decoded_len)
             .map_err(|_| io::Error::other("Document transfer allocation failed"))?;
-        assembled.resize(old_len + max_estimate, 0);
-        let written = match STANDARD.decode_slice(c.data.as_bytes(), &mut assembled[old_len..]) {
-            Ok(n) if n == decoded_len => n,
+        assembled.resize(old_len + decoded_len, 0);
+        let written = match canonical_base64_decode_slice(b64, &mut assembled[old_len..]) {
+            Some(n) if n == decoded_len => n,
             _ => {
                 assembled.truncate(old_len);
+                if old_len == 0 {
+                    self.active = None;
+                }
                 return Err(invalid());
             }
         };
@@ -128,7 +147,7 @@ pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
             id: id.into(),
             total: bytes.len(),
             offset,
-            data: STANDARD.encode(&bytes[offset..end]),
+            data: base64_encode(&bytes[offset..end]),
         },
     })?;
     frame.push(b'\n');

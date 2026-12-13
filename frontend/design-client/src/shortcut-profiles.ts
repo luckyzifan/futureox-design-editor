@@ -195,18 +195,17 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'toggle-layout-guides', combo: 'Ctrl+L' },
       { command: 'toggle-overview', combo: 'Ctrl+M', physicalCode: 'KeyM' },
       { command: 'toggle-rulers', combo: 'Ctrl+R', physicalCode: 'KeyR' },
-      { command: 'text-align-left', combo: 'Mod+Shift+{', physicalCode: 'BracketLeft' },
-      { command: 'text-align-center', combo: 'Mod+Shift+|', physicalCode: 'Backslash' },
-      { command: 'text-align-right', combo: 'Mod+Shift+}', physicalCode: 'BracketRight' },
+      // Sketch labels the text alignment chords without a Shift glyph even
+      // though US layouts need Shift to type {, | and }.
+      { command: 'text-align-left', combo: 'Mod+{', physicalCode: 'BracketLeft' },
+      { command: 'text-align-center', combo: 'Mod+|', physicalCode: 'Backslash' },
+      { command: 'text-align-right', combo: 'Mod+}', physicalCode: 'BracketRight' },
       { command: 'text-change-typeface', combo: 'Mod+T', physicalCode: 'KeyT' },
       { command: 'increase-font-size', combo: 'Mod+Alt+=', physicalCode: 'Equal', repeat: true },
       { command: 'increase-font-size', combo: 'Mod+Alt++', physicalCode: 'Equal', repeat: true },
       { command: 'decrease-font-size', combo: 'Mod+Alt+-', physicalCode: 'Minus', repeat: true },
       { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
       { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
-      { command: 'text-align-left', combo: 'Mod+{' },
-      { command: 'text-align-center', combo: 'Mod+|' },
-      { command: 'text-align-right', combo: 'Mod+}' },
     )
     if (platform === 'mac') bindings.push(
       { command: 'toggle-rotation-origin', combo: 'Ctrl+Mod+R', physicalCode: 'KeyR' },

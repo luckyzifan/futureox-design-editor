@@ -1,11 +1,15 @@
-//! Hardware SIMD byte scanners (C11 NEON/SSE2), in-process macOS CoreText
-//! C ABI glyph outline bridge, macOS libcompression LZ4 blocks, and audited
-//! read-only file mapping. All `unsafe` FFI boundaries are confined to
-//! this crate and verified against pure-Rust scalar reference implementations.
+//! Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM `simd128`),
+//! in-process macOS CoreText C ABI & Windows DirectWrite C++17 COM glyph
+//! outline bridges, macOS libcompression LZ4 blocks, and audited read-only
+//! file mapping. All `unsafe` FFI boundaries are confined to this crate and
+//! verified against pure-Rust scalar reference implementations.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+const B64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 /// Scalar reference scanner for plain unescaped JSON ASCII bytes (`0x20..0x80`
-/// excluding `"` and `\`). Used on `wasm32` and as the differential oracle in tests.
+/// excluding `"` and `\`). Used on `wasm32` without `simd128` and as the differential oracle in tests.
 #[inline]
 pub fn scalar_json_plain_ascii_prefix(bytes: &[u8]) -> usize {
     bytes
@@ -50,17 +54,132 @@ pub fn scalar_canonical_base64_decoded_len(bytes: &[u8]) -> Option<usize> {
     Some((len / 4) * 3 - pad)
 }
 
+/// Scalar reference canonical Base64 decoder into `dst`.
+pub fn scalar_canonical_base64_decode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+    let len = src.len();
+    if len < 4 || len % 4 != 0 {
+        return None;
+    }
+    let pad = if src[len - 1] == b'=' {
+        if src[len - 2] == b'=' { 2 } else { 1 }
+    } else {
+        0
+    };
+    let expected = (len / 4) * 3 - pad;
+    if dst.len() < expected {
+        return None;
+    }
+    let full_end = if pad > 0 { len - 4 } else { len };
+    let mut i = 0;
+    let mut out = 0;
+    while i < full_end {
+        let s0 = u32::from(scalar_base64_sextet(src[i])?);
+        let s1 = u32::from(scalar_base64_sextet(src[i + 1])?);
+        let s2 = u32::from(scalar_base64_sextet(src[i + 2])?);
+        let s3 = u32::from(scalar_base64_sextet(src[i + 3])?);
+        let acc = (s0 << 18) | (s1 << 12) | (s2 << 6) | s3;
+        dst[out] = (acc >> 16) as u8;
+        dst[out + 1] = (acc >> 8) as u8;
+        dst[out + 2] = acc as u8;
+        i += 4;
+        out += 3;
+    }
+    if pad == 1 {
+        let s0 = u32::from(scalar_base64_sextet(src[i])?);
+        let s1 = u32::from(scalar_base64_sextet(src[i + 1])?);
+        let s2 = u32::from(scalar_base64_sextet(src[i + 2])?);
+        if (s2 & 0b11) != 0 {
+            return None;
+        }
+        let acc = (s0 << 18) | (s1 << 12) | (s2 << 6);
+        dst[out] = (acc >> 16) as u8;
+        dst[out + 1] = (acc >> 8) as u8;
+        out += 2;
+    } else if pad == 2 {
+        let s0 = u32::from(scalar_base64_sextet(src[i])?);
+        let s1 = u32::from(scalar_base64_sextet(src[i + 1])?);
+        if (s1 & 0b1111) != 0 {
+            return None;
+        }
+        let acc = (s0 << 18) | (s1 << 12);
+        dst[out] = (acc >> 16) as u8;
+        out += 1;
+    }
+    Some(out)
+}
+
+/// Exact encoded byte length of `input_len` raw bytes in standard padded Base64.
+#[inline]
+pub const fn base64_encoded_len(input_len: usize) -> Option<usize> {
+    match input_len.checked_add(2) {
+        Some(n) => (n / 3).checked_mul(4),
+        None => None,
+    }
+}
+
+/// Scalar reference standard padded Base64 encoder into `dst`.
+pub fn scalar_base64_encode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+    let needed = base64_encoded_len(src.len())?;
+    if dst.len() < needed {
+        return None;
+    }
+    let mut i = 0;
+    let mut out = 0;
+    while i + 3 <= src.len() {
+        let acc = (u32::from(src[i]) << 16) | (u32::from(src[i + 1]) << 8) | u32::from(src[i + 2]);
+        dst[out] = B64_ALPHABET[((acc >> 18) & 0x3F) as usize];
+        dst[out + 1] = B64_ALPHABET[((acc >> 12) & 0x3F) as usize];
+        dst[out + 2] = B64_ALPHABET[((acc >> 6) & 0x3F) as usize];
+        dst[out + 3] = B64_ALPHABET[(acc & 0x3F) as usize];
+        i += 3;
+        out += 4;
+    }
+    let rem = src.len() - i;
+    if rem == 1 {
+        let b0 = usize::from(src[i]);
+        dst[out] = B64_ALPHABET[b0 >> 2];
+        dst[out + 1] = B64_ALPHABET[(b0 & 0x03) << 4];
+        dst[out + 2] = b'=';
+        dst[out + 3] = b'=';
+        out += 4;
+    } else if rem == 2 {
+        let b0 = usize::from(src[i]);
+        let b1 = usize::from(src[i + 1]);
+        dst[out] = B64_ALPHABET[b0 >> 2];
+        dst[out + 1] = B64_ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)];
+        dst[out + 2] = B64_ALPHABET[(b1 & 0x0F) << 2];
+        dst[out + 3] = b'=';
+        out += 4;
+    }
+    Some(out)
+}
+
+/// Scalar reference RGBA8 all-opaque detector (`rgba.len() % 4 == 0` and every alpha == `0xFF`).
+#[inline]
+pub fn scalar_rgba8_is_fully_opaque(rgba: &[u8]) -> bool {
+    rgba.len() % 4 == 0 && rgba.chunks_exact(4).all(|px| px[3] == 0xFF)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn futureox_simd_json_plain_ascii_prefix(buf: *const u8, len: usize) -> usize;
     fn futureox_simd_base64_decoded_len(buf: *const u8, len: usize) -> i64;
+    fn futureox_simd_base64_decode(
+        src: *const u8,
+        src_len: usize,
+        dst: *mut u8,
+        dst_cap: usize,
+    ) -> i64;
+    fn futureox_simd_base64_encode(src: *const u8, src_len: usize, dst: *mut u8) -> usize;
+    fn futureox_simd_rgba8_is_fully_opaque(rgba: *const u8, byte_len: usize) -> i32;
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm_simd {
     use core::arch::wasm32::{
-        u8x16_bitmask, u8x16_eq, u8x16_ge, u8x16_le, u8x16_lt, u8x16_splat, v128_and, v128_any_true,
-        v128_load, v128_or,
+        u8x16, u8x16_add, u8x16_bitmask, u8x16_eq, u8x16_ge, u8x16_le, u8x16_lt, u8x16_splat,
+        u8x16_sub_sat, u8x16_swizzle, u32x4_all_true, u32x4_eq, u32x4_splat, v128_and,
+        v128_any_true, v128_load, v128_or, v128_store,
     };
 
     #[inline]
@@ -131,6 +250,153 @@ mod wasm_simd {
         }
         Some((len / 4) * 3 - pad)
     }
+
+    #[inline]
+    pub fn canonical_base64_decode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+        let len = src.len();
+        if len < 4 || len % 4 != 0 {
+            return None;
+        }
+        let pad = if src[len - 1] == b'=' {
+            if src[len - 2] == b'=' { 2 } else { 1 }
+        } else {
+            0
+        };
+        let expected = (len / 4) * 3 - pad;
+        if dst.len() < expected {
+            return None;
+        }
+        let full_end = if pad > 0 { len - 4 } else { len };
+        let mut i = 0;
+        let mut out = 0;
+        let c_upper_a = u8x16_splat(b'A');
+        let c_upper_z = u8x16_splat(b'Z');
+        let c_lower_a = u8x16_splat(b'a');
+        let c_lower_z = u8x16_splat(b'z');
+        let c_digit_0 = u8x16_splat(b'0');
+        let c_digit_9 = u8x16_splat(b'9');
+        let c_plus = u8x16_splat(b'+');
+        let c_slash = u8x16_splat(b'/');
+        let off_up = u8x16_splat(191); // 256 - 65
+        let off_lo = u8x16_splat(185); // 256 - 71
+        let off_di = u8x16_splat(4);
+        let off_pl = u8x16_splat(19);
+        let off_sl = u8x16_splat(16);
+        let mut s = [0_u8; 16];
+        while i + 16 <= full_end {
+            // SAFETY: `i + 16 <= full_end <= len` guarantees 16 readable bytes.
+            let v = unsafe { v128_load(src.as_ptr().add(i).cast()) };
+            let m_up = v128_and(u8x16_ge(v, c_upper_a), u8x16_le(v, c_upper_z));
+            let m_lo = v128_and(u8x16_ge(v, c_lower_a), u8x16_le(v, c_lower_z));
+            let m_di = v128_and(u8x16_ge(v, c_digit_0), u8x16_le(v, c_digit_9));
+            let m_pl = u8x16_eq(v, c_plus);
+            let m_sl = u8x16_eq(v, c_slash);
+            let ok = v128_or(v128_or(m_up, m_lo), v128_or(m_di, v128_or(m_pl, m_sl)));
+            if u8x16_bitmask(ok) != 0xFFFF {
+                return None;
+            }
+            let delta = v128_or(
+                v128_or(v128_and(m_up, off_up), v128_and(m_lo, off_lo)),
+                v128_or(
+                    v128_and(m_di, off_di),
+                    v128_or(v128_and(m_pl, off_pl), v128_and(m_sl, off_sl)),
+                ),
+            );
+            // SAFETY: `s` is a 16-byte stack array.
+            unsafe { v128_store(s.as_mut_ptr().cast(), u8x16_add(v, delta)) };
+            for q in (0..16).step_by(4) {
+                let acc = (u32::from(s[q]) << 18)
+                    | (u32::from(s[q + 1]) << 12)
+                    | (u32::from(s[q + 2]) << 6)
+                    | u32::from(s[q + 3]);
+                dst[out] = (acc >> 16) as u8;
+                dst[out + 1] = (acc >> 8) as u8;
+                dst[out + 2] = acc as u8;
+                out += 3;
+            }
+            i += 16;
+        }
+        if i < len {
+            let tail = super::scalar_canonical_base64_decode_slice(&src[i..], &mut dst[out..])?;
+            out += tail;
+        }
+        Some(out)
+    }
+
+    #[inline]
+    pub fn base64_encode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+        let needed = super::base64_encoded_len(src.len())?;
+        if dst.len() < needed {
+            return None;
+        }
+        let mut i = 0;
+        let mut out = 0;
+        let lut_offset = u8x16(
+            71,
+            252,
+            252,
+            252,
+            252,
+            252,
+            252,
+            252,
+            252,
+            252,
+            252,
+            237,
+            240,
+            65,
+            0,
+            0,
+        );
+        let c_51 = u8x16_splat(51);
+        let c_26 = u8x16_splat(26);
+        let c_13 = u8x16_splat(13);
+        let mut sextets = [0_u8; 16];
+        while i + 12 <= src.len() {
+            for (k, q) in [(0, 0), (3, 4), (6, 8), (9, 12)] {
+                let b0 = src[i + k];
+                let b1 = src[i + k + 1];
+                let b2 = src[i + k + 2];
+                sextets[q] = b0 >> 2;
+                sextets[q + 1] = ((b0 & 0x03) << 4) | (b1 >> 4);
+                sextets[q + 2] = ((b1 & 0x0F) << 2) | (b2 >> 6);
+                sextets[q + 3] = b2 & 0x3F;
+            }
+            // SAFETY: `sextets` is 16 bytes and `out + 16 <= needed <= dst.len()`.
+            unsafe {
+                let s = v128_load(sextets.as_ptr().cast());
+                let idx = u8x16_add(u8x16_sub_sat(s, c_51), v128_and(u8x16_lt(s, c_26), c_13));
+                let ascii = u8x16_add(s, u8x16_swizzle(lut_offset, idx));
+                v128_store(dst.as_mut_ptr().add(out).cast(), ascii);
+            }
+            i += 12;
+            out += 16;
+        }
+        if i < src.len() {
+            out += super::scalar_base64_encode_slice(&src[i..], &mut dst[out..])?;
+        }
+        Some(out)
+    }
+
+    #[inline]
+    pub fn rgba8_is_fully_opaque(rgba: &[u8]) -> bool {
+        if rgba.len() % 4 != 0 {
+            return false;
+        }
+        let mut i = 0;
+        // WASM is strictly little-endian, so RGBA `[R, G, B, A]` places `A` in `0xFF00_0000`.
+        let alpha_mask = u32x4_splat(0xFF00_0000);
+        while i + 16 <= rgba.len() {
+            // SAFETY: `i + 16 <= rgba.len()`.
+            let v = unsafe { v128_load(rgba.as_ptr().add(i).cast()) };
+            if !u32x4_all_true(u32x4_eq(v128_and(v, alpha_mask), alpha_mask)) {
+                return false;
+            }
+            i += 16;
+        }
+        super::scalar_rgba8_is_fully_opaque(&rgba[i..])
+    }
 }
 
 /// Returns the length of the leading plain JSON ASCII run (`0x20..0x80` without
@@ -175,6 +441,107 @@ pub fn canonical_base64_decoded_len(bytes: &[u8]) -> Option<usize> {
         }
     }
     scalar_canonical_base64_decoded_len(bytes)
+}
+
+/// Single-pass SIMD canonical padded Base64 decoder into `dst`.
+/// Rejects invalid characters, non-canonical trailing pad bits, and short destination slices.
+#[inline]
+pub fn canonical_base64_decode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if src.len() >= 16 {
+            // SAFETY: `src` is valid for `src.len()` reads and `dst` for `dst.len()` writes.
+            let written = unsafe {
+                futureox_simd_base64_decode(src.as_ptr(), src.len(), dst.as_mut_ptr(), dst.len())
+            };
+            return usize::try_from(written).ok();
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if src.len() >= 16 {
+            return wasm_simd::canonical_base64_decode_slice(src, dst);
+        }
+    }
+    scalar_canonical_base64_decode_slice(src, dst)
+}
+
+/// Allocates and decodes canonical padded Base64 in a single SIMD pass.
+pub fn canonical_base64_decode(src: &[u8]) -> Option<Vec<u8>> {
+    let len = src.len();
+    if len < 4 || len % 4 != 0 {
+        return None;
+    }
+    let pad = if src[len - 1] == b'=' {
+        if src[len - 2] == b'=' { 2 } else { 1 }
+    } else {
+        0
+    };
+    let expected = (len / 4) * 3 - pad;
+    let mut out = vec![0_u8; expected];
+    let written = canonical_base64_decode_slice(src, &mut out)?;
+    debug_assert_eq!(written, expected);
+    out.truncate(written);
+    Some(out)
+}
+
+/// SIMD standard padded Base64 encoder into `dst`.
+#[inline]
+pub fn base64_encode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+    let needed = base64_encoded_len(src.len())?;
+    if dst.len() < needed {
+        return None;
+    }
+    if src.is_empty() {
+        return Some(0);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if src.len() >= 24 {
+            // SAFETY: `src` has `src.len()` readable bytes and `dst` has at least `needed` writable bytes.
+            let written =
+                unsafe { futureox_simd_base64_encode(src.as_ptr(), src.len(), dst.as_mut_ptr()) };
+            debug_assert_eq!(written, needed);
+            return Some(written);
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if src.len() >= 12 {
+            return wasm_simd::base64_encode_slice(src, dst);
+        }
+    }
+    scalar_base64_encode_slice(src, dst)
+}
+
+/// Allocates and encodes `src` as standard padded Base64 using hardware SIMD.
+pub fn base64_encode(src: &[u8]) -> String {
+    let needed = base64_encoded_len(src.len()).expect("Base64 encoded length overflow");
+    let mut out = vec![0_u8; needed];
+    let written = base64_encode_slice(src, &mut out).expect("exact preallocated Base64 buffer");
+    out.truncate(written);
+    // All 64 Base64 alphabet bytes and '=' are 7-bit ASCII, validated here without unsafe.
+    String::from_utf8(out).expect("Base64 alphabet is valid UTF-8")
+}
+
+/// Returns `true` iff `rgba.len() % 4 == 0` and every pixel's alpha channel is `0xFF`.
+/// Accelerated by 64-byte NEON `vld4q_u8`, 32-byte AVX2, 16-byte SSE2, and WASM `simd128`.
+#[inline]
+pub fn rgba8_is_fully_opaque(rgba: &[u8]) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if rgba.len() >= 16 {
+            // SAFETY: `rgba` is valid for `rgba.len()` reads.
+            return unsafe { futureox_simd_rgba8_is_fully_opaque(rgba.as_ptr(), rgba.len()) != 0 };
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if rgba.len() >= 16 {
+            return wasm_simd::rgba8_is_fully_opaque(rgba);
+        }
+    }
+    scalar_rgba8_is_fully_opaque(rgba)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -264,7 +631,7 @@ pub fn macos_lz4raw_compress(bytes: &[u8], destination: &mut [u8]) -> Option<usi
     (size > 0 && size < destination.len()).then_some(size)
 }
 
-/// Normalized CoreText glyph outline segment in font design units.
+/// Normalized glyph outline segment in Y-up font design units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OutlineSegment {
     Move(f32, f32),
@@ -274,52 +641,25 @@ pub enum OutlineSegment {
     Close,
 }
 
-#[cfg(target_os = "macos")]
-mod macos_coretext {
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod outline_abi {
     use super::OutlineSegment;
     use std::cell::RefCell;
-    use std::ffi::{CString, c_char};
 
-    const MAX_CMDS: usize = 4096;
+    pub const MAX_CMDS: usize = 4096;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    struct RawOutlineCmd {
-        opcode: u8,
-        _pad: [u8; 3],
-        coords: [f32; 6],
+    pub struct RawOutlineCmd {
+        pub opcode: u8,
+        pub _pad: [u8; 3],
+        pub coords: [f32; 6],
     }
 
     // Reuse one per-thread 114 KiB scratch buffer instead of heap-allocating
     // and zeroing 4,096 commands on every glyph outline lookup.
     thread_local! {
         static OUTLINE_SCRATCH: RefCell<Vec<RawOutlineCmd>> = const { RefCell::new(Vec::new()) };
-    }
-
-    unsafe extern "C" {
-        fn futureox_macos_pingfang_available() -> i32;
-        fn futureox_macos_pingfang_outline(
-            display: i32,
-            glyph: u16,
-            expected_units: i32,
-            out_cmds: *mut RawOutlineCmd,
-            capacity: usize,
-            out_advance: *mut f64,
-        ) -> i32;
-        fn futureox_macos_system_font_outline(
-            postscript: *const c_char,
-            optical_size: f64,
-            glyph: u16,
-            expected_units: i32,
-            out_cmds: *mut RawOutlineCmd,
-            capacity: usize,
-            out_advance: *mut f64,
-        ) -> i32;
-    }
-
-    pub fn available() -> bool {
-        // SAFETY: Thread-safe `pthread_once` CoreText probe with no pointer arguments.
-        unsafe { futureox_macos_pingfang_available() != 0 }
     }
 
     fn decode_raw_outline(
@@ -353,7 +693,7 @@ mod macos_coretext {
         Some((segments, advance))
     }
 
-    fn with_scratch(
+    pub fn with_scratch(
         fill: impl FnOnce(*mut RawOutlineCmd, usize, &mut f64) -> i32,
     ) -> Option<(Vec<OutlineSegment>, f64)> {
         OUTLINE_SCRATCH.with(|cell| {
@@ -365,6 +705,39 @@ mod macos_coretext {
             let count = fill(raw.as_mut_ptr(), MAX_CMDS, &mut advance);
             decode_raw_outline(&raw, count, advance)
         })
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_coretext {
+    use super::OutlineSegment;
+    use super::outline_abi::{RawOutlineCmd, with_scratch};
+    use std::ffi::{CString, c_char};
+
+    unsafe extern "C" {
+        fn futureox_macos_pingfang_available() -> i32;
+        fn futureox_macos_pingfang_outline(
+            display: i32,
+            glyph: u16,
+            expected_units: i32,
+            out_cmds: *mut RawOutlineCmd,
+            capacity: usize,
+            out_advance: *mut f64,
+        ) -> i32;
+        fn futureox_macos_system_font_outline(
+            postscript: *const c_char,
+            optical_size: f64,
+            glyph: u16,
+            expected_units: i32,
+            out_cmds: *mut RawOutlineCmd,
+            capacity: usize,
+            out_advance: *mut f64,
+        ) -> i32;
+    }
+
+    pub fn available() -> bool {
+        // SAFETY: Thread-safe `pthread_once` CoreText probe with no pointer arguments.
+        unsafe { futureox_macos_pingfang_available() != 0 }
     }
 
     pub fn outline(
@@ -405,6 +778,61 @@ mod macos_coretext {
             // SAFETY: `c_name` is a NUL-terminated UTF-8 string, `ptr` has `cap` elements, and `advance` is valid.
             unsafe {
                 futureox_macos_system_font_outline(
+                    c_name.as_ptr(),
+                    optical_size,
+                    glyph,
+                    expected_units,
+                    ptr,
+                    cap,
+                    advance,
+                )
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_dwrite {
+    use super::OutlineSegment;
+    use super::outline_abi::{RawOutlineCmd, with_scratch};
+    use std::ffi::{CString, c_char};
+
+    unsafe extern "C" {
+        fn futureox_windows_dwrite_available() -> i32;
+        fn futureox_windows_system_font_outline(
+            name_utf8: *const c_char,
+            optical_size: f64,
+            glyph: u16,
+            expected_units: i32,
+            out_cmds: *mut RawOutlineCmd,
+            capacity: usize,
+            out_advance: *mut f64,
+        ) -> i32;
+    }
+
+    pub fn available() -> bool {
+        // SAFETY: Thread-safe `InitOnceExecuteOnce` DirectWrite probe with no pointer arguments.
+        unsafe { futureox_windows_dwrite_available() != 0 }
+    }
+
+    pub fn system_font_outline(
+        name: &str,
+        optical_size: f64,
+        glyph: u16,
+        expected_units: i32,
+    ) -> Option<(Vec<OutlineSegment>, f64)> {
+        if name.is_empty()
+            || name.len() >= 128
+            || !optical_size.is_finite()
+            || !(0.5..4096.0).contains(&optical_size)
+        {
+            return None;
+        }
+        let c_name = CString::new(name).ok()?;
+        with_scratch(|ptr, cap, advance| {
+            // SAFETY: `c_name` is a valid NUL-terminated UTF-8 string, `ptr` has `cap` writable items, and `advance` is valid.
+            unsafe {
+                futureox_windows_system_font_outline(
                     c_name.as_ptr(),
                     optical_size,
                     glyph,
@@ -464,6 +892,60 @@ pub fn macos_system_font_outline(
     _expected_units: i32,
 ) -> Option<(Vec<OutlineSegment>, f64)> {
     None
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_dwrite_available() -> bool {
+    windows_dwrite::available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn windows_dwrite_available() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_system_font_outline(
+    name: &str,
+    optical_size: f64,
+    glyph: u16,
+    expected_units: i32,
+) -> Option<(Vec<OutlineSegment>, f64)> {
+    windows_dwrite::system_font_outline(name, optical_size, glyph, expected_units)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn windows_system_font_outline(
+    _name: &str,
+    _optical_size: f64,
+    _glyph: u16,
+    _expected_units: i32,
+) -> Option<(Vec<OutlineSegment>, f64)> {
+    None
+}
+
+/// Cross-platform in-process native system font glyph outline lookup:
+/// CoreText on macOS, DirectWrite on Windows, and `None` on Linux/WASM
+/// (where local SFNT files are unguarded on disk or supplied as font resources).
+pub fn native_system_font_outline(
+    name: &str,
+    optical_size: f64,
+    glyph: u16,
+    expected_units: i32,
+) -> Option<(Vec<OutlineSegment>, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_system_font_outline(name, optical_size, glyph, expected_units)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_system_font_outline(name, optical_size, glyph, expected_units)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (name, optical_size, glyph, expected_units);
+        None
+    }
 }
 
 #[cfg(test)]
@@ -532,6 +1014,80 @@ mod tests {
                 scalar_canonical_base64_decoded_len(case)
             );
             assert_eq!(canonical_base64_decoded_len(case), None);
+            assert_eq!(canonical_base64_decode(case), None);
+        }
+    }
+
+    #[test]
+    fn simd_base64_encode_decode_roundtrip_matches_scalar_oracle_across_lengths_and_alignments() {
+        let mut raw_arena = vec![0_u8; 512];
+        for (idx, b) in raw_arena.iter_mut().enumerate() {
+            *b = ((idx * 131 + 17) & 0xFF) as u8;
+        }
+        for align in 0..8 {
+            for len in 0..=260 {
+                let input = &raw_arena[align..align + len];
+                let encoded = base64_encode(input);
+                let mut scalar_enc = vec![0_u8; base64_encoded_len(len).unwrap()];
+                let n = scalar_base64_encode_slice(input, &mut scalar_enc).unwrap();
+                assert_eq!(
+                    encoded.as_bytes(),
+                    &scalar_enc[..n],
+                    "encode mismatch at align={align}, len={len}"
+                );
+                if len == 0 {
+                    assert!(encoded.is_empty());
+                    assert_eq!(canonical_base64_decode(encoded.as_bytes()), None);
+                } else {
+                    let decoded = canonical_base64_decode(encoded.as_bytes())
+                        .expect("canonical encoded Base64 must decode");
+                    assert_eq!(
+                        decoded.as_slice(),
+                        input,
+                        "decode mismatch at align={align}, len={len}"
+                    );
+                }
+            }
+        }
+        // Exhaustively verify all 256 byte values inside a 64+ byte NEON/AVX2 Base64 block.
+        let mut block = vec![b'A'; 128];
+        let mut out_simd = vec![0_u8; 96];
+        let mut out_scalar = vec![0_u8; 96];
+        for pos in [0, 1, 2, 3, 15, 16, 31, 32, 47, 63, 64, 95, 124, 125, 126, 127] {
+            for byte in 0_u8..=255 {
+                block.fill(b'Q');
+                block[pos] = byte;
+                let r_simd = canonical_base64_decode_slice(&block, &mut out_simd);
+                let r_scalar = scalar_canonical_base64_decode_slice(&block, &mut out_scalar);
+                assert_eq!(r_simd, r_scalar, "pos={pos}, byte={byte:#04x}");
+                if let Some(written) = r_simd {
+                    assert_eq!(&out_simd[..written], &out_scalar[..written]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simd_rgba8_is_fully_opaque_matches_scalar_across_lengths_and_alpha_positions() {
+        assert!(rgba8_is_fully_opaque(&[]));
+        assert!(!rgba8_is_fully_opaque(&[0xFF, 0xFF, 0xFF]));
+        let mut buf = vec![0xFF_u8; 320];
+        for i in (0..buf.len()).step_by(4) {
+            buf[i] = (i & 0xFF) as u8;
+            buf[i + 1] = ((i * 3) & 0xFF) as u8;
+            buf[i + 2] = ((i * 7) & 0xFF) as u8;
+            buf[i + 3] = 0xFF;
+        }
+        for pixels in 0..=72 {
+            let slice = &buf[..pixels * 4];
+            assert!(rgba8_is_fully_opaque(slice));
+            assert_eq!(rgba8_is_fully_opaque(slice), scalar_rgba8_is_fully_opaque(slice));
+        }
+        for pixel_idx in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 63, 64, 71] {
+            let mut copy = buf[..72 * 4].to_vec();
+            copy[pixel_idx * 4 + 3] = 0xFE;
+            assert!(!rgba8_is_fully_opaque(&copy), "missed non-opaque pixel at {pixel_idx}");
+            assert_eq!(rgba8_is_fully_opaque(&copy), scalar_rgba8_is_fully_opaque(&copy));
         }
     }
 
@@ -570,13 +1126,32 @@ mod tests {
         // Generalized LRU lookup rejects invalid inputs and resolves cached named fonts.
         assert!(macos_system_font_outline("", 16.0, 1, 1000).is_none());
         assert!(macos_system_font_outline("Nonexistent-Futureox-Font", 16.0, 1, 1000).is_none());
-        if let Some((sys_segs, sys_adv)) = macos_system_font_outline("Helvetica", 16.0, 36, 2048) {
+        if let Some((sys_segs, sys_adv)) = native_system_font_outline("Helvetica", 16.0, 36, 2048) {
             assert!(!sys_segs.is_empty());
             assert!(sys_adv > 0.0);
             // Second hit exercises the thread-safe LRU cache hit path.
-            let (sys_segs2, sys_adv2) = macos_system_font_outline("Helvetica", 16.0, 36, 2048).unwrap();
+            let (sys_segs2, sys_adv2) = native_system_font_outline("Helvetica", 16.0, 36, 2048).unwrap();
             assert_eq!(sys_segs, sys_segs2);
             assert_eq!(sys_adv, sys_adv2);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn in_process_directwrite_extracts_valid_outlines_and_rejects_bad_units() {
+        if !windows_dwrite_available() {
+            return;
+        }
+        assert!(windows_system_font_outline("", 16.0, 1, 2048).is_none());
+        assert!(windows_system_font_outline("Nonexistent-Futureox-Font", 16.0, 1, 2048).is_none());
+        if let Some((segs, adv)) = native_system_font_outline("Segoe UI", 16.0, 36, 2048) {
+            assert!(!segs.is_empty());
+            assert!(adv > 0.0 && adv < 4096.0);
+            assert!(native_system_font_outline("Segoe UI", 16.0, 36, 2049).is_none());
+            assert!(native_system_font_outline("Segoe UI", 16.0, 0, 2048).is_none());
+            let (segs2, adv2) = native_system_font_outline("Segoe UI", 16.0, 36, 2048).unwrap();
+            assert_eq!(segs, segs2);
+            assert_eq!(adv, adv2);
         }
     }
 }

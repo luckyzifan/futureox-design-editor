@@ -1,7 +1,7 @@
 import { isRecord } from './framing.mjs'
 import { buildLocalDesignContext, DESIGN_CONTEXT_NODE_LIMIT } from './figma-design-context.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS, callCompatibilityTool, connectedSessionIdProblem, isCompatibilityTool } from './figma-weave-tools.mjs'
-import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
+import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, clearCodeConnectSession, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from './figma-remote-tools.mjs'
 import { TemporaryAssetStore, curlForAsset, startTemporaryAssetServer } from './figma-assets.mjs'
 import { LocalWeaveRuntime, inspectMediaBytes } from './figma-weave.mjs'
@@ -65,6 +65,7 @@ export class FigmaFacade {
     else this.terminalSignal?.addEventListener('abort', this.onTerminalAbort, { once: true })
     this.pluginRun = pluginRun === true
     this.nodeIndex = null
+    this.codeConnectStores = new Map()
     this.weaveRuntime = weaveRuntime instanceof LocalWeaveRuntime ? weaveRuntime : new LocalWeaveRuntime()
     this.localWeave = localWeave === undefined
       ? process.env.FUTUREOX_LOCAL_WEAVE === '1' || process.env.FUTUREOX_LOCAL_WEAVE === 'true'
@@ -76,9 +77,14 @@ export class FigmaFacade {
       : strictFigmaTools === true
   }
 
+  clearSessionState(sessionKey) {
+    clearCodeConnectSession(this, sessionKey)
+  }
+
   async close() {
     this.terminalSignal?.removeEventListener('abort', this.onTerminalAbort)
     this.assets.clear?.()
+    this.codeConnectStores.clear()
     if (this.autoAssetServer) {
       const server = this.autoAssetServer
       this.autoAssetServer = null
@@ -242,21 +248,25 @@ export class FigmaFacade {
     if (!figmaValid && !localCandidate) {
       return { error: pattern === 'metadata' ? METADATA_NODE_ERROR : 'nodeId must be a Figma node id such as 1:2 or 1-2' }
     }
-    const pages = await this.loadPages(context, identity)
+    const pages = this.methodNames.has('page.list')
+      ? await this.loadPages(context, identity)
+      : { ok: true, pages: [], map: pageIdMap([]), identity: identity ?? (this.methodNames.has('document.get') ? await this.fences(context) : { ok: true, documentId: '', session: 0, revision: 0 }) }
     if (!pages.ok) return pages
+    if (pages.identity && pages.identity.ok === false) return pages.identity
+    const resolvedIdentity = pages.identity ?? { documentId: '', session: 0, revision: 0 }
     if (figmaValid) {
       const pageLocal = pages.map.figmaToLocal.get(normalized)
-      if (pageLocal) return { ok: true, localId: pageLocal, figmaId: normalized, kind: 'page', pages: pages.pages, identity: pages.identity }
+      if (pageLocal) return { ok: true, localId: pageLocal, figmaId: normalized, kind: 'page', pages: pages.pages, identity: resolvedIdentity }
     } else {
       const directPage = pages.pages.find(page => page.id === figmaId)
       if (directPage) {
-        return { ok: true, localId: directPage.id, figmaId: this.speak(directPage.id, pages.pages), kind: 'page', pages: pages.pages, identity: pages.identity }
+        return { ok: true, localId: directPage.id, figmaId: this.speak(directPage.id, pages.pages), kind: 'page', pages: pages.pages, identity: resolvedIdentity }
       }
     }
-    const key = `${pages.identity.documentId}:${pages.identity.session}:${pages.identity.revision}`
+    const key = `${resolvedIdentity.documentId}:${resolvedIdentity.session}:${resolvedIdentity.revision}`
     if (this.nodeIndex?.key !== key) {
       let scanned = this.methodNames.has('node.find')
-        ? await this.collectNodes({ allPages: true }, context, pages.identity) : { ok: true, nodes: [] }
+        ? await this.collectNodes({ allPages: true }, context, resolvedIdentity) : { ok: true, nodes: [] }
       if (!scanned.ok && scanned.error?.code === 'not_found') scanned = { ok: true, nodes: [] }
       if (!scanned.ok) return scanned
       const figmaToLocal = new Map(pages.map.figmaToLocal)
@@ -270,19 +280,25 @@ export class FigmaFacade {
     if (!figmaValid) {
       const foundNode = this.nodeIndex.nodes.find(node => node?.id === figmaId)
       if (foundNode) {
-        return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: pages.identity }
+        return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: resolvedIdentity }
       }
       if (!this.methodNames.has('node.find') && this.methodNames.has('node.get')) {
-        const direct = await this.call('node.get', { id: figmaId }, context, pages.identity)
+        const direct = await this.call('node.get', { id: figmaId }, context, resolvedIdentity)
         if (direct.ok) {
-          return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: pages.identity }
+          return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: resolvedIdentity }
         }
       }
-      return { ok: true, missing: true, figmaId, pages: pages.pages, identity: pages.identity }
+      return { ok: true, missing: true, figmaId, pages: pages.pages, identity: resolvedIdentity }
     }
     const localId = this.nodeIndex.figmaToLocal.get(normalized)
-    if (!localId) return { ok: true, missing: true, figmaId: normalized, pages: pages.pages, identity: pages.identity }
-    return { ok: true, localId, figmaId: normalized, kind: 'node', pages: pages.pages, identity: pages.identity }
+    if (localId) return { ok: true, localId, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
+    if ((!this.methodNames.has('node.find') || this.nodeIndex.truncated) && this.methodNames.has('node.get')) {
+      const direct = await this.call('node.get', { id: normalized }, context, resolvedIdentity)
+      if (direct.ok) {
+        return { ok: true, localId: normalized, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
+      }
+    }
+    return { ok: true, missing: true, figmaId: normalized, pages: pages.pages, identity: resolvedIdentity }
   }
 
   assetBase() {
@@ -534,7 +550,11 @@ export class FigmaFacade {
       result.assets = assetRecords
     }
     if (args.disableCodeConnect !== true) {
-      const mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], parsed.clientFrameworks)
+      const mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], parsed.clientFrameworks, {
+        stores: this.codeConnectStores,
+        sessionKey: context?.localSessionId ?? this.localSessionId ?? '',
+        session: identity.session,
+      })
       if (mappings.length && typeof result.code === 'string') {
         const block = mappings.map(mapping => `/* Code Connect ${mapping.label}: ${mapping.componentName} (${mapping.source}) */\n${mapping.snippet}`).join('\n')
         result.code = `${result.code}\n${block}`

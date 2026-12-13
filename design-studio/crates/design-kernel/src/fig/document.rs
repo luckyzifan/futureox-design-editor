@@ -1757,7 +1757,9 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     }) {
         *version = (*version).max(6);
     }
-    if doc.pages.iter().any(|page| !page.guides.is_empty()) {
+    if doc.pages.iter().any(|page| !page.guides.is_empty())
+        || doc.nodes.values().any(|node| !node.guides.is_empty())
+    {
         *version = (*version).max(11);
     }
     if doc.design_system.as_ref().is_some_and(|system| {

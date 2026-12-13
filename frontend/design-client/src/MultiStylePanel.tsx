@@ -28,18 +28,31 @@ import {
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
 const paintNames: Record<string, string> = {solid:'纯色',linear:'线性渐变',radial:'径向渐变',angular:'角度渐变',diamond:'菱形渐变',mesh:'网格渐变',image:'图片'}
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
+function supportsStyleField(node: DesignNode, field: StyleField): boolean {
+  if (node.kind === 'slice') return false
+  if (node.kind === 'group') return field === 'effects'
+  if (node.kind === 'line') return field !== 'fills'
+  return true
+}
 export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnitReader(editor.state.doc), removeStacks = false }: {
   editor: Editor; nodes: DesignNode[]; field: StyleField; readUnits?: PropertyUnitReader; removeStacks?: boolean
 }) {
   const { locale, tr } = usePropertyText()
   const sketch = useInterfacePreferences().uiMode === 'sketch'
   const [customSidesOpen, setCustomSidesOpen] = useState(false)
-  const add = (kind: Effect['kind'] = 'shadow') => editor.updateProperties(nodes.map(n => n.id), n => {
-    if (n[field].length >= 16) throw new Error(tr('每层最多支持 16 项样式'))
-    if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
-    else if (field === 'strokes') n.strokes.push(stroke())
-    else n.effects.push(effect(kind))
-  }, `批量添加${names[field]}`)
+  const managed = !!editor.authoredDocument.colorManagement
+  const add = (kind: Effect['kind'] = 'shadow') => {
+    const eligible = nodes.filter(n => supportsStyleField(n, field))
+    if (!eligible.length) return
+    const open = eligible.filter(n => n[field].length < 16)
+    if (!open.length) { editor.notify(tr('每层最多支持 16 项样式')); return }
+    editor.updateProperties(open.map(n => n.id), n => {
+      if (n[field].length >= 16) return
+      if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
+      else if (field === 'strokes') n.strokes.push(stroke())
+      else n.effects.push(effect(kind))
+    }, `批量添加${names[field]}`)
+  }
   return <section aria-label={locale === 'en' ? `Multi-selection ${tr(names[field]).toLowerCase()}` : `多选${names[field]}`}><h3>{tr(names[field])}
     {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${names[field]}`)}
       disabled={!nodes.some(node => node[field].length || node.styleRefs?.[field])}
@@ -88,7 +101,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
     const color = (path: string, label: string) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
       return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><DraftInput aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
-        normalize={v => v.trim()} validate={v => !v || validColor(v)} onCommit={v => { if (v) update(path, v) }}/></label>
+        normalize={v => v.trim()} validate={v => !v || validColor(v, managed)} onCommit={v => { if (v) update(path, v) }}/></label>
     }
     const remove = () => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => {
       if (field === 'effects') {

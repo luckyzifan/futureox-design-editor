@@ -8,6 +8,7 @@ compile_error!(
 );
 pub mod repeat;
 pub use futureox_design_foundation::error_codes;
+pub use futureox_design_native_accel as native_accel;
 pub mod individual_stroke;
 pub use futureox_design_geometry::analytic;
 pub mod animation;

@@ -530,9 +530,19 @@
     }
     .editor-header .sketch-window-tools button:is([aria-pressed=true],[aria-expanded=true]) { background: var(--sketch-selected); }
     .layer-row .layer-name { color: inherit; }
+    .layers-panel .layer-rename input { background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--workspace-accent); }
+    .canvas-ruler, .ruler-origin { background: var(--sketch-panel); border-color: var(--sketch-line); color: var(--sketch-secondary); }
+    .canvas-ruler.horizontal span, .canvas-ruler.vertical span { border-color: var(--sketch-line); }
+    .guide-properties, .layout-handle-input { background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line); }
+    .guide-properties .number-field, .guide-properties input, .layout-handle-input input { background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line); }
+    .guide-properties button, .layout-handle-input button { color: var(--sketch-ink); }
     .layers-panel button[aria-pressed=true].sketch-focus-list { color: var(--sketch-link); }
     .properties-workspace .inspector button:disabled { opacity: .34; }
     .canvas-panel-toggle, .kernel-status:not(.error), .canvas-caption { color: var(--sketch-secondary); background: #242426eb; }
+  }
+  .sketch-open-dialog > .sketch-open-footer {
+    background: var(--sketch-panel); color: var(--sketch-ink); border-top-color: var(--sketch-line);
+    button:not(.primary) { background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line); }
   }
   :is(.sketch-file-menu, .tool-popover-content, .canvas-context-menu[data-ui-mode="sketch"], .page-menu,
       .workspace-actions-menu, .editor-shell .view-menu-body, .sketch-fade-popup, .property-color-popover,
