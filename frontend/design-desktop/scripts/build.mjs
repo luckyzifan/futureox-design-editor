@@ -175,6 +175,8 @@ await Promise.all([
       'futureox-design-agent',
       '--bin',
       'futureox-design-agent',
+      '-p',
+      'design-display-probe',
       ...cargoProfileFlags,
       ...(triple ? ['--target', triple] : []),
       ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
@@ -233,12 +235,18 @@ try {
 }
 const agentBinary = `futureox-design-agent${executable}`
 await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
+// Trusted display capability probe (issue #2237). The host runs it once at
+// startup; it is non-Windows too (a completed "unsupported" report) so the host
+// never branches on a missing resource.
+const displayProbeBinary = `design-display-probe${executable}`
+await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), { expectedArch })
 if (targetHost.windows && crtContract.crt === 'static-msvc') {
   for (const relative of [
     `sidecar/${binary}`,
     `bin/${renderBinary}`,
     `bin/${prepareBinary}`,
     `bin/${agentBinary}`,
+    `bin/${displayProbeBinary}`,
   ]) {
     await assertStaticMsvcCrtFile(path.join(output, ...relative.split('/')), {
       label: relative,

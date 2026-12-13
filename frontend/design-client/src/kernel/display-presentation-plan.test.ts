@@ -35,6 +35,37 @@ test('only the explicit HDR bit selects the float16 transport', () => {
     expect(displayPresentationPlan(undefined, value as unknown as boolean).mode).toBe('sdr8')
 })
 
+test('Windows probe observations are recorded but never change the transport', () => {
+  const digest = 'd'.repeat(64)
+  const capability = {
+    colorSpace: 'display-p3' as const,
+    hdrSupported: true,
+    hdrEnabled: true,
+    bitsPerChannel: 10,
+    sdrWhiteNits: 400,
+    iccSha256: digest,
+  }
+  // #2008 decision stands: an HDR-enabled panel without the explicit launch bit
+  // keeps the SDR8 byte surface.
+  expect(displayPresentationPlan(capability, false)).toEqual({
+    space: 'display-p3',
+    mode: 'sdr8',
+    bits: 8,
+    reportedHdrSupported: true,
+    reportedHdrEnabled: true,
+    reportedBitsPerChannel: 10,
+    reportedSdrWhiteNits: 400,
+    reportedIccSha256: digest,
+  })
+  // Even with the launch bit the recorded fields only annotate the plan; they
+  // do not contribute a third transport or a different bit count.
+  expect(displayPresentationPlan(capability, true)).toMatchObject({ mode: 'float16', bits: 16 })
+  expect(displayPresentationPlan(capability, true).reportedBitsPerChannel).toBe(10)
+  // A 10-bit SDR panel alone still never upgrades the plan.
+  expect(displayPresentationPlan({ hdrSupported: false, bitsPerChannel: 10 }, false).mode).toBe('sdr8')
+  expect(Object.isFrozen(displayPresentationPlan(capability, false))).toBe(true)
+})
+
 test('compositor-owned surfaces stay tagged sRGB even on a wide-gamut host', () => {
   const wide = displayPresentationPlan({ colorSpace: 'display-p3' }, false)
   expect(displaySurfaceColorSpace('srgb-encoded', wide)).toBe('srgb')

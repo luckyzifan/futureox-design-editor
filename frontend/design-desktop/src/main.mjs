@@ -95,7 +95,8 @@ import {
   selectGpuPreference,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
+import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
@@ -311,6 +312,16 @@ if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'fun
 if (process.platform === 'darwin') app.setName('Futureox Design')
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
+// Host-owned Windows display capability probe (issue #2237). Electron exposes
+// only `screen.getPrimaryDisplay()`'s color space and depth; HDR state, the SDR
+// white point, and the ICC profile in use come from the trusted Rust probe. One
+// short, bounded run per host process; macOS/Linux skip it entirely and every
+// failure stays "unsupported", so display launch adds at most one 1.5s-bounded
+// probe and never blocks window creation on a result it could not get.
+const displayProbe = cpuOnly ? undefined : probeHostDisplay({
+  resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
+  platform: process.platform,
+})
 const rendererRoot = renderCheck?.rendererRoot || path.join(assets, 'renderer')
 const renderCheckOutput = path.join(app.getPath('userData'), 'render-check')
 const serveRenderCheck = renderCheckHandler(renderCheck, renderCheckOutput, () => ({
@@ -2112,6 +2123,7 @@ async function buildWindow() {
         ...displayCapabilityArguments(screen.getPrimaryDisplay()),
         ...displayFrequencyArgument(screen.getPrimaryDisplay()),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
+        ...displayProbeArguments(displayProbe),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
         ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),

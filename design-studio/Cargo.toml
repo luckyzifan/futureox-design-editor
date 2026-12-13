@@ -16,6 +16,7 @@ members = [
     "crates/design-agent",
     "crates/design-mobile-ffi",
     "crates/splash-glyph",
+    "crates/design-display-probe",
 ]
 
 [workspace.package]

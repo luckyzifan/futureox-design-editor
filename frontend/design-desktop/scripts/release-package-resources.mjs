@@ -127,6 +127,7 @@ export function expectedNativeInstallPaths(platform) {
     `bin/design-render${suffix}`,
     `bin/design-prepare${suffix}`,
     `bin/futureox-design-agent${suffix}`,
+    `bin/design-display-probe${suffix}`,
     `bin/ffmpeg${suffix}`,
     // Native renderers share one read-only LUT resource at the runtime root.
     'futureox-noise-luts.v1.bin',
