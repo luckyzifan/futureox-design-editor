@@ -72,7 +72,7 @@ test('href overrides xlink:href and child stop lists override inherited lists', 
   expect(shape(doc).fills[0].stops).toEqual([{ offset: .4, color: '#123456' }, { offset: 1, color: '#123456' }])
 })
 
-test('gradient stops resolve currentColor from their paint server or their own declaration', () => {
+test('gradient stops resolve currentColor from their defining gradient or their own declaration', () => {
   const doc = imported(svg(`
     <style>.stop-tone { color: #123456; }</style>
     <defs color="#223344">
@@ -82,12 +82,12 @@ test('gradient stops resolve currentColor from their paint server or their own d
         <stop class="stop-tone" offset=".6" style="color: #a02040; stop-color: currentColor; stop-opacity: .5"/>
         <stop offset="1" style="color: initial" stop-color="currentColor"/>
       </linearGradient>
-      <linearGradient id="g" href="#base"/>
+      <linearGradient id="g" href="#base" color="#1166ff"/>
     </defs>${rectangle('g', 'color="#ff00ff"')}
   `, 'width="200" height="100" color="#7a8899"'))
   const stops = shape(doc).fills[0].stops
   expect(stops).toEqual([
-    { offset: 0, color: '#223344' },
+    { offset: 0, color: '#ef0312' },
     { offset: .3, color: '#123456' },
     { offset: .6, color: 'color(srgb 0.6274509803921569 0.12549019607843137 0.25098039215686274 / 0.5)' },
     { offset: 1, color: '#000000' },

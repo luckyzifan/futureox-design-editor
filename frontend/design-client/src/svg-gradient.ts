@@ -114,9 +114,9 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
           if (stopColor) value = stopColor
           else {
             if (inheritedColor === undefined) {
-              // Template stops inherit as children of the paint server in
-              // use. The painted shape's color never enters this cascade.
-              for (let owner: Element | null = element; owner; owner = owner.parentElement) {
+              // Match Chromium and librsvg: referenced stops inherit from
+              // their defining gradient's XML tree.
+              for (let owner = stop.parentElement; owner; owner = owner.parentElement) {
                 inheritedColor = specifiedColor(svgPresentation(owner, {}, classStyles).style.color)
                 if (inheritedColor !== undefined) break
               }
