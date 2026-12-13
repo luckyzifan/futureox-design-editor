@@ -22,6 +22,8 @@ futureox-design-native-accel = { path = "../design-native-accel" }
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
 png.workspace = true
 moxcms.workspace = true
 

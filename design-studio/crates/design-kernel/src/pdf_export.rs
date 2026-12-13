@@ -39,9 +39,9 @@ use crate::{
 };
 use std::{collections::BTreeMap, fmt::Write as _};
 
-#[path="pdf_fade.rs"]
+#[path = "pdf_fade.rs"]
 mod fade;
-#[path="pdf_gradient.rs"]
+#[path = "pdf_gradient.rs"]
 mod gradient;
 
 /// Acrobat's 14400-unit default user-space bound still applies to pages.
@@ -86,9 +86,9 @@ pub fn encode_pdf_vector(
 ) -> Result<Vec<u8>, String> {
     // Engine already supplies the resolved graph. The free writer can
     // also receive an authored document with ordered Sketch masks.
-    if doc.nodes.values().any(|n| crate::sketch_masks::starts(n)
-        || n.blend != "normal" && crate::sketch_fade::active(n))
-    {
+    if doc.nodes.values().any(|n| {
+        crate::sketch_masks::starts(n) || n.blend != "normal" && crate::sketch_fade::active(n)
+    }) {
         doc.validate()?;
         let mut scene = doc.clone();
         crate::sketch_masks::resolve(&mut scene, &Fonts::default())?;
@@ -148,7 +148,14 @@ fn encode(
             }
         }
     }
-    visit_siblings(&mut pdf, doc.color_management, fonts, doc, &page.children, 1.)?;
+    visit_siblings(
+        &mut pdf,
+        doc.color_management,
+        fonts,
+        doc,
+        &page.children,
+        1.,
+    )?;
     pdf.finish(width, height)
 }
 
@@ -156,9 +163,9 @@ pub fn encode_pdf_vector_pages(
     doc: &Document,
     pages: &[PdfBookPageSpec],
 ) -> Result<Vec<u8>, String> {
-    if doc.nodes.values().any(|n| crate::sketch_masks::starts(n)
-        || n.blend != "normal" && crate::sketch_fade::active(n))
-    {
+    if doc.nodes.values().any(|n| {
+        crate::sketch_masks::starts(n) || n.blend != "normal" && crate::sketch_fade::active(n)
+    }) {
         doc.validate()?;
         let mut scene = doc.clone();
         crate::sketch_masks::resolve(&mut scene, &Fonts::default())?;
@@ -229,8 +236,11 @@ fn encode_pages(
             return Err("PDF page origin must be finite".into());
         }
         if let Some(transform) = spec.world_to_page {
-            if spec.raster_png_data_uri.is_some() || spec.origin_x != 0. || spec.origin_y != 0.
-                || transform.0.iter().any(|coord| !coord.is_finite()) || transform.inverse().is_err()
+            if spec.raster_png_data_uri.is_some()
+                || spec.origin_x != 0.
+                || spec.origin_y != 0.
+                || transform.0.iter().any(|coord| !coord.is_finite())
+                || transform.inverse().is_err()
             {
                 return Err("Invalid PDF vector page transform".into());
             }
@@ -239,7 +249,8 @@ fn encode_pages(
     let mut pdf = Pdf::with_page_count(pages.len());
     pdf.encoded_p3 = doc.color_management.is_some_and(|s| s.uses_encoded_p3());
     let mut selected_by_page = BTreeMap::<&str, BTreeMap<&str, Option<Transform>>>::new();
-    for spec in pages.iter()
+    for spec in pages
+        .iter()
         .filter(|spec| spec.raster_png_data_uri.is_none() && !spec.node_ids.is_empty())
     {
         selected_by_page
@@ -293,51 +304,65 @@ fn encode_pages(
             );
         } else {
             let transform = spec.world_to_page.or_else(|| {
-                (spec.origin_x != 0. || spec.origin_y != 0.).then_some(
-                    Transform([1., 0., 0., 1., -spec.origin_x, -spec.origin_y])
-                )
+                (spec.origin_x != 0. || spec.origin_y != 0.).then_some(Transform([
+                    1.,
+                    0.,
+                    0.,
+                    1.,
+                    -spec.origin_x,
+                    -spec.origin_y,
+                ]))
             });
             if spec.node_ids.is_empty() {
                 if let Some(transform) = transform {
                     pdf.content.push_str("q\n");
                     write_transform(&mut pdf.content, transform)?;
                 }
-                visit_siblings(&mut pdf, doc.color_management, fonts, doc, &page.children, 1.)?;
+                visit_siblings(
+                    &mut pdf,
+                    doc.color_management,
+                    fonts,
+                    doc,
+                    &page.children,
+                    1.,
+                )?;
                 if transform.is_some() {
                     pdf.content.push_str("Q\n");
                 }
             } else {
                 // A book commonly places many frames from one design page on
                 // separate sheets. Resolve the requested ancestry once per design page.
-                let parents = resolved_pages.entry(spec.page_id.as_str()).or_insert_with(|| {
-                    let mut selected = selected_by_page
-                        .remove(spec.page_id.as_str())
-                        .unwrap_or_default();
-                    let mut remaining = selected.len();
-                    // Top-level selections all share the identity parent transform.
-                    for id in &page.children {
-                        if let Some(transform) = selected.get_mut(id.as_str())
-                            && transform.is_none()
-                        {
-                            *transform = Some(Transform::default());
-                            remaining -= 1;
-                            if remaining == 0 {
-                                break;
+                let parents = resolved_pages
+                    .entry(spec.page_id.as_str())
+                    .or_insert_with(|| {
+                        let mut selected = selected_by_page
+                            .remove(spec.page_id.as_str())
+                            .unwrap_or_default();
+                        let mut remaining = selected.len();
+                        // Top-level selections all share the identity parent transform.
+                        for id in &page.children {
+                            if let Some(transform) = selected.get_mut(id.as_str())
+                                && transform.is_none()
+                            {
+                                *transform = Some(Transform::default());
+                                remaining -= 1;
+                                if remaining == 0 {
+                                    break;
+                                }
                             }
                         }
-                    }
-                    if remaining > 0 {
-                        collect_ancestor_transforms(
-                            doc,
-                            &page.children,
-                            Transform::default(),
-                            0,
-                            &mut selected,
-                            &mut remaining,
-                        );
-                    }
-                    selected
-                });
+                        if remaining > 0 {
+                            collect_ancestor_transforms(
+                                doc,
+                                &page.children,
+                                Transform::default(),
+                                0,
+                                &mut selected,
+                                &mut remaining,
+                            );
+                        }
+                        selected
+                    });
                 let mut resolved = Vec::with_capacity(spec.node_ids.len());
                 for id in &spec.node_ids {
                     if !doc.nodes.contains_key(id) {
@@ -429,7 +454,9 @@ impl Engine {
 /// The solid paint of a rotated Sketch mask can live inside its clip.
 /// Verify the private group ID before interpreting an authored child.
 fn shared_mask_paint(node: &Node) -> Option<&String> {
-    node.children.get(1).filter(|id| node.id == crate::sketch_masks::group_id(id))
+    node.children
+        .get(1)
+        .filter(|id| node.id == crate::sketch_masks::group_id(id))
 }
 
 /// Scene traversal in authored order: fills paint below children, strokes on
@@ -443,8 +470,13 @@ fn visit_siblings(
     opacity: f64,
 ) -> Result<(), String> {
     for (i, id) in children.iter().enumerate() {
-        let node = doc.nodes.get(id).ok_or_else(|| format!("Missing node {id}"))?;
-        if node.mask || !node.visible { continue; }
+        let node = doc
+            .nodes
+            .get(id)
+            .ok_or_else(|| format!("Missing node {id}"))?;
+        if node.mask || !node.visible {
+            continue;
+        }
         if node.kind == "group"
             && let Some(mask) = node.children.first().and_then(|id| doc.nodes.get(id))
             && mask.mask
@@ -476,17 +508,33 @@ fn visit_node(
     let progressive = node.sketch_fade.as_ref().is_some_and(|f| f.enabled);
     let opacity = if progressive { 1. } else { node.opacity };
     let layer_opacity = (inherited_opacity * opacity).clamp(0., 1.);
-    if !node.visible || layer_opacity <= 0. { return Ok(()); }
+    if !node.visible || layer_opacity <= 0. {
+        return Ok(());
+    }
     // The opacity belongs to the completed underpaint plus clipped
     // interval, in their common parent coordinates.
     if let [mask, source, ..] = node.children.as_slice()
-        && node.kind == "group" && doc.nodes.get(mask).is_some_and(|n| n.mask)
+        && node.kind == "group"
+        && doc.nodes.get(mask).is_some_and(|n| n.mask)
     {
-        let paint = doc.nodes.get(source).and_then(shared_mask_paint).unwrap_or(source);
+        let paint = doc
+            .nodes
+            .get(source)
+            .and_then(shared_mask_paint)
+            .unwrap_or(source);
         if node.id == crate::sketch_fade::interval_id(paint)
             && *mask == crate::sketch_fade::mask_id(paint)
         {
-            return fade::write(pdf, settings, fonts, doc, node, layer_opacity, &doc.nodes[mask], node);
+            return fade::write(
+                pdf,
+                settings,
+                fonts,
+                doc,
+                node,
+                layer_opacity,
+                &doc.nodes[mask],
+                node,
+            );
         }
     }
     // An isolated Fade can also supply coverage for a parent alpha mask.
@@ -497,7 +545,16 @@ fn visit_node(
         && let (Some(mask), Some(content)) = (doc.nodes.get(mask), doc.nodes.get(content))
         && mask.mask
     {
-        return fade::write(pdf, settings, fonts, doc, node, layer_opacity, mask, content);
+        return fade::write(
+            pdf,
+            settings,
+            fonts,
+            doc,
+            node,
+            layer_opacity,
+            mask,
+            content,
+        );
     }
     if let Some(f) = node.sketch_fade.as_deref().filter(|f| f.enabled) {
         if !f.valid() || !crate::sketch_fade::supported(node) {
@@ -505,11 +562,17 @@ fn visit_node(
         }
         let mut mask = crate::facet::sample_node("mask", "rectangle");
         let defaults;
-        let metrics = if let Some(fonts) = fonts { fonts } else { defaults = Fonts::default(); &defaults };
-        f.apply_to_mask(doc,node,&mut mask,metrics,false)?;
-        return fade::write(pdf,settings,fonts,doc,node,layer_opacity,&mask,node);
+        let metrics = if let Some(fonts) = fonts {
+            fonts
+        } else {
+            defaults = Fonts::default();
+            &defaults
+        };
+        f.apply_to_mask(doc, node, &mut mask, metrics, false)?;
+        return fade::write(pdf, settings, fonts, doc, node, layer_opacity, &mask, node);
     }
-    if pdf.in_mask && layer_opacity < 1.
+    if pdf.in_mask
+        && layer_opacity < 1.
         && (!node.children.is_empty() || node.fills.len() + node.strokes.len() > 1)
     {
         return fade::write_isolated(pdf, settings, fonts, doc, node, layer_opacity);
@@ -555,32 +618,52 @@ fn visit_node(
     Ok(())
 }
 
-fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fonts>,
-    doc: &Document, node: &Node, layer_opacity: f64, node_blend: &str) -> Result<(), String> {
+fn visit_body(
+    pdf: &mut Pdf,
+    settings: Option<ColorSettings>,
+    fonts: Option<&Fonts>,
+    doc: &Document,
+    node: &Node,
+    layer_opacity: f64,
+    node_blend: &str,
+) -> Result<(), String> {
     if pdf.in_mask {
         if settings.is_some_and(|s| !s.uses_encoded_p3()) {
-            return Err("Use an explicitly color-managed raster export for Sketch mask compositing".into());
+            return Err(
+                "Use an explicitly color-managed raster export for Sketch mask compositing".into(),
+            );
         }
-        if node.effects.iter().any(|e| e.visible) || !matches!(node.blend.as_str(), "normal" | "pass-through") {
-            return Err("Use a raster PDF to preserve this combination of effects and masking".into());
+        if node.effects.iter().any(|e| e.visible)
+            || !matches!(node.blend.as_str(), "normal" | "pass-through")
+        {
+            return Err(
+                "Use a raster PDF to preserve this combination of effects and masking".into(),
+            );
         }
-        for paint in node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
+        for paint in node
+            .fills
+            .iter()
+            .chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
             .filter(|p| p.visible)
         {
-            if paint.blend != "normal" || matches!(paint.kind.as_str(), "mesh" | "angular" | "diamond") {
+            if paint.blend != "normal"
+                || matches!(paint.kind.as_str(), "mesh" | "angular" | "diamond")
+            {
                 return Err("Use a raster PDF to preserve this masked paint".into());
             }
         }
     }
     for paint in node.fills.iter().filter(|p| p.visible) {
-        if matches!(paint.kind.as_str(),"angular"|"diamond") && paint.color_interpolation.is_some() {
+        if matches!(paint.kind.as_str(), "angular" | "diamond")
+            && paint.color_interpolation.is_some()
+        {
             return Err("Use a raster PDF to preserve Sketch gradient interpolation".into());
         }
     }
     let mut border = None;
     for stroke in node.strokes.iter().filter(|s| s.visible && s.paint.visible) {
         let p = &stroke.paint;
-        if matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond")
+        if matches!(p.kind.as_str(), "linear" | "radial" | "angular" | "diamond")
             && (p.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3)
         {
             if pdf.in_mask || layer_opacity != 1. {
@@ -653,7 +736,14 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
         pdf.content
             .push_str(if evenodd { "W* n\n" } else { "W n\n" });
     }
-    visit_siblings(pdf, settings, fonts, doc, node.render_children(), layer_opacity)?;
+    visit_siblings(
+        pdf,
+        settings,
+        fonts,
+        doc,
+        node.render_children(),
+        layer_opacity,
+    )?;
     if clipped {
         pdf.content.push_str("Q\n");
     }
@@ -746,8 +836,10 @@ fn write_text_operators(
     if all_glyphs().any(|g| g.path_transform.is_some() || fonts.glyph_needs_outline_for_pdf(g)) {
         return Ok(false);
     }
-    // Glyph ids and per-instance advances grouped per font resource.
+    // Glyph ids, per-instance advances, and fallback Unicode slices (for
+    // ligatures/substitutions not directly in cmap) grouped per font resource.
     let mut tables: BTreeMap<&str, BTreeMap<u16, u32>> = BTreeMap::new();
+    let mut fallback_unicode: BTreeMap<&str, BTreeMap<u16, String>> = BTreeMap::new();
     let mut upems: BTreeMap<&str, u16> = BTreeMap::new();
     for glyph in all_glyphs() {
         let bytes = fonts.bytes(&glyph.font_id)?;
@@ -772,9 +864,22 @@ fn write_text_operators(
             .entry(glyph.id)
             .or_insert(units);
     }
+    for glyph in &layout.glyphs {
+        if glyph.cluster < glyph.cluster_end
+            && let Some(slice) = node.text.get(glyph.cluster..glyph.cluster_end)
+            && !slice.is_empty()
+        {
+            fallback_unicode
+                .entry(glyph.font_id.as_str())
+                .or_default()
+                .entry(glyph.id)
+                .or_insert_with(|| slice.to_owned());
+        }
+    }
     let mut names: BTreeMap<&str, String> = BTreeMap::new();
     for (id, widths) in tables {
-        let name = pdf.font(fonts.bytes(id)?, id, &widths)?;
+        let fallback = fallback_unicode.get(id);
+        let name = pdf.font(fonts.bytes(id)?, id, &widths, fallback)?;
         names.insert(id, name);
     }
     for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
@@ -817,10 +922,7 @@ fn write_text_operators(
     Ok(true)
 }
 
-fn paint_has_varying_alpha(
-    settings: Option<ColorSettings>,
-    paint: &Paint,
-) -> Result<bool, String> {
+fn paint_has_varying_alpha(settings: Option<ColorSettings>, paint: &Paint) -> Result<bool, String> {
     if paint.stops.len() < 2 {
         return Ok(false);
     }
@@ -865,7 +967,10 @@ fn coverage_alpha(
     layer_opacity: f64,
     paint: &Paint,
 ) -> Result<f64, String> {
-    Ok((layer_opacity * paint.opacity * f64::from(paint_color_alpha(settings, paint)?)).clamp(0., 1.))
+    Ok(
+        (layer_opacity * paint.opacity * f64::from(paint_color_alpha(settings, paint)?))
+            .clamp(0., 1.),
+    )
 }
 
 fn effective_blend<'a>(node_blend: &'a str, paint: &'a Paint) -> &'a str {
@@ -1109,9 +1214,16 @@ fn write_stroke(
                 fade::GradientClip::Contours(outlines),
             );
         }
-        write_fill(pdf, settings, node, &s.paint, layer_opacity, node_blend, false, |ops| {
-            write_contours(ops, outlines)
-        })
+        write_fill(
+            pdf,
+            settings,
+            node,
+            &s.paint,
+            layer_opacity,
+            node_blend,
+            false,
+            |ops| write_contours(ops, outlines),
+        )
     };
     if let Some(outlines) = crate::individual_stroke::expand_node_stroke(node, s, 0.01, 0.)? {
         return fill_outlines(pdf, &outlines);
@@ -1559,7 +1671,10 @@ struct PdfFontRecord {
     upem: f64,
     descriptor_number: usize,
     descendant_number: usize,
+    to_unicode_number: usize,
     widths: BTreeMap<u16, u32>,
+    reverse_cmap: BTreeMap<u16, String>,
+    to_unicode: BTreeMap<u16, String>,
 }
 
 impl Pdf {
@@ -1785,16 +1900,53 @@ impl Pdf {
         bytes: &[u8],
         id: &str,
         widths: &BTreeMap<u16, u32>,
+        fallback_unicode: Option<&BTreeMap<u16, String>>,
     ) -> Result<String, String> {
         if let Some(&record_index) = self.fonts.get(id) {
             let record = &mut self.font_records[record_index];
             for (&gid, &advance) in widths {
                 record.widths.entry(gid).or_insert(advance);
+                record.to_unicode.entry(gid).or_insert_with(|| {
+                    record
+                        .reverse_cmap
+                        .get(&gid)
+                        .cloned()
+                        .or_else(|| fallback_unicode.and_then(|m| m.get(&gid)).cloned())
+                        .unwrap_or_default()
+                });
             }
             return Ok(record.name.clone());
         }
         let face =
             ttf_parser::Face::parse(bytes, 0).map_err(|_| format!("Corrupt font resource {id}"))?;
+        let mut reverse_cmap: BTreeMap<u16, String> = BTreeMap::new();
+        if let Some(cmap) = face.tables().cmap {
+            for subtable in cmap.subtables {
+                if !subtable.is_unicode() {
+                    continue;
+                }
+                subtable.codepoints(|cp| {
+                    if let Some(ch) = char::from_u32(cp)
+                        && !ch.is_control()
+                        && let Some(gid) = subtable.glyph_index(cp)
+                        && gid.0 != 0
+                    {
+                        reverse_cmap.entry(gid.0).or_insert_with(|| ch.to_string());
+                    }
+                });
+            }
+        }
+        let mut to_unicode: BTreeMap<u16, String> = BTreeMap::new();
+        for &gid in widths.keys() {
+            if let Some(text) = reverse_cmap
+                .get(&gid)
+                .cloned()
+                .or_else(|| fallback_unicode.and_then(|m| m.get(&gid)).cloned())
+                && !text.is_empty()
+            {
+                to_unicode.insert(gid, text);
+            }
+        }
         let upem = f64::from(face.units_per_em().max(1));
         // Font-unit metrics rescale into glyph space (1000 units per em).
         let glyph_units = |value: f64| (value * 1000. / upem).round() as i64;
@@ -1843,12 +1995,13 @@ impl Pdf {
             if cff { 3 } else { 2 },
         );
         let descriptor_number = self.add_object(descriptor.into_bytes());
-        // Reserve the CIDFont descendant object now; its /W width table is
-        // serialized in `Pdf::finish` after every text node on the page has
-        // merged its glyph advances.
+        // Reserve the CIDFont descendant and ToUnicode CMap objects now; both
+        // are serialized in `Pdf::finish_pages` after every text node has
+        // merged its glyph advances and Unicode mappings.
         let descendant_number = self.add_object(Vec::new());
+        let to_unicode_number = self.add_object(Vec::new());
         let type0 = format!(
-            "<< /Type/Font/Subtype/Type0/BaseFont/{base}/Encoding/Identity-H/DescendantFonts [{descendant_number} 0 R] >>"
+            "<< /Type/Font/Subtype/Type0/BaseFont/{base}/Encoding/Identity-H/DescendantFonts [{descendant_number} 0 R]/ToUnicode {to_unicode_number} 0 R >>"
         );
         let type0_number = self.add_object(type0.into_bytes());
         let name = format!("/F{}", self.font_list.len());
@@ -1860,14 +2013,21 @@ impl Pdf {
             upem,
             descriptor_number,
             descendant_number,
+            to_unicode_number,
             widths: widths.clone(),
+            reverse_cmap,
+            to_unicode,
         });
         self.fonts.insert(id.to_owned(), record_index);
         self.font_list.push((name.clone(), type0_number));
         Ok(name)
     }
 
-    fn resource_dictionary(&self, srgb: &str, used: Option<&std::collections::BTreeSet<&str>>) -> String {
+    fn resource_dictionary(
+        &self,
+        srgb: &str,
+        used: Option<&std::collections::BTreeSet<&str>>,
+    ) -> String {
         let mut resources = format!("/ColorSpace << /DefaultRGB {srgb} >> ");
         for (tag, list) in [
             ("/ExtGState", &self.gstate_list),
@@ -1928,10 +2088,24 @@ impl Pdf {
                 if record.cff { 0 } else { 2 },
                 record.base,
                 record.descriptor_number,
-                if record.cff { "" } else { "/CIDToGIDMap/Identity" },
+                if record.cff {
+                    ""
+                } else {
+                    "/CIDToGIDMap/Identity"
+                },
             );
             self.objects[record.descendant_number - self.first_resource_object] =
                 descendant.into_bytes();
+            let cmap_raw = encode_to_unicode_cmap(&record.to_unicode);
+            let cmap_compressed = miniz_oxide::deflate::compress_to_vec_zlib(&cmap_raw, 6);
+            let mut cmap_obj = format!(
+                "<< /Filter/FlateDecode/Length {} >>\nstream\n",
+                cmap_compressed.len()
+            )
+            .into_bytes();
+            cmap_obj.extend_from_slice(&cmap_compressed);
+            cmap_obj.extend_from_slice(b"\nendstream");
+            self.objects[record.to_unicode_number - self.first_resource_object] = cmap_obj;
         }
         let space = self.working_color_space()?;
         let resources = self.resource_dictionary(&space, None);
@@ -2001,6 +2175,45 @@ impl Pdf {
         );
         Ok(output)
     }
+}
+
+/// Emit a standard Adobe ToUnicode CMap mapping 2-byte big-endian glyph IDs
+/// to UTF-16BE Unicode sequences (chunked at 100 entries per `beginbfchar`).
+fn encode_to_unicode_cmap(entries: &BTreeMap<u16, String>) -> Vec<u8> {
+    let mut out = String::from(
+        "/CIDInit /ProcSet findresource begin\n\
+         12 dict begin\n\
+         begincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Adobe-Identity-UCS def\n\
+         /CMapType 2 def\n\
+         1 begincodespacerange\n\
+         <0000> <FFFF>\n\
+         endcodespacerange\n",
+    );
+    let pairs: Vec<(u16, &str)> = entries
+        .iter()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(&gid, s)| (gid, s.as_str()))
+        .collect();
+    for chunk in pairs.chunks(100) {
+        let _ = writeln!(out, "{} beginbfchar", chunk.len());
+        for &(gid, text) in chunk {
+            let _ = write!(out, "<{:04X}> <", gid);
+            for unit in text.encode_utf16() {
+                let _ = write!(out, "{:04X}", unit);
+            }
+            out.push_str(">\n");
+        }
+        out.push_str("endbfchar\n");
+    }
+    out.push_str(
+        "endcmap\n\
+         CMapName currentdict /CMap defineresource pop\n\
+         end\n\
+         end\n",
+    );
+    out.into_bytes()
 }
 
 /// PostScript name of a face sanitized into a PDF name token; falls back to
@@ -2200,6 +2413,30 @@ fn jpeg_icc(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
 fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let container = crate::raster_import::inspect_container(bytes)?;
     let space = crate::image_color::png_space(bytes)?;
+    if space.is_none()
+        && let Some(linear) = crate::image_color::decode_cmyk_icc_jpeg(
+            bytes,
+            ColorSettings::default(),
+            8192,
+            8192,
+            128 * 1024 * 1024,
+            |_, _| Ok(()),
+        )?
+    {
+        let settings = ColorSettings::default();
+        let mut out = image::RgbaImage::new(linear.width(), linear.height());
+        for (dst, src) in out.pixels_mut().zip(linear.pixels()) {
+            let rgb = settings.from_working(
+                [f64::from(src[0]), f64::from(src[1]), f64::from(src[2])],
+                crate::color::ColorSpace::Srgb,
+            );
+            for channel in 0..3 {
+                dst[channel] = (rgb[channel].clamp(0., 1.) * 255.).round_ties_even() as u8;
+            }
+            dst[3] = (f64::from(src[3]).clamp(0., 1.) * 255.).round_ties_even() as u8;
+        }
+        return Ok(out);
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
@@ -2208,7 +2445,9 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|e| crate::raster_import::decode_failure(&container, e))?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let profile = if space.is_none() {
         crate::image_color::icc(&mut decoder)?
     } else {
@@ -2428,8 +2667,14 @@ mod tests {
         );
         // Plain shapes fill even-odd, so the gradient clips with W* and applies
         // its box matrix via cm before sh (never illegal /Matrix in /Shading).
-        assert!(content.contains("W* n 200 0 0 140 0 0 cm\n/Sh0 sh"), "{content}");
-        assert!(!text.contains("/Matrix ["), "ISO 32000-1 forbids /Matrix on /Shading");
+        assert!(
+            content.contains("W* n 200 0 0 140 0 0 cm\n/Sh0 sh"),
+            "{content}"
+        );
+        assert!(
+            !text.contains("/Matrix ["),
+            "ISO 32000-1 forbids /Matrix on /Shading"
+        );
         assert!(content.contains("/Sh0 sh"));
         assert!(content.contains("0.0627 0.0627 0.0627 RG"), "{content}");
         assert!(content.contains("2 w"));
@@ -2851,7 +3096,9 @@ mod tests {
                 }
             }
         });
-        engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+        engine
+            .load_document(&serde_json::to_string(&doc).unwrap())
+            .unwrap();
         let specs = vec![
             PdfBookPageSpec {
                 page_id: "p".into(),
@@ -2882,7 +3129,11 @@ mod tests {
         assert!(text.contains("/Kids [3 0 R 5 0 R] /Count 2"), "{text:.400}");
         assert!(text.contains("/MediaBox [0 0 320 200]"));
         assert!(text.contains("/MediaBox [0 0 480 300]"));
-        assert_eq!(text.matches("/Subtype/Type0").count(), 1, "shared font embeds once");
+        assert_eq!(
+            text.matches("/Subtype/Type0").count(),
+            1,
+            "shared font embeds once"
+        );
         assert!(engine.export_pdf_vector_pages(&[]).is_err());
         let mut invalid = specs.clone();
         invalid[0].width = 20000.0;
@@ -2979,7 +3230,10 @@ mod tests {
             inside_stream.contains("W n\n") || inside_stream.contains("W* n\n"),
             "inside stroke must clip to fill: {inside_stream}"
         );
-        assert!(!inside_stream.contains("40 w\n"), "inside stroke must not emit unclipped 2x stroke");
+        assert!(
+            !inside_stream.contains("40 w\n"),
+            "inside stroke must not emit unclipped 2x stroke"
+        );
 
         // 2. Outside stroke on closed rectangle must clip to inverted fill with W* n.
         let outside_pdf = export_node(json!({
@@ -2993,8 +3247,14 @@ mod tests {
         }));
         assert_xref_offsets(&outside_pdf);
         let outside_stream = content_stream(&outside_pdf);
-        assert!(outside_stream.contains("W* n\n"), "outside stroke must clip outside fill: {outside_stream}");
-        assert!(!outside_stream.contains("40 w\n"), "outside stroke must not emit unclipped 2x stroke");
+        assert!(
+            outside_stream.contains("W* n\n"),
+            "outside stroke must clip outside fill: {outside_stream}"
+        );
+        assert!(
+            !outside_stream.contains("40 w\n"),
+            "outside stroke must not emit unclipped 2x stroke"
+        );
 
         // 3. Center stroke with miterLimit=4 must emit explicit `4 M` (PDF default is 10).
         let miter_pdf = export_node(json!({
@@ -3008,7 +3268,10 @@ mod tests {
         }));
         assert_xref_offsets(&miter_pdf);
         let miter_stream = content_stream(&miter_pdf);
-        assert!(miter_stream.contains("4 M\n"), "expected explicit `4 M`: {miter_stream}");
+        assert!(
+            miter_stream.contains("4 M\n"),
+            "expected explicit `4 M`: {miter_stream}"
+        );
 
         // 4. centerDashes must expand dashes rather than emitting raw PDF `d` operator.
         let dash_pdf = export_node(json!({
@@ -3022,8 +3285,14 @@ mod tests {
         }));
         assert_xref_offsets(&dash_pdf);
         let dash_stream = content_stream(&dash_pdf);
-        assert!(!dash_stream.contains(" d\n"), "centerDashes must not use raw PDF dash: {dash_stream}");
-        assert!(dash_stream.contains("f\n"), "centerDashes must emit expanded dash fills: {dash_stream}");
+        assert!(
+            !dash_stream.contains(" d\n"),
+            "centerDashes must not use raw PDF dash: {dash_stream}"
+        );
+        assert!(
+            dash_stream.contains("f\n"),
+            "centerDashes must emit expanded dash fills: {dash_stream}"
+        );
 
         // 5. Open path with inside/outside stroke must emit unclipped 1x width (never clipped away or 2x).
         for align in ["inside", "outside"] {
@@ -3038,8 +3307,14 @@ mod tests {
             }));
             assert_xref_offsets(&open_pdf);
             let open_stream = content_stream(&open_pdf);
-            assert!(open_stream.contains("10 w\n"), "open path {align} must emit 1x width: {open_stream}");
-            assert!(!open_stream.contains("20 w\n"), "open path {align} must not double width: {open_stream}");
+            assert!(
+                open_stream.contains("10 w\n"),
+                "open path {align} must emit 1x width: {open_stream}"
+            );
+            assert!(
+                !open_stream.contains("20 w\n"),
+                "open path {align} must not double width: {open_stream}"
+            );
             assert!(
                 !open_stream.contains("W n\n") && !open_stream.contains("W* n\n"),
                 "open path {align} must not clip to empty fill: {open_stream}"
@@ -3188,9 +3463,15 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/Coords [0 0 1 1]"), "{text}");
         assert!(!text.contains("/Coords [0.25 0.25 0.75 0.75]"), "{text}");
-        assert!(!text.contains("/Matrix ["), "ISO 32000-1 forbids /Matrix on /Shading");
+        assert!(
+            !text.contains("/Matrix ["),
+            "ISO 32000-1 forbids /Matrix on /Shading"
+        );
         let content = content_stream(&pdf);
-        assert!(content.contains("200 0 0 100 0 0 cm\n/Sh0 sh\n"), "{content}");
+        assert!(
+            content.contains("200 0 0 100 0 0 cm\n/Sh0 sh\n"),
+            "{content}"
+        );
     }
 
     #[test]
@@ -3226,7 +3507,10 @@ mod tests {
             &["r"],
         );
         let err = encode_pdf_vector(&mixed, "p", 100., 50., None).unwrap_err();
-        assert!(err.contains("premultiplied") || err.contains("raster PDF"), "{err}");
+        assert!(
+            err.contains("premultiplied") || err.contains("raster PDF"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -3261,12 +3545,18 @@ mod tests {
         let gs_at = content.find("/GS0 gs").expect(&content);
         let close_at = content[gs_at..].find("Q\n").expect(&content) + gs_at;
         let blue_at = content.find("0 0 1 rg").expect(&content);
-        assert!(blue_at > close_at, "parent fill /ca leaked to child:\n{content}");
+        assert!(
+            blue_at > close_at,
+            "parent fill /ca leaked to child:\n{content}"
+        );
         // ISO 32000-1 PascalCase blend names + page transparency group + dual node/fill blend.
         assert!(text.contains("/BM /Multiply"), "{text}");
         assert!(text.contains("/BM /Screen"), "{text}");
         assert!(text.contains("/BM /ColorDodge"), "{text}");
-        assert!(!text.contains("/BM /multiply") && !text.contains("/BM /color-dodge"), "{text}");
+        assert!(
+            !text.contains("/BM /multiply") && !text.contains("/BM /color-dodge"),
+            "{text}"
+        );
         assert!(text.contains("/Group << /S /Transparency"), "{text}");
         assert_eq!(content.matches('q').count(), content.matches('Q').count());
 
@@ -3345,11 +3635,15 @@ mod tests {
         ]);
         // SOF0: 8-bit, height=2, width=3, 4 components
         cmyk_jpeg.extend_from_slice(&[
-            0xFF, 0xC0, 0x00, 0x14, 8, 0, 2, 0, 3, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0,
+            0xFF, 0xC0, 0x00, 0x14, 8, 0, 2, 0, 3, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11,
+            0,
         ]);
         cmyk_jpeg.extend_from_slice(&[0xFF, 0xD9]);
         let cmyk_info = jpeg_header_info(&cmyk_jpeg).unwrap();
-        assert_eq!((cmyk_info.width, cmyk_info.height, cmyk_info.components), (3, 2, 4));
+        assert_eq!(
+            (cmyk_info.width, cmyk_info.height, cmyk_info.components),
+            (3, 2, 4)
+        );
         assert!(cmyk_info.adobe_app14);
         let cmyk_uri = format!(
             "data:image/jpeg;base64,{}",
@@ -3365,7 +3659,10 @@ mod tests {
         let cmyk_pdf = encode_pdf_vector(&cmyk_doc, "p", 40., 40., None).unwrap();
         let cmyk_text = String::from_utf8_lossy(&cmyk_pdf);
         assert!(cmyk_text.contains("/ColorSpace /DeviceCMYK"), "{cmyk_text}");
-        assert!(cmyk_text.contains("/Decode [1 0 1 0 1 0 1 0]"), "{cmyk_text}");
+        assert!(
+            cmyk_text.contains("/Decode [1 0 1 0 1 0 1 0]"),
+            "{cmyk_text}"
+        );
     }
 
     #[test]
@@ -3403,7 +3700,13 @@ mod tests {
                     "fills": [{"kind": "solid", "color": "#00aaaa"}]
                 }
             }),
-            &["opaque", "translucent", "multiplied", "hardlight", "colordodge"],
+            &[
+                "opaque",
+                "translucent",
+                "multiplied",
+                "hardlight",
+                "colordodge",
+            ],
         );
         let pdf = encode_pdf_vector(&doc, "p", 139., 110., None).unwrap();
         assert_xref_offsets(&pdf);
@@ -3413,9 +3716,21 @@ mod tests {
         assert!(text.contains("/BM /Multiply"), "{text}");
         assert!(text.contains("/BM /HardLight"), "{text}");
         assert!(text.contains("/BM /ColorDodge"), "{text}");
-        assert!(!text.contains("/BM /normal"), "must never emit lowercase /BM /normal");
-        assert!(!text.contains("/BM /multiply"), "must never emit lowercase /BM /multiply");
-        assert!(!text.contains("/BM /hard-light"), "must never emit kebab-case /BM /hard-light");
-        assert!(!text.contains("/BM /color-dodge"), "must never emit kebab-case /BM /color-dodge");
+        assert!(
+            !text.contains("/BM /normal"),
+            "must never emit lowercase /BM /normal"
+        );
+        assert!(
+            !text.contains("/BM /multiply"),
+            "must never emit lowercase /BM /multiply"
+        );
+        assert!(
+            !text.contains("/BM /hard-light"),
+            "must never emit kebab-case /BM /hard-light"
+        );
+        assert!(
+            !text.contains("/BM /color-dodge"),
+            "must never emit kebab-case /BM /color-dodge"
+        );
     }
 }

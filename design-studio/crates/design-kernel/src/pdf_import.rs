@@ -1,35 +1,50 @@
 //! Vector PDF import: parse a PDF file's cross-reference structure and page
-//! content streams and rebuild editable paths, images and simple text inside
-//! a clipped frame for each page. The parser is written in-tree.
+//! content streams and rebuild editable paths, images and text inside a clipped
+//! frame for each page. The parser is written in-tree.
 //!
-//! v1 scope (explicit degradations, never silent masquerades):
-//! - filled printable ASCII in standard Helvetica becomes editable text
-//!   with the bundled substitute; other text encodings and modes are reported;
+//! Supported scope (explicit degradations, never silent masquerades):
+//! - standard Type1/TrueType fonts, Type0 CID fonts with `/ToUnicode` CMap or
+//!   embedded TrueType/OpenType `/FontFile2`/`/FontFile3` reverse `cmap`
+//!   become editable text (preserving embedded fonts when complete, otherwise
+//!   substituting Inter with a warning);
 //! - W/W* clip paths paired with axial/radial `sh` shadings (FunctionType 2/3)
-//!   become editable gradient-filled paths; non-shading clips and other shading
-//!   types or form XObjects are skipped with a warning;
-//! - ExtGState blend modes and soft masks are dropped; ca/CA map into
-//!   node/paint opacity (when ca != CA the higher alpha is clamped);
-//! - image XObjects: DCTDecode JPEG passes through as a data URI,
-//!   FlateDecode 8-bit DeviceRGB/DeviceGray becomes PNG; anything else
-//!   (other filters, CMYK, non-8-bit, SMask) is skipped.
+//!   become editable gradient-filled paths; non-gradient clip paths become
+//!   outline-masked clip groups;
+//! - stroke caps (`J`), joins (`j`), miter limit (`M`), dash patterns (`d`)
+//!   and ExtGState line/opacity attributes (`ca`/`CA`/`LW`/`LC`/`LJ`/`ML`/`D`);
+//! - Form XObjects (`/Subtype /Form`) with `/Matrix`, `/BBox` and scoped
+//!   `/Resources` execute recursively with cycle/depth guards;
+//! - Image XObjects: validated `DCTDecode` JPEG, uncompressed or `FlateDecode`
+//!   (including PNG predictors 10..=15) 8-bit RGB/Gray/CMYK, `/SMask` soft
+//!   masks (with `/Matte` un-premultiplication), and `ca` opacity; unsupported
+//!   filters or corrupt image payloads skip with an explicit warning.
 //!
 //! Budgets: 64 MB decompressed per stream, 2,000,000 path commands and
 //! 40,000 nodes per document — past those the import errors out.
+use crate::color::ColorSettings;
 use crate::export::encode_rgba;
 use crate::font::{FontResource, Fonts, TextStyle};
 use crate::math::{Point, Transform};
-use crate::scene::{Document, Edge, MAX_GRADIENT_STOPS, Network, Node, Page, Paint, Stop, Stroke, Vertex};
-pub use futureox_design_formats::pdf::is_pdf_file;
-use futureox_design_formats::pdf::{
-    MAX_STREAM_BYTES, Obj, PageSpec, Parser, PdfFile, PdfObject, SCENE_LIMIT,
+use crate::scene::{
+    Document, Edge, MAX_GRADIENT_STOPS, Network, Node, Page, Paint, Stop, Stroke, Vertex,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub use futureox_design_formats::pdf::is_pdf_file;
+use futureox_design_formats::pdf::{Obj, PageSpec, Parser, PdfFile, PdfObject, SCENE_LIMIT};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 const MAX_PATH_COMMANDS: usize = 2_000_000;
 const MAX_NODES: u64 = 40_000;
 const MAX_GSTATE_DEPTH: usize = 256;
 const MAX_OPERANDS: usize = 65_536;
+const MAX_FORM_DEPTH: usize = 16;
+const MAX_CLIP_STACK: usize = 64;
+const MAX_CMAP_ENTRIES: usize = 65_536;
+const MAX_CMAP_TOKENS: usize = 500_000;
+const MAX_EMBEDDED_FONT_BYTES: usize = 20 * 1024 * 1024;
+const MAX_TOTAL_EMBEDDED_FONT_BYTES: usize = 22 * 1024 * 1024;
+const MAX_EMBEDDED_FONTS: usize = 31;
+const MAX_DCT_BYTES: usize = 9 * 1024 * 1024;
 /// Scene networks admit 10,000 vertices / 20,000 edges; chunk with headroom.
 const MAX_NETWORK_VERTICES: usize = 8000;
 
@@ -47,6 +62,7 @@ enum Space {
 
 #[derive(Clone)]
 struct ClipPath {
+    id: u64,
     subpaths: Vec<Subpath>,
     ctm: Transform,
     evenodd: bool,
@@ -60,15 +76,20 @@ struct GraphicsState {
     fill_space: Space,
     stroke_space: Space,
     line_width: f64,
+    line_cap: u8,
+    line_join: u8,
+    miter_limit: f64,
+    dash_array: Vec<f64>,
+    dash_phase: f64,
     fill_alpha: f64,
     stroke_alpha: f64,
     text: TextState,
-    clip: Option<ClipPath>,
+    clips: Vec<ClipPath>,
 }
 
 impl Default for GraphicsState {
     fn default() -> Self {
-        // PDF initial color space is DeviceGray with black paint.
+        // PDF initial color space is DeviceGray with black paint, ISO miter limit 10.
         Self {
             ctm: Transform::default(),
             fill: [0., 0., 0.],
@@ -76,17 +97,22 @@ impl Default for GraphicsState {
             fill_space: Space::Gray,
             stroke_space: Space::Gray,
             line_width: 1.,
+            line_cap: 0,
+            line_join: 0,
+            miter_limit: 10.,
+            dash_array: Vec::new(),
+            dash_phase: 0.,
             fill_alpha: 1.,
             stroke_alpha: 1.,
             text: TextState::default(),
-            clip: None,
+            clips: Vec::new(),
         }
     }
 }
 
 #[derive(Clone)]
 struct TextState {
-    helvetica: bool,
+    font: Option<Rc<ResolvedFont>>,
     size: f64,
     scale: f64,
     leading: f64,
@@ -99,7 +125,7 @@ struct TextState {
 impl Default for TextState {
     fn default() -> Self {
         Self {
-            helvetica: false,
+            font: None,
             size: 0.,
             scale: 1.,
             leading: 0.,
@@ -109,6 +135,87 @@ impl Default for TextState {
             render_mode: 0,
         }
     }
+}
+
+#[derive(Clone)]
+struct ToUnicodeMap {
+    widths: Vec<u8>,
+    entries: HashMap<(u8, u32), String>,
+}
+
+impl ToUnicodeMap {
+    fn decode_segment(&self, bytes: &[u8]) -> Option<String> {
+        if bytes.is_empty() {
+            return Some(String::new());
+        }
+        let default_widths = [2u8, 1u8];
+        let widths: &[u8] = if self.widths.is_empty() {
+            &default_widths
+        } else {
+            &self.widths
+        };
+        let mut out = String::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let mut matched = false;
+            for &w in widths {
+                let len = w as usize;
+                if len == 0 || i + len > bytes.len() {
+                    continue;
+                }
+                let code = bytes_to_u32(&bytes[i..i + len]);
+                if let Some(s) = self.entries.get(&(w, code)) {
+                    out.push_str(s);
+                    i += len;
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                return None;
+            }
+        }
+        Some(out)
+    }
+}
+
+#[derive(Clone)]
+struct EmbeddedPdfFont {
+    font_id: Option<String>,
+    reverse_cmap: Rc<HashMap<u16, String>>,
+    supported_chars: Rc<HashSet<char>>,
+}
+
+#[derive(Clone)]
+enum ResolvedFont {
+    StandardHelvetica,
+    Composite {
+        to_unicode: Option<ToUnicodeMap>,
+        cid_to_gid: Option<Rc<Vec<u16>>>,
+        embedded: Option<EmbeddedPdfFont>,
+    },
+    SingleByte {
+        to_unicode: Option<ToUnicodeMap>,
+        table: [Option<char>; 256],
+        embedded: Option<EmbeddedPdfFont>,
+    },
+    Unsupported,
+}
+
+struct PendingTextRun {
+    text: String,
+    font_id: String,
+    substituted: bool,
+    disable_shaping: bool,
+    size: f64,
+    scale: f64,
+    rise: f64,
+    tracking: f64,
+    fill: [f64; 3],
+    fill_alpha: f64,
+    base_matrix: Transform,
+    cursor_x: f64,
+    clips: Vec<ClipPath>,
 }
 
 struct TextObject {
@@ -228,6 +335,468 @@ fn data_uri(mime: &str, bytes: &[u8]) -> String {
     )
 }
 
+fn bytes_to_u32(bytes: &[u8]) -> u32 {
+    let mut v = 0u32;
+    for &b in bytes {
+        v = (v << 8) | u32::from(b);
+    }
+    v
+}
+
+fn decode_utf16be(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 2 || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let units = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+    let mut out = String::new();
+    for decoded in char::decode_utf16(units) {
+        let ch = decoded.ok()?;
+        if ch == '\0' {
+            continue;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn increment_utf16be(bytes: &mut [u8]) -> bool {
+    if bytes.len() < 2 || bytes.len() % 2 != 0 {
+        return false;
+    }
+    let last = bytes.len() - 2;
+    let val = u16::from_be_bytes([bytes[last], bytes[last + 1]]);
+    let Some(next) = val.checked_add(1) else {
+        return false;
+    };
+    let enc = next.to_be_bytes();
+    bytes[last] = enc[0];
+    bytes[last + 1] = enc[1];
+    true
+}
+
+fn parse_tounicode_cmap(data: &[u8]) -> Option<ToUnicodeMap> {
+    let mut parser = Parser::new(data);
+    let mut widths: Vec<u8> = Vec::new();
+    let mut entries: HashMap<(u8, u32), String> = HashMap::new();
+    let mut tokens_read = 0usize;
+    while tokens_read < MAX_CMAP_TOKENS {
+        let Ok(Some(token)) = parser.next_token() else {
+            break;
+        };
+        tokens_read += 1;
+        let Obj::Keyword(kw) = token else {
+            continue;
+        };
+        match kw.as_str() {
+            "begincodespacerange" => {
+                while tokens_read < MAX_CMAP_TOKENS {
+                    let Ok(Some(first)) = parser.next_token() else {
+                        break;
+                    };
+                    tokens_read += 1;
+                    if matches!(&first, Obj::Keyword(k) if k == "endcodespacerange") {
+                        break;
+                    }
+                    let Ok(Some(second)) = parser.next_token() else {
+                        break;
+                    };
+                    tokens_read += 1;
+                    if let (Obj::Str(lo), Obj::Str(hi)) = (first, second)
+                        && (1..=4).contains(&lo.len())
+                        && lo.len() == hi.len()
+                    {
+                        let w = lo.len() as u8;
+                        if !widths.contains(&w) {
+                            widths.push(w);
+                        }
+                    }
+                }
+            }
+            "beginbfchar" => {
+                while tokens_read < MAX_CMAP_TOKENS {
+                    let Ok(Some(first)) = parser.next_token() else {
+                        break;
+                    };
+                    tokens_read += 1;
+                    if matches!(&first, Obj::Keyword(k) if k == "endbfchar") {
+                        break;
+                    }
+                    let Ok(Some(second)) = parser.next_token() else {
+                        break;
+                    };
+                    tokens_read += 1;
+                    if entries.len() >= MAX_CMAP_ENTRIES {
+                        continue;
+                    }
+                    if let (Obj::Str(src), Obj::Str(dst)) = (first, second)
+                        && (1..=4).contains(&src.len())
+                        && let Some(text) = decode_utf16be(&dst)
+                    {
+                        entries.insert((src.len() as u8, bytes_to_u32(&src)), text);
+                    }
+                }
+            }
+            "beginbfrange" => {
+                while tokens_read < MAX_CMAP_TOKENS {
+                    let Ok(Some(first)) = parser.next_token() else {
+                        break;
+                    };
+                    tokens_read += 1;
+                    if matches!(&first, Obj::Keyword(k) if k == "endbfrange") {
+                        break;
+                    }
+                    let Ok(Some(second)) = parser.next_token() else {
+                        break;
+                    };
+                    let Ok(Some(third)) = parser.next_token() else {
+                        break;
+                    };
+                    tokens_read += 2;
+                    let (Obj::Str(lo), Obj::Str(hi)) = (first, second) else {
+                        continue;
+                    };
+                    if !(1..=4).contains(&lo.len()) || lo.len() != hi.len() {
+                        continue;
+                    }
+                    let start = bytes_to_u32(&lo);
+                    let end = bytes_to_u32(&hi);
+                    if end < start {
+                        continue;
+                    }
+                    let width = lo.len() as u8;
+                    let count = (end - start).min(MAX_CMAP_ENTRIES as u32);
+                    match third {
+                        Obj::Str(mut dst) => {
+                            for i in 0..=count {
+                                if entries.len() >= MAX_CMAP_ENTRIES {
+                                    break;
+                                }
+                                if let Some(text) = decode_utf16be(&dst) {
+                                    entries.insert((width, start + i), text);
+                                }
+                                if i < count && !increment_utf16be(&mut dst) {
+                                    break;
+                                }
+                            }
+                        }
+                        Obj::Array(items) => {
+                            for (i, item) in items.iter().enumerate() {
+                                if i as u32 > count || entries.len() >= MAX_CMAP_ENTRIES {
+                                    break;
+                                }
+                                if let Obj::Str(dst) = item
+                                    && let Some(text) = decode_utf16be(dst)
+                                {
+                                    entries.insert((width, start + i as u32), text);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    widths.sort_unstable_by(|a, b| b.cmp(a));
+    Some(ToUnicodeMap { widths, entries })
+}
+
+fn winansi_table() -> [Option<char>; 256] {
+    const CP1252_80_9F: [Option<char>; 32] = [
+        Some('\u{20AC}'),
+        None,
+        Some('\u{201A}'),
+        Some('\u{0192}'),
+        Some('\u{201E}'),
+        Some('\u{2026}'),
+        Some('\u{2020}'),
+        Some('\u{2021}'),
+        Some('\u{02C6}'),
+        Some('\u{2030}'),
+        Some('\u{0160}'),
+        Some('\u{2039}'),
+        Some('\u{0152}'),
+        None,
+        Some('\u{017D}'),
+        None,
+        None,
+        Some('\u{2018}'),
+        Some('\u{2019}'),
+        Some('\u{201C}'),
+        Some('\u{201D}'),
+        Some('\u{2022}'),
+        Some('\u{2013}'),
+        Some('\u{2014}'),
+        Some('\u{02DC}'),
+        Some('\u{2122}'),
+        Some('\u{0161}'),
+        Some('\u{203A}'),
+        Some('\u{0153}'),
+        None,
+        Some('\u{017E}'),
+        Some('\u{0178}'),
+    ];
+    let mut table = [None; 256];
+    for b in 0x20u8..=0x7E {
+        table[b as usize] = Some(b as char);
+    }
+    for (i, ch) in CP1252_80_9F.into_iter().enumerate() {
+        table[0x80 + i] = ch;
+    }
+    for b in 0xA0u8..=0xFF {
+        table[b as usize] = Some(char::from(b));
+    }
+    table
+}
+
+fn macroman_table() -> [Option<char>; 256] {
+    const HIGH: [char; 128] = [
+        '\u{00C4}', '\u{00C5}', '\u{00C7}', '\u{00C9}', '\u{00D1}', '\u{00D6}', '\u{00DC}',
+        '\u{00E1}', '\u{00E0}', '\u{00E2}', '\u{00E4}', '\u{00E3}', '\u{00E5}', '\u{00E7}',
+        '\u{00E9}', '\u{00E8}', '\u{00EA}', '\u{00EB}', '\u{00ED}', '\u{00EC}', '\u{00EE}',
+        '\u{00EF}', '\u{00F1}', '\u{00F3}', '\u{00F2}', '\u{00F4}', '\u{00F6}', '\u{00F5}',
+        '\u{00FA}', '\u{00F9}', '\u{00FB}', '\u{00FC}', '\u{2020}', '\u{00B0}', '\u{00A2}',
+        '\u{00A3}', '\u{00A7}', '\u{2022}', '\u{00B6}', '\u{00DF}', '\u{00AE}', '\u{00A9}',
+        '\u{2122}', '\u{00B4}', '\u{00A8}', '\u{2260}', '\u{00C6}', '\u{00D8}', '\u{221E}',
+        '\u{00B1}', '\u{2264}', '\u{2265}', '\u{00A5}', '\u{00B5}', '\u{2202}', '\u{2211}',
+        '\u{220F}', '\u{03C0}', '\u{222B}', '\u{00AA}', '\u{00BA}', '\u{03A9}', '\u{00E6}',
+        '\u{00F8}', '\u{00BF}', '\u{00A1}', '\u{00AC}', '\u{221A}', '\u{0192}', '\u{2248}',
+        '\u{2206}', '\u{00AB}', '\u{00BB}', '\u{2026}', '\u{00A0}', '\u{00C0}', '\u{00C3}',
+        '\u{00D5}', '\u{0152}', '\u{0153}', '\u{2013}', '\u{2014}', '\u{201C}', '\u{201D}',
+        '\u{2018}', '\u{2019}', '\u{00F7}', '\u{25CA}', '\u{00FF}', '\u{0178}', '\u{2044}',
+        '\u{20AC}', '\u{2039}', '\u{203A}', '\u{FB01}', '\u{FB02}', '\u{2021}', '\u{00B7}',
+        '\u{201A}', '\u{201E}', '\u{2030}', '\u{00C2}', '\u{00CA}', '\u{00C1}', '\u{00CB}',
+        '\u{00C8}', '\u{00CD}', '\u{00CE}', '\u{00CF}', '\u{00CC}', '\u{00D3}', '\u{00D4}',
+        '\u{F8FF}', '\u{00D2}', '\u{00DA}', '\u{00DB}', '\u{00D9}', '\u{0131}', '\u{02C6}',
+        '\u{02DC}', '\u{00AF}', '\u{02D8}', '\u{02D9}', '\u{02DA}', '\u{00B8}', '\u{02DD}',
+        '\u{02DB}', '\u{02C7}',
+    ];
+    let mut table = [None; 256];
+    for b in 0x20u8..=0x7E {
+        table[b as usize] = Some(b as char);
+    }
+    for (i, ch) in HIGH.into_iter().enumerate() {
+        table[0x80 + i] = Some(ch);
+    }
+    table
+}
+
+fn glyph_name_to_char(name: &str) -> Option<char> {
+    if name.len() == 1 {
+        let ch = name.chars().next()?;
+        if ch.is_ascii_graphic() {
+            return Some(ch);
+        }
+    }
+    if let Some(hex) = name.strip_prefix("uni")
+        && hex.len() == 4
+        && let Ok(code) = u32::from_str_radix(hex, 16)
+    {
+        return char::from_u32(code).filter(|c| !c.is_control());
+    }
+    if let Some(hex) = name.strip_prefix('u')
+        && (4..=6).contains(&hex.len())
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Ok(code) = u32::from_str_radix(hex, 16)
+    {
+        return char::from_u32(code).filter(|c| !c.is_control());
+    }
+    match name {
+        "space" | "nbspace" => Some(' '),
+        "exclam" => Some('!'),
+        "quotedbl" => Some('"'),
+        "numbersign" => Some('#'),
+        "dollar" => Some('$'),
+        "percent" => Some('%'),
+        "ampersand" => Some('&'),
+        "quotesingle" => Some('\''),
+        "parenleft" => Some('('),
+        "parenright" => Some(')'),
+        "asterisk" => Some('*'),
+        "plus" => Some('+'),
+        "comma" => Some(','),
+        "hyphen" | "minus" => Some('-'),
+        "period" => Some('.'),
+        "slash" => Some('/'),
+        "zero" => Some('0'),
+        "one" => Some('1'),
+        "two" => Some('2'),
+        "three" => Some('3'),
+        "four" => Some('4'),
+        "five" => Some('5'),
+        "six" => Some('6'),
+        "seven" => Some('7'),
+        "eight" => Some('8'),
+        "nine" => Some('9'),
+        "colon" => Some(':'),
+        "semicolon" => Some(';'),
+        "less" => Some('<'),
+        "equal" => Some('='),
+        "greater" => Some('>'),
+        "question" => Some('?'),
+        "at" => Some('@'),
+        "bracketleft" => Some('['),
+        "backslash" => Some('\\'),
+        "bracketright" => Some(']'),
+        "asciicircum" => Some('^'),
+        "underscore" => Some('_'),
+        "grave" => Some('`'),
+        "braceleft" => Some('{'),
+        "bar" => Some('|'),
+        "braceright" => Some('}'),
+        "asciitilde" => Some('~'),
+        "bullet" => Some('\u{2022}'),
+        "endash" => Some('\u{2013}'),
+        "emdash" => Some('\u{2014}'),
+        "quoteleft" => Some('\u{2018}'),
+        "quoteright" => Some('\u{2019}'),
+        "quotedblleft" => Some('\u{201C}'),
+        "quotedblright" => Some('\u{201D}'),
+        "ellipsis" => Some('\u{2026}'),
+        "Euro" => Some('\u{20AC}'),
+        "trademark" => Some('\u{2122}'),
+        "copyright" => Some('\u{00A9}'),
+        "registered" => Some('\u{00AE}'),
+        "degree" => Some('\u{00B0}'),
+        "plusminus" => Some('\u{00B1}'),
+        "multiply" => Some('\u{00D7}'),
+        "divide" => Some('\u{00F7}'),
+        "fi" => Some('\u{FB01}'),
+        "fl" => Some('\u{FB02}'),
+        _ => None,
+    }
+}
+
+fn format_dash(dash: &[f64]) -> String {
+    if dash.is_empty() || dash.iter().all(|v| *v <= 0.) {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (idx, &v) in dash.iter().enumerate() {
+        let piece = if (v - v.round()).abs() < 1e-6 {
+            format!("{}", v.round() as i64)
+        } else {
+            let s = format!("{v:.4}");
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
+        let extra = if idx == 0 {
+            piece.len()
+        } else {
+            piece.len() + 2
+        };
+        if out.len() + extra > 960 {
+            break;
+        }
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+fn parse_dash_operands(items: &[Obj], phase: f64) -> (Vec<f64>, f64) {
+    let mut values = Vec::new();
+    for item in items.iter().take(64) {
+        let Some(v) = item.number() else {
+            return (Vec::new(), 0.);
+        };
+        if !v.is_finite() || v < 0. {
+            return (Vec::new(), 0.);
+        }
+        let clamped = if v > 0. && v < 1e-6 { 0. } else { v.min(1e7) };
+        values.push(clamped);
+    }
+    if values.is_empty() || values.iter().all(|v| *v == 0.) {
+        (Vec::new(), 0.)
+    } else {
+        let offset = if phase.is_finite() {
+            phase.clamp(-1e7, 1e7)
+        } else {
+            0.
+        };
+        (values, offset)
+    }
+}
+
+fn clip_rect_in_design_space(clip: &ClipPath, flip: Transform) -> Option<[f64; 4]> {
+    if clip.subpaths.len() != 1 {
+        return None;
+    }
+    let sp = &clip.subpaths[0];
+    let total = flip.concat(clip.ctm);
+    let mut pts = Vec::with_capacity(sp.segments.len() + 1);
+    let start = total.point(sp.start);
+    if !start.finite() {
+        return None;
+    }
+    pts.push(start);
+    for seg in &sp.segments {
+        match seg {
+            Segment::Line(p) => {
+                let q = total.point(*p);
+                if !q.finite() {
+                    return None;
+                }
+                if pts
+                    .last()
+                    .is_none_or(|prev| (prev.x - q.x).abs() > 1e-5 || (prev.y - q.y).abs() > 1e-5)
+                {
+                    pts.push(q);
+                }
+            }
+            Segment::Cubic { .. } => return None,
+        }
+    }
+    if pts.len() > 1
+        && (pts.first().unwrap().x - pts.last().unwrap().x).abs() <= 1e-5
+        && (pts.first().unwrap().y - pts.last().unwrap().y).abs() <= 1e-5
+    {
+        pts.pop();
+    }
+    if pts.len() != 4 {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for p in &pts {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    if max_x - min_x <= 1e-5 || max_y - min_y <= 1e-5 {
+        return None;
+    }
+    // Every consecutive edge must be strictly axis-aligned (either dx ≈ 0 or dy ≈ 0).
+    for i in 0..4 {
+        let a = pts[i];
+        let b = pts[(i + 1) % 4];
+        let horiz = (a.y - b.y).abs() <= 1e-3 && (a.x - b.x).abs() > 1e-5;
+        let vert = (a.x - b.x).abs() <= 1e-3 && (a.y - b.y).abs() > 1e-5;
+        if !horiz && !vert {
+            return None;
+        }
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
+fn rect_covers(outer: [f64; 4], inner: [f64; 4]) -> bool {
+    const EPS: f64 = 1e-2;
+    outer[0] <= inner[0] + EPS
+        && outer[1] <= inner[1] + EPS
+        && outer[2] >= inner[2] - EPS
+        && outer[3] >= inner[3] - EPS
+}
+
 #[derive(Default)]
 struct Builder {
     nodes: BTreeMap<String, Node>,
@@ -235,6 +804,10 @@ struct Builder {
     commands: usize,
     fonts: Option<Fonts>,
     font_resources: BTreeMap<String, FontResource>,
+    embedded_fonts: HashMap<u32, Option<EmbeddedPdfFont>>,
+    embedded_font_bytes: usize,
+    next_font_id: u32,
+    helvetica_loaded: bool,
     warnings: BTreeSet<&'static str>,
 }
 
@@ -247,24 +820,112 @@ impl Builder {
         Ok(format!("pdf-{}", self.next_id))
     }
 
+    fn ensure_helvetica_substitute(&mut self) {
+        if self.helvetica_loaded {
+            return;
+        }
+        use base64::Engine;
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/inter/Inter-Regular.ttf"
+        ));
+        self.font_resources.insert(
+            HELVETICA_SUBSTITUTE.into(),
+            FontResource {
+                family: "Inter".into(),
+                postscript: Some("Inter-Regular".into()),
+                data: base64::engine::general_purpose::STANDARD
+                    .encode(bytes)
+                    .into(),
+                index: 0,
+            },
+        );
+        self.helvetica_loaded = true;
+        self.fonts = None;
+    }
+
+    fn register_embedded_font(
+        &mut self,
+        file: &mut PdfFile<'_>,
+        stream_num: u32,
+        fallback_name: &str,
+    ) -> Option<EmbeddedPdfFont> {
+        if let Some(cached) = self.embedded_fonts.get(&stream_num) {
+            return cached.clone();
+        }
+        let decoded = file.decoded_stream(stream_num).ok();
+        let bytes = decoded.as_ref().map(|entry| entry.1.as_slice());
+        let parsed = bytes.and_then(|raw| {
+            let face = ttf_parser::Face::parse(raw, 0).ok()?;
+            let mut reverse_cmap: HashMap<u16, String> = HashMap::new();
+            let mut supported_chars: HashSet<char> = HashSet::new();
+            if let Some(cmap) = face.tables().cmap {
+                for subtable in cmap.subtables {
+                    if !subtable.is_unicode() {
+                        continue;
+                    }
+                    subtable.codepoints(|cp| {
+                        if let Some(ch) = char::from_u32(cp)
+                            && !ch.is_control()
+                            && let Some(gid) = subtable.glyph_index(cp)
+                            && gid.0 != 0
+                        {
+                            supported_chars.insert(ch);
+                            // Lowest codepoint wins so ASCII space (0x20) beats NBSP (0xA0).
+                            reverse_cmap.entry(gid.0).or_insert_with(|| ch.to_string());
+                        }
+                    });
+                }
+            }
+            let mut font_id = None;
+            if raw.len() <= MAX_EMBEDDED_FONT_BYTES
+                && self.embedded_font_bytes.saturating_add(raw.len())
+                    <= MAX_TOTAL_EMBEDDED_FONT_BYTES
+                && self.font_resources.len() < MAX_EMBEDDED_FONTS
+            {
+                use base64::Engine;
+                self.next_font_id += 1;
+                let candidate_id = format!("pdf-font-{}", self.next_font_id);
+                let mut family =
+                    crate::font::face_name_value(&face, &[ttf_parser::name::name_id::FAMILY])
+                        .unwrap_or_else(|| fallback_name.to_string());
+                if family.trim().is_empty() {
+                    family = "PDF Font".into();
+                }
+                if family.encode_utf16().count() > 200 {
+                    family = family.chars().take(100).collect();
+                }
+                let postscript = crate::font::face_name_value(
+                    &face,
+                    &[ttf_parser::name::name_id::POST_SCRIPT_NAME],
+                );
+                let resource = FontResource {
+                    family,
+                    postscript,
+                    data: base64::engine::general_purpose::STANDARD.encode(raw).into(),
+                    index: 0,
+                };
+                self.font_resources.insert(candidate_id.clone(), resource);
+                if Fonts::new().with_resources(&self.font_resources).is_ok() {
+                    self.embedded_font_bytes += raw.len();
+                    self.fonts = None;
+                    font_id = Some(candidate_id);
+                } else {
+                    self.font_resources.remove(&candidate_id);
+                }
+            }
+            Some(EmbeddedPdfFont {
+                font_id,
+                reverse_cmap: Rc::new(reverse_cmap),
+                supported_chars: Rc::new(supported_chars),
+            })
+        });
+        self.embedded_fonts.insert(stream_num, parsed.clone());
+        parsed
+    }
+
     fn text_fonts(&mut self) -> Result<&Fonts, String> {
         if self.fonts.is_none() {
-            use base64::Engine;
-            let bytes = include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../frontend/design-client/public/fonts/inter/Inter-Regular.ttf"
-            ));
-            self.font_resources.insert(
-                HELVETICA_SUBSTITUTE.into(),
-                FontResource {
-                    family: "Inter".into(),
-                    postscript: Some("Inter-Regular".into()),
-                    data: base64::engine::general_purpose::STANDARD
-                        .encode(bytes)
-                        .into(),
-                    index: 0,
-                },
-            );
             self.fonts = Some(Fonts::new().with_resources(&self.font_resources)?);
         }
         Ok(self.fonts.as_ref().unwrap())
@@ -282,15 +943,20 @@ struct Runner<'a, 'f> {
     resources: Obj,
     /// PDF page space (y-up) → design page space (y-down).
     flip: Transform,
+    page_size: (f64, f64),
     builder: &'f mut Builder,
     children: &'f mut Vec<String>,
     state: GraphicsState,
     stack: Vec<GraphicsState>,
     text: Option<TextObject>,
-    helvetica_fonts: HashMap<String, bool>,
+    pending_text: Option<PendingTextRun>,
+    resolved_fonts: HashMap<String, Rc<ResolvedFont>>,
     path: Vec<Subpath>,
     pen: Option<Point>,
     pending_clip: Option<bool>,
+    next_clip_id: u64,
+    active_clip_group: Option<(Vec<u64>, String, String)>,
+    form_stack: Vec<u32>,
 }
 
 impl<'a, 'f> Runner<'a, 'f> {
@@ -298,6 +964,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         file: &'f mut PdfFile<'a>,
         resources: Obj,
         flip: Transform,
+        page_size: (f64, f64),
         builder: &'f mut Builder,
         children: &'f mut Vec<String>,
     ) -> Self {
@@ -305,15 +972,20 @@ impl<'a, 'f> Runner<'a, 'f> {
             file,
             resources,
             flip,
+            page_size,
             builder,
             children,
             state: GraphicsState::default(),
             stack: Vec::new(),
             text: None,
-            helvetica_fonts: HashMap::new(),
+            pending_text: None,
+            resolved_fonts: HashMap::new(),
             path: Vec::new(),
             pen: None,
             pending_clip: None,
+            next_clip_id: 0,
+            active_clip_group: None,
+            form_stack: Vec::new(),
         }
     }
 
@@ -325,6 +997,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             match token {
                 Obj::Keyword(op) => {
                     if op == "BI" {
+                        self.flush_pending_text()?;
                         self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
                         parser.skip_inline_image()?;
                     } else {
@@ -340,7 +1013,29 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
         }
+        self.flush_pending_text()?;
         Ok(())
+    }
+
+    fn push_clip(&mut self, mut subpaths: Vec<Subpath>, ctm: Transform, evenodd: bool) {
+        for subpath in &mut subpaths {
+            subpath.closed = true;
+        }
+        subpaths.retain(|s| !s.segments.is_empty());
+        if subpaths.is_empty() {
+            return;
+        }
+        if self.state.clips.len() >= MAX_CLIP_STACK {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return;
+        }
+        self.next_clip_id += 1;
+        self.state.clips.push(ClipPath {
+            id: self.next_clip_id,
+            subpaths,
+            ctm,
+            evenodd,
+        });
     }
 
     fn execute(&mut self, op: &str, operands: &[Operand]) -> Result<(), String> {
@@ -354,6 +1049,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 self.stack.push(self.state.clone());
             }
             "Q" => {
+                self.flush_pending_text()?;
                 if let Some(state) = self.stack.pop() {
                     self.state = state;
                 }
@@ -370,6 +1066,39 @@ impl<'a, 'f> Runner<'a, 'f> {
             "w" => {
                 if let Some(n) = trailing_numbers(operands, 1) {
                     self.state.line_width = n[0];
+                }
+            }
+            "J" => {
+                if let Some(n) = trailing_numbers(operands, 1)
+                    && n[0].is_finite()
+                    && n[0].fract() == 0.
+                    && (0. ..=2.).contains(&n[0])
+                {
+                    self.state.line_cap = n[0] as u8;
+                }
+            }
+            "j" => {
+                if let Some(n) = trailing_numbers(operands, 1)
+                    && n[0].is_finite()
+                    && n[0].fract() == 0.
+                    && (0. ..=2.).contains(&n[0])
+                {
+                    self.state.line_join = n[0] as u8;
+                }
+            }
+            "M" => {
+                if let Some(n) = trailing_numbers(operands, 1)
+                    && n[0].is_finite()
+                    && n[0] >= 1.
+                {
+                    self.state.miter_limit = n[0].clamp(1., 100.);
+                }
+            }
+            "d" => {
+                if let [.., Operand::Array(items), Operand::Num(phase)] = operands {
+                    let (dash_array, dash_phase) = parse_dash_operands(items, *phase);
+                    self.state.dash_array = dash_array;
+                    self.state.dash_phase = dash_phase;
                 }
             }
             "gs" => {
@@ -518,34 +1247,33 @@ impl<'a, 'f> Runner<'a, 'f> {
             "W" => self.pending_clip = Some(false),
             "W*" => self.pending_clip = Some(true),
             "n" => {
+                self.flush_pending_text()?;
                 if let Some(evenodd) = self.pending_clip.take() {
-                    let mut subpaths = std::mem::take(&mut self.path);
-                    for subpath in &mut subpaths {
-                        subpath.closed = true;
-                    }
-                    subpaths.retain(|s| !s.segments.is_empty());
-                    if !subpaths.is_empty() {
-                        self.state.clip = Some(ClipPath {
-                            subpaths,
-                            ctm: self.state.ctm,
-                            evenodd,
-                        });
-                    }
+                    let subpaths = std::mem::take(&mut self.path);
+                    self.push_clip(subpaths, self.state.ctm, evenodd);
                 } else {
                     self.path.clear();
                 }
+                self.pen = None;
             }
             "sh" => {
+                self.flush_pending_text()?;
                 if let [.., Operand::Name(name)] = operands {
                     self.draw_shading(name)?;
                 }
             }
-            "BT" => self.text = Some(TextObject::default()),
-            "ET" => self.text = None,
+            "BT" => {
+                self.flush_pending_text()?;
+                self.text = Some(TextObject::default());
+            }
+            "ET" => {
+                self.flush_pending_text()?;
+                self.text = None;
+            }
             "Tf" => {
                 if let [.., Operand::Name(name), Operand::Num(size)] = operands {
                     self.state.text.size = *size;
-                    self.state.text.helvetica = self.uses_standard_helvetica(name);
+                    self.state.text.font = Some(self.resolve_font(name));
                 }
             }
             "Tm" => {
@@ -618,6 +1346,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "MP" | "DP" | "BMC" | "BDC" | "EMC" | "BX" | "EX" | "ri" | "i" => {}
             "Do" => {
+                self.flush_pending_text()?;
                 if let [.., Operand::Name(name)] = operands {
                     self.draw_xobject(name)?;
                 }
@@ -635,30 +1364,164 @@ impl<'a, 'f> Runner<'a, 'f> {
         resolved.get(name).cloned()
     }
 
-    fn uses_standard_helvetica(&mut self, name: &str) -> bool {
-        if let Some(&supported) = self.helvetica_fonts.get(name) {
-            return supported;
+    fn parse_font_tounicode(&mut self, font: &Obj) -> Option<ToUnicodeMap> {
+        let tu = font.get("ToUnicode")?;
+        let (num, _) = tu.reference()?;
+        let stream = self.file.decoded_stream(num).ok()?;
+        parse_tounicode_cmap(&stream.1)
+    }
+
+    fn parse_font_descriptor_embedded(
+        &mut self,
+        dict: &Obj,
+        fallback_name: &str,
+    ) -> Option<EmbeddedPdfFont> {
+        let desc_obj = dict.get("FontDescriptor")?.clone();
+        let desc = self.file.resolve(&desc_obj).ok()?;
+        let stream_ref = desc
+            .get("FontFile2")
+            .or_else(|| desc.get("FontFile3"))
+            .and_then(Obj::reference)?;
+        self.builder
+            .register_embedded_font(self.file, stream_ref.0, fallback_name)
+    }
+
+    fn resolve_single_byte_encoding(&mut self, font: &Obj) -> Option<[Option<char>; 256]> {
+        let base_font = font.get("BaseFont").and_then(Obj::name).unwrap_or("");
+        let Some(enc_obj) = font.get("Encoding").cloned() else {
+            if base_font.contains("Symbol") || base_font.contains("ZapfDingbats") {
+                return None;
+            }
+            return Some(winansi_table());
+        };
+        let resolved = self.file.resolve(&enc_obj).ok()?;
+        match &resolved {
+            Obj::Name(name) => match name.as_str() {
+                "WinAnsiEncoding" | "StandardEncoding" | "PDFDocEncoding" => Some(winansi_table()),
+                "MacRomanEncoding" => Some(macroman_table()),
+                _ => None,
+            },
+            Obj::Dict(_) => {
+                let mut table = match resolved.get("BaseEncoding").and_then(Obj::name) {
+                    Some("MacRomanEncoding") => macroman_table(),
+                    Some("WinAnsiEncoding" | "StandardEncoding") | None => winansi_table(),
+                    Some(_) => winansi_table(),
+                };
+                if let Some(diff_obj) = resolved.get("Differences").cloned()
+                    && let Ok(Obj::Array(items)) = self.file.resolve(&diff_obj)
+                {
+                    let mut code: Option<u32> = None;
+                    for item in &items {
+                        match item {
+                            Obj::Num(n)
+                                if n.is_finite() && n.fract() == 0. && (0. ..=255.).contains(n) =>
+                            {
+                                code = Some(*n as u32);
+                            }
+                            Obj::Name(glyph_name) => {
+                                if let Some(c) = code {
+                                    if c < 256 {
+                                        table[c as usize] = glyph_name_to_char(glyph_name);
+                                    }
+                                    code = Some(c + 1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some(table)
+            }
+            _ => None,
         }
-        let supported = self
-            .resources
-            .get("Font")
-            .and_then(|fonts| self.file.resolve(fonts).ok())
-            .and_then(|fonts| self.file.resolve(fonts.get(name)?).ok())
-            .is_some_and(|font| {
-                font.get("Subtype")
-                    .is_some_and(|value| value.is_name("Type1"))
-                    && font
-                        .get("BaseFont")
-                        .is_some_and(|value| value.is_name("Helvetica"))
-                    && font
-                        .get("Encoding")
-                        .is_none_or(|value| value.is_name("WinAnsiEncoding"))
-                    && ["FontDescriptor", "Widths", "ToUnicode"]
-                        .iter()
-                        .all(|key| font.get(key).is_none())
-            });
-        self.helvetica_fonts.insert(name.into(), supported);
-        supported
+    }
+
+    fn resolve_font(&mut self, name: &str) -> Rc<ResolvedFont> {
+        if let Some(hit) = self.resolved_fonts.get(name) {
+            return Rc::clone(hit);
+        }
+        let resolved = (|| -> Option<ResolvedFont> {
+            let font_cat = self.resources.get("Font")?.clone();
+            let fonts_dict = self.file.resolve(&font_cat).ok()?;
+            let font_entry = fonts_dict.get(name)?.clone();
+            let font = self.file.resolve(&font_entry).ok()?;
+            let subtype = font
+                .get("Subtype")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.name().map(str::to_string))?;
+            let base_font = font
+                .get("BaseFont")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.name().map(str::to_string))
+                .unwrap_or_default();
+            if subtype == "Type1"
+                && base_font == "Helvetica"
+                && font
+                    .get("Encoding")
+                    .is_none_or(|value| value.is_name("WinAnsiEncoding"))
+                && ["FontDescriptor", "Widths", "ToUnicode"]
+                    .iter()
+                    .all(|key| font.get(key).is_none())
+            {
+                return Some(ResolvedFont::StandardHelvetica);
+            }
+            if subtype == "Type0" {
+                let to_unicode = self.parse_font_tounicode(&font);
+                let mut cid_to_gid: Option<Rc<Vec<u16>>> = None;
+                let mut embedded: Option<EmbeddedPdfFont> = None;
+                if let Some(desc_arr_obj) = font.get("DescendantFonts").cloned()
+                    && let Ok(Obj::Array(desc_arr)) = self.file.resolve(&desc_arr_obj)
+                    && let Some(first_desc) = desc_arr.first().cloned()
+                    && let Ok(cid_font) = self.file.resolve(&first_desc)
+                {
+                    if let Some(map_obj) = cid_font.get("CIDToGIDMap").cloned()
+                        && let Some((map_num, _)) = map_obj.reference()
+                        && let Ok(stream) = self.file.decoded_stream(map_num)
+                        && stream.1.len() % 2 == 0
+                        && stream.1.len() <= 256 * 1024
+                    {
+                        let gids: Vec<u16> = stream
+                            .1
+                            .chunks_exact(2)
+                            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                            .collect();
+                        cid_to_gid = Some(Rc::new(gids));
+                    }
+                    embedded = self.parse_font_descriptor_embedded(&cid_font, &base_font);
+                }
+                if to_unicode.is_some()
+                    || embedded
+                        .as_ref()
+                        .is_some_and(|e| !e.reverse_cmap.is_empty())
+                {
+                    return Some(ResolvedFont::Composite {
+                        to_unicode,
+                        cid_to_gid,
+                        embedded,
+                    });
+                }
+                return Some(ResolvedFont::Unsupported);
+            }
+            if matches!(subtype.as_str(), "Type1" | "TrueType" | "MMType1") {
+                let to_unicode = self.parse_font_tounicode(&font);
+                let embedded = self.parse_font_descriptor_embedded(&font, &base_font);
+                let table = match self.resolve_single_byte_encoding(&font) {
+                    Some(t) => t,
+                    None if to_unicode.is_some() => [None; 256],
+                    None => return Some(ResolvedFont::Unsupported),
+                };
+                return Some(ResolvedFont::SingleByte {
+                    to_unicode,
+                    table,
+                    embedded,
+                });
+            }
+            Some(ResolvedFont::Unsupported)
+        })()
+        .unwrap_or(ResolvedFont::Unsupported);
+        let rc = Rc::new(resolved);
+        self.resolved_fonts.insert(name.into(), Rc::clone(&rc));
+        rc
     }
 
     fn text_move(&mut self, x: f64, y: f64) {
@@ -675,6 +1538,92 @@ impl<'a, 'f> Runner<'a, 'f> {
         }
     }
 
+    fn decode_text_bytes(
+        font: &ResolvedFont,
+        bytes: &[u8],
+    ) -> Option<(String, Option<String>, bool, bool)> {
+        match font {
+            ResolvedFont::StandardHelvetica => {
+                if !bytes.iter().all(|byte| (b' '..=b'~').contains(byte)) {
+                    return None;
+                }
+                let text = String::from_utf8(bytes.to_vec()).ok()?;
+                Some((text, None, true, true))
+            }
+            ResolvedFont::Composite {
+                to_unicode,
+                cid_to_gid,
+                embedded,
+            } => {
+                let text = if let Some(tu) = to_unicode
+                    && let Some(decoded) = tu.decode_segment(bytes)
+                {
+                    decoded
+                } else if let Some(emb) = embedded {
+                    if bytes.len() % 2 != 0 {
+                        return None;
+                    }
+                    let mut out = String::new();
+                    for pair in bytes.chunks_exact(2) {
+                        let cid = u16::from_be_bytes([pair[0], pair[1]]);
+                        let gid = match cid_to_gid {
+                            Some(map) => *map.get(cid as usize)?,
+                            None => cid,
+                        };
+                        let mapped = emb.reverse_cmap.get(&gid)?;
+                        out.push_str(mapped);
+                    }
+                    out
+                } else {
+                    return None;
+                };
+                if text.is_empty() || text.chars().any(|c| c.is_control() && c != '\t') {
+                    return None;
+                }
+                let use_embedded = embedded.as_ref().and_then(|emb| {
+                    let id = emb.font_id.as_ref()?;
+                    let covered = text
+                        .chars()
+                        .all(|ch| ch.is_whitespace() || emb.supported_chars.contains(&ch));
+                    covered.then(|| id.clone())
+                });
+                let substituted = use_embedded.is_none();
+                Some((text, use_embedded, substituted, false))
+            }
+            ResolvedFont::SingleByte {
+                to_unicode,
+                table,
+                embedded,
+            } => {
+                let text = if let Some(tu) = to_unicode
+                    && let Some(decoded) = tu.decode_segment(bytes)
+                {
+                    decoded
+                } else {
+                    let mut out = String::with_capacity(bytes.len());
+                    for &b in bytes {
+                        let ch = table[b as usize]?;
+                        out.push(ch);
+                    }
+                    out
+                };
+                if text.is_empty() || text.chars().any(|c| c.is_control() && c != '\t') {
+                    return None;
+                }
+                let use_embedded = embedded.as_ref().and_then(|emb| {
+                    let id = emb.font_id.as_ref()?;
+                    let covered = text
+                        .chars()
+                        .all(|ch| ch.is_whitespace() || emb.supported_chars.contains(&ch));
+                    covered.then(|| id.clone())
+                });
+                let substituted = use_embedded.is_none();
+                Some((text, use_embedded, substituted, false))
+            }
+            ResolvedFont::Unsupported => None,
+        }
+    }
+
     fn show_text(&mut self, bytes: &[u8]) -> Result<(), String> {
         let Some(matrix) = self.text.as_ref().and_then(|text| text.matrix) else {
             return Ok(());
@@ -687,27 +1636,173 @@ impl<'a, 'f> Runner<'a, 'f> {
             return Err("pdf content command budget exceeded".into());
         }
         let state = &self.state.text;
-        if !state.helvetica
-            || !matches!(state.render_mode, 0 | 3)
-            || !(1. ..=4096.).contains(&state.size)
+        let Some(font) = state.font.as_ref().cloned() else {
+            self.builder.warnings.insert(TEXT_UNSUPPORTED);
+            if let Some(text) = &mut self.text {
+                text.matrix = None;
+            }
+            return Ok(());
+        };
+        if !matches!(state.render_mode, 0 | 3)
+            || !(0.1..=4096.).contains(&state.size)
+            || !state.scale.is_finite()
+            || state.scale.abs() < 1e-4
             || state.tracking.abs() > 1000.
-            || (state.word_spacing != 0. && bytes.contains(&b' '))
-            || !bytes.iter().all(|byte| (b' '..=b'~').contains(byte))
         {
+            self.flush_pending_text()?;
             self.builder.warnings.insert(TEXT_UNSUPPORTED);
             if let Some(text) = &mut self.text {
                 text.matrix = None;
             }
             return Ok(());
         }
-        let mut node = crate::facet::sample_node("", "text");
-        node.text = String::from_utf8(bytes.to_vec()).expect("ASCII checked");
-        node.font_size = state.size;
-        node.text_style = Some(Box::new(TextStyle {
-            font_id: HELVETICA_SUBSTITUTE.into(),
-            letter_spacing: state.tracking,
+        let Some((decoded_text, embedded_id, substituted, disable_shaping)) =
+            Self::decode_text_bytes(&font, bytes)
+        else {
+            self.flush_pending_text()?;
+            self.builder.warnings.insert(TEXT_UNSUPPORTED);
+            if let Some(text) = &mut self.text {
+                text.matrix = None;
+            }
+            return Ok(());
+        };
+        if state.word_spacing != 0. && decoded_text.contains(' ') {
+            self.flush_pending_text()?;
+            self.builder.warnings.insert(TEXT_UNSUPPORTED);
+            if let Some(text) = &mut self.text {
+                text.matrix = None;
+            }
+            return Ok(());
+        }
+        let font_id = match embedded_id {
+            Some(id) => id,
+            None => {
+                self.builder.ensure_helvetica_substitute();
+                HELVETICA_SUBSTITUTE.to_string()
+            }
+        };
+        let size = state.size;
+        let scale = state.scale;
+        let rise = state.rise;
+        let tracking = state.tracking;
+        let render_mode = state.render_mode;
+        let mut measure_node = crate::facet::sample_node("", "text");
+        measure_node.text = decoded_text.clone();
+        measure_node.font_size = size;
+        measure_node.text_style = Some(Box::new(TextStyle {
+            font_id: font_id.clone(),
+            letter_spacing: tracking,
             direction: "ltr".into(),
-            features: vec!["kern=0".into(), "liga=0".into(), "clig=0".into()],
+            features: if disable_shaping {
+                vec!["kern=0".into(), "liga=0".into(), "clig=0".into()]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }));
+        let fonts = self.builder.text_fonts()?;
+        let layout = fonts.node_measure(&measure_node, None)?;
+        let Some(first) = layout.glyphs.first() else {
+            return Ok(());
+        };
+        let base_matrix = self.flip.concat(self.state.ctm).concat(matrix);
+        let probe_transform =
+            base_matrix.concat(Transform([scale, 0., 0., -1., 0., rise + first.y]));
+        if probe_transform
+            .0
+            .iter()
+            .any(|n| !n.is_finite() || n.abs() > SCENE_LIMIT)
+        {
+            return Err("pdf text transform exceeds scene limits".into());
+        }
+        let visible = render_mode == 0 && probe_transform.inverse().is_ok();
+        let advance: f64 = layout.glyphs.iter().map(|glyph| glyph.advance).sum();
+        self.advance_text(advance);
+        if !visible {
+            return Ok(());
+        }
+        let fill = self.state.fill;
+        let fill_alpha = self.state.fill_alpha;
+        let clips = self.state.clips.clone();
+        let mut coalesced = false;
+        if let Some(run) = &mut self.pending_text {
+            let same_clips = run.clips.len() == clips.len()
+                && run
+                    .clips
+                    .iter()
+                    .zip(clips.iter())
+                    .all(|(a, b)| a.id == b.id);
+            let same_basis =
+                (0..4).all(|i| (run.base_matrix.0[i] - base_matrix.0[i]).abs() <= 1e-4);
+            let same_style = run.font_id == font_id
+                && run.substituted == substituted
+                && run.disable_shaping == disable_shaping
+                && (run.size - size).abs() <= 1e-4
+                && (run.scale - scale).abs() <= 1e-4
+                && (run.rise - rise).abs() <= 1e-4
+                && (run.tracking - tracking).abs() <= 1e-4
+                && run.fill == fill
+                && (run.fill_alpha - fill_alpha).abs() <= 1e-6
+                && same_clips
+                && same_basis
+                && run.text.len() + decoded_text.len() <= 4096;
+            if same_style {
+                let [a, b, c, d, tx0, ty0] = run.base_matrix.0;
+                let det = a * d - b * c;
+                if det.abs() > 1e-12 {
+                    let dt_x = base_matrix.0[4] - tx0;
+                    let dt_y = base_matrix.0[5] - ty0;
+                    let dx = (d * dt_x - c * dt_y) / det;
+                    let dy = (-b * dt_x + a * dt_y) / det;
+                    let y_tol = (run.size * 0.05).max(0.5);
+                    if dy.abs() <= y_tol
+                        && dx >= run.cursor_x - run.size * 0.25
+                        && dx <= run.cursor_x + run.size * 0.35
+                    {
+                        run.text.push_str(&decoded_text);
+                        run.cursor_x = dx + advance * scale;
+                        coalesced = true;
+                    }
+                }
+            }
+        }
+        if !coalesced {
+            self.flush_pending_text()?;
+            self.pending_text = Some(PendingTextRun {
+                text: decoded_text,
+                font_id,
+                substituted,
+                disable_shaping,
+                size,
+                scale,
+                rise,
+                tracking,
+                fill,
+                fill_alpha,
+                base_matrix,
+                cursor_x: advance * scale,
+                clips,
+            });
+        }
+        Ok(())
+    }
+
+    fn flush_pending_text(&mut self) -> Result<(), String> {
+        let Some(run) = self.pending_text.take() else {
+            return Ok(());
+        };
+        let mut node = crate::facet::sample_node("", "text");
+        node.text = run.text;
+        node.font_size = run.size;
+        node.text_style = Some(Box::new(TextStyle {
+            font_id: run.font_id,
+            letter_spacing: run.tracking,
+            direction: "ltr".into(),
+            features: if run.disable_shaping {
+                vec!["kern=0".into(), "liga=0".into(), "clig=0".into()]
+            } else {
+                Vec::new()
+            },
             ..Default::default()
         }));
         let fonts = self.builder.text_fonts()?;
@@ -715,18 +1810,9 @@ impl<'a, 'f> Runner<'a, 'f> {
         let Some(first) = layout.glyphs.first() else {
             return Ok(());
         };
-        let transform = self
-            .flip
-            .concat(self.state.ctm)
-            .concat(matrix)
-            .concat(Transform([
-                state.scale,
-                0.,
-                0.,
-                -1.,
-                0.,
-                state.rise + first.y,
-            ]));
+        let transform =
+            run.base_matrix
+                .concat(Transform([run.scale, 0., 0., -1., 0., run.rise + first.y]));
         if transform
             .0
             .iter()
@@ -734,10 +1820,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         {
             return Err("pdf text transform exceeds scene limits".into());
         }
-        let visible = state.render_mode == 0 && transform.inverse().is_ok();
-        let advance = layout.glyphs.iter().map(|glyph| glyph.advance).sum();
-        self.advance_text(advance);
-        if !visible {
+        if transform.inverse().is_err() {
             return Ok(());
         }
         node.id = self.builder.fresh_id()?;
@@ -745,11 +1828,13 @@ impl<'a, 'f> Runner<'a, 'f> {
         node.width = layout.width.max(1e-3);
         node.height = layout.height.max(1e-3);
         node.transform = transform;
-        node.fills
-            .push(solid_paint(self.state.fill, self.state.fill_alpha));
-        self.builder.warnings.insert(TEXT_SUBSTITUTION);
-        self.children.push(node.id.clone());
-        self.builder.nodes.insert(node.id.clone(), node);
+        node.fills.push(solid_paint(run.fill, run.fill_alpha));
+        if run.substituted {
+            self.builder.warnings.insert(TEXT_SUBSTITUTION);
+        }
+        let id = node.id.clone();
+        self.builder.nodes.insert(id.clone(), node);
+        self.append_node(id, &run.clips, None)?;
         Ok(())
     }
 
@@ -758,11 +1843,62 @@ impl<'a, 'f> Runner<'a, 'f> {
             return Ok(());
         };
         let dict = self.file.resolve(&entry)?;
-        if let Some(ca) = dict.get("ca").and_then(Obj::number) {
+        if let Some(ca) = dict
+            .get("ca")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.number())
+        {
             self.state.fill_alpha = clamp_unit(ca);
         }
-        if let Some(ca) = dict.get("CA").and_then(Obj::number) {
+        if let Some(ca) = dict
+            .get("CA")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.number())
+        {
             self.state.stroke_alpha = clamp_unit(ca);
+        }
+        if let Some(lw) = dict
+            .get("LW")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.number())
+            && lw.is_finite()
+        {
+            self.state.line_width = lw;
+        }
+        if let Some(lc) = dict
+            .get("LC")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer())
+            && (0..=2).contains(&lc)
+        {
+            self.state.line_cap = lc as u8;
+        }
+        if let Some(lj) = dict
+            .get("LJ")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer())
+            && (0..=2).contains(&lj)
+        {
+            self.state.line_join = lj as u8;
+        }
+        if let Some(ml) = dict
+            .get("ML")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.number())
+            && ml.is_finite()
+            && ml >= 1.
+        {
+            self.state.miter_limit = ml.clamp(1., 100.);
+        }
+        if let Some(d_obj) = dict.get("D").cloned()
+            && let Ok(Obj::Array(pair)) = self.file.resolve(&d_obj)
+            && pair.len() == 2
+            && let Ok(Obj::Array(arr)) = self.file.resolve(&pair[0])
+            && let Some(phase) = self.file.resolve(&pair[1]).ok().and_then(|o| o.number())
+        {
+            let (dash_array, dash_phase) = parse_dash_operands(&arr, phase);
+            self.state.dash_array = dash_array;
+            self.state.dash_phase = dash_phase;
         }
         if dict.get("BM").is_some_and(|mode| !mode.is_name("Normal"))
             || dict.get("SMask").is_some_and(|mask| !mask.is_name("None"))
@@ -932,20 +2068,11 @@ impl<'a, 'f> Runner<'a, 'f> {
     }
 
     fn emit_path(&mut self, op: PaintOp) -> Result<(), String> {
+        self.flush_pending_text()?;
         let mut subpaths = std::mem::take(&mut self.path);
+        self.pen = None;
         if let Some(evenodd) = self.pending_clip.take() {
-            let mut clip_paths = subpaths.clone();
-            for subpath in &mut clip_paths {
-                subpath.closed = true;
-            }
-            clip_paths.retain(|s| !s.segments.is_empty());
-            if !clip_paths.is_empty() {
-                self.state.clip = Some(ClipPath {
-                    subpaths: clip_paths,
-                    ctm: self.state.ctm,
-                    evenodd,
-                });
-            }
+            self.push_clip(subpaths.clone(), self.state.ctm, evenodd);
         }
         // Fill (and the close-then-paint ops) implicitly close subpaths.
         if op.fill || op.close {
@@ -1140,9 +2267,25 @@ impl<'a, 'f> Runner<'a, 'f> {
                 1.
             };
             let width = if self.state.line_width.is_finite() {
-                self.state.line_width.clamp(0.01, SCENE_LIMIT)
+                self.state.line_width.clamp(0.01, 10000.)
             } else {
                 1.
+            };
+            let cap = match self.state.line_cap {
+                1 => "round",
+                2 => "square",
+                _ => "butt",
+            };
+            let join = match self.state.line_join {
+                1 => "round",
+                2 => "bevel",
+                _ => "miter",
+            };
+            let dash = format_dash(&self.state.dash_array);
+            let dash_offset = if dash.is_empty() {
+                0.
+            } else {
+                self.state.dash_phase.clamp(-1e7, 1e7)
             };
             node.strokes.push(Stroke {
                 side_weights: None,
@@ -1152,11 +2295,11 @@ impl<'a, 'f> Runner<'a, 'f> {
                 paint: solid_paint(self.state.stroke, ratio),
                 width,
                 align: "center".into(),
-                cap: "butt".into(),
-                join: "miter".into(),
-                miter_limit: 4.,
-                dash: String::new(),
-                dash_offset: 0.,
+                cap: cap.into(),
+                join: join.into(),
+                miter_limit: self.state.miter_limit.clamp(1., 100.),
+                dash,
+                dash_offset,
                 center_dashes: false,
                 visible: true,
                 width_profile: Vec::new(),
@@ -1173,7 +2316,223 @@ impl<'a, 'f> Runner<'a, 'f> {
             .into(),
         );
         self.builder.nodes.insert(id.clone(), node);
-        self.children.push(id);
+        let clips = self.state.clips.clone();
+        self.append_node(id, &clips, None)?;
+        Ok(())
+    }
+
+    fn build_clip_mask_node(&mut self, clip: &ClipPath) -> Result<Option<String>, String> {
+        let total_vertices: usize = clip.subpaths.iter().map(|s| 1 + s.segments.len()).sum();
+        if total_vertices == 0 || total_vertices > MAX_NETWORK_VERTICES {
+            return Ok(None);
+        }
+        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let absorb = |p: Point, min: &mut Point, max: &mut Point| -> Result<(), String> {
+            if !p.finite() {
+                return Err("non-finite pdf path coordinates".into());
+            }
+            min.x = min.x.min(p.x);
+            min.y = min.y.min(p.y);
+            max.x = max.x.max(p.x);
+            max.y = max.y.max(p.y);
+            Ok(())
+        };
+        for subpath in &clip.subpaths {
+            absorb(subpath.start, &mut min, &mut max)?;
+            for segment in &subpath.segments {
+                match segment {
+                    Segment::Line(p) => absorb(*p, &mut min, &mut max)?,
+                    Segment::Cubic { c1, c2, to } => {
+                        absorb(*c1, &mut min, &mut max)?;
+                        absorb(*c2, &mut min, &mut max)?;
+                        absorb(*to, &mut min, &mut max)?;
+                    }
+                }
+            }
+        }
+        if !min.finite() || !max.finite() {
+            return Ok(None);
+        }
+        let total = self.flip.concat(clip.ctm);
+        let transform = total.concat(Transform([1., 0., 0., 1., min.x, min.y]));
+        if transform
+            .0
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > SCENE_LIMIT)
+            || transform.inverse().is_err()
+        {
+            return Ok(None);
+        }
+        let local = |p: Point| -> Option<Point> {
+            let q = Point::new(p.x - min.x, p.y - min.y);
+            (q.finite() && q.x.abs() <= SCENE_LIMIT && q.y.abs() <= SCENE_LIMIT).then_some(q)
+        };
+        let mut vertices = Vec::new();
+        let mut edges = Vec::new();
+        let mut next_vertex = 0usize;
+        for subpath in &clip.subpaths {
+            let Some(start) = local(subpath.start) else {
+                return Ok(None);
+            };
+            let start_id = format!("v{next_vertex}");
+            next_vertex += 1;
+            vertices.push(Vertex {
+                id: start_id.clone(),
+                x: start.x,
+                y: start.y,
+            });
+            let mut previous = start_id.clone();
+            for (index, segment) in subpath.segments.iter().enumerate() {
+                let (to, c1, c2) = match segment {
+                    Segment::Line(p) => (
+                        match local(*p) {
+                            Some(v) => v,
+                            None => return Ok(None),
+                        },
+                        None,
+                        None,
+                    ),
+                    Segment::Cubic { c1, c2, to } => (
+                        match local(*to) {
+                            Some(v) => v,
+                            None => return Ok(None),
+                        },
+                        Some(match local(*c1) {
+                            Some(v) => v,
+                            None => return Ok(None),
+                        }),
+                        Some(match local(*c2) {
+                            Some(v) => v,
+                            None => return Ok(None),
+                        }),
+                    ),
+                };
+                let id = if index + 1 == subpath.segments.len() && to == start {
+                    start_id.clone()
+                } else {
+                    let id = format!("v{next_vertex}");
+                    next_vertex += 1;
+                    vertices.push(Vertex {
+                        id: id.clone(),
+                        x: to.x,
+                        y: to.y,
+                    });
+                    id
+                };
+                if previous != id || c1.is_some() || c2.is_some() {
+                    edges.push(Edge {
+                        id: format!("e{}", edges.len()),
+                        from: previous,
+                        to: id.clone(),
+                        c1,
+                        c2,
+                    });
+                }
+                previous = id;
+            }
+            if previous != start_id {
+                edges.push(Edge {
+                    id: format!("e{}", edges.len()),
+                    from: previous,
+                    to: start_id,
+                    c1: None,
+                    c2: None,
+                });
+            }
+        }
+        if edges.is_empty() {
+            return Ok(None);
+        }
+        let id = self.builder.fresh_id()?;
+        let mut node = crate::facet::sample_node(&id, "vector");
+        node.name = "clip-mask".into();
+        node.width = (max.x - min.x).max(1e-3);
+        node.height = (max.y - min.y).max(1e-3);
+        node.transform = transform;
+        node.mask = true;
+        node.mask_type = Some("outline".into());
+        node.fills.push(solid_paint([0., 0., 0.], 1.));
+        node.network = Some(
+            (Network {
+                filled_faces: None,
+                curve_modes: None,
+                vertices,
+                edges,
+                fill_rule: if clip.evenodd { "evenodd" } else { "nonzero" }.into(),
+            })
+            .into(),
+        );
+        self.builder.nodes.insert(id.clone(), node);
+        Ok(Some(id))
+    }
+
+    fn append_node(
+        &mut self,
+        node_id: String,
+        clips: &[ClipPath],
+        node_rect: Option<[f64; 4]>,
+    ) -> Result<(), String> {
+        let page_rect = [0., 0., self.page_size.0, self.page_size.1];
+        let effective: Vec<&ClipPath> = clips
+            .iter()
+            .filter(|clip| {
+                let Some(rect) = clip_rect_in_design_space(clip, self.flip) else {
+                    return true;
+                };
+                if rect_covers(rect, page_rect) {
+                    return false;
+                }
+                if let Some(nr) = node_rect
+                    && rect_covers(rect, nr)
+                {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        if effective.is_empty() {
+            self.active_clip_group = None;
+            self.children.push(node_id);
+            return Ok(());
+        }
+        let clip_ids: Vec<u64> = effective.iter().map(|c| c.id).collect();
+        if let Some((active_ids, outer_id, inner_id)) = &self.active_clip_group
+            && active_ids == &clip_ids
+            && self.children.last() == Some(outer_id)
+            && let Some(inner_group) = self.builder.nodes.get_mut(inner_id)
+        {
+            inner_group.children.push(node_id);
+            return Ok(());
+        }
+        let mut current = node_id;
+        let mut inner_group_id: Option<String> = None;
+        for clip in effective.iter().rev() {
+            let Some(mask_id) = self.build_clip_mask_node(clip)? else {
+                self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                continue;
+            };
+            let group_id = self.builder.fresh_id()?;
+            let mut group = crate::facet::sample_node(&group_id, "group");
+            group.name = "clip".into();
+            group.width = self.page_size.0.max(1e-3);
+            group.height = self.page_size.1.max(1e-3);
+            group.transform = Transform::default();
+            group.fills.clear();
+            group.strokes.clear();
+            group.children = vec![mask_id, current];
+            self.builder.nodes.insert(group_id.clone(), group);
+            if inner_group_id.is_none() {
+                inner_group_id = Some(group_id.clone());
+            }
+            current = group_id;
+        }
+        if let Some(inner_id) = inner_group_id {
+            self.active_clip_group = Some((clip_ids, current.clone(), inner_id));
+        } else {
+            self.active_clip_group = None;
+        }
+        self.children.push(current);
         Ok(())
     }
 
@@ -1316,10 +2675,9 @@ impl<'a, 'f> Runner<'a, 'f> {
                             0.
                         };
                         let offset = lo + frac * (hi - lo);
-                        if stops
-                            .last()
-                            .is_some_and(|prev| (prev.offset - offset).abs() <= 1e-9 && prev.color == s.color)
-                        {
+                        if stops.last().is_some_and(|prev| {
+                            (prev.offset - offset).abs() <= 1e-9 && prev.color == s.color
+                        }) {
                             continue;
                         }
                         stops.push(Stop {
@@ -1346,10 +2704,11 @@ impl<'a, 'f> Runner<'a, 'f> {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         };
-        let Some(clip) = self.state.clip.clone() else {
+        let Some(clip) = self.state.clips.last().cloned() else {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         };
+        let outer_clips: Vec<ClipPath> = self.state.clips[..self.state.clips.len() - 1].to_vec();
         let shading_type = dict.get("ShadingType").and_then(Obj::integer);
         if !matches!(shading_type, Some(2 | 3)) {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
@@ -1428,6 +2787,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 chunk,
                 clip.ctm,
                 clip.evenodd,
+                &outer_clips,
                 sh_ctm,
                 sh_matrix,
                 shading_type,
@@ -1445,6 +2805,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         chunk: Vec<Subpath>,
         clip_ctm: Transform,
         evenodd: bool,
+        outer_clips: &[ClipPath],
         sh_ctm: Transform,
         sh_matrix: Transform,
         shading_type: i64,
@@ -1661,8 +3022,29 @@ impl<'a, 'f> Runner<'a, 'f> {
             .into(),
         );
         self.builder.nodes.insert(id.clone(), node);
-        self.children.push(id);
+        self.append_node(id, outer_clips, None)?;
         Ok(())
+    }
+
+    fn resolve_filter_names(&mut self, dict: &Obj) -> Option<Vec<String>> {
+        match dict.get("Filter").cloned() {
+            None => Some(Vec::new()),
+            Some(raw) => match self.file.resolve(&raw).ok()? {
+                Obj::Null => Some(Vec::new()),
+                Obj::Name(n) => Some(vec![n]),
+                Obj::Array(items) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in &items {
+                        match self.file.resolve(item).ok()? {
+                            Obj::Name(n) => out.push(n),
+                            _ => return None,
+                        }
+                    }
+                    Some(out)
+                }
+                _ => None,
+            },
+        }
     }
 
     fn draw_xobject(&mut self, name: &str) -> Result<(), String> {
@@ -1674,18 +3056,299 @@ impl<'a, 'f> Runner<'a, 'f> {
             return Ok(());
         };
         let object = self.file.object(num)?;
-        let PdfObject::Stream { dict, data } = &*object else {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
-            return Ok(());
+        let (dict, data) = match &*object {
+            PdfObject::Stream { dict, data } => (dict.clone(), Rc::clone(data)),
+            _ => {
+                self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                return Ok(());
+            }
         };
-        if !dict.get("Subtype").is_some_and(|s| s.is_name("Image")) {
+        let subtype = dict
+            .get("Subtype")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.name().map(str::to_string));
+        match subtype.as_deref() {
+            Some("Form") => self.draw_form_xobject(num, &dict),
+            Some("Image") => self.draw_image_xobject(&dict, &data),
+            _ => {
+                self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                Ok(())
+            }
+        }
+    }
+
+    fn draw_form_xobject(&mut self, num: u32, dict: &Obj) -> Result<(), String> {
+        if self.form_stack.contains(&num) || self.form_stack.len() >= MAX_FORM_DEPTH {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         }
-        let (Some(width), Some(height)) = (
-            dict.get("Width").and_then(Obj::integer),
-            dict.get("Height").and_then(Obj::integer),
-        ) else {
+        if self.stack.len() >= MAX_GSTATE_DEPTH {
+            return Err("pdf graphics state stack too deep".into());
+        }
+        self.form_stack.push(num);
+        self.stack.push(self.state.clone());
+        let saved_resources = self.resources.clone();
+        let saved_fonts = std::mem::take(&mut self.resolved_fonts);
+        let saved_path = std::mem::take(&mut self.path);
+        let saved_pen = self.pen.take();
+        let saved_pending_clip = self.pending_clip.take();
+        let saved_text = self.text.take();
+
+        let result = (|| -> Result<(), String> {
+            if let Some(m_obj) = dict.get("Matrix")
+                && let Some(n) = self.resolve_numbers(m_obj)
+                && n.len() == 6
+            {
+                let m = Transform([n[0], n[1], n[2], n[3], n[4], n[5]]);
+                self.state.ctm = self.state.ctm.concat(m);
+            }
+            if let Some(bbox_obj) = dict.get("BBox")
+                && let Some(b) = self.resolve_numbers(bbox_obj)
+                && b.len() == 4
+            {
+                let (x0, y0, x1, y1) = (
+                    b[0].min(b[2]),
+                    b[1].min(b[3]),
+                    b[0].max(b[2]),
+                    b[1].max(b[3]),
+                );
+                if x1 - x0 > 1e-6 && y1 - y0 > 1e-6 {
+                    let rect = Subpath {
+                        start: Point::new(x0, y0),
+                        segments: vec![
+                            Segment::Line(Point::new(x1, y0)),
+                            Segment::Line(Point::new(x1, y1)),
+                            Segment::Line(Point::new(x0, y1)),
+                        ],
+                        closed: true,
+                    };
+                    self.push_clip(vec![rect], self.state.ctm, false);
+                }
+            }
+            if let Some(res_obj) = dict.get("Resources").cloned() {
+                if let Ok(resolved) = self.file.resolve(&res_obj) {
+                    self.resources = resolved;
+                }
+            } else {
+                // Inherit caller's resources & font cache when Form has no /Resources.
+                self.resolved_fonts = saved_fonts.clone();
+            }
+            self.run_stream(num)
+        })();
+
+        let _ = self.flush_pending_text();
+        self.resources = saved_resources;
+        self.resolved_fonts = saved_fonts;
+        self.path = saved_path;
+        self.pen = saved_pen;
+        self.pending_clip = saved_pending_clip;
+        self.text = saved_text;
+        if let Some(state) = self.stack.pop() {
+            self.state = state;
+        }
+        self.form_stack.pop();
+        result
+    }
+
+    fn decode_smask_alpha(
+        &mut self,
+        smask_obj: &Obj,
+        target_w: u32,
+        target_h: u32,
+    ) -> Option<(Vec<u8>, Option<[f64; 3]>)> {
+        let (num, _) = smask_obj.reference()?;
+        let object = self.file.object(num).ok()?;
+        let (dict, raw) = match &*object {
+            PdfObject::Stream { dict, data } => (dict.clone(), Rc::clone(data)),
+            _ => return None,
+        };
+        let subtype = dict
+            .get("Subtype")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.name().map(str::to_string));
+        if subtype.as_deref() != Some("Image") {
+            return None;
+        }
+        let mw = dict
+            .get("Width")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer())
+            .and_then(|v| u32::try_from(v).ok())?;
+        let mh = dict
+            .get("Height")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer())
+            .and_then(|v| u32::try_from(v).ok())?;
+        if mw == 0
+            || mh == 0
+            || u64::from(mw)
+                .checked_mul(u64::from(mh))
+                .is_none_or(|p| p > 16_777_216)
+        {
+            return None;
+        }
+        let bpc = dict
+            .get("BitsPerComponent")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer())
+            .unwrap_or(8);
+        if bpc != 8 {
+            return None;
+        }
+        let decoded = self.file.decode_stream_bytes(&dict, &raw).ok()?;
+        let expected = (mw as usize).checked_mul(mh as usize)?;
+        if decoded.len() != expected {
+            return None;
+        }
+        let decode_range = dict
+            .get("Decode")
+            .and_then(|o| self.resolve_numbers(o))
+            .filter(|v| v.len() >= 2)
+            .map(|v| (v[0], v[1]));
+        let mut alpha: Vec<u8> = match decode_range {
+            Some((d0, d1)) => decoded
+                .iter()
+                .map(|&v| {
+                    let t = f64::from(v) / 255.0;
+                    ((d0 + t * (d1 - d0)).clamp(0.0, 1.0) * 255.0).round() as u8
+                })
+                .collect(),
+            None => decoded,
+        };
+        if mw != target_w || mh != target_h {
+            let mut resized = Vec::with_capacity((target_w as usize) * (target_h as usize));
+            for y in 0..target_h {
+                let sy = ((u64::from(y) * u64::from(mh)) / u64::from(target_h)) as usize;
+                for x in 0..target_w {
+                    let sx = ((u64::from(x) * u64::from(mw)) / u64::from(target_w)) as usize;
+                    resized.push(alpha[sy * (mw as usize) + sx]);
+                }
+            }
+            alpha = resized;
+        }
+        let matte = dict
+            .get("Matte")
+            .and_then(|o| self.resolve_numbers(o))
+            .and_then(|v| match v.as_slice() {
+                [r, g, b] => Some([clamp_unit(*r), clamp_unit(*g), clamp_unit(*b)]),
+                [gray] => Some([clamp_unit(*gray); 3]),
+                _ => None,
+            });
+        Some((alpha, matte))
+    }
+
+    fn apply_smask_and_matte(rgba: &mut [u8], alpha: &[u8], matte: Option<[f64; 3]>) {
+        for (px, &a) in rgba.chunks_exact_mut(4).zip(alpha.iter()) {
+            if let Some(m) = matte {
+                if a == 0 {
+                    px[0] = 0;
+                    px[1] = 0;
+                    px[2] = 0;
+                } else if a < 255 {
+                    let af = f64::from(a) / 255.0;
+                    for c in 0..3 {
+                        let encoded = f64::from(px[c]) / 255.0;
+                        let unpremul = m[c] + (encoded - m[c]) / af;
+                        px[c] = (unpremul.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                }
+            }
+            px[3] = a;
+        }
+    }
+
+    /// Validate a `DCTDecode` JPEG stream fail-closed before embedding.
+    /// Returns `Ok(Some(rgba8))` when `/SMask` requires compositing to PNG, or
+    /// `Ok(None)` when the validated raw JPEG can pass through untouched.
+    fn validate_dct_jpeg(data: &[u8], need_rgba: bool) -> Result<Option<image::RgbaImage>, String> {
+        use image::ImageDecoder;
+        if data.len() > MAX_DCT_BYTES || !data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            return Err("Invalid DCTDecode JPEG payload".into());
+        }
+        if let Some(linear) = crate::image_color::decode_cmyk_icc_jpeg(
+            data,
+            ColorSettings::default(),
+            8192,
+            8192,
+            128 * 1024 * 1024,
+            |w, h| {
+                if u64::from(w) * u64::from(h) > 16_777_216 {
+                    Err("JPEG exceeds pixel budget".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )? {
+            if !need_rgba {
+                return Ok(None);
+            }
+            let settings = ColorSettings::default();
+            let mut out = image::RgbaImage::new(linear.width(), linear.height());
+            for (dst, src) in out.pixels_mut().zip(linear.pixels()) {
+                let rgb = settings.from_working(
+                    [f64::from(src[0]), f64::from(src[1]), f64::from(src[2])],
+                    crate::color::ColorSpace::Srgb,
+                );
+                for ch in 0..3 {
+                    dst[ch] = (rgb[ch].clamp(0., 1.) * 255.).round_ties_even() as u8;
+                }
+                dst[3] = 255;
+            }
+            return Ok(Some(out));
+        }
+        let mut reader =
+            image::ImageReader::with_format(std::io::Cursor::new(data), image::ImageFormat::Jpeg);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+        let (w, h) = decoder.dimensions();
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 16_777_216 {
+            return Err("JPEG dimensions exceed limits".into());
+        }
+        let profile = crate::image_color::icc(&mut decoder)?;
+        let orientation = crate::image_color::orientation(&mut decoder)?;
+        let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+        if let Some(icc) = profile.as_deref() {
+            // Verify ICC profile is admissible so rendering won't fail later.
+            let _ = crate::image_color::WorkingTransform::new(
+                ColorSettings::default(),
+                None,
+                Some(icc),
+            )?;
+        }
+        if !need_rgba {
+            return Ok(None);
+        }
+        decoded.apply_orientation(orientation);
+        if let Some(icc) = profile.as_deref() {
+            let mut img = decoded.into_rgba32f();
+            crate::image_color::to_sdr(&mut img, None, Some(icc))?;
+            let mut out = image::RgbaImage::new(img.width(), img.height());
+            for (dst, src) in out.pixels_mut().zip(img.pixels()) {
+                for ch in 0..3 {
+                    dst[ch] = (f64::from(src[ch].clamp(0., 1.)) * 255.).round_ties_even() as u8;
+                }
+                dst[3] = 255;
+            }
+            Ok(Some(out))
+        } else {
+            Ok(Some(decoded.into_rgba8()))
+        }
+    }
+
+    fn draw_image_xobject(&mut self, dict: &Obj, data: &[u8]) -> Result<(), String> {
+        let width = dict
+            .get("Width")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer());
+        let height = dict
+            .get("Height")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer());
+        let (Some(width), Some(height)) = (width, height) else {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         };
@@ -1698,24 +3361,60 @@ impl<'a, 'f> Runner<'a, 'f> {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         }
-        if ["SMask", "Mask", "ImageMask", "Decode"]
-            .iter()
-            .any(|key| dict.get(key).is_some())
+        let (img_w, img_h) = (width as u32, height as u32);
+        let smask = if let Some(smask_obj) = dict.get("SMask").cloned() {
+            let resolved = self.file.resolve(&smask_obj).ok();
+            if resolved
+                .as_ref()
+                .is_some_and(|o| matches!(o, Obj::Null) || o.is_name("None"))
+            {
+                None
+            } else {
+                match self.decode_smask_alpha(&smask_obj, img_w, img_h) {
+                    Some(mask) => Some(mask),
+                    None => {
+                        self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                        None
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        if dict.get("Mask").is_some()
+            || dict
+                .get("ImageMask")
+                .and_then(|o| self.file.resolve(o).ok())
+                .is_some_and(|o| matches!(o, Obj::Bool(true)))
         {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
         }
-        let filter: Vec<String> = match dict.get("Filter") {
-            Some(Obj::Name(n)) => vec![n.clone()],
-            Some(Obj::Array(items)) => items
-                .iter()
-                .filter_map(|o| o.name().map(str::to_string))
-                .collect(),
-            _ => Vec::new(),
+        let Some(filter) = self.resolve_filter_names(dict) else {
+            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            return Ok(());
         };
         let uri = match filter.as_slice() {
-            [single] if single == "DCTDecode" => Some(data_uri("image/jpeg", data)),
+            [single] if single == "DCTDecode" => {
+                match Self::validate_dct_jpeg(data, smask.is_some()) {
+                    Ok(Some(mut rgba_img)) => {
+                        if let Some((alpha, matte)) = smask {
+                            if rgba_img.width() == img_w && rgba_img.height() == img_h {
+                                Self::apply_smask_and_matte(rgba_img.as_mut(), &alpha, matte);
+                            } else {
+                                self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                            }
+                        }
+                        encode_rgba(rgba_img.width(), rgba_img.height(), rgba_img.as_raw())
+                            .ok()
+                            .map(|png| data_uri("image/png", &png))
+                    }
+                    Ok(None) => Some(data_uri("image/jpeg", data)),
+                    Err(_) => None,
+                }
+            }
+            [] => self.raw_or_flate_image_uri(dict, data, img_w, img_h, smask),
             [single] if single == "FlateDecode" => {
-                self.flate_image_uri(dict, data, width as u32, height as u32)
+                self.raw_or_flate_image_uri(dict, data, img_w, img_h, smask)
             }
             _ => None, // other filters are skipped
         };
@@ -1739,14 +3438,27 @@ impl<'a, 'f> Runner<'a, 'f> {
         if total.inverse().is_err() {
             return Ok(());
         }
-        let width = total.0[0].hypot(total.0[1]).max(1e-3);
-        let height = total.0[2].hypot(total.0[3]).max(1e-3);
+        let node_w = total.0[0].hypot(total.0[1]).max(1e-3);
+        let node_h = total.0[2].hypot(total.0[3]).max(1e-3);
+        let node_rect = if total.0[1].abs() <= 1e-6 && total.0[2].abs() <= 1e-6 {
+            let p0 = total.point(Point::new(0., 0.));
+            let p1 = total.point(Point::new(1., 1.));
+            Some([
+                p0.x.min(p1.x),
+                p0.y.min(p1.y),
+                p0.x.max(p1.x),
+                p0.y.max(p1.y),
+            ])
+        } else {
+            None
+        };
         let id = self.builder.fresh_id()?;
         let mut node = crate::facet::sample_node(&id, "rectangle");
         node.name = "image".into();
-        node.width = width;
-        node.height = height;
-        node.transform = total.concat(Transform([1. / width, 0., 0., 1. / height, 0., 0.]));
+        node.width = node_w;
+        node.height = node_h;
+        node.opacity = clamp_unit(self.state.fill_alpha);
+        node.transform = total.concat(Transform([1. / node_w, 0., 0., 1. / node_h, 0., 0.]));
         node.fills.push(Paint {
             transform: None,
             id: String::new(),
@@ -1767,20 +3479,25 @@ impl<'a, 'f> Runner<'a, 'f> {
             mesh: None,
         });
         self.builder.nodes.insert(id.clone(), node);
-        self.children.push(id);
+        let clips = self.state.clips.clone();
+        self.append_node(id, &clips, node_rect)?;
         Ok(())
     }
 
-    /// FlateDecode 8-bit DeviceRGB/DeviceGray (or ICCBased fallback) → PNG
-    /// data URI. SMask alpha is dropped; other variants are skipped.
-    fn flate_image_uri(
+    /// Uncompressed or FlateDecode (including PNG predictors 10..=15) 8-bit
+    /// DeviceRGB/DeviceGray/DeviceCMYK (or ICCBased) + optional `/SMask` → PNG data URI.
+    fn raw_or_flate_image_uri(
         &mut self,
         dict: &Obj,
         raw: &[u8],
         width: u32,
         height: u32,
+        smask: Option<(Vec<u8>, Option<[f64; 3]>)>,
     ) -> Option<String> {
-        let bits = dict.get("BitsPerComponent").and_then(Obj::integer)?;
+        let bits = dict
+            .get("BitsPerComponent")
+            .and_then(|o| self.file.resolve(o).ok())
+            .and_then(|o| o.integer())?;
         if bits != 8 {
             return None;
         }
@@ -1788,41 +3505,91 @@ impl<'a, 'f> Runner<'a, 'f> {
         let resolved = self.file.resolve(&space).ok()?;
         let components = match &resolved {
             Obj::Name(n) => match n.as_str() {
-                "DeviceRGB" | "CalRGB" => 3,
-                "DeviceGray" | "CalGray" => 1,
+                "DeviceRGB" | "CalRGB" | "RGB" => 3,
+                "DeviceGray" | "CalGray" | "G" => 1,
+                "DeviceCMYK" | "CMYK" => 4,
                 _ => return None,
             },
             Obj::Array(items) if items.first().is_some_and(|o| o.is_name("ICCBased")) => {
                 let inner = items.get(1).cloned()?;
                 let profile = self.file.resolve(&inner).ok()?;
-                match profile.get("N").and_then(Obj::integer) {
+                match profile
+                    .get("N")
+                    .and_then(|o| self.file.resolve(o).ok())
+                    .and_then(|o| o.integer())
+                {
                     Some(3) => 3,
                     Some(1) => 1,
+                    Some(4) => 4,
                     _ => return None,
                 }
             }
             _ => return None,
         };
-        let decoded =
-            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, MAX_STREAM_BYTES).ok()?;
+        let decoded = self.file.decode_stream_bytes(dict, raw).ok()?;
         let expected = (width as usize)
             .checked_mul(height as usize)?
             .checked_mul(components)?;
         if decoded.len() != expected {
             return None;
         }
-        let mut rgba = Vec::with_capacity(expected / components * 4);
+        let decode_arr = dict
+            .get("Decode")
+            .and_then(|o| self.resolve_numbers(o))
+            .filter(|v| v.len() == components * 2);
+        let map_sample = |ch: usize, raw_byte: u8| -> f64 {
+            let t = f64::from(raw_byte) / 255.0;
+            match &decode_arr {
+                Some(d) => (d[ch * 2] + t * (d[ch * 2 + 1] - d[ch * 2])).clamp(0.0, 1.0),
+                None => t,
+            }
+        };
+        let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
         match components {
             3 => {
                 for pixel in decoded.chunks_exact(3) {
-                    rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+                    if decode_arr.is_some() {
+                        rgba.extend_from_slice(&[
+                            (map_sample(0, pixel[0]) * 255.0).round() as u8,
+                            (map_sample(1, pixel[1]) * 255.0).round() as u8,
+                            (map_sample(2, pixel[2]) * 255.0).round() as u8,
+                            255,
+                        ]);
+                    } else {
+                        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+                    }
                 }
             }
-            _ => {
+            1 => {
                 for &gray in &decoded {
-                    rgba.extend_from_slice(&[gray, gray, gray, 255]);
+                    let g = if decode_arr.is_some() {
+                        (map_sample(0, gray) * 255.0).round() as u8
+                    } else {
+                        gray
+                    };
+                    rgba.extend_from_slice(&[g, g, g, 255]);
                 }
             }
+            4 => {
+                for pixel in decoded.chunks_exact(4) {
+                    let rgb = rgb_from_cmyk(
+                        map_sample(0, pixel[0]),
+                        map_sample(1, pixel[1]),
+                        map_sample(2, pixel[2]),
+                        map_sample(3, pixel[3]),
+                    );
+                    rgba.extend_from_slice(&[
+                        (rgb[0] * 255.0).round() as u8,
+                        (rgb[1] * 255.0).round() as u8,
+                        (rgb[2] * 255.0).round() as u8,
+                        255,
+                    ]);
+                }
+            }
+            _ => return None,
+        }
+        if let Some((alpha, matte)) = smask {
+            Self::apply_smask_and_matte(&mut rgba, &alpha, matte);
         }
         let png = encode_rgba(width, height, &rgba).ok()?;
         Some(data_uri("image/png", &png))
@@ -1906,12 +3673,14 @@ pub fn import_pdf_report(bytes: &[u8]) -> Result<PdfImportReport, String> {
                 &mut file,
                 spec.resources.clone(),
                 flip,
+                (width, height),
                 &mut builder,
                 &mut children,
             );
             for content in &spec.contents {
                 runner.run_stream(*content)?;
             }
+            runner.flush_pending_text()?;
         }
         let frame_id = builder.fresh_id()?;
         let mut frame = crate::facet::sample_node(&frame_id, "frame");
@@ -1943,7 +3712,7 @@ pub fn import_pdf_report(bytes: &[u8]) -> Result<PdfImportReport, String> {
         });
     }
     doc.nodes = builder.nodes.into();
-    if builder.warnings.contains(TEXT_SUBSTITUTION) {
+    if !builder.font_resources.is_empty() {
         doc.fonts = builder.font_resources;
     }
     doc.design_system = Some(crate::design_system::DesignSystem {
@@ -1972,13 +3741,18 @@ mod r10_pdf_import_tests {
             out.extend_from_slice(b"\nendobj\n");
         }
         let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
         for off in &offsets[1..] {
             out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
         }
         out.extend_from_slice(
-            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len())
-                .as_bytes(),
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
         );
         out
     }
@@ -2009,12 +3783,26 @@ mod r10_pdf_import_tests {
         ]);
         let doc = import_pdf(&pdf).unwrap();
         let page = &doc.nodes[&doc.pages[0].children[0]];
-        assert_eq!(page.children.len(), 2, "expected both vector path and image XObject");
+        assert_eq!(
+            page.children.len(),
+            2,
+            "expected both vector path and image XObject"
+        );
         let path_node = &doc.nodes[&page.children[0]];
-        assert!((path_node.opacity - 0.5).abs() < 1e-6, "opacity={}", path_node.opacity);
+        assert!(
+            (path_node.opacity - 0.5).abs() < 1e-6,
+            "opacity={}",
+            path_node.opacity
+        );
         let img_node = &doc.nodes[&page.children[1]];
         assert_eq!(img_node.fills[0].kind, "image");
-        assert!(img_node.fills[0].image.as_deref().unwrap_or("").starts_with("data:image/png;base64,"));
+        assert!(
+            img_node.fills[0]
+                .image
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("data:image/png;base64,")
+        );
     }
 
     #[test]
@@ -2027,7 +3815,11 @@ mod r10_pdf_import_tests {
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
-            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
         ]);
         let err = import_pdf(&pdf).unwrap_err();
         assert!(err.contains("graphics state stack too deep"), "{err}");

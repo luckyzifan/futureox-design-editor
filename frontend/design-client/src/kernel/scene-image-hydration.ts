@@ -47,6 +47,12 @@ export function imageLoaderResidencyOwner(loader: unknown): ImageResidencyOwner 
   return typeof loader === 'function' ? loaderResidency.get(loader)?.() : undefined
 }
 
+const PNG_ROW_FALLBACK_RE = /unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit|Invalid PNG signature|do not match the declared/i
+function isPngRowFallbackError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error)
+  return message !== 'PREVIEW_CANCELLED' && PNG_ROW_FALLBACK_RE.test(message)
+}
+
 /** The renderer is shared between document lanes. Resolve its decoder from the
  * explicitly bound render context, never from the lane that created the GPU. */
 export function managedSceneImageLoader(cache: DecodedImageCache, context: () => ImageContext,
@@ -83,7 +89,15 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
         if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')
       }),linearRowReason:reason}
     }
-    if (!byte && level === 0 && largePngRowCandidate(uri)) return rows()
+    let rowFallbackDeclined = false
+    if (!byte && level === 0 && largePngRowCandidate(uri)) {
+      try {
+        return rows()
+      } catch (error) {
+        if (!isPngRowFallbackError(error)) throw error
+        rowFallbackDeclined = true
+      }
+    }
     let width:number,height:number,data:Uint8Array|Float32Array
     try {
       [width,height] = JSON.parse(level > 0 ? kernel.image_info_at_level(uri, level) : kernel.image_info(uri)) as [number,number]
@@ -95,8 +109,14 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
       // the native cache. Do not evict borrowed pixels or enlarge its quota:
       // use the same bounded row decoder only for the exact capacity rejection.
       const message=error instanceof Error?error.message:typeof error==='string'?error:''
-      if(!byte&&level===0&&uri.startsWith('data:image/png;base64,')&&
-        /^Decoded image budget exceeded(?:: [0-9]{1,10}x[0-9]{1,10} source pixels cannot fit without loss; automatic downsampling is disabled)?$/.test(message))return rows(2)
+      if(!byte&&level===0&&!rowFallbackDeclined&&uri.startsWith('data:image/png;base64,')&&
+        /^Decoded image budget exceeded(?:: [0-9]{1,10}x[0-9]{1,10} source pixels cannot fit without loss; automatic downsampling is disabled)?$/.test(message)){
+        try { return rows(2) }
+        catch (rowError) {
+          if (isPngRowFallbackError(rowError)) throw error
+          throw rowError
+        }
+      }
       throw error
     }
     const image = { width, height, data }
@@ -214,7 +234,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
         current();cache.set(next.scope,key,{width:rows.width,height:rows.height,data:bytes})
         return {width:rows.width,height:rows.height,bytes}
       }finally{rows.dispose()}
-    }catch(e){if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e}
+    }catch(e){if(!isPngRowFallbackError(e))throw e}
   },sampleWindow:(uri:string,dims:readonly number[],window:Rect)=>{
     const next=context()
     const current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')}
@@ -276,7 +296,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
           if(bandOk && assembled)pixels=assembled
           if(bandOk && pixels)bandUsed=true
         }catch(e){
-          if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e
+          if(!isPngRowFallbackError(e))throw e
         }
       }
       if(!pixels){
@@ -287,7 +307,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
             pixels=rows.linearWindow(window.x,window.y,window.w,window.h)
           }finally{rows.dispose()}
         }catch(e){
-          if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e
+          if(!isPngRowFallbackError(e))throw e
         }
       }
     }
@@ -340,7 +360,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
           pixels=out
         }finally{rows.dispose()}
       }catch(e){
-        if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e
+        if(!isPngRowFallbackError(e))throw e
       }
     }
     if(!pixels)return

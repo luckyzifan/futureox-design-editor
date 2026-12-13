@@ -1,14 +1,14 @@
 import {afterEach,expect,test,vi} from 'vitest'
-const native=vi.hoisted(()=>({freed:0,reads:0,created:0,failures:0}))
+const native=vi.hoisted(()=>({freed:0,reads:0,created:0,failures:0,error:''}))
 vi.mock('./generated-row-decoder',()=>({ImageRowDecoder:class{
  row=0
- constructor(){native.created++;if(native.failures>0){native.failures--;throw 'Invalid image data'}} width(){return 2}height(){return 3}free(){native.freed++}
+ constructor(){native.created++;if(native.error){throw native.error}if(native.failures>0){native.failures--;throw 'Invalid image data'}} width(){return 2}height(){return 3}free(){native.freed++}
  next_rows(){native.reads++;return new Float32Array(this.row++<3?8:0)}
 }}))
 import {nativeImageRows,largePngRowCandidate}from './image-row-source'
 import {managedSceneImageLoader}from './scene-image-hydration'
 import {DecodedImageCache,createDecodedImageOwner,decodedImageScope}from './decoded-image-cache'
-afterEach(async()=>{await Promise.resolve();native.freed=0;native.reads=0;native.created=0;native.failures=0})
+afterEach(async()=>{await Promise.resolve();native.freed=0;native.reads=0;native.created=0;native.failures=0;native.error=''})
 test('canonical row input can retry one transient construction failure but never a malformed source or partial upload',()=>{
  native.failures=1
  const source=nativeImageRows('data:image/png;base64,AAAA','settings',()=>{})
@@ -73,4 +73,61 @@ test('admission failure can dispose before iteration without creating a second d
  const source=nativeImageRows('uri','settings',()=>{});source.dispose();source.dispose()
  expect(native.created).toBe(1);expect(native.freed).toBe(1);expect(native.reads).toBe(0)
  expect(()=>source.linearRows().next()).toThrow('disposed')
+})
+
+test.each([
+ 'PNG row decoding requires unrotated source pixels',
+ 'PNG row decoding requires a noninterlaced still image',
+])('large EXIF/APNG PNG candidate falls back to full decoder instead of throwing uncaught (%s)',(rowErr)=>{
+ const bytes=new Uint8Array(33);bytes.set([137,80,78,71,13,10,26,10]);const view=new DataView(bytes.buffer)
+ view.setUint32(16,4096);view.setUint32(20,2049)
+ const largePng='data:image/png;base64,'+btoa(String.fromCharCode(...bytes))
+ expect(largePngRowCandidate(largePng)).toBe(true)
+ native.error=rowErr
+ const owner=createDecodedImageOwner(),settings='null'
+ const pixels=new Float32Array(16).fill(0.5)
+ const kernel:any={
+  image_info:vi.fn(()=>'[2,2]'),
+  image_linear:vi.fn(()=>pixels),
+  image_rgba8:vi.fn(()=>new Uint8Array(16)),
+  image_info_at_level:vi.fn(()=>'[1,1]'),
+  image_linear_at_level:vi.fn(()=>new Float32Array(4)),
+  image_rgba8_at_level:vi.fn(()=>new Uint8Array(4)),
+ }
+ const load=managedSceneImageLoader(new DecodedImageCache(),()=>({kernel,scope:decodedImageScope(owner,settings),settings,current:()=>true}),{key:async()=>undefined,read:async()=>undefined,write(){}})
+ const loaded=load(largePng,false,0)
+ expect(loaded.width).toBe(2);expect(loaded.height).toBe(2);expect(loaded.pixels).toBe(pixels)
+ expect(kernel.image_info).toHaveBeenCalledTimes(1)
+ expect(kernel.image_linear).toHaveBeenCalledTimes(1)
+ expect(native.created).toBe(1)
+})
+
+test('budget-triggered row fallback preserves budget error when PNG cannot stream, and straightSrgb8/sampleWindow/sampleGrid recover on mismatched or rotated PNG',()=>{
+ const owner=createDecodedImageOwner(),settings='null'
+ const budgetErr=Error('Decoded image budget exceeded: 4096x2049 source pixels cannot fit without loss; automatic downsampling is disabled')
+ const kernel:any={
+  image_info:vi.fn(()=>{throw budgetErr}),
+  image_linear:vi.fn(()=>new Float32Array(16)),
+  image_rgba8:vi.fn(()=>new Uint8Array(16)),
+  image_info_at_level:vi.fn(()=>'[1,1]'),
+  image_linear_at_level:vi.fn(()=>new Float32Array(4)),
+  image_rgba8_at_level:vi.fn(()=>new Uint8Array(4)),
+ }
+ const load=managedSceneImageLoader(new DecodedImageCache(),()=>({kernel,scope:decodedImageScope(owner,settings),settings,current:()=>true}),{key:async()=>undefined,read:async()=>undefined,write(){}})
+ native.error='PNG row decoding requires unrotated source pixels'
+ expect(()=>load('data:image/png;base64,fixture',false,0)).toThrow(budgetErr)
+
+ // Mismatched JPEG-as-PNG error in straightSrgb8/sampleWindow/sampleGrid falls back cleanly to load(uri) instead of leaking raw PNG signature throw.
+ const pixels=new Float32Array(16).fill(0.25)
+ kernel.image_info=vi.fn(()=>'[2,2]')
+ kernel.image_linear=vi.fn(()=>pixels)
+ let idx=0
+ for (const err of ['Format error decoding Png: Invalid PNG signature.', 'Image bytes do not match the declared type']) {
+  const mismatchedUri=`data:image/png;base64,mismatched${++idx}`
+  native.error=err
+  expect(load.straightSrgb8!(mismatchedUri)).toBeUndefined()
+  expect(load.sampleGrid!(mismatchedUri,[2,2],[0,1],[0,1])).toBeUndefined()
+  const win=load.sampleWindow!(mismatchedUri,[2,2],{x:0,y:0,w:2,h:2})
+  expect(win).toEqual(pixels)
+ }
 })
