@@ -6011,19 +6011,56 @@ impl Fonts {
                 );
             }
             if let (Some(baseline), Some(binding)) = (&baseline, text_path) {
-                let along = glyph.x + glyph.advance / 2. + binding.offset;
-                if along < 0. || along > baseline.length {
-                    continue;
-                }
+                let (raw_along, normal_offset, cancel_x, cancel_y) =
+                    if style.writing_mode == "vertical" {
+                        if glyph.path_transform.is_some() {
+                            // Rotated non-CJK run in vertical mode: `glyph.y` is
+                            // vertical run start and `glyph.x` advances within run.
+                            (
+                                glyph.y + glyph.x + glyph.advance / 2. + binding.offset,
+                                binding.normal,
+                                -glyph.x - glyph.advance / 2.,
+                                -glyph.y,
+                            )
+                        } else {
+                            // Upright glyph in vertical mode: `glyph.y = run_y + glyph.size`
+                            // advances monotonically along the reading axis.
+                            let run_y = glyph.y - glyph.size;
+                            let col_normal =
+                                (glyph.x - ((glyph.size - glyph.advance) * 0.5).max(0.)).max(0.);
+                            (
+                                run_y + glyph.advance / 2. + binding.offset,
+                                binding.normal + col_normal,
+                                -glyph.x - glyph.advance / 2.,
+                                -glyph.y,
+                            )
+                        }
+                    } else {
+                        let line_offset = glyph.y - first_baseline.unwrap_or(glyph.y);
+                        (
+                            glyph.x + glyph.advance / 2. + binding.offset,
+                            binding.normal + line_offset,
+                            -glyph.x - glyph.advance / 2.,
+                            -glyph.y,
+                        )
+                    };
+                let along = if baseline.closed {
+                    raw_along.rem_euclid(baseline.length)
+                } else {
+                    if raw_along < 0. || raw_along > baseline.length {
+                        continue;
+                    }
+                    raw_along
+                };
                 let matrix = baseline
-                    .pose(along, binding.normal)
+                    .pose(along, normal_offset)
                     .concat(crate::math::Transform([
                         1.,
                         0.,
                         0.,
                         1.,
-                        -glyph.x - glyph.advance / 2.,
-                        -glyph.y,
+                        cancel_x,
+                        cancel_y,
                     ]));
                 glyph.path_transform = Some(matrix);
                 crate::text_path::transform_outline(&mut outline, matrix);

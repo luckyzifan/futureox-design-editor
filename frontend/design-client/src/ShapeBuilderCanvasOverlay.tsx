@@ -90,31 +90,40 @@ export function ShapeBuilderCanvasOverlay({
   }))
   const workingRef = useRef(working)
   workingRef.current = working
-
-  const [preview, setPreview] = useState<ShapeBuilderPreview | null>(() => {
-    if (!editor.state.selection.length || editor.state.selection.length > 16 || transport) return null
-    try {
-      return previewShapeBuilder(editor.state.doc, editor.state.selection)
-    } catch {
-      return null
-    }
+  const draftHistoryRef = useRef<{ past: WorkingSessionState[]; future: WorkingSessionState[] }>({
+    past: [],
+    future: [],
   })
+
+  const initialPreviewRef = useRef<{ value: ShapeBuilderPreview | null; error: string } | null>(null)
+  if (!initialPreviewRef.current) {
+    if (!editor.state.selection.length) {
+      initialPreviewRef.current = { value: null, error: '请选择 1–64 个不重复的形状' }
+    } else if (editor.state.selection.length <= 16 && !transport) {
+      try {
+        initialPreviewRef.current = {
+          value: previewShapeBuilder(editor.state.doc, editor.state.selection),
+          error: '',
+        }
+      } catch (e) {
+        initialPreviewRef.current = {
+          value: null,
+          error: e instanceof Error ? e.message : String(e),
+        }
+      }
+    } else {
+      initialPreviewRef.current = { value: null, error: '' }
+    }
+  }
+
+  const [preview, setPreview] = useState<ShapeBuilderPreview | null>(
+    () => initialPreviewRef.current!.value,
+  )
   const previewRef = useRef(preview)
   previewRef.current = preview
 
   const [computing, setComputing] = useState(false)
-  const [error, setError] = useState<string>(() => {
-    if (!editor.state.selection.length) return '请选择 1–64 个不重复的形状'
-    if (editor.state.selection.length <= 16 && !transport) {
-      try {
-        previewShapeBuilder(editor.state.doc, editor.state.selection)
-        return ''
-      } catch (e) {
-        return e instanceof Error ? e.message : String(e)
-      }
-    }
-    return ''
-  })
+  const [error, setError] = useState<string>(() => initialPreviewRef.current!.error)
 
   const [hoverId, setHoverId] = useState<string | null>(null)
   const [sweptIds, setSweptIds] = useState<string[]>([])
@@ -151,6 +160,7 @@ export function ShapeBuilderCanvasOverlay({
         page: editor.state.page,
         session: editor.sessionGeneration,
       }
+      draftHistoryRef.current = { past: [], future: [] }
       setWorking({
         doc: editor.state.doc,
         ids: editor.state.selection,
@@ -277,9 +287,50 @@ export function ShapeBuilderCanvasOverlay({
       dirty: false,
       lastMode: state.lastMode,
     }
+    draftHistoryRef.current = { past: [], future: [] }
     setWorking(workingRef.current)
     pendingEditsChanged(editor)
     return true
+  }, [editor])
+
+  const undoDraft = useCallback(() => {
+    const history = draftHistoryRef.current
+    if (!history.past.length) return
+    sessionRef.current?.cancel()
+    draggingRef.current = false
+    lastWorldPointRef.current = null
+    gestureModeRef.current = null
+    setGestureMode(null)
+    sweptRef.current = []
+    setSweptIds([])
+    setTrail([])
+    setHoverId(null)
+    setError('')
+    const previous = history.past.pop()!
+    history.future.push(workingRef.current)
+    workingRef.current = previous
+    setWorking(previous)
+    pendingEditsChanged(editor)
+  }, [editor])
+
+  const redoDraft = useCallback(() => {
+    const history = draftHistoryRef.current
+    if (!history.future.length) return
+    sessionRef.current?.cancel()
+    draggingRef.current = false
+    lastWorldPointRef.current = null
+    gestureModeRef.current = null
+    setGestureMode(null)
+    sweptRef.current = []
+    setSweptIds([])
+    setTrail([])
+    setHoverId(null)
+    setError('')
+    const next = history.future.pop()!
+    history.past.push(workingRef.current)
+    workingRef.current = next
+    setWorking(next)
+    pendingEditsChanged(editor)
   }, [editor])
 
   const cancelSession = useCallback(() => {
@@ -290,6 +341,7 @@ export function ShapeBuilderCanvasOverlay({
     setSweptIds([])
     setTrail([])
     setHoverId(null)
+    draftHistoryRef.current = { past: [], future: [] }
     const origin = originRef.current
     workingRef.current = {
       doc: origin.doc,
@@ -334,6 +386,24 @@ export function ShapeBuilderCanvasOverlay({
         e.preventDefault()
         e.stopImmediatePropagation()
         commitAndExit()
+        return
+      }
+      // Intercept Mod+Z / Shift+Mod+Z / Ctrl+Y so undo/redo acts on the Shape
+      // Builder gesture draft stack and never leaks through to outer editor.undo().
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !ownsTextInput(e.target)) {
+        const key = e.key.toLowerCase()
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          undoDraft()
+          return
+        }
+        if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey && e.ctrlKey && !e.metaKey)) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          redoDraft()
+          return
+        }
       }
     }
     const onKeyUp = (e: KeyboardEvent) => {
@@ -351,7 +421,7 @@ export function ShapeBuilderCanvasOverlay({
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
     }
-  }, [cancelSession, commitAndExit])
+  }, [cancelSession, commitAndExit, undoDraft, redoDraft])
 
   const clientToWorld = (e: { clientX: number; clientY: number }): Point | null => {
     const rect = svgRef.current?.getBoundingClientRect()
@@ -412,6 +482,10 @@ export function ShapeBuilderCanvasOverlay({
         dirty: true,
         lastMode: mode,
       }
+      const history = draftHistoryRef.current
+      history.past.push(curWorking)
+      if (history.past.length > 64) history.past.shift()
+      history.future = []
       workingRef.current = nextState
       setWorking(nextState)
       pendingEditsChanged(editor)

@@ -23,7 +23,7 @@ const FIG_KINDS: Record<string, Kind> = {
   SYMBOL: 'frame',
   INSTANCE: 'frame',
   STICKY: 'frame',
-  CODE_BLOCK: 'group',
+  CODE_BLOCK: 'frame',
   CONNECTOR: 'vector',
   TABLE_CELL: 'text',
   SHAPE_WITH_TEXT: 'group',

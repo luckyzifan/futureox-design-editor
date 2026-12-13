@@ -190,20 +190,59 @@ export function bakeRepeatsInDocument(
     if (expandedRoots.length > 1) {
       let groupId = makeId()
       while (d.nodes[groupId] || snap[groupId]) groupId = makeId()
-      const grp = createSceneNode(
-        'group',
-        0,
-        0,
-        Math.max(1, rootSource.width),
-        Math.max(1, rootSource.height),
-      )
+      const applyPt = (m: Matrix, x: number, y: number): Point => ({
+        x: m[0] * x + m[2] * y + m[4],
+        y: m[1] * x + m[3] * y + m[5],
+      })
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      const includeSubtree = (nodeId: string, parentMatrix: Matrix) => {
+        const cur = d.nodes[nodeId]
+        if (!cur) return
+        const m = mul(parentMatrix, cur.transform)
+        if (cur.kind === 'group' && cur.children.length > 0) {
+          for (const cid of cur.children) includeSubtree(cid, m)
+          return
+        }
+        const w = Math.max(0, cur.width)
+        const h = Math.max(0, cur.height)
+        for (const [cx, cy] of [[0, 0], [w, 0], [w, h], [0, h]] as const) {
+          const pt = applyPt(m, cx, cy)
+          if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+            if (pt.x < minX) minX = pt.x
+            if (pt.y < minY) minY = pt.y
+            if (pt.x > maxX) maxX = pt.x
+            if (pt.y > maxY) maxY = pt.y
+          }
+        }
+      }
+      for (const cid of expandedRoots) includeSubtree(cid, identity())
+      const ux = Number.isFinite(minX) ? minX : 0
+      const uy = Number.isFinite(minY) ? minY : 0
+      const uw = Number.isFinite(minX) && Number.isFinite(maxX) ? Math.max(0.01, maxX - minX) : Math.max(1, rootSource.width)
+      const uh = Number.isFinite(minY) && Number.isFinite(maxY) ? Math.max(0.01, maxY - minY) : Math.max(1, rootSource.height)
+      const grp = createSceneNode('group', ux, uy, uw, uh)
       grp.id = groupId
       grp.name = `${rootSource.name || '图层'} (重复烘焙)`
       grp.fills = []
       grp.strokes = []
       grp.effects = []
       grp.blend = 'pass-through'
-      grp.transform = [1, 0, 0, 1, 0, 0]
+      grp.transform = [1, 0, 0, 1, ux, uy]
+      for (const cid of expandedRoots) {
+        const child = d.nodes[cid]
+        if (!child) continue
+        child.transform = [
+          child.transform[0],
+          child.transform[1],
+          child.transform[2],
+          child.transform[3],
+          child.transform[4] - ux,
+          child.transform[5] - uy,
+        ]
+      }
       grp.children = expandedRoots
       d.nodes[groupId] = grp
       for (const cid of expandedRoots) parentChildren.set(cid, grp.children)

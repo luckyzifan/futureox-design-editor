@@ -68,10 +68,29 @@ export function rebaseSketchSmartLayout(document: DesignDocument, node: DesignNo
   setSketchNodeBinding(document, node, 'sketchSmartLayout',
     buildSmartLayoutModelJson(document, node, spec.axis, spec.anchor, limit(archived.minSize), limit(archived.maxSize)))
 }
+export function readSketchSmartLayoutLimits(
+  document: DesignDocument,
+  node: DesignNode,
+): { minSize: number; maxSize: number } {
+  const raw = readSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
+  if (!raw) return { minSize: 0, maxSize: 0 }
+  try {
+    const parsed = JSON.parse(raw) as RawInferred | null
+    const sanitize = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+    return {
+      minSize: sanitize(parsed?.minSize),
+      maxSize: sanitize(parsed?.maxSize),
+    }
+  } catch {
+    return { minSize: 0, maxSize: 0 }
+  }
+}
+
 export function applySketchSmartLayoutDirection(
   document: DesignDocument,
   node: DesignNode,
   direction: SketchSmartLayoutDirection,
+  limits?: { minSize?: number; maxSize?: number },
 ) {
   if (direction === 'none') {
     deleteSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
@@ -80,16 +99,11 @@ export function applySketchSmartLayoutDirection(
   }
   const spec = smartLayoutDirections.find(entry => entry.id === direction)
   if (!spec || spec.axis === undefined || spec.anchor === undefined) return
-  let minSize = 0
-  let maxSize = 0
-  const existing = readSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
-  if (existing) {
-    try {
-      const parsed = JSON.parse(existing) as RawInferred | null
-      if (typeof parsed?.minSize === 'number' && Number.isFinite(parsed.minSize) && parsed.minSize > 0) minSize = parsed.minSize
-      if (typeof parsed?.maxSize === 'number' && Number.isFinite(parsed.maxSize) && parsed.maxSize > 0) maxSize = parsed.maxSize
-    } catch {}
-  }
+  const existingLimits = readSketchSmartLayoutLimits(document, node)
+  const sanitize = (value: unknown, fallback: number) =>
+    value === undefined ? fallback : (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0)
+  const minSize = sanitize(limits?.minSize, existingLimits.minSize)
+  const maxSize = sanitize(limits?.maxSize, existingLimits.maxSize)
   deleteSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
   deleteSketchNodeBinding(document, node, 'sketchSmartLayout')
   const archivePayload = JSON.stringify({
@@ -127,25 +141,78 @@ export function SketchSmartLayoutEditor({
   const en = locale === 'en'
   if (!supportsSketchSmartLayout(node)) return null
   const current = readSketchSmartLayoutDirection(doc, node)
+  const limits = readSketchSmartLayoutLimits(doc, node)
   const label = en ? 'Smart Layout' : '智能布局'
+  const minLabel = en ? 'Min Size' : '最小尺寸'
+  const maxLabel = en ? 'Max Size' : '最大尺寸'
+  const parseLimit = (raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed) return 0
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  }
   return (
-    <label className="labeled-select sketch-smart-layout-editor" data-testid="sketch-smart-layout-editor">
-      {label}
-      <select
-        aria-label={label}
-        value={current}
-        disabled={node.locked}
-        onChange={event => {
-          const next = event.currentTarget.value as SketchSmartLayoutDirection
-          editor.update(ids, (target, draft) => {
-            applySketchSmartLayoutDirection(draft, target, next)
-          }, '修改智能布局')
-        }}
-      >
-        {smartLayoutDirections.map(option => (
-          <option key={option.id} value={option.id}>{en ? option.en : option.zh}</option>
-        ))}
-      </select>
-    </label>
+    <div className="sketch-smart-layout-editor" data-testid="sketch-smart-layout-editor">
+      <label className="labeled-select">
+        {label}
+        <select
+          aria-label={label}
+          value={current}
+          disabled={node.locked}
+          onChange={event => {
+            const next = event.currentTarget.value as SketchSmartLayoutDirection
+            editor.update(ids, (target, draft) => {
+              applySketchSmartLayoutDirection(draft, target, next)
+            }, '修改智能布局')
+          }}
+        >
+          {smartLayoutDirections.map(option => (
+            <option key={option.id} value={option.id}>{en ? option.en : option.zh}</option>
+          ))}
+        </select>
+      </label>
+      {current !== 'none' && (
+        <div className="field-grid sketch-smart-layout-limits">
+          <label>
+            {minLabel}
+            <input
+              type="number"
+              min={0}
+              step="any"
+              aria-label={minLabel}
+              data-testid="sketch-smart-layout-min-size"
+              placeholder={en ? 'Auto' : '自动'}
+              disabled={node.locked}
+              value={limits.minSize > 0 ? String(limits.minSize) : ''}
+              onChange={event => {
+                const nextMin = parseLimit(event.currentTarget.value)
+                editor.update(ids, (target, draft) => {
+                  applySketchSmartLayoutDirection(draft, target, current, { minSize: nextMin })
+                }, '修改智能布局')
+              }}
+            />
+          </label>
+          <label>
+            {maxLabel}
+            <input
+              type="number"
+              min={0}
+              step="any"
+              aria-label={maxLabel}
+              data-testid="sketch-smart-layout-max-size"
+              placeholder={en ? 'Auto' : '自动'}
+              disabled={node.locked}
+              value={limits.maxSize > 0 ? String(limits.maxSize) : ''}
+              onChange={event => {
+                const nextMax = parseLimit(event.currentTarget.value)
+                editor.update(ids, (target, draft) => {
+                  applySketchSmartLayoutDirection(draft, target, current, { maxSize: nextMax })
+                }, '修改智能布局')
+              }}
+            />
+          </label>
+        </div>
+      )}
+    </div>
   )
 }

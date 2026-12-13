@@ -22,6 +22,7 @@ export function buildSmartLayoutModelJson(
     const cross = axis === 0 ? child.transform[5] : child.transform[4]
     const crossSize = axis === 0 ? child.height : child.width
     return [{
+      id: childId,
       visible: child.visible,
       main,
       size,

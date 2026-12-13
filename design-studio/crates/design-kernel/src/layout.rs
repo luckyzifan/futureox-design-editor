@@ -2192,6 +2192,26 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
 pub fn changes<F: TextMetrics>(json: &str, fonts: &F) -> Result<String, String> {
     crate::capacity::check_document_bytes(json.len())?;
     let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    // Code block syntax-highlight runs are derived from child text + language.
+    // Clear stale runs before initial validation so shortening code text never
+    // fails validation before `code_blocks::resolve` regenerates them.
+    let code_text_ids: Vec<String> = doc
+        .nodes
+        .values()
+        .filter(|n| {
+            n.board
+                .as_ref()
+                .is_some_and(|b| b.kind == "code-block" && b.language.is_some())
+        })
+        .flat_map(|n| n.children.iter().cloned())
+        .collect();
+    for id in code_text_ids {
+        if let Some(child) = doc.nodes.get_mut(&id)
+            && child.kind == "text"
+        {
+            child.text_runs.clear();
+        }
+    }
     doc.validate()?;
     let fonts = fonts.with_resources(&doc.fonts)?;
     let before = doc.clone();

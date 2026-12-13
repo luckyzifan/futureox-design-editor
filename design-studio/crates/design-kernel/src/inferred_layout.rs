@@ -77,21 +77,6 @@ pub fn infer(doc: &Document, frame_id: &str) -> InferredLayout {
     // Children are measured in the parent's local basis, including after Scale.
     let (fw, fh) = (frame.width, frame.height);
 
-    let min_w = boxes.iter().map(|b| b.2).fold(f64::INFINITY, f64::min);
-    let min_h = boxes.iter().map(|b| b.3).fold(f64::INFINITY, f64::min);
-    let mut flow: Vec<usize> = Vec::new();
-    for (i, b) in boxes.iter().enumerate() {
-        let banner = b.2 > min_w + BANNER_WIDTH_HEADROOM || b.3 > min_h + BANNER_HEIGHT_HEADROOM;
-        if banner {
-            out.banner_children.push(children[i].id.clone());
-        } else {
-            flow.push(i);
-        }
-    }
-    if flow.len() < 2 {
-        return out;
-    }
-
     // Column/row test: compare along both axes with the spacing-class
     // thresholds (@600: 200 loose baseline; @608: 80 dense cutoff).
     // boxes are (x, y, w, h); axis helpers pick main/cross components.
@@ -107,8 +92,11 @@ pub fn infer(doc: &Document, frame_id: &str) -> InferredLayout {
             _ => b.3,
         }
     };
-    let axis_gap = |axis: usize, cross: usize| -> Option<f64> {
-        let mut items: Vec<_> = flow.iter().map(|&i| boxes[i]).collect();
+    let axis_gap = |indices: &[usize], axis: usize, cross: usize| -> Option<f64> {
+        if indices.len() < 2 {
+            return None;
+        }
+        let mut items: Vec<_> = indices.iter().map(|&i| boxes[i]).collect();
         items.sort_by(|a, b| {
             get(*a, axis)
                 .partial_cmp(&get(*b, axis))
@@ -142,8 +130,97 @@ pub fn infer(doc: &Document, frame_id: &str) -> InferredLayout {
         Some(first.max(0.))
     };
 
-    let v = axis_gap(1, 0);
-    let h = axis_gap(0, 1);
+    // First test all children as normal flow items so non-overlapping cards
+    // (e.g. narrow Tag + wide Heading + medium CTA) stay in a single stack.
+    let all_indices: Vec<usize> = (0..boxes.len()).collect();
+    let mut flow = all_indices;
+    let mut v = axis_gap(&flow, 1, 0);
+    let mut h = axis_gap(&flow, 0, 1);
+
+    // Only peel out a banner/backdrop child as absolute when the full set does
+    // not already form a clean non-overlapping stack and the candidate actually
+    // overlaps siblings in 2D (acting as a backdrop or overlay).
+    if v.is_none() && h.is_none() {
+        let overlaps_2d = |a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)| -> bool {
+            let ox = (a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0);
+            let oy = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
+            ox > 1e-3 && oy > 1e-3
+        };
+        let covers = |outer: (f64, f64, f64, f64), inner: (f64, f64, f64, f64)| -> bool {
+            outer.0 <= inner.0 + 0.5
+                && outer.1 <= inner.1 + 0.5
+                && outer.0 + outer.2 >= inner.0 + inner.2 - 0.5
+                && outer.1 + outer.3 >= inner.1 + inner.3 - 0.5
+                && (outer.2 > inner.2 + 0.5 || outer.3 > inner.3 + 0.5)
+        };
+        // Step 1: peel out true backdrops that cover every other sibling first
+        // so normal wide children sitting on top of a card background stay in flow.
+        let mut non_backdrop: Vec<usize> = Vec::new();
+        let mut backdrop_banners: Vec<String> = Vec::new();
+        for (i, &b) in boxes.iter().enumerate() {
+            let is_backdrop = boxes.len() >= 3
+                && boxes
+                    .iter()
+                    .enumerate()
+                    .all(|(j, &other)| j == i || covers(b, other));
+            if is_backdrop {
+                backdrop_banners.push(children[i].id.clone());
+            } else {
+                non_backdrop.push(i);
+            }
+        }
+        if !backdrop_banners.is_empty() && non_backdrop.len() >= 2 {
+            let cv = axis_gap(&non_backdrop, 1, 0);
+            let ch = axis_gap(&non_backdrop, 0, 1);
+            if cv.is_some() || ch.is_some() {
+                flow = non_backdrop.clone();
+                out.banner_children = backdrop_banners.clone();
+                v = cv;
+                h = ch;
+            }
+        }
+        // Step 2: if remaining non-backdrop children still overlap, peel out any
+        // oversized 2D-overlapping overlay child among those remaining siblings.
+        if v.is_none() && h.is_none() && non_backdrop.len() >= 3 {
+            let min_w = non_backdrop
+                .iter()
+                .map(|&i| boxes[i].2)
+                .fold(f64::INFINITY, f64::min);
+            let min_h = non_backdrop
+                .iter()
+                .map(|&i| boxes[i].3)
+                .fold(f64::INFINITY, f64::min);
+            let mut candidate_flow: Vec<usize> = Vec::new();
+            let mut candidate_banners: Vec<String> = backdrop_banners;
+            for &i in &non_backdrop {
+                let b = boxes[i];
+                let overlaps_sibling = non_backdrop
+                    .iter()
+                    .any(|&j| j != i && overlaps_2d(b, boxes[j]));
+                let oversized_overlay = overlaps_sibling
+                    && (b.2 > min_w + BANNER_WIDTH_HEADROOM
+                        || b.3 > min_h + BANNER_HEIGHT_HEADROOM);
+                if oversized_overlay {
+                    candidate_banners.push(children[i].id.clone());
+                } else {
+                    candidate_flow.push(i);
+                }
+            }
+            if !candidate_banners.is_empty() && candidate_flow.len() >= 2 {
+                let cv = axis_gap(&candidate_flow, 1, 0);
+                let ch = axis_gap(&candidate_flow, 0, 1);
+                if cv.is_some() || ch.is_some() {
+                    flow = candidate_flow;
+                    out.banner_children = candidate_banners;
+                    v = cv;
+                    h = ch;
+                }
+            }
+        }
+    }
+    if flow.len() < 2 {
+        return out;
+    }
     out.direction = match (v, h) {
         (Some(_), None) => InferredDirection::Vertical,
         (None, Some(_)) => InferredDirection::Horizontal,
@@ -536,23 +613,41 @@ mod tests {
     }
 
     #[test]
-    fn banner_child_leaves_the_flow() {
-        // One child 100 wide, another min+130 wide: the wide one exceeds the
-        // 125 width headroom and is treated as a banner section.
+    fn non_overlapping_vertical_card_keeps_wide_heading_in_flow() {
+        // Standard 320x200 vertical card: Tag (40x24), Heading (260x40), CTA (100x36)
+        // spaced 12px apart. Heading must stay in normal flow with gap = 12.
         let doc = doc_with(
             &[
-                (16., 16., 100., 50.),
-                (16., 74., 230., 50.),
-                (16., 132., 100., 50.),
+                (16., 16., 40., 24.),
+                (16., 52., 260., 40.),
+                (16., 104., 100., 36.),
             ],
-            (0., 0., 300., 400.),
+            (0., 0., 320., 200.),
         );
         let r = infer(&doc, "f");
-        assert_eq!(r.banner_children, vec!["c1".to_string()]);
-        // The remaining two still form a stack; with the banner out of the
-        // flow the observed gap spans across where it sat (132 - 66 = 66).
+        assert!(r.banner_children.is_empty(), "banner_children={:?}", r.banner_children);
         assert_eq!(r.direction, InferredDirection::Vertical);
-        assert!((r.gap.unwrap() - 66.).abs() < 1e-9, "gap {:?}", r.gap);
+        assert!((r.gap.unwrap() - 12.).abs() < 1e-9, "gap {:?}", r.gap);
+        assert_eq!(r.flow_order, vec!["c0", "c1", "c2"]);
+    }
+
+    #[test]
+    fn overlapping_backdrop_leaves_the_flow_while_inner_stack_infers() {
+        // Full-bleed card backdrop (0,0,320,200) overlapping stacked items leaves the flow.
+        let doc = doc_with(
+            &[
+                (0., 0., 320., 200.),
+                (16., 16., 40., 24.),
+                (16., 52., 260., 40.),
+                (16., 104., 100., 36.),
+            ],
+            (0., 0., 320., 200.),
+        );
+        let r = infer(&doc, "f");
+        assert_eq!(r.banner_children, vec!["c0".to_string()]);
+        assert_eq!(r.direction, InferredDirection::Vertical);
+        assert!((r.gap.unwrap() - 12.).abs() < 1e-9, "gap {:?}", r.gap);
+        assert_eq!(r.flow_order, vec!["c1", "c2", "c3"]);
     }
 
     #[test]

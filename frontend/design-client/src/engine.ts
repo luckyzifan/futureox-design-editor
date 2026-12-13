@@ -1286,6 +1286,50 @@ export class Editor {
           draft.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.arc || k.value.cornerRadius))))) draft.schemaVersion = Math.max(7, draft.schemaVersion) as 7 | 8 | 9 | 10
         if (draft.schemaVersion < 9 && hasGradientBlur(featureDocOf(authored))) draft.schemaVersion = Math.max(9,draft.schemaVersion) as 9 | 10
         if(draft.schemaVersion < 10 && hasLocalTools(featureDocOf(authored)))draft.schemaVersion=Math.max(10,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 11 && hasRulerGuides(featureDocOf(authored)))draft.schemaVersion=Math.max(11,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf(authored)))draft.schemaVersion=Math.max(12,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 13 && hasImageAdjusts(featureDocOf(authored)))draft.schemaVersion=Math.max(13,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 14 && hasPatternTiles(featureDocOf(authored)))draft.schemaVersion=Math.max(14,draft.schemaVersion) as DesignDocument['schemaVersion']
+        // Synchronize free connector endpoints when a free connector or an
+        // ancestor group/frame moves or transforms without explicitly editing
+        // `connector`, so `connectors::resolve` never snaps it back.
+        const syncConnectorIds: string[] = []
+        for (const id in authored.nodes) {
+          const cur = authored.nodes[id]
+          const prev = before.doc.nodes[id]
+          if (
+            cur.connector &&
+            prev?.connector &&
+            cur.connector === prev.connector &&
+            (!cur.connector.from.nodeId || !cur.connector.to.nodeId)
+          ) {
+            syncConnectorIds.push(id)
+          }
+          if (cur.board?.kind === 'code-block' && cur.board.language) {
+            for (const cid of cur.children) {
+              const childCur = authored.nodes[cid]
+              const childPrev = before.doc.nodes[cid]
+              if (
+                childCur?.kind === 'text' &&
+                childCur.text !== childPrev?.text &&
+                draft.nodes[cid]?.textRuns?.length
+              ) {
+                draft.nodes[cid].textRuns = []
+              }
+            }
+          }
+        }
+        if (syncConnectorIds.length) {
+          const beforeParents = allParents(before.doc)
+          const afterParents = allParents(draft as DesignDocument)
+          for (const id of syncConnectorIds) {
+            const beforeWorld = worldMatrix(before.doc, id, beforeParents)
+            const afterWorld = worldMatrix(draft as DesignDocument, id, afterParents)
+            if (beforeWorld.every((v, i) => Math.abs(v - afterWorld[i]) <= 1e-9)) continue
+            const deltaWorld = multiply(afterWorld, inverse(beforeWorld))
+            if (!deltaWorld.every(Number.isFinite)) continue
+            const conn = draft.nodes[id].connector!
+            for (const side of ['from', 'to'] as const) {
+              if (!conn[side].nodeId) conn[side].point = apply(deltaWorld, conn[side].point)
+            }
+          }
+        }
         const skipDeletedScan = !!scope || (authoredTopologyPreserved && authored.animations === before.doc.animations && authored.prototype === before.doc.prototype)
         if (!skipDeletedScan) {
           const authoredNodes = authored.nodes
@@ -3141,6 +3185,40 @@ export class Editor {
           if (sizing.height === 'fill') { sizing.height = 'fixed'; changed = true }
           if (sizing.absolute) { sizing.absolute = false; changed = true }
           if (changed) moved.sizing = sizing
+        }
+      }
+      // Detach connector endpoints that become cross-page after moving layers
+      // between pages so a moved target never stretches a connector on another page.
+      const pageOfNode = (doc: DesignDocument) => {
+        const map = new Map<string, string>()
+        const walk = (nodeId: string, pageId: string) => {
+          if (map.has(nodeId)) return
+          map.set(nodeId, pageId)
+          for (const childId of doc.nodes[nodeId]?.children ?? []) walk(childId, pageId)
+        }
+        for (const pg of doc.pages) {
+          for (const rootId of pg.children) walk(rootId, pg.id)
+        }
+        return map
+      }
+      const nextPages = pageOfNode(next)
+      for (const cid in next.nodes) {
+        const conn = next.nodes[cid]?.connector
+        if (!conn) continue
+        const connPage = nextPages.get(cid)
+        for (const side of ['from', 'to'] as const) {
+          const ep = conn[side]
+          if (ep.nodeId && nextPages.get(ep.nodeId) !== connPage) {
+            const oldTarget = d.nodes[ep.nodeId]
+            if (oldTarget && ep.anchor) {
+              ep.point = apply(worldMatrix(d, oldTarget.id, parents), {
+                x: oldTarget.width * ep.anchor.x,
+                y: oldTarget.height * ep.anchor.y,
+              })
+            }
+            delete ep.nodeId
+            delete ep.anchor
+          }
         }
       }
     }, roots)

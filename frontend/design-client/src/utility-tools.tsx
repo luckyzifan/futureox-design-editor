@@ -6,7 +6,7 @@ import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
 import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
-import { apply, inverse, worldMatrix, allParents, scene, pointInContours } from './geometry'
+import { apply, inverse, multiply, worldMatrix, allParents, scene, pointInContours } from './geometry'
 import { applyEditableNetwork, editableNetwork, materializeEditableNetwork } from './editable-network'
 import {
   vector_tool_json,
@@ -72,6 +72,31 @@ type Gesture = {
   board?: ReturnType<typeof boardObjects>
   preview?: ReturnType<typeof boardObjects>
 }
+export function connectorEndpointForLocalPoint(
+  n: Pick<DesignNode, 'id' | 'width' | 'height'>,
+  local: Point,
+  p: Point,
+): ConnectorEndpoint {
+  if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) return { point: p }
+  const x = n.width > 0 ? Math.max(0, Math.min(1, local.x / n.width)) : 0.5
+  const y = n.height > 0 ? Math.max(0, Math.min(1, local.y / n.height)) : 0.5
+  if (n.width <= 0 && n.height <= 0) {
+    return { point: p, nodeId: n.id, anchor: { x: 0.5, y: 0.5 } }
+  }
+  if (n.height <= 0) {
+    return { point: p, nodeId: n.id, anchor: { x, y: 0.5 } }
+  }
+  if (n.width <= 0) {
+    return { point: p, nodeId: n.id, anchor: { x: 0.5, y } }
+  }
+  const edge = [x, 1 - x, y, 1 - y].indexOf(Math.min(x, 1 - x, y, 1 - y))
+  return {
+    point: p,
+    nodeId: n.id,
+    anchor: { x: edge === 0 ? 0 : edge === 1 ? 1 : x, y: edge === 2 ? 0 : edge === 3 ? 1 : y },
+  }
+}
+
 export function useUtilityTools(
   editor: Editor,
   tool: Tool,
@@ -134,15 +159,8 @@ export function useUtilityTools(
       const parent = editor.state.doc.nodes[at]
       if (parent.board) n = parent
     }
-    const local = apply(inverse(worldMatrix(editor.state.doc, n.id)), p),
-      x = Math.max(0, Math.min(1, local.x / n.width)),
-      y = Math.max(0, Math.min(1, local.y / n.height)),
-      edge = [x, 1 - x, y, 1 - y].indexOf(Math.min(x, 1 - x, y, 1 - y))
-    return {
-      point: p,
-      nodeId: n.id,
-      anchor: { x: edge === 0 ? 0 : edge === 1 ? 1 : x, y: edge === 2 ? 0 : edge === 3 ? 1 : y },
-    }
+    const local = apply(inverse(worldMatrix(editor.state.doc, n.id)), p)
+    return connectorEndpointForLocalPoint(n, local, p)
   }
   function start(e: ReactPointerEvent, p: Point, zoom: number): boolean {
     // A menu action updates the editor synchronously; a pointer event can
@@ -214,13 +232,27 @@ export function useUtilityTools(
           source = id && editor.state.doc.nodes[id]
         if (!source || ['text', 'frame', 'section', 'group', 'slice'].includes(source.kind)) {
           action.block(ActionReason.noTarget)
-          editor.notify('请先选择一条连续路径')
+          editor.notify(locale === 'en' ? 'Select a continuous path first' : '请先选择一条连续路径')
           return true
         }
+        const parents = allParents(editor.state.doc)
+        const sourceParent = parents.get(source.id)
+        const parentNode = sourceParent ? editor.state.doc.nodes[sourceParent] : undefined
+        const insertIntoParent =
+          !!parentNode &&
+          !parentNode.locked &&
+          !parentNode.instance &&
+          !parentNode.instanceOrigin &&
+          ['frame', 'group', 'section'].includes(parentNode.kind)
         const text = node('text', 0, 0, source.width, Math.max(source.height, 40))
-        text.name = '路径文本'
-        text.transform = worldMatrix(editor.state.doc, source.id)
-        text.text = '沿路径输入文字'
+        text.name = locale === 'en' ? 'Text on Path' : '路径文本'
+        text.transform = insertIntoParent
+          ? multiply(
+              inverse(worldMatrix(editor.state.doc, sourceParent!, parents)),
+              worldMatrix(editor.state.doc, source.id, parents),
+            )
+          : worldMatrix(editor.state.doc, source.id, parents)
+        text.text = locale === 'en' ? 'Type on path' : '沿路径输入文字'
         text.fontSize = 20
         text.fills = [paint('#242424')]
         text.textPath = { network: editableNetwork(source), offset: 0, normal: 0, reverse: false }
@@ -228,7 +260,13 @@ export function useUtilityTools(
           '创建路径文本',
           (doc) => {
             doc.nodes[text.id] = text
-            doc.pages.find((p) => p.id === editor.state.page)!.children.push(text.id)
+            const list =
+              insertIntoParent && sourceParent && doc.nodes[sourceParent]
+                ? doc.nodes[sourceParent].children
+                : doc.pages.find((pg) => pg.id === editor.state.page)!.children
+            const at = list.indexOf(source.id)
+            if (at >= 0) list.splice(at + 1, 0, text.id)
+            else list.push(text.id)
           },
           [text.id],
         )

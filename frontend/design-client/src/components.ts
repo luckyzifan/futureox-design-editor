@@ -71,6 +71,7 @@ export const overrideFields = [
   'innerRadius',
   'clip',
   'mask',
+  'repeat',
 ] as const
 const same = (a: unknown, b: unknown) => Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b)
 export type PropertyEditScope = { before: DesignDocument; after: DesignDocument; ids: string[]; parents: ParentMap; definitions: Set<string> }

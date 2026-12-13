@@ -20,6 +20,7 @@ pub struct Baseline {
     points: Vec<Point>,
     lengths: Vec<f64>,
     pub length: f64,
+    pub closed: bool,
 }
 impl Baseline {
     pub fn new(binding: &TextPath) -> Result<Self, String> {
@@ -37,8 +38,9 @@ impl Baseline {
         if contours.len() != 1 || contours[0].points.len() < 2 {
             return Err("Text requires one continuous path".into());
         }
+        let closed = contours[0].closed;
         let mut points = contours[0].points.clone();
-        if contours[0].closed {
+        if closed {
             points.push(points[0])
         }
         if binding.reverse {
@@ -56,6 +58,7 @@ impl Baseline {
             points,
             lengths,
             length,
+            closed,
         })
     }
     pub fn pose(&self, distance: f64, normal: f64) -> Transform {
@@ -90,6 +93,126 @@ pub fn transform_outline(path: &mut Path, m: Transform) {
             }
             Command::Close => {}
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::Fonts;
+    use crate::scene::Node;
+    use serde_json::json;
+
+    fn loaded_fonts() -> Fonts {
+        let mut fonts = Fonts::new();
+        fonts
+            .load(
+                &std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        fonts
+    }
+
+    #[test]
+    fn closed_path_wraps_overflow_and_negative_offsets_modulo_length() {
+        let fonts = loaded_fonts();
+        let circle: Node = serde_json::from_value(json!({
+            "id": "c",
+            "kind": "ellipse",
+            "width": 100.0,
+            "height": 100.0,
+            "transform": [1, 0, 0, 1, 0, 0]
+        }))
+        .unwrap();
+        let (fill, _) = circle.paths().unwrap();
+        let curves = crate::curve_boolean::curves(&fill, Transform::default()).unwrap();
+        let net = crate::curve_boolean::network(curves);
+        for offset in [240.0, -50.0] {
+            let n: Node = serde_json::from_value(json!({
+                "id": "t",
+                "kind": "text",
+                "text": "ABCDEFGHIJKLMN",
+                "width": 300.0,
+                "height": 40.0,
+                "fontSize": 18.0,
+                "textPath": {
+                    "offset": offset,
+                    "normal": 0.0,
+                    "reverse": false,
+                    "network": net
+                }
+            }))
+            .unwrap();
+            let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
+            let placed = layout
+                .glyphs
+                .iter()
+                .filter(|g| g.path_transform.is_some())
+                .count();
+            assert_eq!(
+                placed, 14,
+                "closed path at offset={offset} must wrap all 14 glyphs, got {placed}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiline_and_vertical_text_on_path_do_not_collapse_glyphs_onto_one_point() {
+        let fonts = loaded_fonts();
+        let line_net = json!({
+            "vertices": [{"id": "a", "x": 0.0, "y": 50.0}, {"id": "b", "x": 300.0, "y": 50.0}],
+            "edges": [{"id": "e", "from": "a", "to": "b"}]
+        });
+        // Multiline text on path: second line must offset along the path normal.
+        let multi: Node = serde_json::from_value(json!({
+            "id": "m",
+            "kind": "text",
+            "text": "Hello\nWorld",
+            "width": 300.0,
+            "height": 80.0,
+            "fontSize": 20.0,
+            "textPath": { "offset": 0.0, "normal": 0.0, "reverse": false, "network": line_net }
+        }))
+        .unwrap();
+        let m_layout = fonts.node_layout(&multi, Some(multi.width)).unwrap();
+        let h_glyph = m_layout.glyphs.iter().find(|g| g.cluster == 0).unwrap();
+        let w_glyph = m_layout.glyphs.iter().find(|g| g.cluster == 6).unwrap();
+        let h_pt = h_glyph.path_transform.unwrap().point(Point::new(h_glyph.x, h_glyph.y));
+        let w_pt = w_glyph.path_transform.unwrap().point(Point::new(w_glyph.x, w_glyph.y));
+        assert!(
+            (w_pt.y - h_pt.y).abs() > 10.0,
+            "multiline line 2 must offset along normal: H={h_pt:?}, W={w_pt:?}"
+        );
+
+        // Vertical writing mode on path: glyphs must advance along the path instead of piling up.
+        let vert: Node = serde_json::from_value(json!({
+            "id": "v",
+            "kind": "text",
+            "text": "中文测试",
+            "width": 300.0,
+            "height": 80.0,
+            "fontSize": 20.0,
+            "textStyle": { "writingMode": "vertical" },
+            "textPath": { "offset": 0.0, "normal": 0.0, "reverse": false, "network": line_net }
+        }))
+        .unwrap();
+        let v_layout = fonts.node_layout(&vert, Some(vert.width)).unwrap();
+        assert_eq!(v_layout.glyphs.len(), 4);
+        let xs: Vec<f64> = v_layout
+            .glyphs
+            .iter()
+            .map(|g| g.path_transform.unwrap().point(Point::new(g.x, g.y)).x)
+            .collect();
+        for pair in xs.windows(2) {
+            assert!(
+                pair[1] - pair[0] > 5.0,
+                "vertical glyphs on path must advance monotonically: {xs:?}"
+            );
         }
     }
 }

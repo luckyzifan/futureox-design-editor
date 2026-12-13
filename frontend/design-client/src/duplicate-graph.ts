@@ -121,6 +121,23 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     list.splice(at < 0 ? list.length : at + siblingOffset, 0, root)
     roots.push(root)
   }
+  // Synchronize free (and newly detached) connector world endpoints to match
+  // the copied connector's translated/transformed world pose so subsequent
+  // `connectors::resolve` never snaps duplicated connectors back to the source.
+  const targetParents = allParents(target)
+  for (const [origId, copiedId] of ids) {
+    const copy = target.nodes[copiedId]
+    if (!copy?.connector) continue
+    const beforeWorld = worldMatrix(source, origId, parents)
+    const afterWorld = worldMatrix(target, copiedId, targetParents)
+    if (beforeWorld.every((v, i) => Math.abs(v - afterWorld[i]) <= 1e-9)) continue
+    const deltaWorld = multiply(afterWorld, inverse(beforeWorld))
+    for (const endpoint of [copy.connector.from, copy.connector.to]) {
+      if (!endpoint.nodeId) {
+        endpoint.point = apply(deltaWorld, endpoint.point)
+      }
+    }
+  }
   if (options.numberFigmaCopies) numberFigmaSiblingCopies(target, content.roots, roots)
   if (source.prototype) {
     target.prototype ??= { interactions: {} }

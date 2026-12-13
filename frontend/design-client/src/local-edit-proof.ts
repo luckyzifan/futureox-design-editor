@@ -169,10 +169,14 @@ function hasMaskDisplaced(doc: DesignDocument, a: readonly string[], b: readonly
 }
 
 function hasSketchSmartLayoutBinding(doc: DesignDocument, n: DesignNode): boolean {
-  if (typeof n.bindings?.sketchSmartLayout === 'string') return true
   const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
-  return typeof metadata?.[n.id]?.bindings?.sketchSmartLayout === 'string'
+  const direct = (id: string | undefined) => {
+    if (!id) return false
+    const target = doc.nodes[id]
+    return typeof target?.bindings?.sketchSmartLayout === 'string' || typeof metadata?.[id]?.bindings?.sketchSmartLayout === 'string'
+  }
+  return direct(n.id) || direct(n.instance?.componentId) || direct(n.instanceOrigin?.source)
 }
 
 function hasStructuralReferences(n: DesignNode): boolean {

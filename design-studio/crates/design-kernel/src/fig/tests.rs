@@ -3195,4 +3195,62 @@ mod conversion_tests {
         assert_eq!(imp.kiwi_blob(u64::from(u32::MAX) + 1), None);
         assert_eq!(imp.kiwi_blob(u64::MAX), None);
     }
+
+    #[test]
+    fn issue_2763_fig_board_text_children_render_and_export_fails_closed() {
+        let mut changes = canvas_only();
+        let mut code = base_change("CODE_BLOCK", 1, 2);
+        code["size"] = json!({"x": 240.0, "y": 100.0});
+        code["codeBlockLanguage"] = json!("RUST");
+        code["textData"] = json!({"characters": "fn main() { let x = 42; }"});
+        changes.push(code);
+        let mut sticky = base_change("STICKY", 1, 3);
+        sticky["size"] = json!({"x": 200.0, "y": 120.0});
+        sticky["textData"] = json!({"characters": "Hello sticky"});
+        sticky["fillPaints"] = json!([{"type": "SOLID", "color": {"r": 1.0, "g": 0.95, "b": 0.64, "a": 1.0}}]);
+        changes.push(sticky);
+        let mut shape = base_change("SHAPE_WITH_TEXT", 1, 4);
+        shape["size"] = json!({"x": 160.0, "y": 100.0});
+        shape["shapeWithTextType"] = json!("SQUARE");
+        shape["textData"] = json!({"characters": "Step 1"});
+        changes.push(shape);
+
+        let doc = doc_with(changes).unwrap();
+        doc.validate().unwrap();
+        for (local_id, expected_text) in [(2, "fn main() { let x = 42; }"), (3, "Hello sticky"), (4, "Step 1")] {
+            let parent = node_of(&doc, 1, local_id);
+            let text_child = parent
+                .children
+                .iter()
+                .filter_map(|cid| doc.nodes.get(cid))
+                .find(|c| c.kind == "text")
+                .expect("board node must synthesize a visible text child");
+            assert_eq!(text_child.text, expected_text);
+            assert!(!text_child.fills.is_empty());
+        }
+        // Code block text child gets syntax highlight runs immediately.
+        let code_parent = node_of(&doc, 1, 2);
+        assert_eq!(code_parent.kind, "frame");
+        let code_child = doc.nodes[&code_parent.children[0]].clone();
+        assert!(
+            code_child.text_runs.iter().any(|r| r.color.as_deref() == Some("#ff7b72")),
+            "code block child must receive Rust syntax highlighting: {:?}",
+            code_child.text_runs
+        );
+
+        // .fig export must fail closed on whiteboard board content (never silently strip).
+        let err = crate::fig::export_fig(&doc).expect_err("export_fig must reject board nodes");
+        assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
+
+        // .fig export must also fail closed on connector nodes (never silently strip).
+        let mut conn_changes = canvas_only();
+        let mut conn = base_change("CONNECTOR", 1, 2);
+        conn["connectorLineStyle"] = json!("ELBOWED");
+        conn["connectorStart"] = json!({"position": {"x": 0.0, "y": 0.0}, "magnet": "NONE"});
+        conn["connectorEnd"] = json!({"position": {"x": 100.0, "y": 40.0}, "magnet": "NONE"});
+        conn_changes.push(conn);
+        let conn_doc = doc_with(conn_changes).unwrap();
+        let err = crate::fig::export_fig(&conn_doc).expect_err("export_fig must reject connectors");
+        assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
+    }
 }

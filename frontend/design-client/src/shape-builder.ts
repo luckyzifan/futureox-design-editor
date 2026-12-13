@@ -3,7 +3,8 @@ import { geometry_json } from './generated/design-kernel/design_kernel'
 import { compiledKernelModule } from './kernel/module'
 import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
-import { node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint } from './model'
+import { node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
+import { registerMainThreadPickCache, shapeBuilderSegmentRegions } from './shape-builder-picking'
 
 export const MAX_SHAPE_BUILDER_INPUTS = 64
 
@@ -40,7 +41,11 @@ export interface ShapeBuilderPreview {
   regions: ShapeBuilderRegion[]
   warnings: string[]
   imageSizes: Record<string, [number, number]>
+  /** Main-thread WASM PICK_CACHE ID only (never a Worker-realm ID). */
   cacheId?: number
+  /** Resident Worker / custom-transport PICK_CACHE ID for transport-routed picks. */
+  workerCacheId?: number
+  cacheRealm?: 'main' | 'worker' | 'custom'
   /** Revision-independent content fence also used inside atomic MCP batches. */
   fingerprint: string
 }
@@ -297,6 +302,7 @@ function buildReplacements(
 export function previewShapeBuilder(doc: DesignDocument, ids: string[]): ShapeBuilderPreview {
   const prepared = inputs(doc, ids)
   const response = kernel(prepared.nodes, 'partition')
+  registerMainThreadPickCache(response.regions, response.cacheId)
   return {
     ids: prepared.ids,
     parent: prepared.parent,
@@ -307,6 +313,7 @@ export function previewShapeBuilder(doc: DesignDocument, ids: string[]): ShapeBu
     warnings: response.warnings ?? [],
     imageSizes: response.imageSizes ?? {},
     cacheId: response.cacheId,
+    cacheRealm: 'main',
   }
 }
 
@@ -442,6 +449,7 @@ export interface ShapeBuilderSessionStats {
 
 export interface ShapeBuilderSession {
   preview(doc: DesignDocument, ids: string[]): Promise<ShapeBuilderPreview>
+  pick(preview: ShapeBuilderPreview, a: Point, b?: Point): Promise<string[]>
   apply(
     doc: DesignDocument,
     preview: ShapeBuilderPreview,
@@ -509,6 +517,7 @@ export function createShapeBuilderSession(
       const t0 = performance.now()
       const prepared = inputs(doc, ids)
       recordStep(t0)
+      const usesMainThread = !customTransport && !canUseGeometryWorker()
       const response = await transport(
         { operation: 'shape-builder', nodes: prepared.nodes, mode: 'partition', regionIds: [] },
         controller.signal,
@@ -518,6 +527,9 @@ export function createShapeBuilderSession(
       }
       if (activeController === controller) activeController = null
       stats.completedRequests += 1
+      if (usesMainThread) {
+        registerMainThreadPickCache(response.regions, response.cacheId)
+      }
       return {
         ids: prepared.ids,
         parent: prepared.parent,
@@ -527,8 +539,41 @@ export function createShapeBuilderSession(
         regions: response.regions,
         warnings: response.warnings ?? [],
         imageSizes: response.imageSizes ?? {},
-        cacheId: response.cacheId,
+        cacheId: usesMainThread ? response.cacheId : undefined,
+        workerCacheId: usesMainThread ? undefined : response.cacheId,
+        cacheRealm: usesMainThread ? 'main' : customTransport ? 'custom' : 'worker',
       }
+    },
+    async pick(preview, a, b = a) {
+      if (disposed) throw new ShapeBuilderCancelledError()
+      if (![a.x, a.y, b.x, b.y].every(Number.isFinite)) {
+        throw new Error('Invalid Shape Builder pointer coordinates')
+      }
+      if (!preview.regions.length) return []
+      if (preview.cacheRealm === 'main' || (!customTransport && !canUseGeometryWorker())) {
+        return shapeBuilderSegmentRegions(preview.regions, a, b, preview.cacheId)
+      }
+      const controller = new AbortController()
+      if (preview.workerCacheId !== undefined) {
+        try {
+          const response = await transport(
+            { operation: 'shape-builder', mode: 'pick', cacheId: preview.workerCacheId, a, b },
+            controller.signal,
+          )
+          return response.hitRegionIds ?? []
+        } catch (error) {
+          if (error instanceof ShapeBuilderCancelledError) throw error
+          preview.workerCacheId = undefined
+        }
+      }
+      const response = await transport(
+        { operation: 'shape-builder', mode: 'pick', regions: preview.regions, a, b },
+        controller.signal,
+      )
+      if (typeof response.cacheId === 'number') {
+        preview.workerCacheId = response.cacheId
+      }
+      return response.hitRegionIds ?? []
     },
     async apply(doc, preview, regionIds, mode) {
       if (disposed) throw new ShapeBuilderCancelledError()
