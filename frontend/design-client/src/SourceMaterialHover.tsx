@@ -3,9 +3,10 @@ import {screenToWorld,type CanvasCamera} from './canvas-camera'
 import type {SourceCanvasItem} from './desktop'
 import {deepSelectChord} from './figma-basic-ops'
 import {boxPoints} from './geometry'
+import {useInterfacePreferences} from './interface-preference'
 import {crispOutlinePath} from './kernel/gpu/canvas-overlay'
 import type {Point} from './model'
-import {HOVER_BLUE,HOVER_STROKE_PX} from './selection-blue'
+import {HOVER_BLUE,HOVER_STROKE_PX,selectionStroke} from './selection-blue'
 import {shortcutPlatform} from './shortcut-profiles'
 import type {SourceHitReply,SourceHoverHub} from './source-hover-detail'
 
@@ -15,8 +16,11 @@ type Props={host:RefObject<HTMLDivElement|null>;view:CanvasCamera;panning:boolea
 /** One outline, independent of the tile renderer. The catalogue can answer
  * before native pixels arrive; an already displayed source can refine the hit. */
 export function SourceMaterialHover(props:Props){
-  const path=useRef<SVGPathElement>(null),latest=useRef(props),refresh=useRef(()=>{})
-  latest.current=props
+  const { uiMode, sketchHighlights } = useInterfacePreferences()
+  const hoverDisabled = uiMode === 'sketch' && !sketchHighlights
+  const hoverColor = uiMode === 'sketch' ? selectionStroke('sketch') : HOVER_BLUE
+  const path=useRef<SVGPathElement>(null),latest=useRef({...props,hoverDisabled}),refresh=useRef(()=>{})
+  latest.current={...props,hoverDisabled}
   useLayoutEffect(()=>{
     const host=props.host.current,outline=path.current,hub=props.detail
     if(!host||!outline)return
@@ -31,8 +35,8 @@ export function SourceMaterialHover(props:Props){
     const invalidate=()=>{epoch++;refined=undefined;retries=0;clearTimeout(retry);schedule()}
     const draw=()=>{
       frame=0
-      const {view,pick,panning}=latest.current
-      if(!position||panning||wheelTimer!==undefined){hide();return}
+      const {view,pick,panning,hoverDisabled}=latest.current
+      if(!position||panning||wheelTimer!==undefined||hoverDisabled){hide();return}
       const b=host.getBoundingClientRect(),screen={x:position.x-b.left,y:position.y-b.top},point=screenToWorld(view,screen)
       const item=screen.x>=0&&screen.y>=0&&screen.x<b.width&&screen.y<b.height?pick(point):undefined
       if(!item){hide();return}
@@ -87,10 +91,10 @@ export function SourceMaterialHover(props:Props){
       window.removeEventListener('blur',leave);window.removeEventListener('keydown',key,true);window.removeEventListener('keyup',key,true)
     }
   },[props.host,props.detail])
-  useLayoutEffect(()=>refresh.current(),[props.view.x,props.view.y,props.view.zoom,props.pick,props.panning])
+  useLayoutEffect(()=>refresh.current(),[props.view.x,props.view.y,props.view.zoom,props.pick,props.panning,hoverDisabled])
   return <svg aria-hidden="true" className="source-material-hover" width="100%" height="100%" style={{position:'absolute',inset:0,overflow:'hidden',pointerEvents:'none'}}>
     <g transform={`translate(${props.view.x} ${props.view.y}) scale(${props.view.zoom})`}>
-      <path ref={path} data-testid="source-hover-outline" fill={HOVER_BLUE} stroke="none" shapeRendering="crispEdges" style={{display:'none'}}/>
+      <path ref={path} data-testid="source-hover-outline" fill={hoverColor} stroke="none" shapeRendering="crispEdges" style={{display:'none'}}/>
     </g>
   </svg>
 }

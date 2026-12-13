@@ -1194,3 +1194,245 @@ fn analytic_source_projection_retains_only_the_original_sketch_gradient() {
         assert!(plain["nodes"]["a"]["fills"][0].get("fixedGradient").is_some());
     }
 }
+
+#[test]
+fn render_only_sketch_snapshot_retains_source_fonts_and_discards_cold_provenance() {
+    let mut source = document();
+    source.color_management = None;
+    let text: crate::scene::Node = serde_json::from_value(json!({
+        "id": "a",
+        "kind": "text",
+        "name": "Headline",
+        "width": 240.0,
+        "height": 48.0,
+        "transform": [1.0, 0.0, 0.0, 1.0, 500.0, 500.0],
+        "text": "标题 111",
+        "fontSize": 24.0,
+        "textStyle": { "fontId": "default", "weight": 500, "lineHeight": 1.35, "lineHeightAuto": true },
+        "textRuns": [{ "start": 0, "end": 6, "fontId": "default", "weight": 500, "color": "#112233" }],
+        "fills": [{ "kind": "solid", "color": "#112233" }]
+    }))
+    .unwrap();
+    source.nodes.insert("a".into(), text);
+    source.design_system = serde_json::from_value(json!({
+        "sketchContainers": {
+            "assets": { "huge": [1, 2, 3] },
+            "nonEmbeddedFontReferences": [{ "family": "Poppins" }],
+            "nodeMetadata": {
+                "a": {
+                    "bindings": {
+                        "sketchSourceFonts": "{\"style\":\"Poppins-Bold\",\"runs\":{\"0\":\"Poppins-Bold\"}}",
+                        "sketchLineSpacingBehaviour": "2",
+                        "sketchSourceStyleFontDescriptor": "{\"archive\":\"raw-plist-blob\"}",
+                        "sketchExportFormatFields": "[{\"scale\":2}]"
+                    },
+                    "styleRefs": { "unused": "cold" }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    let mut snapshot = source.clone();
+    crate::sketch_gradient::retain_render_metadata(&mut snapshot).unwrap();
+    let containers = &snapshot.design_system.as_ref().unwrap().sketch_containers;
+    assert!(!containers.contains_key("assets"));
+    assert!(!containers.contains_key("nonEmbeddedFontReferences"));
+    let bindings = containers["nodeMetadata"]["a"]["bindings"]
+        .as_object()
+        .unwrap();
+    assert_eq!(
+        bindings["sketchSourceFonts"],
+        "{\"style\":\"Poppins-Bold\",\"runs\":{\"0\":\"Poppins-Bold\"}}"
+    );
+    assert_eq!(bindings["sketchLineSpacingBehaviour"], "2");
+    assert_eq!(bindings["sketchSourceStyleFontDescriptor"], "");
+    assert!(!bindings.contains_key("sketchExportFormatFields"));
+
+    // Load bundled Poppins-Bold as a runtime host face and verify both complete
+    // and demand source compilers adopt the retained `sketchSourceFonts` binding.
+    let poppins_bold = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fonts/poppins/Poppins-Bold.ttf"),
+    )
+    .unwrap();
+    let default_font = bundled_font();
+    let host_payload = json!([{
+        "family": "Poppins",
+        "postscript": "Poppins-Bold",
+        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &poppins_bold),
+        "index": 0
+    }])
+    .to_string();
+
+    let mut actual = Engine::new();
+    actual.load_font(&default_font).unwrap();
+    actual.install_local_fonts(&host_payload).unwrap();
+    crate::capacity::with_source_storage_scope(true, || actual.load_source_document(snapshot.clone()))
+        .unwrap();
+    actual.bind_frame_scene_scope("sketch-font-demand").unwrap();
+
+    let mut expected = Engine::new();
+    expected.load_font(&default_font).unwrap();
+    expected.install_local_fonts(&host_payload).unwrap();
+    crate::capacity::with_source_storage_scope(true, || expected.load_source_document(source))
+        .unwrap();
+    expected.bind_frame_scene_scope("sketch-font-complete").unwrap();
+
+    let mut control = Engine::new();
+    control.load_font(&default_font).unwrap();
+    let mut stripped = snapshot.clone();
+    stripped.design_system = None;
+    crate::capacity::with_source_storage_scope(true, || control.load_source_document(stripped))
+        .unwrap();
+    control.bind_frame_scene_scope("sketch-font-fallback").unwrap();
+
+    let desc = descriptor(&snapshot);
+    let mut runtime = Runtime::default();
+    let mut options = request(-480.0, -480.0, 0.5);
+    options["rasterProfile"] = json!("analytic");
+    options["view"] = json!({ "x": -240.0, "y": -240.0, "zoom": 0.5 });
+    let projected = compare(&mut runtime, &mut actual, &mut expected, &desc, &options);
+    assert_eq!(runtime.stats["mode"], "demand");
+    let fallback_bytes = control
+        .compile_gpu_packet_request(&options.to_string())
+        .unwrap();
+    assert_ne!(
+        wire::geometry_words(&projected),
+        wire::geometry_words(&fallback_bytes),
+        "retained sketchSourceFonts must shape Poppins-Bold glyphs instead of falling back to Noto Sans SC"
+    );
+}
+
+#[test]
+fn navigation_image_render_fit_supports_384px_opening_thumbnails() {
+    let mut doc = document();
+    doc.color_management = None;
+    let font = bundled_font();
+    let mut engine = Engine::new();
+    engine.load_font(&font).unwrap();
+    let rendered = crate::navigation_image::render_fit(
+        &mut engine,
+        doc.clone(),
+        "page".into(),
+        [0.0, 0.0, 1920.0, 1080.0],
+        384,
+    )
+    .expect("384px opening thumbnail must render");
+    assert_eq!((rendered.width, rendered.height), (384, 216));
+    assert!(!rendered.png.is_empty());
+    assert!(
+        crate::navigation_image::render_fit(&mut engine, doc, "page".into(), [0.0, 0.0, 1920.0, 1080.0], 385)
+            .is_err()
+    );
+}
+
+#[cfg(feature = "mapped-source-snapshot")]
+#[test]
+fn mapped_lazy_source_snapshot_retains_sketch_source_fonts_in_render_metadata() {
+    let mut source = document();
+    source.color_management = None;
+    let text: crate::scene::Node = serde_json::from_value(json!({
+        "id": "a",
+        "kind": "text",
+        "name": "Headline",
+        "width": 240.0,
+        "height": 48.0,
+        "transform": [1.0, 0.0, 0.0, 1.0, 500.0, 500.0],
+        "text": "标题 111",
+        "fontSize": 24.0,
+        "textStyle": { "fontId": "default", "weight": 700, "lineHeight": 1.35, "lineHeightAuto": true },
+        "textRuns": [{ "start": 0, "end": 6, "fontId": "default", "weight": 700, "color": "#112233" }],
+        "fills": [{ "kind": "solid", "color": "#112233" }]
+    }))
+    .unwrap();
+    source.nodes.insert("a".into(), text);
+    source.design_system = serde_json::from_value(json!({
+        "sketchContainers": {
+            "assets": { "cold": "discarded-from-render-metadata" },
+            "nodeMetadata": {
+                "a": {
+                    "bindings": {
+                        "sketchSourceFonts": "{\"style\":\"Poppins-Bold\",\"runs\":{\"0\":\"Poppins-Bold\"}}",
+                        "sketchLineSpacingBehaviour": "2",
+                        "sketchSourceStyleFontDescriptor": "{\"raw\":\"descriptor\"}",
+                        "other": "cold"
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    let mut snapshot = source.clone();
+    crate::sketch_gradient::retain_render_metadata(&mut snapshot).unwrap();
+
+    let path = std::env::temp_dir().join(format!(
+        "futureox-sketch-font-lazy-{}-{}.scene",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let legacy_path = path.with_extension("legacy.scene");
+    struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(&self.1);
+        }
+    }
+    let _cleanup = Cleanup(path.clone(), legacy_path.clone());
+
+    let cancel = AtomicBool::new(false);
+    let legacy_store =
+        crate::scene_store::write(&legacy_path, "sketch-font-lazy:0", &snapshot, &[], &cancel)
+            .unwrap();
+    let store =
+        crate::scene_store::migrate(&legacy_path, &legacy_store, &path, &cancel).unwrap();
+
+    let default_font = bundled_font();
+    let poppins_bold = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fonts/poppins/Poppins-Bold.ttf"),
+    )
+    .unwrap();
+    let host_payload = json!([{
+        "family": "Poppins",
+        "postscript": "Poppins-Bold",
+        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &poppins_bold),
+        "index": 0
+    }])
+    .to_string();
+
+    let mut reader = crate::scene_store::Reader::open(&path, &store, &cancel).unwrap();
+    assert!(reader.is_mapped_format());
+    let header = reader.directory().unwrap().header().unwrap();
+
+    let mut actual = Engine::new();
+    actual.load_font(&default_font).unwrap();
+    actual.install_local_fonts(&host_payload).unwrap();
+    actual = actual.cold_source_shell(header.color_management).unwrap();
+    actual.bind_frame_scene_scope("lazy-font-demand").unwrap();
+
+    let mut oracle = Engine::new();
+    oracle.load_font(&default_font).unwrap();
+    oracle.install_local_fonts(&host_payload).unwrap();
+    crate::capacity::with_source_storage_scope(true, || oracle.load_source_document(source))
+        .unwrap();
+    oracle.bind_frame_scene_scope("lazy-font-oracle").unwrap();
+
+    let mut options = request(-240.0, -240.0, 0.5);
+    options["rasterProfile"] = json!("analytic");
+    let req_str = options.to_string();
+    let mut lazy = LazyRuntime::default();
+    let projected = crate::capacity::with_source_storage_scope(true, || {
+        lazy.compile(&mut actual, &mut reader, &header, &req_str)
+    })
+    .unwrap()
+    .expect("mapped lazy runtime must compile demand packet");
+    let expected = oracle.compile_gpu_packet_request(&req_str).unwrap();
+    assert_eq!(lazy.stats["mode"], "mapped-demand");
+    assert_projection_equivalent(&projected, &expected);
+}

@@ -60,6 +60,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const result = JSON.parse(kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer))))
       result.document.id = uid()
       result.document.name = event.data.name || result.document.name
+      await matchBundledImportFonts(result.document)
       self.postMessage({ result })
       return
     }
@@ -123,6 +124,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
         result.document.nodes[id] = nodeFromKernel(value)
       if (format !== 'sketch-library') result.document.id = uid()
       result.document.name = name || result.document.name
+      await matchBundledImportFonts(result.document)
     } else if (format === 'pdf') {
       await initializeKernelModule()
       const { import_pdf_report_json } = await import('./generated/design-kernel/design_kernel')

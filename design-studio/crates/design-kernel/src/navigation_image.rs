@@ -102,7 +102,8 @@ pub fn render_fit(
     side: u32,
 ) -> Result<NavigationImage, String> {
     if !(1..=384).contains(&side) { return Err("Invalid navigation image size".into()); }
-    render_bounded(engine,document,page_id,bounds,side,384*384,Some(144_000))
+    let bound = side.max(256);
+    render_bounded(engine,document,page_id,bounds,side,bound*bound,None)
 }
 
 /// A disposable multi-material viewport preview. Its world bounds and density
@@ -136,7 +137,7 @@ fn render_bounded(engine:&mut Engine,mut document:Document,page_id:String,bounds
             .iter_mut()
             .chain(node.strokes.iter_mut().map(|stroke| &mut stroke.paint))
         {
-            image_lod(paint, &mut images, width.max(height).clamp(256,768))?;
+            image_lod(paint, &mut images, if max_png_bytes.is_some(){width.max(height).clamp(256,768)}else{side.clamp(256,384)})?;
         }
     }
     drop(images);

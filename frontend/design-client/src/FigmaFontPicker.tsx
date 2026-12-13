@@ -51,6 +51,7 @@ const queryLocalFontsFn = () =>
 // Cache native system font listings per DesktopFonts object instance so real Electron
 // stays 0ms instant after the first open while per-test mock objects never leak across tests.
 const nativeCatalogCache = new WeakMap<object, LocalFontItem[]>()
+const nativeCatalogInFlight = new WeakMap<object, Promise<void>>()
 let webCatalogCache: LocalFontItem[] | undefined
 let catalogEpoch = 0
 const catalogListeners = new Set<() => void>()
@@ -77,6 +78,44 @@ function subscribeCatalog(listener: () => void) {
 function readCachedLocalFonts(nativeObj: object | undefined): LocalFontItem[] {
   if (nativeObj) return nativeCatalogCache.get(nativeObj) ?? []
   return webCatalogCache ?? []
+}
+
+/**
+ * Subscribe to the cached host font catalog and, when `autoLoadDesktop` is true
+ * in Electron Desktop (`desktopBridge()?.fonts`), populate the native catalog
+ * once so imported Sketch/FIG source font names resolve to installed host faces
+ * without mutating `doc.fonts` or prompting browser `queryLocalFonts()`.
+ */
+export function useHostLocalFonts(autoLoadDesktop = false): LocalFontItem[] {
+  const native = desktopBridge()?.fonts
+  const epoch = useSyncExternalStore(subscribeCatalog, () => catalogEpoch, () => 0)
+  const localFonts = useMemo(() => {
+    void epoch
+    return readCachedLocalFonts(native)
+  }, [native, epoch])
+
+  useEffect(() => {
+    if (!autoLoadDesktop || !native || nativeCatalogCache.has(native) || nativeCatalogInFlight.has(native)) {
+      return
+    }
+    const task = Promise.resolve()
+      .then(() => native.list())
+      .then((result) => {
+        if (result.status === 'ok') {
+          nativeCatalogCache.set(native, result.fonts)
+          bumpCatalogEpoch()
+        }
+      })
+      .catch(() => {
+        // Ignore background host font enumeration errors; manual picker retains diagnostics.
+      })
+      .finally(() => {
+        nativeCatalogInFlight.delete(native)
+      })
+    nativeCatalogInFlight.set(native, task)
+  }, [autoLoadDesktop, native])
+
+  return localFonts
 }
 
 async function computeResourceDigestId(resource: FontResource): Promise<string> {
@@ -148,6 +187,7 @@ export function useUnifiedFontCatalog(params: {
   activeFontId: string
   activeWeight: number
   activeItalic?: boolean
+  hostFont?: LocalFontItem
 }) {
   const native = desktopBridge()?.fonts
   const epoch = useSyncExternalStore(subscribeCatalog, () => catalogEpoch, () => 0)
@@ -175,8 +215,9 @@ export function useUnifiedFontCatalog(params: {
         params.activeFontId,
         params.activeWeight,
         params.activeItalic ?? false,
+        params.hostFont,
       ),
-    [families, params.activeFontId, params.activeWeight, params.activeItalic],
+    [families, params.activeFontId, params.activeWeight, params.activeItalic, params.hostFont],
   )
 
   return {
@@ -206,6 +247,7 @@ export function FigmaFontPicker({
   activeFontId,
   activeWeight,
   activeItalic = false,
+  hostFont,
   allowInherit = false,
   isInherited = false,
   variant = 'inspector',
@@ -224,6 +266,7 @@ export function FigmaFontPicker({
   activeFontId: string
   activeWeight: number
   activeItalic?: boolean
+  hostFont?: LocalFontItem
   allowInherit?: boolean
   isInherited?: boolean
   variant?: 'inspector' | 'toolbar'
@@ -250,6 +293,7 @@ export function FigmaFontPicker({
     activeFontId,
     activeWeight,
     activeItalic,
+    hostFont,
   })
 
   const [open, setOpen] = useState(false)
@@ -872,6 +916,7 @@ export function FigmaFontStyleSelect({
   activeFontId,
   activeWeight,
   activeItalic = false,
+  hostFont,
   disabled = false,
   variant = 'inspector',
   onSelectResolved,
@@ -882,6 +927,7 @@ export function FigmaFontStyleSelect({
   activeFontId: string
   activeWeight: number
   activeItalic?: boolean
+  hostFont?: LocalFontItem
   disabled?: boolean
   variant?: 'inspector' | 'toolbar'
   onSelectResolved: (selection: ResolvedFontSelection) => void | Promise<void>
@@ -893,6 +939,7 @@ export function FigmaFontStyleSelect({
     activeFontId,
     activeWeight,
     activeItalic,
+    hostFont,
   })
   const [owner] = useState(() => new ImportOwner())
   useEffect(() => {

@@ -5,13 +5,14 @@ import type { DesignDocument } from './model'
 import { documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { SystemFontPicker } from './SystemFontPicker'
-import { applySelectionFont, documentFontChoices, replaceFontReferences, searchFontChoices, unmatchedEditableSourceFonts } from './font-management'
-import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
+import { useHostLocalFonts } from './FigmaFontPicker'
+import { applySelectionFont, documentFontChoices, replaceFontReferences, searchFontChoices, unmatchedEditableSourceFontRequests } from './font-management'
+import { abeezeeAbsentFaceDiagnosis, resolveListedFace } from './font-catalog'
 import { loadBundledCjkTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
 import { commitPendingEdits } from './pending-edits'
-import type { FontResource } from './font-matching'
+import type { FontResource, SourceFontRequest } from './font-matching'
 
 function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
   for (const id of changed) {
@@ -37,24 +38,32 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const [message, setMessage] = useState<PropertyStatus>('')
   const [missingOverrides, setMissingOverrides] = useState<Record<string, string>>({})
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
-  const missingNamesCache = useRef<{ doc: DesignDocument; names: string[] } | null>(null)
   const confirming = useRef(false)
-  const missingNames = useMemo(() => {
-    const prev = missingNamesCache.current
-    if (prev && prev.doc === doc) return prev.names
+  const missingRequestsCache = useRef<{ doc: DesignDocument; requests: SourceFontRequest[] } | null>(null)
+  const rawMissingRequests = useMemo(() => {
+    const prev = missingRequestsCache.current
+    if (prev && prev.doc === doc) return prev.requests
     if (prev && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         prev.doc.id === doc.id && prev.doc.pages === doc.pages && prev.doc.designSystem === doc.designSystem &&
         immutableDocument(prev.doc) && immutableDocument(doc)) {
       const changed = documentTransitionNodeIds(prev.doc, doc) ?? documentTransitionNodeIds(doc, prev.doc)
       if (changed && !hasFontSourceRelevantChange(prev.doc, doc, changed)) {
-        missingNamesCache.current = { doc, names: prev.names }
-        return prev.names
+        missingRequestsCache.current = { doc, requests: prev.requests }
+        return prev.requests
       }
     }
-    const names = unmatchedEditableSourceFonts(doc)
-    missingNamesCache.current = { doc, names }
-    return names
+    const requests = unmatchedEditableSourceFontRequests(doc)
+    missingRequestsCache.current = { doc, requests }
+    return requests
   }, [doc])
+  const localFonts = useHostLocalFonts(rawMissingRequests.some(req => !req.digest))
+  const missingNames = useMemo(() => {
+    const names = new Set<string>()
+    for (const req of rawMissingRequests) {
+      if (req.digest || !resolveListedFace(req.name, localFonts)) names.add(req.name)
+    }
+    return [...names]
+  }, [localFonts, rawMissingRequests])
   const missing = useMemo(() => {
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
     return missingNames.map(name => ({ name, suggestion: suggestDocumentFont(name, faces) }))
