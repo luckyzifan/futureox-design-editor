@@ -1,7 +1,7 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
-import { formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
+import { formatAriaKeyShortcuts, formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
 import { allowSketchLayerRename, dormantVariantSet, sketchLayerRenameBlocked } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
@@ -1324,7 +1324,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 }}>{locale === 'en' ? en : zh}</button>)}
             </div>
           </details>
-          <input ref={searchField} data-sketch-layer-search="" aria-label={text.searchLayers} aria-keyshortcuts="Meta+Alt+F" placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search}
+          <input ref={searchField} data-sketch-layer-search="" aria-label={text.searchLayers} aria-keyshortcuts={formatAriaKeyShortcuts('Mod+Alt+F', shortcutPlatform())} placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search}
             onChange={event => {
               setSearch(event.target.value); setScroll(0)
               if (list.current) list.current.scrollTop = 0

@@ -5,6 +5,7 @@ import { chmod, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { WorkspaceAutomationHost, isWorkspaceAutomationMethod, permitsAutomationMethod, validAutomationGrants } from './workspace-automation.mjs'
 import { attachFigmaMcp, codexMcpToml } from './figma-mcp-host.mjs'
+import { desktopText } from './native-locale.mjs'
 
 export const AUTOMATION_PROTOCOL_VERSION = 1
 export const MAX_AUTOMATION_FRAME_BYTES = 32 * 1024 * 1024
@@ -316,7 +317,9 @@ export class LocalAutomationBridge {
 }
 
 /** Only trusted main-frame IPC can bind the live editor or answer a host request. */
-export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, clipboard, audit, storage, workspace, figmaMcp, openPermissions, clientConfig, locale = () => 'zh-CN' }) {
+export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, clipboard, audit, storage, workspace, figmaMcp, openPermissions, clientConfig, getLocale, locale }) {
+  const resolveLocale = getLocale ?? locale ?? (() => 'zh-CN')
+  const text = () => desktopText[resolveLocale?.()] ?? desktopText['zh-CN']
   const requests = new Map()
   let dialogOpen = false
   let auditError, statusTimer
@@ -362,14 +365,13 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       requests.set(requestId, { resolve, reject, cleanup: () => signal.removeEventListener('abort', abort) })
       window.webContents.send('design-desktop:automation-request', { ...payload, requestId })
     })
-  const english = () => locale() === 'en'
-  const workspaceHost = workspace ? new WorkspaceAutomationHost({ ...workspace, storage, dispatch: dispatchRenderer, locale,
+  const workspaceHost = workspace ? new WorkspaceAutomationHost({ ...workspace, storage, dispatch: dispatchRenderer, locale: resolveLocale,
     confirm: async (_action, detail) => {
       const window = getWindow()
       if (!window || window.isDestroyed()) return false
-      const en = english()
-      const answer = await dialog.showMessageBox(window, { type: 'question', title: en ? 'Local workspace automation' : '本机工作区自动化', message: detail.message,
-        buttons: en ? ['Cancel', 'Allow this action'] : ['取消', '允许此操作'], defaultId: 0, cancelId: 0, noLink: true })
+      const t = text()
+      const answer = await dialog.showMessageBox(window, { type: 'question', title: t.automationWorkspaceTitle, message: detail.message,
+        buttons: [t.cancel, t.automationAllowAction], defaultId: 0, cancelId: 0, noLink: true })
       return answer.response === 1
     },
   }) : undefined
@@ -412,35 +414,30 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     try {
       const editor = bridge.editor, window = getWindow()
       if (!editor || !window || window.isDestroyed()) throw fail('NO_EDITOR', 'Open a design before enabling local automation.')
+      const t = text()
       const rootAtPrompt = Object.keys(grants).length ? workspace?.getRoot() : undefined
       const rootInfo = rootAtPrompt ? await workspace.status() : undefined
-      const en = english()
-      const access = scope === 'write' ? (en ? 'read and edit' : '读取和编辑') : (en ? 'read-only' : '只读')
-      const safeRootName = sanitizeAutomationDisplayName(rootInfo?.displayName) || (en ? 'current workspace' : '当前工作区')
+      const safeRootName = sanitizeAutomationDisplayName(rootInfo?.displayName) || t.automationCurrentWorkspace
       const safeEditorLabel = sanitizeAutomationDisplayName(editor.name) || sanitizeAutomationDisplayName(editor.documentId) || 'design'
-      const grantDetail = Object.keys(grants).length
-        ? (en
-          ? `Additional explicitly selected access for workspace “${safeRootName}”: ${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', ')}. Workspace access is bound to the current root; workspace changes and history restoration require separate confirmations. `
-          : `已额外选择工作区“${safeRootName}”的访问：${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join('、')}。工作区访问绑定当前根目录；切换工作区或恢复历史需要单独确认。`)
+      const workspaceSummary = Object.keys(grants).length
+        ? t.automationWorkspaceGrantsDetail(
+          safeRootName,
+          Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', '),
+        )
         : ''
       const confirmation = await dialog.showMessageBox(window, {
-        type: 'question', title: en ? 'Local design automation' : '本机设计自动化',
-        message: en
-          ? `Allow ${access} access to “${safeEditorLabel}”?`
-          : `允许对“${safeEditorLabel}”进行${access}访问？`,
-        detail: en
-          ? `${grantDetail}Only local clients with the temporary connection details can connect. Access ends when disabled, the design changes, or this window closes. Edit access can change the open document through undoable design commands. No arbitrary file-system, shell, or network commands are exposed.`
-          : `${grantDetail}只有持有临时连接信息的本机客户端可以连接。停用、设计变更或关闭此窗口后访问结束。编辑权限只能通过可撤销的设计命令修改当前文档，不会开放任意文件系统、shell 或网络命令。`,
-        buttons: en ? ['Cancel', 'Enable for this design'] : ['取消', '为此设计启用'], defaultId: 0, cancelId: 0,
+        type: 'question', title: t.automationDesignTitle, message: t.automationAllowAccess(scope, safeEditorLabel),
+        detail: t.automationAllowDetail(workspaceSummary),
+        buttons: [t.cancel, t.automationEnableButton], defaultId: 0, cancelId: 0,
       })
       if (confirmation.response !== 1) return
       if (rootAtPrompt && workspace.getRoot() !== rootAtPrompt) throw fail('WRONG_ROOT', 'The workspace changed during confirmation; review and enable again')
       const config = await bridge.enable(scope, editor, grants)
       const shown = figma ? await figma.afterEnable(config) : config
       const copy = await dialog.showMessageBox(window, {
-        type: 'info', title: 'Local automation enabled', message: `${scope === 'write' ? 'Read and edit' : 'Read-only'} access is enabled for this design.`,
-        detail: `Keep these temporary connection details private. The stdio adapter uses endpoint, sessionId and token. figmaMcp.url is the loopback Figma-shaped HTTP server; send the same token as Authorization: Bearer. Configure either client with this JSON:\n\n${JSON.stringify(shown, null, 2)}`,
-        buttons: ['Done', 'Copy connection details', ...(clientConfig ? ['Copy stdio MCP client config'] : [])], defaultId: 0, cancelId: 0,
+        type: 'info', title: t.automationEnabledTitle, message: t.automationEnabledMessage(scope),
+        detail: t.automationEnabledDetail(JSON.stringify(shown, null, 2)),
+        buttons: [t.done, t.automationCopyDetails, ...(clientConfig ? [t.automationCopyStdioConfig] : [])], defaultId: 0, cancelId: 0,
       })
       if (bridge.active?.sessionId === config.sessionId && [1, 2].includes(copy.response)) {
         const connection = bridge.connection()
@@ -448,7 +445,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       }
     } catch (error) {
       const window = getWindow()
-      if (window && !window.isDestroyed()) await dialog.showMessageBox(window, { type: 'error', message: 'Could not enable local automation', detail: error.message })
+      if (window && !window.isDestroyed()) await dialog.showMessageBox(window, { type: 'error', message: text().automationEnableFailed, detail: error.message })
     } finally { dialogOpen = false }
   }
   const persisted = async (method, value) => {

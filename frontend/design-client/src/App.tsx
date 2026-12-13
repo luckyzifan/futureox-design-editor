@@ -189,7 +189,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopCloudStatus, type DesktopOpenDialogResult, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
@@ -500,6 +500,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!desktop?.setInterfaceLocale) return
     let disposed = false, previous: string | undefined
     const synchronize = () => {
+      if (!interfacePreference.hasSavedLocale()) return
       const locale = interfacePreference.getSnapshot().locale
       if (locale === previous) return
       previous = locale
@@ -1398,7 +1399,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!active) return
         await desktopSession.start(() => {
           if (active) setShowHome(false)
-        }, { deferLatest: true })
+        }, {
+          deferLatest: true,
+          onPendingDelegated: payload => handleDelegatedNativeOpen(payload),
+        })
         if (active) setReady(true)
       }).catch((e) => {
         if (active) { setStartupError(`设计内核载入失败：${String(e)}`); const detail = String(e); editor.notify(`设计内核载入失败：${detail}`, { key: 'kernelStartupFailed', error: detail }) }
@@ -2315,6 +2319,42 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       void desktop.largeDocument.close({ owner: result.owner, expectedRevision: result.revision }).catch(() => {})
     }
   }
+  async function handleDelegatedNativeOpen(
+    payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>,
+    { throwOnError = false }: { throwOnError?: boolean } = {},
+  ): Promise<boolean> {
+    if (payload.kind === 'large') {
+      if (desktop?.largeDocument && !largeDocumentRef.current && !source) {
+        setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
+        return true
+      }
+      closeOrphanLargeResult(payload.large)
+      const message = locale === 'en'
+        ? 'Close the current large document before opening another'
+        : '请先关闭当前大文档，再打开另一个大文档'
+      if (showHome) setHomeImportError(message)
+      if (throwOnError) throw new Error(message)
+      editor.notify(message)
+      return false
+    }
+    const bytes = new Uint8Array(payload.bytes.byteLength)
+    bytes.set(payload.bytes)
+    const mime = payload.kind === 'image' ? rasterMimeFromName(payload.displayName) : null
+    const picked = new File([bytes], payload.displayName, mime ? { type: mime } : undefined)
+    if (payload.kind === 'image') {
+      if (showHome) {
+        const message = '请先打开画布，再导入图片'
+        setHomeImportError(message)
+        editor.notify(message, { key: 'openCanvasBeforeImageImport' })
+        if (throwOnError) throw new Error(message)
+        return false
+      }
+      await importImageFiles([picked])
+      return true
+    }
+    await importDesignFile(picked, 'open')
+    return true
+  }
   async function openPendingDesign(): Promise<boolean> {
     const imported = await desktop?.openPendingImport?.()
     if (imported?.status === 'error') {
@@ -2324,23 +2364,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       return false
     }
     if (imported?.status === 'ok') {
-      if (imported.kind === 'large') {
-        if (desktop?.largeDocument && !largeDocumentRef.current && !source) {
-          setLargeDocument({ initialResult: imported.large, openingToken: beginOpening('import') })
-          return true
-        }
-        closeOrphanLargeResult(imported.large)
-        const message = locale === 'en'
-          ? 'Close the current large document before opening another'
-          : '请先关闭当前大文档，再打开另一个大文档'
-        if (showHome) setHomeImportError(message)
-        editor.notify(message)
-        return false
+      const opened = await handleDelegatedNativeOpen(imported)
+      if (opened && (imported.pendingCount ?? 0) > 0 && imported.kind !== 'large') {
+        void openPendingDesign()
       }
-      await importDesignFile(new File([new Uint8Array(imported.bytes)], imported.displayName), 'open')
-      return true
+      return opened
     }
-    return desktopSession ? desktopSession.openPending() : false
+    return desktopSession ? desktopSession.openPending(payload => handleDelegatedNativeOpen(payload)) : false
   }
   async function openLocalDesign(): Promise<boolean | 'pending'> {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
@@ -2358,35 +2388,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         throw new Error(message)
       }
       if (outcome.status === 'delegated') {
-        const { payload } = outcome
-        if (payload.kind === 'large') {
-          if (desktop?.largeDocument && !largeDocumentRef.current && !source) {
-            setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
-            return true
-          }
-          closeOrphanLargeResult(payload.large)
-          const message = locale === 'en'
-            ? 'Close the current large document before opening another'
-            : '请先关闭当前大文档，再打开另一个大文档'
-          if (showHome) setHomeImportError(message)
-          throw new Error(message)
-        }
-        const bytes = new Uint8Array(payload.bytes.byteLength)
-        bytes.set(payload.bytes)
-        const mime = payload.kind === 'image' ? rasterMimeFromName(payload.displayName) : null
-        const picked = new File([bytes], payload.displayName, mime ? { type: mime } : undefined)
-        if (payload.kind === 'image') {
-          if (showHome) {
-            const message = '请先打开画布，再导入图片'
-            setHomeImportError(message)
-            editor.notify(message, { key: 'openCanvasBeforeImageImport' })
-            throw new Error(message)
-          }
-          await importImageFiles([picked])
-          return true
-        }
-        await importDesignFile(picked, 'open')
-        return true
+        return handleDelegatedNativeOpen(outcome.payload, { throwOnError: true })
       }
       return false
     }
@@ -2959,8 +2961,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <button className="sketch-asset-switch" type="button"
             aria-label={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas' : '显示画布') : (locale === 'en' ? 'Show assets' : '显示资源')}
             title={sketchComponentsVisible
-              ? (locale === 'en' ? `Show canvas · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}` : `显示画布 · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}`)
-              : (locale === 'en' ? `Show assets · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}` : `显示资源 · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}`)}
+              ? `${locale === 'en' ? 'Show canvas' : '显示画布'} · ${formatShortcutCombo('Ctrl+1', shortcutContext.platform)}`
+              : `${locale === 'en' ? 'Show assets' : '显示资源'} · ${formatShortcutCombo('Ctrl+2', shortcutContext.platform)}`}
             aria-pressed={sketchComponentsVisible} onClick={() => switchSketchWorkspace(!sketchComponentsVisible)}>
             <Box size={20} />
           </button>
@@ -3004,7 +3006,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onClick={() => requestSketchPreview()}><Play size={18} /></button>
             <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
               aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled}
-              title={activeProperties === 'prototype' ? panelText.design + ' · ⇧⌘1' : panelText.prototype + ' · ⇧⌘2'}
+              title={activeProperties === 'prototype'
+                ? `${panelText.design} · ${formatShortcutCombo('Mod+Shift+1', shortcutContext.platform)}`
+                : `${panelText.prototype} · ${formatShortcutCombo('Mod+Shift+2', shortcutContext.platform)}`}
               onClick={() => {
                 if (switchSketchProperties(activeProperties === 'prototype' ? 'design' : 'prototype')) {
                   setShowInspector(true); setUiMinimized(false)

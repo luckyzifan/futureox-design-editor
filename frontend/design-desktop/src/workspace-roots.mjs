@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { desktopText } from './native-locale.mjs'
 
 export const WORKSPACE_DIRECTORY = '.futureox-workspace'
 export const WORKSPACE_SELECTION = 'workspace-selection-v1.json'
@@ -11,87 +12,8 @@ const MAX_SELECTION_BYTES = 16 * 1024
 const failure = (code = 'WORKSPACE_ROOT_INVALID') => Object.assign(new Error(code), { code })
 const identity = stat => ({ dev: String(stat.dev), ino: String(stat.ino), birth: String(stat.birthtimeNs) })
 const sameIdentity = (left, right) => ['dev', 'ino', 'birth'].every(key => left?.[key] === right?.[key])
-const workspaceCopy = {
-  'zh-CN': {
-    peers: '请先关闭其他本机窗口，再切换工作区。',
-    stale: '所选目录已变化，请重新选择。当前工作区未切换。',
-    restart: '无法重新启动。当前工作区已保留，请稍后重试。',
-    invalid: '无法打开所选本地工作区。请检查目录权限和数据库，原工作区与设计已保留。',
-    timeout: '工作区检查超时。大型工作区在系统繁忙时可能需要更久，可重试。原工作区与设计已保留。',
-    cancelled: '已取消工作区检查，原工作区与设计已保留。',
-    permissions: '无法读写工作区，请检查目录权限。原工作区与设计已保留。',
-    database: '工作区数据库未通过打开或版本检查。原工作区与设计已保留。',
-    defaultName: '原默认工作区',
-    chooseTitle: '选择本地工作区目录（无需 Git 仓库）',
-    chooseButton: '使用此工作区',
-    unreadable: '上次工作区记录无法读取，请重新选择。原文件不会移动或删除。',
-    resume: '继续上次工作区',
-    choose: '选择本地目录…',
-    defaultWorkspace: '打开原默认工作区',
-    quit: '退出',
-    startupTitle: '选择本地工作区',
-    startupMessage: '从哪个本地目录开始？',
-    previousDetail: root => `上次目录：${root}\n画布文件、版本和本地索引存储在所选目录的 ${WORKSPACE_DIRECTORY} 中。`,
-    freshDetail: `工作区是本地目录，无需 Git。画布文件、版本和本地索引存储在目录的 ${WORKSPACE_DIRECTORY} 中。已有设计可从原默认工作区打开。`,
-    notOpened: '工作区未打开',
-    rechoose: '重新选择',
-    openingTitle: '正在打开本地工作区',
-    slowMessage: '工作区检查已用时 15 秒。大型数据库可能需要更久。',
-    slowDetail: '正在检查本地数据库和目录。首次启动响应最多等待 150 秒，取消不会切换工作区。',
-    continueButton: '继续',
-    cancelCheck: '取消检查',
-    timeoutTitle: '工作区检查超时',
-    retry: '重试',
-    backToChoose: '返回选择',
-  },
-  en: {
-    peers: 'Close the other local windows before switching workspaces.',
-    stale: 'The selected folder changed. Choose it again. The current workspace was not switched.',
-    restart: 'The app could not restart. The current workspace was kept. Try again later.',
-    invalid: 'The selected local workspace could not be opened. Check the folder permissions and database. The original workspace and designs were kept.',
-    timeout: 'The workspace check timed out. Try again. The original workspace and designs were kept.',
-    cancelled: 'The workspace check was canceled. The original workspace and designs were kept.',
-    permissions: 'The workspace could not be read or written. Check folder permissions. The original workspace and designs were kept.',
-    database: 'The workspace database failed its open or version check. The original workspace and designs were kept.',
-    defaultName: 'Original default workspace',
-    chooseTitle: 'Choose a local workspace folder (no Git repository required)',
-    chooseButton: 'Use this workspace',
-    unreadable: 'The previous workspace record could not be read. Choose again. The original files were not moved or deleted.',
-    resume: 'Continue previous workspace',
-    choose: 'Choose a local folder…',
-    defaultWorkspace: 'Open the original default workspace',
-    quit: 'Quit',
-    startupTitle: 'Choose a local workspace',
-    startupMessage: 'Which local folder should be used?',
-    previousDetail: root => `Previous folder: ${root}\nCanvas files, versions, and the local index are stored in ${WORKSPACE_DIRECTORY} inside the selected folder.`,
-    freshDetail: `A workspace is a local folder. Git is not required. Canvas files, versions, and the local index are stored in ${WORKSPACE_DIRECTORY}. Existing designs can be opened from the original default workspace.`,
-    notOpened: 'Workspace was not opened',
-    rechoose: 'Choose again',
-    openingTitle: 'Opening local workspace',
-    slowMessage: 'Checking the workspace has taken 15 seconds. Large databases can take longer.',
-    slowDetail: 'Checking the local database and folder. Startup waits up to 150 seconds; canceling keeps the current workspace.',
-    continueButton: 'Continue',
-    cancelCheck: 'Cancel check',
-    timeoutTitle: 'Workspace check timed out',
-    retry: 'Retry',
-    backToChoose: 'Back to chooser',
-  },
-}
-const workspaceText = locale => workspaceCopy[locale === 'en' ? 'en' : 'zh-CN']
-export function workspaceRootError(error, locale = 'zh-CN') {
-  const code = typeof error?.code === 'string' ? error.code : 'WORKSPACE_ROOT_INVALID'
-  const text = workspaceText(locale)
-  if (code === 'BACKEND_TIMEOUT') return { status: 'error', code, message: text.timeout }
-  if (code === 'WORKSPACE_PROBE_CANCELLED') return { status: 'error', code, message: text.cancelled }
-  if (['EACCES', 'EPERM', 'EROFS'].includes(code)) return { status: 'error', code, message: text.permissions }
-  if (['WORKSPACE_CORRUPT', 'CATALOG_CORRUPT', 'WORKSPACE_UNAVAILABLE', 'CATALOG_UNAVAILABLE',
-    'WORKSPACE_FUTURE_SCHEMA', 'WORKSPACE_MIGRATION', 'WORKSPACE_INVALID'].includes(code))
-    return { status: 'error', code, message: text.database }
-  return { status: 'error', code, message: code === 'WORKSPACE_ROOT_PEERS' ? text.peers
-    : code === 'WORKSPACE_ROOT_STALE' ? text.stale
-      : code === 'WORKSPACE_ROOT_RESTART' ? text.restart
-        : text.invalid }
-}
+const textFor = locale => desktopText[locale] ?? desktopText['zh-CN']
+const publicRoot = (root, locale = 'zh-CN') => ({ displayName: root.kind === 'default' ? textFor(locale).workspaceDefaultName : path.basename(root.rootPath), isDefault: root.kind === 'default' })
 
 async function directory(filename) {
   const stat = await lstat(filename, { bigint: true })
@@ -131,18 +53,36 @@ async function atomicJson(filename, value) {
   } finally { await fd?.close(); await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
 
+export function workspaceRootError(error, locale = 'zh-CN') {
+  const code = typeof error?.code === 'string' ? error.code : 'WORKSPACE_ROOT_INVALID'
+  const t = textFor(locale)
+  if (code === 'BACKEND_TIMEOUT') return { status: 'error', code, message: t.workspaceErrorTimeout }
+  if (code === 'WORKSPACE_PROBE_CANCELLED') return { status: 'error', code, message: t.workspaceErrorCancelled }
+  if (['EACCES', 'EPERM', 'EROFS'].includes(code)) return { status: 'error', code, message: t.workspaceErrorPermissions }
+  if (['WORKSPACE_CORRUPT', 'CATALOG_CORRUPT', 'WORKSPACE_UNAVAILABLE', 'CATALOG_UNAVAILABLE',
+    'WORKSPACE_FUTURE_SCHEMA', 'WORKSPACE_MIGRATION', 'WORKSPACE_INVALID'].includes(code))
+    return { status: 'error', code, message: t.workspaceErrorDatabase }
+  return { status: 'error', code, message: code === 'WORKSPACE_ROOT_PEERS'
+    ? t.workspaceErrorPeers
+    : code === 'WORKSPACE_ROOT_STALE' ? t.workspaceErrorStale
+      : code === 'WORKSPACE_ROOT_RESTART' ? t.workspaceErrorRestart
+        : t.workspaceErrorInvalid }
+}
+
 /** Only the main process constructs roots. Renderer input is an opaque, expiring selection ID. */
 export class WorkspaceRoots {
-  constructor({ profileRoot, dialog, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true, locale = () => 'zh-CN' }) {
+  constructor({ profileRoot, dialog, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true, getLocale, locale }) {
     this.profileRoot = profileRoot
     this.dialog = dialog
     this.getWindow = getWindow
     this.probe = probe
     this.canSwitch = canSwitch
-    this.locale = locale
+    this.getLocale = getLocale ?? locale ?? (() => 'zh-CN')
     this.pending = undefined
     this.current = undefined
   }
+  #locale() { return this.getLocale?.() ?? 'zh-CN' }
+  #text() { return textFor(this.#locale()) }
   async initialize() {
     await mkdir(this.profileRoot, { recursive: true, mode: 0o700 })
     this.profileRoot = await realpath(this.profileRoot)
@@ -240,8 +180,8 @@ export class WorkspaceRoots {
     await atomicJson(this.selectionFile, { version: 1, kind: root.kind, ...(root.kind === 'directory' ? { rootPath: root.rootPath, rootIdentity: root.rootIdentity, storageIdentity: root.storageIdentity } : {}) })
   }
   async chooseDirectory() {
-    const text = this.text()
-    const options = { title: text.chooseTitle, properties: ['openDirectory', 'createDirectory'], buttonLabel: text.chooseButton }
+    const t = this.#text()
+    const options = { title: t.workspaceChooseDirTitle, properties: ['openDirectory', 'createDirectory'], buttonLabel: t.workspaceUseThis }
     const window = this.getWindow()
     const selection = await (window ? this.dialog.showOpenDialog(window, options) : this.dialog.showOpenDialog(options))
     return selection.canceled || selection.filePaths.length !== 1 ? undefined : selection.filePaths[0]
@@ -263,12 +203,12 @@ export class WorkspaceRoots {
         if (outcome === slow) {
           // On macOS a parentless native dialog must be dismissed by the
           // user. Keep its text valid even if verification finishes meanwhile.
-          const text = this.text()
+          const t = this.#text()
           const choice = await this.dialog.showMessageBox({
-            type: 'info', title: text.openingTitle,
-            message: text.slowMessage,
-            detail: text.slowDetail,
-            buttons: [text.continueButton, text.cancelCheck], defaultId: 0, cancelId: 1, noLink: true,
+            type: 'info', title: t.workspaceOpeningTitle,
+            message: t.workspaceSlowMessage,
+            detail: t.workspaceSlowDetail,
+            buttons: [t.workspaceContinueButton, t.workspaceCancelCheck], defaultId: 0, cancelId: 1, noLink: true,
           })
           if (choice.response !== 0) controller.abort()
           outcome = await result
@@ -283,10 +223,10 @@ export class WorkspaceRoots {
       }
       if (outcome === null) return discard
       if (outcome?.code !== 'BACKEND_TIMEOUT') throw outcome
-      const text = this.text()
+      const t = this.#text()
       const retry = await this.dialog.showMessageBox({
-        type: 'warning', title: text.timeoutTitle, message: workspaceRootError(outcome, this.locale()).message,
-        buttons: [text.retry, text.backToChoose], defaultId: 0, cancelId: 1, noLink: true,
+        type: 'warning', title: t.workspaceTimeoutTitle, message: workspaceRootError(outcome, this.#locale()).message,
+        buttons: [t.workspaceRetry, t.workspaceBackToChoose], defaultId: 0, cancelId: 1, noLink: true,
       })
       if (retry.response !== 0) throw outcome
     }
@@ -309,7 +249,7 @@ export class WorkspaceRoots {
       return root
     }
     let previous, warning = ''
-    try { previous = await this.saved() } catch { warning = this.text().unreadable }
+    try { previous = await this.saved() } catch { warning = this.#text().workspaceUnreadableWarning }
     // A readable saved selection resumes directly instead of asking on every
     // launch. The picker still covers first run, unreadable records and failed
     // resumes (missing directory, stale identity or store-open failure); switching later keeps the
@@ -319,16 +259,16 @@ export class WorkspaceRoots {
         const selected = previous.kind === 'directory' ? previous.rootPath : undefined
         const resumed = await this.prepare(selected, previous.kind === 'directory' ? previous : undefined, { resumeExisting: true })
         return await accept(resumed, false)
-      } catch (error) { warning = workspaceRootError(error, this.locale()).message }
+      } catch (error) { warning = workspaceRootError(error, this.#locale()).message }
     }
     while (true) {
-      const text = this.text()
+      const t = this.#text()
       const hasPrevious = previous?.kind === 'directory'
       const choices = [...(hasPrevious ? ['resume'] : []), 'choose', 'default', 'quit']
-      const buttons = choices.map(id => id === 'resume' ? text.resume : id === 'choose' ? text.choose : id === 'default' ? text.defaultWorkspace : text.quit)
+      const buttons = choices.map(id => id === 'resume' ? t.workspaceResumePrevious : id === 'choose' ? t.workspaceChooseLocalDir : id === 'default' ? t.workspaceOpenDefault : t.quit)
       const answer = await this.dialog.showMessageBox({
-        type: 'question', title: text.startupTitle, message: text.startupMessage,
-        detail: warning || (hasPrevious ? text.previousDetail(previous.rootPath) : text.freshDetail),
+        type: 'question', title: t.workspaceStartupTitle, message: t.workspaceStartupMessage,
+        detail: warning || (hasPrevious ? t.workspaceStartupPreviousDetail(previous.rootPath, WORKSPACE_DIRECTORY) : t.workspaceStartupFreshDetail(WORKSPACE_DIRECTORY)),
         buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true,
       })
       const choice = choices[answer.response]
@@ -344,16 +284,15 @@ export class WorkspaceRoots {
         }
         return await accept(root, true)
       } catch (error) {
-        warning = workspaceRootError(error, this.locale()).message
+        warning = workspaceRootError(error, this.#locale()).message
         if (!['BACKEND_TIMEOUT', 'WORKSPACE_PROBE_CANCELLED'].includes(error?.code)) {
-          const text = this.text()
-          await this.dialog.showMessageBox({ type: 'error', title: text.notOpened, message: warning, buttons: [text.rechoose], noLink: true })
+          const t = this.#text()
+          await this.dialog.showMessageBox({ type: 'error', title: t.workspaceNotOpenedTitle, message: warning, buttons: [t.workspaceChooseAgain], noLink: true })
         }
       }
     }
   }
-  text() { return workspaceText(this.locale()) }
-  status() { return { status: 'ok', displayName: this.current.kind === 'default' ? this.text().defaultName : path.basename(this.current.rootPath), isDefault: this.current.kind === 'default', canSwitch: this.canSwitch() } }
+  status() { return { status: 'ok', ...publicRoot(this.current, this.#locale()), canSwitch: this.canSwitch() } }
   async stage(useDefault = false) {
     this.pending = undefined
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
@@ -367,7 +306,7 @@ export class WorkspaceRoots {
     await this.verify(root)
     const selectionId = randomUUID()
     this.pending = { selectionId, root, expires: Date.now() + 10 * 60_000 }
-    return { status: 'ok', selectionId, displayName: root.kind === 'default' ? this.text().defaultName : path.basename(root.rootPath), isDefault: root.kind === 'default' }
+    return { status: 'ok', selectionId, ...publicRoot(root, this.#locale()) }
   }
   async take(selectionId) {
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')

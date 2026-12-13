@@ -39,6 +39,7 @@ import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
 import { isLocalVideoData, localVideoObjectUrl } from './local-video-fill'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import {
   encodeDesktopFrames,
   MOTION_PREVIEW_FPS,
@@ -1502,7 +1503,7 @@ export function PrototypePlayer({
                 setHideToolbar(true)
               }}
             >
-              {locale === 'en' ? 'Hide UI (⌘\\)' : '隐藏界面 (⌘\\)'}
+              {`${locale === 'en' ? 'Hide UI' : '隐藏界面'} (${formatShortcutCombo('Mod+\\', shortcutPlatform())})`}
             </button>
           )}
         </div>
@@ -1896,7 +1897,7 @@ export function PrototypePlayer({
             className="prototype-restore-toolbar"
             data-testid="prototype-restore-toolbar"
             aria-label={locale === 'en' ? 'Show Toolbar' : '显示工具栏'}
-            title={presentMode ? (locale === 'en' ? 'Show UI (⌘\\)' : '显示界面 (⌘\\)') : (locale === 'en' ? 'Show Toolbar' : '显示工具栏')}
+            title={presentMode ? `${locale === 'en' ? 'Show UI' : '显示界面'} (${formatShortcutCombo('Mod+\\', shortcutPlatform())})` : (locale === 'en' ? 'Show Toolbar' : '显示工具栏')}
             onClick={() => setHideToolbar(false)}
           >
             <Ellipsis size={17} />
@@ -1930,8 +1931,8 @@ export function PrototypePlayer({
                 onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16} /></button>}
               <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
                 onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
-                <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　⇧0</option>
-                <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　⇧1</option>
+                <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　{formatShortcutCombo('Shift+0', shortcutPlatform())}</option>
+                <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　{formatShortcutCombo('Shift+1', shortcutPlatform())}</option>
                 <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
               </select>
             </>}

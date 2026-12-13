@@ -1,7 +1,7 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { desktopBridge } from './desktop'
-import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile } from './shortcut-preference'
 import { requestShortcutReference } from './shortcut-reference-session'
 import { interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'

@@ -15,6 +15,9 @@ export type DesktopOpenDialogResult =
   | ({ kind: 'fd' } & DesktopFile)
   | { kind: 'import' | 'image'; displayName: string; bytes: Uint8Array }
   | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }
+export type DesktopPendingResult =
+  | (DesktopFile & { kind?: 'fd' })
+  | (Exclude<DesktopOpenDialogResult, { kind: 'fd' }> & { pendingCount?: number })
 export type DesktopFont = { id: string; family: string; style: string; postscript: string; index: number; sourceIndex?: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default: number }> }
 export type DesktopFontData = { font: DesktopFont; data: string; index: number; sourceIndex: number; extracted: boolean }
 /** Chunked `fonts.list`: `complete === false` means more pages remain. Older
@@ -616,8 +619,8 @@ export interface DesktopBridge {
   selectCatalogDirectory(): Promise<DesktopResult<{ project: CatalogProject; directory: CatalogDirectory }>>
   scanCatalogDirectory(request: { directoryHandle: string }): Promise<DesktopResult<{ directoryId: string; files: CatalogFile[]; truncated: boolean }>>
   openCatalogFile(request: { directoryHandle: string; fileId: string }): Promise<DesktopResult<DesktopFile>>
-  openPendingDocument?(): Promise<DesktopResult<DesktopFile>>
-  openPendingImport?(): Promise<DesktopResult<{ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }>>
+  openPendingDocument?(): Promise<DesktopResult<DesktopPendingResult>>
+  openPendingImport?(): Promise<DesktopResult<({ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }) & { pendingCount?: number }>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
   openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>

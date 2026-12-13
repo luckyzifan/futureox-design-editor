@@ -1,4 +1,5 @@
-import { desktopText } from './native-locale.mjs'
+import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
+import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
 import { buildApplicationMenuTemplate } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
@@ -27,7 +28,7 @@ import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { revealWorkspaceLibrary } from './workspace-reveal.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
-import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
+import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import {
   cleanupLocalWindowProfile,
   createLocalWindowProfile,
@@ -109,7 +110,10 @@ import { createLocalCursorChat, validCursorChatText } from './local-cursor-chat.
 // startup failure or a policy decision.
 try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 
-let interfaceLocale = 'zh-CN'
+let interfaceLocale = detectSystemLocale(app)
+setCloudPresentationLocale(interfaceLocale)
+let explicitInterfaceLocale = false
+let localeStateWrites = Promise.resolve()
 let interfaceMode = 'figma'
 let editHistory = { canUndo: false, canRedo: false, undoLabel: undefined, redoLabel: undefined }
 let sketchSmartLayoutPause = null
@@ -135,7 +139,7 @@ function sketchPathActionForMenu(focused) {
 }
 
 function refreshEditorMenu(focused = window?.isFocused?.() === true) {
-  if (process.platform === 'darwin' && interfaceMode === 'sketch' &&
+  if (interfaceMode === 'sketch' &&
       installedSketchPathAction !== sketchPathActionForMenu(focused) &&
       window && !window.isDestroyed()) {
     rebuildApplicationMenu(focused)
@@ -320,6 +324,12 @@ if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'fun
   app.setPath('userData', app.getPath('userData'))
 }
 if (process.platform === 'darwin') app.setName('Futureox Design')
+const localePreferencePath = () => path.join(app.getPath('userData'), 'interface-locale-v1.json')
+const recentDocuments = new RecentDocumentsStore({
+  filePath: path.join(app.getPath('userData'), 'recent-documents-v1.json'),
+  platform: process.platform,
+  getSystemRecent: () => app.getRecentDocuments?.(),
+})
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
 // Host-owned Windows display capability probe (issue #2237). Electron exposes
@@ -405,7 +415,8 @@ async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   return sidecar
 }
 const workspaceRoots = new WorkspaceRoots({
-  profileRoot: app.getPath('userData'), dialog, getWindow: () => window, locale: () => interfaceLocale,
+  profileRoot: app.getPath('userData'), dialog, getWindow: () => window,
+  getLocale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   // A workspace switch probes the candidate while the current session stays open.
   probe: async ({ recoveryDir, catalogDb, workspaceDb }, signal) => {
@@ -427,6 +438,7 @@ const automationBridge = registerAutomationBridge({
     activate: selectionId => workspaceRootTask(() => activateWorkspaceRoot(selectionId)),
   },
   ipcMain, getWindow: () => window, assertSender, dialog, clipboard,
+  getLocale: () => interfaceLocale,
   openPermissions: () => sendCommand('automation-settings'),
   figmaMcp: config => startDesktopFigmaMcp(config, app.isPackaged ? process.resourcesPath : undefined),
   clientConfig: (config, format) => desktopMcpClientConfig(config, { format, resourcesPath: app.isPackaged ? process.resourcesPath : undefined }),
@@ -442,7 +454,7 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
 const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath))
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
@@ -669,14 +681,29 @@ function requireFd(filePath) {
   return filePath
 }
 function noteRecent(filePath) {
+  if (!isSupportedLaunchFilePath(filePath, process.platform)) return
   if (process.platform === 'darwin' || process.platform === 'win32') {
     try { app.addRecentDocument(filePath) } catch (error) { console.warn('Could not update recent documents:', error.message) }
   }
+  recentDocuments.add(filePath)
+  if (hostReady && process.platform !== 'darwin') rebuildApplicationMenu()
+}
+function clearRecentDocuments() {
+  try { app.clearRecentDocuments?.() } catch (error) { console.warn('Could not clear recent documents:', error.message) }
+  recentDocuments.clear()
+  if (hostReady) rebuildApplicationMenu()
 }
 function enqueueNativeFile(filePath) {
-  let format
-  try { format = pendingFileFormatForNativePath(filePath) } catch { return false }
-  if (format !== 'fd' && !IMPORT_DESIGN_EXTENSIONS.has(`.${format}`)) return false
+  let admitted = isSupportedLaunchFilePath(filePath, process.platform)
+  if (!admitted) {
+    try {
+      const format = pendingFileFormatForNativePath(filePath)
+      admitted = format === 'fd' || IMPORT_DESIGN_EXTENSIONS.has(`.${format}`)
+    } catch {
+      admitted = false
+    }
+  }
+  if (!admitted) return false
   if (pendingFiles.includes(filePath)) return true
   if (pendingFiles.length >= 16) {
     pendingOverflow = true
@@ -734,7 +761,7 @@ function reportPendingOverflow() {
 app.on('open-file', (event, filePath) => { event.preventDefault(); enqueueNativeFile(filePath) })
 app.on('open-url', (event, rawUrl) => { event.preventDefault(); enqueueDeepLink(rawUrl) })
 function reportWindowError(error) { console.error('Could not open desktop window:', error.message) }
-const desktopWindowLayout = () => process.platform === 'darwin' ? interfaceMode : undefined
+const desktopWindowLayout = () => interfaceMode
 
 function constrainEditorWindow(target, { fitBounds = true } = {}) {
   const layout = desktopWindowLayout()
@@ -891,14 +918,20 @@ const designKnowledge = createDesignKnowledgeHost({
 registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search'])
 register('set-interface-locale', async value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
+  explicitInterfaceLocale = true
   interfaceLocale = value
   setCloudPresentationLocale(value)
   try { await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8') } catch { /* The in-memory locale still applies to this session. */ }
   if (window && !window.isDestroyed?.()) {
     window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
   }
-  rebuildApplicationMenu()
   refreshWindowsJumpList()
+  rebuildApplicationMenu()
+  const persist = localeStateWrites
+    .then(() => writeInterfaceLocale(localePreferencePath(), value))
+    .catch(() => {})
+  localeStateWrites = persist
+  await persist
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
@@ -1736,7 +1769,11 @@ register('open-file-dialog', async (value) => {
     const opened = await readPortableDesign(selected)
     return { ...opened, kind: 'fd' }
   }
-  return readNativeImport(selected)
+  const opened = await readNativeImport(selected)
+  if (opened?.status === 'ok' && (opened.kind === 'import' || opened.kind === 'large')) {
+    noteRecent(selected)
+  }
+  return opened
 })
 async function readNativeImport(selected) {
   const extension = path.extname(typeof selected === 'string' ? selected : '').toLowerCase()
@@ -1856,6 +1893,8 @@ register('open-pending-import', async (value) => {
   if (result?.status === 'ok' && pendingFiles[0] === selected) {
     pendingFiles.shift()
     if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    noteRecent(selected)
+    return { ...result, pendingCount: pendingFiles.length }
   } else if (result?.status === 'error' && PERMANENT_PENDING_ERROR_CODES.has(result.code) && pendingFiles[0] === selected) {
     pendingFiles.shift()
     if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
@@ -2594,8 +2633,9 @@ async function buildWindow() {
     if (process.platform !== 'darwin' || quitRequested) void shutdown()
   })
   rebuildApplicationMenu = (focused = window?.isFocused?.() === true) => {
-    const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
+    const sketchMenu = interfaceMode === 'sketch'
     const figmaMenu = interfaceMode === 'figma'
+    const recentItems = process.platform === 'darwin' ? [] : recentDocuments.list()
     const sketchPathAction = sketchMenu ? sketchPathActionForMenu(focused) : 'none'
     const viewMenu = buildViewMenu({
       platform: process.platform,
@@ -2625,6 +2665,10 @@ async function buildWindow() {
       figmaMenu,
       sketchView,
       pendingFiles,
+      recentItems,
+      recentItemLabel: filePath => recentMenuItemLabel(filePath, recentItems, process.platform),
+      onOpenRecent: filePath => { enqueueNativeFile(filePath) },
+      onClearRecent: () => { clearRecentDocuments() },
       editHistory,
       sketchLibrarySwap,
       sketchPrototypeMenu,
@@ -2647,7 +2691,7 @@ async function buildWindow() {
         else focusedWindow?.close()
       },
     }))
-    if (process.platform === 'darwin') installedSketchPathAction = sketchPathAction
+    installedSketchPathAction = sketchPathAction
     editorMenuItems = indexEditorMenuItems(menu)
     refreshEditorMenu(focused)
     return Menu.setApplicationMenu(menu)
@@ -2661,7 +2705,7 @@ async function buildWindow() {
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
-    if (process.platform !== 'darwin') for (const value of argv) enqueueNativeFile(value)
+    for (const value of launchFilesFromArgv(argv, process.platform)) enqueueNativeFile(value)
     for (const link of deepLinksFromArgv(argv)) enqueueDeepLink(link)
     const jumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(argv) : undefined
     if (hostReady) {
@@ -2707,13 +2751,21 @@ else {
   app
     .whenReady()
     .then(async () => {
-      try {
-        const savedLocale = (await readFile(path.join(sharedProfileRoot, 'interface-locale.txt'), 'utf8')).trim()
-        if (savedLocale === 'en' || savedLocale === 'zh-CN') {
-          interfaceLocale = savedLocale
-          setCloudPresentationLocale(savedLocale)
-        }
-      } catch { /* A missing preference file keeps the default locale. */ }
+      let savedLocale = await readInterfaceLocale(localePreferencePath())
+      if (!savedLocale) {
+        try {
+          const legacyLocale = (await readFile(path.join(sharedProfileRoot, 'interface-locale.txt'), 'utf8')).trim()
+          if (legacyLocale === 'en' || legacyLocale === 'zh-CN') savedLocale = legacyLocale
+        } catch { /* A missing preference file keeps the detected locale. */ }
+      }
+      if (savedLocale) {
+        interfaceLocale = savedLocale
+        explicitInterfaceLocale = true
+      } else if (!explicitInterfaceLocale) {
+        interfaceLocale = detectSystemLocale(app, interfaceLocale)
+      }
+      setCloudPresentationLocale(interfaceLocale)
+      await recentDocuments.load()
       let verifiedBackend
       if (peerWindowId === undefined) {
         if (!smoke && !guiTest && !renderCheck && typeof app.setAsDefaultProtocolClient === 'function') {
@@ -2799,6 +2851,8 @@ async function shutdown() {
       powerHost?.dispose()
       await automationBridge.close()
       await windowStateWrites
+      await localeStateWrites
+      await recentDocuments.flush()
       await windowCleanup
       await closeNativeRender()
       await closeNativePreparation()

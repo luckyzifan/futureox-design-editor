@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CornerDownLeft, Hexagon, MinusCircle, Square, SquareDashed, X } from 'lucide-react'
 import { SketchIcon } from './SketchIcon'
 import { UnitNumberField } from './UnitNumberField'
@@ -99,7 +100,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     <h4>{t('层叠','Stack')}
       <button ref={triggerBtn} type="button" title={settings} aria-label={settings} aria-haspopup="dialog" aria-expanded={opened} aria-controls={id}
         onClick={() => setOpened(v => !v)}><Hexagon size={15}/></button>
-      <button type="button" onClick={remove} aria-label={t('移除层叠','Remove Stack')} title={t('移除层叠 · ⌥⌘L','Remove Stack · ⌥⌘L')}><MinusCircle size={15}/></button>
+      <button type="button" onClick={remove} aria-label={t('移除层叠','Remove Stack')} title={`${t('移除层叠','Remove Stack')} · ${formatShortcutCombo('Mod+Alt+L', shortcutPlatform())}`}><MinusCircle size={15}/></button>
     </h4>
     <div popover="manual" id={id} ref={dialog} className="sketch-stack-settings" data-ui-mode="sketch" role={opened ? 'dialog' : undefined}
       aria-label={opened ? settings : undefined} hidden={!opened}>

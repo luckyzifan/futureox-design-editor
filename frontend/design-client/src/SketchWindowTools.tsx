@@ -11,7 +11,7 @@ import { canvasMenuItems, lockedSelectionIds, sketchSelectionCommands } from './
 import { activateTool } from './tool-activation'
 import { canvasPhrase, canvasText } from './canvas-interface-messages'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
-import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { commandSearchText } from './command-search'
 import { requestCommandSearch } from './command-search-session'
 import { desktopBridge } from './desktop'
@@ -228,7 +228,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
       </>, true, 'sketch-tier-3')}
       {onReplaceTemplate && node?.kind === 'frame' && !node.graphic && <button type="button"
-        aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (⌥⌘R)`}
+        aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (${formatShortcutCombo('Mod+Alt+R', shortcutPlatform())})`}
         disabled={s.busy || frameSizePresetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
         onClick={onReplaceTemplate}><Frame size={17} /></button>}
       {node && node.kind !== 'frame' && (() => {

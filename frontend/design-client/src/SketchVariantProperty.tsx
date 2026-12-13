@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { useInterfacePreferences } from './interface-preference'
@@ -91,14 +92,15 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
         onChange={e=>setProperty({...property,name:e.currentTarget.value})}/></label>
       <div className="sketch-property-values">
         <div><b>{label('值','Values')}</b>
-          <button type="button" aria-label={label('添加值','Add Value')} title={label('添加值','Add Value')+' ⌘⏎'}
+          <button type="button" aria-label={label('添加值','Add Value')} title={`${label('添加值','Add Value')} ${formatShortcutCombo('Mod+Enter', shortcutPlatform())}`}
             onClick={()=>add(property.values.length-1)}>⊕</button>
         </div>
         {property.values.map((v,i)=>
           <input key={v.do_objectID} aria-label={label('值 ','Value ')+(i+1)}
             value={v.name} autoFocus={focusId===v.do_objectID}
             onFocus={e=>e.currentTarget.select()} onKeyDown={e=>{
-              if(e.key !== 'Enter' || !e.metaKey || e.nativeEvent.isComposing || e.repeat) return
+              const primary = shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey
+              if(e.key !== 'Enter' || !primary || e.nativeEvent.isComposing || e.repeat) return
               e.preventDefault()
               add(i)
             }}
