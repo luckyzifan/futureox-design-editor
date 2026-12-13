@@ -66,6 +66,7 @@ export function buildApplicationMenuTemplate({
           { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
         ] : []),
         { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
+        { label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', registerAccelerator: false, click: () => sendCommand('reopen-closed-tab') },
         ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(platform), click: () => sendCommand('openPending') }] : []),
         ...(platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
           { label: 'Clear Recent', role: 'clearRecentDocuments' },

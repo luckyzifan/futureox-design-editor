@@ -59,6 +59,15 @@ pub struct TextStyle {
     /// FIG-authored list spacing. Plain paragraph layout uses paragraph_spacing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_spacing: Option<f64>,
+    /// Vertical trim ("standard" / "" or "cap-height").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub leading_trim: String,
+    /// Hanging punctuation optical margin alignment.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hanging_punctuation: bool,
+    /// Hanging list markers outside the text frame margin.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hanging_list: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -136,6 +145,9 @@ impl Default for TextStyle {
             list: String::new(),
             list_level: None,
             list_spacing: None,
+            leading_trim: String::new(),
+            hanging_punctuation: false,
+            hanging_list: false,
         }
     }
 }
@@ -343,6 +355,7 @@ impl TextStyle {
                 .iter()
                 .any(|f| futureox_design_text::Feature::from_str(f).is_err())
             || !valid_list(&self.list, self.list_level, false)
+            || !["", "standard", "cap-height"].contains(&self.leading_trim.as_str())
         {
             return Err("Invalid text style".into());
         }

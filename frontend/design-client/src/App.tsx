@@ -32,7 +32,7 @@ import { VectorEditBar } from './VectorEditOverlay'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
-import { resetFigmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
+import { figmaDevMode, resetFigmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import type { DevSyntax } from './dev-handoff'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
@@ -192,6 +192,8 @@ const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ defa
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
 const SpecificationDialog = lazy(() => import('./SpecificationDialog').then(m => ({ default: m.SpecificationDialog })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
+import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search'
+import { requestReopenClosedTab } from './WorkspaceTabs'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
@@ -1214,6 +1216,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     window.addEventListener(OPEN_PLUGINS_EVENT, open)
     return () => window.removeEventListener(OPEN_PLUGINS_EVENT, open)
   }, [desktop, largeDocument, source])
+  useEffect(() => {
+    const onPanel = (event: Event) => {
+      if (largeDocument || source) return
+      const panel = (event as CustomEvent<{ panel?: CommandPanelTarget }>).detail?.panel
+      if (panel === 'variables') { setShowTools('variables') }
+      else if (panel === 'history') { setShowHistory(true) }
+      else if (panel === 'export') { setShowExport(true) }
+      else if (panel === 'dev-mode') { setFigmaDevMode(!figmaDevMode()) }
+      else if (panel === 'toggle-ui') {
+        if (uiMode === 'figma') setUiHidden(v => !v)
+        else setUiMinimized(v => !v)
+      }
+    }
+    window.addEventListener(OPEN_PANEL_EVENT, onPanel)
+    return () => window.removeEventListener(OPEN_PANEL_EVENT, onPanel)
+  }, [largeDocument, source, uiMode])
   const [startupPreview, setStartupPreview] = useState<StartupPreview>()
   const [localFiles, setLocalFiles] = useState<LocalEntry[] | null>(null)
   const [switching, setSwitching] = useState(false)
@@ -2162,6 +2180,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (uiMode === 'figma') setUiHidden(value => !value)
           else setUiMinimized(value => !value)
         }
+      }
+      else if (name === 'reopen-closed-tab') {
+        requestReopenClosedTab()
+      }
+      else if (name === 'interface-scale-in' || name === 'interface-scale-out' || name === 'interface-scale-reset') {
+        const cur = interfacePreference.getSnapshot().interfaceScale ?? 1
+        const next = name === 'interface-scale-reset' ? 1 : name === 'interface-scale-in' ? cur + 0.1 : cur - 0.1
+        interfacePreference.set({ interfaceScale: next })
       }
       else {
         const command = resolveDesktopEditorCommand(name)

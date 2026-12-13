@@ -13,11 +13,13 @@ const systemIsDark = () => media()?.matches === true
 export function useSketchAppearance() {
   const { sketchAppearance, sketchCanvas, uiMode } = useInterfacePreferences()
   const systemDark = useSyncExternalStore(subscribe, systemIsDark, () => false)
-  const dark = uiMode === 'sketch' && (sketchAppearance === 'dark' || sketchAppearance === 'system' && systemDark)
-  const paper = uiMode !== 'sketch' ? undefined :
-    sketchCanvas === 'dark' || sketchCanvas === 'system' && dark ? '#121212' :
-    '#f5f5f5'
-  return { dark, paper }
+  const dark = sketchAppearance === 'dark' || (sketchAppearance === 'system' && systemDark)
+  const figmaDark = uiMode === 'figma' && dark
+  const sketchDark = uiMode === 'sketch' && dark
+  const paper = uiMode === 'sketch'
+    ? (sketchCanvas === 'dark' || (sketchCanvas === 'system' && sketchDark) ? '#121212' : '#f5f5f5')
+    : (figmaDark ? '#1e1e1e' : undefined)
+  return { dark: sketchDark || figmaDark, sketchDark, figmaDark, paper }
 }
 
 // Screen-only background for pages with no authored color. Keep the exact

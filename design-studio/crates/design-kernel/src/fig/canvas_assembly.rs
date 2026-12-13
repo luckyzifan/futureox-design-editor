@@ -328,8 +328,9 @@ pub(super) fn import_fig_annotations(doc: &mut Document, records: &BTreeMap<Stri
                     text,
                     created_at: 0,
                 }],
-                category,
+                category: category.map(crate::reviews::ReviewCategory::Object),
                 properties,
+                pinned_properties: Vec::new(),
             });
         }
     }

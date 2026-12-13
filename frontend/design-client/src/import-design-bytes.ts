@@ -2,7 +2,7 @@ import { assertDocumentBytes } from './document-capacity'
 import { validateDocument } from './model'
 import type { ImportedDesign } from './import-svg'
 
-export type StructuredImportFormat = 'fd' | 'json' | 'svg' | 'svgz'
+export type StructuredImportFormat = 'fd' | 'json' | 'svg' | 'svgz' | 'pdf'
 
 /** Shared format admission for the owned import worker and the local fallback. */
 export async function importDesignBytes(bytes: Uint8Array, format: StructuredImportFormat, name: string,
@@ -24,6 +24,14 @@ export async function importDesignBytes(bytes: Uint8Array, format: StructuredImp
     const result = importSvg(decodeSvgFileBytes(bytes, compressed), name)
     validateDocument(result.document)
     return result
+  }
+  if (format === 'pdf') {
+    assertDocumentBytes(bytes.byteLength)
+    signal?.throwIfAborted()
+    const { import_pdf_report_json } = await import('./generated/design-kernel/design_kernel')
+    const report = JSON.parse(import_pdf_report_json(bytes)) as { document: unknown; warnings?: string[] }
+    const document = validateDocument(report.document)
+    return { document, warnings: Array.isArray(report.warnings) ? report.warnings : [] }
   }
   assertDocumentBytes(bytes.byteLength)
   const binary = bytes[0] === 70 && bytes[1] === 88 && bytes[2] === 68 && bytes[3] === 75

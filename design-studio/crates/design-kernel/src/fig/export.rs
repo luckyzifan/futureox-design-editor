@@ -4074,18 +4074,17 @@ fn encode_fig_annotations(
             obj.insert("label".into(), json!(text));
             obj.insert("labelMarkdown".into(), json!(text));
             if let Some(category) = &review.category {
-                obj.insert("categoryId".into(), json!(category.id));
+                obj.insert("categoryId".into(), json!(category.id()));
             }
-            if !review.properties.is_empty() {
+            let props = if !review.properties.is_empty() {
+                &review.properties
+            } else {
+                &review.pinned_properties
+            };
+            if !props.is_empty() {
                 obj.insert(
                     "properties".into(),
-                    Value::Array(
-                        review
-                            .properties
-                            .iter()
-                            .map(|prop| json!({ "type": prop }))
-                            .collect(),
-                    ),
+                    Value::Array(props.iter().map(|prop| json!({ "type": prop })).collect()),
                 );
             }
             if review.resolved {
@@ -4117,7 +4116,7 @@ fn collect_fig_annotation_categories(doc: &Document) -> Vec<Value> {
         if review.kind == "annotation"
             && let Some(cat) = &review.category
         {
-            push(cat);
+            push(&cat.to_annotation_category());
         }
     }
     out

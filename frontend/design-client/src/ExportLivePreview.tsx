@@ -18,7 +18,7 @@ export function ExportLivePreview({
   pageId: string
   target: ExportTarget
   scale: number
-  format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic'
+  format?: 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic'
   colorOutput?: ColorOutput
   quality?: number
   label: (zh: string, en: string) => string

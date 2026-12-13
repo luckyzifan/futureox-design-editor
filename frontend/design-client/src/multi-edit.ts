@@ -1,0 +1,211 @@
+import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
+import type { Editor } from './engine'
+import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, translate, worldMatrix } from './geometry'
+import type { AlignCommand } from './align-engine'
+
+/** Resolve the nearest enclosing frame or section ancestor of `id`, if any. */
+export function enclosingFrameId(
+  doc: DesignDocument,
+  id: string,
+  parents: ReadonlyMap<string, string> = allParents(doc),
+): string | undefined {
+  let cur = parents.get(id)
+  while (cur && doc.nodes[cur]) {
+    const node = doc.nodes[cur]
+    if (node.kind === 'frame' || node.kind === 'section') return cur
+    cur = parents.get(cur)
+  }
+  return undefined
+}
+
+/** True when `ids` spans >= 2 distinct parent frames/sections (Figma Multi-edit mode). */
+export function isMultiFrameSelection(
+  doc: DesignDocument,
+  ids: readonly string[],
+  parents: ReadonlyMap<string, string> = allParents(doc),
+): boolean {
+  if (ids.length < 2) return false
+  const selected = new Set(ids)
+  const frames = new Set<string>()
+  for (const id of ids) {
+    const node = doc.nodes[id]
+    if (!node) continue
+    // Ignore nodes whose ancestor is also selected.
+    let p = parents.get(id)
+    let ancestorSelected = false
+    while (p && doc.nodes[p]) {
+      if (selected.has(p)) {
+        ancestorSelected = true
+        break
+      }
+      p = parents.get(p)
+    }
+    if (ancestorSelected) continue
+    const frameId = enclosingFrameId(doc, id, parents)
+    if (!frameId) return false
+    frames.add(frameId)
+  }
+  return frames.size >= 2
+}
+
+/** Distinct target frame/section ids for simultaneous multi-frame paste. */
+export function multiFramePasteTargets(
+  doc: DesignDocument,
+  selection: readonly string[],
+  parents: ReadonlyMap<string, string> = allParents(doc),
+): string[] {
+  if (selection.length < 2) return []
+  const targets: string[] = []
+  const seen = new Set<string>()
+  for (const id of selection) {
+    const node = doc.nodes[id]
+    if (!node || node.locked || node.instanceOrigin) continue
+    const targetId =
+      node.kind === 'frame' || node.kind === 'section'
+        ? id
+        : enclosingFrameId(doc, id, parents)
+    if (!targetId || seen.has(targetId)) continue
+    const targetNode = doc.nodes[targetId]
+    if (!targetNode || targetNode.locked || targetNode.instanceOrigin) continue
+    seen.add(targetId)
+    targets.push(targetId)
+  }
+  return targets.length >= 2 ? targets : []
+}
+
+/** Per-frame local alignment patches: aligns each selected node against its own parent frame bounds. */
+export function multiFrameAlignPatches(
+  doc: DesignDocument,
+  page: string,
+  ids: readonly string[],
+  command: AlignCommand,
+): Record<string, { transform: Matrix }> | null {
+  const parents = allParents(doc)
+  if (!isMultiFrameSelection(doc, ids, parents)) return null
+  const entries = scene(doc, page)
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  const selected = new Set(ids)
+  const patches: Record<string, { transform: Matrix }> = {}
+  let changed = false
+
+  for (const id of ids) {
+    const entry = byId.get(id)
+    const node = doc.nodes[id]
+    if (!entry || !node || entry.locked || node.instanceOrigin) continue
+    if (entry.ancestors.some((ancestor) => selected.has(ancestor))) continue
+    const parentId = parents.get(id)
+    const parent = parentId ? doc.nodes[parentId] : undefined
+    if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute) continue
+    const frameId = enclosingFrameId(doc, id, parents)
+    const frameEntry = frameId ? byId.get(frameId) : undefined
+    if (!frameEntry) continue
+
+    const rect: Bounds = entry.bounds
+    const container: Bounds = frameEntry.bounds
+    let dx = 0
+    let dy = 0
+    switch (command) {
+      case 'align-left': dx = container.x - rect.x; break
+      case 'align-hcenter': dx = container.x + (container.width - rect.width) / 2 - rect.x; break
+      case 'align-right': dx = container.x + container.width - (rect.x + rect.width); break
+      case 'align-top': dy = container.y - rect.y; break
+      case 'align-vcenter': dy = container.y + (container.height - rect.height) / 2 - rect.y; break
+      case 'align-bottom': dy = container.y + container.height - (rect.y + rect.height); break
+    }
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) continue
+    const parentWorld = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : ([1, 0, 0, 1, 0, 0] as Matrix)
+    const nextWorld = multiply(translate(dx, dy), worldMatrix(doc, id, parents))
+    patches[id] = { transform: multiply(inverse(parentWorld), nextWorld) }
+    changed = true
+  }
+
+  return changed ? patches : null
+}
+
+export type LocalTransformMode =
+  | 'flip-horizontal'
+  | 'flip-vertical'
+  | 'rotate-180'
+  | 'rotate-90-left'
+  | 'rotate-90-right'
+
+/** Transform each selected node around its own individual center (Figma Multi-edit). */
+export function multiFrameLocalTransform(
+  editor: Editor,
+  ids: readonly string[],
+  mode: LocalTransformMode,
+): boolean {
+  const doc = editor.state.doc
+  const parents = allParents(doc)
+  const label =
+    mode === 'flip-horizontal'
+      ? '水平翻转'
+      : mode === 'flip-vertical'
+        ? '垂直翻转'
+        : mode === 'rotate-180'
+          ? '旋转 180°'
+          : mode === 'rotate-90-right'
+            ? '向右旋转 90°'
+            : '向左旋转 90°'
+
+  const patches: Record<string, Matrix> = {}
+  for (const id of ids) {
+    const node = doc.nodes[id]
+    if (!node || node.locked || node.instanceOrigin) continue
+    const wm = worldMatrix(doc, id, parents)
+    const worldBox = bounds(
+      boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((p) => apply(wm, p)),
+    )
+    const cx = worldBox.x + worldBox.width / 2
+    const cy = worldBox.y + worldBox.height / 2
+    let worldOp: Matrix
+    if (mode === 'flip-horizontal') {
+      worldOp = [-1, 0, 0, 1, 2 * cx, 0]
+    } else if (mode === 'flip-vertical') {
+      worldOp = [1, 0, 0, -1, 0, 2 * cy]
+    } else {
+      const rot: Matrix =
+        mode === 'rotate-180'
+          ? [-1, 0, 0, -1, 0, 0]
+          : mode === 'rotate-90-right'
+            ? [0, 1, -1, 0, 0, 0]
+            : [0, -1, 1, 0, 0, 0]
+      worldOp = around({ x: cx, y: cy }, rot)
+    }
+    const parentId = parents.get(id)
+    const parentWorld = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : ([1, 0, 0, 1, 0, 0] as Matrix)
+    const nextWorld = multiply(worldOp, wm)
+    patches[id] = multiply(inverse(parentWorld), nextWorld)
+  }
+
+  const targetIds = Object.keys(patches)
+  if (!targetIds.length) return false
+  editor.change(label, (draft) => {
+    for (const id of targetIds) {
+      if (draft.nodes[id]) draft.nodes[id].transform = patches[id]
+    }
+  })
+  return true
+}
+
+/** Edit text content of all selected text nodes simultaneously in one atomic undo step. */
+export function applyMultiEditText(editor: Editor, ids: readonly string[], nextText: string): boolean {
+  const doc = editor.state.doc
+  const targets = ids.filter((id) => {
+    const n = doc.nodes[id]
+    return !!n && n.kind === 'text' && !n.locked
+  })
+  if (!targets.length) return false
+  editor.change('批量编辑文字', (draft) => {
+    for (const id of targets) {
+      const node: DesignNode | undefined = draft.nodes[id]
+      if (!node || node.kind !== 'text') continue
+      node.text = nextText
+      // Clear stale run boundaries that could exceed the new grapheme length.
+      if (node.textRuns?.length) {
+        delete node.textRuns
+      }
+    }
+  })
+  return true
+}

@@ -121,6 +121,14 @@ export type SketchFade = {
   ellipse: number
   stops: { position: number; alpha: number }[]
 }
+export type VideoPlaybackSettings = {
+  autoplay?: boolean
+  loop?: boolean
+  muted?: boolean
+  trimStart?: number
+  trimEnd?: number
+  posterTime?: number
+}
 export type Paint = {
   colorInterpolation?: 'rgb' | 'oklab' | 'oklch'
   id: string
@@ -134,6 +142,8 @@ export type Paint = {
   image?: string
   /** The original local video. The image is the authored, deterministic poster. */
   video?: string
+  /** Authored video playback settings (autoplay, loop, muted, trim, poster time). */
+  videoSettings?: VideoPlaybackSettings
   fit: 'cover' | 'contain' | 'stretch'
   blend: Blend
   /** Image adjustments (schema 13, image paints only); absent = identity. */
@@ -483,7 +493,7 @@ export type EllipseArc = { startAngle: number; sweepAngle: number; innerRadius: 
 export type CurveCommand = {move:[number,number]}|{line:[number,number]}|{quad:[number,number,number,number]}|{cubic:[number,number,number,number,number,number]}|'close'
 export type VectorCornerSource = { network: Network; radii: number[]; smoothing: number; scale: [number, number] }
 export type VectorGeometry = {fillRule:'evenodd'|'nonzero';fill:CurveCommand[];stroke?:CurveCommand[];cornerSource?:VectorCornerSource}
-export type ExportSetting = { id: string; format: 'png' | 'svg' | 'jpeg' | 'jpg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic' | 'eps'; scale: number; suffix: string; includeBoundingBox?: boolean }
+export type ExportSetting = { id: string; format: 'png' | 'svg' | 'jpeg' | 'jpg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic' | 'eps'; scale: number; suffix: string; includeBoundingBox?: boolean }
 
 export function defaultLayerExportSetting(): ExportSetting {
   return { id: uid(), format: 'png', scale: 1, suffix: '' }
@@ -618,6 +628,12 @@ export type TextStyle = {
   variations?: { tag: string; value: number }[]
   /** Vertical CJK writing (upright CJK, rotated Latin runs). */
   writingMode?: 'horizontal' | 'vertical'
+  /** Vertical text trim (`standard` | `cap-height`). */
+  leadingTrim?: 'standard' | 'cap-height'
+  /** Hang opening/closing punctuation outside the text box edge. */
+  hangingPunctuation?: boolean
+  /** Hang list markers (bullets/numbers) outside the text box edge. */
+  hangingList?: boolean
 }
 export type TextListStyle = 'bullet' | 'ordered'
 export type TextParagraph = { align: 'start'|'center'|'end'|'justify'; minimumLineHeight: number; maximumLineHeight: number; spacing: number; indent: number; list?: TextListStyle | 'none'; listLevel?: number }
@@ -695,6 +711,7 @@ export type ComponentInstance = {
 }
 export type Page = { id: string; name: string; children: string[]; background: string; guides?:RulerGuide[] }
 export type AnnotationCategory = { id: string; label: string; color: string }
+export type ReviewCategory = 'general' | 'development' | 'interaction' | 'accessibility' | 'content'
 export type LocalReview = {
   id: string
   pageId: string
@@ -703,8 +720,9 @@ export type LocalReview = {
   kind: 'comment' | 'annotation'
   resolved: boolean
   messages: { id: string; author: string; text: string; createdAt: number }[]
-  category?: AnnotationCategory
+  category?: AnnotationCategory | ReviewCategory
   properties?: string[]
+  pinnedProperties?: string[]
 }
 export type DesignDocument = {
   fdCompatibility?: FdCompatibility | null
@@ -1148,10 +1166,17 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if(!r||typeof r.id!=='string'||!r.id||r.id.length>128||ids.has(r.id)||!r.position||![r.position.x,r.position.y].every(v=>Number.isFinite(v)&&Math.abs(v)<=1e7)||!d.pages.some(p=>p.id===r.pageId)||(r.nodeId!==undefined&&!d.nodes[r.nodeId])||!['comment','annotation'].includes(r.kind)||typeof r.resolved!=='boolean'||!Array.isArray(r.messages)||!r.messages.length||r.messages.length>1000)throw new Error('本地评论无效')
       if(r.category!==undefined){
         const c=r.category
-        if(!c||typeof c.id!=='string'||!c.id||c.id.length>128||typeof c.label!=='string'||!c.label.trim()||c.label.length>200||typeof c.color!=='string'||!c.color.trim()||c.color.length>64)throw new Error('标注分类无效')
+        if(typeof c==='string'){
+          if(!['general','development','interaction','accessibility','content'].includes(c))throw new Error('标注分类无效')
+        }else{
+          if(!c||typeof c.id!=='string'||!c.id||c.id.length>128||typeof c.label!=='string'||!c.label.trim()||c.label.length>200||typeof c.color!=='string'||!c.color.trim()||c.color.length>64)throw new Error('标注分类无效')
+        }
       }
       if(r.properties!==undefined){
         if(!Array.isArray(r.properties)||r.properties.length>64||r.properties.some(p=>typeof p!=='string'||!p.trim()||p.length>128))throw new Error('标注属性无效')
+      }
+      if(r.pinnedProperties!==undefined){
+        if(!Array.isArray(r.pinnedProperties)||r.pinnedProperties.length>16||r.pinnedProperties.some(prop=>typeof prop!=='string'||!prop||prop.length>64))throw new Error('本地评论无效')
       }
       ids.add(r.id)
       for(const m of r.messages){if(!m||typeof m.id!=='string'||!m.id||m.id.length>128||ids.has(m.id)||typeof m.author!=='string'||!m.author||m.author.length>200||typeof m.text!=='string'||!m.text.trim()||m.text.length>10000||!Number.isSafeInteger(m.createdAt)||m.createdAt<0)throw new Error('本地评论消息无效');ids.add(m.id)}
@@ -1329,7 +1354,15 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     p.stops.every((s) => finite(s.offset, 0, 1) && color.test(s.color)) &&
     (!p.image || !!sourceBitmap(p.image) || validEmbeddedRaster(p.image)) &&
     (p.video === undefined || (d.schemaVersion >= 34 && p.kind === 'image' && typeof p.image === 'string' && p.image.startsWith('data:image/png;base64,') &&
-      p.image.length <= 12 * 1024 * 1024 && isLocalVideoData(p.video)))
+      p.image.length <= 12 * 1024 * 1024 && isLocalVideoData(p.video))) &&
+    (p.videoSettings === undefined || (p.video !== undefined && isObject(p.videoSettings) &&
+      (p.videoSettings.autoplay === undefined || typeof p.videoSettings.autoplay === 'boolean') &&
+      (p.videoSettings.loop === undefined || typeof p.videoSettings.loop === 'boolean') &&
+      (p.videoSettings.muted === undefined || typeof p.videoSettings.muted === 'boolean') &&
+      (p.videoSettings.trimStart === undefined || finite(p.videoSettings.trimStart, 0, 86400)) &&
+      (p.videoSettings.trimEnd === undefined || finite(p.videoSettings.trimEnd, 0, 86400)) &&
+      (p.videoSettings.trimStart === undefined || p.videoSettings.trimEnd === undefined || p.videoSettings.trimEnd >= p.videoSettings.trimStart) &&
+      (p.videoSettings.posterTime === undefined || finite(p.videoSettings.posterTime, 0, 86400))))
   const paints = (list: Paint[]) => Array.isArray(list) && list.length <= 16 && list.every(validPaint)
   const defaultStyle = defaultTextStyle()
   let segmenter: Intl.Segmenter | undefined
@@ -1353,6 +1386,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !['start', 'center', 'end', 'justify'].includes(style.align) ||
         !['top','center','bottom'].includes(style.verticalAlign ?? 'top') ||
         !['auto', 'ltr', 'rtl'].includes(style.direction) ||
+        (style.leadingTrim !== undefined && style.leadingTrim !== 'standard' && style.leadingTrim !== 'cap-height') ||
+        (style.hangingPunctuation !== undefined && typeof style.hangingPunctuation !== 'boolean') ||
+        (style.hangingList !== undefined && typeof style.hangingList !== 'boolean') ||
         !validTextList(style.list, style.listLevel) ||
         (style.listSpacing !== undefined && !finite(style.listSpacing, 0, 10000)) ||
         !Array.isArray(style.fallbacks) ||
@@ -1514,7 +1550,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings
       if (!Array.isArray(settings) || settings.length > 16 || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
-        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || new TextEncoder().encode(s.id).length > 128 || !['png','svg','jpeg','jpg','webp','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
+        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || new TextEncoder().encode(s.id).length > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
         !finite(s.scale,0,128) || typeof s.suffix !== 'string' || !wellFormed(s.suffix) || s.suffix.length>80 || exportSuffixHasForbiddenCharacters(s.suffix) ||
         (s.includeBoundingBox !== undefined && typeof s.includeBoundingBox !== 'boolean'))) throw new Error('图层导出设置无效')
       if(settings.length && d.schemaVersion<8) throw new Error('图层导出设置需要设计文件版本 8')

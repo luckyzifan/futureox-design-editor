@@ -93,6 +93,7 @@ import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants
 import { sketchDefaultStyle } from './sketch-default-style'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
 import { changeSketchContainerType, convertPageGroupsToFrames } from './sketch-container-commands'
+import { isMultiFrameSelection, multiFrameLocalTransform } from './multi-edit'
 import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send'
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
@@ -1928,6 +1929,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       case 'flip-horizontal':
       case 'flip-vertical': {
+        const top = editor.topSelection()
+        if (isMultiFrameSelection(editor.state.doc, top) && !lockedSelectionIds(editor).length) {
+          multiFrameLocalTransform(editor, top, command)
+          break
+        }
         const box = editor.selectionBounds()
         if (!box || editor.selectionSplitsLocked() || editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
         const horizontal = command === 'flip-horizontal'
@@ -1937,6 +1943,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'rotate-180':
       case 'rotate-90-left':
       case 'rotate-90-right': {
+        const top = editor.topSelection()
+        if (lockedSelectionIds(editor).length) break
+        if (isMultiFrameSelection(editor.state.doc, top)) {
+          multiFrameLocalTransform(editor, top, command)
+          break
+        }
         const box = editor.selectionBounds()
         if (!box || lockedSelectionIds(editor).length || editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
         // A custom rotation origin owns every rotation of the current selection.

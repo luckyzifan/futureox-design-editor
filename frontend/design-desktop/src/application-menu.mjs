@@ -147,6 +147,15 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
       { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => sendCommand('zoomIn') },
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoomOut') },
       { type: 'separator' },
+      {
+        label: 'Interface Scale',
+        submenu: [
+          { label: 'Make Bigger', click: () => sendCommand('interface-scale-in') },
+          { label: 'Make Smaller', click: () => sendCommand('interface-scale-out') },
+          { label: 'Reset to Default', click: () => sendCommand('interface-scale-reset') },
+        ],
+      },
+      { type: 'separator' },
       { role: 'togglefullscreen' },
     ],
   }
@@ -651,6 +660,9 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
       submenu: [
         { label: 'Minimize', role: 'minimize' },
         { label: 'Zoom', role: 'zoom' },
+        { type: 'separator' },
+        { label: 'Move Tab to New Window', click: () => sendCommand('detach-tab-window') },
+        { label: 'Merge All Windows', click: () => sendCommand('merge-all-windows') },
         { type: 'separator' },
         { label: 'Bring All to Front', role: 'front' },
       ],

@@ -796,12 +796,13 @@ pub(crate) fn apply_fig_text_lists(
         }
     }
     match bool_of(change, "hangingList") {
-        Some(true) => push_note(
-            notes,
-            "hangingList is not applied; list markers indent the text",
-        ),
+        Some(true) => {
+            style.hanging_list = true;
+        }
         Some(false) | None if change.get("hangingList").is_none() => {}
-        Some(false) => {}
+        Some(false) => {
+            style.hanging_list = false;
+        }
         None => push_note(notes, "hangingList is not a boolean and was not applied"),
     }
 }

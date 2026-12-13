@@ -28,6 +28,41 @@ pub use crate::text_model::{
 };
 use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
 
+/// Parse OpenType `fvar` axes and named instances from a TTF/OTF font buffer.
+pub fn font_variation_axes(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("Font file exceeds 32 MiB limit".into());
+    }
+    let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| format!("Invalid font: {e}"))?;
+    let Some(fvar) = face.tables().fvar else {
+        return Ok(serde_json::json!({ "axes": [], "instances": [] }));
+    };
+    let name_for = |name_id: u16| -> Option<String> {
+        face.names()
+            .into_iter()
+            .find(|n| n.name_id == name_id && n.is_unicode())
+            .and_then(|n| n.to_string())
+    };
+    let axes: Vec<serde_json::Value> = fvar
+        .axes
+        .into_iter()
+        .take(32)
+        .map(|axis| {
+            let tag = axis.tag.to_string();
+            let name = name_for(axis.name_id).unwrap_or_else(|| tag.clone());
+            serde_json::json!({
+                "tag": tag,
+                "name": name,
+                "min": axis.min_value,
+                "default": axis.def_value,
+                "max": axis.max_value,
+                "hidden": axis.hidden,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "axes": axes }))
+}
+
 /// Inspect only the selected file. Browser/local file imports use these face
 /// indices instead of assuming a collection's first face matches its name.
 pub fn faces_json(bytes: &[u8]) -> Result<String, String> {
@@ -1328,6 +1363,7 @@ fn materialize_text_spans(
                     stops: vec![],
                     image: None,
                     video: None,
+                    video_settings: None,
                     fit: "cover".into(),
                     blend: "normal".into(),
                     adjust: None,

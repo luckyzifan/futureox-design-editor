@@ -54,6 +54,7 @@ import { dispatchEditorCommand } from './editor-commands'
 import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
+import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
 
 /** Figma keeps one shared font family field and missing-font notice when every
  * selected text layer still points at the same face. Applying from the picker
@@ -279,6 +280,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const position = <div className="geometry-position">{metricField('x', 'X')}{metricField('y', 'Y')}</div>
   const dimensions = <div className="geometry-dimensions geometry-multiple-dimensions">{metricField('width', 'W')}{metricField('height', 'H')}{proportion}</div>
   const textNodes = nodes.filter(node => node.kind === 'text'), textIds = textNodes.map(node => node.id)
+  const multiFrame = isMultiFrameSelection(editor.state.doc, ids, parents)
+  const sharedTextValue = textNodes.length >= 2 ? commonValue(textNodes.map(n => n.text)) : undefined
+  const [multiTextDraft, setMultiTextDraft] = useState(sharedTextValue ?? '')
+  useEffect(() => {
+    setMultiTextDraft(sharedTextValue ?? '')
+  }, [sharedTextValue, textIds.join(',')])
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
@@ -386,6 +393,11 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </> : <>
         <div className="property-selection-title">
           <h2>{locale === 'en' ? `${nodes.length} selected` : `已选中 ${nodes.length} 个图层`}</h2>
+          {multiFrame && (
+            <span className="multi-edit-badge" data-testid="multi-edit-frames-badge">
+              {locale === 'en' ? 'Multi-edit' : '跨画框同步编辑'}
+            </span>
+          )}
         </div>
         <div className="property-context-actions">
           <DesignStatusToggle editor={editor} nodes={nodes} />
@@ -514,6 +526,23 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}</h3>
         <SharedTextFontControl editor={editor} nodes={textNodes} />
+        {textNodes.length >= 2 && (
+          <label className="multi-edit-text-field">
+            <span>{locale === 'en' ? 'Multi-edit text' : '同步编辑文字'}</span>
+            <textarea
+              data-testid="multi-edit-text-input"
+              aria-label={locale === 'en' ? 'Multi-edit text' : '同步编辑文字'}
+              rows={2}
+              placeholder={sharedTextValue === undefined ? tr('混合') : ''}
+              value={multiTextDraft}
+              onChange={(event) => {
+                const nextVal = event.currentTarget.value
+                setMultiTextDraft(nextVal)
+                applyMultiEditText(editor, textIds, nextVal)
+              }}
+            />
+          </label>
+        )}
         <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
           value={commonValue(textNodes.map(n => n.fontSize * readUnits(n.id).style))}
           onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>

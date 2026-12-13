@@ -296,6 +296,7 @@ fn style(layer: &Layer, scene: &mut GpuScene) -> Result<(Vec<GpuPaint>, f64)> {
                 stops,
                 image: None,
                 video: None,
+                video_settings: None,
                 fit: "cover".into(),
                 blend: "normal".into(),
                 adjust: None,

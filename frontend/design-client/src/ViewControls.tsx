@@ -290,14 +290,14 @@ export function ViewControls({
               onChange={event => interfacePreference.set({ sketchComments: event.target.checked })}/>{label('显示评论', 'Show Comments')}</label>
             <label><input type="checkbox" checked={preferences.sketchResolved}
               onChange={event => interfacePreference.set({ sketchResolved: event.target.checked })}/>{label('包含已解决评论', 'Include Resolved')}</label>
-            <label><input type="checkbox" checked={!!s.showOverview}
-              onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{shortcutLabel('toggle-overview', shortcut) && <kbd>{shortcutLabel('toggle-overview', shortcut)}</kbd>}</label>
             <button type="button"
               onClick={() => {
                 closeMenu(true)
                 void dispatchEditorCommand(editor, 'sketch-layout-settings')
               }}>{label('布局设置…', 'Layout settings…')}{shortcutLabel('sketch-layout-settings', shortcut) && <kbd>{shortcutLabel('sketch-layout-settings', shortcut)}</kbd>}</button>
           </>}
+          <label><input type="checkbox" data-testid="view-toggle-minimap" checked={!!s.showOverview}
+            onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ M</kbd>}</label>
           <label><input type="checkbox" aria-label={text.wheelZoom} checked={s.scrollWheelZoom}
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
           <small>{text.viewNavigationHelp}</small>
@@ -400,7 +400,7 @@ export function ViewControls({
               {label('重设标尺原点', 'Reset ruler origin')}
             </button>
           )}
-          {!sketch && outlineAvailable && <details className="view-outline-options">
+          {outlineAvailable && <details className="view-outline-options" data-testid="view-outline-options">
             <summary>{label('轮廓', 'Outlines')}</summary>
             <label><input type="checkbox" checked={!!s.outlines} disabled={editor.interactionActive}
               onChange={e => editor.set({ outlines: e.target.checked })} />

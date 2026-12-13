@@ -18,6 +18,9 @@ const LOGIC_ACTION_LABELS: Readonly<Record<string, readonly [zh: string, en: str
   'set-variable': ['设置变量', 'Set variable'],
   navigate: ['跳转到', 'Navigate to'],
   overlay: ['打开浮层', 'Open overlay'],
+  'swap-overlay': ['替换浮层', 'Swap overlay'],
+  'change-to': ['切换组件变体', 'Change to'],
+  'open-link': ['打开链接', 'Open link'],
   back: ['返回', 'Back'],
   'close-overlay': ['关闭浮层', 'Close overlay'],
   'scroll-to': ['滚动到', 'Scroll to'],
@@ -75,8 +78,10 @@ function logicTargetsForAction(
   for (const id of pageNodeIds) {
     const n = doc.nodes[id]
     if (!n || n.instanceOrigin) continue
-    if (kind === 'navigate' || kind === 'overlay') {
-      if (n.kind !== 'frame') continue
+    if (kind === 'navigate' || kind === 'overlay' || kind === 'swap-overlay') {
+      if (n.kind !== 'frame' && (kind !== 'navigate' || n.kind !== 'section')) continue
+    } else if (kind === 'change-to') {
+      if (!n.component) continue
     }
     seen.add(n.id)
     nodes.push(n)
@@ -137,22 +142,24 @@ function Actions({actions,onChange,doc,pageNodeIds,depth=0}:{actions:PrototypeAc
   const variables = logicVariables(doc)
   if(depth>16)return <span role="alert">{tr('分支深度超过限制')}</span>
   return <div>{actions.map((a,i)=>{
-    const targets = ['navigate','overlay','scroll-to'].includes(a.kind)
+    const targets = ['navigate','overlay','swap-overlay','change-to','scroll-to'].includes(a.kind)
       ? logicTargetsForAction(doc, pageNodeIds, a.kind, a.target)
       : []
     return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><select aria-label={tr('逻辑动作类型')} value={a.kind} onChange={e=>{
       const nextKind = e.target.value as PrototypeAction['kind']
       if (nextKind === 'if') update(i, {kind:'if',expression:literal(),thenActions:[],elseActions:[]})
       else if (nextKind === 'set-variable') update(i, {kind:'set-variable',target:variables[0]?.[0],expression:literalFor(variables[0]?.[1].kind)})
+      else if (nextKind === 'open-link') update(i, {kind:'open-link',url:'https://example.com',openInNewTab:true})
       else if (nextKind === 'back' || nextKind === 'close-overlay') update(i, {kind:nextKind})
       else {
         const nextTargets = logicTargetsForAction(doc, pageNodeIds, nextKind)
         update(i, {kind:nextKind,target:nextTargets[0]?.id})
       }
-    }}>{(['if','set-variable','navigate','overlay','back','close-overlay','scroll-to'] as const).map(k=><option key={k} value={k}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</select>
+    }}>{(['if','set-variable','navigate','overlay','swap-overlay','change-to','open-link','back','close-overlay','scroll-to'] as const).map(k=><option key={k} value={k}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</select>
     {a.kind==='if'&&<><Expression doc={doc} value={a.expression!} onChange={expression=>update(i,{...a,expression})}/><h5>{tr('如果成立')}</h5><Actions doc={doc} pageNodeIds={pageNodeIds} depth={depth+1} actions={a.thenActions||[]} onChange={thenActions=>update(i,{...a,thenActions})}/><h5>{tr('否则')}</h5><Actions doc={doc} pageNodeIds={pageNodeIds} depth={depth+1} actions={a.elseActions||[]} onChange={elseActions=>update(i,{...a,elseActions})}/></>}
     {a.kind==='set-variable'&&<><select aria-label={tr('赋值变量')} value={a.target||''} onChange={e=>{const v=doc.designSystem?.variables[e.target.value];update(i,{...a,target:e.target.value,value:undefined,expression:literalFor(v?.kind)})}}>{variables.map(([id,v])=><option key={id} value={id}>{v.name}</option>)}</select><Expression doc={doc} value={a.expression||{kind:'literal',value:a.value??0}} onChange={expression=>update(i,{...a,value:undefined,expression})}/></>}
-    {['navigate','overlay','scroll-to'].includes(a.kind)&&<select aria-label={tr('逻辑目标')} value={a.target||''} onChange={e=>update(i,{...a,target:e.target.value})}>{targets.map(n=><option key={n.id} value={n.id}>{n.name}</option>)}</select>}
+    {a.kind==='open-link'&&<input aria-label={tr('外部链接地址')} value={a.url||''} onChange={e=>update(i,{...a,url:e.target.value})}/>}
+    {['navigate','overlay','swap-overlay','change-to','scroll-to'].includes(a.kind)&&<select aria-label={tr('逻辑目标')} value={a.target||''} onChange={e=>update(i,{...a,target:e.target.value})}>{targets.map(n=><option key={n.id} value={n.id}>{n.name}</option>)}</select>}
     <button type="button" onClick={()=>onChange(actions.filter((_,j)=>i!==j))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i===0} onClick={()=>{const next=[...actions];[next[i-1],next[i]]=[next[i],next[i-1]];onChange(next)}}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length>=32||depth>=16} onClick={()=>onChange([...actions,{kind:'if',expression:literal(),thenActions:[],elseActions:[]}])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length>=32} onClick={()=>onChange([...actions,{kind:'back'}])}>{tr('添加顺序动作')}</button></div>
 }

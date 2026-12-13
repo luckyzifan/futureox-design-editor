@@ -19,6 +19,42 @@ pub struct AnnotationCategory {
     pub color: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReviewCategory {
+    Object(AnnotationCategory),
+    Id(String),
+}
+
+impl ReviewCategory {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Object(cat) => &cat.id,
+            Self::Id(id) => id,
+        }
+    }
+
+    pub fn to_annotation_category(&self) -> AnnotationCategory {
+        match self {
+            Self::Object(cat) => cat.clone(),
+            Self::Id(id) => {
+                let (label, color) = match id.as_str() {
+                    "development" => ("Development", "#0d99ff"),
+                    "interaction" => ("Interaction", "#9747ff"),
+                    "accessibility" => ("Accessibility", "#14ae5c"),
+                    "content" => ("Content", "#f24822"),
+                    _ => ("General", "#667085"),
+                };
+                AnnotationCategory {
+                    id: id.clone(),
+                    label: label.into(),
+                    color: color.into(),
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Review {
@@ -31,9 +67,11 @@ pub struct Review {
     pub resolved: bool,
     pub messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category: Option<AnnotationCategory>,
+    pub category: Option<ReviewCategory>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_properties: Vec<String>,
 }
 
 pub fn valid_category(cat: &AnnotationCategory) -> bool {
@@ -43,6 +81,16 @@ pub fn valid_category(cat: &AnnotationCategory) -> bool {
         && cat.label.encode_utf16().count() <= 200
         && !cat.color.trim().is_empty()
         && cat.color.len() <= 64
+}
+
+pub fn valid_review_category(cat: &ReviewCategory) -> bool {
+    match cat {
+        ReviewCategory::Object(obj) => valid_category(obj),
+        ReviewCategory::Id(id) => matches!(
+            id.as_str(),
+            "development" | "interaction" | "accessibility" | "content" | "general"
+        ),
+    }
 }
 
 pub fn validate_categories(categories: &[AnnotationCategory]) -> Result<(), String> {

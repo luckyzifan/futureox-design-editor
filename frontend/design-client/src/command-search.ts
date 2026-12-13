@@ -67,6 +67,14 @@ import {
   selectionAiReason,
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
+import type { DeclaredPlugin } from './plugins/catalog'
+
+export const OPEN_PANEL_EVENT = 'futureox-open-panel'
+export type CommandPanelTarget = 'variables' | 'history' | 'export' | 'dev-mode' | 'toggle-ui'
+export function requestOpenPanel(panel: CommandPanelTarget) {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new window.CustomEvent(OPEN_PANEL_EVENT, { detail: { panel } }))
+}
 
 /** Presentation only. Running a row always goes through the existing command routes. */
 export const commandSearchText = {
@@ -98,6 +106,11 @@ export type CommandSearchAction =
   | { kind: 'place-template'; templateId: string }
   | { kind: 'align'; axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' }
   | { kind: 'geometry'; operation: 'union' | 'subtract' | 'intersect' | 'exclude' | 'divide' }
+  | { kind: 'run-plugin'; grant: string; name: string }
+  | { kind: 'go-to-page'; pageId: string }
+  | { kind: 'open-panel'; panel: CommandPanelTarget }
+  | { kind: 'combine-variants' }
+  | { kind: 'reset-instance' }
   | { kind: 'effect'; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective' }
   | { kind: 'paint'; target: 'fill' | 'stroke'; op: 'add' | 'clear' }
   | { kind: 'open-plugins'; grant?: string }
@@ -117,6 +130,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
   edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
   variables: ['变量', 'Variables'], templates: ['模板', 'Templates'],
+  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'],
   ai: ['AI 助手', 'AI assistant'],
 }
 
@@ -156,8 +170,8 @@ const catalog: readonly Spec[] = [
   { command: 'duplicate-without-interactions', layout: 'sketch', zh: '复制但不含交互', en: 'Duplicate Without Interactions', group: 'clipboard', aliases: ['duplicate without interactions', '不含交互'] },
   { command: 'make-grid', layout: 'sketch', zh: '制作网格', en: 'Make Grid', group: 'arrange' },
   { command: 'edit-selection', layout: 'sketch', zh: '进入编辑', en: 'Edit selection', group: 'structure' },
-  { command: 'close-path', layout: 'sketch', zh: '闭合路径', en: 'Close Path', group: 'path' },
-  { command: 'join-paths', layout: 'sketch', zh: '连接路径', en: 'Join', group: 'path', aliases: ['join paths'] },
+  { command: 'close-path', zh: '闭合路径', en: 'Close Path', group: 'path' },
+  { command: 'join-paths', zh: '连接路径', en: 'Join', group: 'path', aliases: ['join paths'] },
   { command: 'reverse-order', layout: 'sketch', zh: '倒序', en: 'Reverse Order', group: 'path', aliases: ['reverse path', '反转路径'] },
   { command: 'rotate-copies', layout: 'sketch', zh: '旋转副本', en: 'Rotate Copies', group: 'path', aliases: ['rotate copies', '旋转复制'] },
   { command: 'fill-rule-evenodd', zh: '填充规则：奇偶', en: 'Fill Rule: Even-Odd', group: 'path', aliases: ['evenodd', 'even-odd', '奇偶', '填充规则', 'fill rule', 'winding rule'] },
@@ -199,7 +213,7 @@ const catalog: readonly Spec[] = [
   { command: 'select-containing-symbol', layout: 'sketch', zh: '选择包含的组件', en: 'Select Containing Component', group: 'selection' },
   { command: 'fit-pixel-bounds', layout: 'sketch', zh: '使边界贴合像素', en: 'Fit to pixel bounds', group: 'transform' },
   { command: 'round-to-pixel', layout: 'sketch', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
-  { command: 'swap-fills-and-strokes', layout: 'sketch', zh: '交换填充和描边', en: 'Swap Fills and Borders', group: 'style', aliases: ['swap fills and borders', '⇧X'] },
+  { command: 'swap-fills-and-strokes', zh: '交换填充和描边', en: 'Swap fill and stroke', group: 'style', aliases: ['Swap Fills and Borders', 'swap fills and borders', '交换填充和边框', '⇧X'] },
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
   { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
   { command: 'paste-properties', zh: '粘贴属性', en: 'Paste properties', group: 'clipboard', aliases: ['paste style', '粘贴样式'] },
@@ -272,7 +286,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-move-up', layout: 'sketch', zh: '移至父级', en: 'Move to Parent', group: 'order', aliases: ['move up', '上移', '上移一级', 'move to parent'] },
   { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至画布', en: 'Move to Canvas', group: 'order', aliases: ['move to top', '移至顶部', 'move to canvas'] },
   { command: 'group', zh: '编组', en: 'Group selection', group: 'structure', aliases: ['group'] },
-  { command: 'fit-frame-content', layout: 'sketch', zh: '调整尺寸以适应内容', en: 'Size to Fit', group: 'structure' },
+  { command: 'fit-frame-content', zh: '调整尺寸以适应内容', en: 'Resize to fit', group: 'structure', aliases: ['Size to Fit', '适应内容'] },
   { command: 'section-selection', layout: 'sketch', zh: '编组为分区', en: 'Group as Section', group: 'structure' },
   { command: 'sketch-container-section', layout: 'sketch', zh: '转换为分区', en: 'Change to Section', group: 'structure' },
   { command: 'frame-selection', zh: '创建选区画板', en: 'Frame selection', group: 'structure' },
@@ -284,6 +298,7 @@ const catalog: readonly Spec[] = [
   { command: 'auto-layout', zh: '添加自动布局', en: 'Add auto layout', group: 'layout' },
   { command: 'remove-auto-layout', zh: '移除自动布局', en: 'Remove auto layout', group: 'layout' },
   { command: 'create-component', zh: '创建组件', en: 'Create component', group: 'component' },
+  { command: 'go-to-main-component', zh: '前往主组件', en: 'Go to main component', group: 'component', aliases: ['main component', '主组件'] },
   { command: 'sketch-detach-all-contents', layout:'sketch', zh: '分离全部内容', en: 'Detach All Contents', group: 'component' },
   { command: 'detach-instance', zh: '分离实例', en: 'Detach instance', group: 'component' },
   { command: 'check-designs', layout: 'figma', zh: '检查设计', en: 'Check designs', group: 'component', aliases: ['设计系统检查', 'design system lint'] },
@@ -311,9 +326,10 @@ const catalog: readonly Spec[] = [
   // Sketch 2026 Text menu rows. The command bar shows the Sketch chord badges
   // through the same shortcut bindings as the canvas (#2203).
   { command: 'text-change-typeface', layout: 'sketch', zh: '更改字体…', en: 'Change Typeface…', group: 'text', aliases: ['typeface', 'font', '字体'] },
-  { command: 'text-bold', layout: 'sketch', zh: '加粗', en: 'Bold', group: 'text', aliases: ['bold', '加粗'] },
-  { command: 'text-italic', layout: 'sketch', zh: '斜体', en: 'Italic', group: 'text', aliases: ['italic', '斜体'] },
-  { command: 'text-underline', layout: 'sketch', zh: '下划线', en: 'Underline', group: 'text', aliases: ['underline', '下划线'] },
+  { command: 'text-bold', zh: '加粗', en: 'Bold', group: 'text', aliases: ['bold', '文字加粗', '加粗'] },
+  { command: 'text-italic', zh: '斜体', en: 'Italic', group: 'text', aliases: ['italic', '文字斜体', '斜体'] },
+  { command: 'text-underline', zh: '下划线', en: 'Underline', group: 'text', aliases: ['underline', '文字下划线', '下划线'] },
+  { command: 'text-strikethrough', zh: '文字删除线', en: 'Strikethrough', group: 'text', aliases: ['strikethrough', '删除线'] },
   { command: 'increase-font-size', layout: 'sketch', zh: '增大字号', en: 'Bigger', group: 'text', aliases: ['bigger', 'font size', '字号'] },
   { command: 'decrease-font-size', layout: 'sketch', zh: '减小字号', en: 'Smaller', group: 'text', aliases: ['smaller', 'font size', '字号'] },
   { command: 'text-kern-default', layout: 'sketch', zh: '字距：使用默认', en: 'Kern: Use Default', group: 'text', aliases: ['kern', '字距'] },
@@ -325,10 +341,10 @@ const catalog: readonly Spec[] = [
   { command: 'text-list-none', layout: 'sketch', zh: '列表类型：无', en: 'List Type: None', group: 'text', aliases: ['list', '列表'] },
   { command: 'text-numbered-list', layout: 'sketch', zh: '编号列表', en: 'Numbered', group: 'text', aliases: ['numbered', 'list', '编号', '列表'] },
   { command: 'text-bullet-list', layout: 'sketch', zh: '符号列表', en: 'Bullet', group: 'text', aliases: ['bullet', 'list', '项目符号', '列表'] },
-  { command: 'text-align-left', layout: 'sketch', zh: '左对齐', en: 'Align Left', group: 'text', aliases: ['align left', '左对齐'] },
-  { command: 'text-align-center', layout: 'sketch', zh: '居中对齐', en: 'Align Center', group: 'text', aliases: ['align center', '居中对齐'] },
-  { command: 'text-align-right', layout: 'sketch', zh: '右对齐', en: 'Align Right', group: 'text', aliases: ['align right', '右对齐'] },
-  { command: 'text-align-justify', layout: 'sketch', zh: '两端对齐', en: 'Justify', group: 'text', aliases: ['justify', '两端对齐'] },
+  { command: 'text-align-left', zh: '左对齐', en: 'Align Left', group: 'text', aliases: ['align left', 'Text align left', '文字左对齐', '左对齐'] },
+  { command: 'text-align-center', zh: '居中对齐', en: 'Align Center', group: 'text', aliases: ['align center', 'Text align center', '文字居中对齐', '居中对齐'] },
+  { command: 'text-align-right', zh: '右对齐', en: 'Align Right', group: 'text', aliases: ['align right', 'Text align right', '文字右对齐', '右对齐'] },
+  { command: 'text-align-justify', zh: '两端对齐', en: 'Justify', group: 'text', aliases: ['justify', 'Text align justify', '文字两端对齐', '两端对齐'] },
   { command: 'text-align-top', layout: 'sketch', zh: '顶部对齐', en: 'Align Top', group: 'text', aliases: ['align top', '顶部对齐'] },
   { command: 'text-align-middle', layout: 'sketch', zh: '垂直居中', en: 'Align Middle', group: 'text', aliases: ['align middle', '垂直居中'] },
   { command: 'text-align-bottom', layout: 'sketch', zh: '底部对齐', en: 'Align Bottom', group: 'text', aliases: ['align bottom', '底部对齐'] },
@@ -360,19 +376,21 @@ const catalog: readonly Spec[] = [
   { command: 'previous-page', zh: '上一页', en: 'Previous page', group: 'view' },
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
   { command: 'place-image', zh: '置入图片', en: 'Place image', group: 'edit', aliases: ['image', 'place image', '置入图片', '批量置入图片'] },
+  { command: 'tidy-selection', zh: '整理排列', en: 'Tidy up', group: 'arrange', aliases: ['tidy', 'tidy up', '整理'] },
   { command: 'toggle-text-underline', layout: 'sketch', zh: '下划线', en: 'Underline', group: 'typography' },
-  { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['rulers', '标尺', '参考线'] },
+  { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['Show/Hide Rulers', 'rulers', '标尺', '参考线'] },
   { command: 'sketch-hide-grids', layout: 'sketch', zh: '隐藏所有网格和布局', en: 'Hide All Grids and Layouts', group: 'view' },
   { command: 'toggle-lock-guides', zh: '锁定/解锁参考线', en: 'Lock / Unlock Guides', group: 'view', aliases: ['lock guides', 'unlock guides', '锁定参考线', '参考线锁定'] },
   { command: 'reset-ruler-origin', zh: '重设标尺原点', en: 'Reset Ruler Origin', group: 'view', aliases: ['reset ruler origins', '重置标尺原点', '标尺原点'] },
   { command: 'page-setup', zh: '打印设置…', en: 'Page Setup…', group: 'view', aliases: ['page setup', 'paper size', '页面设置', '打印设置'] },
   { command: 'print-document', zh: '打印…', en: 'Print…', group: 'view', aliases: ['print', 'print to pdf', '打印', '打印文档'] },
-  { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
-  { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
+  { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['Show/Hide Layout Grids', 'layout grid', 'layout grids', '布局网格', '布局辅助线', '网格'] },
+  { command: 'toggle-grid', zh: '显示/隐藏网格', en: 'Show/Hide Grid', group: 'view', aliases: ['grid', '网格'] },
+  { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['Show/Hide Outlines', '显示/隐藏轮廓', 'outlines', 'wireframe', '轮廓', '线框'] },
   { command: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', aliases: ['pixel grid', '像素网格'] },
   { command: 'toggle-pixel-snapping', zh: '对齐像素网格', en: 'Snap to Pixel Grid', group: 'view', aliases: ['snap to pixel', '像素对齐', 'fit layers to pixel bounds', 'pixel fitting', '将图层对齐到像素边缘'] },
-  { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['left sidebar', 'layers panel', '图层面板'] },
-  { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['right sidebar', 'inspector', '检查器'] },
+  { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['显示/隐藏左侧边栏', 'Show/Hide Left Sidebar', 'left sidebar', '左侧边栏', 'layers panel', '图层面板'] },
+  { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['显示/隐藏右侧检查器', 'Show/Hide Right Inspector', 'right sidebar', 'right inspector', 'inspector', '检查器', '右侧检查器'] },
   { command: 'minimize-ui', layout: 'figma', zh: '最小化界面', en: 'Minimize UI', group: 'view', aliases: ['minimize ui', '最小化界面', '最小化'] },
   { command: 'toggle-ui', layout: 'figma', zh: '显示/隐藏界面', en: 'Show/Hide UI', group: 'view', aliases: ['show ui', 'hide ui', '显示/隐藏界面', '隐藏界面'] },
   { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
@@ -602,6 +620,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     const wrap = selectionCommandAdmission(doc, editor.state.selection, 'wrap', editor.parentMap())
     return wrap.ok ? undefined : localizeSelectionError(wrap.message, locale)
   }
+  if (action.kind !== 'command') return undefined
   const command = action.command
   if (command === 'check-designs') return page?.children.length ? undefined
     : phrase(locale, '当前页面没有图层', 'This page has no layers')
@@ -994,7 +1013,12 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
   return rows
 }
 
-export function commandSearchEntries(editor: Editor, context: ShortcutContext, locale: InterfaceLocale): CommandSearchEntry[] {
+export function commandSearchEntries(
+  editor: Editor,
+  context: ShortcutContext,
+  locale: InterfaceLocale,
+  options?: { plugins?: readonly DeclaredPlugin[] },
+): CommandSearchEntry[] {
   const mode = context.uiMode ?? interfacePreference.getSnapshot().uiMode
   const layoutContext = shortcutContextForLayout({ ...context, uiMode: mode })
   const menu = new Map(canvasMenuItems(editor, layoutContext).map(item => [item.command, item]))
@@ -1117,6 +1141,64 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
       action: { kind: 'sketch-action', action: 'show-in-assets' },
     })
   }
+  const selectedNodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)
+  const canCombine = selectedNodes.length >= 2 && selectedNodes.every(n => !!n.component) && !lockedSelectionIds(editor).length
+  push({
+    id: 'combine-as-variants',
+    group: 'component',
+    label: phrase(locale, '组合为变体', 'Combine as variants'),
+    aliases: ['variants', 'combine as variants', '变体'],
+    action: { kind: 'combine-variants' },
+    menuDisabled: !canCombine,
+  })
+  const canResetInst = selectedNodes.length === 1 && !!selectedNodes[0].instance && !lockedSelectionIds(editor).length
+  push({
+    id: 'reset-instance',
+    group: 'component',
+    label: phrase(locale, '重置实例覆盖', 'Reset all changes'),
+    aliases: ['reset instance', 'reset overrides', '重置实例'],
+    action: { kind: 'reset-instance' },
+    menuDisabled: !canResetInst,
+  })
+  for (const [panelId, zh, en, aliases] of [
+    ['variables', '打开变量面板', 'Open Variables', ['variables', 'tokens', '变量']],
+    ['history', '打开历史版本', 'Show Version History', ['version history', 'history', '历史版本']],
+    ['export', '打开导出面板…', 'Export…', ['export', '导出']],
+    ['dev-mode', '切换开发模式', 'Toggle Dev Mode', ['dev mode', 'inspect', '开发模式']],
+    ['toggle-ui', '显示/隐藏界面', 'Show/Hide UI', ['toggle ui', 'hide ui', '界面']],
+  ] as const) {
+    push({
+      id: `panel-${panelId}`,
+      group: panelId === 'toggle-ui' ? 'view' : 'panels',
+      label: phrase(locale, zh, en),
+      aliases: [...aliases, zh, en],
+      action: { kind: 'open-panel', panel: panelId },
+      menuDisabled: false,
+    })
+  }
+  for (const pageItem of userPages(editor.state.doc)) {
+    if (/^-{3,}$/.test(pageItem.name.trim())) continue
+    push({
+      id: `go-to-page-${pageItem.id}`,
+      group: 'pages',
+      label: phrase(locale, `前往页面：${pageItem.name}`, `Go to page: ${pageItem.name}`),
+      aliases: ['go to page', 'page', '前往页面', pageItem.name],
+      detail: pageItem.id === editor.state.page ? phrase(locale, '当前页面', 'Current page') : undefined,
+      action: { kind: 'go-to-page', pageId: pageItem.id },
+      menuDisabled: false,
+    })
+  }
+  for (const plugin of options?.plugins ?? []) {
+    push({
+      id: `plugin-${plugin.grant}`,
+      group: 'plugins',
+      label: phrase(locale, `运行插件：${plugin.name}`, `Run plugin: ${plugin.name}`),
+      aliases: ['plugin', 'run plugin', '插件', plugin.name, plugin.id],
+      detail: phrase(locale, '插件', 'Plugin'),
+      action: { kind: 'run-plugin', grant: plugin.grant, name: plugin.name },
+      menuDisabled: false,
+    })
+  }
   const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective'; layout?: UiMode; zh: string; en: string; aliases: readonly string[] }[] = [
     { id: 'effect-add-drop-shadow', effectKind: 'shadow', zh: '添加投影', en: 'Add drop shadow', aliases: ['投影', '阴影', 'drop shadow', 'shadow', '效果', 'effect'] },
     { id: 'effect-add-inner-shadow', effectKind: 'inner-shadow', zh: '添加内阴影', en: 'Add inner shadow', aliases: ['内阴影', 'inner shadow', 'shadow', '效果', 'effect'] },
@@ -1192,9 +1274,11 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
   // (for example Underline on ⌘U). Keep the first presentation only.
   entries.push(...librarySearchRows(editor, locale))
   const seenRows = new Set<string>()
+  const seenIds = new Set<string>()
   return entries.filter(entry => {
     const key = `${entry.label}\u0000${entry.combo ?? entry.shortcut ?? ''}`
-    if (seenRows.has(key)) return false
+    if (seenIds.has(entry.id) || seenRows.has(key)) return false
+    seenIds.add(entry.id)
     seenRows.add(key)
     return true
   })
@@ -1279,30 +1363,50 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
 export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext, swapTarget?: string): Promise<void> {
   if (entry.disabled) return
   recordCommandSearchUse(entry.id)
-  if (entry.action.kind==='find-color') {requestFindColor(editor);return}
-  if (entry.action.kind === 'open-plugins') { requestOpenPlugins(entry.action.grant); return }
-  if (entry.action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, entry.action.action); return }
-  if (entry.action.kind === 'toggle-sketch-prototyping') {
+  const action = entry.action
+  if (action.kind==='find-color') {requestFindColor(editor);return}
+  if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant); return }
+  if (action.kind === 'open-plugins') { requestOpenPlugins(action.grant); return }
+  if (action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, action.action); return }
+  if (action.kind === 'toggle-sketch-prototyping') {
     interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
     return
   }
-  if (entry.action.kind === 'agent-open') { requestOpenDesignAssistant(editor); return }
-  if (entry.action.kind === 'selection-ai') { requestSelectionAi(editor, entry.action.action); return }
-  if (entry.action.kind === 'image-ai') {
+  if (action.kind === 'go-to-page') {
+    const pageId = action.pageId
+    if (editor.state.doc.pages.some(p => p.id === pageId)) editor.switchPage(pageId)
+    return
+  }
+  if (action.kind === 'open-panel') {
+    requestOpenPanel(action.panel)
+    return
+  }
+  if (action.kind === 'combine-variants') {
+    if (commitPendingEdits(editor)) editor.combineVariants()
+    return
+  }
+  if (action.kind === 'reset-instance') {
+    const targetId = editor.state.selection[0]
+    if (targetId && commitPendingEdits(editor)) editor.resetInstance(targetId)
+    return
+  }
+  if (action.kind === 'agent-open') { requestOpenDesignAssistant(editor); return }
+  if (action.kind === 'selection-ai') { requestSelectionAi(editor, action.action); return }
+  if (action.kind === 'image-ai') {
     try {
-      const outcome = await runDesignImageAiMenu(editor, entry.action.action)
+      const outcome = await runDesignImageAiMenu(editor, action.action)
       if (!outcome.opened) editor.notify(`已添加 ${outcome.count} 个 AI 图片图层，可继续编辑或撤销`)
     } catch (failure) {
       editor.notify(failure instanceof Error ? failure.message : '图片 AI 操作失败')
     }
     return
   }
-  if (entry.action.kind === 'effect') {
+  if (action.kind === 'effect') {
     if (!commitPendingEdits(editor)) return
     const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
     if (!ids.length || lockedSelectionIds(editor).length || ids.some(id => editor.state.doc.nodes[id]?.kind === 'slice')) return
     const uiMode = context.uiMode ?? interfacePreference.getSnapshot().uiMode
-    const kind = entry.action.effectKind
+    const kind = action.effectKind
     if (uiMode !== 'sketch' && (kind === 'motion-blur' || kind === 'fade')) return
     if (kind === 'clear') {
       editor.update(ids, (node, draft) => {
@@ -1356,11 +1460,11 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     }
     return
   }
-  if (entry.action.kind === 'paint') {
+  if (action.kind === 'paint') {
     if (!commitPendingEdits(editor)) return
     const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
     if (!ids.length || lockedSelectionIds(editor).length || ids.some(id => editor.state.doc.nodes[id]?.kind === 'slice')) return
-    const { target, op } = entry.action
+    const { target, op } = action
     if (target === 'fill') {
       editor.update(ids, node => {
         if (node.kind === 'slice') return
@@ -1462,7 +1566,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     return
   }
   if (!commitPendingEdits(editor)) return
-  await editor.geometry(entry.action.operation)
+  if (action.kind === 'geometry') await editor.geometry(action.operation)
 }
 
 export function quickInsertSwapTarget(editor: Editor) {

@@ -44,6 +44,7 @@ fn mesh_paint() -> Paint {
         stops: Vec::new(),
         image: None,
         video: None,
+        video_settings: None,
         fit: "cover".into(),
         blend: "normal".into(),
         adjust: None,

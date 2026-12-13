@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
+import { generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
@@ -23,6 +24,14 @@ import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUni
 import { useInterfacePreferences } from './interface-preference'
 
 type CodeTab = 'css' | 'scss' | 'html'
+
+const LANG_LABELS: Record<DevCodePlatform, string> = {
+  css: 'CSS',
+  scss: 'SCSS',
+  tailwind: 'Tailwind CSS',
+  swiftui: 'iOS (SwiftUI)',
+  compose: 'Android (Compose)',
+}
 
 export { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES }
 
@@ -311,9 +320,9 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
             <div className="dev-annotation-meta">
               {ann.category && (
                 <span className="annotation-category-badge" data-testid="annotation-category-badge"
-                  style={{ borderColor: ann.category.color }}>
-                  <i style={{ background: ann.category.color }} aria-hidden="true" />
-                  {ann.category.label}
+                  style={{ borderColor: typeof ann.category === 'string' ? undefined : ann.category.color }}>
+                  {typeof ann.category !== 'string' && <i style={{ background: ann.category.color }} aria-hidden="true" />}
+                  {typeof ann.category === 'string' ? ann.category : ann.category.label}
                 </span>
               )}
               {ann.resolved && <span className="muted">{en ? 'Resolved' : '已解决'}</span>}
@@ -397,6 +406,10 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const { uiMode } = useInterfacePreferences()
   const [tab, setTab] = useState<CodeTab>('css')
   const [code, setCode] = useState('')
+  const [language, setLanguage] = useState<DevCodePlatform>(syntax)
+  const [codeUnit, setCodeUnit] = useState<DevCodeUnit>('px')
+  const [unitScale, setUnitScale] = useState<number>(1)
+  const [customGeneratedLabel, setCustomGeneratedLabel] = useState<string | null>(null)
   const [previewDoc, setPreviewDoc] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   const [exportingKey, setExportingKey] = useState<string | null>(null)
@@ -420,8 +433,10 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const markedCount = handoff.filter(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed').length
   const marked = handoff.length > 0 && markedCount === handoff.length
   const mixed = markedCount > 0 && markedCount < handoff.length
+  const allCompleted = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'completed')
   const locked = handoff.some(layer => devStatusLocked(document, layer.id))
   const generateForTab = useCallback((nextTab: CodeTab) => {
+    setCustomGeneratedLabel(null)
     setTab(nextTab)
     if (nextTab === 'css') {
       const result = devHandoffCode(document, page, selection, 'css', devUnit)
@@ -455,6 +470,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     }
   }, [document, page, selection, devUnit])
   const generate = useCallback(() => {
+    setCustomGeneratedLabel(null)
     if (syntax !== 'css') {
       const result = devHandoffCode(document, page, selection, syntax, devUnit)
       setCode(result.text)
@@ -517,7 +533,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       </label>
     </div>
   )
-  const activeCodeLabel = syntax === 'css' ? tab.toUpperCase() : syntaxLabel
+  const activeCodeLabel = customGeneratedLabel ?? (syntax === 'css' ? tab.toUpperCase() : syntaxLabel)
+  const langTitle = LANG_LABELS[language]
   if (!layers.length) return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
@@ -537,11 +554,24 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         <span>{mixed
           ? (en ? 'Mixed (Ready for dev)' : '混合（待开发）')
           : marked
-            ? (handoff.every(layer => layer.devStatus === 'completed')
+            ? (allCompleted
               ? (en ? 'Completed' : '已完成')
               : (en ? 'Ready for dev' : '待开发'))
             : (en ? 'Mark as ready for dev' : '标为待开发')}</span>
       </label>
+      <div className="dev-status-actions">
+        <button
+          type="button"
+          data-testid="dev-status-completed"
+          disabled={locked}
+          aria-pressed={allCompleted}
+          onClick={() => {
+            setDevStatus(editor, handoff.map(layer => layer.id), allCompleted ? 'ready' : 'completed')
+          }}
+        >
+          {allCompleted ? (en ? 'Mark ready' : '恢复待开发') : (en ? 'Mark completed' : '标为已完成')}
+        </button>
+      </div>
     </section>}
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>
       <h3>{layer.name}</h3>
@@ -602,7 +632,61 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       <div className="dev-code-tabs" role="group" aria-label={en ? 'Code syntax' : '代码语法'}>
         {([['css', 'CSS'], ['swiftui', 'SwiftUI'], ['compose', 'Compose']] as const).map(([id, label]) =>
           <button type="button" key={id} aria-pressed={syntax === id}
-            onClick={() => { setMessage(''); onSyntaxChange?.(id) }}>{label}</button>)}
+            onClick={() => { setMessage(''); setLanguage(id); onSyntaxChange?.(id) }}>{label}</button>)}
+      </div>
+      <div className="dev-codegen-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+        <select
+          data-testid="dev-code-lang"
+          aria-label={en ? 'Code language' : '代码语言'}
+          value={language}
+          onChange={(e) => {
+            const nextLang = e.target.value as DevCodePlatform
+            setLanguage(nextLang)
+            if (nextLang === 'swiftui') setCodeUnit('pt')
+            else if (nextLang === 'compose') setCodeUnit('dp')
+            else if (codeUnit === 'pt' || codeUnit === 'dp') setCodeUnit('px')
+          }}
+        >
+          <option value="css">CSS</option>
+          <option value="scss">SCSS</option>
+          <option value="tailwind">Tailwind CSS</option>
+          <option value="swiftui">iOS (SwiftUI)</option>
+          <option value="compose">Android (Compose)</option>
+        </select>
+        <select
+          data-testid="dev-code-unit"
+          aria-label={en ? 'Unit' : '代码单位'}
+          value={codeUnit}
+          onChange={(e) => setCodeUnit(e.target.value as DevCodeUnit)}
+        >
+          <option value="px">px</option>
+          <option value="rem">rem</option>
+          <option value="pt">pt</option>
+          <option value="dp">dp</option>
+        </select>
+        <select
+          data-testid="dev-code-scale"
+          aria-label={en ? 'Unit scale' : '缩放倍率'}
+          value={String(unitScale)}
+          onChange={(e) => setUnitScale(Number(e.target.value))}
+        >
+          <option value="1">1x</option>
+          <option value="2">2x</option>
+          <option value="3">3x</option>
+        </select>
+        <button type="button" data-testid="dev-generate-code" onClick={() => {
+          try {
+            const generated = language === 'css' && codeUnit === 'px' && unitScale === 1
+              ? exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }).css
+              : generateDevCode(document, { pageId: page, nodeIds: selection, platform: language, unit: codeUnit, unitScale })
+            setCode(generated)
+            setCustomGeneratedLabel(langTitle)
+            setMessage('')
+          } catch (error) {
+            setCode('')
+            setMessage(error instanceof Error ? error.message : String(error))
+          }
+        }}>{en ? `Generate ${langTitle}` : `生成 ${langTitle}`}</button>
       </div>
       {syntax === 'css' && <>
         <div role="tablist" aria-label={en ? 'Code format' : '代码格式'} style={{ display: 'flex', gap: 4, marginBottom: 6 }}>
@@ -627,6 +711,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
               try {
                 const { snippet } = await copyDesignHtml(document, { pageId: page, nodeIds: selection })
                 setTab('html')
+                setCustomGeneratedLabel(null)
                 setCode(snippet)
                 setMessage(en ? 'HTML + CSS copied' : '已复制 HTML + CSS')
               } catch (error) {
@@ -686,9 +771,11 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         )}
       </>}
       {code && <>
-        <pre aria-label={syntax === 'css'
-          ? (tab === 'html' ? (en ? 'Generated HTML' : '生成的 HTML') : tab === 'scss' ? (en ? 'Generated SCSS' : '生成的 SCSS') : (en ? 'Generated CSS' : '生成的 CSS'))
-          : syntax === 'swiftui' ? 'SwiftUI' : 'Compose'}>{code}</pre>
+        <pre data-testid="dev-generated-code" aria-label={customGeneratedLabel
+          ? (en ? `Generated ${customGeneratedLabel}` : `生成的 ${customGeneratedLabel}`)
+          : syntax === 'css'
+            ? (tab === 'html' ? (en ? 'Generated HTML' : '生成的 HTML') : tab === 'scss' ? (en ? 'Generated SCSS' : '生成的 SCSS') : (en ? 'Generated CSS' : '生成的 CSS'))
+            : syntax === 'swiftui' ? 'SwiftUI' : 'Compose'}>{code}</pre>
         <button type="button" onClick={async () => {
           const clipboard = desktopBridge()?.clipboard
           if (clipboard) {

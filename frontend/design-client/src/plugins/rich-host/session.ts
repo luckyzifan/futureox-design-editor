@@ -2245,8 +2245,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             return {
               label,
               labelMarkdown: label,
-              ...(r.category ? { categoryId: r.category.id } : {}),
-              properties: (r.properties ?? []).map(type => ({ type })),
+              ...(r.category ? { categoryId: typeof r.category === 'string' ? r.category : r.category.id } : {}),
+              properties: (r.properties ?? r.pinnedProperties ?? []).map(type => ({ type })),
             }
           })
       }

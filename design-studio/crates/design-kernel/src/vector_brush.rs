@@ -1271,6 +1271,7 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
                 stops: Vec::new(),
                 image: None,
                 video: None,
+                video_settings: None,
                 fit: "cover".into(),
                 blend: "normal".into(),
                 adjust: None,

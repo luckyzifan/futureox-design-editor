@@ -31,6 +31,7 @@ import type { ReactNode } from 'react'
 import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import { detachSharedStyleFieldInDraft } from './FigmaSharedStylePicker'
+import { parseEmbeddedFontVariations } from './font-fvar'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
 export function parseCommaList(text: string) {
@@ -387,6 +388,8 @@ export function TextStylePanel({
         }}
       />
   </>
+  const [letterSpacingUnit, setLetterSpacingUnit] = useState<'px' | 'percent'>('px')
+  const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
   const weightField = (
     <NumberField historyLabel="字重" diagnosticFamily={2} unit="number"
       label={tr("字重")}
@@ -397,15 +400,43 @@ export function TextStylePanel({
       onChange={(weight) => update({ weight })}
     />
   )
+  const letterSpacingDisplay = letterSpacingUnit === 'percent'
+    ? Math.round(((style.letterSpacing / Math.max(1, node.fontSize)) * 100) * 100) / 100
+    : style.letterSpacing
   const letterSpacingField = (
-    <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
-      label={tr("字间距")}
-      caption={uiMode === 'figma' ? '|A|' : undefined}
-      value={style.letterSpacing}
-      min={-1000}
-      max={1000}
-      onChange={(letterSpacing) => update({ letterSpacing })}
-    />
+    <div className="letter-spacing-field-group">
+      {letterSpacingUnit === 'percent' ? (
+        <NumberField
+          historyLabel="字间距"
+          diagnosticFamily={2}
+          unit="number"
+          label={locale === 'en' ? 'Letter spacing (%)' : '字间距（%）'}
+          caption={uiMode === 'figma' ? '|A|%' : undefined}
+          value={letterSpacingDisplay}
+          min={-500}
+          max={500}
+          onChange={(pct) => update({ letterSpacing: Math.round(((pct / 100) * node.fontSize) * 1000) / 1000 })}
+        />
+      ) : (
+        <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
+          label={tr("字间距")}
+          caption={uiMode === 'figma' ? '|A|' : undefined}
+          value={style.letterSpacing}
+          min={-1000}
+          max={1000}
+          onChange={(letterSpacing) => update({ letterSpacing })}
+        />
+      )}
+      <select
+        data-testid="letter-spacing-unit"
+        aria-label={locale === 'en' ? 'Letter spacing unit' : '字间距单位'}
+        value={letterSpacingUnit}
+        onChange={(e) => setLetterSpacingUnit(e.currentTarget.value as 'px' | 'percent')}
+      >
+        <option value="px">px</option>
+        <option value="percent">%</option>
+      </select>
+    </div>
   )
   const activeFontMeta = doc.fonts?.[style.fontId]
   const resolvedHostFont = useMemo(() => {
@@ -586,10 +617,44 @@ export function TextStylePanel({
                 checked={style.maxLines !== undefined}
                 onChange={(event) => update({ maxLines: event.target.checked ? style.maxLines ?? 1 : undefined })}
               />{tr('限制行数')}</label>
-            {style.maxLines !== undefined && <NumberField historyLabel="最大行数" diagnosticFamily={2} unit="number"
+            {style.maxLines !== undefined && <NumberField testId="text-max-lines" historyLabel="最大行数" diagnosticFamily={2} unit="number"
               label={tr('最大行数')} value={style.maxLines} min={1} max={10000}
               onChange={(value) => update({ maxLines: Math.max(1, Math.min(10000, Math.round(value))) })} />}
           </>}
+          <label className="labeled-select">
+            {locale === 'en' ? 'Vertical trim' : '垂直裁切'}
+            <select
+              data-testid="text-leading-trim"
+              aria-label={locale === 'en' ? 'Vertical trim' : '垂直裁切'}
+              value={style.leadingTrim ?? 'standard'}
+              onChange={(event) =>
+                update({
+                  leadingTrim: event.currentTarget.value === 'cap-height' ? 'cap-height' : undefined,
+                })
+              }
+            >
+              <option value="standard">{locale === 'en' ? 'Standard' : '标准行框'}</option>
+              <option value="cap-height">{locale === 'en' ? 'Cap height to baseline' : '大写高度至基线'}</option>
+            </select>
+          </label>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              data-testid="text-hanging-punctuation"
+              checked={!!style.hangingPunctuation}
+              onChange={(event) => update({ hangingPunctuation: event.currentTarget.checked || undefined })}
+            />
+            {locale === 'en' ? 'Hanging punctuation' : '悬挂标点'}
+          </label>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              data-testid="text-hanging-list"
+              checked={!!style.hangingList}
+              onChange={(event) => update({ hangingList: event.currentTarget.checked || undefined })}
+            />
+            {locale === 'en' ? 'Hanging list' : '悬挂列表'}
+          </label>
           <div className="field-grid text-paragraph-fields">
             <UnitNumberField unitDescription={styleDescription} historyLabel="段落间距" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("段落间距")} caption={uiMode === 'figma' ? '¶' : undefined} value={style.paragraphSpacing||0} min={0} max={10000} onChange={paragraphSpacing=>update({paragraphSpacing})}/>
             <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
@@ -793,7 +858,69 @@ export function TextStylePanel({
             />
           </label>
           {hint(featuresHint)}
-          <div>{tr("变体轴")}{variationRows.map((row, i) => (
+          <div>{tr("变体轴")}
+            {fvarTable.axes.length > 0 && (
+              <div className="fvar-axis-sliders" data-testid="fvar-axis-sliders">
+                {fvarTable.instances.length > 0 && (
+                  <label className="labeled-select">
+                    <span>{locale === 'en' ? 'Named instance' : '命名实例'}</span>
+                    <select
+                      data-testid="fvar-instance-select"
+                      aria-label={locale === 'en' ? 'Variable font instance' : '可变字体实例'}
+                      value=""
+                      onChange={(e) => {
+                        const inst = fvarTable.instances[Number(e.currentTarget.value)]
+                        if (!inst) return
+                        const patch: Partial<TextStyle> = {}
+                        const nextVars: { tag: string; value: number }[] = []
+                        for (const [tag, val] of Object.entries(inst.coordinates)) {
+                          if (tag === 'wght') patch.weight = Math.max(1, Math.min(1000, val))
+                          else if (variationTagValid(tag)) nextVars.push({ tag, value: val })
+                        }
+                        patch.variations = nextVars.length ? nextVars : undefined
+                        update(patch)
+                      }}
+                    >
+                      <option value="">{locale === 'en' ? 'Select instance…' : '选择命名实例…'}</option>
+                      {fvarTable.instances.map((inst, idx) => (
+                        <option key={`${inst.name}-${idx}`} value={idx}>{inst.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {fvarTable.axes.filter((axis) => !axis.hidden).map((axis) => {
+                  const currentValue = axis.tag === 'wght'
+                    ? style.weight
+                    : (style.variations?.find((v) => v.tag === axis.tag)?.value ?? axis.default)
+                  return (
+                    <label key={axis.tag} className="fvar-axis-row">
+                      <span>{axis.name} ({axis.tag}): {Math.round(currentValue * 100) / 100}</span>
+                      <input
+                        type="range"
+                        data-testid={`fvar-axis-slider-${axis.tag}`}
+                        aria-label={`${axis.name} (${axis.tag})`}
+                        min={axis.min}
+                        max={axis.max}
+                        step={axis.max - axis.min <= 10 ? 0.1 : 1}
+                        value={Math.max(axis.min, Math.min(axis.max, currentValue))}
+                        onChange={(e) => {
+                          const val = Number(e.currentTarget.value)
+                          if (!Number.isFinite(val)) return
+                          if (axis.tag === 'wght') {
+                            update({ weight: Math.max(1, Math.min(1000, val)) })
+                          } else {
+                            const existing = (style.variations ?? []).filter((v) => v.tag !== axis.tag)
+                            existing.push({ tag: axis.tag, value: val })
+                            update({ variations: existing })
+                          }
+                        }}
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+            {variationRows.map((row, i) => (
               <div className="feature-row" key={i}>
                 <input
                   aria-label={`${locale === 'en' ? 'Variation axis tag' : '变体轴标签'} ${i + 1}`}

@@ -499,6 +499,22 @@ impl GradientInterpolation {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoPlaybackSettings {
+    #[serde(skip_serializing_if = "crate::components::is_false")]
+    pub autoplay: bool,
+    #[serde(rename = "loop", skip_serializing_if = "crate::components::is_false")]
+    pub loop_video: bool,
+    #[serde(skip_serializing_if = "crate::components::is_false")]
+    pub muted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trim_start: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trim_end: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poster_time: Option<f64>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Paint {
     /// Absence preserves the document's classic gradient blending.
@@ -532,6 +548,9 @@ pub struct Paint {
     /// decodes the source only when the user opens the fill's preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<std::sync::Arc<str>>,
+    /// Playback settings for video fills (autoplay, loop, muted, trim, poster time).
+    #[serde(default, rename = "videoSettings", skip_serializing_if = "Option::is_none")]
+    pub video_settings: Option<VideoPlaybackSettings>,
     #[serde(default = "cover")]
     pub fit: String,
     #[serde(default = "normal")]
@@ -623,6 +642,18 @@ impl Paint {
                 });
         if !valid {
             return Err("Invalid local WebM or MP4 fill data".into());
+        }
+        if let Some(vs) = &self.video_settings {
+            for t in [vs.trim_start, vs.trim_end, vs.poster_time].into_iter().flatten() {
+                if !t.is_finite() || !(0. ..=1e6).contains(&t) {
+                    return Err("Invalid video playback time".into());
+                }
+            }
+            if let (Some(start), Some(end)) = (vs.trim_start, vs.trim_end)
+                && end < start
+            {
+                return Err("Video trim end precedes trim start".into());
+            }
         }
         Ok(())
     }
@@ -1209,6 +1240,7 @@ impl Node {
             stops: Vec::new(),
             image: None,
             video: None,
+            video_settings: None,
             fit: "cover".into(),
             blend: "normal".into(),
             transform: None,
@@ -2318,6 +2350,7 @@ impl Document {
                                 | "jpeg"
                                 | "jpg"
                                 | "webp"
+                                | "avif"
                                 | "pdf"
                                 | "pdf-vector"
                                 | "tiff"

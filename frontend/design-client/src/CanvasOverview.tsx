@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import type { Editor, View } from './engine'
 import { unionBounds, type SceneEntry } from './geometry'
 import type { Bounds } from './model'
@@ -13,6 +13,7 @@ export function CanvasOverview({ editor, entries, view, size, contentBounds, lab
   contentBounds?: Bounds
   label: string
 }) {
+  const draggingPointer = useRef<number | null>(null)
   const roots = useMemo(() => entries.filter(entry => entry.depth === 0), [entries])
   const content = useMemo(() => contentBounds ?? unionBounds(roots.map(entry => entry.bounds)), [contentBounds, roots])
   const zoom = Math.min((SIZE.width - 16) / Math.max(content.width, 1), (SIZE.height - 16) / Math.max(content.height, 1))
@@ -28,19 +29,41 @@ export function CanvasOverview({ editor, entries, view, size, contentBounds, lab
     width: Math.max(1, b.width * camera.zoom),
     height: Math.max(1, b.height * camera.zoom),
   })
+  const panToClient = (target: Element, clientX: number, clientY: number) => {
+    if (editor.interactionActive) return
+    const rect = target.getBoundingClientRect()
+    const x = (clientX - rect.left - camera.x) / camera.zoom
+    const y = (clientY - rect.top - camera.y) / camera.zoom
+    const current = editor.flushPendingView()
+    editor.set({ view: { ...current, x: size.width / 2 - x * current.zoom, y: size.height / 2 - y * current.zoom } })
+  }
   const viewport = map({ x: -view.x / view.zoom, y: -view.y / view.zoom, width: size.width / view.zoom, height: size.height / view.zoom })
   return <svg className="canvas-overview" width={SIZE.width} height={SIZE.height}
     role="group" aria-label={label} data-testid="canvas-overview" tabIndex={0}
-    onPointerDown={event => { event.stopPropagation() }}
-    onPointerMove={event => { event.stopPropagation() }}
+    onPointerDown={event => {
+      event.stopPropagation()
+      if (event.button !== 0 || editor.interactionActive) return
+      draggingPointer.current = event.pointerId
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+      panToClient(event.currentTarget, event.clientX, event.clientY)
+    }}
+    onPointerMove={event => {
+      event.stopPropagation()
+      if (draggingPointer.current !== event.pointerId) return
+      panToClient(event.currentTarget, event.clientX, event.clientY)
+    }}
+    onPointerUp={event => {
+      event.stopPropagation()
+      if (draggingPointer.current === event.pointerId) {
+        draggingPointer.current = null
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+      }
+    }}
+    onPointerCancel={() => { draggingPointer.current = null }}
+    onLostPointerCapture={() => { draggingPointer.current = null }}
     onDoubleClick={event => { event.stopPropagation() }}
     onClick={event => {
-      if (editor.interactionActive) return
-      const rect = event.currentTarget.getBoundingClientRect()
-      const x = (event.clientX - rect.left - camera.x) / camera.zoom
-      const y = (event.clientY - rect.top - camera.y) / camera.zoom
-      const current = editor.flushPendingView()
-      editor.set({ view: { ...current, x: size.width / 2 - x * current.zoom, y: size.height / 2 - y * current.zoom } })
+      panToClient(event.currentTarget, event.clientX, event.clientY)
     }}
     onKeyDown={event => {
       const x = event.key === 'ArrowLeft' ? 1 : event.key === 'ArrowRight' ? -1 : 0
@@ -54,6 +77,6 @@ export function CanvasOverview({ editor, entries, view, size, contentBounds, lab
     {!contentBounds && roots.length <= 256
       ? roots.map(entry => <rect key={entry.id} {...map(entry.bounds)} className="canvas-overview-layer" />)
       : <rect {...map(content)} className="canvas-overview-layer" />}
-    <rect {...viewport} className="canvas-overview-viewport" />
+    <rect {...viewport} className="canvas-overview-viewport" data-testid="canvas-overview-viewport" />
   </svg>
 }

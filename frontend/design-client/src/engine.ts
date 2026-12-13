@@ -10,6 +10,7 @@ import { applyDuplication, prepareDuplication, sketchNestedOrdinary, topLevelOrd
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
+import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
@@ -3618,7 +3619,8 @@ export class Editor {
       const n = before.nodes[id]
       return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id)
     })
-    const targets=replace?selected:selectedContainers ? selected
+    const multiFrames = !replace && !selectedContainers ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
+    const targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
       : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : []
     if(!targets.length){
       if(replace){this.notify('请选择要替换的图层');return}

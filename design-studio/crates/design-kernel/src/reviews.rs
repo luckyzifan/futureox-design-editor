@@ -1,6 +1,7 @@
 //! Local review pins are document metadata, never painted into exported artwork.
 pub use futureox_design_model::reviews::{
-    AnnotationCategory, Message, Review, valid_category, validate_categories,
+    AnnotationCategory, Message, Review, ReviewCategory, valid_category, valid_review_category,
+    validate_categories,
 };
 
 use crate::scene::Document;
@@ -28,12 +29,20 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             || !matches!(review.kind.as_str(), "comment" | "annotation")
             || review.messages.is_empty()
             || review.messages.len() > 1000
-            || review.category.as_ref().is_some_and(|c| !valid_category(c))
+            || review
+                .category
+                .as_ref()
+                .is_some_and(|c| !valid_review_category(c))
             || review.properties.len() > 64
             || review
                 .properties
                 .iter()
                 .any(|p| p.trim().is_empty() || p.len() > 128)
+            || review.pinned_properties.len() > 16
+            || review
+                .pinned_properties
+                .iter()
+                .any(|p| p.is_empty() || p.len() > 64 || p.chars().any(char::is_control))
         {
             return Err("Invalid local review".into());
         }
@@ -51,4 +60,43 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Point;
+
+    #[test]
+    fn annotation_category_and_pinned_properties_validate_2115() {
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 39,
+            "id": "d",
+            "name": "P",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["r1"]}],
+            "nodes": {"r1": {"id": "r1", "kind": "rectangle", "width": 100., "height": 40.}}
+        }))
+        .unwrap();
+        doc.reviews.push(Review {
+            id: "rev-1".into(),
+            page_id: doc.pages[0].id.clone(),
+            position: Point { x: 10., y: 20. },
+            node_id: Some("r1".into()),
+            kind: "annotation".into(),
+            category: Some(ReviewCategory::Id("development".into())),
+            properties: vec![],
+            pinned_properties: vec!["width".into(), "cornerRadius".into()],
+            resolved: false,
+            messages: vec![Message {
+                id: "m1".into(),
+                author: "Tester".into(),
+                text: "Check border radius".into(),
+                created_at: 1,
+            }],
+        });
+        assert!(validate(&doc).is_ok());
+
+        doc.reviews[0].category = Some(ReviewCategory::Id("invalid-cat".into()));
+        assert!(validate(&doc).is_err());
+    }
 }

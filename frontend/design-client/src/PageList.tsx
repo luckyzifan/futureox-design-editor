@@ -199,6 +199,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>
+      <button type="button" data-testid="add-page-divider" title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); if (editor.addPage()) editor.renamePage('---') } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -218,7 +219,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
       }} /></label>}
     <nav ref={list} className="pages" aria-label={text.pageList}>
       {pages.map(page => {
-        if (pageDivider(page)) return <div className="page-row page-divider-row" key={page.id} data-page-divider={page.id}
+        if (pageDivider(page)) return <div className="page-row page-divider-row" key={page.id} data-page-divider={page.id} data-testid="page-divider-row"
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()

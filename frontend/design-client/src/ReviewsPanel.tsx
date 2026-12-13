@@ -2,8 +2,43 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSPro
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { translateProfessional, useProfessionalDialogText } from './professional-dialog-messages'
-import { uid, type AnnotationCategory, type LocalReview, type Point } from './model'
+import { uid, type AnnotationCategory, type DesignNode, type LocalReview, type Point, type ReviewCategory } from './model'
 import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
+
+const REVIEW_CATEGORIES: readonly { id: ReviewCategory; zh: string; en: string }[] = [
+  { id: 'general', zh: '通用', en: 'General' },
+  { id: 'development', zh: '开发', en: 'Development' },
+  { id: 'interaction', zh: '交互', en: 'Interaction' },
+  { id: 'accessibility', zh: '无障碍', en: 'Accessibility' },
+  { id: 'content', zh: '文案', en: 'Content' },
+]
+
+const PINNABLE_PROPERTIES: readonly { id: string; zh: string; en: string }[] = [
+  { id: 'width', zh: '宽度', en: 'Width' },
+  { id: 'height', zh: '高度', en: 'Height' },
+  { id: 'cornerRadius', zh: '圆角', en: 'Corner radius' },
+  { id: 'fontSize', zh: '字号', en: 'Font size' },
+  { id: 'fills', zh: '填充', en: 'Fill' },
+  { id: 'opacity', zh: '不透明度', en: 'Opacity' },
+]
+
+export function formatPinnedPropertyValue(node: DesignNode, prop: string): string | undefined {
+  switch (prop) {
+    case 'width': return `${Math.round(node.width * 100) / 100}px`
+    case 'height': return `${Math.round(node.height * 100) / 100}px`
+    case 'cornerRadius': {
+      const r = node.radii?.[0] ?? node.cornerRadius ?? 0
+      return `${Math.round(r * 100) / 100}px`
+    }
+    case 'fontSize': return node.kind === 'text' ? `${node.fontSize}px` : undefined
+    case 'fills': {
+      const solid = node.fills.find((f) => f.visible && f.kind === 'solid')
+      return solid?.color ?? (node.fills[0]?.kind ?? 'none')
+    }
+    case 'opacity': return `${Math.round(node.opacity * 100)}%`
+    default: return undefined
+  }
+}
 import { apply, inverse, worldMatrix } from './geometry'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import { commitPendingEdits, registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -28,7 +63,7 @@ export function reviewPoint(editor: Editor, review: LocalReview): Point {
 function saveLocalReview(
   editor: Editor,
   text: string,
-  optionsOrAuthor?: string | { category?: AnnotationCategory; properties?: string[]; authorName?: string },
+  optionsOrAuthor?: string | { category?: AnnotationCategory | ReviewCategory; properties?: string[]; pinnedProperties?: string[]; authorName?: string },
 ): boolean {
   const options = typeof optionsOrAuthor === 'string' ? { authorName: optionsOrAuthor } : optionsOrAuthor
   const authorName = options?.authorName ?? loadReviewAuthorName()
@@ -54,6 +89,7 @@ function saveLocalReview(
         messages: [message],
         ...(draft.kind === 'annotation' && options?.category ? { category: options.category } : {}),
         ...(draft.kind === 'annotation' && options?.properties?.length ? { properties: options.properties.slice(0, 64) } : {}),
+        ...(draft.kind === 'annotation' && options?.pinnedProperties?.length ? { pinnedProperties: options.pinnedProperties.slice(0, 16) } : {}),
       })
     })
     if (result.status === 'rejected') return false
@@ -364,7 +400,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           >
             <span>
               {tr(r.kind === 'annotation' ? '标注' : '评论')}
-              {r.category ? ` · ${r.category.label}` : ''}
+              {r.category ? ` · ${typeof r.category === 'string' ? r.category : r.category.label}` : ''}
               {r.resolved ? tr('· 已解决') : ''}
               {pageLabel ? ` · ${pageLabel}` : ''}
             </span>
@@ -378,19 +414,83 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       })}
       {current && (
         <section aria-label={tr(current.kind === 'annotation' ? '标注内容' : '评论内容')}>
-          {current.category && (
+          {current.category && typeof current.category !== 'string' && (
             <div className="annotation-category-badge" data-testid="annotation-category-badge" style={{ borderColor: current.category.color }}>
               <i style={{ background: current.category.color }} aria-hidden="true" />
               {current.category.label}
             </div>
           )}
-          {current.properties && current.properties.length > 0 && (
-            <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
-              {current.properties.map((prop) => (
-                <span key={prop} className="annotation-property-chip">{prop}</span>
-              ))}
-            </div>
-          )}
+          {current.kind === 'annotation' && (() => {
+            const currentCatId = typeof current.category === 'string' ? current.category : (current.category?.id ?? 'general')
+            const activePinned = current.pinnedProperties ?? current.properties ?? []
+            return (
+              <div className="annotation-meta" data-testid="annotation-meta">
+                <label>
+                  <span>{tr('分类')}</span>
+                  <select
+                    data-testid="annotation-category-select"
+                    aria-label={tr('标注分类')}
+                    value={currentCatId}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as ReviewCategory
+                      editor.change('更新标注分类', (d) => {
+                        const target = d.reviews?.find((r) => r.id === current.id)
+                        if (target) {
+                          const foundObj = DEFAULT_ANNOTATION_CATEGORIES.find((c) => c.id === nextCat)
+                          target.category = typeof target.category === 'object' && target.category !== null && foundObj ? foundObj : nextCat
+                        }
+                      })
+                    }}
+                  >
+                    {REVIEW_CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>{tr(c.zh)}</option>
+                    ))}
+                  </select>
+                </label>
+                {current.nodeId && s.doc.nodes[current.nodeId] && (
+                  <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
+                    <div className="annotation-pin-toggles">
+                      {PINNABLE_PROPERTIES.map((prop) => {
+                        const pinned = activePinned.includes(prop.id)
+                        return (
+                          <label key={prop.id} className="annotation-pin-option">
+                            <input
+                              type="checkbox"
+                              data-testid={`annotation-pin-${prop.id}`}
+                              checked={pinned}
+                              onChange={(e) => {
+                                editor.change('更新锚定属性', (d) => {
+                                  const target = d.reviews?.find((r) => r.id === current.id)
+                                  if (!target) return
+                                  const next = new Set(target.pinnedProperties ?? target.properties ?? [])
+                                  if (e.target.checked) next.add(prop.id)
+                                  else next.delete(prop.id)
+                                  target.pinnedProperties = next.size ? [...next] : undefined
+                                })
+                              }}
+                            />
+                            {tr(prop.zh)}
+                          </label>
+                        )
+                      })}
+                    </div>
+                    {activePinned.length > 0 && (
+                      <div className="annotation-pin-chips" data-testid="annotation-pin-chips">
+                        {activePinned.map((prop) => {
+                          const value = formatPinnedPropertyValue(s.doc.nodes[current.nodeId!]!, prop)
+                          return (
+                            <span key={prop} className="annotation-pin-chip annotation-property-chip" data-testid={`annotation-chip-${prop}`}>
+                              {value !== undefined ? `${prop}: ${value}` : prop}
+                            </span>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
           {current.messages.map((m) => {
             const editedAt = editedMap[reviewEditKey(s.doc.id, current.id, m.id)]
             const editingThis = editingMessageId === m.id
@@ -640,16 +740,16 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
         }}
       >
         {draft.kind === 'annotation' && (
-          <div className="annotation-draft-options">
-            <select aria-label={tr('标注分类')} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          <div className="annotation-draft-options annotation-draft-meta" data-testid="annotation-draft-meta">
+            <select data-testid="annotation-draft-category" aria-label={tr('标注分类')} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
               <option value="">{tr('无分类')}</option>
               {categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.label}</option>)}
             </select>
             {draft.nodeId && (
               <div className="annotation-pin-selector" role="group" aria-label={tr('钉选属性')}>
-                {PINNABLE_ANNOTATION_PROPERTIES.slice(0, 4).map((prop) => (
+                {PINNABLE_ANNOTATION_PROPERTIES.slice(0, 6).map((prop) => (
                   <label key={prop}>
-                    <input type="checkbox" checked={pinnedProps.includes(prop)}
+                    <input type="checkbox" data-testid={`annotation-draft-pin-${prop}`} checked={pinnedProps.includes(prop)}
                       onChange={(e) => setPinnedProps((prev) => e.target.checked ? [...prev, prop] : prev.filter((p) => p !== prop))} />
                     {prop}
                   </label>
