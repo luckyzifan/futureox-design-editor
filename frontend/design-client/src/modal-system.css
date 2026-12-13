@@ -22,7 +22,9 @@ body[data-ui-mode="figma"] :is(
   .nomi-settings-modal,
   .nomi-model-popover,
   .nomi-ctx-ring-tip,
-  .local-window-popover
+  .local-window-popover,
+  .sketch-grid-backdrop,
+  .gpu-memory-panel
 ) {
   --workspace-panel: #ffffff;
   --workspace-text: #1e1e1e;
@@ -55,18 +57,20 @@ body[data-ui-mode="figma"] :is(
   .nomi-settings-modal,
   .nomi-model-popover,
   .nomi-ctx-ring-tip,
-  .local-window-popover
+  .local-window-popover,
+  .sketch-grid-backdrop,
+  .gpu-memory-panel
 ) {
   --workspace-panel: #ffffff;
   --workspace-text: #1c212b;
-  --workspace-muted: #5d6673;
+  --workspace-muted: #555e6b;
   --workspace-border: #dfe3eb;
   --workspace-hover: #f2f4f8;
   --workspace-field: #f3f5f8;
-  --workspace-accent: #0063cc;
-  --workspace-accent-hover: #0052ab;
-  --workspace-selected: #e6f0ff;
-  --workspace-selected-ink: #004c9e;
+  --workspace-accent: #595bff;
+  --workspace-accent-hover: #484ae6;
+  --workspace-selected: #ececfe;
+  --workspace-selected-ink: #4143d3;
   --workspace-danger: #c92a2a;
   --workspace-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
 }
@@ -88,16 +92,18 @@ body[data-ui-mode="figma"] :is(
   .nomi-settings-modal,
   .nomi-model-popover,
   .nomi-ctx-ring-tip,
-  .local-window-popover
+  .local-window-popover,
+  .sketch-grid-backdrop,
+  .gpu-memory-panel
 ) {
   --workspace-panel: #242426;
   --workspace-text: #f3f3f6;
-  --workspace-muted: #a1a1a8;
+  --workspace-muted: #aeaeb5;
   --workspace-border: #3a3a3d;
   --workspace-hover: #36363a;
   --workspace-field: #2e2e31;
-  --workspace-accent: #6e70ff;
-  --workspace-accent-hover: #595bff;
+  --workspace-accent: #595bff;
+  --workspace-accent-hover: #484ae6;
   --workspace-selected: #383842;
   --workspace-selected-ink: #ffffff;
   --workspace-danger: #f0655c;
@@ -310,6 +316,7 @@ body:has(:is(
 
 /* Unified close button (supports both icon × and text Close/关闭) */
 .dialog-close-btn,
+.design-tools button.dialog-close-btn,
 .remote-modal > h2 > button,
 .design-tools:not(.embedded-design-tools .design-tools) > header > button:last-child,
 .plugin-panel > header > button:last-child,
@@ -334,6 +341,7 @@ body:has(:is(
 }
 
 .dialog-close-btn:hover:not(:disabled),
+.design-tools button.dialog-close-btn:hover:not(:disabled),
 .remote-modal > h2 > button:hover:not(:disabled),
 .design-tools:not(.embedded-design-tools .design-tools) > header > button:last-child:hover:not(:disabled),
 .plugin-panel > header > button:last-child:hover:not(:disabled),
@@ -360,7 +368,8 @@ body:has(:is(
 .dialog-footer,
 .plugin-panel > footer,
 .batch-rename-dialog footer,
-.shape-builder-dialog > footer {
+.shape-builder-dialog > footer,
+.sketch-grid-dialog > footer {
   flex: none;
   display: flex;
   align-items: center;
@@ -413,7 +422,7 @@ body:has(:is(
 .dialog-badge.is-active {
   background: var(--workspace-selected, #e5f4ff);
   border-color: color-mix(in srgb, var(--workspace-accent, #0d99ff) 32%, transparent);
-  color: var(--workspace-accent, #0d99ff);
+  color: var(--workspace-selected-ink, var(--workspace-accent, #0d99ff));
 }
 
 .dialog-badge.is-success {
@@ -856,7 +865,7 @@ fieldset.dialog-card > legend + * {
 .dialog-pill-check:has(input:checked) {
   background: var(--workspace-selected, #e5f4ff);
   border-color: var(--workspace-accent, #0d99ff);
-  color: var(--workspace-accent, #0d99ff) !important;
+  color: var(--workspace-selected-ink, var(--workspace-accent, #0d99ff)) !important;
 }
 
 .dialog-pill-check input {

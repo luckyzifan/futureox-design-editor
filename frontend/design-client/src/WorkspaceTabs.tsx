@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
@@ -43,6 +43,8 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const [busy, setBusy] = useState(false)
   const [expanded, setExpanded] = useState(true)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [overflow, setOverflow] = useState({ left: false, right: false })
+  const tablistRef = useRef<HTMLDivElement>(null)
   const listId = useId()
   async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { return await work() } finally { setBusy(false) } }
   const newDocument = () => void open(() => session.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
@@ -71,6 +73,51 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const [order, setOrder] = useState(() => orders.get(session) ?? [])
   const rank = new Map(order.map((id, i) => [id, i]))
   const shown = order.length ? [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length)) : tabs
+  const scrollTabIntoView = (element: HTMLElement | null) => {
+    const list = tablistRef.current
+    if (!list || !element) return
+    if (sidebar) {
+      element.scrollIntoView?.({ block: 'nearest' })
+      return
+    }
+    const listRect = list.getBoundingClientRect()
+    const tabRect = element.getBoundingClientRect()
+    if (listRect.width > 0 && tabRect.width > 0) {
+      if (tabRect.left < listRect.left) {
+        list.scrollLeft = Math.max(0, list.scrollLeft - (listRect.left - tabRect.left) - 4)
+      } else if (tabRect.right > listRect.right) {
+        list.scrollLeft += (tabRect.right - listRect.right) + 4
+      }
+    } else {
+      element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
+  }
+  useLayoutEffect(() => {
+    if (sidebar) return
+    const list = tablistRef.current
+    if (!list) return
+    const syncOverflow = () => {
+      const hasOverflow = list.scrollWidth > list.clientWidth + 1
+      const next = {
+        left: hasOverflow && list.scrollLeft > 1,
+        right: hasOverflow && list.scrollLeft + list.clientWidth < list.scrollWidth - 1,
+      }
+      setOverflow(prev => (prev.left === next.left && prev.right === next.right ? prev : next))
+    }
+    const revealActive = () => {
+      const activeTab = list.querySelector<HTMLElement>('.workspace-tab.active')
+      if (activeTab) scrollTabIntoView(activeTab)
+      syncOverflow()
+    }
+    revealActive()
+    list.addEventListener('scroll', syncOverflow, { passive: true })
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(revealActive) : null
+    ro?.observe(list)
+    return () => {
+      list.removeEventListener('scroll', syncOverflow)
+      ro?.disconnect()
+    }
+  }, [sidebar, activeId, newDocumentTab?.selected, shown.length])
   useEffect(() => {
     if (!editor) return
     const switchDocument = (event: KeyboardEvent) => {
@@ -179,24 +226,42 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         onClick={() => setExpanded(value => !value)}>{docsLabel}{expanded ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}</button>
       <button type="button" title={newLabel} aria-label={newLabel} disabled={busy} onClick={newDocument}><CirclePlus size={16} /></button>
     </div>}
-    <div role="tablist" id={listId} aria-label={sidebar ? docsLabel : undefined} aria-orientation={sidebar ? 'vertical' : undefined}
-      onKeyDown={sidebar ? event => {
-        if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) ||
+    {!sidebar && (overflow.left || overflow.right) && (
+      <button
+        type="button"
+        className="workspace-tab-scroll"
+        aria-label={en ? 'Scroll tabs left' : '向左滚动标签'}
+        disabled={!overflow.left}
+        onClick={() => { tablistRef.current?.scrollBy?.({ left: -140, behavior: 'smooth' }) }}
+      >
+        <ChevronLeft size={13} aria-hidden="true" />
+      </button>
+    )}
+    <div ref={tablistRef} role="tablist" id={listId} aria-label={sidebar ? docsLabel : undefined} aria-orientation={sidebar ? 'vertical' : 'horizontal'}
+      onKeyDown={event => {
+        const navKeys = sidebar
+          ? ['ArrowUp', 'ArrowDown', 'Home', 'End']
+          : ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+        if (!navKeys.includes(event.key) ||
             !(event.target instanceof HTMLButtonElement) || event.target.getAttribute('role') !== 'tab') return
         const enabled = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not(:disabled)'))
         const at = enabled.indexOf(event.target)
         if (at < 0) return
         event.preventDefault()
         event.stopPropagation()
+        const forwardKey = sidebar ? 'ArrowDown' : 'ArrowRight'
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1 :
-          (at + (event.key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length
-        enabled[next]?.focus()
-      } : undefined}
+          (at + (event.key === forwardKey ? 1 : -1) + enabled.length) % enabled.length
+        const targetBtn = enabled[next]
+        targetBtn?.focus()
+        scrollTabIntoView(targetBtn?.closest<HTMLElement>('.workspace-tab') ?? targetBtn ?? null)
+      }}
       hidden={sidebar && !expanded}>
       {shown.map(tab => {
         const selected = tab.id === activeId && !newDocumentTab?.selected
         const canRename = selected && !!editor && !editor.state.busy && !editor.interactionActive && !busy
         return <div key={tab.id} className={selected ? 'workspace-tab active' : 'workspace-tab'}
+          data-dirty={tab.dirty ? 'true' : undefined}
           draggable={!renaming || undefined}
           onContextMenu={event => {
             event.preventDefault()
@@ -236,9 +301,11 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
               </span>
             : <button type="button" role="tab" aria-selected={selected} disabled={busy || (!tab.persisted && tab.id !== activeId)}
             tabIndex={sidebar && tab.id !== activeId ? -1 : undefined}
-            title={tab.name} onClick={() => void activateDocument(tab.id)}
+            title={tab.dirty ? `${tab.name} (${en ? 'unsaved changes' : '有未保存更改'})` : tab.name} onClick={() => void activateDocument(tab.id)}
             onDoubleClick={canRename ? () => beginRename(tab.id) : undefined}>
-            {sidebar && <File size={13} aria-hidden="true" />}<span>{tab.name}</span>
+            {sidebar && <File size={13} aria-hidden="true" />}
+            {tab.dirty && <span className="workspace-tab-dirty" data-tab-dirty="true" aria-hidden="true">●</span>}
+            <span>{tab.name}</span>
           </button>}
           <button type="button" className="workspace-tab-close" aria-label={en ? `Close ${tab.name}` : `关闭文档 ${tab.name}`}
             disabled={busy} onClick={() => void open(() => session.closeWorkspaceTab(tab.id))}>{sidebar ? <X size={13} /> : '×'}</button>
@@ -251,6 +318,17 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
           disabled={busy} onClick={newDocumentTab.close}>×</button>
       </div>}
     </div>
+    {!sidebar && (overflow.left || overflow.right) && (
+      <button
+        type="button"
+        className="workspace-tab-scroll"
+        aria-label={en ? 'Scroll tabs right' : '向右滚动标签'}
+        disabled={!overflow.right}
+        onClick={() => { tablistRef.current?.scrollBy?.({ left: 140, behavior: 'smooth' }) }}
+      >
+        <ChevronRight size={13} aria-hidden="true" />
+      </button>
+    )}
     {!sidebar && <button type="button" className="workspace-tab-new" aria-label={tabLabel} title={tabLabel}
       disabled={busy} onClick={onOpenNewTab ?? newDocument}>＋</button>}
     {menu && menuTab && <ActionContextMenu className="document-tab-menu" point={{ x: menu.x, y: menu.y }}

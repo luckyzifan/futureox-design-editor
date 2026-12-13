@@ -96,7 +96,10 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
 
 export function modalOwnsKeyboard(target: EventTarget | null) {
   const element = target as HTMLElement | null
-  return !!element?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"]') ||
+  const container = element?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"]')
+  const closedDisclosureMenu = container?.getAttribute('role') === 'menu' &&
+    !!container.closest('details:not([open])')
+  return (!!container && !closedDisclosureMenu) ||
     (typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]'))
 }
 

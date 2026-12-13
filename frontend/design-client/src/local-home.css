@@ -1,9 +1,14 @@
 .local-home{position:absolute;inset:0;z-index:30;display:grid;grid-template-columns:220px minmax(0,1fr);background:var(--workspace-canvas,#f8f9fb);color:var(--workspace-text,#202124);overflow:auto}
 .home-route-active>.editor-header,.home-route-active>.editor-workspace,.home-route-active>nav[data-workspace-tabs],.home-route-active>footer{visibility:hidden}
-.editor-shell.home-route-active > nav[data-document-chooser-strip] {
+.editor-shell.home-route-active > nav[data-document-chooser-strip],
+.editor-shell[data-ui-mode="figma"][data-window-controls="inset"].home-route-active > nav[data-document-chooser-strip] {
   grid-row: 1;
   visibility: visible;
   z-index: 31;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 .editor-shell[data-document-chooser] > .local-home { inset-block-start: var(--editor-chrome-row); }
 .editor-shell[data-window-controls="inset"] > nav[data-document-chooser-strip] {

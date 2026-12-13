@@ -43,7 +43,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
       : []
 
   return (
-    <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <details className="vector-brush-panel" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>
         {tr('矢量笔刷')} {brush ? `· ${brush.mode}` : ''}
         {!!brush?.layers?.length && ` (${tr(`${brush.layers.length}色`)})`}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
+import { useInterfacePreferences } from '../interface-preference'
 import { commitPendingEdits } from '../pending-edits'
 import {
   getAgentDock,
@@ -31,6 +32,7 @@ export function DesignAgentDock({ editor, desktop, onImport, disabled = false }:
   onImport?: (file: File, mode: 'open' | 'append') => void
   disabled?: boolean
 }) {
+  const { locale } = useInterfacePreferences()
   const dock = useSyncExternalStore(subscribeAgentDock, getAgentDock)
   const [bounds, setBounds] = useState<FloatingBounds>(() => defaultBounds())
   const drag = useRef<{ mode: 'move' | 'resize'; pointer: number; x: number; y: number; bounds: FloatingBounds } | null>(null)
@@ -129,6 +131,6 @@ export function DesignAgentDock({ editor, desktop, onImport, disabled = false }:
       onToggleFloating={() => setAgentDockFloating(!dock.floating)}
       onClose={() => setAgentDockOpen(false)}
     />
-    {dock.floating && <div className="nomi-float-resize" role="separator" aria-label="调整助手窗口大小" onPointerDown={beginResize} />}
+    {dock.floating && <div className="nomi-float-resize" role="separator" aria-label={locale === 'en' ? 'Resize assistant window' : '调整助手窗口大小'} onPointerDown={beginResize} />}
   </div>
 }

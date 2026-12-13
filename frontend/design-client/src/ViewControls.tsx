@@ -65,21 +65,59 @@ export function ViewControls({
     const root = menu.current
     if (!root) return
     const fit = (event?: Event) => {
-      if (event && event.target !== root) return
+      if (event && event.type === 'toggle' && event.target !== root) return
       const body = root.querySelector<HTMLElement>('.view-menu-body')
       if (!body) return
-      if (!root.open || sketch || !root.closest('.properties-zoom')) {
+      if (!root.open) {
+        body.style.position = ''
+        body.style.top = ''
+        body.style.left = ''
+        body.style.right = ''
+        body.style.bottom = ''
+        body.style.zIndex = ''
+        body.style.maxHeight = ''
+        body.style.overflowY = ''
+        return
+      }
+      if (sketch && root.closest('.sketch-window-zoom')) {
+        // Detach from `.editor-header.sketch-window-toolbar` overflow-x:auto clipping
+        // (<=900px) by fixing the popover directly beneath the zoom summary button.
+        const summary = root.querySelector<HTMLElement>(':scope > summary')
+        const anchor = summary?.getBoundingClientRect()
+        const width = Math.max(body.offsetWidth, 238)
+        const top = anchor && anchor.height > 0 ? Math.max(8, Math.round(anchor.bottom + 6)) : 52
+        const rawLeft = anchor && anchor.width > 0 ? Math.round(anchor.right - width) : window.innerWidth - width - 8
+        const left = Math.max(8, Math.min(window.innerWidth - width - 8, rawLeft))
+        body.style.position = 'fixed'
+        body.style.zIndex = '820'
+        body.style.top = `${top}px`
+        body.style.left = `${left}px`
+        body.style.right = 'auto'
+        body.style.bottom = 'auto'
+        body.style.maxHeight = `${Math.max(180, Math.floor(window.innerHeight - top - 8))}px`
+        body.style.overflowY = 'auto'
+        return
+      }
+      if (sketch || !root.closest('.properties-zoom')) {
         body.style.maxHeight = ''
         return
       }
       const top = body.getBoundingClientRect().top
       body.style.maxHeight = `${Math.max(180, Math.floor(window.innerHeight - top - 8))}px`
     }
+    const onScroll = (event: Event) => {
+      if (!root.open) return
+      const body = root.querySelector<HTMLElement>('.view-menu-body')
+      if (body && event.target instanceof Node && body.contains(event.target)) return
+      fit()
+    }
     root.addEventListener('toggle', fit)
     window.addEventListener('resize', fit)
+    document.addEventListener('scroll', onScroll, true)
     return () => {
       root.removeEventListener('toggle', fit)
       window.removeEventListener('resize', fit)
+      document.removeEventListener('scroll', onScroll, true)
     }
   }, [sketch])
   useLayoutEffect(() => {
@@ -130,6 +168,31 @@ export function ViewControls({
       className={`canvas-controls ${compact ? 'compact-controls' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
+      onKeyDownCapture={(e) => {
+        if (!menu.current?.open) return
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+        const target = e.target as HTMLElement | null
+        if (!target) return
+        // Leave nested pixel-preview submenu and native <select> arrow handling alone.
+        if (target.closest('.pixel-preview-submenu [role="menu"]') || target.tagName === 'SELECT') return
+        // Let Home/End move the caret inside text inputs.
+        if ((e.key === 'Home' || e.key === 'End') && target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox') return
+        const body = menu.current.querySelector<HTMLElement>('.view-menu-body')
+        if (!body) return
+        const items = [...body.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
+          .filter(el => !el.closest('.pixel-preview-submenu [role="menu"]'))
+        if (!items.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        const idx = items.indexOf(target)
+        const next = e.key === 'Home' ? 0
+          : e.key === 'End' ? items.length - 1
+          : idx < 0
+            ? (e.key === 'ArrowDown' ? 0 : items.length - 1)
+            : (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+        items[next]?.focus({ preventScroll: true })
+        items[next]?.scrollIntoView?.({ block: 'nearest' })
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && menu.current?.open) {
           e.stopPropagation(); closeMenu(true); e.preventDefault(); return
@@ -148,8 +211,8 @@ export function ViewControls({
         if (!event.currentTarget.open) setPixelOpen(false)
         else if (!sketch) event.currentTarget.querySelector<HTMLInputElement>('input[role="spinbutton"]')?.focus()
       }}>
-        <summary aria-label={text.zoomView} data-testid="zoom-readout">{zoomPercentage}%</summary>
-        <div className="view-menu-body">
+        <summary aria-label={text.zoomView} aria-haspopup="menu" data-testid="zoom-readout">{zoomPercentage}%</summary>
+        <div className="view-menu-body" role="menu" aria-label={text.zoomView}>
           {sketch && zoomSteps}
           <PendingEditContext.Provider value={null}><NumberField
             label={text.zoomRatio}
@@ -172,18 +235,18 @@ export function ViewControls({
           </div>
           {sketch && fitButtons}
           {sketch && <button type="button" disabled={!s.selection.length} onClick={() => {
+            closeMenu(true)
             void dispatchEditorCommand(editor, 'zoom-top-level-frame')
-            closeMenu()
           }}>{label('缩放到顶层画框', 'Zoom to fit top-level frame')}{topFrameKey && <kbd>{topFrameKey}</kbd>}</button>}
           {sketch && <button type="button" disabled={!s.selection.length} onClick={() => {
+            closeMenu(true)
             void dispatchEditorCommand(editor, 'center-selection')
-            if (menu.current) menu.current.open = false
           }}>{label('中心选择', 'Center selection')}{centerKey && <kbd>{centerKey}</kbd>}</button>}
           {sketch && <>
             <label><input type="checkbox" checked={s.grid}
               onChange={e => editor.set({ grid: e.target.checked })} />{label('显示网格', 'Show grid')}{shortcutLabel('toggle-grid', shortcut) && <kbd>{shortcutLabel('toggle-grid', shortcut)}</kbd>}</label>
             <button type="button" onClick={() => {
-              if (menu.current) menu.current.open = false
+              closeMenu(true)
               void dispatchEditorCommand(editor, 'sketch-grid-settings')
             }}>{label('网格设置…', 'Grid settings…')}{shortcutLabel('sketch-grid-settings', shortcut) && <kbd>{shortcutLabel('sketch-grid-settings', shortcut)}</kbd>}</button>
             <label><input type="checkbox" checked={sketchLayoutShown(editor)}
@@ -203,7 +266,7 @@ export function ViewControls({
               onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{shortcutLabel('toggle-overview', shortcut) && <kbd>{shortcutLabel('toggle-overview', shortcut)}</kbd>}</label>
             <button type="button"
               onClick={() => {
-                if (menu.current) menu.current.open = false
+                closeMenu(true)
                 void dispatchEditorCommand(editor, 'sketch-layout-settings')
               }}>{label('布局设置…', 'Layout settings…')}{shortcutLabel('sketch-layout-settings', shortcut) && <kbd>{shortcutLabel('sketch-layout-settings', shortcut)}</kbd>}</button>
           </>}

@@ -36,6 +36,29 @@
 .sketch-grid-dialog :focus-visible { outline: 2px solid var(--workspace-accent, #0d99ff); outline-offset: 2px; }
 .sketch-grid-dialog button:not(:disabled) { cursor: pointer; }
 .sketch-grid-dialog button:disabled { opacity: .45; }
-.sketch-grid-dialog footer { justify-content: flex-end; margin-top: 13px; }
+.sketch-grid-dialog footer {
+  height: auto;
+  min-height: 0;
+  justify-content: flex-end;
+  margin-top: 13px;
+  padding: 12px 0 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--workspace-text);
+}
+.sketch-grid-dialog footer button {
+  font-size: 12px;
+  padding: 4px 12px;
+}
 .sketch-grid-dialog footer button:first-child { margin-right: auto; }
-.sketch-grid-dialog footer button:last-child:not(:disabled) { color: white; background: #0b73c9; }
+.sketch-grid-dialog footer button.primary:not(:disabled),
+.sketch-grid-dialog footer button:last-child:not(:disabled) {
+  color: #ffffff;
+  background: var(--workspace-accent, #595bff);
+  border-color: transparent;
+}
+.sketch-grid-dialog footer button.primary:hover:not(:disabled),
+.sketch-grid-dialog footer button:last-child:hover:not(:disabled) {
+  color: #ffffff;
+  background: var(--workspace-accent-hover, #484ae6);
+}

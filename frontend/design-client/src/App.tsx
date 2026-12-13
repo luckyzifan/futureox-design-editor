@@ -315,7 +315,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [figmaZoomHost, setFigmaZoomHost] = useState<HTMLDivElement | null>(null)
   const workspaceActions = useRef<HTMLDetailsElement>(null)
   useEffect(() => {
-    const dismiss = (event: Event) => { if (workspaceActions.current && !workspaceActions.current.contains(event.target as Node)) workspaceActions.current.open = false }
+    const dismiss = (event: Event) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.local-window-popover')) return
+      if (workspaceActions.current && !workspaceActions.current.contains(target as Node)) workspaceActions.current.open = false
+    }
     const blur = () => { if (workspaceActions.current) workspaceActions.current.open = false }
     document.addEventListener('pointerdown', dismiss, true); window.addEventListener('blur', blur)
     return () => { document.removeEventListener('pointerdown', dismiss, true); window.removeEventListener('blur', blur) }
@@ -2910,20 +2914,49 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             event.stopPropagation()
             if (event.key === 'Escape' && event.currentTarget.open) {
               event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus()
+              return
             }
+            if (!event.currentTarget.open) return
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+            const target = event.target as HTMLElement | null
+            if (!target) return
+            // Let Home/End edit text inside the Sketch document name input.
+            if ((event.key === 'Home' || event.key === 'End') && target.tagName === 'INPUT') return
+            const menuEl = event.currentTarget.querySelector<HTMLElement>('.workspace-actions-menu')
+            if (!menuEl) return
+            const items = [...menuEl.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')]
+            if (!items.length) return
+            event.preventDefault()
+            const idx = items.indexOf(target)
+            const next = event.key === 'Home' ? 0
+              : event.key === 'End' ? items.length - 1
+              : idx < 0
+                ? (event.key === 'ArrowDown' ? 0 : items.length - 1)
+                : (idx + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+            items[next]?.focus({ preventScroll: true })
           }}>
-            <summary data-save-error={saveStatusError || undefined} ref={panelActionsSummary} aria-label={menuText.moreActions} title={menuText.moreActions}><SlidersHorizontal size={16} /></summary>
-            <div className="workspace-actions-menu" onClick={event => { if ((event.target as Element).closest('button')) { const menu = event.currentTarget.closest('details'); menu?.removeAttribute('open'); menu?.querySelector('summary')?.focus() } }}>
+            <summary data-save-error={saveStatusError || undefined} ref={panelActionsSummary} aria-label={menuText.moreActions} aria-haspopup="menu" title={menuText.moreActions}><SlidersHorizontal size={16} /></summary>
+            <div className="workspace-actions-menu" role="menu" aria-label={menuText.moreActions} onClick={event => {
+              const target = event.target as Element
+              // Clicking LocalWindowControl opens an anchored popover and must not collapse its host menu.
+              if (target.closest('.local-window-control')) return
+              if (target.closest('button')) {
+                const menu = event.currentTarget.closest('details')
+                menu?.removeAttribute('open')
+                menu?.querySelector('summary')?.focus()
+              }
+            }}>
           {uiMode === 'sketch' && <>
             {documentNameField}
             {uiCollapseButton}
             {workspaceStatus}
           </>}
-          <button type="button" aria-pressed={showColor} onClick={() => setShowColor((v) => !v)}>
+          <button type="button" role="menuitem" aria-pressed={showColor} onClick={() => setShowColor((v) => !v)}>
             {menuText.colorHdr}
           </button>
           <button
             type="button"
+            role="menuitem"
             aria-pressed={showAnimation}
             onClick={() => setShowAnimation((v) => !v)}
           >
@@ -2931,6 +2964,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
           <button
             type="button"
+            role="menuitem"
             aria-pressed={showHistory}
             disabled={!ready||!!source}
             title={menuText.historyTitle}
@@ -2954,6 +2988,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {uiMode === 'sketch' && sketchComponentsVisible && agentLauncher}
           {uiMode === 'figma' && !figmaViewsFloat && !figmaZoomDocked && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
+          {uiMode === 'figma' && !figmaPreviewDocked && presentationChoices}
           {!figmaInspectorDocked && workspaceExport}
           <button type="button" className="app-settings-button" aria-label={panelText.openSettings}
             disabled={!ready || switching || desktopStatus.transitioning}

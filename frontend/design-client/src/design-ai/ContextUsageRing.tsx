@@ -32,6 +32,7 @@ export function ContextUsageRing({
   autoCompactTokens,
   canCompact,
   onCompact,
+  active = true,
 }: {
   messages: readonly LlmMessage[]
   sessionUsage: StreamUsage
@@ -40,9 +41,13 @@ export function ContextUsageRing({
   autoCompactTokens: number
   canCompact: boolean
   onCompact: () => void
+  active?: boolean
 }) {
-  const { tr } = useAgentText()
-  const [open, setOpen] = useState(false)
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
+  const [hovered, setHovered] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const open = active && (hovered || pinned)
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 })
   const wrapRef = useRef<HTMLDivElement>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
@@ -56,15 +61,26 @@ export function ContextUsageRing({
     }
   }, [])
 
+  const closeNow = useCallback((restoreFocus = false) => {
+    cancelScheduledClose()
+    setHovered(false)
+    setPinned(false)
+    if (restoreFocus) btnRef.current?.focus({ preventScroll: true })
+  }, [cancelScheduledClose])
+
   const scheduleClose = useCallback(() => {
     cancelScheduledClose()
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null
-      setOpen(false)
+      setHovered(false)
     }, 120)
   }, [cancelScheduledClose])
 
   useEffect(() => () => cancelScheduledClose(), [cancelScheduledClose])
+
+  useEffect(() => {
+    if (!active) closeNow(false)
+  }, [active, closeNow])
 
   const updatePosition = useCallback(() => {
     const trigger = btnRef.current
@@ -96,29 +112,32 @@ export function ContextUsageRing({
       if (target && tipRef.current?.contains(target)) return
       updatePosition()
     }
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       const target = e.target as Node | null
       if (!target) return
       if (wrapRef.current?.contains(target) || tipRef.current?.contains(target)) return
-      setOpen(false)
+      closeNow(false)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
         e.stopPropagation()
-        setOpen(false)
+        closeNow(true)
       }
     }
     window.addEventListener('resize', onResize)
     document.addEventListener('scroll', onScroll, true)
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('mousedown', onDown, true)
+    document.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('resize', onResize)
       document.removeEventListener('scroll', onScroll, true)
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('keydown', onKey, true)
     }
-  }, [open, updatePosition])
+  }, [open, updatePosition, closeNow])
 
   const breakdown = useMemo(() => {
     let user = 0
@@ -161,19 +180,33 @@ export function ContextUsageRing({
       data-level={level}
       onMouseEnter={() => {
         cancelScheduledClose()
-        setOpen(true)
+        setHovered(true)
       }}
       onMouseLeave={scheduleClose}
+      onKeyDown={e => {
+        if (open && e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          closeNow(true)
+        }
+      }}
     >
       <button
         ref={btnRef}
         type="button"
         className="nomi-ctx-ring-btn"
-        aria-label={`上下文占用 ${pct}% · ${formatTokenCount(breakdown.used)} / ${formatTokenCount(windowSize)}`}
+        aria-label={en
+          ? `Context usage ${pct}% · ${formatTokenCount(breakdown.used)} / ${formatTokenCount(windowSize)}`
+          : `上下文占用 ${pct}% · ${formatTokenCount(breakdown.used)} / ${formatTokenCount(windowSize)}`}
         aria-expanded={open}
         onClick={() => {
           cancelScheduledClose()
-          setOpen(v => !v)
+          if (pinned) {
+            setPinned(false)
+            setHovered(false)
+          } else {
+            setPinned(true)
+          }
         }}
       >
         <svg className="nomi-ctx-ring-svg" width={22} height={22} viewBox="0 0 22 22" aria-hidden="true">
@@ -211,25 +244,34 @@ export function ContextUsageRing({
           style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
           onMouseEnter={cancelScheduledClose}
           onMouseLeave={scheduleClose}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              closeNow(true)
+            }
+          }}
         >
           <div className="nomi-ctx-ring-tip-main">
-            当前上下文 {formatTokenCount(breakdown.used)} / {formatTokenCount(windowSize)}（{pct}%）
+            {en
+              ? `Current context ${formatTokenCount(breakdown.used)} / ${formatTokenCount(windowSize)} (${pct}%)`
+              : `当前上下文 ${formatTokenCount(breakdown.used)} / ${formatTokenCount(windowSize)}（${pct}%）`}
           </div>
           <div className="nomi-ctx-ring-tip-rows">
             <div className="nomi-ctx-ring-tip-row">
-              <span>系统提示与 MCP 定义</span>
+              <span>{en ? 'System prompt & MCP tools' : '系统提示与 MCP 定义'}</span>
               <span>{formatTokenCount(breakdown.system)}</span>
             </div>
             <div className="nomi-ctx-ring-tip-row">
-              <span>用户消息</span>
+              <span>{en ? 'User messages' : '用户消息'}</span>
               <span>{formatTokenCount(breakdown.user)}</span>
             </div>
             <div className="nomi-ctx-ring-tip-row">
-              <span>助手回复</span>
+              <span>{en ? 'Assistant replies' : '助手回复'}</span>
               <span>{formatTokenCount(breakdown.assistant)}</span>
             </div>
             <div className="nomi-ctx-ring-tip-row">
-              <span>工具调用与返回</span>
+              <span>{en ? 'Tool calls & results' : '工具调用与返回'}</span>
               <span>{formatTokenCount(breakdown.tools)}</span>
             </div>
             {breakdown.thinking > 0 && (
@@ -239,15 +281,17 @@ export function ContextUsageRing({
               </div>
             )}
             <div className="nomi-ctx-ring-tip-row is-sep">
-              <span>自动压缩阈值</span>
+              <span>{en ? 'Auto-compact threshold' : '自动压缩阈值'}</span>
               <span>{formatTokenCount(autoCompactTokens)}</span>
             </div>
             {sessionUsage.totalTokens > 0 && (
               <div className="nomi-ctx-ring-tip-row">
-                <span>本会话累计消耗</span>
+                <span>{en ? 'Session total' : '本会话累计消耗'}</span>
                 <span>
                   {formatTokenCount(sessionUsage.totalTokens)}
-                  {sessionUsage.cacheReadTokens ? ` · 缓存 ${formatTokenCount(sessionUsage.cacheReadTokens)}` : ''}
+                  {sessionUsage.cacheReadTokens
+                    ? (en ? ` · cache ${formatTokenCount(sessionUsage.cacheReadTokens)}` : ` · 缓存 ${formatTokenCount(sessionUsage.cacheReadTokens)}`)
+                    : ''}
                 </span>
               </div>
             )}
@@ -258,7 +302,7 @@ export function ContextUsageRing({
               className="nomi-ctx-compact-btn"
               onClick={() => {
                 onCompact()
-                setOpen(false)
+                closeNow(false)
               }}
             >
               <Minimize2 size={11} />

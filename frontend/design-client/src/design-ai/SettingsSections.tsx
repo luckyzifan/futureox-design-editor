@@ -108,17 +108,17 @@ export type SkillView = {
   enabled: boolean
 }
 
-function refused(result: Exclude<DesktopResult, { status: 'ok' }>) {
-  return result.status === 'cancelled' ? '已取消' : result.message
+function refused(result: Exclude<DesktopResult, { status: 'ok' }>, en: boolean) {
+  return result.status === 'cancelled' ? (en ? 'Cancelled' : '已取消') : result.message
 }
 
-const PRIVACY_KINDS: ReadonlyArray<{ key: string; label: string; example: string }> = [
+const PRIVACY_KINDS: ReadonlyArray<{ key: string; label: string; example: string; exampleEn?: string }> = [
   { key: 'API_KEY', label: 'API 密钥', example: 'sk-… / AIza… / AKIA…' },
   { key: 'PRIVATE_KEY', label: 'PEM 私钥块', example: '-----BEGIN PRIVATE KEY-----' },
   { key: 'TOKEN', label: '访问令牌 / JWT', example: 'ghp_… / xoxb-… / eyJ…' },
   { key: 'PASSWORD', label: '密码赋值', example: 'password=… / *_SECRET=…' },
   { key: 'CONNECTION_STRING', label: '数据库连接串', example: 'postgres://user:pass@…' },
-  { key: 'CUSTOM', label: '自定义敏感词', example: '手工登记的内部代号 / Token' },
+  { key: 'CUSTOM', label: '自定义敏感词', example: '手工登记的内部代号 / Token', exampleEn: 'Registered internal codename / Token' },
 ]
 
 const MEMORY_CATEGORIES: ReadonlyArray<{ key: DesignMemoryCategory; label: string }> = [
@@ -145,13 +145,18 @@ export function RoutingPrivacySection({
   providers: ProviderLite[]
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
-  const { tr } = useAgentText()
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
   const desktop = desktopBridge()
   const [config, setConfig] = useState<GatewayConfigView>(DEFAULT_GATEWAY_CONFIG)
   const [customSecretsInput, setCustomSecretsInput] = useState('')
   const [allowlistInput, setAllowlistInput] = useState('')
   const [saving, setSaving] = useState(false)
-  const [testInput, setTestInput] = useState('使用密钥 sk-proj-demo1234567890abcdef123456 调用内部接口')
+  const [testInput, setTestInput] = useState(() =>
+    locale === 'en'
+      ? 'Call internal endpoint with key sk-proj-demo1234567890abcdef123456'
+      : '使用密钥 sk-proj-demo1234567890abcdef123456 调用内部接口',
+  )
   const [testResult, setTestResult] = useState<PrivacyTestResult | null>(null)
   const [testing, setTesting] = useState(false)
 
@@ -297,7 +302,7 @@ export function RoutingPrivacySection({
                   fallbackOrder: [...prev.fallbackOrder, ...availableToAdd.map(p => p.id)],
                 }))}
               >
-                一键填入全部云端 ({availableToAdd.length})
+                {en ? `Add all cloud connections (${availableToAdd.length})` : `一键填入全部云端 (${availableToAdd.length})`}
               </button>
             )}
             <select
@@ -324,7 +329,7 @@ export function RoutingPrivacySection({
                   <span className="nomi-fallback-rank">#{idx + 1}</span>
                   <span className="agent-saved-summary">
                     {found ? `${found.name} · ${found.model}` : id}
-                    {cooled && <span className="nomi-badge-warn"> 冷却 {cooled.remainingSecs}s</span>}
+                    {cooled && <span className="nomi-badge-warn">{en ? ` Cooldown ${cooled.remainingSecs}s` : ` 冷却 ${cooled.remainingSecs}s`}</span>}
                   </span>
                   <span className="agent-saved-actions">
                     <button type="button" className="agent-connection-action" disabled={idx === 0} onClick={() => moveFallback(idx, -1)} aria-label={tr("上移")}><ChevronUp size={12} /></button>
@@ -383,7 +388,13 @@ export function RoutingPrivacySection({
         <div className="nomi-setting-row">
           <div className="nomi-setting-meta">
             <strong>{tr("启用外发密钥脱敏")}</strong>
-            <span>发送至云端大模型前在 Rust 网关层将密钥/私钥/Token 替换为确定性占位符 <code>{'{{KIND_tag8}}'}</code>，不破坏 KV 缓存。</span>
+            <span>
+              {en ? (
+                <>Replaces API keys, private keys, and tokens with deterministic placeholders <code>{'{{KIND_tag8}}'}</code> in the local Rust gateway before sending to cloud LLMs, preserving KV cache.</>
+              ) : (
+                <>发送至云端大模型前在 Rust 网关层将密钥/私钥/Token 替换为确定性占位符 <code>{'{{KIND_tag8}}'}</code>，不破坏 KV 缓存。</>
+              )}
+            </span>
           </div>
           <label className="nomi-switch">
             <input
@@ -429,7 +440,13 @@ export function RoutingPrivacySection({
         <div className="nomi-setting-row">
           <div className="nomi-setting-meta">
             <strong>{tr("严格高熵启发式检测")}</strong>
-            <span>额外扫描高熵值的 <code>*_SECRET</code> / <code>*_TOKEN</code> 赋值语句（可能略增误报）。</span>
+            <span>
+              {en ? (
+                <>Also scan high-entropy <code>*_SECRET</code> / <code>*_TOKEN</code> assignments (may slightly increase false positives).</>
+              ) : (
+                <>额外扫描高熵值的 <code>*_SECRET</code> / <code>*_TOKEN</code> 赋值语句（可能略增误报）。</>
+              )}
+            </span>
           </div>
           <label className="nomi-switch">
             <input
@@ -446,10 +463,10 @@ export function RoutingPrivacySection({
             <div key={item.key} className="nomi-privacy-row">
               <div>
                 <strong>{tr(item.label)}</strong>
-                <span className="nomi-muted-small">{item.example}</span>
+                <span className="nomi-muted-small">{en && item.exampleEn ? item.exampleEn : item.example}</span>
               </div>
               <select
-                aria-label={`${tr(item.label)}处理方式`}
+                aria-label={en ? `${tr(item.label)} action` : `${tr(item.label)}处理方式`}
                 value={config.privacy.kindActions[item.key] || 'mask'}
                 onChange={e => setKindAction(item.key, e.target.value as PrivacyAction)}
               >
@@ -463,7 +480,9 @@ export function RoutingPrivacySection({
 
         <div className="agent-settings-grid" style={{ marginTop: 8 }}>
           <label>
-            新增自定义敏感词（每行一个 · 已登记 {config.privacy.customSecretCount} 条，不回显原文）
+            {en
+              ? `Add custom secrets (one per line · ${config.privacy.customSecretCount} saved, never echoed)`
+              : `新增自定义敏感词（每行一个 · 已登记 ${config.privacy.customSecretCount} 条，不回显原文）`}
             <textarea
               aria-label={tr("自定义敏感词")}
               placeholder={tr("例如：内部项目代号或私有 Token")}
@@ -472,7 +491,9 @@ export function RoutingPrivacySection({
             />
           </label>
           <label>
-            放行白名单（每行一个 · 已登记 {config.privacy.allowlistCount} 条）
+            {en
+              ? `Redaction allowlist (one per line · ${config.privacy.allowlistCount} saved)`
+              : `放行白名单（每行一个 · 已登记 ${config.privacy.allowlistCount} 条）`}
             <textarea
               aria-label={tr("脱敏白名单")}
               placeholder={tr("永远不脱敏的示例字符串")}
@@ -499,9 +520,9 @@ export function RoutingPrivacySection({
           {testResult && (
             <div className="nomi-privacy-output" role="status">
               <div className="nomi-privacy-output-head">
-                <span>命中 {testResult.hits.length} 处敏感片段</span>
+                <span>{en ? `Matched ${testResult.hits.length} sensitive snippet(s)` : `命中 ${testResult.hits.length} 处敏感片段`}</span>
                 {testResult.blockedKinds.length > 0 && (
-                  <span className="nomi-badge-danger"><AlertTriangle size={11} /> 已触发阻止：{testResult.blockedKinds.join(', ')}</span>
+                  <span className="nomi-badge-danger"><AlertTriangle size={11} /> {en ? `Blocked: ${testResult.blockedKinds.join(', ')}` : `已触发阻止：${testResult.blockedKinds.join(', ')}`}</span>
                 )}
               </div>
               <pre className="nomi-tool-pre">{testResult.maskedText}</pre>
@@ -524,7 +545,8 @@ export function UsageSection({
   providers?: ProviderLite[]
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
-  const { tr } = useAgentText()
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
   const desktop = desktopBridge()
   const [summary, setSummary] = useState<UsageSummary>(EMPTY_USAGE_SUMMARY)
   const [range, setRange] = useState<'all' | '1d' | '7d' | '30d'>('all')
@@ -672,7 +694,14 @@ export function UsageSection({
 
       <div className="nomi-preset-tabs" role="tablist" aria-label={tr("统计时间范围")}>
         {([['all', tr('全部')], ['1d', tr('今日')], ['7d', tr('近 7 天')], ['30d', tr('近 30 天')]] as const).map(([key, label]) => (
-          <button key={key} type="button" className={`nomi-preset-tab${range === key ? ' is-active' : ''}`} onClick={() => setRange(key)}>
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={range === key}
+            className={`nomi-preset-tab${range === key ? ' is-active' : ''}`}
+            onClick={() => setRange(key)}
+          >
             {label}
           </button>
         ))}
@@ -683,23 +712,37 @@ export function UsageSection({
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">{tr("总 Token 消耗")}</span>
           <strong className="nomi-usage-value">{formatTokenCount(scopedSummary.totalTokens)}</strong>
-          <span className="nomi-usage-sub">输入 {formatTokenCount(scopedSummary.inputTokens)} · 输出 {formatTokenCount(scopedSummary.outputTokens)}</span>
+          <span className="nomi-usage-sub">
+            {en
+              ? `In ${formatTokenCount(scopedSummary.inputTokens)} · Out ${formatTokenCount(scopedSummary.outputTokens)}`
+              : `输入 ${formatTokenCount(scopedSummary.inputTokens)} · 输出 ${formatTokenCount(scopedSummary.outputTokens)}`}
+          </span>
         </div>
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">{tr("Prompt 缓存命中率")}</span>
           <strong className="nomi-usage-value">{Math.round((scopedSummary.cacheHitRate || 0) * 100)}%</strong>
-          <span className="nomi-usage-sub">命中读取 {formatTokenCount(scopedSummary.cacheReadTokens)} tok</span>
+          <span className="nomi-usage-sub">
+            {en
+              ? `Cache read ${formatTokenCount(scopedSummary.cacheReadTokens)} tok`
+              : `命中读取 ${formatTokenCount(scopedSummary.cacheReadTokens)} tok`}
+          </span>
         </div>
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">{tr("调用次数与成功率")}</span>
-          <strong className="nomi-usage-value">{scopedSummary.totalCalls} 次</strong>
-          <span className="nomi-usage-sub">成功 {scopedSummary.okCalls} · 失败 {scopedSummary.failedCalls}（{successRate}%）</span>
+          <strong className="nomi-usage-value">{en ? `${scopedSummary.totalCalls}` : `${scopedSummary.totalCalls} 次`}</strong>
+          <span className="nomi-usage-sub">
+            {en
+              ? `OK ${scopedSummary.okCalls} · Failed ${scopedSummary.failedCalls} (${successRate}%)`
+              : `成功 ${scopedSummary.okCalls} · 失败 ${scopedSummary.failedCalls}（${successRate}%）`}
+          </span>
         </div>
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">{tr("估算费用 / 套餐")}</span>
           <strong className="nomi-usage-value">${scopedSummary.estimatedCostUsd.toFixed(4)}</strong>
           <span className="nomi-usage-sub">
-            套餐调用 {scopedSummary.codingPlanCalls} 次 · 脱敏 {scopedSummary.redactedTotal} 处
+            {en
+              ? `Plan calls ${scopedSummary.codingPlanCalls} · Redacted ${scopedSummary.redactedTotal}`
+              : `套餐调用 ${scopedSummary.codingPlanCalls} 次 · 脱敏 ${scopedSummary.redactedTotal} 处`}
           </span>
         </div>
       </div>
@@ -731,11 +774,13 @@ export function UsageSection({
                       style={{ marginLeft: 'auto' }}
                       onClick={() => isEditing ? setEditingQuotaId(null) : openQuotaEditor(card.id, card.codingPlan)}
                     >
-                      {isEditing ? '取消' : tr('设额度')}
+                      {isEditing ? (en ? 'Cancel' : '取消') : tr('设额度')}
                     </button>
                   </div>
                   <div className="nomi-quota-meta">
-                    <span>{q?.windowLabel || (card.codingPlan ? tr('套餐窗口') : tr('预算周期'))} · {card.calls} 次调用</span>
+                    <span>
+                      {q?.windowLabel || (card.codingPlan ? tr('套餐窗口') : tr('预算周期'))} · {en ? `${card.calls} calls` : `${card.calls} 次调用`}
+                    </span>
                     <span>
                       {tokenLimit > 0
                         ? `${formatTokenCount(card.totalTokens)} / ${formatTokenCount(tokenLimit)} (${pct}%)`
@@ -751,11 +796,11 @@ export function UsageSection({
                   )}
                   {isEditing && (
                     <div className="nomi-quota-editor">
-                      <label>周期<input value={quotaWindowDraft} onChange={e => setQuotaWindowDraft(e.target.value)} /></label>
-                      <label>Token 上限<input type="number" min={0} value={quotaTokensDraft} onChange={e => setQuotaTokensDraft(e.target.value)} /></label>
-                      <label>USD 预算<input type="number" min={0} step="0.5" value={quotaUsdDraft} onChange={e => setQuotaUsdDraft(e.target.value)} /></label>
+                      <label>{en ? 'Period' : '周期'}<input value={quotaWindowDraft} onChange={e => setQuotaWindowDraft(e.target.value)} /></label>
+                      <label>{en ? 'Token limit' : 'Token 上限'}<input type="number" min={0} value={quotaTokensDraft} onChange={e => setQuotaTokensDraft(e.target.value)} /></label>
+                      <label>{en ? 'USD budget' : 'USD 预算'}<input type="number" min={0} step="0.5" value={quotaUsdDraft} onChange={e => setQuotaUsdDraft(e.target.value)} /></label>
                       <button type="button" className="nomi-btn-primary" style={{ minHeight: 26, padding: '2px 10px' }} onClick={() => saveQuotaEditor(card.id)}>
-                        保存额度
+                        {en ? 'Save limit' : '保存额度'}
                       </button>
                     </div>
                   )}
@@ -768,7 +813,7 @@ export function UsageSection({
 
       {scopedSummary.byProvider.length > 0 && (
         <div className="settings-card nomi-card">
-          <div className="nomi-card-title"><span>按供应商 / 套餐分布</span></div>
+          <div className="nomi-card-title"><span>{en ? 'By provider / plan' : '按供应商 / 套餐分布'}</span></div>
           <div className="nomi-usage-bars">
             {scopedSummary.byProvider.map(b => (
               <div key={b.key} className="nomi-usage-bar-row">
@@ -780,7 +825,7 @@ export function UsageSection({
                   <div className="nomi-usage-bar-fill" style={{ width: `${Math.max(4, Math.round((b.totalTokens / maxProviderTokens) * 100))}%` }} />
                 </div>
                 <span className="nomi-usage-bar-stat">
-                  {formatTokenCount(b.totalTokens)} · {b.calls}次 · ${b.estimatedCostUsd.toFixed(3)}
+                  {formatTokenCount(b.totalTokens)} · {en ? `${b.calls} calls` : `${b.calls}次`} · ${b.estimatedCostUsd.toFixed(3)}
                 </span>
               </div>
             ))}
@@ -790,7 +835,7 @@ export function UsageSection({
 
       {scopedSummary.byModel.length > 0 && (
         <div className="settings-card nomi-card">
-          <div className="nomi-card-title"><span>按模型分布</span></div>
+          <div className="nomi-card-title"><span>{en ? 'By model' : '按模型分布'}</span></div>
           <div className="nomi-usage-bars">
             {scopedSummary.byModel.slice(0, 10).map(b => (
               <div key={b.key} className="nomi-usage-bar-row">
@@ -799,7 +844,7 @@ export function UsageSection({
                   <div className="nomi-usage-bar-fill is-secondary" style={{ width: `${Math.max(4, Math.round((b.totalTokens / maxModelTokens) * 100))}%` }} />
                 </div>
                 <span className="nomi-usage-bar-stat">
-                  {formatTokenCount(b.totalTokens)} · {b.calls}次
+                  {formatTokenCount(b.totalTokens)} · {en ? `${b.calls} calls` : `${b.calls}次`}
                 </span>
               </div>
             ))}
@@ -808,9 +853,13 @@ export function UsageSection({
       )}
 
       <div className="settings-card nomi-card">
-        <div className="nomi-card-title"><span>最近调用记录 ({scopedSummary.recentCalls.length})</span></div>
+        <div className="nomi-card-title"><span>{en ? `Recent calls (${scopedSummary.recentCalls.length})` : `最近调用记录 (${scopedSummary.recentCalls.length})`}</span></div>
         {scopedSummary.recentCalls.length === 0 ? (
-          <p className="nomi-empty-note">当前时间范围内暂无本地模型调用记录。发送一条 AI 设计对话后将自动在此记录 Token 与费用明细。</p>
+          <p className="nomi-empty-note">
+            {en
+              ? 'No local model calls recorded in this time range. Send a chat message to record token and cost details here.'
+              : '当前时间范围内暂无本地模型调用记录。发送一条 AI 设计对话后将自动在此记录 Token 与费用明细。'}
+          </p>
         ) : (
           <ul className="nomi-recent-calls">
             {scopedSummary.recentCalls.slice(0, 15).map(call => (
@@ -818,8 +867,8 @@ export function UsageSection({
                 <span className={`nomi-dot ${call.ok ? 'is-ok' : 'is-err'}`} />
                 <span className="agent-saved-summary">
                   {call.providerName} / <code>{call.model}</code>
-                  {call.fallbackFrom && <span className="nomi-badge-warn"> 转移自 {call.fallbackFrom}</span>}
-                  {call.redactedCount > 0 && <span className="nomi-badge-info"> 脱敏 {call.redactedCount}</span>}
+                  {call.fallbackFrom && <span className="nomi-badge-warn">{en ? ` Failover from ${call.fallbackFrom}` : ` 转移自 ${call.fallbackFrom}`}</span>}
+                  {call.redactedCount > 0 && <span className="nomi-badge-info">{en ? ` Redacted ${call.redactedCount}` : ` 脱敏 ${call.redactedCount}`}</span>}
                   {call.error && <span className="nomi-badge-danger"> {call.error.slice(0, 60)}</span>}
                 </span>
                 <span className="nomi-usage-bar-stat">
@@ -847,7 +896,8 @@ export function McpExtensionsSection({
   onRefresh: () => Promise<unknown>
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
-  const { tr } = useAgentText()
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
   const desktop = desktopBridge()
   const [transport, setTransport] = useState<'http' | 'stdio'>('http')
   const [mcpName, setMcpName] = useState('')
@@ -873,21 +923,23 @@ export function McpExtensionsSection({
           trustLevel: mcpTrust,
         }
     const res = await desktop.externalMcp.upsert(payload)
-    if (res.status !== 'ok') { onNotify('error', refused(res)); return }
+    if (res.status !== 'ok') { onNotify('error', refused(res, en)); return }
     setMcpName('')
     setMcpUrl('')
     setMcpCommand('')
     setMcpArgs('')
-    onNotify('status', `已添加外部 MCP 服务器「${payload.name}」。`)
+    onNotify('status', en ? `Added external MCP server “${payload.name}”.` : `已添加外部 MCP 服务器「${payload.name}」。`)
     await onRefresh()
   }
 
   const importJson = async () => {
     if (!desktop?.externalMcp || !mcpJsonText.trim()) return
     const res = await desktop.externalMcp.importJson({ json: mcpJsonText })
-    if (res.status !== 'ok') { onNotify('error', refused(res)); return }
+    if (res.status !== 'ok') { onNotify('error', refused(res, en)); return }
     setMcpJsonText('')
-    onNotify('status', `已导入 ${res.count} 个外部 MCP 服务器：${res.imported.join('、')}`)
+    onNotify('status', en
+      ? `Imported ${res.count} external MCP server(s): ${res.imported.join(', ')}`
+      : `已导入 ${res.count} 个外部 MCP 服务器：${res.imported.join('、')}`)
     await onRefresh()
   }
 
@@ -896,14 +948,14 @@ export function McpExtensionsSection({
     const res = srv.connected
       ? await desktop.externalMcp.disconnect({ name: srv.name })
       : await desktop.externalMcp.connect({ name: srv.name })
-    if (res.status !== 'ok') { onNotify('error', refused(res)); return }
+    if (res.status !== 'ok') { onNotify('error', refused(res, en)); return }
     await onRefresh()
   }
 
   const updateTrust = async (srv: ExternalMcpServerView, trustLevel: 'ask' | 'read-auto' | 'auto') => {
     if (!desktop?.externalMcp?.setTrust) return
     const res = await desktop.externalMcp.setTrust({ name: srv.name, trustLevel })
-    if (res.status !== 'ok') { onNotify('error', refused(res)); return }
+    if (res.status !== 'ok') { onNotify('error', refused(res, en)); return }
     await onRefresh()
   }
 
@@ -923,53 +975,61 @@ export function McpExtensionsSection({
     <div className="nomi-sec-stack" aria-label={tr("外部 MCP 服务器管理")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>MCP 服务器与工具扩展</h3>
-          <p className="nomi-sec-desc">除内置 147 项 Design API + Figma Facade 工具外，可挂载本地 stdio 或 HTTP MCP 服务器，并按信任等级分级授权。</p>
+          <h3>{en ? 'MCP Servers & Tool Extensions' : 'MCP 服务器与工具扩展'}</h3>
+          <p className="nomi-sec-desc">
+            {en
+              ? 'Alongside the 147 built-in Design API + Figma Facade tools, mount local stdio or HTTP MCP servers with per-server trust levels.'
+              : '除内置 147 项 Design API + Figma Facade 工具外，可挂载本地 stdio 或 HTTP MCP 服务器，并按信任等级分级授权。'}
+          </p>
         </div>
       </div>
 
       <div className="nomi-stats-bar">
-        <div className="nomi-stat-cell"><span>内置 Design MCP</span><strong>147+ 工具</strong></div>
-        <div className="nomi-stat-cell"><span>外部服务器</span><strong>{servers.length}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Built-in Design MCP' : '内置 Design MCP'}</span><strong>{en ? '147+ tools' : '147+ 工具'}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'External servers' : '外部服务器'}</span><strong>{servers.length}</strong></div>
         <div className="nomi-stat-cell"><span>{tr("已连接")}</span><strong>{connectedCount}</strong></div>
-        <div className="nomi-stat-cell"><span>外部活跃工具</span><strong>{totalTools}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Active external tools' : '外部活跃工具'}</span><strong>{totalTools}</strong></div>
       </div>
 
       {!desktop?.externalMcp ? (
         <div className="settings-card nomi-card">
-          <p className="nomi-empty-note">外部 stdio / HTTP MCP 托管运行在 Electron 桌面主进程中，请在桌面端管理外部 MCP 服务器；内置 147 项 Design API 工具已在所有模式就绪。</p>
+          <p className="nomi-empty-note">
+            {en
+              ? 'External stdio / HTTP MCP servers run in the Electron desktop host. Manage external MCP servers in the desktop app; the 147 built-in Design API tools are ready in all modes.'
+              : '外部 stdio / HTTP MCP 托管运行在 Electron 桌面主进程中，请在桌面端管理外部 MCP 服务器；内置 147 项 Design API 工具已在所有模式就绪。'}
+          </p>
         </div>
       ) : (
         <>
           {servers.length > 0 && (
             <div className="settings-card nomi-card">
-              <div className="nomi-card-title"><Plug size={14} /> <span>已配置外部 MCP ({connectedCount}/{servers.length})</span></div>
+              <div className="nomi-card-title"><Plug size={14} /> <span>{en ? `Configured external MCP (${connectedCount}/${servers.length})` : `已配置外部 MCP (${connectedCount}/${servers.length})`}</span></div>
               <ul aria-label={tr("外部 MCP 服务器列表")}>
                 {servers.map(srv => (
                   <li key={srv.name} className={srv.connected ? 'is-active' : undefined} style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                       <span className="agent-saved-summary">
                         <span className={`nomi-dot ${srv.connected ? 'is-ok' : srv.error ? 'is-err' : 'is-idle'}`} />
-                        {srv.name} · <code>{srv.transport}</code> · {srv.connected ? `已连接 (${srv.tools.length} 工具)` : srv.error || tr('未连接')}
+                        {srv.name} · <code>{srv.transport}</code> · {srv.connected ? (en ? `Connected (${srv.tools.length} tools)` : `已连接 (${srv.tools.length} 工具)`) : srv.error || tr('未连接')}
                       </span>
                       <span className="agent-saved-actions">
                         <select
-                          aria-label={`${srv.name} 信任级别`}
+                          aria-label={en ? `${srv.name} trust level` : `${srv.name} 信任级别`}
                           value={srv.trustLevel}
                           onChange={e => void updateTrust(srv, e.target.value as 'ask' | 'read-auto' | 'auto')}
                           style={{ minHeight: 26, fontSize: 11 }}
                         >
-                          <option value="ask">每次确认 (ask)</option>
-                          <option value="read-auto">只读自动 (read-auto)</option>
-                          <option value="auto">全部信任 (auto)</option>
+                          <option value="ask">{en ? 'Ask every time (ask)' : '每次确认 (ask)'}</option>
+                          <option value="read-auto">{en ? 'Read auto (read-auto)' : '只读自动 (read-auto)'}</option>
+                          <option value="auto">{en ? 'Trust all (auto)' : '全部信任 (auto)'}</option>
                         </select>
                         <label className="nomi-inline-check" style={{ fontSize: 11 }}>
                           <input type="checkbox" checked={Boolean(srv.autoConnect)} onChange={() => void toggleAutoConnect(srv)} />
-                          <span>自动连</span>
+                          <span>{en ? 'Auto-connect' : '自动连'}</span>
                         </label>
                         {srv.tools.length > 0 && (
                           <button type="button" className="agent-connection-action" onClick={() => setExpanded(expanded === srv.name ? null : srv.name)}>
-                            工具 ({srv.tools.length})
+                            {en ? `Tools (${srv.tools.length})` : `工具 (${srv.tools.length})`}
                           </button>
                         )}
                         <button type="button" className="agent-connection-action" onClick={() => void toggleConnect(srv)}>
@@ -998,27 +1058,27 @@ export function McpExtensionsSection({
           )}
 
           <div className="settings-card nomi-card">
-            <div className="nomi-card-title"><span>添加外部 MCP 服务器</span></div>
+            <div className="nomi-card-title"><span>{en ? 'Add External MCP Server' : '添加外部 MCP 服务器'}</span></div>
             <div className="nomi-preset-tabs" style={{ marginBottom: 8 }}>
               <button type="button" className={`nomi-preset-tab${transport === 'http' ? ' is-active' : ''}`} onClick={() => setTransport('http')}>Streamable HTTP</button>
-              <button type="button" className={`nomi-preset-tab${transport === 'stdio' ? ' is-active' : ''}`} onClick={() => setTransport('stdio')}>本地 Stdio 进程</button>
+              <button type="button" className={`nomi-preset-tab${transport === 'stdio' ? ' is-active' : ''}`} onClick={() => setTransport('stdio')}>{en ? 'Local Stdio Process' : '本地 Stdio 进程'}</button>
             </div>
             <div className="agent-settings-grid">
-              <label>服务器名称<input placeholder={tr("如 brand-tokens")} value={mcpName} onChange={e => setMcpName(e.target.value)} /></label>
+              <label>{en ? 'Server name' : '服务器名称'}<input placeholder={tr("如 brand-tokens")} value={mcpName} onChange={e => setMcpName(e.target.value)} /></label>
               <label>
-                默认信任级别
+                {en ? 'Default trust level' : '默认信任级别'}
                 <select value={mcpTrust} onChange={e => setMcpTrust(e.target.value as 'ask' | 'read-auto' | 'auto')}>
-                  <option value="read-auto">只读自动，写入确认 (推荐)</option>
-                  <option value="ask">每次调用都确认</option>
-                  <option value="auto">完全信任自动执行</option>
+                  <option value="read-auto">{en ? 'Read auto, confirm writes (recommended)' : '只读自动，写入确认 (推荐)'}</option>
+                  <option value="ask">{en ? 'Ask on every call' : '每次调用都确认'}</option>
+                  <option value="auto">{en ? 'Trust all automatically' : '完全信任自动执行'}</option>
                 </select>
               </label>
               {transport === 'http' ? (
                 <label className="is-wide">HTTP MCP URL<input placeholder="http://127.0.0.1:3845/mcp" value={mcpUrl} onChange={e => setMcpUrl(e.target.value)} /></label>
               ) : (
                 <>
-                  <label>启动命令 (command)<input placeholder="如 npx 或 node" value={mcpCommand} onChange={e => setMcpCommand(e.target.value)} /></label>
-                  <label>参数 (args，空格分隔)<input placeholder="-y @modelcontextprotocol/server-filesystem ." value={mcpArgs} onChange={e => setMcpArgs(e.target.value)} /></label>
+                  <label>{en ? 'Command' : '启动命令 (command)'}<input placeholder={en ? 'e.g. npx or node' : '如 npx 或 node'} value={mcpCommand} onChange={e => setMcpCommand(e.target.value)} /></label>
+                  <label>{en ? 'Args (space-separated)' : '参数 (args，空格分隔)'}<input placeholder="-y @modelcontextprotocol/server-filesystem ." value={mcpArgs} onChange={e => setMcpArgs(e.target.value)} /></label>
                 </>
               )}
             </div>
@@ -1029,13 +1089,13 @@ export function McpExtensionsSection({
                 disabled={!mcpName.trim() || (transport === 'http' ? !mcpUrl.trim() : !mcpCommand.trim())}
                 onClick={() => void addServer()}
               >
-                添加 MCP 服务器
+                {en ? 'Add MCP Server' : '添加 MCP 服务器'}
               </button>
             </div>
           </div>
 
           <div className="settings-card nomi-card">
-            <div className="nomi-card-title"><span>一键导入 Claude Desktop / Cursor / Nomi `mcp.json`</span></div>
+            <div className="nomi-card-title"><span>{en ? 'Import Claude Desktop / Cursor / Nomi mcp.json' : '一键导入 Claude Desktop / Cursor / Nomi `mcp.json`'}</span></div>
             <textarea
               aria-label={tr("mcp.json 导入内容")}
               placeholder={'{"mcpServers":{"design-tokens":{"url":"http://127.0.0.1:3845/mcp"}}}'}
@@ -1043,7 +1103,7 @@ export function McpExtensionsSection({
               onChange={e => setMcpJsonText(e.target.value)}
             />
             <div className="design-ai-actions">
-              <button type="button" disabled={!mcpJsonText.trim()} onClick={() => void importJson()}>导入 mcp.json</button>
+              <button type="button" disabled={!mcpJsonText.trim()} onClick={() => void importJson()}>{en ? 'Import mcp.json' : '导入 mcp.json'}</button>
             </div>
           </div>
         </>
@@ -1065,14 +1125,19 @@ export function SkillsSection({
   onRefresh: () => Promise<unknown>
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
-  const { tr } = useAgentText()
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
   const desktop = desktopBridge()
   const [editing, setEditing] = useState(false)
   const [previewSkill, setPreviewSkill] = useState<{ name: string; title: string; body: string } | null>(null)
   const [slug, setSlug] = useState('')
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [body, setBody] = useState('# 自定义设计技能\n\n## 工作步骤\n1. 先调用 `get_selection` 读取当前选中图层。\n2. 按照规范执行 `design_batch_apply`。\n3. 调用 `design_parallel_audit` 验证对比度与栅格对齐。')
+  const [body, setBody] = useState(() =>
+    locale === 'en'
+      ? '# Custom Design Skill\n\n## Steps\n1. Call `get_selection` to inspect the selected layers.\n2. Apply updates via `design_batch_apply`.\n3. Run `design_parallel_audit` to check contrast and grid alignment.'
+      : '# 自定义设计技能\n\n## 工作步骤\n1. 先调用 `get_selection` 读取当前选中图层。\n2. 按照规范执行 `design_batch_apply`。\n3. 调用 `design_parallel_audit` 验证对比度与栅格对齐。',
+  )
 
   const enabledCount = skills.filter(s => s.enabled).length
   const customCount = skills.filter(s => !s.builtin).length
@@ -1099,21 +1164,21 @@ export function SkillsSection({
       description: description.trim() || title.trim(),
       body,
     })
-    if (res.status !== 'ok') { onNotify('error', refused(res)); return }
+    if (res.status !== 'ok') { onNotify('error', refused(res, en)); return }
     setEditing(false)
     setSlug('')
     setTitle('')
     setDescription('')
-    onNotify('status', `已保存自定义设计技能「${res.name}」（SKILL.md）。`)
+    onNotify('status', en ? `Saved custom design skill “${res.name}” (SKILL.md).` : `已保存自定义设计技能「${res.name}」（SKILL.md）。`)
     await onRefresh()
   }
 
   const removeCustomSkill = async (name: string) => {
     if (!desktop?.designSkills) return
     const res = await desktop.designSkills.remove({ name })
-    if (res.status !== 'ok') { onNotify('error', refused(res)); return }
+    if (res.status !== 'ok') { onNotify('error', refused(res, en)); return }
     if (previewSkill?.name === name) setPreviewSkill(null)
-    onNotify('status', `已删除自定义技能「${name}」。`)
+    onNotify('status', en ? `Deleted custom skill “${name}”.` : `已删除自定义技能「${name}」。`)
     await onRefresh()
   }
 
@@ -1121,47 +1186,53 @@ export function SkillsSection({
     <div className="nomi-sec-stack" aria-label={tr("设计技能 SKILL.md 管理")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>设计技能库（SKILL.md）</h3>
-          <p className="nomi-sec-desc">标准化工作流指令：助手按需通过 <code>design_skill_load</code> 加载，或用 <code>/skills</code> 在对话中一键激活。</p>
+          <h3>{en ? 'Design Skills (SKILL.md)' : '设计技能库（SKILL.md）'}</h3>
+          <p className="nomi-sec-desc">
+            {en ? (
+              <>Standardized workflow playbooks loaded on demand via <code>design_skill_load</code> or activated in chat with <code>/skills</code>.</>
+            ) : (
+              <>标准化工作流指令：助手按需通过 <code>design_skill_load</code> 加载，或用 <code>/skills</code> 在对话中一键激活。</>
+            )}
+          </p>
         </div>
         {desktop?.designSkills && (
           <button type="button" className="primary nomi-btn-primary" onClick={() => setEditing(v => !v)}>
-            <FilePlus2 size={13} /> {editing ? '收起编辑器' : tr('新建 SKILL.md')}
+            <FilePlus2 size={13} /> {editing ? (en ? 'Hide editor' : '收起编辑器') : tr('新建 SKILL.md')}
           </button>
         )}
       </div>
 
       <div className="nomi-stats-bar">
-        <div className="nomi-stat-cell"><span>技能总数</span><strong>{skills.length}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Total skills' : '技能总数'}</span><strong>{skills.length}</strong></div>
         <div className="nomi-stat-cell"><span>{tr("已启用")}</span><strong>{enabledCount}</strong></div>
-        <div className="nomi-stat-cell"><span>内置技能</span><strong>{skills.length - customCount}</strong></div>
-        <div className="nomi-stat-cell"><span>自定义技能</span><strong>{customCount}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Built-in skills' : '内置技能'}</span><strong>{skills.length - customCount}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Custom skills' : '自定义技能'}</span><strong>{customCount}</strong></div>
       </div>
 
       {editing && desktop?.designSkills && (
         <div className="settings-card nomi-card">
-          <div className="nomi-card-title"><Sparkles size={14} /> <span>编写自定义 SKILL.md</span></div>
+          <div className="nomi-card-title"><Sparkles size={14} /> <span>{en ? 'Write Custom SKILL.md' : '编写自定义 SKILL.md'}</span></div>
           <div className="agent-settings-grid">
-            <label>技能标识（英文 slug）<input aria-label={tr("技能标识")} placeholder={tr("如 brand-poster")} value={slug} onChange={e => setSlug(e.target.value)} /></label>
-            <label>显示标题<input aria-label={tr("技能标题")} placeholder={tr("如 品牌海报排版规范")} value={title} onChange={e => setTitle(e.target.value)} /></label>
-            <label className="is-wide">简短描述<input aria-label={tr("技能描述")} placeholder={tr("告诉 AI 什么时候应调用这项技能")} value={description} onChange={e => setDescription(e.target.value)} /></label>
+            <label>{en ? 'Skill slug' : '技能标识（英文 slug）'}<input aria-label={tr("技能标识")} placeholder={tr("如 brand-poster")} value={slug} onChange={e => setSlug(e.target.value)} /></label>
+            <label>{en ? 'Display title' : '显示标题'}<input aria-label={tr("技能标题")} placeholder={tr("如 品牌海报排版规范")} value={title} onChange={e => setTitle(e.target.value)} /></label>
+            <label className="is-wide">{en ? 'Short description' : '简短描述'}<input aria-label={tr("技能描述")} placeholder={tr("告诉 AI 什么时候应调用这项技能")} value={description} onChange={e => setDescription(e.target.value)} /></label>
             <label className="is-wide">
-              SKILL.md 正文（Markdown）
+              {en ? 'SKILL.md body (Markdown)' : 'SKILL.md 正文（Markdown）'}
               <textarea aria-label={tr("技能正文")} style={{ minHeight: 110 }} value={body} onChange={e => setBody(e.target.value)} />
             </label>
           </div>
           <div className="design-ai-actions">
             <button type="button" className="primary nomi-btn-primary" disabled={!slug.trim() || !title.trim() || !body.trim()} onClick={() => void saveCustomSkill()}>
-              保存 SKILL.md
+              {en ? 'Save SKILL.md' : '保存 SKILL.md'}
             </button>
           </div>
         </div>
       )}
 
       <div className="settings-card nomi-card">
-        <div className="nomi-card-title"><span>已安装技能列表</span></div>
+        <div className="nomi-card-title"><span>{en ? 'Installed skills' : '已安装技能列表'}</span></div>
         {skills.length === 0 ? (
-          <p className="nomi-empty-note">当前环境暂无已挂载的 SKILL.md 技能。</p>
+          <p className="nomi-empty-note">{en ? 'No SKILL.md skills are mounted in this environment.' : '当前环境暂无已挂载的 SKILL.md 技能。'}</p>
         ) : (
           <ul aria-label={tr("设计技能列表")}>
             {skills.map(skill => (
@@ -1173,7 +1244,7 @@ export function SkillsSection({
                 </span>
                 <span className="agent-saved-actions">
                   <button type="button" className="agent-connection-action" onClick={() => void openPreview(skill)}>
-                    <Eye size={12} /> 预览
+                    <Eye size={12} /> {en ? 'Preview' : '预览'}
                   </button>
                   <button type="button" className="agent-connection-action" onClick={() => void toggleSkill(skill)}>
                     {skill.enabled ? tr('已启用') : tr('已停用')}
@@ -1193,8 +1264,8 @@ export function SkillsSection({
       {previewSkill && (
         <div className="settings-card nomi-card">
           <div className="nomi-card-title" style={{ justifyContent: 'space-between' }}>
-            <span>SKILL.md 预览：{previewSkill.title} (<code>{previewSkill.name}</code>)</span>
-            <button type="button" className="agent-connection-action" onClick={() => setPreviewSkill(null)}>关闭</button>
+            <span>{en ? `SKILL.md preview: ${previewSkill.title}` : `SKILL.md 预览：${previewSkill.title}`} (<code>{previewSkill.name}</code>)</span>
+            <button type="button" className="agent-connection-action" onClick={() => setPreviewSkill(null)}>{en ? 'Close' : '关闭'}</button>
           </div>
           <pre className="nomi-tool-pre" style={{ maxHeight: 240 }}>{previewSkill.body}</pre>
         </div>
@@ -1214,7 +1285,8 @@ export function MemorySection({
   editor?: Editor
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
-  const { tr } = useAgentText()
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
   const desktop = desktopBridge()
   const [enabled, setEnabled] = useState(true)
   const [items, setItems] = useState<DesignMemoryItem[]>([])
@@ -1255,7 +1327,9 @@ export function MemorySection({
       const res = await addDesignMemory({ ...m, source: 'user' }, desktop)
       if (res.ok && !res.deduplicated) added += 1
     }
-    onNotify('status', `已从画布「${extracted.docName}」提取并写入 ${added} 条品牌设计记忆。`)
+    onNotify('status', en
+      ? `Extracted and saved ${added} design memories from “${extracted.docName}”.`
+      : `已从画布「${extracted.docName}」提取并写入 ${added} 条品牌设计记忆。`)
     await reload()
   }
 
@@ -1299,13 +1373,17 @@ export function MemorySection({
     <div className="nomi-sec-stack" aria-label={tr("本地设计记忆管理")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>本地设计记忆（Design Memory）</h3>
-          <p className="nomi-sec-desc">持久记住您的品牌色、圆角规范、排版字号与交互偏好，纯本地存储，自动拒绝保存 API 密钥与私钥。</p>
+          <h3>{en ? 'Local Design Memory' : '本地设计记忆（Design Memory）'}</h3>
+          <p className="nomi-sec-desc">
+            {en
+              ? 'Remembers your brand colors, corner radii, type scale, and interaction preferences locally. Automatically rejects API keys and private keys.'
+              : '持久记住您的品牌色、圆角规范、排版字号与交互偏好，纯本地存储，自动拒绝保存 API 密钥与私钥。'}
+          </p>
         </div>
         <div className="nomi-header-actions">
           {editor && (
             <button type="button" className="agent-connection-action" onClick={() => void handleExtractFromCanvas()}>
-              <Wand2 size={12} /> 从当前画布提取
+              <Wand2 size={12} /> {en ? 'Extract from canvas' : '从当前画布提取'}
             </button>
           )}
           <label className="nomi-switch" title={tr("启用/暂停注入长期设计记忆")}>
@@ -1314,7 +1392,7 @@ export function MemorySection({
           </label>
           {items.length > 0 && (
             <button type="button" className="agent-connection-action danger" onClick={() => void handleClear()}>
-              清空全部
+              {en ? 'Clear all' : '清空全部'}
             </button>
           )}
         </div>
@@ -1322,17 +1400,17 @@ export function MemorySection({
 
       {/* Nomi MemoryPanel 4-col Stats Bar */}
       <div className="nomi-stats-bar">
-        <div className="nomi-stat-cell"><span>记忆总数</span><strong>{stats.total}</strong></div>
-        <div className="nomi-stat-cell"><span>生效中</span><strong>{stats.enabledCount}</strong></div>
-        <div className="nomi-stat-cell"><span>置顶规则</span><strong>{stats.pinnedCount}</strong></div>
-        <div className="nomi-stat-cell"><span>覆盖分类</span><strong>{stats.categories}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Total memories' : '记忆总数'}</span><strong>{stats.total}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Active' : '生效中'}</span><strong>{stats.enabledCount}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Pinned rules' : '置顶规则'}</span><strong>{stats.pinnedCount}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Categories' : '覆盖分类'}</span><strong>{stats.categories}</strong></div>
       </div>
 
       <div className="settings-card nomi-card">
-        <div className="nomi-card-title"><Brain size={14} /> <span>添加一条长期设计偏好</span></div>
+        <div className="nomi-card-title"><Brain size={14} /> <span>{en ? 'Add a long-term design preference' : '添加一条长期设计偏好'}</span></div>
         <div className="agent-settings-grid">
           <label className="is-wide">
-            记忆内容（例如：品牌主色 #C45425，按钮圆角统一 12px，使用 8px 栅格）
+            {en ? 'Memory content (e.g. Brand primary #C45425, 12px button radius, 8px grid)' : '记忆内容（例如：品牌主色 #C45425，按钮圆角统一 12px，使用 8px 栅格）'}
             <input
               aria-label={tr("新增设计记忆内容")}
               placeholder={tr("输入希望助手长期遵循的设计习惯或规范…")}
@@ -1342,19 +1420,19 @@ export function MemorySection({
             />
           </label>
           <label>
-            分类
+            {en ? 'Category' : '分类'}
             <select aria-label={tr("设计记忆分类")} value={draftCat} onChange={e => setDraftCat(e.target.value as DesignMemoryCategory)}>
               {MEMORY_CATEGORIES.map(c => <option key={c.key} value={c.key}>{tr(c.label)}</option>)}
             </select>
           </label>
           <label className="nomi-inline-check" style={{ alignSelf: 'end', paddingBottom: 6 }}>
             <input type="checkbox" checked={draftPinned} onChange={e => setDraftPinned(e.target.checked)} />
-            <span>置顶（始终优先注入上下文）</span>
+            <span>{en ? 'Pin (always inject into context first)' : '置顶（始终优先注入上下文）'}</span>
           </label>
         </div>
         <div className="design-ai-actions">
           <button type="button" className="primary nomi-btn-primary" disabled={!draft.trim()} onClick={() => void handleAdd()}>
-            <Check size={12} /> 添加记忆
+            <Check size={12} /> {en ? 'Add memory' : '添加记忆'}
           </button>
         </div>
       </div>
@@ -1362,7 +1440,9 @@ export function MemorySection({
       <div className="settings-card nomi-card">
         <div className="nomi-preset-toolbar">
           <div className="nomi-preset-tabs">
-            <button type="button" className={`nomi-preset-tab${filterCat === 'all' ? ' is-active' : ''}`} onClick={() => setFilterCat('all')}>全部 ({items.length})</button>
+            <button type="button" className={`nomi-preset-tab${filterCat === 'all' ? ' is-active' : ''}`} onClick={() => setFilterCat('all')}>
+              {en ? `All (${items.length})` : `全部 (${items.length})`}
+            </button>
             {MEMORY_CATEGORIES.map(c => (
               <button key={c.key} type="button" className={`nomi-preset-tab${filterCat === c.key ? ' is-active' : ''}`} onClick={() => setFilterCat(c.key)}>
                 {tr(c.label)}
@@ -1380,7 +1460,11 @@ export function MemorySection({
         </div>
 
         {filtered.length === 0 ? (
-          <p className="nomi-empty-note">暂无匹配的设计记忆。您可以在此手动添加，或在对话中对助手说“记住我们的主色是 #C45425”。</p>
+          <p className="nomi-empty-note">
+            {en
+              ? 'No matching design memories yet. Add one above or tell the assistant in chat: “Remember our primary color is #C45425”.'
+              : '暂无匹配的设计记忆。您可以在此手动添加，或在对话中对助手说“记住我们的主色是 #C45425”。'}
+          </p>
         ) : (
           <ul aria-label={tr("设计记忆列表")}>
             {filtered.map(item => (
@@ -1421,7 +1505,8 @@ export function KnowledgeSection({
   editor?: Editor
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
-  const { tr } = useAgentText()
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
   const desktop = desktopBridge()
   const [docs, setDocs] = useState<DesignKnowledgeDocView[]>([])
   const [stats, setStats] = useState<DesignKnowledgeStats>({ totalDocs: 0, enabledDocs: 0, totalChunks: 0, totalChars: 0 })
@@ -1446,7 +1531,9 @@ export function KnowledgeSection({
     const extracted = extractDesignSystemFromCanvas(editor)
     const res = await addDesignKnowledge(extracted.knowledgeDoc, desktop)
     if (!res.ok) { onNotify('error', res.error); return }
-    onNotify('status', `已从画布生成《${res.doc.title}》并建立 ${res.doc.chunkCount} 个离线检索片段。`)
+    onNotify('status', en
+      ? `Generated “${res.doc.title}” from canvas with ${res.doc.chunkCount} offline search chunks.`
+      : `已从画布生成《${res.doc.title}》并建立 ${res.doc.chunkCount} 个离线检索片段。`)
     await reload()
   }
 
@@ -1457,7 +1544,9 @@ export function KnowledgeSection({
     setTitle('')
     setTags('')
     setContent('')
-    onNotify('status', `已索引规范文档「${res.doc.title}」（切分 ${res.doc.chunkCount} 个离线片段）。`)
+    onNotify('status', en
+      ? `Indexed spec document “${res.doc.title}” (${res.doc.chunkCount} offline chunks).`
+      : `已索引规范文档「${res.doc.title}」（切分 ${res.doc.chunkCount} 个离线片段）。`)
     await reload()
   }
 
@@ -1483,17 +1572,21 @@ export function KnowledgeSection({
     <div className="nomi-sec-stack" aria-label={tr("本地设计规范知识库")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>本地设计规范知识库（Knowledge Base）</h3>
-          <p className="nomi-sec-desc">导入团队 Design System、品牌手册、组件规范 Markdown 文档，零云端依赖离线切块与 BM25+中文双字检索。</p>
+          <h3>{en ? 'Local Design Knowledge Base' : '本地设计规范知识库（Knowledge Base）'}</h3>
+          <p className="nomi-sec-desc">
+            {en
+              ? 'Import Design System, brand manual, and component spec Markdown documents with zero cloud dependencies, offline chunking, and BM25 search.'
+              : '导入团队 Design System、品牌手册、组件规范 Markdown 文档，零云端依赖离线切块与 BM25+中文双字检索。'}
+          </p>
         </div>
         <div className="nomi-header-actions">
           {editor && (
             <button type="button" className="agent-connection-action" onClick={() => void handleExtractSpec()}>
-              <Wand2 size={12} /> 从画布生成规范
+              <Wand2 size={12} /> {en ? 'Generate spec from canvas' : '从画布生成规范'}
             </button>
           )}
           <button type="button" className="agent-connection-action" onClick={() => fileRef.current?.click()}>
-            <Upload size={12} /> 导入 .md / .txt
+            <Upload size={12} /> {en ? 'Import .md / .txt' : '导入 .md / .txt'}
           </button>
         </div>
         <input
@@ -1506,23 +1599,25 @@ export function KnowledgeSection({
       </div>
 
       <div className="nomi-stats-bar">
-        <div className="nomi-stat-cell"><span>规范文档</span><strong>{stats.totalDocs}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Documents' : '规范文档'}</span><strong>{stats.totalDocs}</strong></div>
         <div className="nomi-stat-cell"><span>{tr("已启用")}</span><strong>{stats.enabledDocs}</strong></div>
-        <div className="nomi-stat-cell"><span>离线切块</span><strong>{stats.totalChunks}</strong></div>
-        <div className="nomi-stat-cell"><span>索引字符</span><strong>{formatTokenCount(stats.totalChars)}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Offline chunks' : '离线切块'}</span><strong>{stats.totalChunks}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Indexed chars' : '索引字符'}</span><strong>{formatTokenCount(stats.totalChars)}</strong></div>
       </div>
 
       <div className="settings-card nomi-card">
-        <div className="nomi-card-title"><BookOpen size={14} /> <span>新增设计规范文档</span></div>
+        <div className="nomi-card-title"><BookOpen size={14} /> <span>{en ? 'Add Design Spec Document' : '新增设计规范文档'}</span></div>
         <div className="agent-settings-grid">
-          <label>文档标题<input aria-label={tr("知识库文档标题")} placeholder={tr("如：App 4.0 色彩与间距规范")} value={title} onChange={e => setTitle(e.target.value)} /></label>
-          <label>标签（逗号分隔）<input aria-label={tr("知识库标签")} placeholder="design-system, tokens, mobile" value={tags} onChange={e => setTags(e.target.value)} /></label>
+          <label>{en ? 'Document title' : '文档标题'}<input aria-label={tr("知识库文档标题")} placeholder={tr("如：App 4.0 色彩与间距规范")} value={title} onChange={e => setTitle(e.target.value)} /></label>
+          <label>{en ? 'Tags (comma-separated)' : '标签（逗号分隔）'}<input aria-label={tr("知识库标签")} placeholder="design-system, tokens, mobile" value={tags} onChange={e => setTags(e.target.value)} /></label>
           <label className="is-wide">
-            Markdown 规范正文
+            {en ? 'Markdown spec content' : 'Markdown 规范正文'}
             <textarea
               aria-label={tr("知识库文档内容")}
               style={{ minHeight: 90 }}
-              placeholder={'# 色彩规范\n品牌主色 #C45425...\n\n## 按钮尺寸\n主按钮高度 44px，圆角 12px...'}
+              placeholder={en
+                ? '# Color Tokens\nBrand primary #C45425...\n\n## Button Sizes\nPrimary button height 44px, radius 12px...'
+                : '# 色彩规范\n品牌主色 #C45425...\n\n## 按钮尺寸\n主按钮高度 44px，圆角 12px...'}
               value={content}
               onChange={e => setContent(e.target.value)}
             />
@@ -1530,13 +1625,13 @@ export function KnowledgeSection({
         </div>
         <div className="design-ai-actions">
           <button type="button" className="primary nomi-btn-primary" disabled={!title.trim() || !content.trim()} onClick={() => void handleAdd()}>
-            加入本地知识库
+            {en ? 'Add to Knowledge Base' : '加入本地知识库'}
           </button>
         </div>
       </div>
 
       <div className="settings-card nomi-card">
-        <div className="nomi-card-title"><Search size={14} /> <span>离线 BM25 检索测试</span></div>
+        <div className="nomi-card-title"><Search size={14} /> <span>{en ? 'Offline BM25 Search Test' : '离线 BM25 检索测试'}</span></div>
         <div className="nomi-inline-search">
           <input
             type="search"
@@ -1547,12 +1642,14 @@ export function KnowledgeSection({
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void handleSearch() } }}
           />
           <button type="button" className="agent-connection-action" disabled={!searchQuery.trim()} onClick={() => void handleSearch()}>
-            检索
+            {en ? 'Search' : '检索'}
           </button>
         </div>
         {searched && (
           hits.length === 0 ? (
-            <p className="nomi-empty-note" style={{ marginTop: 6 }}>未命中相关片段，请先添加并启用规范文档或换个关键词。</p>
+            <p className="nomi-empty-note" style={{ marginTop: 6 }}>
+              {en ? 'No matching chunks found. Add and enable a spec document or try another keyword.' : '未命中相关片段，请先添加并启用规范文档或换个关键词。'}
+            </p>
           ) : (
             <ul className="nomi-kb-hits" style={{ marginTop: 8 }}>
               {hits.map((hit, idx) => (
@@ -1572,15 +1669,19 @@ export function KnowledgeSection({
       </div>
 
       <div className="settings-card nomi-card">
-        <div className="nomi-card-title"><span>已索引文档 ({docs.length})</span></div>
+        <div className="nomi-card-title"><span>{en ? `Indexed documents (${docs.length})` : `已索引文档 (${docs.length})`}</span></div>
         {docs.length === 0 ? (
-          <p className="nomi-empty-note">尚未添加设计规范文档。开启对话底部的「知识库」开关后，助手会自动检索相关片段并严格遵循规范。</p>
+          <p className="nomi-empty-note">
+            {en
+              ? 'No design spec documents added yet. Enable the “KB” toggle below the chat input so the assistant retrieves matching chunks automatically.'
+              : '尚未添加设计规范文档。开启对话底部的「知识库」开关后，助手会自动检索相关片段并严格遵循规范。'}
+          </p>
         ) : (
           <ul aria-label={tr("知识库文档列表")}>
             {docs.map(doc => (
               <li key={doc.id} className={doc.enabled ? 'is-active' : undefined}>
                 <span className="agent-saved-summary" style={{ opacity: doc.enabled ? 1 : 0.55 }}>
-                  {doc.title} · {doc.chunkCount} 片段 · {doc.charCount} 字
+                  {doc.title} · {en ? `${doc.chunkCount} chunks · ${doc.charCount} chars` : `${doc.chunkCount} 片段 · ${doc.charCount} 字`}
                   {doc.tags.length > 0 && <span className="nomi-muted-small"> · #{doc.tags.join(' #')}</span>}
                   <div className="nomi-muted-small">{doc.preview}</div>
                 </span>

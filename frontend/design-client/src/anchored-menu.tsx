@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react'
 
 /** Same clamp as the tool popover: flip above/below the trigger, then stay inside the viewport. */
 export function clampAnchoredMenu(
@@ -21,7 +21,7 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, className, prefer = 'below', children, role, label,
+  anchor, className, prefer = 'below', children, role, label, onKeyDown,
 }: {
   anchor: HTMLElement | null
   className?: string
@@ -29,6 +29,7 @@ export function AnchoredMenu({
   children: ReactNode
   role?: string
   label?: string
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>
 }) {
   const menu = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
@@ -36,7 +37,7 @@ export function AnchoredMenu({
     const place = () => {
       const box = anchor?.getBoundingClientRect()
       const size = menu.current?.getBoundingClientRect()
-      if (!box || !size || size.width === 0) return
+      if (!box || (box.width === 0 && box.height === 0) || !size || size.width === 0) return
       const next = clampAnchoredMenu(box, size, { prefer })
       setPosition(old => old?.left === next.left && old?.top === next.top ? old : next)
     }
@@ -45,8 +46,9 @@ export function AnchoredMenu({
     return () => window.removeEventListener('resize', place)
   }, [anchor, prefer, children])
   const box = anchor?.getBoundingClientRect()
-  const left = position?.left ?? box?.left ?? 8
-  const top = position?.top ?? (box ? box.bottom + 8 : 48)
-  return <div ref={menu} className={className} role={role} aria-label={label}
-    style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || box ? 'visible' : 'hidden' }}>{children}</div>
+  const hasAnchorBox = !!box && (box.width > 0 || box.height > 0)
+  const left = position?.left ?? (hasAnchorBox ? box.left : 8)
+  const top = position?.top ?? (hasAnchorBox ? box.bottom + 8 : 48)
+  return <div ref={menu} className={className} role={role} aria-label={label} onKeyDown={onKeyDown}
+    style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || hasAnchorBox ? 'visible' : 'hidden' }}>{children}</div>
 }

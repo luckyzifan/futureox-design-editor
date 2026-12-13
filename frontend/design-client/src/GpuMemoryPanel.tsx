@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   activeKernelClients,
   latestRendererMemory,
@@ -6,7 +6,7 @@ import {
   type GpuDriverMemoryStats,
   type GpuMemorySnapshot,
 } from './kernel/client'
-import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
+import { editableOwnsKeyboard, modalKeyDown, modalOwnsKeyboard } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 
@@ -78,14 +78,14 @@ const panelStyle: React.CSSProperties = {
   width: 380,
   maxHeight: '70vh',
   overflowY: 'auto',
-  background: '#ffffff',
-  border: '1px solid #d8dbe3',
+  background: 'var(--workspace-panel, #ffffff)',
+  border: '1px solid var(--workspace-border, #d8dbe3)',
   borderRadius: 8,
-  boxShadow: '0 8px 28px rgba(20, 24, 40, 0.18)',
+  boxShadow: 'var(--workspace-shadow, 0 8px 28px rgba(20, 24, 40, 0.18))',
   padding: '10px 12px',
   fontSize: 11,
   lineHeight: 1.5,
-  color: '#3a3f4d',
+  color: 'var(--workspace-text, #1d2230)',
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
 }
 const headingStyle: React.CSSProperties = {
@@ -94,15 +94,16 @@ const headingStyle: React.CSSProperties = {
   alignItems: 'center',
   fontSize: 12,
   fontWeight: 600,
-  color: '#1d2230',
+  color: 'var(--workspace-text, #1d2230)',
   marginBottom: 6,
 }
-const sectionStyle: React.CSSProperties = { borderTop: '1px solid #eceef3', paddingTop: 6, marginTop: 6 }
-const sectionTitleStyle: React.CSSProperties = { fontWeight: 600, color: '#1d2230', marginBottom: 2 }
-const noteStyle: React.CSSProperties = { color: '#777c8e' }
+const sectionStyle: React.CSSProperties = { borderTop: '1px solid var(--workspace-border, #eceef3)', paddingTop: 6, marginTop: 6 }
+const sectionTitleStyle: React.CSSProperties = { fontWeight: 600, color: 'var(--workspace-text, #1d2230)', marginBottom: 2 }
+const noteStyle: React.CSSProperties = { color: 'var(--workspace-muted, #555e6b)' }
 const rowStyle: React.CSSProperties = { display: 'flex', justifyContent: 'space-between', gap: 12 }
-const labelStyle: React.CSSProperties = { color: '#5a6070' }
-const valueStyle: React.CSSProperties = { textAlign: 'right', whiteSpace: 'nowrap' }
+const labelStyle: React.CSSProperties = { color: 'var(--workspace-muted, #555e6b)' }
+const valueStyle: React.CSSProperties = { textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--workspace-text, #1d2230)' }
+const dangerStyle: React.CSSProperties = { color: 'var(--workspace-danger, #c92a2a)' }
 
 function Row({ label, value, title }: { label: string; value: React.ReactNode; title?: string }) {
   const { tr } = useProfessionalDialogText()
@@ -139,7 +140,7 @@ function BreakdownTable({ breakdown }: { breakdown: KernelBreakdown }) {
       <Row label="策略上限" value={formatBytes(breakdown.limitBytes || KERNEL_POLICY_LIMIT_BYTES)} />
       <Row label="释放事件 freeEvents" value={breakdown.freeEvents} />
       <Row label="准入拒绝 rejections" value={breakdown.rejections} />
-      {breakdown.needsFree && <div style={{ color: '#bd3b54' }}>{tr('needsFree：内核请求释放缓存数据')}</div>}
+      {breakdown.needsFree && <div style={dangerStyle}>{tr('needsFree：内核请求释放缓存数据')}</div>}
     </>
   )
 }
@@ -158,7 +159,7 @@ function DriverStatsTable({ stats }: { stats: GpuDriverMemoryStats }) {
       <Row label="曲线缓冲 curve" value={formatBytes(stats.curveBufferBytes)} />
       <Row label="实例缓冲 solid" value={formatBytes(stats.solidBufferBytes)} />
       <Row label="Uniform 缓冲" value={formatBytes(stats.uniformBufferBytes)} />
-      {stats.deviceLost && <div style={{ color: '#bd3b54' }}>{tr('GPU 设备已丢失')}</div>}
+      {stats.deviceLost && <div style={dangerStyle}>{tr('GPU 设备已丢失')}</div>}
     </>
   )
 }
@@ -172,18 +173,43 @@ export function GpuMemoryPanel() {
   const [snapshotError, setSnapshotError] = useState<string | null>(null)
   const [nativeJson, setNativeJson] = useState<string | null>(null)
   const rendererSample = useSyncExternalStore(subscribeRendererMemory, latestRendererMemory)
+  const panelRef = useRef<HTMLElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (open && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) setOpen(false)
+        return
+      }
+      const insideSelf = event.target instanceof Node && !!panelRef.current?.contains(event.target)
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || !event.altKey || event.code !== 'KeyG' ||
           event.getModifierState('AltGraph') || event.isComposing || event.defaultPrevented ||
-          editableOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target)) return
+          editableOwnsKeyboard(event.target) || (!insideSelf && modalOwnsKeyboard(event.target))) return
       event.preventDefault()
       if (!event.repeat) setOpen((value) => !value)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [open])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    openerRef.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null
+    ;(closeButtonRef.current ?? panelRef.current)?.focus({ preventScroll: true })
+    return () => {
+      const opener = openerRef.current
+      openerRef.current = null
+      if (opener?.isConnected && opener !== document.body && !opener.closest('[inert]')) {
+        opener.focus({ preventScroll: true })
+      }
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -221,14 +247,24 @@ export function GpuMemoryPanel() {
   const workingBudget = snapshot?.rendererPolicy?.workingBudgetBytes
 
   return (
-    <aside aria-label={tr('GPU 内存调试面板')} style={panelStyle}>
+    <aside
+      ref={panelRef}
+      className="gpu-memory-panel"
+      role="dialog"
+      tabIndex={-1}
+      aria-label={tr('GPU 内存调试面板')}
+      onKeyDown={(event) => modalKeyDown(event, () => setOpen(false))}
+      style={panelStyle}
+    >
       <div style={headingStyle}>
         <span>{tr('GPU 内存调试')}</span>
         <button
+          ref={closeButtonRef}
           type="button"
+          className="dialog-close-btn"
           aria-label={tr('关闭 GPU 内存调试面板')}
           onClick={() => setOpen(false)}
-          style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#777c8e', fontSize: 13 }}
+          style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--workspace-muted, #555e6b)', fontSize: 13 }}
         >
           ×
         </button>
@@ -266,7 +302,7 @@ export function GpuMemoryPanel() {
         ) : backend === 'webgl2' ? (
           <div style={noteStyle}>{tr('WebGL2 驱动未实现 stats() 台账。')}</div>
         ) : null}
-        {snapshotError && <div style={{ color: '#bd3b54' }}>{tr('渲染线程查询失败：')}{snapshotError}</div>}
+        {snapshotError && <div style={dangerStyle}>{tr('渲染线程查询失败：')}{snapshotError}</div>}
         {!snapshot && !snapshotError && !rendererSample && (
           <div style={noteStyle}>{tr('等待渲染线程…')}</div>
         )}

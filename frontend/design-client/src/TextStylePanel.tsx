@@ -543,7 +543,7 @@ export function TextStylePanel({
               label={tr('最大行数')} value={style.maxLines} min={1} max={10000}
               onChange={(value) => update({ maxLines: Math.max(1, Math.min(10000, Math.round(value))) })} />}
           </>}
-          <div className="field-grid">
+          <div className="field-grid text-paragraph-fields">
             <UnitNumberField unitDescription={styleDescription} historyLabel="段落间距" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("段落间距")} caption={uiMode === 'figma' ? '¶' : undefined} value={style.paragraphSpacing||0} min={0} max={10000} onChange={paragraphSpacing=>update({paragraphSpacing})}/>
             <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
           </div>
