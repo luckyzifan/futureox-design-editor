@@ -57,7 +57,9 @@ export function InteractiveCropSvg({
   imageHref,
   transform,
   viewport,
+  panActive = false,
   onTransform,
+  onGestureStart,
   onGestureEnd,
   onApply,
   screenToWorldPoint,
@@ -68,7 +70,9 @@ export function InteractiveCropSvg({
   imageHref: string
   transform: Matrix
   viewport: Bounds
+  panActive?: boolean
   onTransform: (next: Matrix) => void
+  onGestureStart?: () => void
   onGestureEnd: () => void
   /** A click on the canvas outside the crop box applies the pending crop. */
   onApply: () => void
@@ -88,11 +92,12 @@ export function InteractiveCropSvg({
   const maxX = Math.max(...corners.map(point => point.x))
   const maxY = Math.max(...corners.map(point => point.y))
   const begin = (event: React.PointerEvent<SVGElement>, handle: CropHandle) => {
-    if (event.button !== 0) return
+    if (panActive || event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
     const startLocal = apply(inv, screenToWorldPoint(event.clientX, event.clientY))
     drag.current = { pointerId: event.pointerId, handle, startLocal, startTransform: transform }
+    onGestureStart?.()
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
   const move = (event: React.PointerEvent<SVGElement>) => {
@@ -130,10 +135,12 @@ export function InteractiveCropSvg({
         width={viewport.width}
         height={viewport.height}
         fill="transparent"
+        pointerEvents={panActive ? 'none' : undefined}
         onPointerDown={event => {
+          if (panActive || event.button !== 0) return
           event.preventDefault()
           event.stopPropagation()
-          if (event.button === 0) onApply()
+          onApply()
         }}
       />
       <g data-testid="interactive-crop-box" transform={matrixString(world)}>
@@ -226,7 +233,8 @@ export function InteractiveCropBar({
 }) {
   const en = locale === 'en'
   return (
-    <div className="interactive-crop-bar" data-testid="interactive-crop-bar" role="region" aria-label={en ? 'Image crop controls' : '图片裁剪控制'}>
+    <div className="interactive-crop-bar" data-testid="interactive-crop-bar" role="region" aria-label={en ? 'Image crop controls' : '图片裁剪控制'}
+      onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <span>{en ? `Crop ${Math.round(box.width)} × ${Math.round(box.height)}` : `裁剪 ${Math.round(box.width)} × ${Math.round(box.height)}`}</span>
       <button type="button" className="crop-apply-btn" onClick={onApply}>{en ? 'Apply' : '应用裁剪'}</button>
       <button type="button" onClick={onCancel}>{en ? 'Cancel' : '取消'}</button>

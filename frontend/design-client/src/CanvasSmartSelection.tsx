@@ -147,13 +147,22 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   }
   const end=(e:React.PointerEvent)=>{const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;setLabel(null);const resolved=a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform);if(a.session===editor.sessionGeneration&&a.page===editor.state.page)editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:JSON.stringify(resolved)===JSON.stringify(a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform))?1:2})}
   const screen=(p:Point)=>({x:p.x*view.zoom+view.x,y:p.y*view.zoom+view.y})
-  const tidyCorner = showTidy && areaBox ? screen({ x: areaBox.x + areaBox.width, y: areaBox.y + areaBox.height }) : null
+  const tidyCorner = visible && showTidy && areaBox ? screen({ x: areaBox.x + areaBox.width, y: areaBox.y + areaBox.height }) : null
+  const tidyLeft = tidyCorner ? Math.max(8, Math.min(tidyCorner.x + 6, Math.max(8, size.width - 36))) : 0
+  const tidyTop = tidyCorner ? Math.max(8, Math.min(tidyCorner.y + 6, Math.max(8, size.height - 36))) : 0
   const dragAxis = active.current?.axis
   const labelWidth = label ? Math.max(36, label.text.length * 7 + 14) : 0
+  const labelPos = label ? (() => {
+    const raw = screen(label.point)
+    return {
+      x: Math.max(8, Math.min(raw.x + 15, Math.max(8, size.width - labelWidth - 8))),
+      y: Math.max(8, Math.min(raw.y - 20, Math.max(8, size.height - 32))),
+    }
+  })() : null
   return <div ref={host} className="canvas-smart-selection" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
     {tidyCorner && <button type="button" className="canvas-tidy-up" data-testid="canvas-tidy-up"
       aria-label={locale === 'en' ? 'Tidy Up' : '整理对齐'} title={locale === 'en' ? 'Tidy Up' : '整理对齐'}
-      style={{ left: tidyCorner.x + 6, top: tidyCorner.y + 6 }}
+      style={{ left: tidyLeft, top: tidyTop }}
       onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}
       onClick={event => { event.stopPropagation(); tidySelection(editor) }}>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -185,7 +194,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
         ].map(corner => { const p = screen(corner); return `${p.x},${p.y}` }).join(' ')
         return <polygon key={`band-${dragAxis}-${index}`} data-testid={`smart-gap-band-${dragAxis}`} points={points} fill="#f24eaa" fillOpacity={0.28} pointerEvents="none" />
       })}
-      {label&&<g pointerEvents="none" transform={`translate(${screen(label.point).x+15} ${screen(label.point).y-20})`}><rect width={labelWidth} height={24} rx={12} fill="#f24eaa"/><text x={labelWidth/2} y={16} fill="white" fontSize={12} textAnchor="middle">{label.text}</text></g>}
+      {label&&labelPos&&<g pointerEvents="none" transform={`translate(${labelPos.x} ${labelPos.y})`}><rect width={labelWidth} height={24} rx={12} fill="#f24eaa"/><text x={labelWidth/2} y={16} fill="white" fontSize={12} textAnchor="middle">{label.text}</text></g>}
     </svg>
   </div>
 }

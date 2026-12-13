@@ -148,15 +148,15 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             <option value="forward">{tr('正向 Forward')}</option>
             <option value="backward">{tr('反向 Backward')}</option>
           </select>
-          <NumberField label="笔刷宽度" value={brush.width} min={0.001} max={10000} onChange={width => update({ width })} />
+          <NumberField label={tr('笔刷宽度')} historyLabel="笔刷宽度" unit="length" value={brush.width} min={0.001} max={10000} onChange={width => update({ width })} />
           {brush.mode === 'scatter' && (
             <>
-              <NumberField label="散布间距" value={brush.spacing} min={0.001} max={1e7} onChange={spacing => update({ spacing })} />
-              <NumberField label="随机种子" value={brush.seed} min={0} max={4294967295} onChange={seed => update({ seed: Math.round(seed) })} />
-              <NumberField label="旋转角度" value={(brush.rotation * 180) / Math.PI} min={-360} max={360} onChange={v => update({ rotation: (v * Math.PI) / 180 })} />
-              <NumberField label="旋转随机范围" value={(brush.rotationVariance * 180) / Math.PI} min={0} max={360} onChange={v => update({ rotationVariance: (v * Math.PI) / 180 })} />
-              <NumberField label="缩放随机范围 %" value={brush.scaleVariance * 100} min={0} max={99} onChange={v => update({ scaleVariance: v / 100 })} />
-              <NumberField label="法线散布范围" value={brush.scatter} min={0} max={10000} onChange={scatter => update({ scatter })} />
+              <NumberField label={tr('散布间距')} historyLabel="散布间距" value={brush.spacing} min={0.001} max={1e7} onChange={spacing => update({ spacing })} />
+              <NumberField label={tr('随机种子')} historyLabel="随机种子" value={brush.seed} min={0} max={4294967295} onChange={seed => update({ seed: Math.round(seed) })} />
+              <NumberField label={tr('旋转角度')} historyLabel="旋转角度" unit="angle" value={(brush.rotation * 180) / Math.PI} min={-360} max={360} onChange={v => update({ rotation: (v * Math.PI) / 180 })} />
+              <NumberField label={tr('旋转随机范围')} historyLabel="旋转随机范围" unit="angle" value={(brush.rotationVariance * 180) / Math.PI} min={0} max={360} onChange={v => update({ rotationVariance: (v * Math.PI) / 180 })} />
+              <NumberField label={tr('缩放随机范围 %')} historyLabel="缩放随机范围 %" unit="percent" value={brush.scaleVariance * 100} min={0} max={99} onChange={v => update({ scaleVariance: v / 100 })} />
+              <NumberField label={tr('法线散布范围')} historyLabel="法线散布范围" value={brush.scatter} min={0} max={10000} onChange={scatter => update({ scatter })} />
               <label>
                 <input type="checkbox" checked={brush.followTangent} onChange={e => update({ followTangent: e.target.checked })} />
                 {tr('跟随路径方向')}
@@ -164,7 +164,9 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             </>
           )}
           <NumberField
-            label="倾角旋转影响 °"
+            label={tr('倾角旋转影响 °')}
+            historyLabel="倾角旋转影响 °"
+            unit="angle"
             value={((brush.tiltAngle ?? 0) * 180) / Math.PI}
             min={-360}
             max={360}
@@ -182,7 +184,9 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             }
           />
           <NumberField
-            label="倾角粗细影响 %"
+            label={tr('倾角粗细影响 %')}
+            historyLabel="倾角粗细影响 %"
+            unit="percent"
             value={(brush.tiltScale ?? 0) * 100}
             min={-95}
             max={200}

@@ -324,8 +324,12 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
   )
   if (viewport.width <= 0 || viewport.height <= 0) return null
   const screen = worldToScreen(view, draft.position)
+  const offViewport = screen.x < -32 || screen.x > viewport.width + 32 || screen.y < -32 || screen.y > viewport.height + 32
+  if (offViewport) return null
+  const minTop = uiMode === 'sketch' ? 60 : 8
+  const bottomMargin = uiMode === 'figma' ? 76 : 12
   const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - COMMENT_POPOVER_WIDTH - 8)))
-  const top = Math.max(8, Math.min(screen.y - 12, Math.max(8, viewport.height - COMMENT_POPOVER_HEIGHT - 76)))
+  const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - COMMENT_POPOVER_HEIGHT - bottomMargin)))
   const popoverStyle: CSSProperties = { left, top }
   function submit() {
     if (!text.trim() || text.length > 10000 || composing.current) return
@@ -353,7 +357,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
       >
         <path
           d="M7 5.2h13.2a2 2 0 0 1 2 2v7.4a2 2 0 0 1-2 2H12.4L8.2 21.2v-4.6H7a2 2 0 0 1-2-2V7.2a2 2 0 0 1 2-2z"
-          fill={draft.kind === 'annotation' ? '#c46fe6' : '#0d99ff'}
+          fill={draft.kind === 'annotation' ? '#c46fe6' : uiMode === 'sketch' ? '#595bff' : '#0d99ff'}
           stroke="white"
           strokeWidth="1.6"
         />
@@ -370,11 +374,16 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
         }}
         onKeyDown={(event) => {
           event.stopPropagation()
-          if (uiMode === 'sketch' && event.target === input.current && event.key === 'Enter' && event.metaKey &&
-              !event.shiftKey && !event.altKey && !event.ctrlKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-            event.preventDefault()
-            if (!event.repeat) submit()
-            return
+          if (event.target === input.current && event.key === 'Enter' && !event.altKey &&
+              !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            const submitChord = uiMode === 'sketch'
+              ? (event.metaKey || event.ctrlKey) && !event.shiftKey
+              : event.metaKey || event.ctrlKey || !event.shiftKey
+            if (submitChord) {
+              event.preventDefault()
+              if (!event.repeat) submit()
+              return
+            }
           }
           if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
           event.preventDefault()
@@ -443,5 +452,136 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
         </div>
       </form>
     </>
+  )
+}
+
+/** In-canvas comment thread popover shown when a review pin is clicked while the
+ * right inspector is collapsed or UI chrome is hidden, so clicking a pin never
+ * appears unresponsive. */
+export function CommentThreadPopover({ editor, review, view, viewport }: {
+  editor: Editor
+  review: LocalReview
+  view: CanvasCamera
+  viewport: { width: number; height: number }
+}) {
+  const { tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const [text, setText] = useState('')
+  const dirty = useRef(''), submitting = useRef(false), composing = useRef(false)
+  const input = useRef<HTMLTextAreaElement>(null)
+  dirty.current = text
+  useEffect(() => setText(''), [review.id, editor.sessionGeneration])
+  useEffect(
+    () =>
+      registerPendingEdit(editor, {
+        dirty: () => !!dirty.current || composing.current,
+        commit: () => {
+          if (submitting.current && !composing.current) return true
+          input.current?.focus()
+          editor.notify('请先保存或取消评论草稿')
+          return false
+        },
+      }),
+    [editor],
+  )
+  if (viewport.width <= 0 || viewport.height <= 0) return null
+  const worldPos = reviewPoint(editor, review)
+  const screen = worldToScreen(view, worldPos)
+  if (screen.x < -32 || screen.x > viewport.width + 32 || screen.y < -32 || screen.y > viewport.height + 32) return null
+  const width = 264, height = 220
+  const minTop = uiMode === 'sketch' ? 60 : 8
+  const bottomMargin = uiMode === 'figma' ? 76 : 12
+  const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - width - 8)))
+  const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - height - bottomMargin)))
+  const submit = () => {
+    if (!text.trim() || text.length > 10000 || composing.current) return
+    submitting.current = true
+    const ready = commitPendingEdits(editor)
+    submitting.current = false
+    if (!ready || !saveLocalReview(editor, text)) return
+    dirty.current = ''
+    setText('')
+    pendingEditsChanged(editor)
+  }
+  const close = () => {
+    dirty.current = ''
+    setText('')
+    editor.set({ commentSelection: undefined })
+    pendingEditsChanged(editor)
+  }
+  return (
+    <section
+      className="comment-popover comment-thread-popover"
+      data-testid="comment-thread-popover"
+      aria-label={tr('评论内容')}
+      style={{ left, top }}
+      onPointerDownCapture={(event) => event.stopPropagation()}
+      onWheel={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation()
+        if (event.target === input.current && event.key === 'Enter' && !event.altKey &&
+            !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+          const submitChord = uiMode === 'sketch'
+            ? (event.metaKey || event.ctrlKey) && !event.shiftKey
+            : event.metaKey || event.ctrlKey || !event.shiftKey
+          if (submitChord) {
+            event.preventDefault()
+            if (!event.repeat) submit()
+            return
+          }
+        }
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          if (!event.repeat) close()
+        }
+      }}
+    >
+      <header className="comment-thread-header">
+        <strong>{tr(review.kind === 'annotation' ? '标注' : '评论')}{review.resolved ? ` ${tr('· 已解决')}` : ''}</strong>
+        <button type="button" aria-label={tr('关闭评论')} onClick={close}>×</button>
+      </header>
+      <div className="comment-thread-messages">
+        {review.messages.map(m => (
+          <article key={m.id}>
+            <strong>{m.author}</strong>
+            <p style={{ whiteSpace: 'pre-wrap' }}>{m.text}</p>
+          </article>
+        ))}
+      </div>
+      <div className="comment-actions">
+        <button type="button" onClick={() => {
+          const nextResolved = !review.resolved
+          editor.change(review.resolved ? '重新打开评论' : '解决评论', (d) => {
+            const target = d.reviews?.find(r => r.id === review.id)
+            if (target) target.resolved = nextResolved
+          })
+        }}>{tr(review.resolved ? '重新打开' : '标为已解决')}</button>
+        <button type="button" onClick={() => {
+          editor.change('删除本地评论', (d) => {
+            d.reviews = d.reviews?.filter(r => r.id !== review.id)
+          })
+          close()
+        }}>{tr('删除评论')}</button>
+      </div>
+      <form onSubmit={(event) => { event.preventDefault(); submit() }}>
+        <textarea
+          ref={input}
+          aria-label={tr('回复正文')}
+          placeholder={tr('回复…')}
+          maxLength={10000}
+          value={text}
+          onCompositionStart={() => { composing.current = true; pendingEditsChanged(editor) }}
+          onCompositionEnd={() => { composing.current = false; pendingEditsChanged(editor) }}
+          onChange={(event) => {
+            dirty.current = event.target.value
+            setText(event.target.value)
+            pendingEditsChanged(editor)
+          }}
+        />
+        <div className="comment-actions">
+          <button type="submit" disabled={!text.trim()}>{tr('保存回复')}</button>
+        </div>
+      </form>
+    </section>
   )
 }

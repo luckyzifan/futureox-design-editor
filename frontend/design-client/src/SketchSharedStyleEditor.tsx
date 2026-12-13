@@ -1,7 +1,6 @@
 import { ChevronDown, ChevronUp, Minus, Plus, AlignCenter, AlignLeft, AlignRight, AlignJustify } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { SketchCornerControls } from './SketchCornerControls'
-import { degToRad, radToDeg } from './blur-settings'
 import { cloneValue } from './draft'
 import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from './sketch-shared-corners'
 import { defaultSketchFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
@@ -273,7 +272,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
             {(shadow || item.kind === 'blur' || item.kind === 'gaussian-blur' || item.kind === 'background-blur' || motion) &&
               field(t('半径', 'Radius'), item.radius, 0, 1000, v => set(e => { e.radius = v }))}
             {shadow && field(t('扩展', 'Spread'), item.spread, -10000, 10000, v => set(e => { e.spread = v }))}
-            {motion && field(t('角度', 'Angle'), radToDeg(item.motionAngle ?? 0), -180, 180, v => set(e => { e.motionAngle = degToRad(v) }))}
+            {motion && field(t('角度', 'Angle'), item.motionAngle ?? 0, -180, 180, v => set(e => { e.motionAngle = v }))}
             {zoom && <>
               {field(t('半径', 'Radius'), item.zoomBlur?.amount ?? 10, 0, 1000, v => set(e => {
                 e.zoomBlur = { amount: v, center: e.zoomBlur?.center ?? [0.5, 0.5] }

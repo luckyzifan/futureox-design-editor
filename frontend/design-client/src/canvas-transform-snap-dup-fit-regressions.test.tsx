@@ -251,7 +251,7 @@ test('#2773 Figma rotation sign is negative CW and positive CCW while Sketch sta
   await at('pointerdown', start, handle)
   await at('pointermove', mid)
   expect(Number(inputValue('旋转 °'))).toBeCloseTo(-47.68, 1)
-  expect(mount.querySelector('[data-testid="rotation-feedback"]')?.textContent).toBe(inputValue('旋转 °'))
+  expect(mount.querySelector('[data-testid="rotation-feedback"]')?.textContent).toBe(`${inputValue('旋转 °')}°`)
   await at('pointermove', end)
   expect(Number(inputValue('旋转 °'))).toBeCloseTo(-95.4, 1)
   await at('pointerup', end)

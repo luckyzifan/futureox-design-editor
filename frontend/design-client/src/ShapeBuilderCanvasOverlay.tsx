@@ -377,6 +377,9 @@ export function ShapeBuilderCanvasOverlay({
         return
       }
       if (e.key === 'Escape') {
+        if (e.defaultPrevented || ownsTextInput(e.target)) return
+        const upperModal = document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .command-search, .feature-backdrop, .canvas-context-menu')
+        if (upperModal) return
         e.preventDefault()
         e.stopImmediatePropagation()
         cancelSession()

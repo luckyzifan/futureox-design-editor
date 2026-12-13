@@ -464,7 +464,7 @@ export function TextStylePanel({
               <option value="pixels">px</option>
             </select>
             {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
-              unit={lineHeightMode === 'pixels' ? 'length' : 'number'}
+              unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
               label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
               caption="↕"
               value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
@@ -474,7 +474,7 @@ export function TextStylePanel({
           {letterSpacingField}
         </div>
       ) : <>
-        <NumberField historyLabel="行高倍数" diagnosticFamily={2} unit="length"
+        <NumberField historyLabel="行高倍数" diagnosticFamily={2} unit="number"
           label={tr("行高倍数")}
           value={style.lineHeightPixels !== undefined ? Math.max(.1, Math.min(10, style.lineHeightPixels / node.fontSize)) : style.lineHeight}
           min={0.1}

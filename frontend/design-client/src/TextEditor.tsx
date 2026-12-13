@@ -3,7 +3,7 @@ import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnos
 import {apply,matrixString} from './geometry'
 import { propertyUnits } from './property-units'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { DesignDocument, DesignNode, Matrix, TextRun } from './model'
+import { defaultTextStyle, type DesignDocument, type DesignNode, type Matrix, type TextRun } from './model'
 import { adjacentGraphemeBoundary, graphemeBoundaries, replaceText, replaceTextRange, styleTextRange } from './text'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import type { Editor } from './engine'
@@ -407,7 +407,7 @@ export function CanvasTextEditor({
     setError('')
     sync()
   }
-  const style = (patch: Partial<TextRun>, range = selection, resource?: FontResource) => {
+  const style = (patch: Partial<TextRun>, range = selection, resource?: FontResource, restoreFocus = true) => {
     diagnostic.start(); diagnostic.event(InputPhase.start, { fieldFamily: InputFamily.richStyle })
     try {
       const n = structuredClone(latest.current)
@@ -422,22 +422,22 @@ export function CanvasTextEditor({
       setDraft(n)
       pendingEditsChanged(editor)
       setError('')
-      if (!blurred.current) select(...range)
+      if (!blurred.current && restoreFocus) select(...range)
     } catch (e) {
       setError(String(e))
     }
   }
   /** Collapsed carets style the next typed text instead of throwing from a
    * zero-length grapheme range. */
-  const patchStyle = (patch: Partial<TextRun>, range = selection, resource?: FontResource) => {
+  const patchStyle = (patch: Partial<TextRun>, range = selection, resource?: FontResource, restoreFocus = true) => {
     if (range[0] < range[1]) {
-      style(patch, range, resource)
+      style(patch, range, resource, restoreFocus)
       return
     }
     const existing = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
     typingStyle.current = { offset: range[0], patch: { ...existing, ...patch } }
     pendingEditsChanged(editor)
-    if (!blurred.current) select(...range)
+    if (!blurred.current && restoreFocus) select(...range)
   }
   const chooseFont = async (id: string) => {
     fontRequests.invalidate()
@@ -786,24 +786,68 @@ export function CanvasTextEditor({
       activeRun?.italic ??
       (effectiveRunFontMeta
         ? splitFamilyAndStyle(effectiveRunFontMeta.family ?? '', effectiveRunFontMeta.postscript).italic
-        : false)
+        : false),
+    runUnderline = !!(pendingAtCaret?.underline ?? activeRun?.underline),
+    runStrikethrough = !!(pendingAtCaret?.strikethrough ?? activeRun?.strikethrough),
+    styleUnitScale = propertyUnits(editor.state.doc, node.id).style,
+    runFontSize = (pendingAtCaret?.fontSize ?? activeRun?.fontSize ?? draft.fontSize) * styleUnitScale,
+    rawRunColor = pendingAtCaret?.color ?? activeRun?.color ?? fill,
+    runColorHex = /^#[0-9a-f]{6}$/i.test(rawRunColor) ? rawRunColor : '#222222',
+    runLink = pendingAtCaret?.link ?? activeRun?.link ?? '',
+    runAlign = draft.textStyle?.align ?? 'start'
+  const [fontSizeDraft, setFontSizeDraft] = useState<string | null>(null)
+  const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
+  const [linkDraft, setLinkDraft] = useState<string | null>(null)
+  const fontSizeInput = useRef<HTMLInputElement>(null)
+  const fontWeightInput = useRef<HTMLInputElement>(null)
+  const linkInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const activeEl = globalThis.document?.activeElement
+    if (activeEl !== fontSizeInput.current) setFontSizeDraft(null)
+    if (activeEl !== fontWeightInput.current) setFontWeightDraft(null)
+    if (activeEl !== linkInput.current) setLinkDraft(null)
+  }, [selection[0], selection[1], runFontSize, runWeight, runLink])
   // Matrix maps document coordinates into canvas CSS pixels. Only the anchor
   // uses it: controls remain outside the transformed text surface.
   const selectionPoint = point(selection[0])
   const screenAnchor = apply(matrix, selectionPoint)
   const screenBelow = apply(matrix, { x: selectionPoint.x, y: selectionPoint.y + selectionPoint.height })
+  const uiModeNow = interfacePreference.getSnapshot().uiMode
+  const floatingToolbar = typeof globalThis.document !== 'undefined'
+    ? globalThis.document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
+    : null
+  const floatingToolbarHeight = floatingToolbar
+    ? (floatingToolbar.getBoundingClientRect().height > 0
+      ? Math.ceil(floatingToolbar.getBoundingClientRect().height + 24)
+      : (uiModeNow === 'figma' ? 72 : 8))
+    : 8
+  const topClearance = uiModeNow === 'sketch' ? 60 : 8
   const toolbarWidth = Math.min(toolbarSize.width, Math.max(0, viewport.width - 16))
   const toolbarLeft = Math.max(8, Math.min(viewport.width - toolbarWidth - 8, screenAnchor.x))
   const preferredTop = screenAnchor.y - toolbarSize.height - 8
-  const toolbarTop = Math.max(8, Math.min(viewport.height - toolbarSize.height - 8,
-    preferredTop >= 8 ? preferredTop : screenBelow.y + 8))
+  const maxTop = Math.max(topClearance, viewport.height - toolbarSize.height - floatingToolbarHeight)
+  const toolbarTop = Math.max(topClearance, Math.min(maxTop,
+    preferredTop >= topClearance ? preferredTop : screenBelow.y + 8))
+  const setAlign = (align: 'start' | 'center' | 'end') => {
+    const n = structuredClone(latest.current)
+    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, align }
+    latest.current = n
+    setDraft(n)
+    pendingEditsChanged(editor)
+  }
   return (
     <div
       ref={root}
       className="rich-text-editor"
       style={{ position: 'absolute', inset: 0, zIndex: 20, pointerEvents: 'none' }}
       onPointerDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Escape' && !e.defaultPrevented && !composing.current && !e.nativeEvent.isComposing && e.target !== input.current) {
+          e.preventDefault()
+          if (!finish(false, true) && !pendingFont.current) finish(true, true)
+        }
+      }}
       onFocus={() => { diagnostic.event(InputPhase.focus); blurred.current = false }}
       onBlur={(e) => {
         if (!root.current?.contains(e.relatedTarget as Node)) { diagnostic.event(InputPhase.blur); blurred.current = true; finish() }
@@ -814,7 +858,7 @@ export function CanvasTextEditor({
         className="rich-text-toolbar"
         role="toolbar"
         aria-label={tr('文字格式')}
-        style={{ zIndex: 21, left: toolbarLeft, top: toolbarTop, maxWidth: Math.max(0, viewport.width - 16), maxHeight: Math.max(0, viewport.height - 16), pointerEvents: 'auto' }}
+        style={{ zIndex: 21, left: toolbarLeft, top: toolbarTop, maxWidth: Math.max(0, viewport.width - 16), maxHeight: Math.max(0, viewport.height - topClearance - 8), pointerEvents: 'auto' }}
         onMouseDown={(e) => {
           if ((e.target as HTMLElement).closest('button')) e.preventDefault()
         }}
@@ -822,18 +866,34 @@ export function CanvasTextEditor({
           if ((e.target as HTMLElement).closest('button')) e.preventDefault()
         }}
       >
-        <button type="button" title={tr('下划线')} onClick={() => {
+        <button type="button" title={tr('下划线')} aria-label={tr('下划线')} aria-pressed={runUnderline} onClick={() => {
           const field = input.current
           if (field) formatShortcut('u', field)
         }}>
           U̲
         </button>
-        <button type="button" title={tr('删除线')} onClick={() => {
+        <button type="button" title={tr('删除线')} aria-label={tr('删除线')} aria-pressed={runStrikethrough} onClick={() => {
           const field = input.current
           if (field) formatShortcut('x', field)
         }}>
           S̶
         </button>
+        <button type="button" title={tr('粗体')} aria-label={tr('粗体')} aria-pressed={runWeight >= 600} onClick={() => {
+          const field = input.current
+          if (field) formatShortcut('b', field)
+        }}>
+          <strong>B</strong>
+        </button>
+        <button type="button" title={tr('斜体')} aria-label={tr('斜体')} aria-pressed={runItalic} onClick={() => {
+          const field = input.current
+          if (field) formatShortcut('i', field)
+        }}>
+          <em>I</em>
+        </button>
+        {([['start', '左对齐', '⫷'], ['center', '居中对齐', '≡'], ['end', '右对齐', '⫸']] as const).map(([align, label, glyph]) => (
+          <button key={align} type="button" title={tr(label)} aria-label={tr(label)} aria-pressed={runAlign === align}
+            onClick={() => setAlign(align)}>{glyph}</button>
+        ))}
         <button
           type="button"
           onClick={() =>
@@ -845,17 +905,31 @@ export function CanvasTextEditor({
         <input
           aria-label={tr('选中文字颜色')}
           type="color"
-          defaultValue="#222222"
-          onChange={(e) => patchStyle({ color: e.target.value })}
+          value={runColorHex}
+          onChange={(e) => patchStyle({ color: e.target.value }, selection, undefined, false)}
         />
         <input
+          ref={fontSizeInput}
           aria-label={tr('选中文字字号')}
           type="number"
-          min={propertyUnits(editor.state.doc, node.id).style}
-          max={4096 * propertyUnits(editor.state.doc, node.id).style}
-          defaultValue={node.fontSize * propertyUnits(editor.state.doc, node.id).style}
+          min={styleUnitScale}
+          max={4096 * styleUnitScale}
+          value={fontSizeDraft ?? String(Number(runFontSize.toFixed(2)))}
           onChange={(e) => {
-            if (e.target.value) patchStyle({ fontSize: Number(e.target.value) / propertyUnits(editor.state.doc, node.id).style })
+            const raw = e.target.value
+            setFontSizeDraft(raw)
+            const parsed = Number(raw)
+            if (raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
+              patchStyle({ fontSize: parsed / styleUnitScale }, selection, undefined, false)
+            }
+          }}
+          onBlur={() => setFontSizeDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              setFontSizeDraft(null)
+              select(...selection)
+            }
           }}
         />
         <FigmaFontPicker
@@ -903,24 +977,45 @@ export function CanvasTextEditor({
           <FontFaceOptions fonts={previewFonts ?? document.fonts} />
         </select>
         <input
+          ref={fontWeightInput}
           aria-label={tr('选中文字字重')}
           type="number"
           min={1}
           max={1000}
-          defaultValue={runWeight}
+          value={fontWeightDraft ?? String(runWeight)}
           onChange={(e) => {
-            if (e.target.value) patchStyle({ weight: Math.min(1000, Math.max(1, Number(e.target.value))) })
+            const raw = e.target.value
+            setFontWeightDraft(raw)
+            const parsed = Number(raw)
+            if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 1) {
+              patchStyle({ weight: Math.min(1000, Math.max(1, parsed)) }, selection, undefined, false)
+            }
+          }}
+          onBlur={() => setFontWeightDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              setFontWeightDraft(null)
+              select(...selection)
+            }
           }}
         />
         <input
+          ref={linkInput}
           aria-label={tr('文字链接')}
           type="url"
           placeholder="https://…"
+          value={linkDraft ?? runLink}
+          onChange={(e) => setLinkDraft(e.target.value)}
+          onBlur={() => setLinkDraft(null)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               const link = e.currentTarget.value
-              if (/^(https?:\/\/|mailto:)/.test(link)) patchStyle({ link })
-              else setError('请输入 HTTP(S) 或邮件链接')
+              if (/^(https?:\/\/|mailto:)/.test(link)) {
+                patchStyle({ link }, selection, undefined, false)
+                setLinkDraft(null)
+                select(...selection)
+              } else setError('请输入 HTTP(S) 或邮件链接')
             }
           }}
         />

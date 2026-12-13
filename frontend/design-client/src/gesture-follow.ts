@@ -18,6 +18,25 @@ export function followCamera(view: FollowCamera): Matrix {
  * should be now. `worldDelta` is the same matrix the editor applies to each
  * selected world matrix (`transform * world`).
  */
+/** Clamp the rotation angle HUD pill inside the canvas viewport. */
+export function clampRotationHintPosition(screen: Point, viewport: { width: number; height: number }): Point {
+  const pillW = 58, pillH = 24, offset = 18, pad = 8
+  const rawX = screen.x + offset
+  const rawY = screen.y + offset
+  const left = viewport.width > pillW + pad * 2
+    ? (rawX + pillW + pad > viewport.width ? Math.max(pad, screen.x - pillW - 10) : Math.max(pad, rawX))
+    : Math.max(pad, rawX)
+  const top = viewport.height > pillH + pad * 2
+    ? (rawY + pillH + pad > viewport.height ? Math.max(pad, screen.y - pillH - 10) : Math.max(pad, rawY))
+    : Math.max(pad, rawY)
+  return { x: left, y: top }
+}
+
+/** Format the live canvas rotation HUD text with a canonical degree suffix. */
+export function formatRotationHint(degrees: number): string {
+  return `${formatAngleDegrees(degrees)}°`
+}
+
 export function screenWarp(view: FollowCamera, worldDelta: Matrix): Matrix | null {
   if (view.zoom <= 0 || !Number.isFinite(view.zoom) || worldDelta.length !== 6 ||
       !worldDelta.every(Number.isFinite)) return null
@@ -379,10 +398,11 @@ export function mountGestureFollow(host: HTMLElement, options: {
       }
       if (degrees === undefined) hint.style.display = 'none'
       else {
+        const clamped = clampRotationHintPosition(screen, { width, height })
         hint.style.display = 'block'
-        hint.style.left = `${screen.x + 18}px`
-        hint.style.top = `${screen.y + 18}px`
-        hint.textContent = `${formatAngleDegrees(degrees)}°`
+        hint.style.left = `${clamped.x}px`
+        hint.style.top = `${clamped.y}px`
+        hint.textContent = formatRotationHint(degrees)
       }
       const samples = root.dataset.placeSamples ? JSON.parse(root.dataset.placeSamples) as number[] : []
       samples.push(performance.now() - started)

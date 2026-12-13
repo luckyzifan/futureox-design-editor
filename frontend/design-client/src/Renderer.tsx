@@ -615,7 +615,8 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                     )}
                   </filter>
                   {(() => {
-                    const rad = ((background.glass?.lightAngle ?? 45) * Math.PI) / 180
+                    const nodeRot = Math.atan2(n.transform[1], n.transform[0])
+                    const rad = ((background.glass?.lightAngle ?? 45) * Math.PI) / 180 - nodeRot
                     const lx = 0.5 + 0.5 * Math.sin(rad), ly = 0.5 - 0.5 * Math.cos(rad)
                     const intensity = background.glass ? background.glass.lightIntensity : 1
                     return (

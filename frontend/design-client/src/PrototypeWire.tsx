@@ -25,9 +25,12 @@ export function PrototypeFlowBadges({ document, page, entries, view, size, local
       if (!entry) return null
       const point = worldToScreen(view, entry.bounds)
       const end = point.x + entry.bounds.width * view.zoom
-      if (end < 0 || point.x > size.width || point.y < -32 || point.y > size.height) return null
-      const left = Math.max(4, Math.min(point.x, size.width - 145))
-      const top = point.y < 36 ? Math.max(4, point.y + 18) : point.y - 35
+      const bottom = point.y + entry.bounds.height * view.zoom
+      if (end < 0 || point.x > size.width || bottom < 0 || point.y > size.height) return null
+      const left = Math.max(4, Math.min(point.x, Math.max(4, size.width - 145)))
+      const top = point.y < 36
+        ? Math.max(8, Math.min(bottom - 28, Math.max(8, point.y + 18)))
+        : Math.min(point.y - 35, Math.max(8, size.height - 32))
       const label = locale === 'en' ? `Preview ${flow.name}` : `预览 ${flow.name}`
       return <button key={flow.id} type="button" className="prototype-flow-badge" data-testid="prototype-flow-badge"
         aria-label={label} title={label} style={{ left, top }} onClick={() => onPreview(flow.startNode)}>
@@ -51,10 +54,21 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   const node = source && doc.nodes[source.id]
   const usable = node && (!sketch || node.kind !== 'section') && node.kind !== 'slice' && !node.instanceOrigin
   const layer = useRef<HTMLDivElement>(null)
+  const choiceSelect = useRef<HTMLSelectElement>(null)
   const press = useRef<WirePress | null>(null)
   const ignoreMouseClick = useRef(false)
   const [preview, setPreview] = useState<{ point: Point; target?: SceneEntry } | null>(null)
   const [choosing, setChoosing] = useState(false)
+  useEffect(() => {
+    if (!choosing) return
+    const outside = (event: globalThis.PointerEvent) => {
+      const target = event.target as Node | null
+      if (choiceSelect.current?.contains(target)) return
+      setChoosing(false)
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [choosing])
   const targets = useMemo(() => {
     if (!source) return []
     const parents = editor.parentMap(doc)
@@ -79,7 +93,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
   }, [choosing])
-  if (!source || !usable || !sketch && !targets.length) return null
+  if (!source || !usable) return null
   const outer = sketch ? outerPrototypeFrame(doc, source.id, editor.parentMap(doc)) : undefined
   const frame = outer && entries.find(entry => entry.id === outer)
   const rtl=sketch && activeSketchFrameOrder()==='rtl'
@@ -229,13 +243,39 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
         } else if (sketch) editor.set({ sketchWire: true })
         else setChoosing(value => !value)
       }}>{i ? <ArrowRight size={13} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}</button>)}
-    {choosing && <select autoFocus className="prototype-wire-choice" style={{ left: from.x+14, top: from.y }}
-      aria-label={en ? 'Prototype destination' : '原型目标'} value="" onChange={event => {
-        link(event.currentTarget.value)
-        setChoosing(false)
-      }}>
-      <option value="" disabled>{en ? 'Choose a frame' : '选择画框'}</option>
-      {targets.map(entry => <option key={entry.id} value={entry.id}>{doc.nodes[entry.id].name}</option>)}
-    </select>}
+    {choosing && (() => {
+      const box = layer.current?.getBoundingClientRect()
+      const maxW = box?.width || 800, maxH = box?.height || 600
+      const selectW = 160, selectH = 30
+      const choiceLeft = Math.max(8, Math.min(from.x + 14, Math.max(8, maxW - selectW - 8)))
+      const choiceTop = Math.max(8, Math.min(from.y, Math.max(8, maxH - selectH - 8)))
+      return <select ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: choiceLeft, top: choiceTop }}
+        aria-label={en ? 'Prototype destination' : '原型目标'} value=""
+        onPointerDown={event => event.stopPropagation()}
+        onBlur={() => setChoosing(false)}
+        onChange={event => {
+          const val = event.currentTarget.value
+          if (val === '__back__' || val === '__url__') {
+            if (editor.state.doc === doc && editor.state.page === page && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
+              editor.change('添加原型交互', draft => {
+                const prototype = draft.prototype ??= { interactions: {} }
+                const existing = prototype.interactions[source.id] ??= []
+                existing.push({
+                  trigger: 'click',
+                  actions: [val === '__back__' ? { kind: 'back', transitionStyle: 'none' } : { kind: 'open-link', url: 'https://example.com', openInNewTab: true }],
+                })
+              })
+            }
+          } else {
+            link(val)
+          }
+          setChoosing(false)
+        }}>
+        <option value="" disabled>{en ? 'Choose action or frame' : '选择画框或动作'}</option>
+        {targets.map(entry => <option key={entry.id} value={entry.id}>{doc.nodes[entry.id].name}</option>)}
+        <option value="__back__">{en ? 'Back' : '返回上一页'}</option>
+        <option value="__url__">{en ? 'Open URL' : '打开链接'}</option>
+      </select>
+    })()}
   </div>
 }

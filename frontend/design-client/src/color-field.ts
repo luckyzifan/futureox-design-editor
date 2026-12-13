@@ -4,7 +4,7 @@ import { CSS_NAMED_COLORS } from './css-color-names'
 /** sRGB field math for the color popover and the eyedropper readout.
  * Document colors stay `#rrggbb` or authored CSS. These helpers only format
  * the Mac-style Hex / RGB / HSL / HSB fields. */
-export type ColorNotation = 'HEX' | 'RGB' | 'CSS' | 'HSB' | 'HSL'
+export type ColorNotation = 'HEX' | 'RGB' | 'CSS' | 'HSB' | 'HSL' | 'OKLCH'
 type ChannelNotation = Exclude<ColorNotation, 'HEX' | 'CSS'>
 const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
@@ -108,6 +108,41 @@ export function hslToRgb(h: number, s: number, l: number): [number, number, numb
   return [(r + m) * 255, (g + m) * 255, (b + m) * 255]
 }
 
+/** CSS Color 4 linear sRGB <-> OKLab <-> OKLCH conversions (Björn Ottosson). */
+export function encodedRgbToOklch(rgb: readonly [number, number, number], space: PickerSpace = 'srgb'): { l: number; c: number; h: number } {
+  const srgb = space === 'srgb' ? rgb : convertEncoded(rgb, 'display-p3', 'srgb')
+  const [lr, lg, lb] = srgb.map(srgbDecode)
+  const l_ = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+  const m_ = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+  const s_ = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+  const L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
+  const a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
+  const b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+  const C = Math.hypot(a, b)
+  const H = C < 1e-6 ? 0 : ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360
+  return { l: Math.max(0, Math.min(1, L)), c: Math.max(0, C), h: H }
+}
+
+export function oklchToEncodedRgb(l: number, c: number, h: number, space: PickerSpace = 'srgb'): [number, number, number] {
+  const L = Math.max(0, Math.min(1, l))
+  const C = Math.max(0, Math.min(0.4, c))
+  const rad = ((((h % 360) + 360) % 360) * Math.PI) / 180
+  const a = C * Math.cos(rad)
+  const b = C * Math.sin(rad)
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b
+  const s_ = L - 0.0894841775 * a - 1.2914855480 * b
+  const lc = l_ * l_ * l_
+  const mc = m_ * m_ * m_
+  const sc = s_ * s_ * s_
+  const lr = +4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc
+  const lg = -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc
+  const lb = -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc
+  const srgb: [number, number, number] = [srgbEncode(lr), srgbEncode(lg), srgbEncode(lb)]
+  const target = space === 'srgb' ? srgb : convertEncoded(srgb, 'srgb', 'display-p3')
+  return target.map(v => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0))) as [number, number, number]
+}
+
 /** Compact readout used by the eyedropper tooltip. `#D9D9D9` is `HSB 0° 0 85`. */
 export function eyedropperReadout(hex: string, notation: ColorNotation = 'HSB'): string {
   const rgb = parseHex(hex)
@@ -117,6 +152,10 @@ export function eyedropperReadout(hex: string, notation: ColorNotation = 'HSB'):
   if (notation === 'HSL') {
     const hsl = rgbToHsl(rgb[0], rgb[1], rgb[2])
     return `HSL ${Math.round(hsl.h)}° ${Math.round(hsl.s * 100)} ${Math.round(hsl.l * 100)}`
+  }
+  if (notation === 'OKLCH') {
+    const oklch = encodedRgbToOklch([rgb[0] / 255, rgb[1] / 255, rgb[2] / 255])
+    return `OKLCH ${Math.round(oklch.l * 100)}% ${Number(oklch.c.toFixed(3))} ${Math.round(oklch.h)}°`
   }
   const hsb = rgbToHsb(rgb[0], rgb[1], rgb[2])
   return `HSB ${Math.round(hsb.h)}° ${Math.round(hsb.s * 100)} ${Math.round(hsb.b * 100)}`
@@ -129,12 +168,22 @@ export function notationChannels(hex: string, notation: ChannelNotation): [numbe
     const hsb = rgbToHsb(rgb[0], rgb[1], rgb[2])
     return [Math.round(hsb.h), Math.round(hsb.s * 100), Math.round(hsb.b * 100)]
   }
+  if (notation === 'OKLCH') {
+    const oklch = encodedRgbToOklch([rgb[0] / 255, rgb[1] / 255, rgb[2] / 255])
+    return [Math.round(oklch.l * 100), Number(oklch.c.toFixed(3)), Math.round(oklch.h)]
+  }
   const hsl = rgbToHsl(rgb[0], rgb[1], rgb[2])
   return [Math.round(hsl.h), Math.round(hsl.s * 100), Math.round(hsl.l * 100)]
 }
 
 export function applyNotationChannel(hex: string, notation: ChannelNotation, index: number, raw: number): string {
   const channels = notationChannels(hex, notation)
+  if (notation === 'OKLCH') {
+    const limits = [100, 0.4, 360] as const
+    channels[index] = Math.max(0, Math.min(limits[index], raw))
+    const encoded = oklchToEncodedRgb(channels[0] / 100, channels[1], channels[2], 'srgb')
+    return formatHex([encoded[0] * 255, encoded[1] * 255, encoded[2] * 255])
+  }
   const max = notation === 'RGB' ? 255 : index === 0 ? 360 : 100
   channels[index] = Math.max(0, Math.min(max, Math.round(raw)))
   if (notation === 'RGB') return formatHex(channels)
@@ -358,15 +407,23 @@ export function rgbChannelText(channel: number, depth: ChannelDepth) {
   return depth === 8 ? String(Math.round(Math.min(1, Math.max(0, channel)) * 255)) : formatUnit(Math.min(1, Math.max(0, channel)))
 }
 
-export function notationReadout(color: string, notation: ChannelNotation, depth: ChannelDepth): [string, string, string] {
-  const rgb = parsePickerColor(color)?.rgb ?? [0, 0, 0]
+export function notationReadout(color: string, notation: ChannelNotation, depth: ChannelDepth, fallbackHue?: number, documentSpace?: string): [string, string, string] {
+  const parsed = documentPickerColor(color, documentSpace)
+  const rgb = parsed?.rgb ?? [0, 0, 0]
   if (notation === 'RGB') return rgb.map(channel => rgbChannelText(channel, depth)) as [string, string, string]
+  if (notation === 'OKLCH') {
+    const oklch = encodedRgbToOklch(rgb, parsed?.space ?? 'srgb')
+    const hue = oklch.c < 1e-4 && fallbackHue !== undefined ? fallbackHue : oklch.h
+    return [String(Math.round(oklch.l * 100)), String(Number(oklch.c.toFixed(3))), String(Math.round(hue))]
+  }
   if (notation === 'HSB') {
     const hsb = rgbToHsb(rgb[0] * 255, rgb[1] * 255, rgb[2] * 255)
-    return [String(Math.round(hsb.h)), String(Math.round(hsb.s * 100)), String(Math.round(hsb.b * 100))]
+    const hue = hsb.s <= 0.001 && fallbackHue !== undefined ? fallbackHue : hsb.h
+    return [String(Math.round(hue)), String(Math.round(hsb.s * 100)), String(Math.round(hsb.b * 100))]
   }
   const hsl = rgbToHsl(rgb[0] * 255, rgb[1] * 255, rgb[2] * 255)
-  return [String(Math.round(hsl.h)), String(Math.round(hsl.s * 100)), String(Math.round(hsl.l * 100))]
+  const hue = hsl.s <= 0.001 && fallbackHue !== undefined ? fallbackHue : hsl.h
+  return [String(Math.round(hue)), String(Math.round(hsl.s * 100)), String(Math.round(hsl.l * 100))]
 }
 
 export function colorWithRgbChannel(color: string, index: number, raw: number, depth: ChannelDepth, documentSpace?: string) {
@@ -377,20 +434,28 @@ export function colorWithRgbChannel(color: string, index: number, raw: number, d
   return formatPickerColor(parsed.space, rgb, depth, parsed.alpha, documentSpace)
 }
 
-export function colorWithNotation(color: string, notation: Exclude<ChannelNotation, 'RGB'>, index: number, raw: number, depth: ChannelDepth, documentSpace?: string) {
+export function colorWithNotation(color: string, notation: Exclude<ChannelNotation, 'RGB'>, index: number, raw: number, depth: ChannelDepth, documentSpace?: string, fallbackHue?: number) {
   const parsed = documentPickerColor(color, documentSpace)
   if (!parsed?.editable || index < 0 || index > 2) return color
+  if (notation === 'OKLCH') {
+    const oklch = encodedRgbToOklch(parsed.rgb, parsed.space)
+    const limits = [100, 0.4, 360] as const
+    const channels = [oklch.l * 100, oklch.c, oklch.c < 1e-4 && fallbackHue !== undefined ? fallbackHue : oklch.h]
+    channels[index] = Math.max(0, Math.min(limits[index], raw))
+    const encoded = oklchToEncodedRgb(channels[0] / 100, channels[1], channels[2], parsed.space)
+    return formatPickerColor(parsed.space, encoded, depth, parsed.alpha, documentSpace)
+  }
   const limit = index === 0 ? 360 : 100
   const next = Math.max(0, Math.min(limit, raw))
   if (notation === 'HSB') {
     const hsb = rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255)
-    const channels = [hsb.h, hsb.s * 100, hsb.b * 100]
+    const channels = [hsb.s <= 0.001 && fallbackHue !== undefined ? fallbackHue : hsb.h, hsb.s * 100, hsb.b * 100]
     channels[index] = next
     const encoded = hsbToRgb(channels[0], channels[1] / 100, channels[2] / 100)
     return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace)
   }
   const hsl = rgbToHsl(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255)
-  const channels = [hsl.h, hsl.s * 100, hsl.l * 100]
+  const channels = [hsl.s <= 0.001 && fallbackHue !== undefined ? fallbackHue : hsl.h, hsl.s * 100, hsl.l * 100]
   channels[index] = next
   const encoded = hslToRgb(channels[0], channels[1] / 100, channels[2] / 100)
   return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace)

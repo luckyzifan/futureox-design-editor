@@ -3,12 +3,14 @@ import { useInterfacePreferences } from './interface-preference'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
-import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignNode, type Effect } from './model'
+import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
 import { DraftInput } from './DraftInput'
 import { InlineColorDialog, gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { setGradientAngle } from './canvas-material-handles'
+import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
 import { useColorSample } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
@@ -77,6 +79,14 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
           setSketchBorderWidth(n, slot.index, nextVal)
           return
         }
+        if ((path === 'angle' || path === 'paint.angle') && typeof nextVal === 'number') {
+          const targetPaint = field === 'strokes' ? (item as Stroke).paint : (item as Paint)
+          const rotated = setGradientAngle(targetPaint, nextVal, { width: n.width, height: n.height })
+          Object.assign(targetPaint, rotated)
+          if (!rotated.transform) delete targetPaint.transform
+          if (field === 'fills') clearWholeTextRunColor(n)
+          return
+        }
         const changed = setStyleValue(item, path, nextVal)
         if (changed && field === 'fills') clearWholeTextRunColor(n)
         if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number')
@@ -89,7 +99,37 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         return typeof v === 'number' ? v * (scaled ? readUnits(selected[i].id).style : 1) * (percent ? 100 : 1) : undefined
       })
       if (values.every(v => v === undefined)) return null
-      return <MixedNumberField key={path} unitDescription={scaled ? styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap()) : undefined} historyLabel={label} diagnosticFamily={2} unit={percent ? 'percent' : path === 'angle' || path.endsWith('.angle') || path === 'glass.lightAngle' ? 'angle' : field === 'strokes' || path === 'glass.bevelSize' || path.startsWith('texture.noiseSize.') ? 'length' : 'number'} label={displayLabel(label)} value={commonValue(values)} min={min} max={max}
+      const fieldUnit: NumericUnit = percent ? 'percent' : path === 'angle' || path.endsWith('.angle') || path === 'glass.lightAngle' || path === 'motionAngle' ? 'angle' : field === 'strokes' || path === 'glass.bevelSize' || path.startsWith('texture.noiseSize.') ? 'length' : 'number'
+      const definedBases = values.filter((v): v is number => typeof v === 'number')
+      return <MixedNumberField key={path} unitDescription={scaled ? styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap()) : undefined} historyLabel={label} diagnosticFamily={2} unit={fieldUnit} label={displayLabel(label)} value={commonValue(values)} min={min} max={max}
+        bases={definedBases}
+        onExpression={expr => {
+          const units = propertyUnitReader(editor.state.doc)
+          editor.updateProperties(slot.ids, n =>
+            editStyleSlot(n, field, slot, item => {
+              const raw = styleValue(item, path)
+              if (typeof raw !== 'number') return
+              const scale = (scaled ? units(n.id).style : 1) * (percent ? 100 : 1)
+              const evaluated = Math.max(min, Math.min(max, propertyExpression(expr, raw * scale, fieldUnit)))
+              const nextVal = evaluated / scale
+              if (sketch && field === 'strokes' && path === 'width') {
+                setSketchBorderWidth(n, slot.index, nextVal)
+                return
+              }
+              if (path === 'angle' || path === 'paint.angle') {
+                const targetPaint = field === 'strokes' ? (item as Stroke).paint : (item as Paint)
+                const rotated = setGradientAngle(targetPaint, nextVal, { width: n.width, height: n.height })
+                Object.assign(targetPaint, rotated)
+                if (!rotated.transform) delete targetPaint.transform
+                if (field === 'fills') clearWholeTextRunColor(n)
+                return
+              }
+              const changed = setStyleValue(item, path, nextVal)
+              if (changed && field === 'fills') clearWholeTextRunColor(n)
+              if (changed && field === 'strokes' && path === 'width' && slot.index === 0)
+                syncSingleSideStrokeWeight(n, nextVal)
+            }), `批量修改${title}`)
+        }}
         onChange={v => update(path, percent ? v / 100 : v, scaled)}/>
     }
     const choice = (path: string, label: string, options: readonly (readonly [string, string])[]) => {
@@ -131,7 +171,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       {fillRow ? <MultiFillRow title={title} displayTitle={displayTitle} kind={slot.kind}
         managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedColor === 'string' ? sharedColor : undefined}
-        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
+        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
         opacity={commonValue(opacityValues)} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
         visible={visible} hideLabel={locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`}
         removeLabel={locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`}
@@ -201,8 +241,21 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
                 unit="length"
                 label={displayLabel(sideLabel)}
                 value={commonValue(values)}
+                bases={values}
                 min={0}
                 max={10000}
+                onExpression={expr => {
+                  const units = propertyUnitReader(editor.state.doc)
+                  editor.updateProperties(slot.ids, n => {
+                    if (!supportsIndividualStrokes(n)) return
+                    const fallback = n.strokes[0]?.width ?? 1
+                    const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
+                    const scale = units(n.id).style
+                    const evaluated = Math.max(0, Math.min(10000, propertyExpression(expr, next[sideIdx] * scale, 'length')))
+                    next[sideIdx] = evaluated / scale
+                    n.strokeWeights = next
+                  }, `批量修改${sideLabel}`)
+                }}
                 onChange={v => {
                   const units = propertyUnitReader(editor.state.doc)
                   editor.updateProperties(slot.ids, n => {
@@ -223,6 +276,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       {field === 'effects' && <>
         {slot.kind === 'glass' && number('radius', `${title}磨砂`, 0, 1000, true)}
         {slot.kind !== 'zoom-blur' && slot.kind !== 'glass' && number('radius', `${title}模糊`, 0, 1000, true)}
+        {slot.kind === 'motion-blur' && number('motionAngle', `${title}角度`, -360, 360)}
         {['shadow', 'inner-shadow'].includes(slot.kind) && <>{color('color', `${title}阴影颜色`)}{number('x', `${title}偏移 X`, -1000, 1000, true)}{number('y', `${title}偏移 Y`, -1000, 1000, true)}{number('spread', `${title}扩展`, -1000, 1000, true)}</>}
         {slot.kind !== 'zoom-blur' && slot.kind !== 'glass' && number('opacity', `${title}${['shadow', 'inner-shadow'].includes(slot.kind) ? '不透明度 %' : '强度 %'}`, 0, 100, false, true)}
         {['texture', 'noise'].includes(slot.kind) && number('amount', `${title}幅度`, 0, 1000)}
@@ -251,23 +305,27 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       {keys.map(([k, label, min, max]) => {
         const vals = withPose.map(n => n.spatial!.pose![k])
         const same = vals.every(v => Math.abs(v - vals[0]) < 1e-6)
-        return <label key={k} className="multi-style-field"><span>{tr(label)}</span>
-          <DraftInput aria-label={tr(label)} inputMode="decimal" spellCheck={false}
-            value={same ? String(vals[0]) : ''} placeholder={same ? undefined : tr('混合')}
-            editor={editor}
-            validate={value => value.trim() === '' || Number.isFinite(Number(value)) && Number(value) >= min && Number(value) <= max}
-            normalize={value => value.trim()}
-            onCommit={value => {
-              if (value.trim() === '') return
-              const clamped = Math.max(min, Math.min(max, Number(value)))
-              editor.change(`批量修改 ${label}`, d => {
-                for (const target of withPose) {
-                  const pose = d.nodes[target.id]?.spatial?.pose
-                  if (pose) pose[k] = clamped
-                }
-              })
-            }} />
-        </label>
+        const fieldUnit: NumericUnit = k === 'depth' ? 'number' : 'angle'
+        return <MixedNumberField key={k} historyLabel={label} diagnosticFamily={2}
+          unit={fieldUnit} label={tr(label)} value={same ? vals[0] : undefined}
+          bases={vals} min={min} max={max}
+          onExpression={expr => {
+            editor.change(`批量修改 ${label}`, d => {
+              for (const target of withPose) {
+                const pose = d.nodes[target.id]?.spatial?.pose
+                if (pose) pose[k] = Math.max(min, Math.min(max, propertyExpression(expr, pose[k], fieldUnit)))
+              }
+            })
+          }}
+          onChange={value => {
+            const clamped = Math.max(min, Math.min(max, value))
+            editor.change(`批量修改 ${label}`, d => {
+              for (const target of withPose) {
+                const pose = d.nodes[target.id]?.spatial?.pose
+                if (pose) pose[k] = clamped
+              }
+            })
+          }} />
       })}
     </div>
   })()}

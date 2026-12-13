@@ -106,9 +106,10 @@ test('a viewport slice cannot supply the pixel that rotates onto screen (3, 3)',
     else if (start.y > 3 && end.y <= 3 && cross < 0) winding -= 1
   }
   expect(winding).not.toBe(0)
-  expect(host.querySelector('[data-testid="rotation-feedback"]')).toBeNull()
+  expect(host.querySelector('[data-testid="rotation-feedback"]')?.textContent).toBe('45°')
   layer!.destroy()
   expect(host.querySelector('[data-testid="rotation-source-preview"]')).toBeNull()
+  expect(host.querySelector('[data-testid="rotation-feedback"]')).toBeNull()
 })
 
 test('an opaque image is redrawn from its full rectangle, not a cropped screenshot', () => {

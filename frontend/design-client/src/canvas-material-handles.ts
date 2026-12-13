@@ -1,4 +1,4 @@
-import { apply, around, inverse, multiply } from './commands/affine'
+import { apply, around, inverse, multiply, rotate } from './commands/affine'
 import { MAX_GRADIENT_STOPS, type DesignNode, type Matrix, type Paint, type Point } from './model'
 
 /** Same object-bounding-box line as Renderer.gradientLine and the kernel angle projection. */
@@ -128,6 +128,22 @@ export function glassHandleLocal(width: number, height: number, angleDeg: number
   return { x: width / 2 + direction.x * reach, y: height / 2 + direction.y * reach }
 }
 
+/** World-space glass light origin and handle, keeping light direction world-consistent
+ * across layer rotations to match the Rust kernel (`optics.rs`). */
+export function glassHandleWorld(
+  matrix: Matrix, width: number, height: number, angleDeg: number, extraReachWorld: number,
+): { origin: Point; handle: Point } {
+  const origin = apply(matrix, { x: width / 2, y: height / 2 })
+  const sx = Math.hypot(matrix[0], matrix[1]) || 1
+  const sy = Math.hypot(matrix[2], matrix[3]) || 1
+  const reach = Math.hypot(width * sx, height * sy) / 2 + extraReachWorld
+  const direction = glassLightDirection(angleDeg)
+  return {
+    origin,
+    handle: { x: origin.x + direction.x * reach, y: origin.y + direction.y * reach },
+  }
+}
+
 export function firstGlass(node: Pick<DesignNode, 'effects'>): { index: number; angle: number } | null {
   const index = node.effects.findIndex((effect) => effect.visible && effect.kind === 'glass' && effect.glass)
   if (index < 0) return null
@@ -147,7 +163,7 @@ export function gradientAngleFromLocal(width: number, height: number, local: Poi
   const dy = local.y - height / 2
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return fallback
   let angle = Math.atan2(dy, dx) * 180 / Math.PI
-  if (snap) angle = Math.round(angle / 45) * 45
+  if (snap) angle = Math.round(angle / 15) * 15
   return angle
 }
 
@@ -260,18 +276,82 @@ export function ellipseTransformMatches(width: number, height: number, paint: Pi
   return rebuilt ? nearMatrix(paint.transform, rebuilt) : nearMatrix(paint.transform, [1, 0, 0, 1, 0, 0])
 }
 
-/** The fill currently being edited, including mesh and an ellipse transform this canvas authored. */
+/** Update a gradient paint's angle while keeping any `paint.transform` synchronized
+ * so `.fig`/`.sketch` transformed linear/radial gradients rotate accurately and
+ * canvas-authored ellipse transforms preserve their cross-axis handles. */
+export function setGradientAngle(
+  source: Paint, nextAngle: number, size?: { width: number; height: number },
+): Paint {
+  if (!Number.isFinite(nextAngle)) return source
+  const oldAngle = Number.isFinite(source.angle) ? source.angle : 0
+  const delta = nextAngle - oldAngle
+  if (!source.transform) {
+    return nextAngle === source.angle ? source : { ...source, angle: nextAngle }
+  }
+  if (size && size.width > 0 && size.height > 0 && gradientSupportsCrossAxis(source.kind) &&
+      ellipseTransformMatches(size.width, size.height, source)) {
+    const radius = readGradientCrossRadius(size.width, size.height, oldAngle, source.transform)
+    const transform = gradientEllipseTransform(size.width, size.height, nextAngle, radius)
+    const next: Paint = { ...source, angle: nextAngle }
+    if (transform) next.transform = transform
+    else delete next.transform
+    return next
+  }
+  if (Math.abs(delta) <= 1e-9) return { ...source, angle: nextAngle }
+  const rot = around({ x: 0.5, y: 0.5 }, rotate(delta))
+  const nextTransform = source.kind === 'angular' || source.kind === 'diamond'
+    ? multiply(multiply(rot, source.transform), around({ x: 0.5, y: 0.5 }, rotate(-delta)))
+    : multiply(rot, source.transform)
+  return { ...source, angle: nextAngle, transform: nextTransform }
+}
+
+/** Rotate a gradient paint clockwise by `deltaDeg` (typically 90°), updating both
+ * `angle` (normalized to `[0, 360)`) and any `paint.transform`. */
+export function rotateGradientPaint(
+  source: Paint, deltaDeg: number, size?: { width: number; height: number },
+): Paint {
+  const base = Number.isFinite(source.angle) ? source.angle : 0
+  const nextAngle = ((base + deltaDeg) % 360 + 360) % 360
+  if (!source.transform) return { ...source, angle: nextAngle }
+  if (size && size.width > 0 && size.height > 0 && gradientSupportsCrossAxis(source.kind) &&
+      ellipseTransformMatches(size.width, size.height, source)) {
+    const radius = readGradientCrossRadius(size.width, size.height, base, source.transform)
+    const transform = gradientEllipseTransform(size.width, size.height, nextAngle, radius)
+    const next: Paint = { ...source, angle: nextAngle }
+    if (transform) next.transform = transform
+    else delete next.transform
+    return next
+  }
+  const rot = around({ x: 0.5, y: 0.5 }, rotate(deltaDeg))
+  const nextTransform = source.kind === 'angular' || source.kind === 'diamond'
+    ? multiply(multiply(rot, source.transform), around({ x: 0.5, y: 0.5 }, rotate(-deltaDeg)))
+    : multiply(rot, source.transform)
+  return { ...source, angle: nextAngle, transform: nextTransform }
+}
+
+/** The fill or stroke paint currently being edited, including mesh and an ellipse transform this canvas authored. */
 export function canvasGradientEdit(
-  node: Pick<DesignNode, 'fills' | 'width' | 'height'>, paintId: string,
-): { index: number; paint: Paint } | null {
-  const index = node.fills.findIndex(fill => fill.id === paintId)
-  if (index < 0) return null
-  const paint = node.fills[index]
-  if (!paint.visible) return null
-  if (paint.kind === 'mesh') return paint.mesh ? { index, paint } : null
-  if (!lineGradientKinds.has(paint.kind) || paint.stops.length < 2) return null
-  if (paint.transform && !ellipseTransformMatches(node.width, node.height, paint)) return null
-  return { index, paint }
+  node: Pick<DesignNode, 'fills' | 'width' | 'height'> & Partial<Pick<DesignNode, 'strokes'>>, paintId: string,
+): { index: number; paint: Paint; channel: 'fill' | 'stroke' } | null {
+  const admit = (paint: Paint): boolean => {
+    if (!paint.visible) return false
+    if (paint.kind === 'mesh') return !!paint.mesh
+    if (!lineGradientKinds.has(paint.kind) || paint.stops.length < 2) return false
+    if (paint.transform && !ellipseTransformMatches(node.width, node.height, paint)) return false
+    return true
+  }
+  const fillIndex = node.fills.findIndex(fill => fill.id === paintId)
+  if (fillIndex >= 0) {
+    const paint = node.fills[fillIndex]
+    return admit(paint) ? { index: fillIndex, paint, channel: 'fill' } : null
+  }
+  const strokes = node.strokes ?? []
+  const strokeIndex = strokes.findIndex(stroke => stroke.visible && stroke.paint.id === paintId)
+  if (strokeIndex >= 0) {
+    const paint = strokes[strokeIndex].paint
+    return admit(paint) ? { index: strokeIndex, paint, channel: 'stroke' } : null
+  }
+  return null
 }
 
 function hexChannels(color: string): [number, number, number] | null {

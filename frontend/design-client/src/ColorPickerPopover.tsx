@@ -1,11 +1,12 @@
 import { usePropertyText } from './property-interface-messages'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
 import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
 import type { PaintColorTarget } from './property-preview'
-import { MAX_GRADIENT_STOPS, paint, type Blend, type Paint } from './model'
+import { MAX_GRADIENT_STOPS, paint, type Blend, type Matrix, type Paint } from './model'
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
@@ -19,7 +20,8 @@ import { executeDesignSystemOperation } from './automation/design-system'
 import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
 import { useSketchStyleOptions } from './StylePropertyRow'
-import { sketchGradientStopOffset } from './canvas-material-handles'
+import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
 
 type KindChoice = Paint['kind'] | 'none'
@@ -34,15 +36,21 @@ export const gradientKindText: Record<EditableGradient, string> = {
   linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变',
 }
 
-/** Stop order left-to-right, independent of the paint angle, so the thumbnail matches the stop bar. */
-export function gradientPreview(source: { kind?: string; angle?: number; stops?: readonly { offset: number; color: string }[] }) {
+/** Gradient swatch CSS aligned to the kernel angle convention (`0° = +X` left-to-right,
+ * angular starting at 3 o'clock `+X`). CSS linear/conic start 90° counter-clockwise (`-Y`),
+ * so add `+90deg` to match the canvas rendering. */
+export function gradientPreview(source: { kind?: string; angle?: number; transform?: Matrix; stops?: readonly { offset: number; color: string }[] }) {
   const authored = source.stops ?? []
   const stops = authored.every((stop, index) => index === 0 || authored[index - 1].offset <= stop.offset)
     ? authored : [...authored].sort((a, b) => a.offset - b.offset)
   const list = stops.length ? stops.map(stop => `${stop.color} ${Math.round(stop.offset * 1000) / 10}%`).join(',') : '#d9d9d9,#ffffff'
-  if (source.kind === 'radial') return `radial-gradient(circle,${list})`
-  if (source.kind === 'angular') return `conic-gradient(from ${source.angle ?? 0}deg,${list})`
-  return `linear-gradient(${source.angle ?? 90}deg,${list})`
+  if (source.kind === 'radial' || source.kind === 'diamond') return `radial-gradient(circle,${list})`
+  const baseAngle = source.kind === 'linear' && source.transform && Math.hypot(source.transform[0], source.transform[1]) > 1e-6
+    ? Math.round((Math.atan2(source.transform[1], source.transform[0]) * 180 / Math.PI) * 100) / 100
+    : (source.angle ?? 0)
+  const cssAngle = Math.round(((baseAngle + 90) % 360 + 360) % 360 * 100) / 100
+  if (source.kind === 'angular') return `conic-gradient(from ${cssAngle}deg,${list})`
+  return `linear-gradient(${cssAngle}deg,${list})`
 }
 
 /** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor. */
@@ -138,11 +146,9 @@ export function paintSummarySwatch(paintValue: Paint | undefined, color: string,
   }
   if (kind === 'mesh') return meshCssPreviewBackground(paintValue?.mesh ?? defaultMeshGradient())
   const stops = paintValue?.stops?.length
-    ? paintValue.stops.map(s => `${s.color} ${Math.round(s.offset * 1000) / 10}%`).join(', ')
-    : `${color} 0%, #ffffff 100%`
-  if (kind === 'radial' || kind === 'diamond') return `radial-gradient(circle, ${stops})`
-  if (kind === 'angular') return `conic-gradient(from ${paintValue?.angle ?? 0}deg, ${stops})`
-  return `linear-gradient(${paintValue?.angle ?? 90}deg, ${stops})`
+    ? paintValue.stops
+    : [{ offset: 0, color }, { offset: 1, color: '#ffffff' }]
+  return gradientPreview({ kind, angle: paintValue?.angle, transform: paintValue?.transform, stops })
 }
 
 export function paintSummaryLabel(kind: Paint['kind'] | undefined, isVideo: boolean | undefined, hex: string, tr: (source: string) => string): string {
@@ -396,6 +402,13 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const [depth, setDepth] = useState<ChannelDepth>(() => { const parsed = parsePickerColor(colorValue); return parsed?.editable ? inferChannelDepth(parsed.rgb) : 8 })
   const [clipped, setClipped] = useState(false)
   const [heldHue, setHeldHue] = useState(() => { const parsed = parsePickerColor(colorValue); return parsed ? rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255).h : 0 })
+  const lastValidOpacity = useRef((() => {
+    const trimmed = opacityValue.trim()
+    return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed) && Number(trimmed) >= 0 && Number(trimmed) <= 100 ? Number(trimmed) : 100
+  })())
+  if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(opacityValue.trim()) && Number(opacityValue) >= 0 && Number(opacityValue) <= 100) {
+    lastValidOpacity.current = Number(opacityValue)
+  }
   const [position, setPosition] = useState({ left: 8, top: 8 })
   const composing = useRef(false), drag = useRef<{ pointerId: number; color: string; opacity: string } | null>(null)
   const draft = { color: colorValue, opacity: opacityValue }
@@ -457,6 +470,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null
       if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo]')) return
+      if (liveGradient && target?.closest('[data-canvas-gradient-handles]')) return
       if ((preview || liveGradient) && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
       if (!onCommit()) {
         event.preventDefault(); event.stopImmediatePropagation()
@@ -509,8 +523,8 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const savedName = styleName?.trim() ?? ''
   const validStyleName = !!savedName && savedName.length <= 512 && !/[\u0000-\u001f\u007f]/.test(savedName) &&
     !['__proto__', 'constructor', 'prototype'].includes(savedName)
-  const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' ? notation : null
-  const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth) : null
+  const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' || notation === 'OKLCH' ? notation : null
+  const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth, heldHue, documentSpace) : null
   const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
   const backgroundRgb = useMemo(() => uiMode === 'figma' ? pageBackgroundRgb(pageBackground, documentSpace) : null,
     [uiMode, pageBackground, documentSpace])
@@ -645,7 +659,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
             }} />}
           <input type="range" className="property-color-opacity" aria-label={tr('填充不透明度滑块')} min={0} max={100} step={0.1}
             style={{ ['--picker-swatch' as string]: !isMedia && editable && parsed ? pickerCss(parsed) : '#000000' }}
-            value={/^\d*(?:\.\d*)?$/.test(draft.opacity) && Number(draft.opacity) <= 100 ? Number(draft.opacity) : 100}
+            value={lastValidOpacity.current}
             {...rangeEvents} onChange={event => update({ opacity: event.target.value })} />
         </div>
       </div>
@@ -686,7 +700,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
             : (index - 1 + items.length) % items.length
           items[next]?.focus({ preventScroll: true })
         }}>
-          {(['HEX', 'RGB', 'CSS', 'HSL', 'HSB'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => chooseNotation(id)}>{notationLabel[id]}</button>)}
+          {(['HEX', 'RGB', 'CSS', 'HSL', 'HSB', 'OKLCH'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => chooseNotation(id)}>{notationLabel[id]}</button>)}
         </div>}
         {notation === 'CSS' && editable ? <label className="property-color-hex">{tr('CSS 颜色')}<input ref={color} aria-label={tr('CSS 颜色')} value={cssDraft ?? formatCssColor(draft.color, draft.opacity, documentSpace)} spellCheck={false}
           aria-invalid={!valid} onChange={event => {
@@ -698,22 +712,33 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           onBlur={() => setCssDraft(null)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
-          : notation === 'HEX' || !editable ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={hexDraft ?? draft.color} data-hex-mask={eightBitSrgb ? 'true' : undefined} spellCheck={false}
+          : notation === 'HEX' || !editable ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={hexDraft ?? draft.color} data-hex-mask={eightBitSrgb && (hexDraft ?? draft.color).startsWith('#') ? 'true' : undefined} spellCheck={false}
           aria-invalid={!valid} onChange={event => { setHexDraft(event.target.value); updateColorText(event.target.value) }}
           onBlur={() => setHexDraft(null)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
           : <div className="property-color-channels">{channels!.map((value, index) => {
-            const name = (notation === 'RGB' ? ['R', 'G', 'B'] : notation === 'HSB' ? ['H', 'S', 'B'] : ['H', 'S', 'L'])[index]
+            const name = (notation === 'RGB' ? ['R', 'G', 'B'] : notation === 'HSB' ? ['H', 'S', 'B'] : notation === 'OKLCH' ? ['L', 'C', 'H'] : ['H', 'S', 'L'])[index]
+            const isHueChannel = ((notation === 'HSL' || notation === 'HSB') && index === 0) || (notation === 'OKLCH' && index === 2)
+            const max = notation === 'RGB' ? (depth === 16 ? 1 : 255)
+              : notation === 'OKLCH' ? (index === 0 ? 100 : index === 1 ? 0.4 : 360)
+              : (index === 0 ? 360 : 100)
+            const step = notation === 'RGB' && depth === 16 ? 0.01
+              : notation === 'OKLCH' && index === 1 ? 0.01
+              : 1
             return <label key={name}>{name}<ChannelInput
               label={notation === 'RGB' ? tr(`填充 ${name}`) : `${notation} ${name}`}
-              inputMode={depth === 16 && notation === 'RGB' ? 'decimal' : 'numeric'}
+              inputMode={(depth === 16 && notation === 'RGB') || (notation === 'OKLCH' && index === 1) ? 'decimal' : 'numeric'}
+              min={0}
+              max={max}
+              step={step}
               value={value}
               onCommit={next => {
                 if (!channelNotation) return
+                if (isHueChannel) setHeldHue(((next % 360) + 360) % 360)
                 update({ color: channelNotation === 'RGB'
                   ? colorWithRgbChannel(draft.color, index, next, depth, documentSpace)
-                  : colorWithNotation(draft.color, channelNotation, index, next, depth, documentSpace) })
+                  : colorWithNotation(draft.color, channelNotation, index, next, depth, documentSpace, isHueChannel ? next : heldHue) })
               }} />
             </label>
           })}</div>}
@@ -745,8 +770,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
 /** Channel fields keep an editable string draft so Backspace can clear a
  * value and 16-bit decimals survive the first `.` keystroke. Derived values
  * still win whenever the field is not focused (undo/external changes). */
-function ChannelInput({ label, value, onCommit, inputMode }: {
+function ChannelInput({ label, value, onCommit, inputMode, min = 0, max = 360, step = 1 }: {
   label: string; value: number | string; onCommit: (value: number) => void; inputMode: 'decimal' | 'numeric'
+  min?: number; max?: number; step?: number
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -763,10 +789,31 @@ function ChannelInput({ label, value, onCommit, inputMode }: {
       if (Number.isFinite(parsed)) onCommit(parsed)
     }}
     onBlur={() => setDraft(null)}
-    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        const parsed = Number(text.trim())
+        if (text.trim() !== '' && Number.isFinite(parsed)) onCommit(parsed)
+        setDraft(null)
+        event.currentTarget.blur()
+        return
+      }
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault()
+        event.stopPropagation()
+        const current = Number(text.trim())
+        const base = Number.isFinite(current) ? current : Number(value) || 0
+        const delta = (event.key === 'ArrowUp' ? 1 : -1) * step * (event.shiftKey ? 10 : event.altKey ? 0.1 : 1)
+        const next = Math.max(min, Math.min(max, Math.round((base + delta) * 10000) / 10000))
+        setDraft(String(next))
+        onCommit(next)
+      }
+    }} />
 }
 
-const notationLabel: Record<ColorNotation, string> = { HEX: 'Hex', RGB: 'RGB', CSS: 'CSS', HSL: 'HSL', HSB: 'HSB' }
+const notationLabel: Record<ColorNotation, string> = { HEX: 'Hex', RGB: 'RGB', CSS: 'CSS', HSL: 'HSL', HSB: 'HSB', OKLCH: 'OKLCH' }
 
 export function GamutBadge({ color }: { color: string }) {
   const { tr } = usePropertyText()
@@ -785,10 +832,11 @@ function opacityDraft(opacity: number) {
 }
 
 /** Live gradient editor. Kind changes among linear/radial/angular/diamond keep this dialog mounted. */
-export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, onChange, onKind, onVideo, onClose }: {
+export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, onChange, onKind, onVideo, onClose }: {
   trigger: RefObject<HTMLElement | null>
   paint: Paint
   focusOpacity?: boolean
+  nodeSize?: { width: number; height: number }
   onChange: (paint: Paint) => void
   onKind: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
@@ -804,7 +852,23 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   paintRef.current = source
   const stopsRef = useRef(source.stops)
   stopsRef.current = source.stops
-  const [stopAt, setStopAt] = useState(0)
+  const canvasEdit = useSyncExternalStore(subscribeGradientCanvasEdit, gradientCanvasEdit)
+  const [stopAt, setStopAtState] = useState(0)
+  const setStopAt = (index: number) => {
+    setStopAtState(index)
+    if (gradientCanvasEdit()?.paintId === paintRef.current.id) selectGradientCanvasStop(index)
+  }
+  useEffect(() => {
+    if (canvasEdit?.paintId === source.id && canvasEdit.selectedStop !== undefined &&
+        canvasEdit.selectedStop >= 0 && canvasEdit.selectedStop < source.stops.length) {
+      setStopAtState(canvasEdit.selectedStop)
+    }
+  }, [canvasEdit?.paintId, canvasEdit?.selectedStop, source.id, source.stops.length])
+  const [angleDraft, setAngleDraft] = useState<string | null>(null)
+  const angleInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (document.activeElement !== angleInput.current) setAngleDraft(null)
+  }, [source.angle])
   const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
   const stopDrag = useRef<{ index: number; pointer: number; origin: number; moved: boolean } | null>(null)
   const [stopMenu, setStopMenu] = useState<{ index: number; stop: Paint['stops'][number]; x: number; y: number } | null>(null)
@@ -1035,6 +1099,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           } : undefined} />)}
       </div>
       <button type="button" aria-label={spread ? (en ? 'Distribute Stops' : '均匀分布色标') : tr('翻转渐变')}
+        title={spread ? (en ? 'Distribute Stops' : '均匀分布色标') : tr('翻转渐变')}
         disabled={spread && source.stops.length < 3} onClick={() => {
         if (spread) { distribute(selected); return }
         const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
@@ -1045,9 +1110,55 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         setDraft({})
         write({ ...source, stops, color: stops[0]?.color ?? source.color })
       }}>{spread ? '↔' : '⇄'}</button>
-      <button type="button" aria-label={tr('旋转渐变 90°')} onClick={() => write({ ...source, angle: ((source.angle + 90) % 360 + 360) % 360 })}>↻</button>
-      <button type="button" aria-label={tr('删除色标')} disabled={source.stops.length <= 2}
+      <button type="button" aria-label={tr('旋转渐变 90°')} title={tr('旋转渐变 90°')}
+        onClick={() => write(rotateGradientPaint(paintRef.current, 90, nodeSize))}>↻</button>
+      <button type="button" aria-label={tr('删除色标')} title={tr('删除色标')} disabled={source.stops.length <= 2}
         onClick={() => removeStop(selected)}>–</button>
+      <div className="popover-gradient-angle">
+        <AngleDial
+          value={source.angle}
+          label={tr('渐变角度旋钮')}
+          onChange={angle => write(setGradientAngle(paintRef.current, angle, nodeSize))}
+        />
+        <input
+          ref={angleInput}
+          className="popover-gradient-angle-input"
+          aria-label={tr('渐变角度')}
+          inputMode="decimal"
+          value={angleDraft ?? String(Math.round(source.angle * 100) / 100)}
+          onChange={event => {
+            const raw = event.target.value
+            setAngleDraft(raw)
+            const cleaned = raw.trim().replace(/[°º˚]$/, '').trim()
+            if (!cleaned) return
+            const parsed = Number(cleaned)
+            if (Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
+          }}
+          onBlur={() => setAngleDraft(null)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              const cleaned = (angleDraft ?? '').trim().replace(/[°º˚]$/, '').trim()
+              const parsed = Number(cleaned)
+              if (cleaned && Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
+              setAngleDraft(null)
+              event.currentTarget.blur()
+              return
+            }
+            if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+              event.preventDefault()
+              event.stopPropagation()
+              const step = event.shiftKey ? 15 : event.altKey ? 0.1 : 1
+              const next = Math.round((paintRef.current.angle + (event.key === 'ArrowUp' ? step : -step)) * 100) / 100
+              setAngleDraft(String(next))
+              write(setGradientAngle(paintRef.current, next, nodeSize))
+            }
+          }}
+        />
+        <span aria-hidden="true">°</span>
+      </div>
       {stopMenu && <div ref={menu} role="menu" aria-label={en ? 'Gradient stop' : '渐变色标'}
         className="gradient-stop-context-menu" style={{ left: stopMenu.x, top: stopMenu.y }}
         onKeyDown={event => {

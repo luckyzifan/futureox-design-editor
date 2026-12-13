@@ -197,7 +197,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
         </div>
         {button(text('旋转淡化','Rotate fade'), <RotateCw size={14}/>, () => edit(v => {
           for (const key of ['from','to'] as const) v[key] = [1 - v[key][1], v[key][0]]
-        }), fade.radial)}
+        }))}
       </div>
       <NumberField label={text('色标不透明度','Stop opacity')} caption="◐" sliderLabel={text('不透明度','Opacity')}
         unit="percent" min={0} max={100} value={100*fade.stops[at].alpha}

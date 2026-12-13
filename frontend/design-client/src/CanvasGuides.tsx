@@ -156,7 +156,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   }
   const openRulerMenu=(e:React.MouseEvent,axis:'x'|'y')=>{
     e.preventDefault();e.stopPropagation()
-    if(e.button!==2||editor.state.busy||editor.interactionActive)return
+    if(editor.state.busy||editor.interactionActive)return
     const bar=host.current?.querySelector('.guide-properties')?.getBoundingClientRect()
     let x=e.clientX,y=e.clientY
     if(bar&&bar.width>0&&bar.height>0&&x<bar.right+8&&y<bar.bottom+8){
@@ -213,7 +213,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         <button type="button" role="menuitem" disabled={guidesLocked||!primary} onClick={()=>removeGuides(axis)}>{label(axis)}{primary?(locale==='en'?` (${primary})`:`（${primary}）`):''}</button>
         <button type="button" role="menuitem" disabled={guidesLocked||!other} onClick={()=>removeGuides(otherAxis)}>{label(otherAxis)}{other?(locale==='en'?` (${other})`:`（${other}）`):''}</button>
         <button type="button" role="menuitem" disabled={guidesLocked||!total} onClick={()=>removeGuides('all')}>{tr('移除全部参考线')}{total?(locale==='en'?` (${total})`:`（${total}）`):''}</button>
-        <button type="button" role="menuitem" aria-checked={guidesLocked} onClick={()=>{setGuidesLocked(value=>!value);setRulerMenu(null)}}>{tr('锁定参考线')}</button>
+        <button type="button" role="menuitemcheckbox" aria-checked={guidesLocked} onClick={()=>{setGuidesLocked(value=>!value);setRulerMenu(null)}}>{guidesLocked ? '✓ ' : ''}{tr('锁定参考线')}</button>
         {uiMode==='sketch'&&<button type="button" role="menuitem" disabled={rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{setRulerOrigin({x:0,y:0});setRulerMenu(null)}}>{tr('重置标尺原点')}</button>}
         <div role="group" aria-label={locale==='en'?'Ruler unit':'标尺单位'}>
           {RULER_UNITS.map(unit=><button key={unit} type="button" role="menuitemradio" aria-checked={rulerUnit===unit} onClick={()=>{rulerUnitPreference.set(unit);setRulerMenu(null)}}>{unit}</button>)}

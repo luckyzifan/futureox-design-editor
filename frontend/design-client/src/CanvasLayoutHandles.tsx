@@ -15,12 +15,22 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
   const {tr}=useProfessionalDialogText()
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
-  const host=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null)
+  const host=useRef<HTMLDivElement>(null),inputPopover=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
   const ids=editor.topSelection(),id=ids.length===1?ids[0]:null,n=id?panel.doc.nodes[id]:undefined
   const cancel=()=>{const a=active.current;active.current=null;setFeedback(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
   useEffect(()=>{cancel();setInput(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode])
   useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&(active.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};window.addEventListener('keydown',key,true);window.addEventListener('blur',cancel);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',cancel)}},[editor,input])
+  useEffect(()=>{
+    if(!input)return
+    const outside=(e:PointerEvent)=>{
+      const target=e.target as Node|null
+      if(inputPopover.current?.contains(target))return
+      setInput(null)
+    }
+    document.addEventListener('pointerdown',outside,true)
+    return()=>document.removeEventListener('pointerdown',outside,true)
+  },[input])
   const layoutGeometry = useMemo(() => {
     if (!id || !n?.layout || n.layout.mode === 'none' || n.instanceOrigin || n.instance) return null
     return { matrix: worldMatrix(panel.doc, id), handles: layoutHandles(panel.doc, id) }
@@ -79,21 +89,30 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
       <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
     </g>})}
     </svg>
-    {capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:capsulePoint.x,top:capsulePoint.y}}>{capsuleText}</div>}
-    {input&&<div className="layout-handle-input" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
-      <NumberField label={inputProperty?'间距':'内边距'}
-        value={inputProperty?nodeLayout[inputProperty]:nodeLayout.padding[input.handle.padding!]}
-        min={inputMin} max={inputProperty?LAYOUT_GAP_LIMIT:1e6}
-        clampMinimum={!!inputProperty && inputMin===0}
-        onChange={value=>{
-          const layout = adjustLayoutHandle(nodeLayout, {...input.handle,value}, 0, {
-            alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin,
-          })
-          runUtilityAction(editor,CanvasAction.layoutHandle,ActionSource.properties,()=>editor.update([nodeId],{layout},'设置自动布局'))
-          setInput(null)
-        }}/>
-      <button onClick={()=>setInput(null)}>{tr('完成')}</button>
-    </div>}
+    {visible&&capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:Math.max(8,Math.min(capsulePoint.x,Math.max(8,size.width-64))),top:Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0),Math.min(capsulePoint.y,Math.max(36,size.height-28)))}}>{capsuleText}</div>}
+    {visible&&input&&(()=>{
+      const anchor=screen(input.handle.point)
+      const rulerInset=panel.rulers?20:0
+      const minLeft=8+rulerInset
+      const minTop=(uiMode==='sketch'?60:8)+rulerInset
+      const popW=210,popH=46
+      const left=Math.max(minLeft,Math.min(anchor.x+12,Math.max(minLeft,size.width-popW-8)))
+      const top=Math.max(minTop,Math.min(anchor.y+12,Math.max(minTop,size.height-popH-8)))
+      return <div ref={inputPopover} className="layout-handle-input" style={{left,top}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
+        <NumberField autoFocus label={inputProperty?'间距':'内边距'}
+          value={inputProperty?nodeLayout[inputProperty]:nodeLayout.padding[input.handle.padding!]}
+          min={inputMin} max={inputProperty?LAYOUT_GAP_LIMIT:1e6}
+          clampMinimum={!!inputProperty && inputMin===0}
+          onChange={value=>{
+            const layout = adjustLayoutHandle(nodeLayout, {...input.handle,value}, 0, {
+              alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin,
+            })
+            runUtilityAction(editor,CanvasAction.layoutHandle,ActionSource.properties,()=>editor.update([nodeId],{layout},'设置自动布局'))
+            setInput(null)
+          }}/>
+        <button type="button" onClick={()=>setInput(null)}>{tr('完成')}</button>
+      </div>
+    })()}
   </div>
 }
 export const CanvasLayoutHandles = memo(CanvasLayoutHandlesImpl, (prev, next) =>

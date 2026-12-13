@@ -1079,7 +1079,7 @@
 }
 .editor-shell[data-ui-mode="figma"] .inspector .field-grid .number-field > .number-scrub {
   flex: none;
-  max-width: 42px;
+  max-width: 64px;
 }
 .editor-shell[data-ui-mode="figma"] .inspector .ellipse-arc-fields .number-field > .number-scrub,
 .editor-shell[data-ui-mode="figma"] .inspector .selection-spacing-fields .number-field > .number-scrub,
