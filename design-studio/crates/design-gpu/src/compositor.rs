@@ -87,7 +87,11 @@ fn configure_noise_uniforms(scene: &GpuScene, fx: &Effect, u: &mut [f32; 256]) -
         return Ok(());
     };
     let primary_rgb = rgb(scene, &fx.color)?;
-    let primary_alpha = fx.opacity as f32 * scene.colors.get(&fx.color).map_or(1., |c| c[3]);
+    let primary_alpha = if np.mode == "multitone" {
+        (fx.opacity as f32).clamp(0., 1.)
+    } else {
+        (fx.opacity as f32).clamp(0., 1.) * scene.colors.get(&fx.color).map_or(1., |c| c[3])
+    };
     let (secondary_rgb, secondary_alpha) = match np.secondary_color.as_deref() {
         Some(sc) => (rgb(scene, sc)?, scene.colors.get(sc).map_or(1., |c| c[3])),
         None => ([1., 1., 1.], 1.),
@@ -3129,6 +3133,26 @@ impl Compositor<'_, '_, '_> {
             }
             return Ok(current);
         }
+        if futureox_design_kernel::spatial_blur::motion_sigma(fx.radius, fx.motion_angle, n.matrix)?
+            > futureox_design_kernel::spatial_blur::MAX_SIGMA
+        {
+            let plan = futureox_design_kernel::spatial_blur::CascadeMotion::new(
+                fx.radius,
+                fx.motion_angle,
+                n.matrix,
+            )?;
+            let mut current = input;
+            for uniforms in plan.uniforms() {
+                let next = self.frame.run(61., input.rect, &[current], |u| {
+                    u[36..56].copy_from_slice(&uniforms);
+                });
+                if current.id != input.id {
+                    self.frame.release(&[current]);
+                }
+                current = next?;
+            }
+            return Ok(current);
+        }
         let key=[fx.radius.to_bits(),fx.motion_angle.to_bits(),n.matrix.0[0].to_bits(),n.matrix.0[1].to_bits(),n.matrix.0[2].to_bits(),n.matrix.0[3].to_bits()];
         if !self.motion_kernels.contains_key(&key) {
             let data=futureox_design_kernel::spatial_blur::MotionKernel::new(fx.radius,fx.motion_angle,n.matrix)?.encoded();
@@ -4199,5 +4223,35 @@ mod solid_batch_admission_tests {
         // Transformed rectangles no longer satisfy the whole-pixel fast test
         // but still carry an exact sampled interval program.
         assert!(area_program_first(&scene, &n.fill).is_some());
+    }
+
+    #[test]
+    fn issue_2637_multitone_noise_uniforms_use_effect_opacity_without_color_alpha() {
+        let mut rect = solid("a", 0., 0., 16., 16.);
+        rect["effects"] = json!([{
+            "kind": "noise",
+            "visible": true,
+            "color": "color(srgb 0 0 0 / 0)",
+            "opacity": 0.75,
+            "noise": {
+                "mode": "multitone",
+                "noiseSize": [1.0, 1.0],
+                "density": 0.5,
+                "seed": 7
+            }
+        }]);
+        let scene = compile(json!(["a"]), json!({ "a": rect }));
+        let mut fx = node(&scene, "a").effects[0].clone();
+        let mut uniforms = [0_f32; 256];
+        configure_noise_uniforms(&scene, &fx, &mut uniforms).unwrap();
+        assert!(
+            (uniforms[32] - 0.75).abs() < 1e-6,
+            "multitone primary alpha must equal fx.opacity (0.75), got {}",
+            uniforms[32]
+        );
+        fx.noise.as_mut().unwrap().mode = "monotone".into();
+        let mut mono = [0_f32; 256];
+        configure_noise_uniforms(&scene, &fx, &mut mono).unwrap();
+        assert_eq!(mono[32], 0.0, "monotone still multiplies fx.color alpha");
     }
 }

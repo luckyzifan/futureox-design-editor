@@ -486,9 +486,186 @@ impl MeshSampler {
     }
 }
 
+const EXTENDED_HDR_CHUNK_TYPE: [u8; 4] = *b"foXf";
+const EXTENDED_HDR_MAGIC: [u8; 4] = *b"FXF1";
+const MAX_MESH_BAKE_DIM: u32 = 2048;
+const MAX_MESH_DATA_URI_BYTES: usize = 12 * 1024 * 1024;
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffff_u32;
+    for &byte in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn insert_png_chunk_before_iend(
+    png: &[u8],
+    chunk_type: [u8; 4],
+    data: &[u8],
+) -> Result<Vec<u8>, String> {
+    if png.len() < 8 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("Invalid PNG header".into());
+    }
+    let mut cursor = 8usize;
+    let mut iend_offset = None;
+    while cursor + 12 <= png.len() {
+        let len = u32::from_be_bytes(png[cursor..cursor + 4].try_into().unwrap()) as usize;
+        let kind = &png[cursor + 4..cursor + 8];
+        let next = cursor
+            .checked_add(12)
+            .and_then(|v| v.checked_add(len))
+            .ok_or("Corrupt PNG chunk length")?;
+        if next > png.len() {
+            return Err("Truncated PNG chunk".into());
+        }
+        if kind == b"IEND" {
+            iend_offset = Some(cursor);
+            break;
+        }
+        cursor = next;
+    }
+    let insert_at = iend_offset.ok_or("PNG missing IEND chunk")?;
+    let chunk_len = u32::try_from(data.len()).map_err(|_| "PNG chunk exceeds u32 length")?;
+    let mut out = Vec::with_capacity(png.len() + 12 + data.len());
+    out.extend_from_slice(&png[..insert_at]);
+    out.extend_from_slice(&chunk_len.to_be_bytes());
+    out.extend_from_slice(&chunk_type);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&png_crc32(&chunk_type, data).to_be_bytes());
+    out.extend_from_slice(&png[insert_at..]);
+    Ok(out)
+}
+
+fn encode_extended_hdr_chunk(
+    w: u32,
+    h: u32,
+    pixels: &[Pixel],
+    settings: ColorSettings,
+) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(pixels.len() * 16);
+    for p in pixels {
+        for c in p.0 {
+            raw.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+    let mut payload = Vec::with_capacity(13 + compressed.len());
+    payload.extend_from_slice(&EXTENDED_HDR_MAGIC);
+    payload.push(u8::from(settings.uses_encoded_p3()));
+    payload.extend_from_slice(&w.to_be_bytes());
+    payload.extend_from_slice(&h.to_be_bytes());
+    payload.extend_from_slice(&compressed);
+    payload
+}
+
+/// Decode our lossless working-space float32 ancillary PNG chunk (`foXf`) for
+/// extended-range HDR meshes whose colors exceed PQ's 10,000-nit ceiling or
+/// contain negative wide-gamut channels. Returns `Ok(None)` for ordinary PNGs.
+pub(crate) fn decode_extended_hdr_png_chunk(
+    bytes: &[u8],
+    settings: ColorSettings,
+    admit: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<Option<(crate::blend::Surface, usize)>, String> {
+    if bytes.len() < 33 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Ok(None);
+    }
+    let mut cursor = 8usize;
+    let mut ihdr: Option<(u32, u32)> = None;
+    let mut found: Option<&[u8]> = None;
+    while cursor + 12 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
+        let kind = &bytes[cursor + 4..cursor + 8];
+        let data_start = cursor + 8;
+        let Some(data_end) = data_start.checked_add(len) else {
+            return Ok(None);
+        };
+        let Some(next) = data_end.checked_add(4) else {
+            return Ok(None);
+        };
+        if next > bytes.len() {
+            return Ok(None);
+        }
+        if kind == b"IHDR" && len >= 8 {
+            let w = u32::from_be_bytes(bytes[data_start..data_start + 4].try_into().unwrap());
+            let h = u32::from_be_bytes(bytes[data_start + 4..data_start + 8].try_into().unwrap());
+            ihdr = Some((w, h));
+        } else if kind == &EXTENDED_HDR_CHUNK_TYPE {
+            let stored_crc = u32::from_be_bytes(bytes[data_end..next].try_into().unwrap());
+            if stored_crc != png_crc32(&EXTENDED_HDR_CHUNK_TYPE, &bytes[data_start..data_end]) {
+                return Err("Corrupt extended HDR PNG chunk CRC".into());
+            }
+            found = Some(&bytes[data_start..data_end]);
+            break;
+        } else if kind == b"IEND" {
+            break;
+        }
+        cursor = next;
+    }
+    let Some(payload) = found else {
+        return Ok(None);
+    };
+    let Some((ihdr_w, ihdr_h)) = ihdr else {
+        return Err("Extended HDR PNG missing IHDR".into());
+    };
+    if payload.len() < 13 || payload[..4] != EXTENDED_HDR_MAGIC {
+        return Err("Invalid extended HDR PNG header".into());
+    }
+    if payload[4] != u8::from(settings.uses_encoded_p3()) {
+        return Err("Extended HDR PNG working space mismatch".into());
+    }
+    let w = u32::from_be_bytes(payload[5..9].try_into().unwrap());
+    let h = u32::from_be_bytes(payload[9..13].try_into().unwrap());
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || (w, h) != (ihdr_w, ihdr_h) {
+        return Err("Extended HDR PNG dimensions do not match IHDR".into());
+    }
+    admit(w, h)?;
+    let pixel_count = (w as usize)
+        .checked_mul(h as usize)
+        .ok_or("Extended HDR PNG size overflow")?;
+    let expected_bytes = pixel_count
+        .checked_mul(16)
+        .ok_or("Extended HDR PNG byte size overflow")?;
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+        &payload[13..],
+        expected_bytes,
+    )
+    .map_err(|_| "Corrupt extended HDR PNG float payload".to_string())?;
+    if raw.len() != expected_bytes {
+        return Err("Truncated extended HDR PNG float payload".into());
+    }
+    let mut surface = crate::blend::Surface::new(Rect::new(0, 0, w, h))?;
+    for (out, chunk) in surface.pixels.iter_mut().zip(raw.chunks_exact(16)) {
+        let r = f32::from_le_bytes(chunk[0..4].try_into().unwrap());
+        let g = f32::from_le_bytes(chunk[4..8].try_into().unwrap());
+        let b = f32::from_le_bytes(chunk[8..12].try_into().unwrap());
+        let a = f32::from_le_bytes(chunk[12..16].try_into().unwrap());
+        if ![r, g, b, a].iter().all(|v| v.is_finite())
+            || !(0. ..=1.).contains(&a)
+            || [r, g, b].iter().any(|v| v.abs() > 65504.)
+        {
+            return Err("Extended HDR PNG exceeds finite float16 working range".into());
+        }
+        *out = Pixel([r, g, b, a]);
+    }
+    Ok(Some((surface, pixel_count)))
+}
+
 /// Choose a tagged PNG space that contains the mesh without tone mapping. The
 /// interpolator mixes the premultiplied corner colors with nonnegative weights.
-fn managed_png_output(mesh: &MeshGradient, settings: ColorSettings) -> Result<ColorOutput, String> {
+/// Returns `Ok(None)` when valid working-space HDR/wide-gamut colors exceed
+/// standard PNG/PQ ranges and need the lossless float chunk alongside a PQ PNG.
+fn managed_png_output(
+    mesh: &MeshGradient,
+    settings: ColorSettings,
+) -> Result<Option<ColorOutput>, String> {
     let colors = mesh.points.iter().map(|point| {
         let [r, g, b, _] = settings.parse_straight(&point.color)?;
         Ok([r as f64, g as f64, b as f64])
@@ -507,10 +684,10 @@ fn managed_png_output(mesh: &MeshGradient, settings: ColorSettings) -> Result<Co
         let tolerance = 1e-6 * ceiling;
         if colors.iter().all(|color| transform.apply(*color).into_iter()
             .all(|value| value >= -tolerance && value <= ceiling + tolerance)) {
-            return Ok(ColorOutput { space, tone_map: ToneMap::None });
+            return Ok(Some(ColorOutput { space, tone_map: ToneMap::None }));
         }
     }
-    Err("Mesh color exceeds the representable PNG gamut or HDR signal range".into())
+    Ok(None)
 }
 
 /// Deterministically rasterize a `mesh` paint to a PNG data URI (`paint.opacity`
@@ -521,37 +698,61 @@ pub fn rasterize_mesh_png_data_uri(
     width: u32,
     height: u32,
 ) -> Result<String, String> {
-    let w = width.clamp(8, 512);
-    let h = height.clamp(8, 512);
-    let sampler = MeshSampler::new(
-        paint,
-        settings,
-        [f64::from(w), f64::from(h)],
-        Transform::default(),
-        Rect::new(0, 0, w, h),
-        None,
-    )?;
-    let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
-        sampler.sample_uv(Point::new((f64::from(x) + 0.5) / f64::from(w), (f64::from(y) + 0.5) / f64::from(h)))
-    });
-    if let Some(settings) = settings {
-        let output = managed_png_output(paint.mesh.as_deref().ok_or("Missing mesh points")?, settings)?;
-        let encoded = crate::export::encode_color_png(w, h, &pixels.collect::<Vec<_>>(), settings, output)?;
-        return Ok(format!("data:image/png;base64,{}", STANDARD.encode(encoded)));
+    let mut w = width.clamp(8, MAX_MESH_BAKE_DIM);
+    let mut h = height.clamp(8, MAX_MESH_BAKE_DIM);
+    loop {
+        let sampler = MeshSampler::new(
+            paint,
+            settings,
+            [f64::from(w), f64::from(h)],
+            Transform::default(),
+            Rect::new(0, 0, w, h),
+            None,
+        )?;
+        let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+            sampler.sample_uv(Point::new((f64::from(x) + 0.5) / f64::from(w), (f64::from(y) + 0.5) / f64::from(h)))
+        });
+        let encoded = if let Some(settings) = settings {
+            let mesh = paint.mesh.as_deref().ok_or("Missing mesh points")?;
+            let buffer: Vec<Pixel> = pixels.collect();
+            if let Some(output) = managed_png_output(mesh, settings)? {
+                crate::export::encode_color_png(w, h, &buffer, settings, output)?
+            } else {
+                let fallback = crate::export::encode_color_png(
+                    w,
+                    h,
+                    &buffer,
+                    settings,
+                    ColorOutput {
+                        space: ColorSpace::Pq,
+                        tone_map: ToneMap::Clip,
+                    },
+                )?;
+                let chunk = encode_extended_hdr_chunk(w, h, &buffer, settings);
+                insert_png_chunk_before_iend(&fallback, EXTENDED_HDR_CHUNK_TYPE, &chunk)?
+            }
+        } else {
+            let rgba: Vec<u8> = pixels.flat_map(|p| {
+                let [r, g, b] = p.rgb();
+                [r, g, b, p.0[3]].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
+            }).collect();
+            let mut encoded = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut encoded, w, h);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+            }
+            encoded
+        };
+        let uri = format!("data:image/png;base64,{}", STANDARD.encode(&encoded));
+        if uri.len() <= MAX_MESH_DATA_URI_BYTES || (w <= 64 && h <= 64) {
+            return Ok(uri);
+        }
+        w = (w / 2).max(64);
+        h = (h / 2).max(64);
     }
-    let rgba: Vec<u8> = pixels.flat_map(|p| {
-        let [r, g, b] = p.rgb();
-        [r, g, b, p.0[3]].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
-    }).collect();
-    let mut encoded = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut encoded, w, h);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
-    }
-    Ok(format!("data:image/png;base64,{}", STANDARD.encode(&encoded)))
 }
 
 #[cfg(test)]
@@ -609,5 +810,73 @@ mod tests {
         assert!(tr.0[0].abs() < 1e-4 && (tr.0[1] - 1.0).abs() < 1e-4);
         let uri = rasterize_mesh_png_data_uri(&p, None, 64, 64).unwrap();
         assert!(uri.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn issue_2637_mesh_gpu_keeps_high_res_and_hdr_colors_above_pq_ceiling() {
+        let mut p = sample_mesh_paint();
+        for pt in &mut p.mesh.as_mut().unwrap().points {
+            pt.color = "color(srgb-linear 100 0 0)".into();
+        }
+        let settings = ColorSettings::default();
+        let uri = rasterize_mesh_png_data_uri(&p, Some(settings), 32, 32)
+            .expect("HDR vertex color above PQ ceiling must bake cleanly");
+        let raw = STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
+        let (decoded, _bytes) = decode_extended_hdr_png_chunk(&raw, settings, |_, _| Ok(()))
+            .expect("lossless foXf HDR chunk should decode")
+            .expect("foXf chunk should be present");
+        assert_eq!((decoded.rect.w, decoded.rect.h), (32, 32));
+        assert!(
+            (decoded.pixels[0].0[0] - 100.0).abs() < 1e-3 && decoded.pixels[0].0[3] == 1.0,
+            "decoded HDR pixel={:?}",
+            decoded.pixels[0]
+        );
+
+        let doc_json = serde_json::json!({
+            "schemaVersion": 38,
+            "id": "mesh-hdr-2637",
+            "name": "mesh-hdr-2637",
+            "colorManagement": {
+                "documentSpace": "srgb",
+                "referenceWhiteNits": 203.0,
+                "peakLuminanceNits": 1000.0
+            },
+            "pages": [{ "id": "p", "name": "p", "children": ["card"], "background": "#ffffff" }],
+            "nodes": {
+                "card": {
+                    "id": "card",
+                    "kind": "rectangle",
+                    "width": 1000.0,
+                    "height": 1000.0,
+                    "fills": [p]
+                }
+            }
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc_json).unwrap();
+        let opts: crate::RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": "p",
+            "width": 1000,
+            "height": 1000,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+            "transparent": false,
+            "grid": false,
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        let gpu = engine
+            .compile_gpu(&opts)
+            .expect("compile_gpu must succeed for 1000x1000 HDR mesh");
+        let gpu_uri = gpu.nodes["card"].fills[0].image.as_deref().unwrap();
+        let gpu_raw = STANDARD.decode(gpu_uri.split_once(',').unwrap().1).unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(&gpu_raw))
+            .read_info()
+            .unwrap();
+        assert_eq!(
+            (reader.info().width, reader.info().height),
+            (1000, 1000),
+            "1000x1000 mesh should not be downsampled to 256x256"
+        );
     }
 }

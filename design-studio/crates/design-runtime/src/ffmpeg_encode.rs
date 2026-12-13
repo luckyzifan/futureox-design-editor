@@ -194,7 +194,7 @@ pub fn encode_plan(request: &EncodePngSequence<'_>) -> Result<EncodePlan, String
         "-frames:v".into(),
         request.frame_count.to_string(),
         "-vf".into(),
-        "pad=ceil(iw/2)*2:ceil(ih/2)*2".into(),
+        "scale=ceil(iw/2)*2:ceil(ih/2)*2".into(),
     ];
     match request.container {
         VideoContainer::Mp4 => args.extend([
@@ -671,5 +671,38 @@ esac
             strip_windows_verbatim_str("/tmp/futureox/frames"),
             "/tmp/futureox/frames"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn issue_2636_even_dimension_filter_uses_scale_not_black_pad() {
+        let root = scratch("scale-filter");
+        let frames = root.join("frames");
+        fs::create_dir_all(&frames).unwrap();
+        write_magic_png(&frames, 1);
+        let ffmpeg = root.join("ffmpeg");
+        write_script(&ffmpeg, "#!/bin/sh\nexit 0\n");
+        let output = root.join("out.mp4");
+        let plan = encode_plan(&EncodePngSequence {
+            ffmpeg: &ffmpeg,
+            frames_dir: &frames,
+            output: &output,
+            container: VideoContainer::Mp4,
+            fps: 24,
+            frame_count: 1,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap();
+        assert!(
+            plan.args.iter().any(|arg| arg == "scale=ceil(iw/2)*2:ceil(ih/2)*2"),
+            "expected scale filter without black padding: {:?}",
+            plan.args
+        );
+        assert!(
+            !plan.args.iter().any(|arg| arg.contains("pad=")),
+            "must not use black pad filter: {:?}",
+            plan.args
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

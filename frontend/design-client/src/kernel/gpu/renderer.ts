@@ -128,6 +128,7 @@ import {
   gaussian_region_box_radii,
   rational_region_box_kernel_rgba,
   motion_blur_kernel,
+  motion_blur_cascade_passes,
   sketch_motion_blur_passes,
   sketch_gaussian_parameters,
   sketch_gaussian_regions,
@@ -4684,7 +4685,11 @@ export class GpuRenderer {
     const np = fx.noise
     if (!np) return
     const primaryRgb = this.color(fx.color)
-    const primaryAlpha = fx.opacity * this.alpha(fx.color)
+    // Multitone noise derives per-pixel colors from noise hash channels and
+    // scales intensity by fx.opacity alone (matching CPU effects::apply_noise).
+    const primaryAlpha = np.mode === 'multitone'
+      ? Math.max(0, Math.min(1, fx.opacity))
+      : fx.opacity * this.alpha(fx.color)
     const secondaryRgb = np.secondaryColor ? this.color(np.secondaryColor) : [1, 1, 1]
     const secondaryAlpha = np.secondaryColor ? this.alpha(np.secondaryColor) : 1
     const kind = np.mode === 'monotone' ? 1 : np.mode === 'duotone' ? 2 : 3
@@ -7874,8 +7879,33 @@ export class GpuRenderer {
         throw error
       }
     }
-    const kernel = this.filterKernel(`motion:${JSON.stringify([direction,fx.motionAngle??0])}`,fx.radius,
-      () => motion_blur_kernel(fx.radius,fx.motionAngle??0,new Float64Array(direction)), values => [256,values.length/1024])
+    const motionAngle = fx.motionAngle ?? 0
+    const modAngle = ((motionAngle % 360) + 360) % 360
+    const sin = modAngle === 0 || modAngle === 180 ? 0 : modAngle === 90 ? 1 : modAngle === 270 ? -1 : Math.sin(motionAngle * Math.PI / 180)
+    const cos = modAngle === 0 ? 1 : modAngle === 180 ? -1 : modAngle === 90 || modAngle === 270 ? 0 : Math.cos(motionAngle * Math.PI / 180)
+    const dirX = direction[0] * cos + direction[2] * sin
+    const dirY = direction[1] * cos + direction[3] * sin
+    if (fx.radius * Math.hypot(dirX, dirY) > 512) {
+      const stages = motion_blur_cascade_passes(fx.radius, motionAngle, new Float64Array(direction))
+      let current = input
+      try {
+        for (let at = 0; at < stages.length; at += 20) {
+          const source = current
+          const uniforms = stages.subarray(at, at + 20)
+          const run = () => this.run(61, input.rect, [source], u => {
+            u.set(uniforms, 36)
+          }, 15, undefined, false, undefined, true)
+          current = await (this.admitSurface(input.rect, 1, false, false, [source], run) ?? run())
+          if (source !== input) this.release(source)
+        }
+        return current
+      } catch (error) {
+        if (current !== input) this.release(current)
+        throw error
+      }
+    }
+    const kernel = this.filterKernel(`motion:${JSON.stringify([direction,motionAngle])}`,fx.radius,
+      () => motion_blur_kernel(fx.radius,motionAngle,new Float64Array(direction)), values => [256,values.length/1024])
     const pending = this.admitSurface(input.rect,1,false,false,[input,kernel],()=>this.run(61,input.rect,[input,kernel]))
     return pending ? await pending : this.run(61,input.rect,[input,kernel])
   }

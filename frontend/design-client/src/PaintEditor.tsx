@@ -92,6 +92,33 @@ function stillPaint(paint: Paint): Paint {
   return rest
 }
 
+/** Strips kind-incompatible paint fields atomically when switching `paint.kind`
+ * so image-only (`tile`, `adjust`, `video`, `image`) or mesh-only (`mesh`)
+ * fields are never rejected by kernel document validation. */
+export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
+  const out: Paint = { ...stillPaint(paint), kind: next }
+  if (next !== 'image') {
+    delete out.tile
+    delete out.adjust
+    delete out.image
+    if (paint.kind === 'image' || next === 'solid' || next === 'mesh') {
+      delete out.transform
+    }
+  }
+  if (next === 'mesh') {
+    out.mesh = out.mesh ?? defaultMeshGradient()
+  } else {
+    delete out.mesh
+  }
+  if ((next === 'linear' || next === 'radial' || next === 'angular' || next === 'diamond') && out.stops.length < 2) {
+    out.stops = [
+      { offset: 0, color: out.color || '#4f46e5' },
+      { offset: 1, color: '#ffffff' },
+    ]
+  }
+  return out
+}
+
 function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
   const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
   return stops.some(s => alpha(s.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
@@ -135,11 +162,7 @@ export function PaintEditor({
     if (typeof patch?.color === 'string') base.color = patch.color
     if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
     if (next === 'none') onChange({ ...base, visible: false })
-    else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
-    else {
-      const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
-      onChange({ ...withoutMesh, kind: next, visible: true })
-    }
+    else onChange({ ...preparePaintForKind(base, next), visible: true })
     const keepOpen = patch?.keepOpen && isEditableGradient(next)
     if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
     setGradientPicker(keepOpen ? { focusOpacity: false } : null)
@@ -164,7 +187,8 @@ export function PaintEditor({
     const stop = editor?.subscribe(() => { if (!current()) request.abort() })
     try {
       const media = await readLocalVideoFill(file, maxImagePixels, request.signal)
-      if (current()) onChange({ ...original, video: media.video, image: media.image, kind: 'image', visible: true })
+      const { mesh: _mesh, tile: _tile, adjust: _adjust, ...clean } = original
+      if (current()) onChange({ ...clean, video: media.video, image: media.image, kind: 'image', visible: true })
     } catch (error) {
       if (current()) setVideoError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -184,11 +208,8 @@ export function PaintEditor({
             if (kind === 'video') chooseVideo?.()
             else if (kind === 'noise-image') {
               onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
-            } else if (kind === 'mesh') {
-              onChange({ ...stillPaint(p), kind: 'mesh', mesh: p.mesh ?? defaultMeshGradient() })
             } else {
-              const { mesh: _mesh, ...withoutMesh } = stillPaint(p)
-              onChange({ ...withoutMesh, kind: kind as Paint['kind'] })
+              onChange(preparePaintForKind(p, kind as Paint['kind']))
             }
           }}
         >

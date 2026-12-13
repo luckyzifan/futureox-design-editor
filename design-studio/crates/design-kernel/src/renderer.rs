@@ -10030,26 +10030,30 @@ impl Painter<'_> {
                 } else {
                     fx.blur_radius() * scale
                 };
-                let alpha = if paint_alpha < 1. {
-                    effects::sketch_shadow_alpha(
-                        &resolved,
-                        shadow_radius / 2.,
-                        fx.spread * scale,
-                        paint_alpha,
-                    )?
-                } else if let Some(alpha) =
+                let alpha = if let Some(alpha) =
                     crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
                         self.doc,
                         n,
                         fx,
                         m,
                         &resolved,
-                        self.blur_filter(shadow_radius),
+                        if paint_alpha < 1. {
+                            effects::BlurFilter::Gaussian(shadow_radius / 2.)
+                        } else {
+                            self.blur_filter(shadow_radius)
+                        },
                         self.coverage_compatible,
                         self.compatible,
                     )?
                 {
                     alpha
+                } else if paint_alpha < 1. {
+                    effects::sketch_shadow_alpha(
+                        &resolved,
+                        shadow_radius / 2.,
+                        fx.spread * scale,
+                        paint_alpha,
+                    )?
                 } else {
                     self.shadow_mask(&resolved, shadow_radius, fx.spread * scale, inner)?
                 };
@@ -11500,12 +11504,27 @@ impl Painter<'_> {
                         1.
                     };
                     let mut shadow = if paint_alpha < 1. {
-                        let alpha = effects::sketch_shadow_alpha(
-                            basis,
-                            fx.radius * scale / 2.,
-                            fx.spread * scale,
-                            paint_alpha,
-                        )?;
+                        let alpha = if let Some(alpha) =
+                            crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
+                                self.doc,
+                                n,
+                                fx,
+                                m,
+                                basis,
+                                effects::BlurFilter::Gaussian(fx.radius * scale / 2.),
+                                self.coverage_compatible,
+                                self.compatible,
+                            )?
+                        {
+                            alpha
+                        } else {
+                            effects::sketch_shadow_alpha(
+                                basis,
+                                fx.radius * scale / 2.,
+                                fx.spread * scale,
+                                paint_alpha,
+                            )?
+                        };
                         let color = crate::color::pixel(
                             self.doc.color_management,
                             &fx.color,
@@ -11526,8 +11545,22 @@ impl Painter<'_> {
                         }
                     } else if self.compatible {
                         let inner = fx.kind == "inner-shadow";
-                        let alpha =
-                            self.shadow_mask(basis, fx.radius * scale, fx.spread * scale, inner)?;
+                        let alpha = if let Some(alpha) =
+                            crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
+                                self.doc,
+                                n,
+                                fx,
+                                m,
+                                basis,
+                                self.blur_filter(fx.radius * scale),
+                                self.coverage_compatible,
+                                self.compatible,
+                            )?
+                        {
+                            alpha
+                        } else {
+                            self.shadow_mask(basis, fx.radius * scale, fx.spread * scale, inner)?
+                        };
                         let painted = crate::color::pixel(
                             self.doc.color_management,
                             &fx.color,

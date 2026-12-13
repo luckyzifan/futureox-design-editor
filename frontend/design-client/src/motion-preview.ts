@@ -1,6 +1,8 @@
 export const MOTION_PREVIEW_FPS = 12
-export const MOTION_PREVIEW_MAX_MS = 8_000
-export const MOTION_PREVIEW_MAX_FRAMES = 96
+export const MOTION_EXPORT_DEFAULT_FPS = 24
+export const MOTION_VIDEO_FPS_OPTIONS = [12, 24, 30, 60] as const
+export const MOTION_PREVIEW_MAX_FRAMES = 300
+export const MOTION_PREVIEW_MAX_MS = Math.floor((MOTION_PREVIEW_MAX_FRAMES / MOTION_PREVIEW_FPS) * 1000)
 export const MOTION_PREVIEW_WIDTH = 960
 export const MOTION_PREVIEW_HEIGHT = 540
 
@@ -14,11 +16,43 @@ export type MotionEncodeBridge = {
   >
 }
 
-export function motionPreviewTimes(durationMs: number, fps = MOTION_PREVIEW_FPS): number[] {
+/** Full single-cycle export span, including the return leg for `alternate`. */
+export function motionClipExportDurationMs(clip: {
+  delayMs: number
+  durationMs: number
+  repeat?: 'once' | 'loop' | 'alternate'
+}): number {
+  const cycle = clip.repeat === 'alternate' ? clip.durationMs * 2 : clip.durationMs
+  return clip.delayMs + cycle
+}
+
+/** Highest preset FPS that fits `durationMs` inside the encoder's frame limit. */
+export function defaultMotionFps(durationMs: number, maxFrames = MOTION_PREVIEW_MAX_FRAMES): number {
+  const span = Math.max(1, Math.round(Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 1))
+  if (Math.max(2, Math.round((span / 1000) * MOTION_EXPORT_DEFAULT_FPS)) <= maxFrames) {
+    return MOTION_EXPORT_DEFAULT_FPS
+  }
+  if (Math.max(2, Math.round((span / 1000) * MOTION_PREVIEW_FPS)) <= maxFrames) {
+    return MOTION_PREVIEW_FPS
+  }
+  return Math.max(1, Math.min(60, Math.floor((maxFrames * 1000) / span)))
+}
+
+export function motionPreviewTimes(
+  durationMs: number,
+  fps = MOTION_PREVIEW_FPS,
+  maxFrames = MOTION_PREVIEW_MAX_FRAMES,
+): number[] {
   if (!Number.isFinite(durationMs) || durationMs < 0) throw new Error('Invalid motion duration')
   if (!Number.isInteger(fps) || fps < 1 || fps > 60) throw new Error('Invalid motion frame rate')
-  const span = Math.min(MOTION_PREVIEW_MAX_MS, Math.max(1, Math.round(durationMs)))
-  const count = Math.min(MOTION_PREVIEW_MAX_FRAMES, Math.max(2, Math.round((span / 1000) * fps)))
+  if (!Number.isInteger(maxFrames) || maxFrames < 2) throw new Error('Invalid motion frame limit')
+  const span = Math.max(1, Math.round(durationMs))
+  const count = Math.max(2, Math.round((span / 1000) * fps))
+  if (count > maxFrames) {
+    throw new Error(
+      `Motion video requires ${count} frames at ${fps} fps (${(span / 1000).toFixed(1)}s), exceeding the ${maxFrames}-frame limit; lower frame rate or shorten the clip`,
+    )
+  }
   const times: number[] = []
   for (let index = 0; index < count; index += 1) times.push(Math.round((span * index) / (count - 1)))
   return times

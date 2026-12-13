@@ -233,5 +233,6 @@ test('drop shadow exposes blend mode and the behind-transparent-areas toggle', a
   expect(behind).not.toBeNull()
   expect(behind.checked).toBe(true)
   await act(async () => behind.click())
-  expect(instance.state.doc.nodes[childId].effects[0].shadowKnockout).toBe(true)
+  expect(instance.state.doc.nodes[childId].effects[0].showShadowBehindNode).toBe(false)
+  expect(instance.state.doc.nodes[childId].effects[0].shadowKnockout).toBeUndefined()
 })

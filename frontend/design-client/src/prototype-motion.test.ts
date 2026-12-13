@@ -143,7 +143,7 @@ test('omitted prototype motion uses 300ms ease-out and an explicit zero stays in
   expect(state.current).toBe(to.id)
 })
 
-test('angular and diamond paints skip per-tick sampling; capped glass and blur do not', () => {
+test('angular and diamond paints, capped glass, and blur all use per-tick kernel sampling', () => {
   const doc = blank()
   const plain = node('frame', 0, 0, 40, 40)
   const glassy = node('frame', 80, 0, 40, 40)
@@ -155,15 +155,19 @@ test('angular and diamond paints skip per-tick sampling; capped glass and blur d
   shadow.effects = [effect('shadow')]
   const angular = node('rectangle', 0, 0, 10, 10)
   angular.fills = [{ ...paint('#3459d4', 'angular'), stops: [{ offset: 0, color: '#3459d4' }, { offset: 1, color: '#ffffff' }] }]
+  const diamond = node('rectangle', 0, 0, 10, 10)
+  diamond.fills = [{ ...paint('#3459d4', 'diamond'), visible: false, stops: [{ offset: 0, color: '#3459d4' }, { offset: 1, color: '#ffffff' }] }]
   doc.nodes[plain.id] = plain
   doc.nodes[glassy.id] = glassy
   doc.nodes[blurred.id] = blurred
   doc.nodes[shadow.id] = shadow
   doc.nodes[angular.id] = angular
+  doc.nodes[diamond.id] = diamond
   expect(framesNeedLightweightMotion(doc, plain.id, plain.id)).toBe(false)
   expect(framesNeedLightweightMotion(doc, plain.id, glassy.id)).toBe(false)
   expect(framesNeedLightweightMotion(doc, shadow.id, plain.id)).toBe(false)
-  expect(framesNeedLightweightMotion(doc, angular.id, plain.id)).toBe(true)
+  expect(framesNeedLightweightMotion(doc, angular.id, plain.id)).toBe(false)
+  expect(framesNeedLightweightMotion(doc, diamond.id, plain.id)).toBe(false)
 })
 
 test('a cancelled transition clock does not deliver a later tick', () => {

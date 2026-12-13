@@ -184,22 +184,66 @@ export function moveKeyframeTime(
     .map(({ k }) => k)
 }
 /**
- * Clamps a drag target between the neighboring keyframes (one snap slot away)
- * so the moved time stays strictly inside its slot and the kernel validation
- * of unique increasing times keeps passing.
+ * Clamps a drag target between the neighboring keyframes (preferring one snap
+ * slot away when room permits) so the moved time stays non-negative and
+ * strictly inside `(previous, next)`, preserving the kernel's unique strictly
+ * increasing timestamp contract even when adjacent keyframes are <20ms apart.
  */
 export function clampKeyframeTime(
   keyframes: Keyframe[],
   index: number,
   timeMs: number,
+  durationMs?: number,
 ): number {
-  const previous = keyframes[index - 1]?.timeMs,
-    next = keyframes[index + 1]?.timeMs
-  let time = timeMs
-  if (previous !== undefined && time < previous + TIMELINE_SNAP_MS)
-    time = previous + TIMELINE_SNAP_MS
-  if (next !== undefined && time > next - TIMELINE_SNAP_MS) time = next - TIMELINE_SNAP_MS
-  return time
+  const previous = keyframes[index - 1]?.timeMs
+  const next = keyframes[index + 1]?.timeMs
+  const current = keyframes[index]?.timeMs
+  const maxBound = durationMs !== undefined && Number.isFinite(durationMs) ? Math.max(0, durationMs) : Infinity
+  const raw = Number.isFinite(timeMs) ? timeMs : (current ?? 0)
+  let lo: number
+  let hi: number
+  if (previous !== undefined && next !== undefined) {
+    const span = next - previous
+    if (span <= 0) return Math.max(0, Math.min(maxBound, current ?? Math.max(0, previous)))
+    if (span >= TIMELINE_SNAP_MS * 2) {
+      lo = previous + TIMELINE_SNAP_MS
+      hi = next - TIMELINE_SNAP_MS
+    } else if (span >= 2) {
+      lo = previous + 1
+      hi = next - 1
+    } else {
+      const margin = span * 0.25
+      lo = previous + margin
+      hi = next - margin
+    }
+    lo = Math.max(0, lo)
+    hi = Math.min(maxBound, hi)
+    if (lo > hi) {
+      const mid = (previous + next) * 0.5
+      return Math.max(0, Math.min(maxBound, current !== undefined && current > previous && current < next ? current : mid))
+    }
+    return Math.min(Math.max(raw, lo), hi)
+  }
+  if (previous !== undefined) {
+    hi = maxBound
+    const span = hi - previous
+    if (span <= 0) return Math.max(0, Math.min(maxBound, current ?? previous))
+    if (span >= TIMELINE_SNAP_MS) lo = previous + TIMELINE_SNAP_MS
+    else if (span >= 1) lo = previous + 1
+    else lo = previous + span * 0.5
+    lo = Math.max(0, lo)
+    return Math.min(Math.max(raw, lo), hi)
+  }
+  if (next !== undefined) {
+    lo = 0
+    if (next <= 0) return 0
+    if (next >= TIMELINE_SNAP_MS) hi = next - TIMELINE_SNAP_MS
+    else if (next >= 1) hi = next - 1
+    else hi = next * 0.5
+    hi = Math.max(0, Math.min(maxBound, hi))
+    return Math.min(Math.max(raw, lo), hi)
+  }
+  return Math.min(Math.max(raw, 0), maxBound)
 }
 /** Removes one keyframe by index, returning the remaining sorted array. */
 export function removeKeyframeAt(keyframes: Keyframe[], index: number): Keyframe[] {

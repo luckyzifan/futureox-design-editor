@@ -239,13 +239,12 @@ impl Writer {
         let _ = writeln!(self.defs, "  <{tag} id=\"{id}\" {geometry}>");
         for stop in &paint.stops {
             let (color, alpha) = color_attr(&stop.color).unwrap_or(("#000000".into(), 1.));
-            let opacity = alpha * paint.opacity;
-            if opacity < 1. {
+            if alpha < 1. {
                 let _ = writeln!(
                     self.defs,
                     "    <stop offset=\"{}\" stop-color=\"{color}\" stop-opacity=\"{}\"/>",
                     g6(stop.offset),
-                    g6(opacity)
+                    g6(alpha)
                 );
             } else {
                 let _ = writeln!(
@@ -870,5 +869,39 @@ mod tests {
         );
         let svg = export_svg(&doc_with_page(vec![rect]), "page").unwrap();
         assert!(svg.contains("fill=\"none\""), "{svg}");
+    }
+
+    #[test]
+    fn issue_2638_gradient_paint_opacity_is_not_squared_in_stop_opacity() {
+        let rect = node(
+            "rectangle",
+            "GradHalf",
+            json!({
+                "width": 100.,
+                "height": 100.,
+                "fills": [{
+                    "kind": "linear",
+                    "color": "#ff0000",
+                    "opacity": 0.5,
+                    "angle": 0.,
+                    "stops": [
+                        { "offset": 0., "color": "#ff0000" },
+                        { "offset": 1., "color": "#0000ff80" }
+                    ]
+                }]
+            }),
+        );
+        let svg = export_svg(&doc_with_page(vec![rect]), "page").unwrap();
+        let rect_line = svg.lines().find(|line| line.contains("rect0_GradHalf")).unwrap();
+        assert!(rect_line.contains("fill-opacity=\"0.5\""), "{rect_line}");
+        // Opaque stop 0 must NOT emit stop-opacity="0.5" (which squared opacity to 0.25!).
+        let stop0 = svg.lines().find(|line| line.contains("offset=\"0\"")).unwrap();
+        assert!(!stop0.contains("stop-opacity"), "stop 0 should not duplicate paint.opacity: {stop0}");
+        // Half-alpha stop 1 (#0000ff80, alpha = 128/255 ≈ 0.501961) keeps ONLY stop alpha, not ~0.251!
+        let stop1 = svg.lines().find(|line| line.contains("offset=\"1\"")).unwrap();
+        assert!(
+            stop1.contains("stop-opacity=\"0.501961\""),
+            "stop 1 should carry only stop alpha (~0.501961), got: {stop1}"
+        );
     }
 }

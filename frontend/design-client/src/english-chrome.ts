@@ -190,6 +190,7 @@ const phrases: Record<string, string> = {
   "预览时间": "Preview time",
   "当前动画时间": "Current animation time",
   "播放速度": "Playback speed",
+  "视频帧率": "Video frame rate",
   "导出 JSON": "Export JSON",
   "导出当前帧 PNG": "Export current frame PNG",
   "导出 MP4": "Export MP4",

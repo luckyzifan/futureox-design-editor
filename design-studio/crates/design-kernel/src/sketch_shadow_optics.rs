@@ -99,7 +99,7 @@ pub(crate) fn rotated_spread_extra_outset(node: &Node, matrix: Transform, scale:
     let has_positive_outer_spread = node
         .effects
         .iter()
-        .any(|e| e.visible && e.kind == "shadow" && e.shadow_knockout && e.spread > 0.);
+        .any(|e| e.visible && e.kind == "shadow" && e.spread > 0.);
     if !has_positive_outer_spread {
         return 0.;
     }
@@ -120,7 +120,7 @@ pub(crate) fn rotated_spread_extra_outset(node: &Node, matrix: Transform, scale:
     }
     node.effects
         .iter()
-        .filter(|e| e.visible && e.kind == "shadow" && e.shadow_knockout && e.spread > 0.)
+        .filter(|e| e.visible && e.kind == "shadow" && e.spread > 0.)
         .map(|e| e.spread * extra_factor * scale)
         .sum()
 }
@@ -186,17 +186,6 @@ pub(crate) fn spread_shape_contours(
     if !matches!(fx.kind.as_str(), "shadow" | "inner-shadow") {
         return Ok(None);
     }
-    let is_sketch = fx.shadow_knockout
-        || doc
-            .design_system
-            .as_ref()
-            .is_some_and(|ds| !ds.sketch_containers.is_empty())
-        || doc
-            .color_management
-            .is_some_and(|c| c.compositing_space.is_some());
-    if !is_sketch {
-        return Ok(None);
-    }
     let scale = matrix.max_scale();
     if !(scale.is_finite() && scale > 0. && fx.spread.is_finite() && fx.spread.abs() <= 10_000.) {
         return Ok(None);
@@ -218,7 +207,11 @@ pub(crate) fn spread_shape_contours(
     {
         return Ok(None);
     }
-    if !has_opaque_fill(node) || node.strokes.iter().any(|s| s.visible && s.width > 0.) {
+    let full_silhouette = has_opaque_fill(node)
+        || (fx.kind == "shadow"
+            && node.knock_out_outer_shadow(fx)
+            && node.effective_shadow_paint_alpha(doc.color_management) < 1.);
+    if !full_silhouette || node.strokes.iter().any(|s| s.visible && s.width > 0.) {
         return Ok(None);
     }
     for earlier in &node.effects {

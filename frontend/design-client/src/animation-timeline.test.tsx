@@ -107,13 +107,22 @@ describe('timeline math', () => {
     expect(removeKeyframeAt(list, 9)).toBe(list)
     expect(removeKeyframeAt(list, 0)).toHaveLength(1)
   })
-  test('drag targets clamp one snap slot away from the neighboring keyframes', () => {
+  test('drag targets clamp inside neighboring keyframes without producing negative or inverted times', () => {
     const k = (t: number) => ({ timeMs: t, value: { kind: 'rectangle' }, easing: { kind: 'linear' } }) as Keyframe
     expect(clampKeyframeTime([k(0), k(100), k(1000)], 1, 500)).toBe(500)
     expect(clampKeyframeTime([k(0), k(100), k(1000)], 1, 1000)).toBe(990)
     expect(clampKeyframeTime([k(0), k(100), k(1000)], 1, 0)).toBe(10)
     expect(clampKeyframeTime([k(0)], 0, 400)).toBe(400)
-    expect(clampKeyframeTime([k(0), k(5)], 0, 300)).toBe(-5)
+    // #2636: tightly spaced neighbors (<20ms) must stay non-negative and strictly ordered.
+    const tightFirst = clampKeyframeTime([k(0), k(5)], 0, 300)
+    expect(tightFirst).toBeGreaterThanOrEqual(0)
+    expect(tightFirst).toBeLessThan(5)
+    const tightMid = clampKeyframeTime([k(0), k(5), k(8)], 1, 6)
+    expect(tightMid).toBeGreaterThan(0)
+    expect(tightMid).toBeLessThan(8)
+    const tightCluster = clampKeyframeTime([k(100), k(102), k(104)], 1, 103)
+    expect(tightCluster).toBeGreaterThan(100)
+    expect(tightCluster).toBeLessThan(104)
   })
 })
 

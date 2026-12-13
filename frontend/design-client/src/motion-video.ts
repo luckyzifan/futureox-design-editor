@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react'
 import { desktopBridge } from './desktop'
 export {
+  defaultMotionFps,
   encodeDesktopFrames,
+  motionClipExportDurationMs,
   motionFileName,
   motionPreviewTimes,
+  MOTION_EXPORT_DEFAULT_FPS,
   MOTION_PREVIEW_FPS,
   MOTION_PREVIEW_HEIGHT,
   MOTION_PREVIEW_MAX_FRAMES,
   MOTION_PREVIEW_MAX_MS,
   MOTION_PREVIEW_WIDTH,
+  MOTION_VIDEO_FPS_OPTIONS,
 } from './motion-preview.ts'
 
 export function useVideoEncodeAvailable(): boolean {

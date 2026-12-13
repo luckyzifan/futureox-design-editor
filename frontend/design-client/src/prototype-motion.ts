@@ -128,13 +128,14 @@ export function resolvePrototypeMotion(action: PrototypeAction, duration: number
   return { durationMs: resolvedDuration, easing: resolvedEasing }
 }
 
-function nodeRejectsSample(node: DesignNode) {
-  const paints = [...node.fills, ...node.strokes.map(stroke => stroke.paint)]
-  return paints.some(item => item.visible !== false && (item.kind === 'angular' || item.kind === 'diamond'))
+function nodeRejectsSample(_node: DesignNode) {
+  // Angular and diamond paints are supported by the kernel animation sampler.
+  return false
 }
 
-/** Angular and diamond paints make the kernel sampler fail. Glass and blur stay
- * on the sampled path and are capped by lightenPrototypeMotion. */
+/** Kept for caller compatibility; all authored paint kinds (including angular
+ * and diamond, visible or hidden) are admitted by the kernel sampler. Glass
+ * and blur stay on the sampled path and are capped by lightenPrototypeMotion. */
 export function framesNeedLightweightMotion(doc: DesignDocument, from: string, to: string) {
   const seen = new Set<string>()
   const walk = (id: string): boolean => {

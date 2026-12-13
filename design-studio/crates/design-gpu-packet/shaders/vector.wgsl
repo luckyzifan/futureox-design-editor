@@ -224,7 +224,7 @@ fn atan2RN(y:f32,x:f32)->f32{
  if(y<0.){a=-a;}
  return a;
 }
-fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{let uv=paintUV(q);let dx=mulRN(addRN(uv.x,-0.5),2.);let dy=mulRN(addRN(uv.y,-0.5),2.);var t=sqrtRN(addRN(mulRN(dx,dx),mulRN(dy,dy)));if(dx==0.){t=abs(dy);}else if(dy==0.){t=abs(dx);}if(kind==1){if(u(63).x>=24.){t=fixedLinear(p+u(46).xy);}else if(u(62).z>0.5){t=uv.x;}else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}}else if(kind==4){let angle=addRN(atan2RN(addRN(uv.y,-0.5),addRN(uv.x,-0.5)),-u(8).y);let a=divideRN(angle,6.28318530718);t=addRN(a,-floor(a));if(t>=1.){t=0.;}}else if(kind==5){let d=uv-0.5;t=2.*max(abs(dot(d,u(49).xy)),abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}return clamp(t,0.,1.);}
+fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{let uv=paintUV(q);let dx=mulRN(addRN(uv.x,-0.5),2.);let dy=mulRN(addRN(uv.y,-0.5),2.);var t=sqrtRN(addRN(mulRN(dx,dx),mulRN(dy,dy)));if(dx==0.){t=abs(dy);}else if(dy==0.){t=abs(dx);}if(kind==1){if(u(63).x>=24.){t=fixedLinear(p+u(46).xy);}else if(u(62).z>0.5){t=uv.x;}else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}}else if(kind==4){let angle=addRN(atan2RN(addRN(uv.y,-0.5),addRN(uv.x,-0.5)),-u(8).y);let a=divideRN(angle,6.28318530718);t=addRN(a,-floor(a));if(t>=1.){t=0.;}}else if(kind==5){let d=uv-0.5;t=2.*(abs(dot(d,u(49).xy))+abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}return clamp(t,0.,1.);}
 // Gradient-modulated blur, composited in one pass (mode 46). The projection
 // t along the node-space gradient segment is affine in the device pixel, so
 // the host precomputes f64 coefficients (u(9).xyz); the shader evaluates the
@@ -1162,7 +1162,11 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
    result=vec4<f32>(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));
   }
  }
- result=addRN4(result,vec4<f32>(field.z,field.z,field.z,0));
+ let lift:f32=clamp(field.z,0.,1.);
+ var alphaLift:f32=0.;
+ if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
+ result=addRN4(result,vec4<f32>(field.z,field.z,field.z,alphaLift));
+ if(alphaLift>0.){result.w=min(result.w,1.);}
  if(softwareRasterByte()){
   result=softwareByteValue(softwareEncodeBytes(result));
   if(u(9).w>0.5){return result;}return mulRN4(result,vec4<f32>(at(sourceC,p,u(3)).a));
@@ -1222,7 +1226,11 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
  let lightStart:f32=mulRN(0.35,addRN(1.,-clamp(u(11).y,0.,1.)));
  let spec:f32=addRN(glassSmoothstep(lightStart,1.,-alignment),mulRN(0.6,glassSmoothstep(lightStart,1.,alignment)));
  let lightAmt:f32=mulRN(u(9).z,addRN(mulRN(edge,spec),mulRN(mulRN(mulRN(alignment,broad),broad),0.05)));
- result=addRN4(result,vec4<f32>(lightAmt,lightAmt,lightAmt,0.));
+ let lift:f32=clamp(lightAmt,0.,1.);
+ var alphaLift:f32=0.;
+ if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
+ result=addRN4(result,vec4<f32>(lightAmt,lightAmt,lightAmt,alphaLift));
+ if(alphaLift>0.){result.w=min(result.w,1.);}
  if(u(9).w>0.5){return result;}return mulRN4(result,vec4<f32>(at(sourceC,p,u(3)).a));
 }
 // SDR pixel preview has an explicit straight-RGBA8 source boundary. Recreate

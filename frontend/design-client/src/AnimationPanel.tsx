@@ -31,10 +31,12 @@ import { fitBounds } from './canvas-camera'
 import { desktopBridge } from './desktop'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import {
+  defaultMotionFps,
   encodeDesktopFrames,
+  motionClipExportDurationMs,
   motionFileName,
   motionPreviewTimes,
-  MOTION_PREVIEW_FPS,
+  MOTION_VIDEO_FPS_OPTIONS,
   useVideoEncodeAvailable,
 } from './motion-video'
 import './animation.css'
@@ -317,6 +319,7 @@ export function Timeline({
                         track.keyframes,
                         index,
                         timelineTimeAt(e.clientX - drag.laneLeft, drag.laneWidth, clip.durationMs),
+                        clip.durationMs,
                       )
                       if (ms !== drag.timeMs) {
                         dragMoved.current = true
@@ -371,6 +374,16 @@ export function AnimationPreview({
     [speed, setSpeed] = useState(1),
     [error, setError] = useState(''),
     [asset, setAsset] = useState<{ url: string; name: string } | null>(null)
+  const exportDurationMs = motionClipExportDurationMs(clip)
+  const [videoFps, setVideoFps] = useState(() => defaultMotionFps(exportDurationMs))
+  useEffect(() => {
+    setVideoFps(defaultMotionFps(exportDurationMs))
+  }, [clip.id, exportDurationMs])
+  const scrubRef = useRef<{
+    wasPlaying: boolean
+    timeMs: number
+    cleanup: () => void
+  } | null>(null)
   // JIT-orchestration session (gate ladder + bake + playback state machine).
   // One session per play press; the machine survives across pauses because
   // pausing only freezes the external clock.
@@ -399,6 +412,8 @@ export function AnimationPreview({
   }, [])
   useEffect(
     () => () => {
+      scrubRef.current?.cleanup()
+      scrubRef.current = null
       stopSession()
       exportClient.current?.dispose()
       exportClient.current = null
@@ -411,8 +426,8 @@ export function AnimationPreview({
     const resize = new ResizeObserver((entries) => {
       const r = entries[0].contentRect
       setSize({
-        width: Math.max(64, Math.min(960, Math.floor(r.width))),
-        height: Math.max(64, Math.min(540, Math.floor(r.height))),
+        width: Math.max(64, Math.min(960, Math.floor(r.width / 2) * 2)),
+        height: Math.max(64, Math.min(540, Math.floor(r.height / 2) * 2)),
       })
     })
     resize.observe(el)
@@ -539,6 +554,27 @@ export function AnimationPreview({
       }
     }
   }
+  const finishScrub = () => {
+    const active = scrubRef.current
+    if (!active) return
+    scrubRef.current = null
+    active.cleanup()
+    const now = performance.now()
+    const t = active.timeMs
+    clock.current.seek(t, now)
+    setTime(t)
+    setEpoch((v) => v + 1)
+    const p = session.current?.playback
+    if (p?.state === 'SCRUB') {
+      p.endScrub(t, active.wasPlaying)
+    } else if (p) {
+      p.seek(t)
+    }
+    if (active.wasPlaying) {
+      clock.current.play(now)
+      setPlaying(true)
+    }
+  }
   async function exportVideo(format: 'mp4' | 'webm') {
     const bridge = desktopBridge()?.videoEncode
     if (!bridge) {
@@ -549,14 +585,19 @@ export function AnimationPreview({
     exportClient.current = client
     setExporting(true)
     try {
-      const times = motionPreviewTimes(clip.delayMs + clip.durationMs)
+      const exportSize = {
+        width: Math.max(64, size.width - (size.width % 2)),
+        height: Math.max(64, size.height - (size.height % 2)),
+      }
+      const exportView = fitBounds(bounds, exportSize, { padding: 24, maxZoom: 4 })
+      const times = motionPreviewTimes(exportDurationMs, videoFps)
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         if (exportClient.current !== client) return
         const frame = await client.render(document, {
-          ...size,
+          ...exportSize,
           pageId: clip.pageId,
-          view,
+          view: exportView,
           grid: false,
           transparent: false,
           rasterProfile: document.rasterProfile || 'analytic',
@@ -565,7 +606,7 @@ export function AnimationPreview({
         frames.push(frame.bytes)
       }
       if (exportClient.current !== client) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: MOTION_PREVIEW_FPS, frames })
+      const encoded = await encodeDesktopFrames(bridge, { format, fps: videoFps, frames })
       if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime })),
@@ -697,34 +738,49 @@ export function AnimationPreview({
             step="1"
             value={display}
             onPointerDown={() => {
-              // External drag control (SCRUB): freeze the wall clock and let
-              // the machine's drag phase own the time source. Releasing
-              // settles — |target - progress| × duration — to the nearer end.
+              // Scrubbing freezes the wall clock while dragging and keeps the
+              // released timestamp instead of snapping back to 0% / 100%.
+              scrubRef.current?.cleanup()
+              const now = performance.now()
+              const wasPlaying = playing
+              if (wasPlaying) {
+                clock.current.pause(now)
+                setPlaying(false)
+              }
               const p = session.current?.playback
               if (p?.state === 'PLAYING') {
-                clock.current.pause(performance.now())
-                setPlaying(false)
                 p.beginScrub()
                 p.setScrubProgress(timelineRatio(display - clip.delayMs, clip.durationMs))
+              }
+              const handleWindowEnd = () => finishScrub()
+              window.addEventListener('pointerup', handleWindowEnd)
+              window.addEventListener('pointercancel', handleWindowEnd)
+              scrubRef.current = {
+                wasPlaying,
+                timeMs: display,
+                cleanup: () => {
+                  window.removeEventListener('pointerup', handleWindowEnd)
+                  window.removeEventListener('pointercancel', handleWindowEnd)
+                },
               }
             }}
             onChange={(e) => {
               const t = e.currentTarget.valueAsNumber
-              const p = session.current?.playback
-              if (p?.state === 'SCRUB') {
-                p.setScrubProgress(timelineRatio(t - clip.delayMs, clip.durationMs))
+              if (!Number.isFinite(t)) return
+              if (scrubRef.current) {
+                scrubRef.current.timeMs = t
+                const p = session.current?.playback
+                if (p?.state === 'SCRUB') {
+                  p.setScrubProgress(timelineRatio(t - clip.delayMs, clip.durationMs))
+                }
+                clock.current.seek(t, performance.now())
                 setTime(t)
               } else seek(t)
             }}
-            onPointerUp={() => {
-              const p = session.current?.playback
-              if (p?.state === 'SCRUB') {
-                p.releaseScrub(p.progress > 0.5)
-                setSettling(true)
-              }
-            }}
+            onPointerUp={() => finishScrub()}
+            onPointerCancel={() => finishScrub()}
           />
-          <output aria-label={tr('当前动画时间')}>{Math.round(time)} ms</output>
+          <output aria-label={tr('当前动画时间')}>{Math.round(display)} ms</output>
           <select
             aria-label={tr('播放速度')}
             value={speed}
@@ -746,6 +802,18 @@ export function AnimationPreview({
           </button>
           {videoReady && (
             <>
+              <select
+                aria-label={tr('视频帧率')}
+                value={videoFps}
+                disabled={exporting}
+                onChange={(e) => setVideoFps(Number(e.target.value))}
+              >
+                {MOTION_VIDEO_FPS_OPTIONS.map((fps) => (
+                  <option key={fps} value={fps}>
+                    {fps} fps
+                  </option>
+                ))}
+              </select>
               <button type="button" disabled={exporting} onClick={() => void exportVideo('mp4')}>
                 {tr('导出 MP4')}
               </button>
@@ -923,7 +991,7 @@ export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: (
                 value={time}
                 onChange={(e) => {
                   const n = e.currentTarget.valueAsNumber
-                  if (Number.isFinite(n)) setTime(n)
+                  if (Number.isFinite(n)) setTime(Math.max(0, Math.min(clip.durationMs, n)))
                 }}
               />
             </label>
