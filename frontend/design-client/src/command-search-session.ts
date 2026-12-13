@@ -27,12 +27,12 @@ export function commandSearchScope() {
   return scope
 }
 
-function htmlElement(value: EventTarget | null | undefined): HTMLElement | null {
+export function focusableHtmlElement(value: EventTarget | null | undefined): HTMLElement | null {
   if (typeof HTMLElement === 'undefined' || !(value instanceof HTMLElement) || value === document.body) return null
   return value
 }
 export function requestCommandSearch(focus?: EventTarget | null, nextScope: CommandSearchScope = 'commands') {
-  const element = htmlElement(focus) ?? (typeof document === 'undefined' ? null : htmlElement(document.activeElement))
+  const element = focusableHtmlElement(focus) ?? (typeof document === 'undefined' ? null : focusableHtmlElement(document.activeElement))
   returnFocus = element
   scope = nextScope
   generation += 1

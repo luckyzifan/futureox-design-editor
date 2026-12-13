@@ -1,3 +1,4 @@
+import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { compiledKernelModule } from './kernel/module'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
@@ -481,7 +482,7 @@ export class Editor {
           return base && poseDocumentSource(base, next) ? base : undefined
         })())
       : undefined
-    if (reuseOwnedPose && next && origin) {
+    if (next && origin && (reuseOwnedPose || immutableDocument(next))) {
       this.pickContexts.set(next, { nodes: next.nodes, pages: next.pages, version: this.state.version,
         parents: new PoseTopology(next, { document: origin, topology: this.pickContext(origin).parents }),
         matrices: new Map(), ownedPose: true })
@@ -1582,7 +1583,7 @@ export class Editor {
   private certifiedGesturePose(base: DesignDocument, patches: Record<string,Partial<DesignNode>>, reuseOwnedPose = false) {
     if (!this.publicationValid(base)) return
     const ids=Object.keys(patches)
-    if (!ids.length || ids.length>256 || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
+    if (!ids.length || ids.length>movePreviewPoseLimit(import.meta.env?.VITE_DESIGN_WIDE_MOVE_PREVIEW) || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
     const key=JSON.stringify(ids),epoch=pickingGeometryEpoch()
     const reusePlan = this.posePreview && this.posePreview.epoch === epoch && this.posePreview.key === key &&
       (this.posePreview.base === base || (this.posePreview.allowed && poseDocumentSource(this.posePreview.base, base)))
@@ -3760,17 +3761,35 @@ export class Editor {
   private retainContainedMoveParents(source: DesignDocument, ids: string[], point: Point, force: boolean, allowOversize = false, projectionBase?: DesignDocument, dropIndex?: CanvasDropIndex): DesignDocument | null {
     const tx = this.transaction
     if (!tx || force || tx.copy || ids.length < 2 || source.id !== tx.doc.id || this.state.page !== tx.page) return null
-    const original = this.parentMap(tx.doc), current = this.parentMap(projectionBase ?? source), roots = new Set(ids)
+    const original = dropIndex?.document === tx.doc.id && dropIndex.page === tx.page && (!projectionBase || projectionBase === tx.doc)
+      ? dropIndex.parents
+      : this.parentMap(tx.doc)
+    // Fast pre-check before constructing per-move maps or scanning all nodes:
+    // every target must belong to a direct page frame, and at least two distinct frames must participate.
+    let firstFrame: string | undefined
+    let hasSecondFrame = false
+    for (const id of ids) {
+      const n = source.nodes[id], before = tx.doc.nodes[id], parent = original.get(id)
+      const frame = parent ? source.nodes[parent] : undefined
+      if (!n || !before || container(n) || n.children.length || !frame || frame.kind !== 'frame' ||
+          original.get(frame.id) !== tx.page || (frame.layout && frame.layout.mode !== 'none') ||
+          frame.instance || frame.instanceOrigin || n.instance || n.instanceOrigin) return null
+      if (firstFrame === undefined) firstFrame = frame.id
+      else if (frame.id !== firstFrame) hasSecondFrame = true
+    }
+    if (!hasSecondFrame) return null
+    const current = projectionBase
+      ? (projectionBase === tx.doc ? original : this.parentMap(projectionBase))
+      : this.parentMap(source)
+    const roots = new Set(ids)
     if (roots.size !== ids.length) return null
     const frames = new Set<string>(), worlds = new Map<string, Matrix>()
     const animated = new Set(source.animations?.flatMap(clip => clip.tracks.map(track => track.nodeId)) || [])
     for (const id of ids) {
-      const n = source.nodes[id], before = tx.doc.nodes[id], parent = original.get(id)
-      const frame = parent && source.nodes[parent]
-      if (!n || !before || container(n) || n.children.length || !frame || frame.kind !== 'frame' ||
-          original.get(frame.id) !== tx.page || current.get(frame.id) !== tx.page || roots.has(frame.id) ||
-          (frame.layout && frame.layout.mode !== 'none') || frame.instance || frame.instanceOrigin ||
-          n.instance || n.instanceOrigin || animated.has(id) || animated.has(frame.id) ||
+      const n = source.nodes[id], parent = original.get(id)!
+      const frame = source.nodes[parent]
+      if (current.get(frame.id) !== tx.page || roots.has(frame.id) ||
+          animated.has(id) || animated.has(frame.id) ||
           !interactivePath(source, tx.page, id, false, current).length ||
           !interactivePath(source, tx.page, frame.id, false, current).length) return null
       const world = worldMatrix(source, id, current), frameWorld = worldMatrix(source, frame.id, current)

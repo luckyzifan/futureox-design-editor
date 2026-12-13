@@ -3,13 +3,13 @@
 // vendor/ffmpeg/win32-x64/source.json; a changed upstream is a hard error, not a
 // silent upgrade. The binary is never committed: this script writes it into the
 // vendor directory on demand so the working tree stays small.
-import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { sha256File } from './lib/hash-file.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const VENDOR_DIR = path.join(desktop, 'vendor/ffmpeg/win32-x64')
@@ -19,16 +19,6 @@ export function systemTar() {
   return process.platform === 'win32'
     ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
     : 'tar'
-}
-
-function sha256File(file) {
-  const hash = createHash('sha256')
-  return new Promise((resolve, reject) => {
-    const stream = createReadStream(file)
-    stream.on('error', reject)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex')))
-  })
 }
 
 export function readFfmpegSource(sourcePath = SOURCE_PATH) {

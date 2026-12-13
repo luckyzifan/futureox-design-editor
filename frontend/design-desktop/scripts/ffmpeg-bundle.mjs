@@ -4,8 +4,8 @@
 // is added under vendor/ffmpeg/<triple>/.
 import { chmod, copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { sha256File } from './lib/hash-file.mjs'
 
 export function ffmpegVendorTriple(platform = process.platform, arch = process.arch) {
   const osName = platform === 'win32' ? 'win32' : platform
@@ -20,10 +20,6 @@ export function ffmpegExecutableName(platform = process.platform) {
 export function requiresBundledFfmpeg(platform, arch, env = process.env) {
   if (platform === 'win32' && (env.FUTUREOX_FFMPEG_REQUIRED === '1' || env.FUTUREOX_RELEASE_PACKAGING === '1')) return true
   return platform === 'linux' && arch === 'x64'
-}
-
-async function sha256File(file) {
-  return createHash('sha256').update(await readFile(file)).digest('hex')
 }
 
 /** Compare a vendored binary with the digest recorded beside it, when present. */

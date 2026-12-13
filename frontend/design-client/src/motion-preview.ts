@@ -8,7 +8,7 @@ const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
 export type MotionVideoFormat = 'mp4' | 'webm'
 export type MotionEncodeBridge = {
-  encode(request: { format: MotionVideoFormat; fps: number; frames: Uint8Array[] }): Promise<
+  encode(request: { format: MotionVideoFormat; fps: number; frames: Uint8Array[]; audio?: Uint8Array }): Promise<
     | { status: 'ok'; bytes: Uint8Array; mime: string; container: MotionVideoFormat; byteLength?: number }
     | { status: 'error'; code: string; message: string }
   >
@@ -31,7 +31,7 @@ export function motionFileName(name: string, format: MotionVideoFormat) {
 
 export async function encodeDesktopFrames(
   bridge: MotionEncodeBridge,
-  request: { format: MotionVideoFormat; fps: number; frames: Uint8Array[] },
+  request: { format: MotionVideoFormat; fps: number; frames: Uint8Array[]; audio?: Uint8Array },
 ) {
   if (request.format !== 'mp4' && request.format !== 'webm') throw new Error('Video format must be MP4 or WebM')
   if (!request.frames.length) throw new Error('No frames to encode')

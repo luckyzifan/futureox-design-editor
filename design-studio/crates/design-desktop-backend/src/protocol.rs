@@ -402,6 +402,7 @@ fn encode_video(params: &RawValue, cancel: &std::sync::atomic::AtomicBool) -> Re
         container: String,
         fps: u32,
         frame_count: u32,
+        audio_path: Option<PathBuf>,
     }
     let request = parse_params::<Params>(params)?;
     let container = match request.container.as_str() {
@@ -414,7 +415,7 @@ fn encode_video(params: &RawValue, cancel: &std::sync::atomic::AtomicBool) -> Re
             ))
         }
     };
-    let receipt = futureox_design_kernel::ffmpeg_encode::encode_png_sequence(
+    let receipt = futureox_design_kernel::ffmpeg_encode::encode_png_sequence_with_audio(
         &futureox_design_kernel::ffmpeg_encode::EncodePngSequence {
             ffmpeg: &request.ffmpeg_path,
             frames_dir: &request.frames_dir,
@@ -424,6 +425,7 @@ fn encode_video(params: &RawValue, cancel: &std::sync::atomic::AtomicBool) -> Re
             frame_count: request.frame_count,
             timeout: std::time::Duration::from_secs(180),
         },
+        request.audio_path.as_deref(),
         cancel,
     )
     .map_err(|message| BackendError::new("VIDEO_ENCODE_FAILED", message))?;

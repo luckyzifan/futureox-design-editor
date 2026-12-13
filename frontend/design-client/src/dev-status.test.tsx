@@ -38,7 +38,7 @@ function Host({ editor }: { editor: Editor }) {
   const snap = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const { locale } = useInterfacePreferences()
   return <>
-    <DevInspector editor={editor} document={snap.doc} page={snap.page} selection={snap.selection} locale={locale} />
+    <DevInspector editor={editor} document={snap.doc} page={snap.page} selection={snap.selection} locale={locale} syntax="css" onSyntaxChange={() => {}} />
     <Layers editor={editor} />
   </>
 }

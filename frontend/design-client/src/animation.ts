@@ -1,6 +1,7 @@
 import { cloneValue } from './draft'
 import { current, isDraft } from 'immer'
 import { hasAnimatedLayoutSpacing, LAYOUT_SPACING_SCHEMA, uid, type DesignDocument, type DesignNode } from './model'
+import type { MotionTracks } from './motion-tracks'
 export type Easing =
   | { kind: 'linear' | 'hold' }
   | { kind: 'named'; name: NamedEasing }
@@ -34,6 +35,7 @@ export type AnimationClip = {
   delayMs: number
   repeat: 'once' | 'loop' | 'alternate'
   tracks: AnimationTrack[]
+  motion?: MotionTracks
 }
 export type AnimationSample = { clipId: string; timeMs: number }
 export const easeInOut: Easing = { kind: 'cubic', x1: 0.42, y1: 0, x2: 0.58, y2: 1 }
@@ -243,6 +245,9 @@ export function pruneAnimations(doc: DesignDocument) {
         doc.nodes[t.nodeId] &&
         t.keyframes.every((k) => k.value.kind === doc.nodes[t.nodeId].kind),
     )
+    if (clip.motion?.pathTrims) clip.motion.pathTrims = clip.motion.pathTrims.filter(track => allowed.has(track.nodeId))
+    if (clip.motion?.textAnimations) clip.motion.textAnimations = clip.motion.textAnimations
+      .filter(track => allowed.has(track.nodeId) && doc.nodes[track.nodeId]?.kind === 'text')
     return clip.tracks.length > 0
   })
 }

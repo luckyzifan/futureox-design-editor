@@ -2072,7 +2072,8 @@ export function ProgressiveSurfaceImpl(
     // Large selections can invalidate the full visible tile cohort. After
     // synchronization, allow the existing 75% miss test to choose one exact
     // capture, even when the previous edit frame still covers the viewport.
-    const batchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 128
+    const batchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 4096
+    const rigidBatchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 128
     const canWholeViewportRefineBase = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
       !reuseOverviewTiles &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
@@ -3503,7 +3504,7 @@ export function ProgressiveSurfaceImpl(
         const canWholeViewportRefine = canWholeViewportRefineBase && !adaptivePan && !bands && !captureFocus && !warmCapture &&
           (!matchedPreflight || batchEdit && !!preflightCommit) && plan.length >= 4
         const canSyncRigidRepair = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
-          canWholeViewportRefine && batchEdit && !preflightCommit
+          canWholeViewportRefine && rigidBatchEdit && !preflightCommit
         // The final pose can already be synchronized, with only its old
         // viewport acknowledged. Give repair the same priority as a commit.
         const repairSyncedSelection = canSyncRigidRepair && retainedEditViewport &&

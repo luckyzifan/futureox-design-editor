@@ -106,7 +106,7 @@ export function checkRepoContracts(repoRoot) {
         }
       }
       const hasCleanup =
-        /\b(?:createTestScratch|closeTestElectron|stopTestTree|ownedMkdtemp)\b/.test(content) ||
+        /\b(?:createTestScratch|closeTestElectron|closePackagedElectron|stopTestTree|ownedMkdtemp)\b/.test(content) ||
         (/\bfinally\s*\{/.test(content) && /\.close\s*\(\s*\)/.test(content))
       if (!hasCleanup) {
         add('electron-runner-cleanup', rel, 'Electron runner must isolate/clean up temp state and close Electron in finally')
@@ -220,7 +220,24 @@ export function checkRepoContracts(repoRoot) {
     }
   }
 
-  // 11. Documentation hygiene: no corrupted control characters in Markdown and
+  // 11. The ICC implementation is a direct path dependency. Cargo checks
+  // the version on that path without searching the registry for a substitute.
+  const studioManifest = 'design-studio/Cargo.toml'
+  const kernelManifest = 'design-studio/crates/design-kernel/Cargo.toml'
+  if (existsSync(path.join(root, studioManifest))) {
+    const workspace = readFileSync(path.join(root, studioManifest), 'utf8').split(/^\[/m)
+      .find(section => section.startsWith('workspace.dependencies]'))
+    const moxcms = workspace?.match(/^moxcms\s*=\s*\{([^}]*)\}/m)?.[1]
+    const vendorManifest = path.join(root, 'vendor/moxcms/Cargo.toml')
+    if (!moxcms || !/(?:^|,)\s*path\s*=\s*"\.\.\/vendor\/moxcms"\s*(?:,|$)/.test(moxcms) || !existsSync(vendorManifest))
+      add('vendored-icc-dependency', studioManifest, 'moxcms must directly resolve to the local vendor/moxcms package')
+    const kernel = existsSync(path.join(root, kernelManifest)) ? readFileSync(path.join(root, kernelManifest), 'utf8') : ''
+    const dependencies = kernel.split(/^\[/m).find(section => section.startsWith('dependencies]')) ?? ''
+    if (!/^moxcms\.workspace\s*=\s*true\s*(?:#.*)?$/m.test(dependencies))
+      add('vendored-icc-dependency', kernelManifest, 'The kernel must inherit the workspace moxcms path')
+  }
+
+  // 12. Documentation hygiene: no corrupted control characters in Markdown and
   // no duplicated rows in the Figma plugin coverage table. Both shipped as real
   // defects; a form-feed or NUL silently breaks copy-paste commands, and a
   // duplicated row lets the table claim two different states for one member.

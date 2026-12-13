@@ -4,12 +4,13 @@
 // registration all come from constants in this module plus the packaged
 // package.json. Compilation is fail-closed: without makensis the only accepted
 // outcome is an explicitly reported script-only artifact.
-import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseKeyValueArgs } from './lib/cli-args.mjs'
+import { sha256File } from './lib/hash-file.mjs'
 import { readAsarJson } from './release-deb-install.mjs'
 import { peFileArchitecture } from './install-sidecar.mjs'
 
@@ -159,16 +160,6 @@ export function findMakensis({ env = process.env, platform = process.platform } 
   return null
 }
 
-function sha256File(file) {
-  const hash = createHash('sha256')
-  return new Promise((resolve, reject) => {
-    const stream = createReadStream(file)
-    stream.on('error', reject)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex')))
-  })
-}
-
 /**
  * Write installer.nsi (and compile it when makensis is available).
  * `scriptOnly` is the explicit escape hatch for hosts without NSIS; it never
@@ -241,12 +232,7 @@ export async function buildWindowsInstaller({
 }
 
 export function parseInstallerArgs(argv) {
-  const options = {}
-  for (const arg of argv) {
-    const match = /^--([a-z-]+)(?:=(.*))?$/.exec(arg)
-    if (match) options[match[1]] = match[2] ?? true
-  }
-  return options
+  return parseKeyValueArgs(argv)
 }
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)

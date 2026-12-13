@@ -1,5 +1,5 @@
 import { appendDocument } from './append-document'
-import { StaleImageImport, type DecodedImportImage, type DecodeImportImage } from './append-image-files'
+import { readImportImage, StaleImageImport, type DecodedImportImage, type DecodeImportImage } from './append-image-files'
 import { screenToWorld } from './canvas-camera'
 import { canvasDropFrame } from './canvas-drop'
 import { VECTOR_DROP_EXTENSION } from './editor-drop'
@@ -8,7 +8,7 @@ import { inverse, multiply, worldMatrix } from './geometry'
 import { importDesignBytes } from './import-design-bytes'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertImportInputBytes } from './import-input-policy'
-import { GIF_FIRST_FRAME_RULE, imageData } from './image-import'
+import { GIF_FIRST_FRAME_RULE } from './image-import'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { node, paint, type DesignDocument, type Point } from './model'
 
@@ -29,13 +29,6 @@ export function dropWorldPoint(editor: Editor, clientX: number, clientY: number)
 function droppedLayerName(fileName: string): string {
   const base = fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim()
   return (base || '导入图层').slice(0, 200)
-}
-
-async function readDropImage(file: File, diagnostic?: ImportDiagnostic): Promise<DecodedImportImage> {
-  diagnostic?.stage(ImportStage.read)
-  const image = await imageData(file)
-  diagnostic?.stage(ImportStage.decode)
-  return { uri: image.data, width: image.width, height: image.height }
 }
 
 /** Parent one newly created page child into the frame hit at `point`, in frame
@@ -63,7 +56,7 @@ export async function appendDroppedFiles(
   editor: Editor,
   files: File[],
   point: Point,
-  decode: DecodeImportImage = readDropImage,
+  decode: DecodeImportImage = readImportImage,
   diagnose?: (file: File) => ImportDiagnostic,
 ) {
   if (![point.x, point.y].every(Number.isFinite)) throw new Error('导入位置无效')
@@ -103,7 +96,7 @@ export async function appendDroppedFiles(
       diagnostic?.stage(ImportStage.validate)
       items.push({ kind: 'svg', document: prepareDocumentForEditing(imported.document) })
     } else {
-      const { uri, width, height } = await (decode === readDropImage ? readDropImage(file, diagnostic) : decode(file))
+      const { uri, width, height } = await (decode === readImportImage ? readImportImage(file, diagnostic) : decode(file))
       items.push({ kind: 'image', name: droppedLayerName(file.name), uri, width, height })
     }
     assertCurrent()

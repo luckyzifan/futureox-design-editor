@@ -2,23 +2,19 @@
 // package that was just built out of the current checkout. The digests below are
 // computed from the artifact on this machine; nothing is downloaded and no
 // previously published hash is trusted. Fail closed on any inconsistency.
-import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseKeyValueArgs } from './lib/cli-args.mjs'
+import { sha256File } from './lib/hash-file.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktopName = 'futureox-design.exe'
 
 export function parseArgs(argv) {
-  const options = {}
-  for (const arg of argv) {
-    const match = /^--([a-z-]+)=(.*)$/.exec(arg)
-    if (match) options[match[1]] = match[2]
-  }
-  return options
+  return parseKeyValueArgs(argv, { allowBooleanFlags: false })
 }
 
 export function systemTar() {
@@ -35,16 +31,6 @@ function zip(tar, archive, parent, name) {
   })
   if (result.error) throw new Error(`Unable to create the portable ZIP: ${result.error.message}`)
   if (result.status !== 0) throw new Error(`Unable to create the portable ZIP: ${(result.stderr || 'tar failed').slice(0, 320)}`)
-}
-
-function sha256File(file) {
-  const hash = createHash('sha256')
-  return new Promise((resolve, reject) => {
-    const stream = createReadStream(file)
-    stream.on('error', reject)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex')))
-  })
 }
 
 function nativeFiles(directory) {

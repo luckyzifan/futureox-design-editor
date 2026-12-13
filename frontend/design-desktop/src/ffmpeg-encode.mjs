@@ -2,21 +2,68 @@
 // The renderer receives bytes, never a filesystem path. PATH is a dev-only
 // fallback used when dist/bin/ffmpeg is absent; a packaged app does not use it.
 import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 export const VIDEO_LIMITS = {
   maxFrames: 300,
   maxFrameBytes: 8 * 1024 * 1024,
   maxTotalBytes: 64 * 1024 * 1024,
   maxOutputBytes: 64 * 1024 * 1024,
+  maxAudioBytes: 4 * 1024 * 1024,
   minFps: 1,
   maxFps: 60,
 }
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const run = promisify(execFile)
+const audioDemuxers = new Map([['aac', 'aac'], ['mpa', 'mp3'], ['mp3', 'mp3'], ['wav', 'wav']])
+const maxAudioSourceBytes = 6 * 1024 * 1024
+const maxDecodedWaveBytes = 600 * 48000 * 4 + 1024
+
+function motionAudioSource(value) {
+  if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['format', 'bytes'].includes(key)) ||
+      !audioDemuxers.has(value.format) || !(value.bytes instanceof Uint8Array) ||
+      value.bytes.byteLength < 12 || value.bytes.byteLength > maxAudioSourceBytes)
+    throw fail('INVALID_REQUEST', 'Unsupported motion audio input')
+  const bytes = Buffer.from(value.bytes)
+  const head = bytes.subarray(0, 12)
+  const matches = value.format === 'wav' ? head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WAVE'
+    : value.format === 'aac' ? head[0] === 0xff && (head[1] & 0xf6) === 0xf0
+    : head.toString('ascii', 0, 3) === 'ID3' || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)
+  if (!matches) throw fail('INVALID_REQUEST', 'Motion audio format does not match its header')
+  return bytes
+}
+
+async function decodeMotionAudio(ffmpegPath, request) {
+  const bytes = motionAudioSource(request)
+  if (!ffmpegPath || !path.isAbsolute(ffmpegPath)) throw fail('FFMPEG_UNAVAILABLE', 'Audio decoder is unavailable')
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-audio-'))
+  try {
+    const source = path.join(root, 'source.audio')
+    const wave = path.join(root, 'decoded.wav')
+    await writeFile(source, bytes, { mode: 0o600 })
+    try {
+      await run(ffmpegPath, [
+        '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-protocol_whitelist', 'file', '-f', audioDemuxers.get(request.format), '-i', source,
+        '-map', '0:a:0', '-vn', '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le',
+        '-t', '600.1', '-fs', String(maxDecodedWaveBytes + 65536), '-f', 'wav', wave,
+      ], { timeout: 45_000, maxBuffer: 64 * 1024, windowsHide: true })
+    } catch {
+      throw fail('AUDIO_DECODE_FAILED', 'Audio decoder could not open the source')
+    }
+    const { size } = await stat(wave)
+    if (size <= 44 || size > maxDecodedWaveBytes) throw fail('TOO_LARGE', 'Decoded motion audio exceeds its budget')
+    return { status: 'ok', bytes: await readFile(wave) }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
 
 export function ffmpegExecutableName(platform = process.platform) {
   return platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
@@ -90,7 +137,7 @@ function outputMagicOk(container, bytes) {
   return head.includes(Buffer.from('ftyp'))
 }
 
-export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps, frames }) {
+export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps, frames, audio }) {
   if (!sidecar || typeof sidecar.request !== 'function') throw fail('BACKEND_UNAVAILABLE', 'Desktop backend is not running')
   if (format !== 'mp4' && format !== 'webm') throw fail('INVALID_REQUEST', 'Video format must be mp4 or webm')
   if (!Number.isInteger(fps) || fps < VIDEO_LIMITS.minFps || fps > VIDEO_LIMITS.maxFps) {
@@ -98,6 +145,9 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
   }
   if (typeof ffmpegPath !== 'string' || !path.isAbsolute(ffmpegPath)) throw fail('FFMPEG_UNAVAILABLE', 'Bundled FFmpeg is not installed')
   const buffers = pngFrameBuffers(frames)
+  if (audio !== undefined && (!(audio instanceof Uint8Array) || audio.byteLength <= 44 || audio.byteLength > VIDEO_LIMITS.maxAudioBytes)) {
+    throw fail('INVALID_REQUEST', 'Mixed audio must be bounded PCM wave bytes')
+  }
   const root = await mkdtemp(path.join(tmpdir(), `futureox-ffmpeg-${randomUUID()}-`))
   try {
     const framesDir = path.join(root, 'frames')
@@ -113,6 +163,8 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
     }
     await Promise.all(Array.from({ length: Math.min(WRITE_CONCURRENCY, buffers.length) }, writeWorker))
     const outputPath = path.join(root, `motion.${format}`)
+    const audioPath = audio === undefined ? undefined : path.join(root, 'mixed.wav')
+    if (audioPath) await writeFile(audioPath, audio, { mode: 0o600 })
     await sidecar.request('video.encode', {
       ffmpegPath,
       framesDir,
@@ -120,6 +172,7 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
       container: format,
       fps,
       frameCount: buffers.length,
+      ...(audioPath ? { audioPath } : {}),
     })
     const bytes = await readFile(outputPath)
     if (bytes.length < 8 || bytes.length > VIDEO_LIMITS.maxOutputBytes || !outputMagicOk(format, bytes)) {
@@ -139,10 +192,20 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
 
 export function createVideoEncoder({ getSidecar, resolvePath }) {
   let active = false
+  let decoding = false
   return {
     status() {
       const resolved = resolvePath()
       return { status: 'ok', available: Boolean(resolved.path), source: resolved.source }
+    },
+    async decodeAudio(value) {
+      if (decoding) return { status: 'error', code: 'BUSY', message: 'Another audio source is already being decoded' }
+      decoding = true
+      try {
+        return await decodeMotionAudio(resolvePath().path, value)
+      } catch (error) {
+        return { status: 'error', code: error.code || 'AUDIO_DECODE_FAILED', message: 'Could not decode motion audio' }
+      } finally { decoding = false }
     },
     async encode(value) {
       if (active) return { status: 'error', code: 'BUSY', message: 'Another video encode is already running' }
@@ -151,7 +214,7 @@ export function createVideoEncoder({ getSidecar, resolvePath }) {
         const resolved = resolvePath()
         if (!resolved.path) throw fail('FFMPEG_UNAVAILABLE', 'Bundled FFmpeg is not installed')
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('INVALID_REQUEST', 'Invalid video encode request')
-        const extra = Object.keys(value).filter(key => !['format', 'fps', 'frames'].includes(key))
+        const extra = Object.keys(value).filter(key => !['format', 'fps', 'frames', 'audio'].includes(key))
         if (extra.length) throw fail('INVALID_REQUEST', 'Invalid video encode request')
         return await encodeVideoWithSidecar({
           sidecar: getSidecar(),
@@ -159,6 +222,7 @@ export function createVideoEncoder({ getSidecar, resolvePath }) {
           format: value.format,
           fps: value.fps,
           frames: value.frames,
+          audio: value.audio,
         })
       } catch (error) {
         return { status: 'error', code: error.code || 'VIDEO_ENCODE_FAILED', message: error.message || 'FFmpeg encode failed' }
@@ -186,5 +250,6 @@ export function registerVideoEncode(ipcMain, { packaged, resourcesPath, resource
   }
   handle('video-encode-status', () => encoder.status())
   handle('video-encode', value => encoder.encode(value))
+  handle('video-decode-audio', value => encoder.decodeAudio(value))
   return encoder
 }

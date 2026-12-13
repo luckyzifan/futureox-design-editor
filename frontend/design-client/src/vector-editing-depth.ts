@@ -1,5 +1,6 @@
+import { createEditorPreviewChannel } from './editor-preview-channel'
 import type { Editor } from './engine'
-import { allParents, apply, around, boxPoints, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
+import { allParents, apply, around, boxPoints, cubicAt, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
 import { editableNetwork, editablePointNetwork, applyEditableNetwork } from './editable-network'
 import { vector_fill_region_json, vector_tool_json } from './generated/design-kernel/design_kernel'
 import { commitPendingEdits } from './pending-edits'
@@ -139,14 +140,6 @@ export function commitVectorBranch(
   editor.set({ editingVertex: branched.vertexId, editingVertices: [branched.vertexId] })
   setVectorBranchArmed(editor, false)
   return true
-}
-
-function cubicAt(a: Point, b: Point, c: Point, d: Point, t: number): Point {
-  const s = 1 - t
-  return {
-    x: s * s * s * a.x + 3 * s * s * t * b.x + 3 * s * t * t * c.x + t * t * t * d.x,
-    y: s * s * s * a.y + 3 * s * s * t * b.y + 3 * s * t * t * c.y + t * t * t * d.y,
-  }
 }
 
 export type ScissorsHoverHit = {
@@ -400,55 +393,30 @@ export type RotateCopiesPreviewState = {
   center: Point
 }
 
-type PreviewChannel = {
-  state: RotateCopiesPreviewState | null
-  listeners: Set<() => void>
-}
-
-const previewChannels = new WeakMap<Editor, PreviewChannel>()
-
-function previewChannel(editor: Editor): PreviewChannel {
-  let channel = previewChannels.get(editor)
-  if (!channel) {
-    channel = { state: null, listeners: new Set() }
-    previewChannels.set(editor, channel)
-  }
-  return channel
-}
-
-function samePreview(a: RotateCopiesPreviewState | null, b: RotateCopiesPreviewState | null) {
+const rotateCopiesPreviewChannel = createEditorPreviewChannel<RotateCopiesPreviewState>((a, b) => {
   if (a === b) return true
   if (!a || !b) return false
   return a.target === b.target && a.copies === b.copies && a.center.x === b.center.x && a.center.y === b.center.y
-}
-
-function publishPreview(editor: Editor, next: RotateCopiesPreviewState | null) {
-  const channel = previewChannel(editor)
-  if (samePreview(channel.state, next)) return
-  channel.state = next
-  for (const listener of channel.listeners) listener()
-}
+})
 
 export function getRotateCopiesPreview(editor: Editor): RotateCopiesPreviewState | null {
-  return previewChannels.get(editor)?.state ?? null
+  return rotateCopiesPreviewChannel.get(editor)
 }
 
 export function setRotateCopiesPreview(editor: Editor, next: RotateCopiesPreviewState | null) {
-  publishPreview(editor, next)
+  rotateCopiesPreviewChannel.set(editor, next)
 }
 
 export function updateRotateCopiesCenter(editor: Editor, center: Point) {
-  const channel = previewChannels.get(editor)
-  if (!channel?.state || !Number.isFinite(center.x) || !Number.isFinite(center.y)) return
-  publishPreview(editor, { ...channel.state, center: { x: center.x, y: center.y } })
+  const current = rotateCopiesPreviewChannel.get(editor)
+  if (!current || !Number.isFinite(center.x) || !Number.isFinite(center.y)) return
+  rotateCopiesPreviewChannel.set(editor, { ...current, center: { x: center.x, y: center.y } })
 }
 
 export function clearRotateCopiesPreview(editor: Editor) {
-  publishPreview(editor, null)
+  rotateCopiesPreviewChannel.clear(editor)
 }
 
 export function subscribeRotateCopiesPreview(editor: Editor, listener: () => void): () => void {
-  const channel = previewChannel(editor)
-  channel.listeners.add(listener)
-  return () => { channel.listeners.delete(listener) }
+  return rotateCopiesPreviewChannel.subscribe(editor, listener)
 }

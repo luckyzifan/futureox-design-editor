@@ -20,7 +20,7 @@
  * it would advance undo depth while leaving imported font/page/color data stale.
  */
 import type { Op } from './graph'
-import { documentPatch, equalValue } from '../document-patch'
+import { documentPatch, equalValue, MAX_TRANSITION_IDS } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
 import { localEditProof } from '../local-edit-proof'
 import { snapshotParent } from '../page-edit-scope'
@@ -476,7 +476,7 @@ function sparseTransformOps(before: DesignDocument['nodes'], after: DesignDocume
     if (!Object.hasOwn(after, id)) return
     const a = before[id], b = after[id]
     if (a === b) continue
-    if (ops.length >= 256 || a.id !== id || b.id !== id || a.transform === b.transform) return
+    if (ops.length >= MAX_TRANSITION_IDS || a.id !== id || b.id !== id || a.transform === b.transform) return
     const change = scalarOps(id, a, b)
     if (change?.length !== 1 || change[0].type !== 'setTransform') return
     ops.push(change[0])
