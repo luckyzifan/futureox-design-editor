@@ -1998,7 +1998,8 @@ impl Node {
                         )
                     })
                     .collect::<Vec<_>>();
-                crate::authoring_shapes::rounded_polygon(&ps, self.corner_radius)
+                let radii = vec![self.corner_radius; ps.len()];
+                crate::authoring_shapes::rounded_polygon_radii_smoothed(&ps, &radii, self.smoothing)?
             }
             // A vector without a network or derived path carries no drawable
             // geometry — Sketch zero-extent layers imported with a minimum

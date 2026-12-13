@@ -33,7 +33,8 @@ export function devBoxModel(node: DesignNode, document?: DesignDocument, parents
     rawPadding[3] * units.x,
   ]
   const border = node.strokes.reduce((max, stroke) => stroke.visible && stroke.paint.visible && stroke.width > 0
-    ? Math.max(max, maximumStrokeWidth(stroke)) : max, 0) * units.style
+    ? Math.max(max, stroke.sideWeights ? Math.max(...stroke.sideWeights) : maximumStrokeWidth(stroke)) : max,
+  node.strokeWeights ? Math.max(...node.strokeWeights) : 0) * units.style
   const gap = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
     ? node.layout.gap * (node.layout.mode === 'horizontal' ? units.x : units.y)
     : null
@@ -92,70 +93,257 @@ function sourceLiteral(text: string, syntax: 'swiftui' | 'compose'): string {
   return '"' + escaped + '"'
 }
 
-function solidColor(node: DesignNode) {
-  const fill = [...node.fills].reverse().find(paint => paint.visible && paint.opacity > 0 && paint.kind === 'solid' && /^#[0-9a-f]{6}$/i.test(paint.color))
-  return fill && fill.kind === 'solid' ? fill.color : undefined
+type SolidRgba = { r: number; g: number; b: number; a: number; p3: boolean }
+
+function parseSolid(color: string): SolidRgba | undefined {
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(color)
+  if (hex) {
+    const digits = hex[1]
+    if (![3, 4, 6, 8].includes(digits.length)) return undefined
+    const expand = (value: string) => parseInt(value.length === 1 ? value + value : value, 16) / 255
+    const step = digits.length <= 4 ? 1 : 2
+    const channels = [0, 1, 2].map(index => expand(digits.slice(index * step, index * step + step)))
+    const alpha = digits.length === 4 ? expand(digits.slice(3, 4))
+      : digits.length === 8 ? expand(digits.slice(6, 8)) : 1
+    return { r: channels[0], g: channels[1], b: channels[2], a: alpha, p3: false }
+  }
+  const p3 = /^color\(\s*display-p3\s+/i.test(color)
+  if (!p3 && !/^color\(\s*srgb\s+/i.test(color)) return undefined
+  const body = color.slice(color.indexOf('(') + 1, -1).replaceAll('/', ' ').trim().split(/\s+/)
+  if (body.length < 4) return undefined
+  const values = body.slice(1, 4).map(Number)
+  const alpha = body[4] === undefined ? 1 : Number(body[4])
+  if (![...values, alpha].every(value => Number.isFinite(value))) return undefined
+  return { r: values[0], g: values[1], b: values[2], a: Math.max(0, Math.min(1, alpha)), p3 }
 }
 
-function swiftColor(hex: string) {
-  const value = Number.parseInt(hex.slice(1), 16)
-  const channel = (shift: number) => num(((value >> shift) & 255) / 255)
-  return `Color(red: ${channel(16)}, green: ${channel(8)}, blue: ${channel(0)})`
+function topSolid(node: DesignNode): { paint: DesignNode['fills'][number]; rgba: SolidRgba } | undefined {
+  const paint = [...node.fills].reverse().find(item =>
+    item.visible && item.opacity > 0 && item.kind === 'solid' && parseSolid(item.color))
+  const rgba = paint && parseSolid(paint.color)
+  return paint && rgba ? { paint, rgba } : undefined
 }
 
-function composeColor(hex: string) {
-  return `Color(0xFF${hex.slice(1).toUpperCase()})`
+function swiftColor(color: SolidRgba, opacity = 1) {
+  const alpha = Math.max(0, Math.min(1, color.a * opacity))
+  const channel = (value: number) => num(value)
+  return color.p3
+    ? `Color(.displayP3, red: ${channel(color.r)}, green: ${channel(color.g)}, blue: ${channel(color.b)}, opacity: ${num(alpha)})`
+    : `Color(red: ${channel(color.r)}, green: ${channel(color.g)}, blue: ${channel(color.b)}, opacity: ${num(alpha)})`
 }
 
-function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap) {
+function composeColor(color: SolidRgba, opacity = 1) {
+  const alpha = Math.max(0, Math.min(1, color.a * opacity))
+  if (color.p3)
+    return `Color(colorSpace = ColorSpaces.DisplayP3, red = ${num(color.r)}, green = ${num(color.g)}, blue = ${num(color.b)}, alpha = ${num(alpha)}f)`
+  const byte = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * 255)
+  const argb = ((byte(alpha) << 24) | (byte(color.r) << 16) | (byte(color.g) << 8) | byte(color.b)) >>> 0
+  return `Color(0x${argb.toString(16).toUpperCase().padStart(8, '0')})`
+}
+
+function paintFill(document: DesignDocument, node: DesignNode, syntax: 'swiftui' | 'compose'): string | undefined {
+  const paint = [...node.fills].reverse().find(item => item.visible && item.opacity > 0)
+  if (!paint) return undefined
+  const color = paint.kind === 'solid' ? parseSolid(paint.color) : undefined
+  if (color) return syntax === 'swiftui' ? swiftColor(color, paint.opacity) : composeColor(color, paint.opacity)
+  if (['linear', 'radial', 'angular', 'diamond'].includes(paint.kind) && paint.stops.length >= 2) {
+    const stops = paint.stops.map(stop => {
+      const rgba = parseSolid(stop.color)
+      if (!rgba) return undefined
+      return syntax === 'swiftui' ? swiftColor(rgba, paint.opacity) : composeColor(rgba, paint.opacity)
+    })
+    if (stops.every((stop): stop is string => !!stop)) {
+      if (syntax === 'compose') return `Brush.${paint.kind === 'radial' ? 'radialGradient' : 'linearGradient'}(${stops.join(', ')})`
+      return `${paint.kind === 'radial' ? 'RadialGradient' : 'LinearGradient'}(colors: [${stops.join(', ')}], startPoint: .leading, endPoint: .trailing)`
+    }
+  }
+  return undefined
+}
+
+function cornerRadii(node: DesignNode, units: { style: number }): [number, number, number, number] {
+  return node.radii.map(radius => Math.max(0, radius * units.style)) as [number, number, number, number]
+}
+
+function swiftShape(node: DesignNode, radii: [number, number, number, number], unit: DevUnit): string {
+  const convert = (px: number) => num(convertDevLength(px, unit))
+  if (node.kind === 'ellipse') return 'Ellipse()'
+  if (radii.every(radius => radius === 0)) return 'Rectangle()'
+  if (radii.every(radius => Math.abs(radius - radii[0]) < 1e-9))
+    return `RoundedRectangle(cornerRadius: ${convert(radii[0])}, style: .continuous)`
+  return `UnevenRoundedRectangle(topLeadingRadius: ${convert(radii[0])}, bottomLeadingRadius: ${convert(radii[3])}, bottomTrailingRadius: ${convert(radii[2])}, topTrailingRadius: ${convert(radii[1])})`
+}
+
+function composeShape(node: DesignNode, radii: [number, number, number, number], unit: DevUnit): string {
+  if (node.kind === 'ellipse') return 'CircleShape'
+  if (radii.every(radius => radius === 0)) return 'RectangleShape'
+  const convert = (px: number) => num(convertDevLength(px, unit))
+  return `RoundedCornerShape(topStart = ${convert(radii[0])}.dp, topEnd = ${convert(radii[1])}.dp, bottomEnd = ${convert(radii[2])}.dp, bottomStart = ${convert(radii[3])}.dp)`
+}
+
+function rotationOf(node: DesignNode) {
+  const degrees = Math.atan2(node.transform[1], node.transform[0]) * 180 / Math.PI
+  return Number.isFinite(degrees) && Math.abs(degrees) > 1e-6 ? Math.round(degrees * 1000) / 1000 : 0
+}
+
+function tokenComments(document: DesignDocument, node: DesignNode, syntax: 'swiftui' | 'compose') {
+  return devTokenRows(document, node).flatMap(row => {
+    const value = syntax === 'swiftui' ? row.ios : row.android
+    return value ? [`// ${layerName(row.name)}: ${layerName(value)}`] : []
+  })
+}
+
+function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0): string[] {
+  const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
+  if (!children.length) return []
+  const flow = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
+  const gap = node.layout && flow ? convertDevLength(node.layout.gap, unit) : 0
+  const lines: string[] = []
+  if (flow) {
+    const stack = node.layout!.mode === 'horizontal' ? 'HStack' : 'VStack'
+    lines.push(`${stack}(alignment: .${node.layout!.align === 'center' ? 'center' : node.layout!.align === 'end' ? 'bottom' : 'top'}, spacing: ${num(gap)}) {`)
+    for (const child of children) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1).split('\n').map(line => '    ' + line))
+    lines.push('}')
+  } else {
+    lines.push('ZStack(alignment: .topLeading) {')
+    for (const child of children) {
+      const nested = swiftSnippet(document, child, unit, parents, depth + 1).split('\n')
+      const last = nested.length - 1
+      const offsetX = num(convertDevLength(child.transform[4], unit))
+      const offsetY = num(convertDevLength(child.transform[5], unit))
+      nested[last] = `${nested[last]}.offset(x: ${offsetX}, y: ${offsetY})`
+      lines.push(...nested.map(line => '    ' + line))
+    }
+    lines.push('}')
+  }
+  return lines
+}
+
+function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0) {
   const lines = [`// ${layerName(node.name)}`]
   const units = document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 }
   const convert = (px: number) => convertDevLength(px, unit)
-  const color = solidColor(node)
-  const radius = (node.radii?.[0] ?? 0) * units.style
+  const box = devBoxModel(node, document, parents)
+  const radii = cornerRadii(node, units)
+  const shape = swiftShape(node, radii, unit)
+  const fill = paintFill(document, node, 'swiftui')
+  const children = swiftChildren(document, node, unit, parents, depth)
+  const container = children.length > 0
   if (node.kind === 'text') {
     const body = sourceLiteral(node.text, 'swiftui')
     lines.push(`Text(verbatim: ${body})`, `    .font(.system(size: ${num(convert(node.fontSize * units.style))}))`)
-  } else if (node.kind === 'ellipse') {
-    lines.push('Ellipse()')
-    if (color) lines.push(`    .fill(${swiftColor(color)})`)
-  } else if (radius > 0) {
-    lines.push(`RoundedRectangle(cornerRadius: ${num(convert(radius))}, style: .continuous)`)
-    if (color) lines.push(`    .fill(${swiftColor(color)})`)
+    const color = topSolid(node)
+    if (color) lines.push(`    .foregroundStyle(${swiftColor(color.rgba, color.paint.opacity)})`)
+    if ((node.textStyle?.weight ?? 400) >= 600) lines.push('    .fontWeight(.bold)')
+    if (node.textRuns?.length && node.textRuns.every(run => run.italic)) lines.push('    .italic()')
+    if (node.textStyle?.letterSpacing) lines.push(`    .tracking(${num(convert(node.textStyle.letterSpacing * units.style))})`)
+    if (node.textStyle?.align === 'center') lines.push('    .multilineTextAlignment(.center)')
+    else if (node.textStyle?.align === 'end') lines.push('    .multilineTextAlignment(.trailing)')
+    if (node.textStyle?.maxLines && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER) lines.push(`    .lineLimit(${node.textStyle.maxLines})`)
+    lines.push(`    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`)
+  } else if (container) {
+    lines.push(...children)
+    lines.push(`    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`)
+    if (fill) lines.push(`    .background(${shape}.fill(${fill}))`)
   } else {
-    lines.push('Rectangle()')
-    if (color) lines.push(`    .fill(${swiftColor(color)})`)
+    lines.push(`    ${shape}`)
+    if (fill) lines.push(`    .fill(${fill})`)
+    lines.push(`    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`)
   }
-  const box = devBoxModel(node, document, parents)
+  const stroke = node.strokes.find(item => item.visible && item.paint.visible && item.width > 0)
+  if (stroke) {
+    const rgba = parseSolid(stroke.paint.color)
+    if (rgba) lines.push(`    .overlay(${shape}.stroke(${swiftColor(rgba, stroke.paint.opacity)}, lineWidth: ${num(convert(maximumStrokeWidth(stroke) * units.style))}))`)
+  }
+  const shadow = node.effects.find(effect => effect.visible && effect.kind === 'shadow')
+  if (shadow) {
+    const rgba = parseSolid(shadow.color)
+    if (rgba) lines.push(`    .shadow(color: ${swiftColor(rgba, shadow.opacity)}, radius: ${num(convert(shadow.radius * units.style))}, x: ${num(convert(shadow.x * units.x))}, y: ${num(convert(shadow.y * units.y))})`)
+  }
+  const blur = node.effects.find(effect => effect.visible && (effect.kind === 'blur' || effect.kind === 'gaussian-blur'))
+  if (blur) lines.push(`    .blur(radius: ${num(convert(blur.radius * units.style))})`)
   if (box.padding.some(value => value > 0)) {
     lines.push(`    .padding(EdgeInsets(top: ${num(convert(box.padding[0]))}, leading: ${num(convert(box.padding[3]))}, bottom: ${num(convert(box.padding[2]))}, trailing: ${num(convert(box.padding[1]))}))`)
   }
-  lines.push(`    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`)
   if (node.opacity < 1) lines.push(`    .opacity(${num(node.opacity)})`)
-  const token = devTokenRows(document, node).find(row => row.ios)
-  if (token?.ios) lines.push(`    // ${layerName(token.ios)}`)
+  const rotation = rotationOf(node)
+  if (rotation) lines.push(`    .rotationEffect(.degrees(${num(rotation)}))`)
+  lines.push(...tokenComments(document, node, 'swiftui'))
   return lines.join('\n')
 }
 
-function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap) {
+function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0): string[] {
+  const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
+  if (!children.length) return []
+  const flow = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
+  const gap = node.layout && flow ? convertDevLength(node.layout.gap, unit) : 0
+  const lines: string[] = []
+  if (flow) {
+    const stack = node.layout!.mode === 'horizontal' ? 'Row' : 'Column'
+    lines.push(`${stack}(horizontalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
+    for (const child of children) {
+      const nested = composeSnippet(document, child, unit, parents, depth + 1).split('\n')
+      lines.push(...nested.map(line => '    ' + line))
+    }
+    lines.push('}')
+  } else {
+    lines.push('Box {')
+    for (const child of children) {
+      const nested = composeSnippet(document, child, unit, parents, depth + 1).split('\n')
+      const last = nested.length - 1
+      nested[last] = `${nested[last]}\n        .offset(x = ${num(convertDevLength(child.transform[4], unit))}.dp, y = ${num(convertDevLength(child.transform[5], unit))}.dp)`
+      lines.push(...nested.map(line => '    ' + line))
+    }
+    lines.push('}')
+  }
+  return lines
+}
+
+function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0) {
   const units = document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 }
   const convert = (px: number) => convertDevLength(px, unit)
   const box = devBoxModel(node, document, parents)
-  const color = solidColor(node)
-  const radius = (node.radii?.[0] ?? 0) * units.style
+  const shape = composeShape(node, cornerRadii(node, units), unit)
+  const fill = paintFill(document, node, 'compose')
+  const children = composeChildren(document, node, unit, parents, depth)
+  const container = children.length > 0
   const padding = box.padding.some(value => value > 0)
-    ? `\n        .padding(start = ${num(convert(box.padding[3]))}.dp, top = ${num(convert(box.padding[0]))}.dp, end = ${num(convert(box.padding[1]))}.dp, bottom = ${num(convert(box.padding[2]))}.dp)`
+    ? `\n    .padding(start = ${num(convert(box.padding[3]))}.dp, top = ${num(convert(box.padding[0]))}.dp, end = ${num(convert(box.padding[1]))}.dp, bottom = ${num(convert(box.padding[2]))}.dp)`
     : ''
-  const token = devTokenRows(document, node).find(row => row.android)
-  const note = token?.android ? `\n// ${layerName(token.android)}` : ''
+  const modifiers: string[] = [`size(${num(convert(box.width))}.dp, ${num(convert(box.height))}.dp)`]
+  if (fill) {
+    const background = fill.startsWith('Brush.') ? `background(${fill}, ${shape})` : `background(${fill}${shape === 'RectangleShape' ? '' : `, ${shape}`})`
+    modifiers.push(background)
+  }
+  const stroke = node.strokes.find(item => item.visible && item.paint.visible && item.width > 0)
+  const strokeRgba = stroke && parseSolid(stroke.paint.color)
+  if (stroke && strokeRgba)
+    modifiers.push(`border(${num(convert(maximumStrokeWidth(stroke) * units.style))}.dp, ${composeColor(strokeRgba, stroke.paint.opacity)}, ${shape})`)
+  const shadow = node.effects.find(effect => effect.visible && effect.kind === 'shadow')
+  if (shadow && parseSolid(shadow.color))
+    modifiers.push(`shadow(elevation = ${num(convert(shadow.radius * units.style))}.dp, shape = ${shape})`)
+  const blur = node.effects.find(effect => effect.visible && (effect.kind === 'blur' || effect.kind === 'gaussian-blur'))
+  if (blur) modifiers.push(`blur(${num(convert(blur.radius * units.style))}.dp)`)
+  if (node.opacity < 1) modifiers.push(`alpha(${num(node.opacity)}f)`)
+  const rotation = rotationOf(node)
+  if (rotation) modifiers.push(`rotate(${num(rotation)}f)`)
+  const note = tokenComments(document, node, 'compose').map(line => `\n${line}`).join('')
   if (node.kind === 'text') {
     const body = sourceLiteral(node.text, 'compose')
-    return `// ${layerName(node.name)}${note}\nText(\n    text = ${body},\n    fontSize = ${num(convert(node.fontSize * units.style))}.sp,\n    modifier = Modifier.size(${num(convert(box.width))}.dp, ${num(convert(box.height))}.dp)${padding}\n)`
+    const color = topSolid(node)
+    const style = [
+      node.textStyle?.weight ? `fontWeight = FontWeight(${node.textStyle.weight})` : '',
+      node.textRuns?.length && node.textRuns.every(run => run.italic) ? 'fontStyle = FontStyle.Italic' : '',
+      node.textStyle?.letterSpacing ? `letterSpacing = ${num(convert(node.textStyle.letterSpacing * units.style))}.sp` : '',
+      node.textStyle?.align === 'center' ? 'textAlign = TextAlign.Center' : node.textStyle?.align === 'end' ? 'textAlign = TextAlign.End' : '',
+      node.textStyle?.maxLines && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER ? `maxLines = ${node.textStyle.maxLines}` : '',
+      color ? `color = ${composeColor(color.rgba, color.paint.opacity)}` : '',
+    ].filter(Boolean)
+    return `// ${layerName(node.name)}${note}\nText(\n    text = ${body},\n    fontSize = ${num(convert(node.fontSize * units.style))}.sp${style.length ? `,\n    ${style.join(',\n    ')}` : ''},\n    modifier = Modifier\n        .${modifiers.join('\n        .')}${padding}\n)`
   }
-  const background = color
-    ? `\n        .background(${composeColor(color)}${radius > 0 ? `, RoundedCornerShape(${num(convert(radius))}.dp)` : ''})`
-    : ''
-  return `// ${layerName(node.name)}${note}\nBox(\n    modifier = Modifier\n        .size(${num(convert(box.width))}.dp, ${num(convert(box.height))}.dp)${background}${padding}\n)`
+  const modifier = `modifier = Modifier\n        .${modifiers.join('\n        .')}${padding}`
+  return container
+    ? `// ${layerName(node.name)}${note}\nBox(\n    ${modifier}\n) {\n${children.join('\n')}\n}`
+    : `// ${layerName(node.name)}${note}\nBox(\n    ${modifier}\n)`
 }
 
 function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: number, scaleStyle: number): DesignNode {

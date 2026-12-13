@@ -207,6 +207,7 @@ struct Writer {
     gradient_counter: usize,
     clip_counter: usize,
     element_counter: usize,
+    markers_written: bool,
 }
 
 impl Writer {
@@ -313,11 +314,52 @@ impl Writer {
         }
     }
 
+    fn marker_id(marker: crate::stroke::Marker) -> Option<&'static str> {
+        use crate::stroke::Marker;
+        Some(match marker {
+            Marker::None => return None,
+            Marker::Arrow => "fx-marker-arrow",
+            Marker::Triangle => "fx-marker-triangle",
+            Marker::Circle => "fx-marker-circle",
+            Marker::Diamond => "fx-marker-diamond",
+            Marker::Square => "fx-marker-square",
+            Marker::Bar => "fx-marker-bar",
+        })
+    }
+
+    fn ensure_markers(&mut self) {
+        if self.markers_written {
+            return;
+        }
+        self.markers_written = true;
+        // markerUnits maps one viewBox unit to one stroke width, matching the
+        // kernel's width-derived marker geometry. `auto-start-reverse` turns
+        // the end marker around at the start endpoint.
+        let common = "viewBox=\"-3 -2 3 4\" markerWidth=\"3\" markerHeight=\"4\" refX=\"0\" refY=\"0\" orient=\"auto-start-reverse\" markerUnits=\"strokeWidth\"";
+        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-arrow\" {common}><path d=\"M -3 -1 L 0 0 L -3 1\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"1\"/></marker>");
+        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-triangle\" {common}><path d=\"M 0 0 L -3 1.732 L -3 -1.732 Z\" fill=\"context-stroke\"/></marker>");
+        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-circle\" {common}><circle cx=\"0\" cy=\"0\" r=\"1.5\" fill=\"context-stroke\"/></marker>");
+        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-diamond\" {common}><path d=\"M 0 1.5 L -1.5 0 L 0 -1.5 L 1.5 0 Z\" fill=\"context-stroke\"/></marker>");
+        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-square\" {common}><rect x=\"-1.5\" y=\"-1.5\" width=\"3\" height=\"3\" fill=\"context-stroke\"/></marker>");
+        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-bar\" {common}><path d=\"M 0 -1.5 L 0 1.5\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"1\"/></marker>");
+    }
+
     fn stroke_attrs(&mut self, out: &mut String, stroke: &Stroke) -> Result<(), String> {
         if let Some((color, opacity)) = self.paint_fill(&stroke.paint)? {
             let _ = write!(out, " stroke=\"{color}\"");
             if opacity < 1. {
                 let _ = write!(out, " stroke-opacity=\"{}\"", g6(opacity));
+            }
+        }
+        let start = Self::marker_id(stroke.start_marker);
+        let end = Self::marker_id(stroke.end_marker);
+        if start.is_some() || end.is_some() {
+            self.ensure_markers();
+            if let Some(id) = start {
+                let _ = write!(out, " marker-start=\"url(#{id})\"");
+            }
+            if let Some(id) = end {
+                let _ = write!(out, " marker-end=\"url(#{id})\"");
             }
         }
         let _ = write!(out, " stroke-width=\"{}\"", g6(stroke.width));
@@ -660,6 +702,7 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
         gradient_counter: 0,
         clip_counter: 0,
         element_counter: 0,
+        markers_written: false,
     };
     for id in &page.children {
         writer.write_node(doc, id)?;

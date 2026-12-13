@@ -219,7 +219,9 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
   const command: EditorCommand = action === 'toggle-lock' ? (lockedSelectionIds(editor).length ? 'unlock-selection' : 'lock-selection') :
     action === 'toggle-visibility' ? (editor.state.selection.some(id => !editor.state.doc.nodes[id]?.visible) ? 'show-selection' : 'hide-selection') : action
   await dispatchEditorCommand(editor, command, {
-    zoomAnchor: editor.pointerScreen || undefined,
+    // +/− zoom at the pointer. Fit, 100% and selection zoom must be free to
+    // centre the target instead of inheriting a stale pointer anchor.
+    zoomAnchor: command === 'zoom-in' || command === 'zoom-out' ? editor.pointerScreen || undefined : undefined,
     shortcutProfile: layout.profile,
     preserveFrameContents: binding.preserveFrameContents,
   })

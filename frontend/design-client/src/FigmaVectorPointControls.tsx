@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import type { Editor } from './engine'
 import type { CurveMode, DesignNode, Network } from './model'
 import { applyEditableNetwork, editablePointNetwork } from './editable-network'
+import { pointNetworkPatch } from './vector-point-corners'
 import { editablePointCorner, setEditablePointCorner } from './vector-point-corners'
 import { changeCurveModes, explicitCurveMode } from './pen-geometry'
 import { UnitNumberField } from './UnitNumberField'
@@ -42,7 +43,13 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
     if (!enabled || editor.state.doc.nodes[node.id] !== node || editor.sessionGeneration !== session ||
         editor.state.tool !== 'vector' || editor.topSelection()[0] !== node.id) return
     const next = applyEdit(structuredClone(network!))
-    if (next) editor.update([node.id], draft => applyEditableNetwork(draft, next), label)
+    // Keep existing per-point corner radii when the anchor mode changes.
+    // applyEditableNetwork deletes vectorGeometry, taking every radius with it.
+    if (next) editor.update([node.id], draft => {
+      const patch = pointNetworkPatch(draft, next)
+      if (patch.kind === 'vector' && patch.vectorGeometry === undefined && patch.network) applyEditableNetwork(draft, next)
+      else Object.assign(draft, patch)
+    }, label)
   }
   return <section className="vector-point-controls" data-testid="vector-point-controls" data-property-section="vector-anchors">
     <h3>{en ? 'Vector anchors' : '矢量锚点'}</h3>

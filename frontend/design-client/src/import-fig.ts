@@ -904,8 +904,10 @@ function figStrokeCap(cap: unknown, warnings: { add(message: string): unknown })
     case 'SQUARE':
       return { cap: 'square' }
     case 'ARROW_LINES':
-    case 'ARROW_EQUILATERAL':
       return { cap: 'butt', endMarker: 'arrow' }
+    // Figma's equilateral arrow is the filled triangle, not the open chevron.
+    case 'ARROW_EQUILATERAL':
+      return { cap: 'butt', endMarker: 'triangle' }
     case 'TRIANGLE_FILLED':
       return { cap: 'butt', endMarker: 'triangle' }
     case 'DIAMOND_FILLED':
@@ -1829,6 +1831,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       figNote(receipts, n.id, `blendMode=${String(r.blendMode)}`)
       warnings.add(`FIG 混合模式 ${String(r.blendMode)} 暂不支持，已按正常模式导入`)
     }
+    if ((kind === 'frame' || kind === 'section') &&
+        (r.devStatus === 'READY' || r.devStatus === 'COMPLETED')) {
+      n.devStatus = r.devStatus === 'COMPLETED' ? 'completed' : 'ready'
+      if (doc.schemaVersion < 37) doc.schemaVersion = 37 as typeof doc.schemaVersion
+    }
     n.mask = !!r.mask
     if (n.mask && r.maskType !== undefined && !['ALPHA', 'LUMINANCE', 'OUTLINE'].includes(r.maskType))
       throw new Error(`FIG 蒙版 ${r.maskType} 暂不支持；原文件未修改`)
@@ -1841,6 +1848,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
           : r.maskIsOutline === true
             ? 'outline'
             : 'alpha'
+    if (r.maskChain === 'BREAK' || r.maskChain === 'break') n.maskChain = 'break'
     n.clip = kind === 'frame' && (typeof r.frameMaskDisabled === 'boolean' ? !r.frameMaskDisabled : r.clipsContent !== false)
     if ((kind === 'frame' || kind === 'section') && r.guides !== undefined) {
       const guides = figGuides(r, n.id)

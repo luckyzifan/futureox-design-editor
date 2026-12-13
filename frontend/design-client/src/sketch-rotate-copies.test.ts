@@ -31,11 +31,12 @@ test('three copies rotate around the selection center and commit as one undo ste
   const result = applySketchRotateCopies(editor, target, 3)
   expect(result?.status).toBe('committed')
   expect(editor.state.doc.pages[0].children).toHaveLength(4)
-  expect(editor.state.selection).toHaveLength(3)
-  expect(editor.state.selection).not.toContain(source.id)
+  // The original stays selected with its copies, as Sketch does.
+  expect(editor.state.selection).toHaveLength(4)
+  expect(editor.state.selection).toContain(source.id)
   const sourceWorld = worldMatrix(editor.state.doc, source.id)
-  editor.state.selection.forEach((id, index) => {
-    expect(id).not.toBe(source.id)
+  const copies = editor.state.selection.filter(id => id !== source.id)
+  copies.forEach((id, index) => {
     const expected = multiply(around({ x: 200, y: 100 }, rotate(90 * (index + 1))), sourceWorld)
     const actual = worldMatrix(editor.state.doc, id)
     actual.forEach((value, at) => expect(value).toBeCloseTo(expected[at], 8))
@@ -55,8 +56,9 @@ test('multiple roots rotate together around their union center', () => {
   const target = rotateCopiesTarget(editor)!
   expect(target.center).toEqual({ x: 200, y: 100 })
   applySketchRotateCopies(editor, target, 1)
-  expect(editor.state.selection).toHaveLength(2)
-  const [copyLeft, copyRight] = editor.state.selection.map(id => worldMatrix(editor.state.doc, id))
+  expect(editor.state.selection).toHaveLength(4)
+  const copyIds = editor.state.selection.filter(id => id !== left.id && id !== right.id)
+  const [copyLeft, copyRight] = copyIds.map(id => worldMatrix(editor.state.doc, id))
   expect(copyLeft[4]).toBeCloseTo(400, 8)
   expect(copyLeft[5]).toBeCloseTo(150, 8)
   expect(copyRight[4]).toBeCloseTo(100, 8)

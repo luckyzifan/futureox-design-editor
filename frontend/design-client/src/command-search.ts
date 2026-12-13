@@ -55,7 +55,6 @@ import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntri
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
-import { addSpatialEffect } from './SpatialEffectsPanel'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
@@ -886,6 +885,10 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     return undefined
   }
+  if ((command as string) === 'toggle-outlines' && (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
+    return phrase(locale, 'Sketch 模式没有轮廓视图', 'Outline view is not available in Sketch mode')
+  if (['toggle-rotation-origin', 'style-add-tint', 'sketch-remove-unused-styles', 'convert-groups-to-frames'].includes(command) && !nodes.length)
+    return none
   if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout'
     || command === 'cut' || command === 'delete' || command === 'duplicate' || command === 'paste-to-replace' || command === 'paste-properties'
     || command === 'bring-to-front' || command === 'bring-forward' || command === 'send-backward' || command === 'send-to-back'
@@ -1100,7 +1103,15 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
       action: { kind: 'image-ai', action },
     })
   }
-  return entries
+  // The Sketch menu and the shared catalog can expose the same visible row
+  // (for example Underline on ⌘U). Keep the first presentation only.
+  const seenRows = new Set<string>()
+  return entries.filter(entry => {
+    const key = `${entry.label}\u0000${entry.combo ?? entry.shortcut ?? ''}`
+    if (seenRows.has(key)) return false
+    seenRows.add(key)
+    return true
+  })
 }
 
 export function quickInsertEntries(editor: Editor, locale: InterfaceLocale): CommandSearchEntry[] {
@@ -1125,6 +1136,20 @@ export function quickInsertEntries(editor: Editor, locale: InterfaceLocale): Com
   })
 }
 
+function isSubsequence(needle: string, haystack: string): boolean {
+  if (!needle) return false
+  let at = 0
+  for (const char of haystack) {
+    if (char === needle[at]) at++
+    if (at === needle.length) return true
+  }
+  return false
+}
+
+function initials(text: string): string {
+  return text.split(/\s+/).filter(Boolean).map(word => word[0]).join('')
+}
+
 export function filterCommandSearch(entries: readonly CommandSearchEntry[], query: string): CommandSearchEntry[] {
   const normalized = fold(query)
   if (!normalized) {
@@ -1145,11 +1170,15 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
     const compactHit = !!compact && (label.replace(/ /g, '').includes(compact) ||
       aliases.some(alias => alias.replace(/ /g, '').includes(compact)))
     const tokenHit = tokens.every(token => label.includes(token) || aliases.some(alias => alias.includes(token)))
-    if (!shortcutHit && !tokenHit && !compactHit) continue
+    const fuzzyHit = !!compact && [entry.label, ...entry.aliases].some(candidate => {
+      const folded = fold(candidate)
+      return isSubsequence(compact, folded.replace(/ /g, '')) || isSubsequence(compact, fold(initials(candidate)))
+    })
+    if (!shortcutHit && !tokenHit && !compactHit && !fuzzyHit) continue
     const exactHit = shortcutHit || label === normalized || aliases.includes(normalized)
     const rank = exactHit ? -1 : label.startsWith(normalized) ? 0 : label.includes(normalized) ? 1
       : aliases.some(alias => alias.startsWith(normalized)) ? 2 : compactHit ? 3 : 4
-    ranked.push({ entry, rank })
+    ranked.push({ entry, rank: fuzzyHit && !compactHit && !exactHit ? Math.max(rank, 5) : rank })
   }
   ranked.sort((a, b) => a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)
   return ranked.map(item => item.entry)
@@ -1192,7 +1221,18 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         if (draft.schemaVersion < 38) draft.schemaVersion = 38
       }, '清除效果')
     } else if (kind === 'pose' || kind === 'perspective') {
-      for (const id of ids) addSpatialEffect(editor, id, kind)
+      // One change for the whole selection: N layers must undo in one step.
+      editor.updateProperties(ids, (node, draft) => {
+        if (node.spatial?.[kind]) return
+        if (draft.schemaVersion < 24) draft.schemaVersion = 24
+        const spatial = node.spatial ??= {}
+        if (kind === 'pose') spatial.pose ??= {
+          rotateX: 0, rotateY: 0, rotateZ: 0, depth: 0, origin: [0.5, 0.5], visible: true, backfaceVisible: true,
+        }
+        else spatial.perspective ??= {
+          distance: Math.max(1, Math.min(1e7, Math.round(Math.max(node.width, node.height) * 1.8))), visible: true,
+        }
+      }, kind === 'pose' ? '添加 3D 变换' : '添加透视')
     } else if (kind === 'fade') {
       editor.updateProperties(ids, (node, draft) => {
         if (!canUseSketchFade(node) || node.sketchFade) return

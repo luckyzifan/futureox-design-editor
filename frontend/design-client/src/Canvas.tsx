@@ -240,8 +240,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const devMode = useFigmaDevMode()
   const devInspect = devMode && uiMode === 'figma'
   useEffect(() => {
-    if (uiMode !== 'sketch' && editor.state.alignmentReference) editor.set({ alignmentReference: undefined })
-  }, [editor, uiMode])
+    if (editor.state.alignmentReference && editor.state.selection.length < 2)
+      editor.set({ alignmentReference: undefined })
+  }, [editor, editor.state.selection.length])
   const outlineAvailable = !nativeSource && !openingSource
   const outlines = uiMode === 'figma' && outlineAvailable && !!state.outlines
   const documentNodeCount = useMemo(() => Object.keys(state.doc.nodes).length, [state.doc.nodes])
@@ -1667,14 +1668,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const getDisplayedScene = () => displayedScene ?? (displayedSnapshot
     ? snapshots.displayedScene(displayedSnapshot.document, displayedSnapshot.pageId) : null)
   const getDisplayedIndex = () => eagerDisplayedIndex ?? getDisplayedScene()?.index ?? null
-  const hitOutline = (point: Point, eligible?: (node: DesignNode) => boolean) =>
+  const hitOutline = (point: Point, eligible?: (node: DesignNode) => boolean, includeLocked = false) =>
     outlineScene && outlineHits(outlineScene, point, displayViewRef.current.zoom)
-      .find(entry => !entry.locked && (!eligible || eligible(outlineScene.document.nodes[entry.id])))?.id
-  const displayedHit = (point: Point, deep = false, eligible?: (node:DesignNode)=>boolean) => {
-    const outlined = hitOutline(point, eligible)
+      .find(entry => (includeLocked || !entry.locked) && (!eligible || eligible(outlineScene.document.nodes[entry.id])))?.id
+  const displayedHit = (point: Point, deep = false, eligible?: (node:DesignNode)=>boolean, includeLocked = false) => {
+    const outlined = hitOutline(point, eligible, includeLocked)
     if (outlined || !displayedSnapshot) return outlined || null
     const index = getDisplayedIndex()
-    return index ? editor.hit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot, eligible) : null
+    return index ? editor.hit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot, eligible, 'paint-order', includeLocked) : null
   }
   // A viewport-filling Sketch section behaves as the page itself. Measure
   // the viewport corners against the presented layer, including nested poses.
@@ -1851,7 +1852,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     node: blurWarmNode, bounds: [selectionBox.x, selectionBox.y, selectionBox.width, selectionBox.height] as [number, number, number, number],
   } : undefined, [blurWarmNode,selectionBox.x,selectionBox.y,selectionBox.width,selectionBox.height])
   const pointerHover = (measureKeys.alt || devInspect) && !spaceHeld && !drag.current && state.tool === 'select' && selected.length
-    ? (measureKeys.alt && cursor ? displayedHoverHit(cursor, measureKeys.deep || devInspect) : state.hoverSource === 'canvas' ? state.hover : null)
+    ? (measureKeys.alt && cursor
+      ? displayedHit(cursor, measureKeys.deep || devInspect, undefined, true)
+      : state.hoverSource === 'canvas' ? state.hover : null)
     : null
   const vectorId = state.tool === 'vector' && state.selection.length === 1 ? state.selection[0] : null
   const vectorNetwork = vectorId ? state.doc.nodes[vectorId]?.network : undefined
@@ -1859,6 +1862,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const vectorTo = vectorNetwork?.vertices.find(vertex => vertex.id === vectorAnchorHover)
   const guidePair = !!(guideChrome.selected && guideChrome.hover && (guideChrome.selected.owner !== guideChrome.hover.owner || guideChrome.selected.id !== guideChrome.hover.id))
   const liveHover = pointerHover && !state.selection.includes(pointerHover) ? pointerHover : null
+  const measurementParent = (() => {
+    if (!measureKeys.alt || state.selection.length !== 1) return undefined
+    const parents = editor.parentMap(state.doc)
+    for (let at = parents.get(state.selection[0]); at && state.doc.nodes[at]; at = parents.get(at)) {
+      const node = state.doc.nodes[at]
+      if (node.kind === 'frame') return node
+    }
+    return undefined
+  })()
   if (!measureKeys.alt) altTargetRef.current = null
   else if (liveHover) altTargetRef.current = liveHover
   else if (!pointerHover && altTargetRef.current) {
@@ -1867,7 +1879,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!cursor || !lastTarget || !contains(unionBounds([selectionBox, lastTarget.bounds]), cursor))
       altTargetRef.current = null
   }
-  const measureHover = measureKeys.alt ? liveHover ?? altTargetRef.current : pointerHover
+  const measureHover = measureKeys.alt
+    ? liveHover ?? altTargetRef.current ?? (measurementParent?.kind === 'frame' ? measurementParent.id : null)
+    : pointerHover
   const interaction = spacingInteraction({
     tool: state.tool, alt: measureKeys.alt, inspect: devInspect, dragging: !!drag.current, space: spaceHeld,
     selection: state.selection, hover: measureHover, pick: keyboardMark?.pick ?? null,
@@ -1892,13 +1906,34 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const measurementText = uiMode === 'sketch' && measureKeys.text && measurementEntry
     ? measurementDocument?.nodes[measurementEntry.id] : undefined
   const measurementFonts = measurementDocument?.fonts
+  const selectionMeasurementBounds = useMemo(() => {
+    if (!(uiMode === 'sketch' && measureKeys.text && state.selection.length === 1)) return selectionBox
+    const node = state.doc.nodes[state.selection[0]]
+    if (!node || node.kind !== 'text' || !geometryReady) return selectionBox
+    const metrics = kernelTextVerticalMeasurement(node, state.doc.fonts)
+    return metrics ? textMeasurementBounds(selectionBox, node.width, worldMatrix(state.doc, node.id), metrics) : selectionBox
+  }, [uiMode, measureKeys.text, state.selection, state.doc, selectionBox, geometryReady])
   const measurementEpoch = pickingGeometryEpoch()
   const measurementBounds = useMemo(() => {
     if (!measurementEntry) return null
-    if (measurementText?.kind !== 'text' || !geometryReady) return measurementEntry.bounds
+    // Redlines use the visible clipped silhouette, not the overflowing box a
+    // child would have outside its clipping frame.
+    let box = measurementEntry.bounds
+    for (const ancestor of measurementEntry.ancestors) {
+      const clip = measurementDocument?.nodes[ancestor]
+      if (!clip?.clip) continue
+      const entryClip = getDisplayedScene()?.entry(ancestor)?.bounds
+      if (!entryClip) continue
+      const x = Math.max(box.x, entryClip.x), y = Math.max(box.y, entryClip.y)
+      const right = Math.min(box.x + box.width, entryClip.x + entryClip.width)
+      const bottom = Math.min(box.y + box.height, entryClip.y + entryClip.height)
+      if (right <= x || bottom <= y) return null
+      box = { x, y, width: right - x, height: bottom - y }
+    }
+    if (measurementText?.kind !== 'text' || !geometryReady) return box
     const metrics = kernelTextVerticalMeasurement(measurementText, measurementFonts)
-    return metrics ? textMeasurementBounds(measurementEntry.bounds, measurementText.width, measurementEntry.matrix, metrics) : measurementEntry.bounds
-  }, [measurementEntry, measurementText, measurementFonts, measurementEpoch, geometryReady])
+    return metrics ? textMeasurementBounds(box, measurementText.width, measurementEntry.matrix, metrics) : box
+  }, [measurementEntry, measurementText, measurementFonts, measurementDocument, measurementEpoch, geometryReady])
   const transformHandles = useMemo(() => selectionHandles(selectionCorners, zoom), [selectionCorners, zoom])
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
@@ -2031,11 +2066,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const overlay = useMemo(() => canvasOverlayCommands({
     document:interactionDocument,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
-    selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
+    selectionCorners:spatialOutline ?? selectionCorners,selectionBox,measurementSelectionBounds:selectionMeasurementBounds,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
     directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -2801,11 +2836,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!hasSelection && ((mode !== 'figma' && mode !== 'sketch') || editor.state.tool !== 'select' ||
             drag.current || editor.state.busy)) return
         if (penRef.current) { e.preventDefault(); finishPen(); return }
-        if (mode === 'sketch' && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
+        if (editor.state.tool === 'vector' && editor.state.selection.length === 1) {
           e.preventDefault()
           if (drag.current || editor.interactionActive || editor.state.busy) return
           const layer = editor.state.doc.nodes[editor.state.selection[0]]
-          const points = layer && editablePointNetwork(layer, true).vertices
+          const points = layer && editablePointNetwork(layer, mode === 'sketch').vertices
           if (!points?.length) return
           const index = points.findIndex(v => v.id === editor.state.editingVertex)
           const step = e.shiftKey ? -1 : 1
@@ -3669,7 +3704,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         resolvedCommittedComparison: editor.state.selection.length === intent.selection.length && editor.state.selection.every((id,i) => id === intent.selection[i]) ? 1 : 2,
       })
       clickSelection = intent.clickSelection
-      if (uiMode === 'sketch' && s.tool === 'select' && ids.length > 1 &&
+      if (s.tool === 'select' && ids.length > 1 &&
           clickSelection?.length === 1 && clickSelection[0] === hit && ids.includes(clickSelection[0]) &&
           !selectionFeedback.readOnly && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey)
         alignmentReferenceClick = clickSelection[0]
@@ -5132,7 +5167,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
       }
       const source = editor.state.doc
-      const wrapEnclosed = uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'section') && !d.creationClick && !space.current
+      // Figma's Section tool also wraps every layer enclosed by the drawn box.
+      const wrapEnclosed = (d.creationTool === 'section' || (uiMode === 'sketch' && d.creationTool === 'frame')) &&
+        !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
         if (d.creationTool === 'text' && d.creationClick) {
           n.sizing = { ...defaultSizing(), ...n.sizing, width: 'hug', height: 'hug' }
@@ -5235,7 +5272,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     } else if (d.kind === 'move' && !d.moved) {
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
-      if (uiMode === 'sketch' && d.alignmentReferenceClick) editor.set({ alignmentReference: d.alignmentReferenceClick })
+      if (d.alignmentReferenceClick) editor.set({
+        alignmentReference: editor.state.alignmentReference === d.alignmentReferenceClick
+          ? undefined : d.alignmentReferenceClick,
+      })
       else if (d.clickSelection !== null && d.clickSelection !== undefined) editor.select(d.clickSelection)
     } else if (d.kind === 'crop') {
       const target = d.node

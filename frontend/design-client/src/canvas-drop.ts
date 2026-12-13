@@ -77,7 +77,11 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
   const gesture = index?.document === doc.id && index.page === page ? index : undefined
   const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
-  const sketchRoots = interfacePreference.getSnapshot().uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  const sketchRoots = uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
+  // Figma Sections sit on the page or inside another Section; they never
+  // become children of a frame.
+  const figmaSections = uiMode === 'figma' && roots.some(id => doc.nodes[id]?.kind === 'section')
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
     if (pruneClippedRoots) {
@@ -93,6 +97,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     }
     const n=doc.nodes[entry.id]
     if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
+    if (figmaSections && n.kind !== 'section') continue
     if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
     const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)
     if (!geometry) continue

@@ -221,7 +221,7 @@ test('a real styled FIG vector keeps both windings, all fills, and its stroke', 
 
 test.each([
   [undefined, 'butt', 'none'], ['NONE', 'butt', 'none'], ['ROUND', 'round', 'none'],
-  ['SQUARE', 'square', 'none'], ['ARROW_LINES', 'butt', 'arrow'], ['ARROW_EQUILATERAL', 'butt', 'arrow'],
+  ['SQUARE', 'square', 'none'], ['ARROW_LINES', 'butt', 'arrow'], ['ARROW_EQUILATERAL', 'butt', 'triangle'],
   ['TRIANGLE_FILLED', 'butt', 'triangle'], ['DIAMOND_FILLED', 'butt', 'diamond'], ['CIRCLE_FILLED', 'butt', 'circle'],
   ['WASHI_TAPE_1', 'butt', 'none'],
 ] as const)('Kiwi stroke cap %s survives import and reopen', (source, cap, marker) => {
@@ -1276,6 +1276,8 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // The native archive preserves six right-aligned layers, emits explicit
   // line-height ratios in RAW units, and writes the inverted FIG transform
   // for 117.sketch's radial gradient (#2645). Pin the full canvas as well as those fields.
+  // The mask chain's `Ignore underlying mask` flag now rides the standard
+  // `maskChain: BREAK` field instead of being stripped.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
     .toBe('b45c411ec6def04786fb160936dadac9ee3bedea773a99ece0c70f1b6035d622')
   const message = decodeFig(bytes).data

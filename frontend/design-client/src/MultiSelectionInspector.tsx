@@ -1,6 +1,12 @@
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { lockedInHierarchy } from './geometry'
 import { FontManagementPanel } from './FontManagementPanel'
+import { FigmaFontPicker, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
+import { applySelectionFont } from './font-management'
+import { unmatchedSourceFontRequests } from './font-matching'
+import { resolveListedFace } from './font-catalog'
+import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
+import { ImportOwner, importStep } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
 import {smartSelection,smartSpacing} from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
@@ -48,6 +54,60 @@ import { dispatchEditorCommand } from './editor-commands'
 import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
+
+/** Figma keeps one shared font family field and missing-font notice when every
+ * selected text layer still points at the same face. Applying from the picker
+ * commits once for the whole selection, so one undo restores all layers. */
+function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+  const { tr } = usePropertyText()
+  const { doc } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const [imports] = useState(() => new ImportOwner())
+  useEffect(() => { imports.activate(); return () => imports.dispose() }, [imports])
+  const ids = nodes.map(node => node.id)
+  const fontIds = new Set(nodes.map(node => node.textStyle?.fontId ?? 'default'))
+  const fontId = fontIds.size === 1 ? [...fontIds][0] : undefined
+  const weights = new Set(nodes.map(node => node.textStyle?.weight ?? 400))
+  const italicSet = new Set(nodes.map(node => node.textRuns?.length
+    ? node.textRuns.every(run => !!run.italic) : false))
+  const requests = nodes.flatMap(node => unmatchedSourceFontRequests(doc, node))
+  const localFonts = useHostLocalFonts(requests.some(request => !request.digest))
+  const missing = [...new Set(requests
+    .filter(request => request.digest || !resolveListedFace(request.name, localFonts))
+    .map(request => request.name))]
+  if (fontId === undefined) return <p className="figma-type-mixed">{tr('混合字体')}</p>
+  const apply = (selection: ResolvedFontSelection) => {
+    const result = applySelectionFont(editor, ids, selection.fontId,
+      { weight: selection.weight, italic: selection.italic }, selection.resource)
+    if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
+  }
+  const importFiles = async (selectedFiles: FileList | File[]) => {
+    const list = Array.from(selectedFiles)
+    if (!list.length || !commitPendingEdits(editor)) return
+    const request = imports.begin(editor)
+    try {
+      const faces = await parseImportedFontFiles(list, request, 'zh-CN')
+      if (!faces.length) return
+      request.assertCurrent()
+      const batch = installAndApplyImportedFonts(editor, ids, faces, {
+        preferredWeight: weights.size === 1 ? [...weights][0] : 400,
+      })
+      if (batch.editResult && (batch.editResult.status === 'blocked' || batch.editResult.status === 'rejected')) {
+        editor.notify(batch.editResult.message)
+      }
+    } catch (error) {
+      if (request.isCurrent()) editor.notify(String(error))
+    } finally { request.finish() }
+  }
+  return <>
+    <FigmaFontPicker editor={editor} docFonts={doc.fonts} activeFontId={fontId}
+      activeWeight={weights.size === 1 ? [...weights][0] : 400}
+      activeItalic={italicSet.size === 1 ? [...italicSet][0] : false}
+      onSelectResolved={apply} onImportFiles={importFiles} />
+    {missing.length > 0 && <p role="status" aria-label={tr('原字体匹配状态')}>
+      {tr('原字体未匹配：')}{missing.join('、')}{tr('。当前使用回退字体，可选择本机字体或导入字体替换。')}
+    </p>}
+  </>
+}
 
 export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
@@ -453,6 +513,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}</h3>
+        <SharedTextFontControl editor={editor} nodes={textNodes} />
         <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
           value={commonValue(textNodes.map(n => n.fontSize * readUnits(n.id).style))}
           onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>

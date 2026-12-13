@@ -45,7 +45,7 @@ test('frame order, page ownership and prototype noodles follow the canvas', () =
   expect(scene(doc, doc.pages[0].id).some(entry => entry.id === other.id)).toBe(false)
 })
 
-test('zoom-to follows a prototype target onto another page, and page or frame jumps stop at the ends', () => {
+test('zoom-to follows a prototype target onto another page, page jumps stop at the ends and frame jumps wrap', () => {
   const { doc, left, right, other } = document()
   const editor = new Editor(doc)
   editors.push(editor)
@@ -61,7 +61,9 @@ test('zoom-to follows a prototype target onto another page, and page or frame ju
   expect(editor.state.selection).toEqual([left.id])
   expect(jumpFrame(editor, 1, size)).toBe(true)
   expect(editor.state.selection).toEqual([right.id])
-  expect(jumpFrame(editor, 1, size)).toBe(false)
+  // Figma N/Shift+N wrap at the first and last frame.
+  expect(jumpFrame(editor, 1, size)).toBe(true)
+  expect(editor.state.selection).toEqual([left.id])
   editor.select([left.children[0]])
   expect(jumpFrame(editor, 1, size)).toBe(true)
   expect(editor.state.selection).toEqual([right.id])

@@ -1,4 +1,5 @@
 import { apply, bounds, boxPoints, around, rotate, unionBounds, worldMatrix } from './geometry'
+import { selectionLocalBounds } from './canvas-view'
 import { prepareDuplication, type DuplicationPlan } from './commands/duplication-command'
 import { SelectionCommandError } from './commands/selection-command'
 import { duplicateGraph } from './duplicate-graph'
@@ -38,10 +39,14 @@ function activeLayout(doc: DesignDocument, id: string) {
 function selectionCenter(doc: DesignDocument, roots: readonly string[]): Point | null {
   const boxes = roots.map(id => {
     const node = doc.nodes[id]
-    if (!node || ![node.width, node.height].every(Number.isFinite)) return null
+    if (!node) return null
+    // Group bounds track their children; the authored width/height may be a
+    // stale placeholder after edits. Rotate around what is actually visible.
+    const local = selectionLocalBounds(doc, id)
+    if (![local.width, local.height].every(Number.isFinite)) return null
     const matrix = worldMatrix(doc, id)
     if (!matrix.every(Number.isFinite)) return null
-    return bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+    return bounds(boxPoints(local).map(point => apply(matrix, point)))
   })
   if (boxes.some(box => !box)) return null
   const all = unionBounds(boxes as Exclude<typeof boxes[number], null>[])
@@ -60,6 +65,16 @@ export function rotateCopiesTarget(editor: Editor): SketchRotateCopiesTarget | n
     // Native layout owns the placement of flow children, so a rotated copy
     // would not keep its authored transform. Containers themselves stay valid.
     if (!roots.length || roots.some(id => activeLayout(doc, parents.get(id) ?? ''))) return null
+    // Rotating inside a non-uniformly scaled parent would author a shear the
+    // Sketch exporter cannot represent. Fail closed instead of generating an
+    // unexportable copy.
+    const similarity = (matrix: readonly number[]) => {
+      const sx = Math.hypot(matrix[0], matrix[1]), sy = Math.hypot(matrix[2], matrix[3])
+      const dot = matrix[0] * matrix[2] + matrix[1] * matrix[3]
+      return Number.isFinite(sx) && Number.isFinite(sy) && sx > 1e-9 && sy > 1e-9 &&
+        Math.abs(sx - sy) <= 1e-6 * Math.max(sx, sy) && Math.abs(dot) <= 1e-6 * sx * sy
+    }
+    if (roots.some(id => !similarity(worldMatrix(doc, id)))) return null
     const center = selectionCenter(doc, roots)
     if (!center) return null
     return { document: doc, revision: editor.state.version, session: editor.sessionGeneration, page,
@@ -85,7 +100,8 @@ export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopi
   if (!rotateCopiesTargetIsCurrent(editor, target) || !validRotateCopies(copies)) return
   if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return
   const step = 360 / (copies + 1)
-  const selection: string[] = []
+  // Sketch keeps the original in the resulting selection with its copies.
+  const selection: string[] = [...target.roots]
   return editor.change('旋转副本', draft => {
     for (let index = 1; index <= copies; index++) {
       const transforms = new Map(target.roots.map(id => [id, around(center, rotate(step * index))]))

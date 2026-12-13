@@ -233,11 +233,37 @@ export function regularShapePoints(width: number, height: number, points: number
       y: height / 2 + Math.sin(angle) * height / 2 * radius }
   })
 }
+function ellipseArcPoints(n: DesignNode): Point[] | undefined {
+  const arc = n.arc
+  if (!arc) return undefined
+  const w = n.width, h = n.height, cx = w / 2, cy = h / 2
+  const full = Math.abs(arc.sweepAngle) >= Math.PI * 2 - 1e-9
+  if (full && arc.innerRadius <= 0)
+    return Array.from({ length: 96 }, (_, i) => ({
+      x: cx + Math.cos((i * Math.PI) / 48) * cx,
+      y: cy + Math.sin((i * Math.PI) / 48) * cy,
+    }))
+  const steps = Math.max(4, Math.ceil(Math.abs(arc.sweepAngle) / (Math.PI / 48)))
+  const at = (angle: number, scale: number) => ({
+    x: cx + Math.cos(angle) * cx * scale,
+    y: cy + Math.sin(angle) * cy * scale,
+  })
+  const points: Point[] = []
+  for (let i = 0; i <= steps; i++) points.push(at(arc.startAngle + arc.sweepAngle * i / steps, 1))
+  if (arc.innerRadius > 0) {
+    for (let i = 0; i <= steps; i++)
+      points.push(at(arc.startAngle + arc.sweepAngle * (1 - i / steps), arc.innerRadius))
+  } else if (!full) {
+    points.push({ x: cx, y: cy })
+  }
+  return points
+}
+
 export function primitivePoints(n: DesignNode): Point[] {
   const w = n.width,
     h = n.height
   if (n.kind === 'ellipse')
-    return Array.from({ length: 96 }, (_, i) => ({
+    return ellipseArcPoints(n) ?? Array.from({ length: 96 }, (_, i) => ({
       x: w / 2 + (Math.cos((i * Math.PI) / 48) * w) / 2,
       y: h / 2 + (Math.sin((i * Math.PI) / 48) * h) / 2,
     }))

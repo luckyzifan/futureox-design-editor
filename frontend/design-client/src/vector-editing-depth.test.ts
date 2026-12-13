@@ -148,7 +148,8 @@ test('rotate copies preview and commit use the dragged center in one undo step',
   const result = applySketchRotateCopies(editor, target, 5, customCenter)
   expect(result?.status).toBe('committed')
   expect(editor.state.doc.pages[0].children).toHaveLength(6)
-  editor.state.selection.forEach((id, index) => {
+  expect(editor.state.selection).toContain(petal.id)
+  editor.state.selection.filter(id => id !== petal.id).forEach((id, index) => {
     const expected = multiply(around(customCenter, rotate(60 * (index + 1))), sourceWorld)
     const actual = worldMatrix(editor.state.doc, id)
     actual.forEach((value, at) => expect(value).toBeCloseTo(expected[at], 6))

@@ -2295,8 +2295,8 @@ export class Editor {
    * A group or boolean group selects itself until a descendant is already
    * selected. Command/Ctrl returns that same leaf every time. Components and
    * instances still capture ordinary clicks. */
-  selectionHit(p: Point, deep = false, index?: SpatialIndex, zoom = this.state.view.zoom, snapshot?: PickSnapshot): string | null {
-    return this.hit(p, deep, index, zoom, snapshot)
+  selectionHit(p: Point, deep = false, index?: SpatialIndex, zoom = this.state.view.zoom, snapshot?: PickSnapshot, includeLocked = false): string | null {
+    return this.hit(p, deep, index, zoom, snapshot, undefined, 'paint-order', includeLocked)
   }
   /** Smallest eligible object inside the front board. Canvas hover uses
    * selectionHit so the outline matches the click; this remains for callers
@@ -2304,7 +2304,7 @@ export class Editor {
   hoverHit(p: Point, index?: SpatialIndex, viewZoom = this.state.view.zoom, snapshot?: PickSnapshot): string | null {
     return this.hit(p,true,index,viewZoom,snapshot,undefined,'smallest')
   }
-  hit(p: Point, deep = false, index?: SpatialIndex, viewZoom = this.state.view.zoom, snapshot?: PickSnapshot, eligible?: (node:DesignNode)=>boolean, priority: 'paint-order' | 'smallest' = 'paint-order'): string | null {
+  hit(p: Point, deep = false, index?: SpatialIndex, viewZoom = this.state.view.zoom, snapshot?: PickSnapshot, eligible?: (node:DesignNode)=>boolean, priority: 'paint-order' | 'smallest' = 'paint-order', includeLocked = false): string | null {
     const authored = snapshot?.document || this.state.doc,
       withRepeats = this.pickContext(authored).parents.hasRepeats ? expandRepeats(authored) : authored,
       d = kernelSpatialDocument(withRepeats),
@@ -2370,7 +2370,7 @@ export class Editor {
       .query({ x: p.x - tol, y: p.y - tol, width: tol * 2, height: tol * 2 })
       .reverse()) {
       const n = d.nodes[e.id]
-      if (e.locked || n.kind === 'group' || !live(e.id) || (eligible&&!eligible(n))) continue
+      if ((e.locked && !includeLocked) || n.kind === 'group' || !live(e.id) || (eligible&&!eligible(n))) continue
       if (priority === 'smallest' && hovered) {
         // Do not select through a foreground board. Within that board, a
         // descendant beats its parent; siblings use area, then paint order.
@@ -3351,19 +3351,27 @@ export class Editor {
     this.change('调整图层顺序', (d) => {
       for (const parent of new Set(ids.map((id) => parents.get(id)!))) {
         const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
+        // Auto Layout first-on-top paints children[0] above the last item.
+        // Translate the visual command into that storage direction.
+        const layout = d.nodes[parent]?.layout
+        const reverse = !!layout && layout.mode !== 'grid' && stackOrder(layout) === 'first-on-top'
+        const actual = reverse
+          ? direction === 'front' ? 'back' : direction === 'back' ? 'front'
+            : direction === 'forward' ? 'backward' : 'forward'
+          : direction
         const selected = list.filter((id) => ids.includes(id))
-        if (direction === 'front' || direction === 'back') {
+        if (actual === 'front' || actual === 'back') {
           const other = list.filter((id) => !ids.includes(id))
           list.splice(
             0,
             list.length,
-            ...(direction === 'front' ? [...other, ...selected] : [...selected, ...other]),
+            ...(actual === 'front' ? [...other, ...selected] : [...selected, ...other]),
           )
         } else {
-          const order = direction === 'forward' ? [...list].reverse() : [...list]
+          const order = actual === 'forward' ? [...list].reverse() : [...list]
           for (const id of order.filter((id) => ids.includes(id))) {
-            const i = list.indexOf(id),
-              j = i + (direction === 'forward' ? 1 : -1)
+            const i = list.indexOf(id)
+            const j = i + (actual === 'forward' ? 1 : -1)
             if (j >= 0 && j < list.length && !ids.includes(list[j]))
               [list[i], list[j]] = [list[j], list[i]]
           }
@@ -4329,7 +4337,7 @@ export class Editor {
         locale === 'en' ? 'The selection does not share a top-level frame.' : '选区不在同一个顶层画框内。')
       return prepareSelectionArrangement(doc, selection, axis, mode, { fresh: true }, { kind: 'frame', id: frame })
     }
-    const target = uiMode === 'sketch' && alignmentReference ? { kind: 'layer' as const, id: alignmentReference } : undefined
+    const target = alignmentReference ? { kind: 'layer' as const, id: alignmentReference } : undefined
     return prepareSelectionArrangement(doc, selection, axis, mode, { fresh: true }, target, fitPixels)
   }
   align(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false,
@@ -4507,6 +4515,92 @@ export class Editor {
         !only.fills.some(fill => fill.visible)
         ? only.strokes.find(item => item.visible && item.width > 0) : undefined
       let results: Point[][][]
+      if (!mixed && !nestedSingle && !only?.booleanOperation) {
+        // Figma Flatten keeps every authored contour, bezier handle and open
+        // stroke. Running a fill union here destroyed curves and internal
+        // intersections, so merge the editable networks directly.
+        const parentWorld = worldMatrix(doc, parent, parents)
+        const parentInverse = inverse(parentWorld)
+        const networks = sources.map(id => {
+          const node = doc.nodes[id]
+          const net = (() => {
+            try { return editableNetwork(node) } catch {
+              return node.network ? structuredClone(node.network) : toNetwork(node)
+            }
+          })()
+          const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
+          const point = (p: Point) => apply(matrix, p)
+          const prefix = `${id}:`
+          return {
+            node: net,
+            vertices: net.vertices.map(vertex => ({ ...point(vertex), id: prefix + vertex.id })),
+            edges: net.edges.map(edge => ({
+              ...edge, id: prefix + edge.id, from: prefix + edge.from, to: prefix + edge.to,
+              ...(edge.c1 ? { c1: point(edge.c1) } : {}),
+              ...(edge.c2 ? { c2: point(edge.c2) } : {}),
+            })),
+            curveModes: Object.fromEntries(Object.entries(net.curveModes ?? {}).map(([id, mode]) => [prefix + id, mode])),
+            filledFaces: net.filledFaces?.map(face => face.map(edge => prefix + edge)),
+            fillRule: net.fillRule,
+          }
+        })
+        if (!networks.every(net => net.vertices.length && net.edges.length)) {
+          this.notify('没有可展平的形状')
+          return
+        }
+        const boxes = sources.map(id => {
+          const local = selectionLocalBounds(doc, id)
+          const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
+          return bounds(boxPoints(local).map(point => apply(matrix, point)))
+        })
+        const box = bounds(boxes.flatMap(item => boxPoints(item)))
+        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) {
+          this.notify('展平没有产生轮廓')
+          return
+        }
+        const network: NonNullable<DesignNode['network']> = {
+          vertices: networks.flatMap(net => net.vertices.map(vertex => ({ ...vertex, x: vertex.x - box.x, y: vertex.y - box.y }))),
+          edges: networks.flatMap(net => net.edges.map(edge => ({
+            ...edge,
+            ...(edge.c1 ? { c1: { x: edge.c1.x - box.x, y: edge.c1.y - box.y } } : {}),
+            ...(edge.c2 ? { c2: { x: edge.c2.x - box.x, y: edge.c2.y - box.y } } : {}),
+          }))),
+          fillRule: sources.length === 1 ? networks[0].fillRule : 'nonzero',
+          ...(networks.some(net => net.curveModes && Object.keys(net.curveModes).length)
+            ? { curveModes: Object.assign({}, ...networks.map(net => net.curveModes)) } : {}),
+          ...(networks.some(net => net.filledFaces)
+            ? { filledFaces: networks.flatMap(net => net.filledFaces ?? []) } : {}),
+        }
+        const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+        vector.name = named.name
+        vector.network = network
+        vector.fills = cloneValue(front.fills.length ? front.fills : named.fills)
+        vector.strokes = cloneValue(front.strokes.length ? front.strokes : named.strokes)
+        // Bake ancestor group opacity above the flattened layer.
+        let effectiveOpacity = 1
+        for (let at: string | undefined = sources[0]; at && at !== parent && doc.nodes[at]; at = parents.get(at))
+          effectiveOpacity *= doc.nodes[at].opacity
+        vector.opacity = effectiveOpacity
+        vector.blend = named.blend
+        vector.effects = cloneValue(named.effects)
+        vector.transform = multiply(parentInverse, vector.transform)
+        const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
+        this.change('展平', next => {
+          const removeTree = (id: string) => {
+            for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
+            delete next.nodes[id]
+          }
+          const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
+          next.nodes[vector.id] = vector
+          list.splice(Math.max(position, 0), 0, vector.id)
+          for (const id of ordered) {
+            const at = list.indexOf(id)
+            if (at >= 0) list.splice(at, 1)
+            removeTree(id)
+          }
+        }, [vector.id])
+        return
+      }
       if (openStroke) {
         results = await this.runGeometry({
           operation: 'outline',

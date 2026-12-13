@@ -262,7 +262,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <ColorInput
               label={tr(sketchColor ? "画布颜色" : "页面背景")}
               value={canvasColor?.color ?? page.background}
-              editableHex={!!canvasColor}
+              editableHex={uiMode === 'figma' || !!canvasColor}
               onChange={(color) =>
                 editor.change('页面背景', (d) => {
                   if (canvasColor) setSketchPageColor(d, s.page, { enabled: true, color })
@@ -1290,6 +1290,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     {([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value,label]) => <option key={value} value={value}>{tr(label)}</option>)}
                   </select>
                 </label>)}
+                <button type="button" className="stroke-marker-swap" aria-label={tr('交换起点终点箭头')}
+                  title={tr('交换起点终点箭头')}
+                  onClick={() => update(n => {
+                    if (!n.strokes[i]) return
+                    const start = n.strokes[i].startMarker, end = n.strokes[i].endMarker
+                    if (end && end !== 'none') n.strokes[i].startMarker = end
+                    else delete n.strokes[i].startMarker
+                    if (start && start !== 'none') n.strokes[i].endMarker = start
+                    else delete n.strokes[i].endMarker
+                  }, '交换起点终点箭头')}>⇄</button>
               </div>}
               {styleDescription && <small title={tr(styleDescription)}>{tr('虚线：最大缩放系数换算')}</small>}
               <DraftInput aria-description={styleDescription} title={styleDescription} aria-label={tr("虚线")} placeholder={tr("虚线，如 8 4")} value={dashInUnits(st.dash, units.style)}

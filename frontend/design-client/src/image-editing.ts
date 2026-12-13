@@ -423,9 +423,11 @@ export function fillNodeWithPlacedImage(editor: Editor, nodeId: string, item: Pl
   const result = editor.change('置入图片到图层', doc => {
     const n = doc.nodes[nodeId]
     if (!canFillNodeWithPlacedImage(n)) return
+    // Replacement starts from a clean placement. Carrying the old crop,
+    // tile, video or colour adjustments stretched the new image.
     const nextPaint: Paint = { ...createPaint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }
     const idx = n.fills.findIndex(f => f.kind === 'image' && f.visible)
-    if (idx >= 0) n.fills[idx] = { ...n.fills[idx], ...nextPaint, id: n.fills[idx].id }
+    if (idx >= 0) n.fills[idx] = { ...nextPaint, id: n.fills[idx].id }
     else n.fills = [...n.fills, nextPaint]
   })
   if (result.status === 'committed') {

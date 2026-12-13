@@ -54,15 +54,27 @@ export function pageOfNode(doc: DesignDocument, id: string): string | null {
 }
 
 function rowSort(a: Bounds, b: Bounds): number {
-  const band = Math.min(a.height, b.height) * 0.5
-  if (Math.abs(a.y - b.y) > band) return a.y - b.y
+  // A key derived from the row centre is transitive. Comparing absolute Y
+  // differences formed cycles for tall overlapping frames.
+  const band = 40
+  const rowA = Math.round((a.y + a.height / 2) / band)
+  const rowB = Math.round((b.y + b.height / 2) / band)
+  if (rowA !== rowB) return rowA - rowB
   if (a.x !== b.x) return a.x - b.x
-  return 0
+  return a.y - b.y
 }
 
 export function orderedFrames(doc: DesignDocument, pageId: string): { id: string; bounds: Bounds }[] {
+  const parents = allParents(doc)
+  const pages = new Set(doc.pages.map(page => page.id))
   return scene(doc, pageId)
-    .filter(entry => entry.depth === 0 && doc.nodes[entry.id]?.visible && (doc.nodes[entry.id].kind === 'frame' || doc.nodes[entry.id].kind === 'section'))
+    .filter(entry => {
+      const node = doc.nodes[entry.id]
+      if (!node?.visible || node.instanceOrigin || node.kind !== 'frame') return false
+      // Figma N/Shift+N walks top-level frames and frames inside Sections.
+      const parent = parents.get(entry.id)
+      return !!parent && (pages.has(parent) || doc.nodes[parent]?.kind === 'section')
+    })
     .map(entry => ({ id: entry.id, bounds: entry.bounds }))
     .sort((a, b) => rowSort(a.bounds, b.bounds) || (a.id < b.id ? -1 : 1))
 }
@@ -194,10 +206,13 @@ export function jumpFrame(editor: Editor, direction: 1 | -1, size: CanvasSize): 
     current = parents.get(current)
   }
   const index = frames.findIndex(frame => frame.id === current)
-  const next = index < 0 ? frames[direction > 0 ? 0 : frames.length - 1] : frames[index + direction]
+  const next = index < 0
+    ? frames[direction > 0 ? 0 : frames.length - 1]
+    : frames[(index + direction + frames.length) % frames.length]
   if (!next) return false
   editor.select([next.id])
-  editor.set({ view: fitBounds(next.bounds, size) })
+  // Keep the frame clear of the floating bottom toolbar.
+  editor.set({ view: fitBounds(next.bounds, { width: size.width, height: Math.max(1, size.height - 48) }) })
   return true
 }
 

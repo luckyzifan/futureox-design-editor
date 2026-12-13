@@ -182,7 +182,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
         const prev=model[axis][i].bounds,b=t.bounds,length=axis==='x'?'width':'height'
         const across=axis==='x'?Math.max(prev.y,b.y)+Math.min(prev.height,b.height)/2:Math.max(prev.x,b.x)+Math.min(prev.width,b.width)/2
         const mid=(prev[axis]+prev[length]+b[axis])/2,p=screen(axis==='x'?{x:mid,y:across}:{x:across,y:mid})
-        return <g key={axis+i} data-testid={`smart-gap-${axis}`} onPointerDown={e=>begin(e,axis,undefined,i)} style={{cursor:axis==='x'?'ew-resize':'ns-resize'}} pointerEvents="all">
+        return <g key={axis+i} data-testid={`smart-gap-${axis}`} onPointerDown={e=>begin(e,axis)} style={{cursor:axis==='x'?'ew-resize':'ns-resize'}} pointerEvents="all">
           <rect x={p.x-gapHandleSize/2} y={p.y-gapHandleSize/2} width={gapHandleSize} height={gapHandleSize} fill="transparent"/>
           <line x1={p.x-(axis==='y'?5:0)} y1={p.y-(axis==='x'?5:0)} x2={p.x+(axis==='y'?5:0)} y2={p.y+(axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
         </g>

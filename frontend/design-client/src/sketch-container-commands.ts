@@ -136,6 +136,16 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         }
       }
       flags.clippingBehavior = code
+      if (target === 'group') {
+        // Frame-only fields make the kernel reject a group conversion.
+        delete n.devStatus
+        delete n.guides
+        delete n.strokeWeights
+        delete n.layoutGrid
+        delete n.layoutGrids
+        delete n.prototypeOverflow
+        delete n.spatial
+      }
       if (target === 'section') {
         flags.groupBehavior = 4
         delete n.prototypeOverflow

@@ -68,7 +68,12 @@ export function openablePath(doc: DesignDocument, selection: readonly string[]):
 
 export function reversiblePath(doc: DesignDocument, selection: readonly string[]): boolean {
   const node = pathNode(doc, selection)
-  return !!node && node.kind === 'vector' && !!node.network?.edges.length
+  if (!node) return false
+  if (node.kind === 'line' && !node.network) {
+    return node.strokes.some(stroke => (stroke.startMarker && stroke.startMarker !== 'none') ||
+      (stroke.endMarker && stroke.endMarker !== 'none'))
+  }
+  return (node.kind === 'vector' || node.kind === 'line') && !!node.network?.edges.length
 }
 
 export function canOpenSelectionPath(editor: Editor): boolean {
@@ -255,6 +260,20 @@ export function closeSelectionPath(editor: Editor): boolean {
 export function reverseSelectionPath(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
+  const line = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
+  if (line?.kind === 'line' && !line.network) {
+    const before = editor.state.doc
+    editor.update(ids, n => {
+      for (const stroke of n.strokes) {
+        const start = stroke.startMarker, end = stroke.endMarker
+        if (end && end !== 'none') stroke.startMarker = end
+        else delete stroke.startMarker
+        if (start && start !== 'none') stroke.endMarker = start
+        else delete stroke.endMarker
+      }
+    }, '反转路径方向')
+    return editor.state.doc !== before
+  }
   if (reversiblePath(editor.state.doc, ids)) {
     const before = editor.state.doc
     editor.update(ids, (n, draft) => {

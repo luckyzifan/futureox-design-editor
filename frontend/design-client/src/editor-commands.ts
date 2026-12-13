@@ -1153,7 +1153,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (editor.state.selection.length) requestBatchRename(editor)
         break
       case 'rename-with-last-format':
-        if (!allowSketchLayerRename(editor,editor.state.selection)) break
+        if (!allowSketchLayerRename(editor,editor.state.selection) || lockedSelectionIds(editor).length) break
         applyLastBatchRename(editor)
         break
       case 'fit-frame-content': {
@@ -1557,10 +1557,18 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       case 'convert-section':
         if (interfacePreference.getSnapshot().uiMode === 'sketch') { changeSketchContainerType(editor, 'section'); break }
+        const sectionParents = editor.parentMap(before)
+        const pages = new Set(before.pages.map(page => page.id))
         editor.update(editor.topSelection(), n => {
         if (n.kind !== 'frame' || n.instance || n.component || n.componentSet) return
+        const parent = sectionParents.get(n.id)
+        // Sections live on the page or inside another Section. Converting a
+        // frame nested inside an ordinary frame would create invalid nesting.
+        if (!parent || (!pages.has(parent) && before.nodes[parent]?.kind !== 'section')) return
         n.kind = 'section'
         delete n.graphic
+        // Sections have no auto layout.
+        delete n.layout
         // Frame guides and scrolling are frame-only. Undo restores these
         // along with the original kind and preserves the child geometry.
         delete n.layoutGrid

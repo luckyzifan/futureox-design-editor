@@ -16,7 +16,7 @@ import {
 } from './model'
 import { cloneValue } from './draft'
 import { importDesignDependencies, remapDesignDependencies } from './design-system'
-import { importFonts } from './text'
+import { clearWholeTextRunColor, importFonts } from './text'
 import { allParents } from './geometry'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -72,6 +72,7 @@ const appearance = [
   'strokes',
   'strokeWeights',
   'effects',
+  'layout',
   'sketchFade',
   'spatial',
   'radii',
@@ -169,13 +170,9 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   const original = source.nodes[id]
   if (!original) throw Error('请选择一个来源图层')
   const text = kind === 'all' && original.kind === 'text'
-  const carrier = node(
-    text ? 'text' : kind === 'all' && ['polygon', 'star'].includes(original.kind) ? original.kind : 'rectangle',
-    0,
-    0,
-    100,
-    100,
-  )
+  // The carrier keeps the source layer type so frame-only 3D pose/perspective
+  // and open tapered strokes remain valid document data.
+  const carrier = node(text ? 'text' : original.kind, 0, 0, 100, 100)
   carrier.name = '属性'
   carrier.text = text ? 'X' : ''
   const allowed = fields(kind, text)
@@ -195,6 +192,9 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   if (Object.keys(modes).length) carrier.variableModes = modes
   keepReferences(carrier, allowed)
   const document = blank('属性')
+  // Keep the source document identity so same-document paste binds to the
+  // existing variables and styles instead of cloning a detached copy.
+  document.id = source.id
   document.schemaVersion = source.schemaVersion
   document.colorManagement = cloneValue(source.colorManagement)
   document.rasterProfile = source.rasterProfile
@@ -380,7 +380,7 @@ export function pasteProperties(
   importFonts(target, packet.document, [source])
   remapDesignDependencies(source, deps)
   const sourceIsPrimitive = ['polygon', 'star'].includes(source.kind)
-  const sourceIsBox = source.kind === 'rectangle'
+  const sourceIsBox = ['rectangle', 'frame', 'section'].includes(source.kind)
   const copyCorners = options.includeCorners !== false && packet.kind === 'all' && (sourceIsPrimitive || sourceIsBox)
   for (const id of ids) {
     const n = target.nodes[id]
@@ -390,6 +390,10 @@ export function pasteProperties(
     const keys = allowed.filter(
       key =>
         (!typography.includes(key as any) || n.kind === 'text') &&
+        // Slices own no paint stack. Copying one into a slice always failed
+        // document validation after the UI had already promised a paste.
+        (n.kind !== 'slice' || !['fills', 'strokes', 'strokeWeights', 'effects', 'sketchFade', 'spatial',
+          'radii', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'cornerRadius'].includes(key)) &&
         (key !== 'cornerRadius' || (targetIsPrimitive && sourceIsPrimitive)) &&
         (key !== 'radii' || (targetIsBox && sourceIsBox)) &&
         (!['cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing'].includes(key) || targetIsBox) &&
@@ -411,6 +415,9 @@ export function pasteProperties(
     // Applying one text style intentionally clears mixed run formatting without
     // copying character ranges from text with a different length.
     if (packet.kind === 'all' && source.kind === 'text' && n.kind === 'text') delete n.textRuns
+    // A fill pasted onto rich text must be visible: per-run colours otherwise
+    // keep painting the old blue over the new red fill.
+    if (keys.includes('fills') && n.kind === 'text' && source.kind !== 'text') clearWholeTextRunColor(n)
     const bindingKeys = new Set(keys)
     if (copyCorners && sourceIsPrimitive && targetIsBox) bindingKeys.add('radii')
     if (copyCorners && sourceIsBox && targetIsPrimitive) bindingKeys.add('cornerRadius')
@@ -434,6 +441,8 @@ export function pasteProperties(
       else {
         const spatial = cloneValue(source.spatial)
         if (n.kind !== 'frame') { delete spatial.perspective; delete spatial.preserve3d }
+        // Sections carry no 3D pose (schema validation rejects it).
+        if (n.kind === 'section') delete spatial.pose
         if (spatial.pose || spatial.perspective || spatial.preserve3d) n.spatial = spatial
         else delete n.spatial
       }

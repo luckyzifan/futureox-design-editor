@@ -210,9 +210,10 @@ function pinnedPropertySummary(document: DesignDocument, node: DesignNode | unde
     case 'fontSize': return node.kind === 'text' ? `fontSize: ${fmt(node.fontSize * units.style)}` : prop
     case 'opacity': return `opacity: ${Math.round(node.opacity * 100)}%`
     case 'cornerRadius': return `cornerRadius: ${fmt((node.radii?.[0] ?? 0) * units.style)}`
-    case 'gap': return node.layout ? `gap: ${fmt(node.layout.gap * (node.layout.mode === 'horizontal' ? units.x : units.y))}` : prop
+    case 'gap': return node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
+      ? `gap: ${fmt(node.layout.gap * (node.layout.mode === 'horizontal' ? units.x : units.y))}` : prop
     case 'fills': {
-      const solid = node.fills.find(f => f.visible && f.kind === 'solid')
+      const solid = node.fills.find(f => f.visible && f.opacity > 0 && f.kind === 'solid')
       return solid?.color ? `fills: ${solid.color}` : prop
     }
     case 'strokes': {
@@ -514,7 +515,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           [en ? 'Height' : '高度', formatLength(layer.height * units.y)],
           [en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`],
           ...(radiusText ? [[en ? 'Corner radius' : '圆角', radiusText]] : []),
-          ...(layer.layout ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'horizontal' ? units.x : units.y))]] : []),
+          ...(layer.layout && (layer.layout.mode === 'horizontal' || layer.layout.mode === 'vertical')
+            ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'horizontal' ? units.x : units.y))]] : []),
           ...(layer.kind === 'text' ? [
             [en ? 'Font' : '字体', document.fonts?.[layer.textStyle?.fontId ?? 'default']?.family ?? 'Inter'],
             [en ? 'Font size' : '字号', formatLength(layer.fontSize * units.style)],

@@ -1,4 +1,5 @@
 import { allParents } from './geometry'
+import { selectionLocalBounds } from './canvas-view'
 import { layerTreeRows } from './layer-tree'
 import type { DesignDocument } from './model'
 
@@ -36,7 +37,8 @@ function targets(document: DesignDocument, pageId: string, selected: readonly st
   for (const id of ordered) {
     for (let at: string | undefined = id; at && document.nodes[at]; at = parents.get(at)) {
       const n = document.nodes[at]
-      if (n.locked) throw new Error('选区包含锁定图层或锁定父级，请先解锁')
+      // Locking prevents canvas edits, not a names-only rename. Figma and the
+      // single-layer rename command both rename locked layers.
       if (n.instanceOrigin || (at !== id && n.instance)) throw new Error('实例内部图层由主组件继承，请先分离实例再批量重命名')
     }
   }
@@ -45,18 +47,25 @@ function targets(document: DesignDocument, pageId: string, selected: readonly st
 /** Sketch (%*, %n, %N, %w, %h, %p) and Figma ($&, $n, $N, $W, $H) rename tokens:
  * %* / $& current name, %n.. / $n.. ascending number padded to the marker width,
  * %N.. / $N.. descending number, %w/%h / $W/$H layer size, %p parent or page name. */
-const renameToken = /%(?:\*|n+|N+|[whp])|\$(?:&|n+|N+|[WH])/g
-const regexReplaceToken = /\$(?:\$|&|`|'|\d{1,2}|n+|N+|[WH])|%(?:\*|n+|N+|[whp])/g
+const renameToken = /%(?:\*|n+|N+|[whpWRH])|\$(?:&|n+|N+|[WH])/g
+const regexReplaceToken = /\$(?:\$|&|`|'|\d{1,2}|n+|N+|[WH])|%(?:\*|n+|N+|[whpWRH])/g
 type TokenValues = { name: string; index: number; count: number; width: number; height: number; parent: string }
 function numberText(value: number) {
   if (!Number.isFinite(value)) return '0'
   return String(Math.round(value * 1e6) / 1e6)
 }
+function randomToken(values: TokenValues) {
+  // Deterministic during preview and apply; Sketch's %R is a random integer.
+  let hash = 2166136261
+  for (const char of `${values.name}\u0000${values.index}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
+  return String(hash % 1000)
+}
 function expandRenameToken(token: string, values: TokenValues, matchedText?: string) {
   if (token === '%*') return values.name
   if (token === '$&') return matchedText ?? values.name
-  if (token === '%w' || token === '$W') return numberText(values.width)
-  if (token === '%h' || token === '$H') return numberText(values.height)
+  if (token === '%w' || token === '%W' || token === '$W') return numberText(values.width)
+  if (token === '%h' || token === '%H' || token === '$H') return numberText(values.height)
+  if (token === '%R') return randomToken(values)
   if (token === '%p') return values.parent
   const marker = token.slice(1)
   const value = marker[0] === 'n' ? values.index + 1 : values.count - values.index
@@ -70,9 +79,41 @@ function expandTokens(template: string, values: TokenValues, matchedText?: strin
  * pattern or the engine error text. */
 function safeRegex(pattern: string) {
   if (/\\[1-9]/.test(pattern) || /\(\?<[=!]/.test(pattern)) return false
-  // A quantified group whose body already quantifies can grow without bound.
-  if (/\((?:\?:)?[^()]*[*+{][^()]*\)\s*[*+{]/.test(pattern)) return false
-  return true
+  // Reject any group that already contains a quantifier and is quantified
+  // again, at any nesting depth. A flat regex could not see `((a+))+` or an
+  // overlapping alternation such as `(a|aa)+`, both of which backtrack
+  // exponentially on a long layer name.
+  const groups: { quantified: boolean; alternation: boolean }[] = []
+  let inClass = false
+  for (let at = 0; at < pattern.length; at++) {
+    const char = pattern[at]
+    if (char === '\\') { at++; continue }
+    if (inClass) { if (char === ']') inClass = false; continue }
+    if (char === '[') { inClass = true; continue }
+    if (char === '(') {
+      if (pattern[at + 1] === '?') at++
+      groups.push({ quantified: false, alternation: false })
+      continue
+    }
+    if (char === ')') {
+      const group = groups.pop()
+      if (!group) return false
+      const next = pattern[at + 1]
+      const quantified = next === '*' || next === '+' || next === '{'
+      if (quantified && (group.quantified || group.alternation)) return false
+      if (quantified) {
+        at++
+        if (pattern[at] === '{') { while (at < pattern.length && pattern[at] !== '}') at++ }
+      }
+      if (groups.length) groups[groups.length - 1].quantified = true
+      continue
+    }
+    if (char === '|' && groups.length) groups[groups.length - 1].alternation = true
+    if ((char === '*' || char === '+' || char === '{') && groups.length) {
+      groups[groups.length - 1].quantified = true
+    }
+  }
+  return groups.length === 0
 }
 function replaceLiteral(source: string, find: string, replaceTemplate: string, matchCase: boolean, values: TokenValues) {
   const lowered = matchCase ? source : source.toLowerCase()
@@ -158,8 +199,10 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
   const entries = ordered.map((id, index) => {
     const node = document.nodes[id]
     const from = node.name
+    // A group's authored width/height can lag its children after edits.
+    const box = node.kind === 'group' ? selectionLocalBounds(document, id) : node
     const rawValues: TokenValues = {
-      name: from, index, count: ordered.length, width: node.width, height: node.height,
+      name: from, index, count: ordered.length, width: box.width, height: box.height,
       parent: parentName(document, pageId, parents.get(id)),
     }
     const replaced = !find ? from : pattern ? replaceRegex(from, pattern, replace, rawValues) : replaceLiteral(from, find, replace, matchCase, rawValues)

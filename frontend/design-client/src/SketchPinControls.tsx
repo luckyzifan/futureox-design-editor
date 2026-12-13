@@ -58,6 +58,15 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
     })}
     <button type="button" className="constraint-edge edge-center" aria-label={tr('自动固定选区')}
       title={tr('自动固定选区')} onClick={autoPin} disabled={disabled}><span aria-hidden="true">A</span></button>
+    {/* Sketch pins keep the layer size fixed on each axis. Expose the native
+        sizing switches beside the edge pins. */}
+    {(['width', 'height'] as const).map(axis => <button type="button" key={axis}
+      aria-pressed={(node.sizing?.[axis] ?? 'fixed') === 'fixed'}
+      aria-label={axis === 'width' ? tr('固定宽度') : tr('固定高度')}
+      title={axis === 'width' ? tr('固定宽度') : tr('固定高度')} disabled={disabled}
+      onClick={() => editor.updateProperties([node.id], target => {
+        target.sizing = { ...target.sizing, [axis]: 'fixed' } as NonNullable<typeof target.sizing>
+      }, '修改尺寸模式')}>{axis === 'width' ? 'W' : 'H'}</button>)}
     {activeMenu && <ActionContextMenu point={activeMenu.point} label={tr('钉扎操作')}
       returnFocus={activeMenu.trigger} onClose={() => setMenu(null)}>
       <button type="button" role="menuitem" onClick={() => menuAction(autoPin)}>{tr('自动固定选区')}</button>

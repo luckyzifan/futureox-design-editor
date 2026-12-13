@@ -495,6 +495,14 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       maskOrFade = opacityGroup = true
     if (n.opacity <= 0 && !n.sketchFade?.enabled) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
+    // Tints composite a whole subtree; the flat PDF writer cannot encode it.
+    if ((n.kind === 'group' && n.fills.some(p => p.visible && p.opacity > 0)) ||
+        n.fills.some(p => p.id === 'sketch-instance-tint' && p.visible))
+      issues.add('Sketch Tint')
+    // Vector PDF cannot encode image colour adjustments or custom tiling. Do
+    // not emit a silently different picture; report the unsupported material.
+    if (n.fills.some(p => p.visible && p.kind === 'image' &&
+        (!!p.adjust || (!!p.tile && p.tile.mode !== 'none')))) issues.add('图片调色/平铺')
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')

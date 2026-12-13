@@ -620,17 +620,9 @@ function applyDatasetItemToNode(
     return true
   }
 
-  if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'vector'].includes(target.kind)) {
-    const imgCandidate = isImageDataUri(rawItem)
-      ? rawItem
-      : record
-        ? Object.values(record).find(isImageDataUri)
-        : undefined
-    if (imgCandidate) {
-      applyImageFillToNode(target, imgCandidate)
-      return true
-    }
-    // Container frame with multiple child text/avatar layers (e.g. a repeatable card group/frame):
+  if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(target.kind)) {
+    // Containers fill their card slots first. Writing the record's avatar
+    // image onto the frame itself made every child fill dead code.
     if (record && target.children.length > 0) {
       let childChanged = false
       const visitCard = (id: string) => {
@@ -653,7 +645,16 @@ function applyDatasetItemToNode(
         if (!ch.instance) ch.children.forEach(visitCard)
       }
       target.children.forEach(visitCard)
-      return childChanged
+      if (childChanged) return true
+    }
+    const imgCandidate = isImageDataUri(rawItem)
+      ? rawItem
+      : record
+        ? Object.values(record).find(isImageDataUri)
+        : undefined
+    if (imgCandidate) {
+      applyImageFillToNode(target, imgCandidate)
+      return true
     }
   }
   return false
@@ -716,7 +717,8 @@ export function populateSketchData(
     if (!populated) {
       throw new Error('所选图层类型与当前数据集不匹配（文本数据集需选择文本/组件实例，图片数据集需选择形状/头像或含图片槽位的实例）')
     }
-    draft.schemaVersion = 38
+    // Never downgrade a newer document. The data binding itself needs 38.
+    if (draft.schemaVersion < 38) draft.schemaVersion = 38 as typeof draft.schemaVersion
   })
 
   return { populated, dataset }
@@ -786,9 +788,15 @@ export function refreshSketchData(
         const target = draft.nodes[id]
         if (!target) continue
         const pick = indices[i] ?? 0
-        if (applyDatasetItemToNode(draft, target, dataset, pick, firstBinding.field)) {
-          target.sketchData!.cursor = (pick + 1) % poolSize
-          refreshed++
+        if (applyDatasetItemToNode(draft, target, dataset, pick, firstBinding.field)) refreshed++
+      }
+      // Advance past the whole batch, not one item. The next refresh of three
+      // cards must begin at record 3, not record 1.
+      if (ids.length && poolSize > 0) {
+        const next = ((indices[0] ?? 0) + ids.length) % poolSize
+        for (const id of ids) {
+          const binding = draft.nodes[id]?.sketchData
+          if (binding) binding.cursor = next
         }
       }
     }

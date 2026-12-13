@@ -52,7 +52,11 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
   const rows: { items: typeof items; top: number; bottom: number }[] = []
   for (const item of [...items].sort((a, b) => a.r.y - b.r.y)) {
     const row = rows.at(-1)
-    if (row && item.r.y < row.bottom - 0.01) {
+    // Rotated neighbours often share a few AABB pixels without being on the
+    // same visual row. Require a substantial overlap, not any touch.
+    const overlap = row
+      ? Math.min(item.r.y + item.r.height, row.bottom) - Math.max(item.r.y, row.top) : 0
+    if (row && overlap > Math.min(item.r.height, row.bottom - row.top) * 0.5 - 0.01) {
       row.items.push(item)
       row.top = Math.min(row.top, item.r.y)
       row.bottom = Math.max(row.bottom, item.r.y + item.r.height)
@@ -76,24 +80,26 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
   const gapY = rows.length > 1
     ? (bounds.height - rowHeights.reduce((a, b) => a + b, 0)) / (rows.length - 1)
     : 0
+  // Columns share one width and one gap across every row. Per-row gaps made
+  // asymmetrical grids impossible to turn back into a Smart Selection.
+  const columnCount = Math.max(...rows.map(row => row.items.length))
+  const columnWidths = Array.from({ length: columnCount }, (_, column) =>
+    Math.max(0, ...rows.map(row => row.items[column]?.r.width ?? 0)))
+  const gapX = columnCount > 1
+    ? (bounds.width - columnWidths.reduce((sum, width) => sum + width, 0)) / (columnCount - 1)
+    : 0
   let rowTop = bounds.y
   rows.forEach((row, rowIndex) => {
-    const gapX = row.items.length > 1
-      ? (bounds.width - row.items.reduce((sum, { r }) => sum + r.width, 0)) / (row.items.length - 1)
-      : 0
     const bandTop = rowIndex === 0 ? bounds.y : rowIndex === rows.length - 1
       ? bounds.y + bounds.height - rowHeights[rowIndex]
       : rowTop
-    let cursor = bounds.x
-    row.items.forEach(({ r, index }, at) => {
-      const left = row.items.length === 1 ? r.x : at === 0 ? bounds.x : at === row.items.length - 1
-        ? bounds.x + bounds.width - r.width
-        : cursor
-      // A single row is centered in its own band like every multi-row band;
-      // unequal authored Y values must not survive Tidy Up.
-      const top = rows.length === 1 ? bounds.y + (rowHeights[0] - r.height) / 2 : bandTop + (rowHeights[rowIndex] - r.height) / 2
+    let left = bounds.x
+    row.items.forEach(({ r, index }, column) => {
+      // A lone trailing item joins the first column instead of retaining an
+      // authored offset that no other row shares.
+      const top = bandTop + (rowHeights[rowIndex] - r.height) / 2
       deltas[index] = { x: left - r.x, y: top - r.y }
-      cursor += r.width + gapX
+      left += columnWidths[column] + gapX
     })
     rowTop += rowHeights[rowIndex] + gapY
   })

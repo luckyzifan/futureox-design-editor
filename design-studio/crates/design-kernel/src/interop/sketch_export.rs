@@ -2468,6 +2468,15 @@ pub(super) fn export_prepared_layer(
             .get("miterLimit")
             .cloned()
             .unwrap_or(json!(10));
+        // Sketch 2026 stores endpoint markers on the style itself. Keep the
+        // archived borderOptions copy for older readers, but never hide the
+        // standard field from native imports.
+        if let Some(marker) = border_options.get("startMarkerType") {
+            style.insert("startMarkerType".into(), marker.clone());
+        }
+        if let Some(marker) = border_options.get("endMarkerType") {
+            style.insert("endMarkerType".into(), marker.clone());
+        }
         style.insert("borderOptions".into(), border_options);
         style.insert("miterLimit".into(), archived_miter);
         // Per-layer color controls ride bindings verbatim when the source
@@ -3163,8 +3172,13 @@ pub(super) fn export_prepared_layer(
                 if class == "star" {
                     layer.insert("radius".into(), json!(n.inner_radius));
                 }
-                if n.arc.is_some() || n.corner_radius != 0. {
-                    return Err(Error::Unsupported("Sketch parametric arc/rounded polygon export requires an explicit vector conversion".into()));
+                let full_circle = n.arc.as_ref().is_some_and(|arc| arc.inner_radius == 0.
+                    && arc.sweep_angle.abs() == std::f64::consts::TAU);
+                if n.arc.is_some() && !(class == "oval" && full_circle) {
+                    return Err(Error::Unsupported("Sketch parametric arc export requires an explicit vector conversion".into()));
+                }
+                if n.corner_radius != 0. && class == "oval" {
+                    return Err(Error::Unsupported("Sketch rounded oval export requires an explicit vector conversion".into()));
                 }
                 let points: Vec<Value> = if class == "oval" {
                     let k = 0.5522847498307936 / 2.;
@@ -3178,7 +3192,10 @@ pub(super) fn export_prepared_layer(
                     (0..count).map(|i| {let angle=i as f64*std::f64::consts::TAU/count as f64-std::f64::consts::FRAC_PI_2;
                         let radius=if class=="star" && i%2!=0 {n.inner_radius} else {1.};
                         json!({"_class":"curvePoint","point":format!("{{{}, {}}}",0.5+0.5*radius*angle.cos(),0.5+0.5*radius*angle.sin()),
-                            "curveMode":1,"hasCurveFrom":false,"hasCurveTo":false,"cornerRadius":0.})}).collect()
+                            "curveMode":1,"hasCurveFrom":false,"hasCurveTo":false,
+                            // Sketch stores a rounded star/polygon as a native
+                            // point radius on every vertex.
+                            "cornerRadius":n.corner_radius})}).collect()
                 };
                 layer.insert("points".into(), json!(points));
                 layer.insert("isClosed".into(), json!(true));
@@ -4049,6 +4066,12 @@ pub(super) fn export_prepared_layer(
                 }
                 Some("alpha") => {
                     layer.insert("clippingMaskMode".into(), json!(1));
+                }
+                Some("luminance") => {
+                    // Sketch has no native luminance mask. Keep the layer as a
+                    // shape mask and report the conversion instead of silently
+                    // changing its semantics.
+                    note_lossy(&mut lossy, "luminance-mask->shape-mask");
                 }
                 _ => {}
             }

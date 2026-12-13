@@ -544,6 +544,10 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps) {
     if (n.fills.some(p=>unsupported(p, p.visible ? `paint-${id}-${fill++}` : '')) ||
         n.strokes.some(s=>unsupported(s.paint, s.visible ? `stroke-${id}-${stroke++}` : '')))
       issues.add('扩展渐变或图片裁切')
+    // Sketch Tints are an offscreen material, not a normal fill SVG can paint.
+    if ((n.kind === 'group' && n.fills.some(p => p.visible && p.opacity > 0)) ||
+        n.fills.some(p => p.id === 'sketch-instance-tint' && p.visible))
+      issues.add('Sketch Tint')
     const mask = maskChild(doc, n)
     if (n.blend === 'pass-through' && (n.opacity < 1 || mask && !orderedSketchMask(mask)))
       issues.add('带透明度或蒙版的穿透组')

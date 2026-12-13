@@ -112,11 +112,13 @@ export function pruneCurveModes(network: Network) {
   else delete network.curveModes
 }
 
-function oppositeControl(network: Network, anchorId: string, edgeId: string, control: 'c1' | 'c2') {
+function oppositeControl(network: Network, anchorId: string, edgeId: string) {
+  // Tail-to-tail and head-to-head edges are valid vector networks. The other
+  // incident handle may be c1 or c2 regardless of the dragged edge's side.
   for (const edge of network.edges) {
     if (edge.id === edgeId) continue
-    if (edge.to === anchorId && edge.c2 && control === 'c1') return { edgeId: edge.id, control: 'c2' as const, point: edge.c2 }
-    if (edge.from === anchorId && edge.c1 && control === 'c2') return { edgeId: edge.id, control: 'c1' as const, point: edge.c1 }
+    if (edge.from === anchorId && edge.c1) return { edgeId: edge.id, control: 'c1' as const, point: edge.c1 }
+    if (edge.to === anchorId && edge.c2) return { edgeId: edge.id, control: 'c2' as const, point: edge.c2 }
   }
   return null
 }
@@ -154,7 +156,7 @@ export function dragBezierHandle(original: Network, edgeId: string, control: 'c1
     next.curveModes = { ...next.curveModes, [anchorId]: 'independent' }
   if (alt || !sourceHandle || intent === 'straight' || intent === 'independent') return next
   const opposite = intent ? explicitOppositeControl(original, anchorId, edgeId, control)
-    : oppositeControl(original, anchorId, edgeId, control)
+    : oppositeControl(original, anchorId, edgeId)
   if (!opposite) return next
   const mode = intent === 'mirrored' ? 'full' : intent === 'asymmetric' ? 'angle' : classifyMirror(sourceAnchor, sourceHandle, opposite.point)
   if (mode === 'none') return next
@@ -167,7 +169,11 @@ export function dragBezierHandle(original: Network, edgeId: string, control: 'c1
   }
   const length = Math.hypot(opposite.point.x - sourceAnchor.x, opposite.point.y - sourceAnchor.y)
   const dir = { x: mirrored.x - anchor.x, y: mirrored.y - anchor.y }
-  const scale = length / (Math.hypot(dir.x, dir.y) || 1)
+  const span = Math.hypot(dir.x, dir.y)
+  // Dragging onto the anchor carries no angle. Keep the sister handle's
+  // authored length and direction instead of collapsing it to the anchor.
+  if (span <= 1e-9) return next
+  const scale = length / span
   target[opposite.control] = { x: anchor.x + dir.x * scale, y: anchor.y + dir.y * scale }
   return next
 }
@@ -306,6 +312,9 @@ export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, st
   next.outgoing = placed
   const previous = next.network.edges.find(edge => edge.to === vertexId)
   if (previous && !alt) previous.c2 = mirrorAcross(vertex, placed)
+  // Record the authored handle relationship so both inspectors report the
+  // smooth point as mirrored rather than inferring `independent`.
+  if (previous) next.network.curveModes = { ...next.network.curveModes, [vertexId]: alt ? 'independent' : 'mirrored' }
   return next
 }
 

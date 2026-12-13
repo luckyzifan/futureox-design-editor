@@ -31,6 +31,8 @@ export type CanvasOverlayInputs = {
   gestureKind?: string
   selected: readonly SceneEntry[]; owners: string[]; frameTitles: readonly SceneEntry[]
   localSelection: Bounds | null; selectionCorners: Point[]; selectionBox: Bounds
+  /** Sketch ⌥⌃ text baseline box used for redline distance only. */
+  measurementSelectionBounds?: Bounds
   /** Multi-selection whose layers share one rotation. Size uses this box. */
   orientedFrame?: { box: Bounds; basis: Matrix } | null
   measurementTarget: { id: string; bounds: Bounds } | null
@@ -51,6 +53,7 @@ export { selectionChromeChipWidth } from './canvas-measurements'
 
 export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMembers?: ReturnType<typeof selectionOutlineMembers>): CanvasOverlayContext {
   const { document, selected, owners, frameTitles, localSelection, selectionCorners, selectionBox, measurementTarget } = input
+  const measurementSelectionBounds = input.measurementSelectionBounds ?? selectionBox
   const showSelection = !!selected.length && !['vector','width','pencil','brush','marker','washi-tape'].includes(input.tool)
   const selectedIds = new Set(showSelection ? selected.map(entry => entry.id) : [])
   const zoom = Number.isFinite(input.zoom) && (input.zoom ?? 0) > 0 ? input.zoom! : 1
@@ -77,7 +80,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     : uiMode !== 'sketch' && single?.mask && !componentSelection ? 'mask' : undefined
   const selectionIdentity = showSelection
     ? [owners, input.canTransform, uiMode, selectionChrome ?? '', componentSelection ? 'component' : 'shape',
-      ...(uiMode === 'sketch' && selected.length > 1 && input.alignmentReference ? [input.alignmentReference] : [])]
+      ...(selected.length > 1 && input.alignmentReference ? [input.alignmentReference] : [])]
     : null
   const selectionName = single?.name ?? ''
   const targetIdentity = measurementTarget ? [measurementTarget.id, measurementTarget.bounds.x, measurementTarget.bounds.y,
@@ -98,7 +101,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     direct.lines.map(line => [line.from.x, line.from.y, line.to.x, line.to.y, line.dash ? 1 : 0, line.role ?? '']),
     direct.pills.map(pill => [pill.text, pill.anchor.x, pill.anchor.y, pill.offset.x, pill.offset.y]),
   ] : null
-  const diagram = direct ?? (measurementTarget ? spacingDiagram(selectionBox, measurementTarget.bounds, zoom) : { lines: [] as Measurement[], pills: [] })
+  const diagram = direct ?? (measurementTarget ? spacingDiagram(measurementSelectionBounds, measurementTarget.bounds, zoom) : { lines: [] as Measurement[], pills: [] })
   const measurements = diagram.lines
   // Only Option/Dev-Mode target measurements depend on zoom outside fitted frame
   // titles (which already enter titleIdentity); keep selection geometry out of

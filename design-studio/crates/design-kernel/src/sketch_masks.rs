@@ -425,10 +425,10 @@ fn siblings(
             source.mask = false;
             source.mask_type = None;
         } else {
-            // Alpha masks have no visible underpaint. Sketch still samples
-            // their material when their own appearance is hidden.
+            // Alpha masks have no visible underpaint. Preserve the authored
+            // eye toggle: forcing `visible = true` re-revealed a mask the user
+            // had explicitly hidden.
             emit(DrawChange::Alpha { id });
-            source.visible = true;
         }
         if faded {
             // A rotated ancestor puts a locally aligned mask on the same
