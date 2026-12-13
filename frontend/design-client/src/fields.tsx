@@ -15,7 +15,7 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderResetValue, placeholder }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -36,6 +36,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   /** Short mark shown in the field. `label` remains the accessible name. */
   caption?: string
   sliderLabel?: string
+  /** Double-click reset in the displayed slider's units. */
+  sliderResetValue?: number
   placeholder?: string
 }) {
   const { locale, tr } = usePropertyText()
@@ -249,6 +251,10 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       onPointerUp={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(false) }}
       onPointerCancel={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(true) }}
       onLostPointerCapture={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(true) }}
+      onDoubleClick={sliderResetValue === undefined ? undefined : () => {
+        if (editor?.interactionActive || editor?.state.busy || !finish()) return
+        if (value !== sliderResetValue) onChange(sliderResetValue)
+      }}
       onKeyDown={event => {
         if (event.key === 'Escape' && scrub.current) { event.preventDefault(); event.stopPropagation(); stopScrub(true) }
       }}

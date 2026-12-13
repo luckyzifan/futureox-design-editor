@@ -14,7 +14,8 @@ import { WorkspaceTabs } from './WorkspaceTabs'
 import { VariablesWorkspace } from './VariablesWorkspace'
 import type { DesktopSession } from './desktop-session'
 import { Editor } from './engine'
-import { blank } from './model'
+import { blank, defaultColorControls } from './model'
+import { createGlassEffect, GlassEffectPanel } from './GlassEffectPanel'
 
 let dom: JSDOM
 let root: Root
@@ -88,6 +89,48 @@ test('placeColorPopover honors optional bottomClearance above the floating toolb
   expect(defaultPlace.top + 340).toBeLessThanOrEqual(800 - 8)
   expect(clearedPlace.top + 340).toBeLessThanOrEqual(800 - 84)
   expect(clearedPlace.top).toBeLessThan(defaultPlace.top)
+})
+
+test('Sketch glass sliders reset brightness and keep the settings within a resized window', async () => {
+  const effect = createGlassEffect('sketch')
+  effect.colorControls = { ...defaultColorControls(), brightness: .37 }
+  const change = vi.fn((apply: (draft: typeof effect) => void) => apply(effect))
+  await act(async () => root.render(<GlassEffectPanel effect={effect} mode="sketch" styleScale={1}
+    openOnCreate={false} onOpened={() => {}} onChange={change} />))
+
+  const trigger = document.querySelector<HTMLButtonElement>('.glass-settings-trigger')!
+  const popover = document.querySelector<HTMLElement>('.glass-settings-popover')!
+  let open = false
+  const matches = popover.matches.bind(popover)
+  vi.spyOn(popover, 'matches').mockImplementation(selector => selector === ':popover-open' ? open : matches(selector))
+  Object.defineProperties(popover, {
+    offsetWidth: { value: 254 },
+    offsetHeight: { value: 300 },
+    showPopover: { value: () => {
+      open = true
+      popover.dispatchEvent(new Event('toggle'))
+    } },
+  })
+  vi.spyOn(trigger, 'getBoundingClientRect').mockImplementation(() => {
+    return new dom.window.DOMRect(window.innerWidth - 36, window.innerHeight - 50, 24, 24)
+  })
+  await act(async () => trigger.click())
+  expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  expect(popover.style.left).toBe('662px')
+
+  Object.defineProperty(window, 'innerWidth', { value: 620, configurable: true })
+  Object.defineProperty(window, 'innerHeight', { value: 500, configurable: true })
+  await act(async () => { window.dispatchEvent(new Event('resize')) })
+  expect(popover.style.left).toBe('322px')
+  expect(popover.style.top).toBe('192px')
+
+  const sliders = popover.querySelectorAll<HTMLInputElement>('input[type="range"]')
+  expect(sliders).toHaveLength(6)
+  const brightness = [...sliders].find(slider => slider.getAttribute('aria-label') === '亮度滑块')!
+  expect(Number(brightness.value)).toBeCloseTo(37)
+  await act(async () => { brightness.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+  expect(change).toHaveBeenCalledTimes(1)
+  expect(effect.colorControls.brightness).toBe(0)
 })
 
 test('ModelPickerPopover portals into document.body with viewport-clamped fixed coordinates', async () => {

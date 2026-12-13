@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
 import { NumberField } from './fields'
@@ -46,27 +46,53 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   const { tr } = usePropertyText()
   const id = useId(), button = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [settingsRevision, setSettingsRevision] = useState(0)
+  const [expanded, setExpanded] = useState(false)
   const glass = fx.glass!
-  const open = () => {
+  const place = useCallback(() => {
     const panel = popup.current
     const anchor = button.current?.getBoundingClientRect()
-    if (!panel || !anchor || panel.matches(':popover-open')) return
-    panel.showPopover()
-    panel.style.left = `${Math.max(8, anchor.left - panel.offsetWidth - 8)}px`
+    if (!panel?.matches(':popover-open') || !anchor) return
+    if (!anchor.width || !anchor.height) {
+      panel.hidePopover()
+      return
+    }
+    panel.style.left = `${Math.max(8, Math.min(anchor.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
     panel.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - panel.offsetHeight - 8))}px`
+  }, [])
+  const open = () => {
+    const panel = popup.current
+    if (!panel || panel.matches(':popover-open')) return
+    panel.showPopover()
+    place()
   }
   useEffect(() => {
     if (openOnCreate) { open(); onOpened() }
   }, [openOnCreate])
+  useEffect(() => {
+    const panel = popup.current, trigger = button.current
+    if (!expanded || !panel || !trigger) return
+    place()
+    const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
+    resize?.observe(panel)
+    const inspector = trigger.closest('.properties-workspace')
+    if (inspector) resize?.observe(inspector)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      resize?.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [expanded, place])
   const changeGlass = (key: keyof Glass, value: number) => onChange(effect => {
     if (!effect.glass) return
     if (key === 'splay' && value === 0) delete effect.glass.splay
     else effect.glass[key] = value
   })
   const settings = mode === 'sketch' ? [
-    { key: 'refraction', label: '扭曲', factor: 100 },
-    { key: 'depth', label: '深度', factor: 100 / sketchDepthScale },
-    { key: 'dispersion', label: '色差', factor: 100 },
+    { key: 'refraction', label: '扭曲', factor: 100, sliderLabel: '扭曲滑块' },
+    { key: 'depth', label: '深度', factor: 100 / sketchDepthScale, sliderLabel: '深度滑块' },
+    { key: 'dispersion', label: '色差', factor: 100, sliderLabel: '色差滑块' },
   ] as const : [
     { key: 'lightAngle', label: '光线角度', factor: 1 },
     { key: 'lightIntensity', label: '照明 %', factor: 100 },
@@ -77,14 +103,16 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   const frostLabel = mode === 'sketch' ? '模糊' : '磨砂'
   return <>
     <button ref={button} type="button" className="glass-settings-trigger"
-      aria-haspopup="dialog" aria-controls={id} aria-label={tr('玻璃设置')} title={tr('玻璃设置')}
+      aria-haspopup="dialog" aria-expanded={expanded} aria-controls={id} aria-label={tr('玻璃设置')} title={tr('玻璃设置')}
       onClick={() => popup.current?.matches(':popover-open') ? popup.current.hidePopover() : open()}>
       <SlidersHorizontal size={15} />
     </button>
     <div ref={popup} id={id} popover="auto" className="glass-settings-popover" role="dialog" aria-label={tr('玻璃设置')}
       onToggle={event => {
+        const isOpen = event.currentTarget.matches(':popover-open')
+        setExpanded(isOpen)
         // A dismissed popover must release any incomplete field draft.
-        if (!event.currentTarget.matches(':popover-open')) setSettingsRevision(value => value + 1)
+        if (!isOpen) setSettingsRevision(value => value + 1)
       }}>
       <div className="glass-settings-header">
         <strong>{tr('玻璃')}</strong>
@@ -94,17 +122,20 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
         }}><X size={15}/></button>
       </div>
       <div key={settingsRevision} className="field-grid glass-fields effect-fields">
-        {settings.map(({ key, label, factor }) => {
+        {settings.map(setting => {
+          const { key, label, factor } = setting
           const angle = key === 'lightAngle'
           const distance = mode === 'figma' && key === 'depth'
           return <UnitNumberField key={key} label={tr(label)} historyLabel={label}
             unit={angle ? 'angle' : distance ? 'length' : key === 'lightIntensity' ? 'percent' : 'number'}
             unitScale={distance ? styleScale : 1}
             unitDescription={distance ? styleDescription : undefined} diagnosticFamily={2}
+            sliderLabel={'sliderLabel' in setting ? setting.sliderLabel : undefined}
             value={glass[key] * factor} min={angle ? -360 : 0} max={distance ? 1000 : angle ? 360 : 100}
             onChange={value => changeGlass(key, value / factor)}/>
         })}
         <UnitNumberField label={tr(frostLabel)} historyLabel={frostLabel} diagnosticFamily={2}
+          sliderLabel={mode === 'sketch' ? '模糊强度滑块' : undefined}
           unit="length" unitDescription={styleDescription} unitScale={styleScale} value={fx.radius}
           min={0} max={1000} onChange={value => onChange(effect => { effect.radius = value })}/>
         {mode === 'figma' ? <>
@@ -118,6 +149,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
             const label = key === 'saturation' ? '饱和度 %' : '亮度 %'
             const neutral = key === 'saturation' ? 1 : 0
             return <NumberField key={key} label={tr(label)} historyLabel={label} diagnosticFamily={2}
+              sliderLabel={key === 'saturation' ? '饱和度滑块' : '亮度滑块'} sliderResetValue={0}
               unit="percent" min={-100} max={100} value={((fx.colorControls?.[key] ?? neutral) - neutral) * 100}
               onChange={value => onChange(effect => {
                 effect.colorControls = { ...defaultColorControls(), space: documentSpace, ...effect.colorControls, [key]: value / 100 + neutral }
