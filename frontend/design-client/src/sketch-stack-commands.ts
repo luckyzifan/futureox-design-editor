@@ -1,9 +1,9 @@
 import { sketchReservesSpace } from './sketch-container-sizing'
-import { displayedLayerChildren } from './layer-order'
+import { displayedLayerChildren, stackOrder } from './layer-order'
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
-import { setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import type { AutoLayout, DesignNode } from './model'
+import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
+import type { AutoLayout, DesignNode, StackingOrder } from './model'
 
 const stackEdits = {
   'sketch-stack-horizontal': { mode: 'horizontal' },
@@ -17,16 +17,80 @@ const stackEdits = {
   'sketch-stack-cross-start': { align: 'start' },
   'sketch-stack-cross-center': { align: 'center' },
   'sketch-stack-cross-end': { align: 'end' },
+  'sketch-stack-cross-stretch': { align: 'stretch' },
 } as const satisfies Record<string, Partial<AutoLayout>>
 
-export type SketchStackCommand = keyof typeof stackEdits | 'sketch-ignore-stack'
-export const sketchStackCommandIds = [...Object.keys(stackEdits), 'sketch-ignore-stack'] as SketchStackCommand[]
+const wrapAlignmentEdits = {
+  'sketch-stack-wrap-start': 'start',
+  'sketch-stack-wrap-center': 'center',
+  'sketch-stack-wrap-end': 'end',
+  'sketch-stack-wrap-between': 'space-between',
+  'sketch-stack-wrap-evenly': 'space-evenly',
+  'sketch-stack-wrap-around': 'space-around',
+} as const satisfies Record<string, NonNullable<AutoLayout['sketchWrapAlignment']>>
+
+const extraStackCommands = [
+  'sketch-stack-wrap',
+  'sketch-stack-include-borders',
+  'sketch-stack-layering-first',
+  'sketch-stack-layering-last',
+  'sketch-ignore-stack',
+] as const
+
+export type SketchStackCommand =
+  | keyof typeof stackEdits
+  | keyof typeof wrapAlignmentEdits
+  | (typeof extraStackCommands)[number]
+
+export const sketchStackCommandIds = [
+  ...Object.keys(stackEdits),
+  ...Object.keys(wrapAlignmentEdits),
+  ...extraStackCommands,
+] as SketchStackCommand[]
+
 export function isSketchStackCommand(command: string): command is SketchStackCommand {
-  return command === 'sketch-ignore-stack' || Object.hasOwn(stackEdits, command)
+  return (
+    Object.hasOwn(stackEdits, command) ||
+    Object.hasOwn(wrapAlignmentEdits, command) ||
+    (extraStackCommands as readonly string[]).includes(command)
+  )
 }
 
 function isStack(node: DesignNode | undefined) {
   return node?.layout?.mode === 'horizontal' || node?.layout?.mode === 'vertical'
+}
+
+export type SketchStackMenuState = {
+  active: boolean
+  direction?: 'horizontal' | 'vertical'
+  justify?: string
+  align?: string
+  wrap?: boolean
+  wrapAlignment?: string
+  includeBorders?: boolean
+  layering?: StackingOrder
+}
+
+/** Snapshot of active Stack selection for syncing native Arrange > Stack menu checkboxes with SketchStackControls. */
+export function sketchStackMenuState(editor: Editor): SketchStackMenuState {
+  const { doc } = editor.state
+  const ids = editor.topSelection()
+  if (!ids.length || lockedSelectionIds(editor).length || !ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance)) {
+    return { active: false }
+  }
+  const first = doc.nodes[ids[0]].layout!
+  const direction = first.mode === 'vertical' ? 'vertical' : 'horizontal'
+  const wrapAlignment = first.alignContent ?? first.sketchWrapAlignment ?? 'start'
+  return {
+    active: true,
+    direction,
+    justify: safeAlignment(first.justify),
+    align: safeAlignment(first.align),
+    wrap: !!first.wrap,
+    wrapAlignment,
+    includeBorders: !!first.bordersAffectLayout,
+    layering: stackOrder(first),
+  }
 }
 
 export function editSketchStack(editor: Editor, command: SketchStackCommand) {
@@ -41,7 +105,83 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
     return
   }
   if (!ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance)) return
-  editor.updateProperties(ids, node => setLayoutProperties(node, stackEdits[command], true), '修改层叠布局')
+
+  if (command === 'sketch-stack-wrap') {
+    const enable = ids.some(id => !doc.nodes[id].layout?.wrap)
+    editor.updateProperties(ids, (node, draft) => {
+      const layout = node.layout!
+      const block = layout.alignContent ?? layout.sketchWrapAlignment ?? 'start'
+      if (enable) {
+        setLayoutProperties(node, {
+          wrap: true,
+          sketchWrapAlignment: block,
+          align: layout.align === 'stretch' ? 'start' : layout.align,
+        }, true)
+        if (draft.schemaVersion < 38) draft.schemaVersion = 38
+      } else {
+        setLayoutProperties(node, { wrap: false, alignContent: undefined }, true)
+      }
+    }, '切换层叠换行')
+    return
+  }
+
+  if (Object.hasOwn(wrapAlignmentEdits, command)) {
+    const alignment = wrapAlignmentEdits[command as keyof typeof wrapAlignmentEdits]
+    editor.updateProperties(ids, (node, draft) => {
+      const layout = node.layout!
+      setLayoutProperties(node, {
+        wrap: true,
+        alignContent: undefined,
+        sketchWrapAlignment: alignment,
+        align: layout.align === 'stretch' ? 'start' : layout.align,
+      }, true)
+      if (draft.schemaVersion < 38) draft.schemaVersion = 38
+    }, '修改换行对齐')
+    return
+  }
+
+  if (command === 'sketch-stack-include-borders') {
+    const enable = ids.some(id => !doc.nodes[id].layout?.bordersAffectLayout)
+    editor.updateProperties(ids, (node, draft) => {
+      setLayoutProperties(node, { bordersAffectLayout: enable ? true : undefined }, true)
+      if (enable && draft.schemaVersion < 30) draft.schemaVersion = 30
+    }, '切换边框计入布局')
+    return
+  }
+
+  if (command === 'sketch-stack-layering-first' || command === 'sketch-stack-layering-last') {
+    const order: StackingOrder = command === 'sketch-stack-layering-first' ? 'first-on-top' : 'last-on-top'
+    editor.updateProperties(ids, (target, draft) => {
+      const current = target.layout
+      if (!current || (current.mode !== 'horizontal' && current.mode !== 'vertical')) return
+      if (stackOrder(current) !== order) {
+        // Mirror the painter slots while preserving the flow's visual sequence.
+        const flowing = target.children.filter(id => !draft.nodes[id].sizing?.absolute).reverse()
+        let index = 0
+        target.children = target.children.map(id => draft.nodes[id].sizing?.absolute ? id : flowing[index++])
+      }
+      current.stackingOrder = order
+      delete current.reverseFlow
+      if (draft.schemaVersion < 31) draft.schemaVersion = 31
+    }, '修改叠放方式')
+    return
+  }
+
+  const patch = stackEdits[command as keyof typeof stackEdits]
+  editor.updateProperties(ids, (node, draft) => {
+    const layout = node.layout!
+    // Stretch is incompatible with wrapping in SketchStackControls; preserve wrap alignment when switching cross-align.
+    if (command === 'sketch-stack-cross-stretch' && layout.wrap) {
+      setLayoutProperties(node, { ...patch, wrap: false, alignContent: undefined }, true)
+    } else {
+      const block = layout.alignContent ?? layout.sketchWrapAlignment ?? 'start'
+      setLayoutProperties(node, {
+        ...patch,
+        ...(command.startsWith('sketch-stack-cross-') && layout.wrap && !layout.alignContent ? { sketchWrapAlignment: block } : {}),
+      }, true)
+      if (node.layout?.sketchWrapAlignment && draft.schemaVersion < 38) draft.schemaVersion = 38
+    }
+  }, '修改层叠布局')
 }
 
 /** Move through the layout in visual order, keeping independent and hidden

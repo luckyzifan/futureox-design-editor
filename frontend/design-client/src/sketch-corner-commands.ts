@@ -1,0 +1,101 @@
+/** Sketch 2026.4.1 Layer > Corners ▸ (8 commands). */
+import { MAX_SKETCH_RADIUS, rectangleCornerTarget } from './canvas-material-handles'
+import { lockedSelectionIds } from './canvas-menu-model'
+import type { Editor } from './engine'
+import type { DesignNode } from './model'
+
+export const sketchCornerSpecs = {
+  'sketch-corners-auto': { zh: '自动', en: 'Auto' },
+  'sketch-corners-max': { zh: '最大', en: 'Max' },
+  'sketch-corners-rounded': { zh: '圆角', en: 'Rounded' },
+  'sketch-corners-smooth': { zh: '平滑', en: 'Smooth' },
+  'sketch-corners-angled': { zh: '斜角', en: 'Angled' },
+  'sketch-corners-inside-square': { zh: '内方角', en: 'Inside Square' },
+  'sketch-corners-inside-arc': { zh: '内弧角', en: 'Inside Arc' },
+  'sketch-corners-reset': { zh: '恢复为默认值', en: 'Reset to Default' },
+} as const
+
+export type SketchCornerCommand = keyof typeof sketchCornerSpecs
+
+export const sketchCornerCommandIds = Object.keys(sketchCornerSpecs) as SketchCornerCommand[]
+
+export function isSketchCornerCommand(command: string): command is SketchCornerCommand {
+  return Object.hasOwn(sketchCornerSpecs, command)
+}
+
+export function canEditSketchCorners(editor: Editor): boolean {
+  if (editor.state.busy || editor.interactionActive || lockedSelectionIds(editor).length) return false
+  const ids = editor.topSelection()
+  if (!ids.length) return false
+  return ids.every(id => {
+    const n = editor.state.doc.nodes[id]
+    return !!n && !n.instanceOrigin && rectangleCornerTarget(n)
+  })
+}
+
+export function applySketchCornerCommand(node: DesignNode, command: SketchCornerCommand): boolean {
+  if (!rectangleCornerTarget(node)) return false
+  switch (command) {
+    case 'sketch-corners-auto':
+      delete node.cornerStyles
+      node.autoCorners = true
+      return true
+    case 'sketch-corners-max':
+      delete node.autoCorners
+      node.radii = [MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS]
+      return true
+    case 'sketch-corners-rounded':
+      delete node.autoCorners
+      delete node.cornerStyle
+      delete node.cornerStyles
+      node.smoothing = 0
+      return true
+    case 'sketch-corners-smooth':
+      delete node.autoCorners
+      delete node.cornerStyle
+      delete node.cornerStyles
+      node.smoothing = node.smoothing > 0 ? node.smoothing : 0.6
+      return true
+    case 'sketch-corners-angled':
+      delete node.autoCorners
+      delete node.cornerStyles
+      node.cornerStyle = 'angled'
+      node.smoothing = 0
+      return true
+    case 'sketch-corners-inside-square':
+      delete node.autoCorners
+      delete node.cornerStyles
+      node.cornerStyle = 'inside-square'
+      node.smoothing = 0
+      return true
+    case 'sketch-corners-inside-arc':
+      delete node.autoCorners
+      delete node.cornerStyles
+      node.cornerStyle = 'inside-arc'
+      node.smoothing = 0
+      return true
+    case 'sketch-corners-reset':
+      delete node.autoCorners
+      delete node.cornerStyle
+      delete node.cornerStyles
+      node.radii = [0, 0, 0, 0]
+      node.smoothing = 0
+      return true
+  }
+}
+
+export function editSketchCorners(editor: Editor, command: SketchCornerCommand): boolean {
+  if (!canEditSketchCorners(editor)) return false
+  const ids = editor.topSelection()
+  const needsSchema38 =
+    command === 'sketch-corners-auto' ||
+    command === 'sketch-corners-angled' ||
+    command === 'sketch-corners-inside-square' ||
+    command === 'sketch-corners-inside-arc'
+  const label = `角：${sketchCornerSpecs[command].zh}`
+  editor.updateProperties(ids, (target, doc) => {
+    applySketchCornerCommand(target, command)
+    if (needsSchema38 && doc.schemaVersion < 38) doc.schemaVersion = 38
+  }, label)
+  return true
+}

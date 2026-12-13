@@ -66,6 +66,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'smooth-join': ['平滑连接锚点', 'Smooth join'],
   'duplicate-behind': ['在后方复制', 'Duplicate behind'],
   'paste-properties-no-corners': ['粘贴样式（不含圆角）', 'Paste properties without corners'],
+  'paste-properties-with-corners': ['粘贴样式及圆角', 'Paste Style with Corners'],
   'go-to-main-component': ['跳转到主组件', 'Go to main component'],
   'auto-pin-selection': ['自动固定选区约束', 'Auto-pin selection'],
   'auto-pin-contents': ['自动固定内容约束', 'Auto-pin contents'],

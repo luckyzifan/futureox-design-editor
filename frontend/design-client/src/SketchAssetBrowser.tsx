@@ -1,5 +1,5 @@
 import { ChevronRight, Folder, LogIn } from 'lucide-react'
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
@@ -44,6 +44,7 @@ export function SketchAssetBrowser({
   actions,
   insert,
   returnToCanvas,
+  initialAssetId,
 }: {
   editor?: Editor
   doc: DesignDocument
@@ -59,6 +60,7 @@ export function SketchAssetBrowser({
   actions: (item: Asset) => ReactNode
   insert: (item: Asset) => void
   returnToCanvas: () => void
+  initialAssetId?: string
 }) {
   const t = (zh: string, english: string) => (en ? english : zh)
   const list = useRef<HTMLDivElement>(null)
@@ -68,8 +70,14 @@ export function SketchAssetBrowser({
   const [folder, setFolder] = useState('')
   const [expanded, setExpanded] = useState(new Set<string>())
   const [renaming, setRenaming] = useState<string>()
-  const [selected, setSelected] = useState<string[]>([])
-  const [anchor, setAnchor] = useState('')
+  const [selected, setSelected] = useState<string[]>(() => (initialAssetId && items.some(a => a.id === initialAssetId) ? [initialAssetId] : []))
+  const [anchor, setAnchor] = useState(() => (initialAssetId && items.some(a => a.id === initialAssetId) ? initialAssetId : ''))
+  useEffect(() => {
+    if (initialAssetId && items.some(a => a.id === initialAssetId)) {
+      setSelected([initialAssetId])
+      setAnchor(initialAssetId)
+    }
+  }, [initialAssetId, items])
   const [menu, setMenu] = useState<{ x: number; y: number }>()
   const [removal, setRemoval] = useState<{ doc: DesignDocument; items: Asset[] }>()
   const folders = useMemo(() => directories(items), [items])

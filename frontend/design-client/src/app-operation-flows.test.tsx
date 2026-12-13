@@ -11,6 +11,7 @@ import { DesktopSession } from './desktop-session'
 import { componentFixture } from './component-fixtures'
 import { emptySystem } from './design-system'
 import { Editor } from './engine'
+import { dispatchEditorCommand } from './editor-commands'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { fontTestBytes } from './font-test-fixtures'
@@ -995,7 +996,7 @@ test('Sketch Shift+Command+D duplicates directly behind the original and preserv
   expect(editor!.state.doc.pages[0].children).toEqual([back.id, original.id, editor!.state.selection[0], front.id])
 })
 
-test('Sketch Control+Option+Command+V pastes style while preserving target corners', async () => {
+test('Sketch Option+Command+V pastes style preserving target corners while Control+Option+Command+V includes corners', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('sketch')
   await render()
@@ -1020,7 +1021,7 @@ test('Sketch Control+Option+Command+V pastes style while preserving target corne
   await act(async () => { editor!.load(doc); editor!.select([rectangle.id, polygon.id]); canvas().focus() })
   const before = editor!.authoredDocument, revision = editor!.state.version
   const pasted = (id: string) => editor!.state.doc.nodes[id]
-  await key('v', { code: 'KeyV', metaKey: true, altKey: true, ctrlKey: true })
+  await key('v', { code: 'KeyV', metaKey: true, altKey: true })
   for (const id of [rectangle.id, polygon.id]) {
     expect(pasted(id)).toMatchObject({ fills: source.fills, strokes: source.strokes, effects: source.effects })
   }
@@ -1030,7 +1031,7 @@ test('Sketch Control+Option+Command+V pastes style while preserving target corne
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)
-  await key('v', { code: 'KeyV', metaKey: true, altKey: true })
+  await key('v', { code: 'KeyV', metaKey: true, altKey: true, ctrlKey: true })
   expect(pasted(rectangle.id)).toMatchObject({ radii: [8, 8, 8, 8], smoothing: source.smoothing })
   expect(pasted(polygon.id).cornerRadius).toBe(8)
 })
@@ -1559,7 +1560,7 @@ test('Sketch Shift-Command-P rounds coordinates and dimensions independently whi
   expect(editor!.authoredDocument).toEqual(before)
 })
 
-test('Sketch Control-Command-X fits each selected bounds outward and undoes the change together', async () => {
+test('Sketch Control-Command-X toggles pixel bounds snapping while fit-pixel-bounds fits selected bounds outward', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('sketch')
   await render()
@@ -1574,11 +1575,16 @@ test('Sketch Control-Command-X fits each selected bounds outward and undoes the 
   const ids = [plain.id, rotated.id]
   await act(async () => { editor!.load(doc); editor!.select(ids); canvas().focus() })
   const before = editor!.authoredDocument, version = editor!.state.version, snap = editor!.state.snapPixels
+  await key('x', { code: 'KeyX', ctrlKey: true, metaKey: true })
+  expect(editor!.state.snapPixels).toBe(!snap)
+  await key('x', { code: 'KeyX', ctrlKey: true, metaKey: true })
+  expect(editor!.state.snapPixels).toBe(snap)
+  expect(editor!.authoredDocument).toBe(before)
   const edges = (document: typeof doc, id: string) => {
     const box = selectionParentBounds(document, id, worldMatrix(document, id))
     return [box.x, box.y, box.x + box.width, box.y + box.height]
   }
-  const fit = () => key('x', { code: 'KeyX', ctrlKey: true, metaKey: true })
+  const fit = () => act(() => dispatchEditorCommand(editor!, 'fit-pixel-bounds'))
   await fit()
   const after = editor!.authoredDocument
   for (const [index, edge] of edges(after, plain.id).entries()) {

@@ -116,7 +116,10 @@ let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false, renameFormat:false,
-  grid:false, rulers:false, layout:false, minimap:false }
+  grid:false, rulers:false, layout:false, minimap:false, pixelFitting:false }
+let sketchThumbnailChecked = false
+let sketchStackState = null
+let sketchSharedStyleState = null
 let sketchFrameOrder='ltr'
 let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
@@ -967,6 +970,14 @@ register('set-sketch-view-options', value => {
       !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
       !optionalBooleans.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
+  if (value.pixelFitting !== undefined && typeof value.pixelFitting !== 'boolean')
+    throw new TypeError('Unsupported Sketch pixel fitting state')
+  if (value.thumbnail !== undefined && typeof value.thumbnail !== 'boolean')
+    throw new TypeError('Unsupported Sketch thumbnail state')
+  if (value.stack !== undefined && value.stack !== null && (typeof value.stack !== 'object' || typeof value.stack.active !== 'boolean'))
+    throw new TypeError('Unsupported Sketch stack state')
+  if (value.sharedStyle !== undefined && value.sharedStyle !== null && (typeof value.sharedStyle !== 'object' || !['none', 'layer', 'text'].includes(value.sharedStyle.kind)))
+    throw new TypeError('Unsupported Sketch shared style state')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
   const libraryEdit = value.libraryEdit ?? 'none'
@@ -974,8 +985,12 @@ register('set-sketch-view-options', value => {
   const frameOrder = value.frameOrder === undefined ? 'ltr' : value.frameOrder
   if (!['ltr','rtl'].includes(frameOrder)) throw new TypeError('Unsupported Sketch frame order')
   const prototyping = value.prototyping ?? sketchView.prototyping
+  const nextPixelFitting = value.pixelFitting === undefined ? sketchView.pixelFitting : value.pixelFitting
+  const nextThumbnail = value.thumbnail === undefined ? sketchThumbnailChecked : value.thumbnail
+  const nextStack = value.stack === undefined ? sketchStackState : value.stack
+  const nextSharedStyle = value.sharedStyle === undefined ? sketchSharedStyleState : value.sharedStyle
   const nextView = {
-    renameFormat: value.renameFormat ?? false,
+    renameFormat: value.renameFormat ?? sketchView.renameFormat,
     commandBar: value.commandBar,
     selection: value.selection,
     highlight: value.highlight,
@@ -987,11 +1002,23 @@ register('set-sketch-view-options', value => {
     rulers: value.rulers ?? sketchView.rulers,
     layout: value.layout ?? sketchView.layout,
     minimap: value.minimap ?? sketchView.minimap,
+    pixelFitting: nextPixelFitting,
   }
-  if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => nextView[key] !== sketchView[key])) {
+  const changed =
+    sketchFrameOrder !== frameOrder ||
+    sketchLibraryEdit !== libraryEdit ||
+    sketchLibrarySwap !== librarySwap ||
+    sketchThumbnailChecked !== nextThumbnail ||
+    Object.keys(nextView).some(key => nextView[key] !== sketchView[key]) ||
+    JSON.stringify(sketchStackState) !== JSON.stringify(nextStack) ||
+    JSON.stringify(sketchSharedStyleState) !== JSON.stringify(nextSharedStyle)
+  if (changed) {
     sketchFrameOrder = frameOrder
     sketchLibrarySwap = librarySwap
     sketchLibraryEdit = libraryEdit
+    sketchThumbnailChecked = nextThumbnail
+    sketchStackState = nextStack
+    sketchSharedStyleState = nextSharedStyle
     sketchView = nextView
     if (interfaceMode === 'sketch') rebuildApplicationMenu()
   }
@@ -2605,6 +2632,9 @@ async function buildWindow() {
       sketchFrameOrder,
       sketchSmartLayoutPause,
       sketchPathAction,
+      sketchThumbnailChecked,
+      sketchStackState,
+      sketchSharedStyleState,
       viewMenu,
       localPlugins: pluginHost.getLocalPlugins(),
       launchDeclaredPlugin: pluginHost.launchDeclaredPlugin,

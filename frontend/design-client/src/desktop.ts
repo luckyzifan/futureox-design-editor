@@ -481,9 +481,52 @@ export interface DesktopBridge {
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
   setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
   setEditHistory?(state: { canUndo: boolean; canRedo: boolean; undoLabel?: string; redoLabel?: string }): Promise<DesktopResult>
-  setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean; prototyping?: boolean; renameFormat?: boolean; grid?: boolean; rulers?: boolean; layout?: boolean; minimap?: boolean }): Promise<DesktopResult>
+  setSketchViewOptions?(options: {
+    frameOrder?: 'ltr' | 'rtl'
+    libraryEdit?: 'none' | 'available' | 'unavailable'
+    librarySwap?: 'none' | 'all' | 'selection'
+    commandBar: string
+    selection: boolean
+    highlight: boolean
+    guides: boolean
+    comments: boolean
+    resolved: boolean
+    prototyping?: boolean
+    renameFormat?: boolean
+    grid?: boolean
+    rulers?: boolean
+    layout?: boolean
+    minimap?: boolean
+    pixelFitting?: boolean
+    thumbnail?: boolean
+    stack?: {
+      active: boolean
+      direction?: 'horizontal' | 'vertical'
+      justify?: string
+      align?: string
+      wrap?: boolean
+      wrapAlignment?: string
+      includeBorders?: boolean
+      layering?: 'first-on-top' | 'last-on-top'
+    } | null
+    sharedStyle?: {
+      kind: 'none' | 'layer' | 'text'
+      linked: boolean
+      library: boolean
+      overridden: boolean
+      includeCorners: boolean
+      includeColor: boolean
+      includeAlignment: boolean
+    } | null
+  }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaReviewVisibility?(options: { comments: boolean; annotations: boolean }): Promise<DesktopResult>
+  /** Host-policy-gated local vision background removal (never uploads to network). */
+  readonly imageSegmentation?: {
+    status(): Promise<DesktopResult<{ available: boolean; provider?: string; modes?: ('people' | 'object')[]; reason?: string }>>
+    removeBackground(request: { requestId: string; mode: 'people' | 'object'; image: string }): Promise<DesktopResult<{ image: string }>>
+    cancel(request: { requestId: string }): Promise<DesktopResult>
+  }
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   setFigmaPropertyLabels?(visible: boolean): Promise<DesktopResult>
   setShortcutRecording?(recording: boolean): Promise<DesktopResult>
