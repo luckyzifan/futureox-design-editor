@@ -51,6 +51,17 @@ export function analyticSolidsOverlap(a: Rect, b: Rect) {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
+function overlapsSolidBatch(items: readonly AnalyticSolid[], write: Rect) {
+  const left = write.x - 1, top = write.y - 1
+  const right = left + (write.w + 2), bottom = top + (write.h + 2)
+  for (const item of items) {
+    const other = item.write
+    const x = other.x - 1, y = other.y - 1
+    if (x < right && left < x + (other.w + 2) && y < bottom && top < y + (other.h + 2)) return true
+  }
+  return false
+}
+
 /** Same admission the per-leaf analytic paint-over already proved, packed for one draw. */
 export function analyticSolidLeaf(node: GpuNode | undefined, target: Rect, curveWords: number,
   color: (value: string) => readonly number[], alpha: (value: string) => number): AnalyticSolid | undefined {
@@ -109,19 +120,61 @@ export function planAnalyticSolidBatches(items: readonly AnalyticSolid[], target
   if (items.some(item => item.group)) return planAnalyticSolidGroups(items, targetArea, limit)
   const batches: { items: AnalyticSolid[]; fullPass: boolean }[] = []
   let current: AnalyticSolid[] = []
-  const flush = () => { if (current.length) batches.push({ items: current, fullPass: false }); current = [] }
   for (const item of items) {
-    if (item.write.w * item.write.h * 2 >= targetArea) {
-      flush()
-      batches.push({ items: [item], fullPass: true })
-      continue
+    const fullPass = item.write.w * item.write.h * 2 >= targetArea
+    if (fullPass || current.length >= limit || overlapsSolidBatch(current, item.write)) {
+      if (current.length) batches.push({ items: current, fullPass: false })
+      current = []
     }
-    const box = expandAnalyticSolid(item.write)
-    if (current.length >= limit || current.some(other => analyticSolidsOverlap(expandAnalyticSolid(other.write), box))) flush()
-    current.push(item)
+    if (fullPass) batches.push({ items: [item], fullPass: true })
+    else current.push(item)
   }
-  flush()
+  if (current.length) batches.push({ items: current, fullPass: false })
   return batches
+}
+
+function sharesWriteFootprint(a: Rect, b: Rect) {
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
+}
+
+function spatialSolidEligible(item: AnalyticSolid, targetArea: number) {
+  const { w, h } = item.write
+  return !item.group && !item.gradient && !item.clip && !item.role && w > 0 && h > 0 && w * h * 2 < targetArea
+}
+
+/** Independent pairs can share two draws while keeping each pair's painter
+ * order. Require a saving against the minimum sequential draw count. */
+export function planSpatialSolidBatches(items: readonly AnalyticSolid[], targetArea: number) {
+  const start = items.length % 2
+  if (items.length < start + 4 ||
+      !sharesWriteFootprint(items[start].write, items[start + 1].write) ||
+      sharesWriteFootprint(items[start].write, items[start + 2].write) ||
+      !sharesWriteFootprint(items[start + 2].write, items[start + 3].write) ||
+      (start && !spatialSolidEligible(items[0], targetArea))) {
+    return planAnalyticSolidBatches(items, targetArea)
+  }
+  const batches: { items: AnalyticSolid[]; fullPass: boolean }[] = []
+  // An odd run can start with one independent solid before its first pair.
+  let first: AnalyticSolid[] = start ? [items[0]] : []
+  let second: AnalyticSolid[] = []
+  for (let index = start; index < items.length; index += 2) {
+    const a = items[index], b = items[index + 1]
+    if (!sharesWriteFootprint(a.write, b.write) ||
+        !spatialSolidEligible(a, targetArea) || !spatialSolidEligible(b, targetArea)) {
+      return planAnalyticSolidBatches(items, targetArea)
+    }
+    if (first.length === ANALYTIC_SOLID_LIMIT || overlapsSolidBatch(first, a.write)) {
+      batches.push({ items: first, fullPass: false })
+      if (second.length) batches.push({ items: second, fullPass: false })
+      first = []
+      second = []
+    }
+    first.push(a)
+    second.push(b)
+  }
+  batches.push({ items: first, fullPass: false }, { items: second, fullPass: false })
+  // Each consecutive overlapping pair forces its own split in a sequential plan.
+  return batches.length <= (items.length - start) / 2 ? batches : planAnalyticSolidBatches(items, targetArea)
 }
 
 function unionArea(items: readonly AnalyticSolid[]) {
