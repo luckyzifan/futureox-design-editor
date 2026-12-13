@@ -38,6 +38,31 @@ export function defaultMotionFps(durationMs: number, maxFrames = MOTION_PREVIEW_
   return Math.max(1, Math.min(60, Math.floor((maxFrames * 1000) / span)))
 }
 
+/** Highest preset FPS option that fits `durationMs` inside `maxFrames`. */
+export function maxPresetMotionFps(durationMs: number, maxFrames = MOTION_PREVIEW_MAX_FRAMES): number {
+  const span = Math.max(1, Math.round(Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 1))
+  for (let index = MOTION_VIDEO_FPS_OPTIONS.length - 1; index >= 0; index -= 1) {
+    const option = MOTION_VIDEO_FPS_OPTIONS[index]
+    if (Math.max(2, Math.round((span / 1000) * option)) <= maxFrames) return option
+  }
+  return defaultMotionFps(span, maxFrames)
+}
+
+/** Keep a user-selected FPS across clip switches unless it exceeds the new clip's frame budget. */
+export function resolveMotionFpsForClip(
+  currentFps: number,
+  durationMs: number,
+  userChosen: boolean,
+  maxFrames = MOTION_PREVIEW_MAX_FRAMES,
+): number {
+  if (!userChosen) return defaultMotionFps(durationMs, maxFrames)
+  const span = Math.max(1, Math.round(Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 1))
+  const fits = Number.isInteger(currentFps) && currentFps >= 1 && currentFps <= 60 &&
+    Math.max(2, Math.round((span / 1000) * currentFps)) <= maxFrames
+  if (fits) return currentFps
+  return maxPresetMotionFps(span, maxFrames)
+}
+
 export function motionPreviewTimes(
   durationMs: number,
   fps = MOTION_PREVIEW_FPS,

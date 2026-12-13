@@ -4,14 +4,13 @@ import type { DesktopBridge, DesktopEditorMenuState } from './desktop'
 import type { Editor } from './engine'
 import type { UiMode } from './interface-preference'
 import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
-import { shortcutPlatform } from './shortcut-profiles'
 import { sketchPathAction } from './sketch-path-commands'
 
 export function useNativeEditorMenu(editor: Editor, desktop: DesktopBridge | undefined, mode: UiMode,
   ownsCommands: boolean, canvasReady: boolean, textReady: boolean) {
   const sent = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
-    if (!ownsCommands || !desktop?.setEditorMenuState || shortcutPlatform() !== 'mac') return
+    if (!ownsCommands || !desktop?.setEditorMenuState) return
     let disposed = false
     let observed: { document: object; selection: readonly string[]; flags: string } | undefined
     const update = () => {

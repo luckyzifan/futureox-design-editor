@@ -246,20 +246,20 @@ test('Issues #2240, #2245, #2246: Sketch 2026.4.1 File/View/Insert/Layer menus, 
     assert.equal(zoomSel.accelerator, 'CmdOrCtrl+2')
     assert.equal(zoomSel.registerAccelerator, false)
 
-    // #2245: View menu exposes all 6 Assets categories [⌘1..⌘6] + Show as Grid / List + Show Prototyping [⌥⌘P]
+    // #2245 / #2815: View menu exposes all 6 Assets categories + Show as Grid / List + Show Prototyping [⌥⌘P]
+    // without duplicating Fit Canvas (⌘1) / Zoom to Selection (⌘2) accelerators in the same View menu.
     const expectedAssets = [
-      ['Components', 'Command+1', 'sketch-assets-symbols'],
-      ['Text Styles', 'Command+2', 'sketch-assets-text'],
-      ['Layer Styles', 'Command+3', 'sketch-assets-layer'],
-      ['Colors', 'Command+4', 'sketch-assets-color'],
-      ['Frame Templates', 'Command+5', 'sketch-assets-frames'],
-      ['Graphic Templates', 'Command+6', 'sketch-assets-graphics'],
+      ['Components', 'sketch-assets-symbols'],
+      ['Text Styles', 'sketch-assets-text'],
+      ['Layer Styles', 'sketch-assets-layer'],
+      ['Colors', 'sketch-assets-color'],
+      ['Frame Templates', 'sketch-assets-frames'],
+      ['Graphic Templates', 'sketch-assets-graphics'],
     ]
-    for (const [label, acc, cmd] of expectedAssets) {
+    for (const [label, cmd] of expectedAssets) {
       const item = viewSub.find(entry => entry.label === label)
       assert.ok(item, `View > ${label}`)
-      assert.equal(item.accelerator, acc)
-      assert.equal(item.registerAccelerator, false)
+      assert.equal(item.accelerator, undefined)
       state.sent = []
       item.click()
       assert.deepEqual(state.sent, [['design-desktop:command', cmd]])

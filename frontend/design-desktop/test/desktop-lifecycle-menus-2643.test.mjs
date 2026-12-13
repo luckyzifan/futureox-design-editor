@@ -440,7 +440,12 @@ test('#2643.5: Help -> Run Command… (Cmd+K) and Sketch Arrange -> Group/Group 
     })
     const help = trailing.find(m => m.label === 'Help').submenu
     const runCommand = help.find(entry => entry.label === 'Run Command…')
-    assert.equal(runCommand.accelerator, 'CmdOrCtrl+K')
-    assert.equal(runCommand.registerAccelerator, false, `${mode} Help -> Run Command… must set registerAccelerator: false`)
+    if (mode === 'figma') {
+      assert.equal(runCommand.accelerator, 'CmdOrCtrl+K')
+      assert.equal(runCommand.registerAccelerator, false, `${mode} Help -> Run Command… must set registerAccelerator: false`)
+    } else {
+      // #2815: Sketch File -> Command Bar owns CmdOrCtrl+K; Help -> Run Command… omits the duplicate binding.
+      assert.equal(runCommand.accelerator, undefined, 'sketch Help -> Run Command… must not duplicate CmdOrCtrl+K')
+    }
   }
 })

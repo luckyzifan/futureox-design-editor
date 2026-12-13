@@ -35,6 +35,14 @@ const workspaceCopy = {
     freshDetail: `工作区是本地目录，无需 Git。画布文件、版本和本地索引存储在目录的 ${WORKSPACE_DIRECTORY} 中。已有设计可从原默认工作区打开。`,
     notOpened: '工作区未打开',
     rechoose: '重新选择',
+    openingTitle: '正在打开本地工作区',
+    slowMessage: '工作区检查已用时 15 秒。大型数据库可能需要更久。',
+    slowDetail: '正在检查本地数据库和目录。首次启动响应最多等待 150 秒，取消不会切换工作区。',
+    continueButton: '继续',
+    cancelCheck: '取消检查',
+    timeoutTitle: '工作区检查超时',
+    retry: '重试',
+    backToChoose: '返回选择',
   },
   en: {
     peers: 'Close the other local windows before switching workspaces.',
@@ -59,6 +67,14 @@ const workspaceCopy = {
     freshDetail: `A workspace is a local folder. Git is not required. Canvas files, versions, and the local index are stored in ${WORKSPACE_DIRECTORY}. Existing designs can be opened from the original default workspace.`,
     notOpened: 'Workspace was not opened',
     rechoose: 'Choose again',
+    openingTitle: 'Opening local workspace',
+    slowMessage: 'Checking the workspace has taken 15 seconds. Large databases can take longer.',
+    slowDetail: 'Checking the local database and folder. Startup waits up to 150 seconds; canceling keeps the current workspace.',
+    continueButton: 'Continue',
+    cancelCheck: 'Cancel check',
+    timeoutTitle: 'Workspace check timed out',
+    retry: 'Retry',
+    backToChoose: 'Back to chooser',
   },
 }
 const workspaceText = locale => workspaceCopy[locale === 'en' ? 'en' : 'zh-CN']
@@ -246,11 +262,12 @@ export class WorkspaceRoots {
         if (outcome === slow) {
           // On macOS a parentless native dialog must be dismissed by the
           // user. Keep its text valid even if verification finishes meanwhile.
+          const text = this.text()
           const choice = await this.dialog.showMessageBox({
-            type: 'info', title: '正在打开本地工作区',
-            message: '工作区检查已用时 15 秒。大型数据库可能需要更久。',
-            detail: '正在检查本地数据库和目录。首次启动响应最多等待 150 秒，取消不会切换工作区。',
-            buttons: ['继续', '取消检查'], defaultId: 0, cancelId: 1, noLink: true,
+            type: 'info', title: text.openingTitle,
+            message: text.slowMessage,
+            detail: text.slowDetail,
+            buttons: [text.continueButton, text.cancelCheck], defaultId: 0, cancelId: 1, noLink: true,
           })
           if (choice.response !== 0) controller.abort()
           outcome = await result
@@ -262,9 +279,10 @@ export class WorkspaceRoots {
       }
       if (outcome === null) return
       if (outcome?.code !== 'BACKEND_TIMEOUT') throw outcome
+      const text = this.text()
       const retry = await this.dialog.showMessageBox({
-        type: 'warning', title: '工作区检查超时', message: workspaceRootError(outcome).message,
-        buttons: ['重试', '返回选择'], defaultId: 0, cancelId: 1, noLink: true,
+        type: 'warning', title: text.timeoutTitle, message: workspaceRootError(outcome, this.locale()).message,
+        buttons: [text.retry, text.backToChoose], defaultId: 0, cancelId: 1, noLink: true,
       })
       if (retry.response !== 0) throw outcome
     }
@@ -312,9 +330,11 @@ export class WorkspaceRoots {
         this.current = root
         return root
       } catch (error) {
-        warning = workspaceRootError(error).message
-        if (!['BACKEND_TIMEOUT', 'WORKSPACE_PROBE_CANCELLED'].includes(error?.code))
-          await this.dialog.showMessageBox({ type: 'error', title: '工作区未打开', message: warning, buttons: ['重新选择'], noLink: true })
+        warning = workspaceRootError(error, this.locale()).message
+        if (!['BACKEND_TIMEOUT', 'WORKSPACE_PROBE_CANCELLED'].includes(error?.code)) {
+          const text = this.text()
+          await this.dialog.showMessageBox({ type: 'error', title: text.notOpened, message: warning, buttons: [text.rechoose], noLink: true })
+        }
       }
     }
   }

@@ -38,16 +38,19 @@ test('preload passes only supported commands, including Settings, and unsubscrib
 })
 test('native menu Settings remains clickable and leaves German Figma comma available', () => {
   const source=read('../src/app-menu-template.mjs')
-  const entry=source.match(/\{ label: 'Settings… \/ 设置', accelerator: nativeSettingsAccelerator\(interfaceMode, figmaKeyboardLayout\), click: \(\) => sendCommand\('settings'\) \}/)?.[0]
-  assert.ok(entry)
-  for (const [interfaceMode, figmaKeyboardLayout, accelerator] of [
-    ['figma', 'us-qwerty', 'CmdOrCtrl+,'], ['figma', 'de-qwertz', undefined], ['sketch', 'de-qwertz', 'CmdOrCtrl+,'],
-  ]) {
-    let sent
-    const menu=vm.runInNewContext(`(${entry})`, { interfaceMode, figmaKeyboardLayout, nativeSettingsAccelerator, sendCommand(c) { sent=c } })
-    menu.click()
-    assert.equal(sent, 'settings')
-    assert.equal(menu.accelerator, accelerator)
+  const entries=[...source.matchAll(/\{ label: 'Settings… \/ 设置', accelerator: nativeSettingsAccelerator\(interfaceMode, figmaKeyboardLayout\), registerAccelerator: false, click: \(\) => sendCommand\('settings'\) \}/g)].map(m => m[0])
+  assert.equal(entries.length, 2, 'both macOS and Win/Linux Settings menu items must set registerAccelerator: false')
+  for (const entry of entries) {
+    for (const [interfaceMode, figmaKeyboardLayout, accelerator] of [
+      ['figma', 'us-qwerty', 'CmdOrCtrl+,'], ['figma', 'de-qwertz', undefined], ['sketch', 'de-qwertz', 'CmdOrCtrl+,'],
+    ]) {
+      let sent
+      const menu=vm.runInNewContext(`(${entry})`, { interfaceMode, figmaKeyboardLayout, nativeSettingsAccelerator, sendCommand(c) { sent=c } })
+      menu.click()
+      assert.equal(sent, 'settings')
+      assert.equal(menu.accelerator, accelerator)
+      assert.equal(menu.registerAccelerator, false)
+    }
   }
 })
 test('Settings retains text despite shared icon-only header styling and uses distinct gear', () => {

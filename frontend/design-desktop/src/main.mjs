@@ -125,8 +125,8 @@ function sketchPathActionForMenu(focused) {
 }
 
 function refreshEditorMenu(focused = window?.isFocused?.() === true) {
-  if (process.platform !== 'darwin') return
-  if (interfaceMode === 'sketch' && installedSketchPathAction !== sketchPathActionForMenu(focused) &&
+  if (process.platform === 'darwin' && interfaceMode === 'sketch' &&
+      installedSketchPathAction !== sketchPathActionForMenu(focused) &&
       window && !window.isDestroyed()) {
     rebuildApplicationMenu(focused)
     return
@@ -642,11 +642,11 @@ function laneQueue(lane, action) {
       (lane === 'workspace-root' && operationLanes.size) ||
       (lane === 'recovery-dialog' && (operationLanes.has('file') || operationLanes.has('recovery'))) ||
       ((lane === 'file' || lane === 'recovery') && operationLanes.has('recovery-dialog'))) {
-    return Promise.resolve(resultError({ code: 'BUSY' }))
+    return Promise.resolve(resultError({ code: 'BUSY' }, interfaceLocale))
   }
   let state = operationLanes.get(lane)
   if (!state) { state = { tail: Promise.resolve(), depth: 0 }; operationLanes.set(lane, state) }
-  if (state.depth >= LANE_QUEUE_LIMIT) return Promise.resolve(resultError({ code: 'BUSY' }))
+  if (state.depth >= LANE_QUEUE_LIMIT) return Promise.resolve(resultError({ code: 'BUSY' }, interfaceLocale))
   state.depth++
   const run = state.tail.then(() => action())
   const settled = run.then(() => {}, () => {})
@@ -661,14 +661,14 @@ async function exclusive(action, lane = 'file') {
   try {
     return await laneQueue(lane, action)
   } catch (error) {
-    return resultError(error)
+    return resultError(error, interfaceLocale)
   }
 }
 function register(name, action, exclusiveOperation = true) {
   ipcMain.handle(`design-desktop:${name}`, async (event, value) => {
     assertSender(event, window)
     if (exclusiveOperation === false) {
-      try { return await action(value) } catch (error) { return resultError(error) }
+      try { return await action(value) } catch (error) { return resultError(error, interfaceLocale) }
     }
     const lane = exclusiveOperation === true ? 'file' : exclusiveOperation
     return exclusive(() => {
@@ -764,6 +764,7 @@ register('set-interface-locale', async value => {
     window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
   }
   rebuildApplicationMenu()
+  refreshWindowsJumpList()
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
@@ -1130,7 +1131,7 @@ register('live-observe',async value=>{
   const viewRequest = ++chatViewRequest
   const result=await backend.request('workspace.observe',{
     control:{messageType:'subscribe',view_name:'workspace',view_hash:typeof request.viewHash==='string'?request.viewHash:''},
-    presence:{id:localSessionId,name:`本机窗口 ${localSessionId.slice(0,4)}`,documentId:request.documentId,pageId:request.pageId,view:request.view,cursor:request.cursor??null,selection:request.selection},
+    presence:{id:localSessionId,name:desktopText[interfaceLocale].localWindowName(localSessionId.slice(0,4)),documentId:request.documentId,pageId:request.pageId,view:request.view,cursor:request.cursor??null,selection:request.selection},
   })
   if (viewRequest === chatViewRequest) localCursorChat.setView(request.documentId, request.pageId)
   return {status:'ok',...result}
@@ -1149,7 +1150,7 @@ register('live-new-window',async value=>{
   // accounts for every launch it owns. A peer cannot create hidden descendants.
   if (peerWindowId !== undefined || closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested)
     throw Object.assign(new Error('Window launch unavailable during workspace transition'), { code: 'BUSY' })
-  if(localChildren.size>=8)throw new Error('请先关闭不再使用的本机窗口')
+  if(localChildren.size>=8)throw Object.assign(new Error(desktopText[interfaceLocale].tooManyLocalWindows),{code:'LOCAL_WINDOW_LIMIT'})
   pendingPeerLaunches++
   try {
     await backend.request('workspace.open',{id:request.id})
@@ -1178,7 +1179,7 @@ register('workspace-reveal-library', async (value) => {
   const params = value === undefined ? {} : record(value, ['id'])
   if (params.id !== undefined) workspaceIdentity(params.id)
   const root = workspaceRoots.current
-  if (!root?.storagePath) return { status: 'error', code: 'WORKSPACE_REVEAL_UNAVAILABLE', message: '本机文档库不可显示' }
+  if (!root?.storagePath) return { status: 'error', code: 'WORKSPACE_REVEAL_UNAVAILABLE', message: desktopText[interfaceLocale].workspaceRevealUnavailable }
   return revealWorkspaceLibrary(shell, workspaceRoots.config(root).workspaceDb)
 }, false)
 register('workspace-list', async (value) => {
@@ -1881,7 +1882,7 @@ register('recovery-read', async (value) => {
     return {
       status: 'ok',
       recoveryHandle,
-      displayName: `${String(restored.name).slice(0, 160)} (Recovered)`,
+      displayName: desktopText[interfaceLocale].recoveredDisplayName(String(restored.name).slice(0, 160)),
       documentJson: publishedDocumentJson(restored),
     }
   }
@@ -2379,11 +2380,9 @@ async function buildWindow() {
         else focusedWindow?.close()
       },
     }))
-    if (process.platform === 'darwin') {
-      installedSketchPathAction = sketchPathAction
-      editorMenuItems = indexEditorMenuItems(menu)
-      refreshEditorMenu(focused)
-    }
+    if (process.platform === 'darwin') installedSketchPathAction = sketchPathAction
+    editorMenuItems = indexEditorMenuItems(menu)
+    refreshEditorMenu(focused)
     return Menu.setApplicationMenu(menu)
   }
   rebuildApplicationMenu()

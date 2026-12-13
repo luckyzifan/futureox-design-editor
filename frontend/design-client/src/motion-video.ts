@@ -3,10 +3,12 @@ import { desktopBridge } from './desktop'
 export {
   defaultMotionFps,
   encodeDesktopFrames,
+  maxPresetMotionFps,
   motionClipExportDurationMs,
   motionClipExportPlan,
   motionFileName,
   motionPreviewTimes,
+  resolveMotionFpsForClip,
   MOTION_EXPORT_DEFAULT_FPS,
   MOTION_PREVIEW_FPS,
   MOTION_PREVIEW_HEIGHT,

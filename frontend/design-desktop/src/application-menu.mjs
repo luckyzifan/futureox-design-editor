@@ -10,7 +10,7 @@ function sendIfEnabled(sendCommand, command) {
 
 export const editorMenuCommands = Object.freeze([
   'undo', 'redo', 'cut', 'copy', 'delete', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
-  'copy-as-png', 'copy-as-svg', 'copy-properties', 'sketch-copy-css', 'split-vector',
+  'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-properties', 'sketch-copy-css', 'split-vector',
 ])
 const editorMenuIds = new Map(editorMenuCommands.map(command =>
   [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
@@ -64,12 +64,15 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
       ...(sketchMenu ? [
         { label: 'Canvas', accelerator: 'Control+1', registerAccelerator: false, click: () => sendCommand('sketch-show-canvas') },
         { label: 'Assets', accelerator: 'Control+2', registerAccelerator: false, click: () => sendCommand('sketch-show-assets') },
-        { label: 'Components', accelerator: 'Command+1', registerAccelerator: false, click: () => sendCommand('sketch-assets-symbols') },
-        { label: 'Text Styles', accelerator: 'Command+2', registerAccelerator: false, click: () => sendCommand('sketch-assets-text') },
-        { label: 'Layer Styles', accelerator: 'Command+3', registerAccelerator: false, click: () => sendCommand('sketch-assets-layer') },
-        { label: 'Colors', accelerator: 'Command+4', registerAccelerator: false, click: () => sendCommand('sketch-assets-color') },
-        { label: 'Frame Templates', accelerator: 'Command+5', registerAccelerator: false, click: () => sendCommand('sketch-assets-frames') },
-        { label: 'Graphic Templates', accelerator: 'Command+6', registerAccelerator: false, click: () => sendCommand('sketch-assets-graphics') },
+        // Assets View tabs respond to ⌘1..⌘6 contextually in the renderer when
+        // Assets View is active; omit menu accelerators here so View does not
+        // duplicate Fit Canvas (⌘1) and Zoom to Selection (⌘2).
+        { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
+        { label: 'Text Styles', click: () => sendCommand('sketch-assets-text') },
+        { label: 'Layer Styles', click: () => sendCommand('sketch-assets-layer') },
+        { label: 'Colors', click: () => sendCommand('sketch-assets-color') },
+        { label: 'Frame Templates', click: () => sendCommand('sketch-assets-frames') },
+        { label: 'Graphic Templates', click: () => sendCommand('sketch-assets-graphics') },
         { label: 'Show as Grid', click: () => sendCommand('sketch-assets-view-grid') },
         { label: 'Show as List', click: () => sendCommand('sketch-assets-view-list') },
         { label: 'Show Prototyping', type: 'checkbox', checked: sketchView.prototyping, accelerator: 'Alt+Command+P', registerAccelerator: false,
@@ -245,7 +248,7 @@ export function buildSketchMenus({
         { label: 'Auto Pin Contents', accelerator: 'Alt+Shift+A', registerAccelerator: false, click: () => sendCommand('auto-pin-contents') },
       ] },
       { label: 'Transform', submenu: [
-        { label: 'Rotate', accelerator: 'Ctrl+CmdOrCtrl+R', registerAccelerator: false, click: () => sendCommand('toggle-rotation-origin') },
+        { label: 'Rotate', accelerator: 'Control+Command+R', registerAccelerator: false, click: () => sendCommand('toggle-rotation-origin') },
         { label: 'Scale…', click: () => sendCommand('set-tool-scale') },
         { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },
         { label: 'Flip Vertical', click: () => sendCommand('flip-vertical') },
@@ -429,7 +432,7 @@ export function buildSketchMenus({
       ] },
       { label: 'Align', submenu: [
         ...SKETCH_ALIGNMENTS.map(([label, command, accelerator]) => ({
-          label, accelerator, click: () => sendCommand(command),
+          label, accelerator, registerAccelerator: false, click: () => sendCommand(command),
         })),
         { type: 'separator' },
         { label: 'Align in Frame', submenu: SKETCH_ALIGNMENTS.map(([label, command]) => ({
@@ -542,7 +545,8 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
     ...(sketchMenu ? [{
       label: 'Help',
       submenu: [
-        { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', registerAccelerator: false, click: () => sendCommand('command-search') },
+        // File > Command Bar already displays the configured ⌘K accelerator in Sketch mode.
+        { label: 'Run Command…', click: () => sendCommand('command-search') },
       ],
     }] : figmaMenu ? [{
       label: 'Help',

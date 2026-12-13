@@ -168,6 +168,7 @@ const workspaceEnglish = {
   WORKSPACE_FUTURE_VERSION: 'The local document library comes from a newer app version. The original database was kept.',
   WORKSPACE_LIMIT: 'The local document library reached its capacity. Back up and organize documents.',
   CLIPBOARD_TOO_LARGE: 'The clipboard is larger than the import limit. The current document was not changed.',
+  LOCAL_WINDOW_LIMIT: 'Close unused local windows before opening another.',
 }
 
 const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
@@ -204,6 +205,7 @@ export function resultError(error, locale = 'zh-CN') {
     WORKSPACE_FUTURE_VERSION: '本机文档库来自更新的应用版本，原数据库已保留。',
     WORKSPACE_LIMIT: '本机文档库已达到容量限制，请备份并整理文档。',
     CLIPBOARD_TOO_LARGE: '剪贴板内容超过可导入大小，未修改当前文档。',
+    LOCAL_WINDOW_LIMIT: '请先关闭不再使用的本机窗口',
 
     DIRECTORY_LIMIT: 'The active folder must remain available. Close its document before selecting another folder.',
     STALE_DIRECTORY: 'This folder is no longer authorized or has changed. Select it again using the native folder dialog.',
