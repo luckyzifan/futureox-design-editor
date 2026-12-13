@@ -1,0 +1,567 @@
+import React from 'react'
+import { blurStopOffset, insertBlurStop } from './blur-settings'
+import type { canvasText } from './canvas-interface-messages'
+import {
+  canvasGradientEdit,
+  cornerHandlePoint,
+  firstGlass,
+  glassHandleWorld,
+  gradientAngleHandle,
+  gradientCrossHandle,
+  gradientEndpoints,
+  gradientStopOffset,
+  gradientStopPoint,
+  gradientSupportsCrossAxis,
+  insertGradientStop,
+  readGradientCrossRadius,
+  rectangleCornerTarget,
+  toggleSketchMaxRadius,
+} from './canvas-material-handles'
+import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './canvas-types'
+import type { Editor, EditorState } from './engine'
+import { apply, inverse } from './geometry'
+import { gradientCanvasEditing, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
+import type { DesignDocument, Matrix, Point } from './model'
+import {
+  ellipseArcClosed,
+  ellipseHandlePoints,
+  rectangleCornerIndices,
+  showEllipseHandles,
+  showPolygonStarHandles,
+} from './shape-control-handles'
+import { SketchFadeHandles } from './SketchFadeHandles'
+import { canUseSketchFade } from './SketchFadeSection'
+
+export function CanvasMaterialAndShapeHandlesSvg({
+  showTransformHandles,
+  canTransform,
+  state,
+  chromeSelected,
+  selected,
+  chromeDocument,
+  dragRef,
+  hover,
+  zoom,
+  selectionColor,
+  chromeCopy,
+  editor,
+  editingFade,
+  blurEffectIndex,
+  blurStopIndex,
+  onSelectBlurStop,
+  locale,
+  uiMode,
+  gradientEdit,
+  gradientKeyboardTarget,
+  world,
+  onStartParameter,
+}: {
+  showTransformHandles: boolean
+  canTransform: boolean
+  state: Omit<EditorState, 'view'>
+  chromeSelected: readonly { id: string; matrix: Matrix }[]
+  selected: readonly { id: string; matrix: Matrix }[]
+  chromeDocument: DesignDocument
+  dragRef: React.MutableRefObject<Drag | null>
+  hover: string | null
+  zoom: number
+  selectionColor: string
+  chromeCopy: (typeof canvasText)[keyof typeof canvasText]
+  editor: Editor
+  editingFade: boolean
+  blurEffectIndex: number | undefined
+  blurStopIndex: number | undefined
+  onSelectBlurStop: ((index: number) => void) | undefined
+  locale: 'zh-CN' | 'en'
+  uiMode: 'figma' | 'sketch'
+  gradientEdit: ReturnType<typeof gradientCanvasEdit>
+  gradientKeyboardTarget: GradientStopKeyboardTarget | null
+  world: (event: { clientX: number; clientY: number }) => Point
+  onStartParameter: (e: React.PointerEvent, handle: number | undefined, nodeId: string) => void
+}) {
+  return (
+    <>
+      {showTransformHandles &&
+        state.tool !== 'scale' &&
+        chromeSelected.length === 1 &&
+        ['ellipse', 'polygon', 'star'].includes(chromeDocument.nodes[chromeSelected[0].id].kind) &&
+        !chromeDocument.nodes[chromeSelected[0].id].network &&
+        (() => {
+          const n = chromeDocument.nodes[chromeSelected[0].id]
+          const angle = Math.PI / n.points - Math.PI / 2
+          const liveDrag = dragRef.current
+          const draggingShape =
+            liveDrag?.kind === 'parameter' &&
+            liveDrag.node?.id === n.id &&
+            liveDrag.parameter !== undefined &&
+            shapeParameters.has(liveDrag.parameter)
+          if (liveDrag && !draggingShape) return null
+          const hovered = hover === n.id
+          const handles: { field: NonNullable<Drag['parameter']>; point: Point; history: string; title: string }[] = []
+          if (n.kind === 'ellipse') {
+            const closed = ellipseArcClosed(n.arc)
+            if (!showEllipseHandles(closed, hovered, draggingShape)) return null
+            const copy = {
+              arcStart: ['拖动调整圆弧起始角', chromeCopy.arcStart],
+              arcSweep: ['拖动调整圆弧扫过角', chromeCopy.arcSweep],
+              arcInner: ['拖动调整圆环内径', chromeCopy.arcInner],
+            } as const
+            for (const handle of ellipseHandlePoints(n.width, n.height, n.arc, closed, 14 / zoom))
+              handles.push({ field: handle.field, point: handle.point, history: copy[handle.field][0], title: copy[handle.field][1] })
+          } else if (showPolygonStarHandles(hovered, draggingShape)) {
+            handles.push(
+              {
+                field: 'cornerRadius',
+                point: { x: n.width / 2, y: Math.min(n.height / 3, 12 + (n.cornerRadius ?? 0)) },
+                history: '拖动调整顶点圆角',
+                title: chromeCopy.cornerRadiusHandle,
+              },
+              { field: 'points', point: { x: n.width, y: n.height / 2 }, history: '拖动调整顶点数量', title: chromeCopy.vertexCount },
+              ...(n.kind === 'star'
+                ? [
+                    {
+                      field: 'innerRadius' as const,
+                      point: {
+                        x: n.width / 2 + Math.cos(angle) * (n.width / 2) * n.innerRadius,
+                        y: n.height / 2 + Math.sin(angle) * (n.height / 2) * n.innerRadius,
+                      },
+                      history: '拖动调整星形内半径',
+                      title: chromeCopy.starInner,
+                    },
+                  ]
+                : []),
+            )
+          }
+          if (!handles.length) return null
+          return handles.map(({ field, point, history, title }) => {
+            const p = apply(chromeSelected[0].matrix, point)
+            return (
+              <circle
+                key={field}
+                data-testid={`shape-${field}-handle`}
+                data-node-id={n.id}
+                cx={p.x}
+                cy={p.y}
+                r={5 / zoom}
+                fill="white"
+                stroke={selectionColor}
+                strokeWidth={1 / zoom}
+                style={{ cursor: field === 'points' ? 'ns-resize' : 'crosshair' }}
+                onPointerDown={(e) => {
+                  e.stopPropagation()
+                  onStartParameter(e, undefined, n.id)
+                  if (dragRef.current?.kind === 'parameter') {
+                    dragRef.current.parameter = field
+                    editor.begin(history)
+                  }
+                }}
+              >
+                <title>{title}</title>
+              </circle>
+            )
+          })
+        })()}
+      {canTransform &&
+        state.tool !== 'scale' &&
+        chromeSelected.length === 1 &&
+        (() => {
+          const n = chromeDocument.nodes[chromeSelected[0].id]
+          if (!n) return null
+          const worldPoint = (local: { x: number; y: number }) => apply(chromeSelected[0].matrix, local)
+          const beginMaterial = (
+            event: React.PointerEvent,
+            parameter: NonNullable<Drag['parameter']>,
+            handle: number | undefined,
+            history: string,
+            fill?: number,
+            stop?: number,
+            channel?: 'fill' | 'stroke',
+          ) => {
+            event.stopPropagation()
+            onStartParameter(event, handle, n.id)
+            if (dragRef.current?.kind === 'parameter') {
+              dragRef.current.parameter = parameter
+              dragRef.current.materialFill = fill
+              dragRef.current.materialChannel = channel
+              dragRef.current.materialStop = stop
+              editor.begin(history)
+            }
+          }
+          if (editingFade && state.sketchFadeEdit?.id === n.id && n.sketchFade?.enabled && canUseSketchFade(n))
+            return (
+              <SketchFadeHandles
+                editor={editor}
+                matrix={chromeSelected[0].matrix}
+                node={n}
+                zoom={zoom}
+                selected={state.sketchFadeEdit.stop}
+                world={world}
+                begin={(event, handle, index) => beginMaterial(event, handle, index, '调整淡化')}
+              />
+            )
+          const activeBlur = blurEffectIndex === undefined ? undefined : n.effects[blurEffectIndex]
+          if (activeBlur?.visible && (activeBlur.gradientBlur || activeBlur.zoomBlur)) {
+            const gradient = activeBlur.gradientBlur
+            if (gradient) {
+              const a = worldPoint({ x: gradient.start[0], y: gradient.start[1] })
+              const b = worldPoint({ x: gradient.end[0], y: gradient.end[1] })
+              const overlap = Math.hypot(a.x - b.x, a.y - b.y) * zoom < 13
+              const stops = gradient.sketch?.stops
+              const addStop = (event: React.PointerEvent<SVGLineElement>) => {
+                if (event.button !== 0 || editor.interactionActive) return
+                event.stopPropagation()
+                const local = apply(inverse(selected[0].matrix), world(event))
+                let index: number | undefined
+                editor.updateProperties(
+                  [n.id],
+                  (node) => {
+                    const current = node.effects[blurEffectIndex!]
+                    const ramp = current?.gradientBlur
+                    if (current?.id === activeBlur.id && ramp?.sketch)
+                      index = insertBlurStop(ramp.sketch.stops, blurStopOffset(ramp, local))
+                  },
+                  '添加模糊停靠点',
+                )
+                if (index !== undefined) onSelectBlurStop?.(index)
+              }
+              return (
+                <g data-testid="blur-edit-handles">
+                  <line className="blur-axis" x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={1 / zoom} pointerEvents="none" />
+                  {stops && (
+                    <line
+                      data-testid="blur-stop-axis"
+                      x1={a.x}
+                      y1={a.y}
+                      x2={b.x}
+                      y2={b.y}
+                      stroke="transparent"
+                      strokeWidth={12 / zoom}
+                      pointerEvents="stroke"
+                      style={{ cursor: 'crosshair' }}
+                      onPointerDown={addStop}
+                    />
+                  )}
+                  {stops?.map((stop, index) => {
+                    if (stop.offset === 0 || stop.offset === 1) return null
+                    return (
+                      <circle
+                        key={index}
+                        className={`blur-anchor${index === blurStopIndex ? ' blur-stop-selected' : ''}`}
+                        data-testid={`blur-stop-${index}`}
+                        cx={a.x + (b.x - a.x) * stop.offset}
+                        cy={a.y + (b.y - a.y) * stop.offset}
+                        r={5 / zoom}
+                        strokeWidth={1 / zoom}
+                        style={{ cursor: 'move' }}
+                        onPointerDown={(event) => {
+                          onSelectBlurStop?.(index)
+                          beginMaterial(event, 'blurStop', blurEffectIndex, '调整模糊停靠点')
+                          if (dragRef.current?.kind === 'parameter') dragRef.current.blurStop = index
+                        }}
+                      />
+                    )
+                  })}
+                  {([
+                    ['start', a],
+                    ['end', b],
+                  ] as const).map(([endpoint, point]) => (
+                    <circle
+                      key={endpoint}
+                      className="blur-anchor"
+                      data-testid={`blur-${endpoint}-handle`}
+                      cx={point.x}
+                      cy={point.y}
+                      r={(endpoint === 'start' && overlap ? 11 : 6) / zoom}
+                      strokeWidth={1 / zoom}
+                      style={{ cursor: 'crosshair' }}
+                      onPointerDown={(event) => {
+                        const edge = stops?.findIndex((stop) => stop.offset === (endpoint === 'start' ? 0 : 1)) ?? -1
+                        if (edge >= 0) onSelectBlurStop?.(edge)
+                        beginMaterial(event, 'blurEndpoint', blurEffectIndex, '调整模糊端点')
+                        if (dragRef.current?.kind === 'parameter') dragRef.current.blurEndpoint = endpoint
+                      }}
+                    >
+                      <title>
+                        {locale === 'en'
+                          ? endpoint === 'start'
+                            ? 'Blur start'
+                            : 'Blur end'
+                          : endpoint === 'start'
+                            ? '模糊起点'
+                            : '模糊终点'}
+                      </title>
+                    </circle>
+                  ))}
+                </g>
+              )
+            }
+            const [x, y] = activeBlur.zoomBlur!.center
+            const origin = worldPoint({ x: x * n.width, y: y * n.height })
+            return (
+              <g data-testid="blur-edit-handles">
+                <circle
+                  className="blur-anchor zoom-blur-origin"
+                  data-testid="zoom-blur-origin-handle"
+                  cx={origin.x}
+                  cy={origin.y}
+                  r={7 / zoom}
+                  strokeWidth={1 / zoom}
+                  style={{ cursor: 'crosshair' }}
+                  onPointerDown={(event) => beginMaterial(event, 'zoomBlurCenter', blurEffectIndex, '调整缩放模糊焦点')}
+                >
+                  <title>{locale === 'en' ? 'Zoom blur origin' : '缩放模糊焦点'}</title>
+                </circle>
+                <path
+                  className="zoom-blur-crosshair"
+                  pointerEvents="none"
+                  strokeWidth={1 / zoom}
+                  d={`M ${origin.x - 10 / zoom} ${origin.y} h ${20 / zoom}\n                      M ${origin.x} ${origin.y - 10 / zoom} v ${20 / zoom}`}
+                />
+              </g>
+            )
+          }
+          const marks: React.ReactNode[] = []
+          if (rectangleCornerTarget(n) && !(uiMode === 'sketch' && n.autoCorners)) {
+            const cornerDrag =
+              dragRef.current?.kind === 'parameter' &&
+              dragRef.current.parameter === 'rectangleCorner' &&
+              dragRef.current.node?.id === n.id
+            const corners = rectangleCornerIndices(uiMode, n.radii, hover === n.id, !!cornerDrag)
+            corners.forEach((index) => {
+              const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))
+              marks.push(
+                <circle
+                  key={`corner-${index}`}
+                  className={
+                    uiMode === 'sketch' && hover !== n.id && dragRef.current?.parameter !== 'rectangleCorner'
+                      ? 'sketch-inactive-corner'
+                      : undefined
+                  }
+                  data-testid={`corner-radius-${index}`}
+                  cx={p.x}
+                  cy={p.y}
+                  r={5 / zoom}
+                  fill="white"
+                  stroke={selectionColor}
+                  strokeWidth={1 / zoom}
+                  shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined}
+                  style={{ cursor: 'crosshair' }}
+                  onDoubleClick={
+                    uiMode !== 'sketch'
+                      ? undefined
+                      : (event) => {
+                          event.stopPropagation()
+                          const single = event.metaKey || event.ctrlKey
+                          editor.updateProperties([n.id], (node) => toggleSketchMaxRadius(node, single ? index : undefined), '最大圆角')
+                        }
+                  }
+                  onPointerDown={(event) => beginMaterial(event, 'rectangleCorner', index, '调整圆角')}
+                >
+                  <title>{chromeCopy.rectangleCorner}</title>
+                </circle>,
+              )
+            })
+          }
+          const glass = firstGlass(n)
+          if (glass) {
+            const { origin, handle: p } = glassHandleWorld(chromeSelected[0].matrix, n.width, n.height, glass.angle, 22 / zoom)
+            marks.push(
+              <g key="glass-light">
+                <line data-testid="glass-light-ray" x1={origin.x} y1={origin.y} x2={p.x} y2={p.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
+                <circle
+                  data-testid="glass-light-handle"
+                  cx={p.x}
+                  cy={p.y}
+                  r={5 / zoom}
+                  fill="white"
+                  stroke={selectionColor}
+                  strokeWidth={1 / zoom}
+                  style={{ cursor: 'crosshair' }}
+                  onPointerDown={(event) => beginMaterial(event, 'glassLight', glass.index, '调整玻璃光线')}
+                >
+                  <title>{chromeCopy.glassLight}</title>
+                </circle>
+              </g>,
+            )
+          }
+          const gradient =
+            gradientEdit && gradientCanvasEditing(gradientEdit, n.id, gradientEdit.paintId, editor.sessionGeneration, state.page)
+              ? canvasGradientEdit(n, gradientEdit.paintId)
+              : null
+          if (gradient?.paint.kind === 'mesh' && gradient.paint.mesh) {
+            const mesh = gradient.paint.mesh
+            const meshPoint = (index: number) => worldPoint({ x: mesh.points[index].x * n.width, y: mesh.points[index].y * n.height })
+            const meshLines: React.ReactNode[] = []
+            for (let row = 0; row < mesh.rows; row++)
+              for (let column = 0; column < mesh.columns; column++) {
+                const index = row * mesh.columns + column
+                if (column + 1 < mesh.columns) {
+                  const a = meshPoint(index),
+                    b = meshPoint(index + 1)
+                  meshLines.push(<line key={`mh-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />)
+                }
+                if (row + 1 < mesh.rows) {
+                  const a = meshPoint(index),
+                    b = meshPoint(index + mesh.columns)
+                  meshLines.push(<line key={`mv-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />)
+                }
+              }
+            marks.push(
+              <g key="mesh" data-testid="mesh-gradient-canvas" data-canvas-gradient-handles="true">
+                {meshLines}
+                {mesh.points.map((point, index) => {
+                  const p = meshPoint(index)
+                  return (
+                    <circle
+                      key={index}
+                      data-testid={`mesh-point-${index}`}
+                      cx={p.x}
+                      cy={p.y}
+                      r={5 / zoom}
+                      fill={point.color}
+                      stroke={selectionColor}
+                      strokeWidth={1 / zoom}
+                      style={{ cursor: 'move' }}
+                      onPointerDown={(event) => beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index, undefined, gradient.channel)}
+                    >
+                      <title>{chromeCopy.meshPoint}</title>
+                    </circle>
+                  )
+                })}
+              </g>,
+            )
+          } else if (gradient) {
+            const ends = gradientEndpoints(n.width, n.height, gradient.paint.angle)
+            const startPoint = worldPoint(ends.start)
+            const endPoint = worldPoint(ends.end)
+            const anglePoint = worldPoint(gradientAngleHandle(n.width, n.height, gradient.paint.angle, 14 / zoom))
+            const addStop = (event: React.PointerEvent<SVGLineElement>) => {
+              if (event.button !== 0 || editor.interactionActive) return
+              event.stopPropagation()
+              const local = apply(inverse(chromeSelected[0].matrix), world(event))
+              const offset = gradientStopOffset(ends.start, ends.end, local)
+              const currentPaint =
+                gradient.channel === 'stroke'
+                  ? editor.state.doc.nodes[n.id]?.strokes[gradient.index]?.paint
+                  : editor.state.doc.nodes[n.id]?.fills[gradient.index]
+              const next = currentPaint && currentPaint.id === gradient.paint.id ? insertGradientStop(currentPaint.stops, offset) : null
+              if (!next) return
+              editor.updateProperties(
+                [n.id],
+                (node) => {
+                  const targetPaint =
+                    gradient.channel === 'stroke'
+                      ? node.strokes[gradient.index]?.paint
+                      : node.fills[gradient.index]
+                  if (targetPaint && targetPaint.id === gradient.paint.id) targetPaint.stops = next
+                },
+                '添加渐变色标',
+              )
+            }
+            const cross = gradientSupportsCrossAxis(gradient.paint.kind)
+              ? gradientCrossHandle(
+                  n.width,
+                  n.height,
+                  gradient.paint.angle,
+                  readGradientCrossRadius(n.width, n.height, gradient.paint.angle, gradient.paint.transform),
+                )
+              : null
+            const crossPoint = cross ? worldPoint(cross) : null
+            const origin = worldPoint({ x: n.width / 2, y: n.height / 2 })
+            marks.push(
+              <g key="gradient" data-canvas-gradient-handles="true" data-gradient-channel={gradient.channel}>
+                <line data-testid="gradient-line" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
+                <line
+                  data-testid="gradient-stop-axis"
+                  x1={startPoint.x}
+                  y1={startPoint.y}
+                  x2={endPoint.x}
+                  y2={endPoint.y}
+                  stroke="transparent"
+                  strokeWidth={12 / zoom}
+                  pointerEvents="stroke"
+                  style={{ cursor: 'copy' }}
+                  onPointerDown={addStop}
+                >
+                  <title>{chromeCopy.gradientAddStop}</title>
+                </line>
+                {crossPoint && (
+                  <line
+                    data-testid="gradient-cross-axis"
+                    x1={origin.x}
+                    y1={origin.y}
+                    x2={crossPoint.x}
+                    y2={crossPoint.y}
+                    stroke={selectionColor}
+                    strokeWidth={1 / zoom}
+                    strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                    pointerEvents="none"
+                  />
+                )}
+                <circle
+                  data-testid="gradient-angle-handle"
+                  cx={anglePoint.x}
+                  cy={anglePoint.y}
+                  r={5 / zoom}
+                  fill="white"
+                  stroke={selectionColor}
+                  strokeWidth={1 / zoom}
+                  style={{ cursor: 'crosshair' }}
+                  onPointerDown={(event) => beginMaterial(event, 'gradientAngle', undefined, '调整渐变', gradient.index, undefined, gradient.channel)}
+                >
+                  <title>{chromeCopy.gradientAngle}</title>
+                </circle>
+                {crossPoint && (
+                  <circle
+                    data-testid="gradient-cross-handle"
+                    cx={crossPoint.x}
+                    cy={crossPoint.y}
+                    r={5 / zoom}
+                    fill="white"
+                    stroke={selectionColor}
+                    strokeWidth={1 / zoom}
+                    style={{ cursor: 'crosshair' }}
+                    onPointerDown={(event) => beginMaterial(event, 'gradientCross', undefined, '调整渐变椭圆', gradient.index, undefined, gradient.channel)}
+                  >
+                    <title>{chromeCopy.gradientCross}</title>
+                  </circle>
+                )}
+                {gradient.paint.stops.map((stop, stopIndex) => {
+                  const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset))
+                  const active =
+                    gradientEdit?.selectedStop === stopIndex ||
+                    (gradientKeyboardTarget?.nodeId === n.id &&
+                      gradientKeyboardTarget.paintId === gradient.paint.id &&
+                      gradientKeyboardTarget.index === stopIndex &&
+                      gradientKeyboardTarget.session === editor.sessionGeneration &&
+                      gradientKeyboardTarget.page === state.page &&
+                      gradientKeyboardTarget.revision === state.version)
+                  return (
+                    <circle
+                      key={stopIndex}
+                      data-testid={`gradient-stop-${stopIndex}`}
+                      data-selected={active || undefined}
+                      cx={p.x}
+                      cy={p.y}
+                      r={(active ? 5 : 3.5) / zoom}
+                      fill={stop.color}
+                      stroke={selectionColor}
+                      strokeWidth={1 / zoom}
+                      style={{ cursor: 'pointer' }}
+                      onPointerDown={(event) => {
+                        selectGradientCanvasStop(stopIndex)
+                        beginMaterial(event, 'gradientStop', undefined, '调整渐变色标', gradient.index, stopIndex, gradient.channel)
+                      }}
+                    >
+                      <title>{chromeCopy.gradientStop}</title>
+                    </circle>
+                  )
+                })}
+              </g>,
+            )
+          }
+          return marks.length ? <g data-testid="material-handles">{marks}</g> : null
+        })()}
+    </>
+  )
+}

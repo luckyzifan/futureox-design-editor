@@ -1,42 +1,41 @@
-import { blurStopOffset, insertBlurStop } from './blur-settings'
-import { ColorSwatchPicker } from './ColorInput'
-import {SourceMaterialHover} from './SourceMaterialHover'
-import {SourceOverviewImage} from './source-overview-image'
-import {SourceOpeningSurface,sourcePageClip,type OpeningView,type SourceThumbnailCoverage} from './source-opening-preview'
-import {acceptedSourceNativeRegions,visibleSourceNativeRegions,type SourceNativeCoverage} from './source-native-coverage'
-import {MATERIAL_MARGIN} from './kernel/source-overview-window'
-import {renderExecutionPolicy} from './kernel/client'
+import { blurStopOffset } from './blur-settings'
+
+import { SourceMaterialHover } from './SourceMaterialHover'
+import { SourceOverviewImage } from './source-overview-image'
+import { SourceOpeningSurface, sourcePageClip, type OpeningView, type SourceThumbnailCoverage } from './source-opening-preview'
+import { acceptedSourceNativeRegions, visibleSourceNativeRegions, type SourceNativeCoverage } from './source-native-coverage'
+import { MATERIAL_MARGIN } from './kernel/source-overview-window'
+import { renderExecutionPolicy } from './kernel/client'
 import { hoverRefreshDelayMs } from './kernel/power-policy'
 import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { selectionSizeLabel, selectionSizePillLayout } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
-import { dragFade, type FadeHandle } from './sketch-fade-geometry'
-import { SketchFadeHandles } from './SketchFadeHandles'
-import { TextPathHandlesSvg } from './TextPathOverlay'
+import { dragFade } from './sketch-fade-geometry'
+
 import { MakeGridCanvasPreview, OffsetPathOriginalPreview, RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
 import { FigmaVectorOperationToolbar } from './FigmaVectorOperationToolbar'
 import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
-import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
-import { canUseSketchFade } from './SketchFadeSection'
+import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance } from './typography-advanced'
+
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
-import { SketchCanvasGuides } from './SketchCanvasGuides'
-import { sketchGridFor, sketchGridMap, sketchLayoutShown } from './sketch-canvas-grids'
-import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+
+import { sketchLayoutShown } from './sketch-canvas-grids'
+import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
-import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
+import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
-import { canvasOverlayCommands, canvasGpuOverlayOwnsUi, selectionChromeChipWidth } from './canvas-overlay-commands'
-import { ALIGNMENT_GUIDE, clipSegmentToViewport, clippedScreenEdgesPath, crispOutlinePath, crispScreenOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
-import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, readoutAtPoint, spacingInteraction, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_PAD_X, DISTANCE_PILL_RADIUS, measurementTicks, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
+import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
+
+import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, readoutAtPoint, spacingInteraction, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
-import { SketchVariantPills } from './SketchVariantPills'
-import { sketchComponentAction, variantOwner } from './sketch-variants'
+
+import { sketchComponentAction } from './sketch-variants'
 import { frameTitleShown } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { editableInstancePath } from './sketch-instance-path'
@@ -49,7 +48,7 @@ import { recordNavigationInput } from './kernel/navigation-input'
 import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
-import { deleteSketchInteriorAnchor, insertSketchSegmentMidpoint } from './sketch-path-commands'
+import { deleteSketchInteriorAnchor } from './sketch-path-commands'
 import { canResizeKeepingContents, isDimensionNudgeCommand, nudgeSelectionDimensions, rotateSelectionShortcutEvent, rulersToggleEvent } from './canvas-workflow-shortcuts'
 import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection, sketchMarqueeClick } from './canvas-selection-workflows'
 import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
@@ -62,19 +61,19 @@ import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
-import {cancelToolActivation} from './tool-activation'
-import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor} from './selection-handles'
+import { cancelToolActivation } from './tool-activation'
+import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor } from './selection-handles'
 import { figmaRotationDegrees, formatFigmaAngle, panelRotationDegrees, panelRotationFromClockwise } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
-import {CanvasLayoutHandles} from './CanvasLayoutHandles'
-import {CanvasSmartSelection} from './CanvasSmartSelection'
-import {pixelGridPathData} from './pixel-grid'
-import {CanvasGuides, type GuideMeasureState} from './CanvasGuides'
+import { CanvasLayoutHandles } from './CanvasLayoutHandles'
+import { CanvasSmartSelection } from './CanvasSmartSelection'
+import { pixelGridPathData } from './pixel-grid'
+import { CanvasGuides, type GuideMeasureState } from './CanvasGuides'
 import { cancelComponentPlacement, takeComponentPlacement } from './component-placement'
 import { isSpecification } from './specifications'
-import {worldGuides} from './ruler-guides'
-import {createSmartGuidesIndex, flatRects, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine} from './canvas-smart-guides'
-import {useCanvasColorPicker} from './canvas-color-picker'
+import { worldGuides } from './ruler-guides'
+import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
+import { useCanvasColorPicker } from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
@@ -86,13 +85,12 @@ import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-fin
 import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
-import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
+import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
 import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
-import { lockedSelectionIds } from './canvas-menu-model'
-import { modalOwnsKeyboard } from './modal-keyboard'
+
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
@@ -101,19 +99,7 @@ import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge, type LocalCursorChat, type LocalPeer } from './desktop'
 import { CursorChat } from './CursorChat'
-import {
-  kernelLayout,
-  kernelStrokeHandles,
-  initializePicking,
-  kernelBounds,
-  kernelSnapPoint,
-  kernelHitWorld,
-  kernelFillWorld,
-  kernelTextLayout,
-  kernelTextVerticalMeasurement,
-  pickingGeometryEpoch,
-  type StrokeHandle,
-} from './kernel/picking'
+import { kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
@@ -123,72 +109,24 @@ import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
-import {
-  type Point,
-  type Bounds,
-  type Matrix,
-  type DesignDocument,
-  type DesignNode,
-  type Network,
-  type CurveMode,
-  uid,
-  paint,
-  node,
-  identity,
-  defaultSizing,
-  defaultTextStyle,
-} from './model'
-import {
-  apply,
-  inverse,
-  translate,
-  multiply,
-  worldMatrix,
-  type ParentMap,
-  scene,
-  SpatialIndex,
-  unionBounds,
-  boxPoints,
-  contains,
-  bounds,
-  matrixString,
-  networkD,
-  toNetwork,
-  edgeD,
-  vertexIndex,
-  distance,
-  pointInContours,
-  segmentDistance,
-} from './geometry'
-import { splitEdge } from './vector'
+import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle } from './model'
+import { apply, inverse, translate, multiply, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance } from './geometry'
+
 import { imageData } from './persistence'
 import { GIF_FIRST_FRAME_RULE } from './image-import'
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, imageFrameSize, imageNaturalSize, materializedImageTransform } from './image-crop'
-import {
-  cancelImageCropEdit,
-  cancelImageCropSession,
-  clearPlaceImageQueue,
-  finishImageCropEdit,
-  imageCropEditOwned,
-  imageCropSnapshot,
-  isPlaceQueueCurrent,
-  placeImageSnapshot,
-  previewImageCrop,
-  requestImageCrop,
-  subscribeImageCrop,
-  subscribePlaceImage,
-} from './image-editing'
+import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
-import { brushPreviewSettings, DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
-import { NumberField } from './fields'
-import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind, type ShapeCreationSeed } from './shape-creation'
+import { brushPreviewSettings } from './draw-brush-style'
+
+import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, firstGlass, glassHandleWorld, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientStopPoint, gradientSupportsCrossAxis, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
-import { endGradientCanvasEdit, gradientCanvasEdit, gradientCanvasEditing, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
-import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, ellipseArcClosed, ellipseHandlePoints, rectangleCornerIndices, shapeParameterCaption, showEllipseHandles, showPolygonStarHandles, type ArcDragState } from './shape-control-handles'
+import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, readGradientCrossRadius, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, shapeParameterCaption } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -196,22 +134,19 @@ import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
 import { selectAllVectorAnchors } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
-import {
-  PEN_BLUE, PEN_HIT_PX, constrainToAngles, penAffordance, penCurvePath, penHandleMove, penHitsNetwork,
-  penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, explicitCurveMode, pruneCurveModes, anchorModeLabels, SKETCH_CURVE_MODES, toggleAnchorSmoothing, type PenDraft,
-} from './pen-geometry'
-import { ERASER_SCREEN_PX } from './vector-eraser'
+import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
+
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
-import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
-import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan, type RotationCompositePlan } from './rotation-source-preview'
+import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
+import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection, selectionFamilyIds } from './selection-hierarchy'
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
-import { constrainAngle, penHandle } from './pen-constraints'
-import { hitPrototypeHead, hitPrototypeLink, jumpToNode, prototypeArrowPoints, prototypeLinks } from './canvas-navigation'
+
+import { hitPrototypeHead, hitPrototypeLink, jumpToNode, prototypeLinks } from './canvas-navigation'
 import { PrototypeFlowBadges, PrototypeWire } from './PrototypeWire'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
@@ -223,36 +158,16 @@ import type { DesignCheckVisual } from './check-designs-request'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
 const InteractiveCropBar = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropBar }) => ({ default: InteractiveCropBar })))
-const InteractiveCropSvg = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropSvg }) => ({ default: InteractiveCropSvg })))
 const PlaceImageStage = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ PlaceImageStage }) => ({ default: PlaceImageStage })))
 
-import {
-  CAMERA_FREE_TOOLS,
-  createShellSnapshotStore,
-  DEFAULT_SELECTION_PIVOT,
-  emptyBox,
-  PresentedSignal,
-  shapeParameters,
-  type CanvasHandleTap,
-  type CanvasPointerInput,
-  type CanvasTitleTap,
-  type Drag,
-  type FrameTitleEditState,
-  type GradientStopKeyboardTarget,
-  type Pen,
-  type TextEditEntry,
-} from './canvas-types'
-import {
-  CanvasCameraLeaf,
-  LockedSelectionChrome,
-  MeasurementGuides,
-  MoveDistanceGuides,
-  MoveGapGuides,
-  ResizeDimensionGuides,
-  SelectionChromeChip,
-  SelectionResizeHandle,
-  SelectionScaleHandles,
-} from './CanvasChromePrimitives'
+import { CAMERA_FREE_TOOLS, createShellSnapshotStore, DEFAULT_SELECTION_PIVOT, emptyBox, PresentedSignal, type CanvasHandleTap, type CanvasPointerInput, type CanvasTitleTap, type Drag, type FrameTitleEditState, type GradientStopKeyboardTarget, type Pen, type TextEditEntry } from './canvas-types'
+import { CanvasCameraLeaf, LockedSelectionChrome, MeasurementGuides, SelectionChromeChip, SelectionScaleHandles } from './CanvasChromePrimitives'
+
+import { CanvasFreehandToolbar } from './CanvasFreehandToolbar'
+import { CanvasHighZoomSelectionChrome } from './CanvasHighZoomSelectionChrome'
+import { CanvasMaterialAndShapeHandlesSvg } from './CanvasMaterialAndShapeHandlesSvg'
+import { CanvasSceneAnnotationsSvg } from './CanvasSceneAnnotationsSvg'
+import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
   sketchPrototype?: boolean
@@ -6314,94 +6229,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         cameraLeaf((_, display) =>
           <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={spaceHeld || state.tool === 'hand' || panning} />)
       )}
-      {['pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool) && (
-        <div
-          className="pencil-controls"
-          onPointerDown={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => e.stopPropagation()}
-        >
-          {state.tool === 'brush' && uiMode === 'figma' && (
-            <>
-              <select
-                aria-label={chromeCopy.brushStyle}
-                value={state.brush.style ?? ''}
-                onChange={(event) => {
-                  const brush = { ...state.brush }
-                  const value = event.target.value
-                  if (isDrawBrushStyle(value)) brush.style = value
-                  else delete brush.style
-                  editor.set({ brush })
-                }}
-              >
-                <option value="">{chromeCopy.brushStyleBasic}</option>
-                <optgroup label={chromeCopy.brushStyleStretch}>
-                  {DRAW_BRUSH_STRETCH_PRESETS.map(preset => (
-                    <option key={preset.id} value={preset.id}>{preset.label}</option>
-                  ))}
-                </optgroup>
-                <optgroup label={chromeCopy.brushStyleScatter}>
-                  {DRAW_BRUSH_SCATTER_PRESETS.map(preset => (
-                    <option key={preset.id} value={preset.id}>{preset.label}</option>
-                  ))}
-                </optgroup>
-              </select>
-              {state.brush.style && (
-                <select
-                  aria-label={chromeCopy.brushDirection}
-                  value={state.brush.direction ?? 'forward'}
-                  onChange={(event) => {
-                    const brush = { ...state.brush }
-                    const value = event.target.value
-                    if (value === 'backward') brush.direction = 'backward'
-                    else delete brush.direction
-                    editor.set({ brush })
-                  }}
-                >
-                  <option value="forward">{chromeCopy.brushDirectionForward}</option>
-                  <option value="backward">{chromeCopy.brushDirectionBackward}</option>
-                </select>
-              )}
-            </>
-          )}
-          <NumberField
-            label={chromeCopy.brushWidth}
-            historyLabel="笔宽"
-            unit="length"
-            value={state[(state.tool as FreehandTool)].width}
-            min={0.5}
-            max={200}
-            step={0.5}
-            onChange={(width) => { const tool = (state.tool as FreehandTool); editor.set({ [tool]: { ...state[tool], width } }) }}
-          />
-          <NumberField
-            label={chromeCopy.brushSmoothing}
-            historyLabel="平滑"
-            value={state[(state.tool as FreehandTool)].smoothing}
-            min={0.1}
-            max={5}
-            step={0.1}
-            onChange={(smoothing) => { const tool = (state.tool as FreehandTool); editor.set({ [tool]: { ...state[tool], smoothing } }) }}
-          />
-          <ColorSwatchPicker
-            label={chromeCopy.brushColor}
-            value={state[(state.tool as FreehandTool)].color}
-            onChange={(color) => { const tool = (state.tool as FreehandTool); editor.set({ [tool]: { ...state[tool], color } }) }}
-          />
-          <label>
-            <input
-              type="checkbox"
-              aria-label={chromeCopy.brushPressure}
-              checked={state[(state.tool as FreehandTool)].pressure}
-              disabled={state.tool !== 'brush'}
-              onChange={(e) =>
-                editor.set({ brush: { ...state.brush, pressure: e.target.checked } })
-              }
-            />
-            {chromeCopy.brushPressure}
-          </label>
-          <small>{chromeCopy.brushHelp}</small>
-        </div>
-      )}
+      <CanvasFreehandToolbar editor={editor} state={state} uiMode={uiMode} chromeCopy={chromeCopy} />
       <svg
         ref={stage}
         className="stage"
@@ -6417,265 +6245,53 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           '--canvas-chrome-zoom': displayView.zoom,
         } as React.CSSProperties}
       >
-        {uiMode === 'sketch' && !hidePanChrome && !nativeSource && !openingSource &&
-          (state.grid || state.showAuthoredLayout !== false && (state.showAuthoredLayout === true || !!sketchGridMap(state.doc))) &&
-          <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
-            <SketchCanvasGuides doc={state.doc} pageId={state.page} parents={editor.parentMap(state.doc)}
-              viewport={{ x: -displayView.x / zoom, y: -displayView.y / zoom, width: size.width / zoom, height: size.height / zoom }}
-              zoom={zoom} dark={paper === '#121212'} squareVisible={state.grid}
-              layoutVisible={state.showAuthoredLayout !== false} useDefaultLayout={state.showAuthoredLayout === true} />
-          </g>}
-        {pixelGridPath && (!gpuOverlay||presented?.gpuPixelGrid===false) && (
-          <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
-            {/* Camera chrome, not presented-pixel content: the pixel grid
-                stays visible while the rendered frame catches up with a
-                zoom or pan, which is exactly when Figma's grid shows. */}
-            <path
-              d={pixelGridPath}
-              fill="none"
-              stroke="#5b5872"
-              strokeOpacity={0.16}
-              strokeWidth={1 / zoom}
-              shapeRendering="crispEdges"
-              pointerEvents="none"
-              data-testid="pixel-grid"
-            />
-          </g>
-        )}
-        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
-          visibility={presentationScopeMatches ? 'visible' : 'hidden'}>
-          {(size.width > 0 && size.height > 0 && sliceEntries.length > 64
-            ? sliceEntries.filter(e => {
-                if (selection.has(e.id) || hover === e.id) return true
-                const minX = (-256 - displayView.x) / zoom, maxX = (size.width + 256 - displayView.x) / zoom
-                const minY = (-256 - displayView.y) / zoom, maxY = (size.height + 256 - displayView.y) / zoom
-                return e.bounds.x + e.bounds.width >= minX && e.bounds.x <= maxX &&
-                  e.bounds.y + e.bounds.height >= minY && e.bounds.y <= maxY
-              })
-            : sliceEntries
-          ).map(e=>{
-            const sliceEntry = chromeScene === currentScene ? e : chromeScene.entry(e.id)
-            if (!sliceEntry && !exactOverlayMatches) return null
-            const slicePose = sliceEntry ?? e
-            const sliceNode = chromeDocument.nodes[e.id] ?? state.doc.nodes[e.id]
-            return <g key={e.id} pointerEvents="none" transform={matrixString(slicePose.matrix)}>
-              <rect x={0} y={0} width={sliceNode.width} height={sliceNode.height} fill="none" stroke="#f09625" strokeWidth={1/zoom} strokeDasharray={`${4/zoom} ${4/zoom}`} />
-              <text x={0} y={-5/zoom} fontSize={11/zoom} fill="#c56e00">{sliceNode.name}</text>
-            </g>
-          })}
-          {componentSetEntries.map(entry => {
-            if (componentSetSelection && entry.id === chromeSelected[0].id) return null
-            const pose = chromeScene === currentScene ? entry : chromeScene.entry(entry.id) ?? entry
-            const node = state.doc.nodes[entry.id]
-            if (!node) return null
-            return <g key={entry.id} pointerEvents="none" transform={matrixString(pose.matrix)}>
-              <rect data-testid="component-set-outline" data-node-id={entry.id} width={node.width} height={node.height}
-                fill="none" stroke={COMPONENT_SET_PURPLE} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
-            </g>
-          })}
-          {maskEntries.map(entry => {
-            if (maskSelection && entry.id === chromeSelected[0].id) return null
-            const pose = chromeScene === currentScene ? entry : chromeScene.entry(entry.id) ?? entry
-            const node = state.doc.nodes[entry.id]
-            if (!node) return null
-            return <g key={entry.id} pointerEvents="none" transform={matrixString(pose.matrix)}>
-              <rect data-testid="mask-outline" data-node-id={entry.id} width={node.width} height={node.height}
-                fill="none" stroke={MASK_OUTLINE_GREEN} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
-            </g>
-          })}
-          {(size.width > 0 && size.height > 0 && frameTitles.length > 64
-            ? frameTitles.filter(entry => {
-                if (selection.has(entry.id) || hover === entry.id || frameTitleEdit?.id === entry.id) return true
-                const minX = (-256 - displayView.x) / zoom, maxX = (size.width + 256 - displayView.x) / zoom
-                const minY = (-256 - displayView.y) / zoom, maxY = (size.height + 256 - displayView.y) / zoom
-                return entry.bounds.x + entry.bounds.width >= minX && entry.bounds.x <= maxX &&
-                  entry.bounds.y + entry.bounds.height >= minY && entry.bounds.y <= maxY
-              })
-            : frameTitles
-          ).map(entry => {
-            const label = frameTitleLabels.get(entry.id)
-            const matchedEntry = chromeScene === currentScene ? entry : chromeScene.entry(entry.id)
-            if (!matchedEntry && !exactOverlayMatches) return null
-            const chromeEntry = matchedEntry ?? entry
-            if (!label) {
-              const node = state.doc.nodes[entry.id], owner = variantOwner(state.doc, node.id, editor.parentMap())
-              if (uiMode !== 'sketch' || !node.component || !owner) return null
-              return <g key={entry.id} transform={matrixString(chromeEntry.matrix) + ' scale(' + (1 / zoom) + ')'}>
-                <foreignObject x={0} y={-21} width={Math.min(Math.max(80, node.width * zoom), Math.max(80, size.width + 256))} height={17} overflow="visible">
-                  <SketchVariantPills editor={editor} node={node} owner={owner} english={locale === 'en'}
-                    selected={selection.has(node.id) && state.selection.length === 1}
-                    editable={state.tool === 'select' && !entry.locked && !state.busy && !editor.interactionActive} />
-                </foreignObject>
-              </g>
-            }
-            const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
-            const shown = gpuOverlay ? 0 : 1
-            return (
-              <g key={entry.id} data-frame-title-owner={entry.id}>
-                <g transform={matrixString(chromeEntry.matrix)}>
-                  {section && !section.fills.length && !section.strokes.length && !section.effects.length &&
-                    <rect data-section-outline={section.id} width={section.width} height={section.height}
-                      fill="none" stroke="#8e8e93" strokeWidth="1" strokeDasharray="4 4"
-                      vectorEffect="non-scaling-stroke" pointerEvents="none" />}
-                  {label.chip && <rect data-section-chip={entry.id} opacity={shown} pointerEvents="none"
-                    x={(label.offset.x - 6) / zoom} y={(label.offset.y - 14) / zoom}
-                    width={(Math.max(label.text.length, 1) * 11 + 12) / zoom} height={18 / zoom} rx={4 / zoom} fill={label.chip} />}
-                  <text data-frame-title={entry.id} opacity={shown} x={label.offset.x / zoom} y={label.offset.y / zoom}
-                    fontWeight={label.bold ? 'bold' : undefined} fontSize={label.size / zoom}
-                    fill={state.doc.nodes[entry.id]?.componentSet && uiMode === 'figma' ? COMPONENT_SET_PURPLE
-                      : !hidePanChrome && (selection.has(entry.id) || hover === entry.id) ? selectionColor : label.color} pointerEvents="all"
-                    style={{cursor:entry.locked?'default':state.tool==='hand'||spaceHeld?'grab':'default'}}>
-                    {label.text}
-                  </text>
-                </g>
-              </g>
-            )
-          })}
-        </g>
-        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
-          visibility={exactOverlayMatches || ownedDrag?.kind === 'width' ? 'visible' : 'hidden'}>
-          {utility.overlay}
-          {state.tool === 'eraser' && cursor && !utility.overlay && (
-            <circle data-testid="eraser-brush" cx={cursor.x} cy={cursor.y} r={ERASER_SCREEN_PX / zoom} fill="#0d99ff18" stroke={PEN_BLUE} strokeWidth={1 / zoom} pointerEvents="none" />
-          )}
-          {utility.pins}
-          {peers.filter(p=>p.documentId===state.doc.id&&p.pageId===state.page&&p.selection.length>0).flatMap(p=>{
-            const peerEntries = currentScene.selected(p.selection)
-            return peerEntries.map(e=><rect key={`${p.id}:${e.id}`} data-peer-selection={e.id} x={e.bounds.x} y={e.bounds.y} width={e.bounds.width} height={e.bounds.height} fill="none" stroke="#a355e8" strokeWidth={1.5/zoom} pointerEvents="none"/>)
-          })}
-          {peers.filter(p=>p.documentId===state.doc.id&&p.pageId===state.page&&p.cursor).map(p=>{
-            const chat = uiMode === 'figma' ? cursorChats?.get(p.id) : undefined
-            return <g key={p.id} data-peer-id={p.id} pointerEvents="none"
-              transform={`translate(${p.cursor![0]} ${p.cursor![1]}) scale(${1/zoom})`}>
-              <path d="M0 0 L0 16 L5 11 L10 21 L14 19 L9 9 L16 8 Z" fill="#a355e8" stroke="white"/>
-              <text x={16} y={24} fontSize={11} fill="#8b3ccd">{p.name}</text>
-              {chat?.documentId === state.doc.id && chat.pageId === state.page && chat.expiresAt > Date.now() &&
-                <foreignObject x={16} y={29} width={242} height={80}>
-                <div className="canvas-peer-chat" data-testid="peer-cursor-chat">{chat.text}</div>
-              </foreignObject>}
-            </g>
-          })}
-          {!hidePanChrome && widthNode &&
-            widthHandles.map((h) => {
-              const st = widthNode.strokes[state.widthStroke],
-                p = st.widthProfile![h.index]
-              const m = worldMatrix(state.doc, widthNode.id),
-                factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
-              const center = apply(m, h.point)
-              const ends = (['left', 'right'] as const).map((side) => {
-                const sign = side === 'left' ? 1 : -1
-                const normal = {
-                  x: m[0] * h.normal.x + m[2] * h.normal.y,
-                  y: m[1] * h.normal.x + m[3] * h.normal.y,
-                }
-                // Keep zero-width tips separately draggable at every zoom.
-                const width =
-                  Math.max(
-                    p[side] * factor,
-                    8 / zoom / Math.max(1e-9, Math.hypot(normal.x, normal.y)),
-                  ) * sign
-                return {
-                  side,
-                  ...apply(m, {
-                    x: h.point.x + h.normal.x * width,
-                    y: h.point.y + h.normal.y * width,
-                  }),
-                }
-              })
-              return (
-                <g key={`${h.contour}-${h.index}`}>
-                  <line
-                    x1={ends[0].x}
-                    y1={ends[0].y}
-                    x2={ends[1].x}
-                    y2={ends[1].y}
-                    stroke="#c64186"
-                    strokeWidth={1.5 / zoom}
-                    pointerEvents="none"
-                  />
-                  <circle
-                    cx={center.x}
-                    cy={center.y}
-                    r={2 / zoom}
-                    fill="#c64186"
-                    pointerEvents="none"
-                  />
-                  {ends.map((end) => (
-                    <circle
-                      key={end.side}
-                      data-testid={`width-${h.contour}-${h.index}-${end.side}`}
-                      cx={end.x}
-                      cy={end.y}
-                      r={5 / zoom}
-                      fill="white"
-                      stroke="#c64186"
-                      strokeWidth={1.5 / zoom}
-                      style={{ cursor: 'crosshair' }}
-                      onPointerDown={(e) => startWidth(e, h, end.side)}
-                    />
-                  ))}
-                </g>
-              )
-            })}
-          {(() => {
-            // Layout-grid section highlight: solved tracks through the
-            // kernel's section predicate, drawn as alternating cells.
-            if (hidePanChrome || selection.size !== 1) return null
-            const frame = state.doc.nodes[[...selection][0]]
-            if (!frame || frame.kind !== 'frame' || frame.layout?.mode !== 'grid') return null
-            return solvedGridRectangles.map((r, i) => (
-              <polygon key={`grid-cell-${i}`} points={r.points.map(p => `${p.x},${p.y}`).join(" ")}
-                fill="#0d99ff14" stroke="#0d99ff55" strokeWidth={1} vectorEffect="non-scaling-stroke"
-                pointerEvents="none" data-testid="layout-grid-cell" />
-            ))
-          })()}
-          {(() => {
-            // Authored layout grid overlay (Sketch grid/layout dicts, Figma
-            // layoutGrids): lit bands packed by the same wasm section
-            // predicate, tinted with the grid's own color and opacity.
-            if (hidePanChrome || selection.size !== 1) return null
-            const frame = state.doc.nodes[[...selection][0]]
-            if (!frame || frame.kind !== 'frame' || state.showAuthoredLayout === false) return null
-            if (uiMode === 'sketch' && sketchGridFor(sketchGridMap(state.doc), frame.id).layout) return null
-            const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
-            return grids.flatMap((grid, index) => {
-              if (!grid.visible) return []
-              return layoutGridRectangles(grid, frame.id, state.doc).map((r, i) => (
-                <polygon key={`layout-grid-${index}-${i}`} points={r.points.map(p => `${p.x},${p.y}`).join(" ")}
-                  fill={grid.color} fillOpacity={grid.opacity} pointerEvents="none" data-testid="authored-layout-grid-band" />
-              ))
-            })
-          })()}
-          {zoom <= 16 && !hidePanChrome && hover &&
-            (!selection.has(hover) || contextMenu?.layerPickerOnly) &&
-            hover !== measurementTarget &&
-            !drag.current &&
-            (() => {
-              const e = currentScene.entry(hover)
-              if (!e || !state.doc.nodes[hover]) return null
-              const points = selectionMemberCorners(state.doc, hover, e.matrix)
-              if (!points) return null
-              const d = crispOutlinePath(points, displayView, HOVER_STROKE_PX)
-              if (!d) return null
-              return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover} d={d}
-                fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
-            })()}
-        </g>
-        {zoom > 16 && !hidePanChrome && hover &&
-          (!selection.has(hover) || contextMenu?.layerPickerOnly) &&
-          hover !== measurementTarget &&
-          !drag.current &&
-          (exactOverlayMatches || ownedDrag?.kind === 'width') &&
-          (() => {
-            const e = currentScene.entry(hover)
-            if (!e || !state.doc.nodes[hover]) return null
-            const points = selectionMemberCorners(state.doc, hover, e.matrix)
-            if (!points) return null
-            const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
-            if (!d) return null
-            return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover} d={d}
-              fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
-          })()}
+        <CanvasSceneAnnotationsSvg
+          uiMode={uiMode}
+          hidePanChrome={hidePanChrome}
+          hasSourceSurface={!!(nativeSource || openingSource)}
+          state={state}
+          panMarker={panMarker}
+          displayView={displayView}
+          zoom={zoom}
+          editor={editor}
+          size={size}
+          paper={paper}
+          pixelGridPath={pixelGridPath}
+          gpuOverlay={!!gpuOverlay}
+          presentedGpuPixelGrid={presented?.gpuPixelGrid}
+          presentationScopeMatches={presentationScopeMatches}
+          sliceEntries={sliceEntries}
+          selection={selection}
+          hover={hover}
+          chromeScene={chromeScene}
+          currentScene={currentScene}
+          exactOverlayMatches={exactOverlayMatches}
+          chromeDocument={chromeDocument}
+          componentSetEntries={componentSetEntries}
+          componentSetSelection={componentSetSelection}
+          chromeSelected={chromeSelected}
+          maskEntries={maskEntries}
+          maskSelection={maskSelection}
+          frameTitles={frameTitles}
+          frameTitleEdit={frameTitleEdit}
+          frameTitleLabels={frameTitleLabels}
+          locale={locale}
+          selectionColor={selectionColor}
+          spaceHeld={spaceHeld}
+          ownedDrag={ownedDrag}
+          utilityOverlay={utility.overlay}
+          utilityPins={utility.pins}
+          cursor={cursor}
+          peers={peers}
+          cursorChats={cursorChats}
+          widthNode={widthNode}
+          widthHandles={widthHandles}
+          onStartWidth={startWidth}
+          solvedGridRectangles={solvedGridRectangles}
+          layerPickerOnly={contextMenu?.layerPickerOnly}
+          measurementTarget={measurementTarget}
+          dragRef={drag}
+        />
         {/* Selection is document feedback, not part of the raster result.
             Keep it above tiles and responsive while that result refines. */}
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
@@ -6810,253 +6426,30 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                   <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
                 </g>
               </g>})()}
-              {showTransformHandles && state.tool !== 'scale' && chromeSelected.length === 1 && ['ellipse', 'polygon', 'star'].includes(chromeDocument.nodes[chromeSelected[0].id].kind) && !chromeDocument.nodes[chromeSelected[0].id].network && (() => {
-                const n = chromeDocument.nodes[chromeSelected[0].id]
-                const angle = Math.PI / n.points - Math.PI / 2
-                const liveDrag = drag.current
-                const draggingShape = liveDrag?.kind === 'parameter' && liveDrag.node?.id === n.id &&
-                  liveDrag.parameter !== undefined && shapeParameters.has(liveDrag.parameter)
-                if (liveDrag && !draggingShape) return null
-                const hovered = hover === n.id
-                const handles: { field: NonNullable<Drag['parameter']>; point: Point; history: string; title: string }[] = []
-                if (n.kind === 'ellipse') {
-                  const closed = ellipseArcClosed(n.arc)
-                  if (!showEllipseHandles(closed, hovered, draggingShape)) return null
-                  const copy = {
-                    arcStart: ['拖动调整圆弧起始角', chromeCopy.arcStart],
-                    arcSweep: ['拖动调整圆弧扫过角', chromeCopy.arcSweep],
-                    arcInner: ['拖动调整圆环内径', chromeCopy.arcInner],
-                  } as const
-                  for (const handle of ellipseHandlePoints(n.width, n.height, n.arc, closed, 14 / zoom))
-                    handles.push({ field: handle.field, point: handle.point, history: copy[handle.field][0], title: copy[handle.field][1] })
-                } else if (showPolygonStarHandles(hovered, draggingShape)) {
-                  handles.push(
-                    { field: 'cornerRadius', point: { x: n.width / 2, y: Math.min(n.height / 3, 12 + (n.cornerRadius ?? 0)) }, history: '拖动调整顶点圆角', title: chromeCopy.cornerRadiusHandle },
-                    { field: 'points', point: { x: n.width, y: n.height / 2 }, history: '拖动调整顶点数量', title: chromeCopy.vertexCount },
-                    ...(n.kind === 'star' ? [{ field: 'innerRadius' as const,
-                      point: { x: n.width / 2 + Math.cos(angle) * n.width / 2 * n.innerRadius, y: n.height / 2 + Math.sin(angle) * n.height / 2 * n.innerRadius },
-                      history: '拖动调整星形内半径', title: chromeCopy.starInner }] : []),
-                  )
-                }
-                if (!handles.length) return null
-                return handles.map(({ field, point, history, title }) => {
-                  const p = apply(chromeSelected[0].matrix, point)
-                  return <circle key={field} data-testid={`shape-${field}-handle`} data-node-id={n.id} cx={p.x} cy={p.y} r={5 / zoom}
-                    fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: field === 'points' ? 'ns-resize' : 'crosshair' }}
-                    onPointerDown={e => {
-                      e.stopPropagation(); start(e, 'parameter', undefined, n.id)
-                      if (drag.current?.kind === 'parameter') { drag.current.parameter = field; editor.begin(history) }
-                    }}><title>{title}</title></circle>
-                })
-              })()}
-              {canTransform && state.tool !== 'scale' && chromeSelected.length === 1 && (() => {
-                const n = chromeDocument.nodes[chromeSelected[0].id]
-                if (!n) return null
-                const worldPoint = (local: { x: number; y: number }) => apply(chromeSelected[0].matrix, local)
-                const beginMaterial = (event: React.PointerEvent, parameter: NonNullable<Drag['parameter']>, handle: number | undefined, history: string, fill?: number, stop?: number, channel?: 'fill' | 'stroke') => {
-                  event.stopPropagation()
-                  start(event, 'parameter', handle, n.id)
-                  if (drag.current?.kind === 'parameter') {
-                    drag.current.parameter = parameter
-                    drag.current.materialFill = fill
-                    drag.current.materialChannel = channel
-                    drag.current.materialStop = stop
-                    editor.begin(history)
-                  }
-                }
-                if (editingFade && state.sketchFadeEdit?.id === n.id && n.sketchFade?.enabled && canUseSketchFade(n))
-                  return <SketchFadeHandles editor={editor} matrix={chromeSelected[0].matrix} node={n} zoom={zoom}
-                    selected={state.sketchFadeEdit.stop} world={world}
-                    begin={(event,handle,index) => beginMaterial(event, handle, index, '调整淡化')}/>
-                const activeBlur = blurEffectIndex === undefined ? undefined : n.effects[blurEffectIndex]
-                if (activeBlur?.visible && (activeBlur.gradientBlur || activeBlur.zoomBlur)) {
-                  const gradient = activeBlur.gradientBlur
-                  if (gradient) {
-                    const a = worldPoint({ x: gradient.start[0], y: gradient.start[1] })
-                    const b = worldPoint({ x: gradient.end[0], y: gradient.end[1] })
-                    // At low zoom or coincident anchors the end can cover the
-                    // start entirely. Give the start an exposed ring without
-                    // shifting either authored control point.
-                    const overlap = Math.hypot(a.x - b.x, a.y - b.y) * zoom < 13
-                    const stops = gradient.sketch?.stops
-                    const addStop = (event: React.PointerEvent<SVGLineElement>) => {
-                      if (event.button !== 0 || editor.interactionActive) return
-                      event.stopPropagation()
-                      const local = apply(inverse(selected[0].matrix), world(event))
-                      let index: number | undefined
-                      editor.updateProperties([n.id], node => {
-                        const current = node.effects[blurEffectIndex!]
-                        const ramp = current?.gradientBlur
-                        if (current?.id === activeBlur.id && ramp?.sketch)
-                          index = insertBlurStop(ramp.sketch.stops, blurStopOffset(ramp, local))
-                      }, '添加模糊停靠点')
-                      if (index !== undefined) onSelectBlurStop?.(index)
-                    }
-                    return <g data-testid="blur-edit-handles">
-                      <line className="blur-axis" x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={1 / zoom} pointerEvents="none" />
-                      {stops && <line data-testid="blur-stop-axis" x1={a.x} y1={a.y} x2={b.x} y2={b.y}
-                        stroke="transparent" strokeWidth={12 / zoom} pointerEvents="stroke"
-                        style={{ cursor: 'crosshair' }} onPointerDown={addStop} />}
-                      {stops?.map((stop, index) => {
-                        if (stop.offset === 0 || stop.offset === 1) return null
-                        return <circle key={index} className={`blur-anchor${index === blurStopIndex ? ' blur-stop-selected' : ''}`}
-                          data-testid={`blur-stop-${index}`} cx={a.x + (b.x - a.x) * stop.offset}
-                          cy={a.y + (b.y - a.y) * stop.offset} r={5 / zoom} strokeWidth={1 / zoom}
-                          style={{ cursor: 'move' }} onPointerDown={event => {
-                            onSelectBlurStop?.(index)
-                            beginMaterial(event, 'blurStop', blurEffectIndex, '调整模糊停靠点')
-                            if (drag.current?.kind === 'parameter') drag.current.blurStop = index
-                          }} />
-                      })}
-                      {([['start', a], ['end', b]] as const).map(([endpoint, point]) =>
-                        <circle key={endpoint} className="blur-anchor" data-testid={`blur-${endpoint}-handle`}
-                          cx={point.x} cy={point.y} r={(endpoint === 'start' && overlap ? 11 : 6) / zoom} strokeWidth={1 / zoom}
-                          style={{ cursor: 'crosshair' }} onPointerDown={(event) => {
-                            const edge = stops?.findIndex(stop => stop.offset === (endpoint === 'start' ? 0 : 1)) ?? -1
-                            if (edge >= 0) onSelectBlurStop?.(edge)
-                            beginMaterial(event, 'blurEndpoint', blurEffectIndex, '调整模糊端点')
-                            if (drag.current?.kind === 'parameter') drag.current.blurEndpoint = endpoint
-                          }}>
-                          <title>{locale === 'en' ? (endpoint === 'start' ? 'Blur start' : 'Blur end') : (endpoint === 'start' ? '模糊起点' : '模糊终点')}</title>
-                        </circle>)}
-                    </g>
-                  }
-                  const [x, y] = activeBlur.zoomBlur!.center
-                  const origin = worldPoint({ x: x * n.width, y: y * n.height })
-                  return <g data-testid="blur-edit-handles">
-                    <circle className="blur-anchor zoom-blur-origin" data-testid="zoom-blur-origin-handle" cx={origin.x} cy={origin.y} r={7 / zoom}
-                      strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
-                      onPointerDown={(event) => beginMaterial(event, 'zoomBlurCenter', blurEffectIndex, '调整缩放模糊焦点')}>
-                      <title>{locale === 'en' ? 'Zoom blur origin' : '缩放模糊焦点'}</title>
-                    </circle>
-                    <path className="zoom-blur-crosshair" pointerEvents="none" strokeWidth={1 / zoom}
-                      d={`M ${origin.x - 10 / zoom} ${origin.y} h ${20 / zoom}
-                          M ${origin.x} ${origin.y - 10 / zoom} v ${20 / zoom}`} />
-                  </g>
-                }
-                const marks: React.ReactNode[] = []
-                // Zero-radius rectangles must still support direct corner rounding.
-                if (rectangleCornerTarget(n) && !(uiMode === 'sketch' && n.autoCorners)) {
-                  const cornerDrag = drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner' && drag.current.node?.id === n.id
-                  const corners = rectangleCornerIndices(uiMode, n.radii, hover === n.id, !!cornerDrag)
-                  corners.forEach((index) => {
-                    const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))
-                    marks.push(<circle key={`corner-${index}`}
-                      className={uiMode === 'sketch' && hover !== n.id && drag.current?.parameter !== 'rectangleCorner'
-                        ? 'sketch-inactive-corner' : undefined} data-testid={`corner-radius-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
-                      fill="white" stroke={selectionColor} strokeWidth={1 / zoom}
-                      shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} style={{ cursor: 'crosshair' }}
-                      onDoubleClick={uiMode !== 'sketch' ? undefined : event => {
-                        event.stopPropagation()
-                        const single = event.metaKey || event.ctrlKey
-                        editor.updateProperties([n.id], node => toggleSketchMaxRadius(node, single ? index : undefined), '最大圆角')
-                      }}
-                      onPointerDown={(event) => beginMaterial(event, 'rectangleCorner', index, '调整圆角')}>
-                      <title>{chromeCopy.rectangleCorner}</title>
-                    </circle>)
-                  })
-                }
-                const glass = firstGlass(n)
-                if (glass) {
-                  const { origin, handle: p } = glassHandleWorld(chromeSelected[0].matrix, n.width, n.height, glass.angle, 22 / zoom)
-                  marks.push(<g key="glass-light">
-                    <line data-testid="glass-light-ray" x1={origin.x} y1={origin.y} x2={p.x} y2={p.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
-                    <circle data-testid="glass-light-handle" cx={p.x} cy={p.y} r={5 / zoom} fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
-                      onPointerDown={(event) => beginMaterial(event, 'glassLight', glass.index, '调整玻璃光线')}>
-                      <title>{chromeCopy.glassLight}</title>
-                    </circle>
-                  </g>)
-                }
-                const gradient = gradientEdit && gradientCanvasEditing(gradientEdit, n.id, gradientEdit.paintId, editor.sessionGeneration, state.page)
-                  ? canvasGradientEdit(n, gradientEdit.paintId) : null
-                if (gradient?.paint.kind === 'mesh' && gradient.paint.mesh) {
-                  const mesh = gradient.paint.mesh
-                  const meshPoint = (index: number) => worldPoint({ x: mesh.points[index].x * n.width, y: mesh.points[index].y * n.height })
-                  const meshLines: React.ReactNode[] = []
-                  for (let row = 0; row < mesh.rows; row++) for (let column = 0; column < mesh.columns; column++) {
-                    const index = row * mesh.columns + column
-                    if (column + 1 < mesh.columns) {
-                      const a = meshPoint(index), b = meshPoint(index + 1)
-                      meshLines.push(<line key={`mh-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />)
-                    }
-                    if (row + 1 < mesh.rows) {
-                      const a = meshPoint(index), b = meshPoint(index + mesh.columns)
-                      meshLines.push(<line key={`mv-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />)
-                    }
-                  }
-                  marks.push(<g key="mesh" data-testid="mesh-gradient-canvas" data-canvas-gradient-handles="true">
-                    {meshLines}
-                    {mesh.points.map((point, index) => {
-                      const p = meshPoint(index)
-                      return <circle key={index} data-testid={`mesh-point-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
-                        fill={point.color} stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'move' }}
-                        onPointerDown={(event) => beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index, undefined, gradient.channel)}>
-                        <title>{chromeCopy.meshPoint}</title>
-                      </circle>
-                    })}
-                  </g>)
-                } else if (gradient) {
-                  const ends = gradientEndpoints(n.width, n.height, gradient.paint.angle)
-                  const startPoint = worldPoint(ends.start)
-                  const endPoint = worldPoint(ends.end)
-                  const anglePoint = worldPoint(gradientAngleHandle(n.width, n.height, gradient.paint.angle, 14 / zoom))
-                  const addStop = (event: React.PointerEvent<SVGLineElement>) => {
-                    if (event.button !== 0 || editor.interactionActive) return
-                    event.stopPropagation()
-                    const local = apply(inverse(chromeSelected[0].matrix), world(event))
-                    const offset = gradientStopOffset(ends.start, ends.end, local)
-                    const currentPaint = gradient.channel === 'stroke'
-                      ? editor.state.doc.nodes[n.id]?.strokes[gradient.index]?.paint
-                      : editor.state.doc.nodes[n.id]?.fills[gradient.index]
-                    const next = currentPaint && currentPaint.id === gradient.paint.id ? insertGradientStop(currentPaint.stops, offset) : null
-                    if (!next) return
-                    editor.updateProperties([n.id], node => {
-                      const targetPaint = gradient.channel === 'stroke'
-                        ? node.strokes[gradient.index]?.paint
-                        : node.fills[gradient.index]
-                      if (targetPaint && targetPaint.id === gradient.paint.id) targetPaint.stops = next
-                    }, '添加渐变色标')
-                  }
-                  const cross = gradientSupportsCrossAxis(gradient.paint.kind)
-                    ? gradientCrossHandle(n.width, n.height, gradient.paint.angle,
-                      readGradientCrossRadius(n.width, n.height, gradient.paint.angle, gradient.paint.transform))
-                    : null
-                  const crossPoint = cross ? worldPoint(cross) : null
-                  const origin = worldPoint({ x: n.width / 2, y: n.height / 2 })
-                  marks.push(<g key="gradient" data-canvas-gradient-handles="true" data-gradient-channel={gradient.channel}>
-                    <line data-testid="gradient-line" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
-                    <line data-testid="gradient-stop-axis" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y}
-                      stroke="transparent" strokeWidth={12 / zoom} pointerEvents="stroke" style={{ cursor: 'copy' }} onPointerDown={addStop}>
-                      <title>{chromeCopy.gradientAddStop}</title>
-                    </line>
-                    {crossPoint && <line data-testid="gradient-cross-axis" x1={origin.x} y1={origin.y} x2={crossPoint.x} y2={crossPoint.y}
-                      stroke={selectionColor} strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} pointerEvents="none" />}
-                    <circle data-testid="gradient-angle-handle" cx={anglePoint.x} cy={anglePoint.y} r={5 / zoom} fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
-                      onPointerDown={(event) => beginMaterial(event, 'gradientAngle', undefined, '调整渐变', gradient.index, undefined, gradient.channel)}>
-                      <title>{chromeCopy.gradientAngle}</title>
-                    </circle>
-                    {crossPoint && <circle data-testid="gradient-cross-handle" cx={crossPoint.x} cy={crossPoint.y} r={5 / zoom} fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
-                      onPointerDown={(event) => beginMaterial(event, 'gradientCross', undefined, '调整渐变椭圆', gradient.index, undefined, gradient.channel)}>
-                      <title>{chromeCopy.gradientCross}</title>
-                    </circle>}
-                    {gradient.paint.stops.map((stop, stopIndex) => {
-                      const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset))
-                      const active = (gradientEdit?.selectedStop === stopIndex) || (gradientKeyboardTarget?.nodeId === n.id && gradientKeyboardTarget.paintId === gradient.paint.id &&
-                        gradientKeyboardTarget.index === stopIndex && gradientKeyboardTarget.session === editor.sessionGeneration &&
-                        gradientKeyboardTarget.page === state.page && gradientKeyboardTarget.revision === state.version)
-                      return <circle key={stopIndex} data-testid={`gradient-stop-${stopIndex}`} data-selected={active || undefined}
-                        cx={p.x} cy={p.y} r={(active ? 5 : 3.5) / zoom} fill={stop.color} stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'pointer' }}
-                        onPointerDown={(event) => {
-                          selectGradientCanvasStop(stopIndex)
-                          beginMaterial(event, 'gradientStop', undefined, '调整渐变色标', gradient.index, stopIndex, gradient.channel)
-                        }}>
-                        <title>{chromeCopy.gradientStop}</title>
-                      </circle>
-                    })}
-                  </g>)
-                }
-                return marks.length ? <g data-testid="material-handles">{marks}</g> : null
-              })()}
+              <CanvasMaterialAndShapeHandlesSvg
+                showTransformHandles={showTransformHandles}
+                canTransform={canTransform}
+                state={state}
+                chromeSelected={chromeSelected}
+                selected={selected}
+                chromeDocument={chromeDocument}
+                dragRef={drag}
+                hover={hover}
+                zoom={zoom}
+                selectionColor={selectionColor}
+                chromeCopy={chromeCopy}
+                editor={editor}
+                editingFade={editingFade}
+                blurEffectIndex={blurEffectIndex}
+                blurStopIndex={blurStopIndex}
+                onSelectBlurStop={onSelectBlurStop}
+                locale={locale}
+                uiMode={uiMode}
+                gradientEdit={gradientEdit}
+                gradientKeyboardTarget={gradientKeyboardTarget}
+                world={world}
+                onStartParameter={(e, handle, nodeId) => start(e, 'parameter', handle, nodeId)}
+              />
               {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && (() => {
                 const pill = uiMode === 'figma'
                   ? selectionSizePillLayout(spatialOutline ?? drawnCorners, chromeSelectionBox)
@@ -7100,465 +6493,101 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           {!selectionChromeOn && <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom}
             hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} />}
         </g>
-        {zoom > 16 && selectionChromeOn && (() => {
-          const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
-          const outlineCorners = spatialOutline ?? drawnCorners
-          const dashedOutline = selectionDash ?? (cropFrame ? '5 3' : undefined)
-          return (
-            <g
-              data-canvas-camera-pan={cameraFreeFlag ? 'screen' : undefined}
-              className="selection selection-screen-chrome"
-              data-screen-zoom={zoom}
-              data-screen-vx={displayView.x}
-              data-screen-vy={displayView.y}
-              data-selection-readonly={selectionFeedback.readOnly}
-              data-selection-locked={selectionFeedback.locked || undefined}
-              data-selection-count={chromeSelected.length}>
-              {showSelectionChrome && chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
-                const geometric = heldRotationMembers?.[index] ?? chromeSelectionMembers[index].corners
-                if (!geometric?.length) return null
-                const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
-                const strokePx = reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX
-                const d = crispScreenOutlinePath(geometric, displayView, size.width, size.height, strokePx)
-                return <path key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} d={d}
-                  opacity={documentChromeOpacity}
-                  data-alignment-reference={reference || undefined} fill={selectionColor} stroke="none"
-                  shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
-              })}
-              {showSelectionChrome && (dashedOutline ? (
-                <path
-                  data-testid="canvas-selection-outline"
-                  data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
-                  data-selection-chrome={selectionChromeKind}
-                  data-selection-held={heldRotationMembers ? 'texture' : undefined}
-                  opacity={cropFrame ? 1 : documentChromeOpacity}
-                  d={clippedScreenEdgesPath(outlineCorners, displayView, size.width, size.height)}
-                  fill="none"
-                  stroke={selectionAccent}
-                  strokeWidth={SELECTION_UNION_STROKE_PX}
-                  strokeDasharray={dashedOutline}
-                  strokeLinejoin="miter"
-                  shapeRendering="crispEdges"
-                  pointerEvents="none"
-                />
-              ) : (
-                <path
-                  data-testid="canvas-selection-outline"
-                  data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
-                  data-selection-chrome={selectionChromeKind}
-                  data-selection-held={heldRotationMembers ? 'texture' : undefined}
-                  opacity={cropFrame ? 1 : documentChromeOpacity}
-                  d={crispScreenOutlinePath(outlineCorners, displayView, size.width, size.height, SELECTION_UNION_STROKE_PX)}
-                  fill={selectionAccent}
-                  stroke="none"
-                  shapeRendering="crispEdges"
-                  pointerEvents="none"
-                />
-              ))}
-              {showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
-                corners={outlineCorners} zoom={zoom} project={toScreen}
-                label={locale === 'en' ? 'Unlock' : '解锁图层'}
-                onUnlock={() => {
-                  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-                  void dispatchEditorCommand(editor, 'unlock-selection')
-                }} />}
-              {showTransformHandles && drawnHandles.map(h => {
-                const a = toScreen(h.point), b = toScreen(h.next)
-                const clipped = clipSegmentToViewport(a, b, size.width, size.height, 24)
-                if (!clipped) return null
-                return <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
-                  x1={clipped.a.x} y1={clipped.a.y} x2={clipped.b.x} y2={clipped.b.y}
-                  stroke="transparent" strokeWidth={8} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
-                  onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />
-              })}
-              {showTransformHandles && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
-                <polygon data-testid={`rotate-corner-${h.index}`} data-anchor-x={h.rotateAnchor.x} data-anchor-y={h.rotateAnchor.y}
-                  points={h.rotatePoints.map(p=>{ const s = toScreen(p); return `${s.x},${s.y}` }).join(' ')} fill="transparent" pointerEvents="all"
-                  style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
-              </g>)}
-              {showTransformHandles && <SelectionScaleHandles handles={drawnHandles}
-                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity} project={toScreen} accent={selectionDash ? selectionAccent : undefined}
-                onResize={(event, index) => {
-                  event.stopPropagation()
-                  start(event, 'resize', index)
-                }} />}
-              {showRotationOrigin&&origin.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
-                data-testid="rotation-origin" style={{cursor:'move'}}
-                onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
-                <g transform={`translate(${p.x} ${p.y})`}>
-                  <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
-                  <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
-                </g>
-              </g>})()}
-            </g>
-          )
-        })()}
+        <CanvasHighZoomSelectionChrome
+          zoom={zoom}
+          selectionChromeOn={selectionChromeOn}
+          displayView={displayView}
+          spatialOutline={spatialOutline}
+          drawnCorners={drawnCorners}
+          selectionDash={selectionDash}
+          cropFrame={!!cropFrame}
+          cameraFreeFlag={cameraFreeFlag}
+          selectionFeedback={selectionFeedback}
+          chromeSelected={chromeSelected}
+          showSelectionChrome={showSelectionChrome}
+          heldRotationMembers={heldRotationMembers}
+          chromeSelectionMembers={chromeSelectionMembers}
+          uiMode={uiMode}
+          state={state}
+          size={size}
+          documentChromeOpacity={documentChromeOpacity}
+          selectionColor={selectionColor}
+          selectionChromeKind={selectionChromeKind}
+          selectionAccent={selectionAccent}
+          locale={locale}
+          editor={editor}
+          showTransformHandles={showTransformHandles}
+          drawnHandles={drawnHandles}
+          canRotateSelection={canRotateSelection}
+          showRotationOrigin={showRotationOrigin}
+          originVisible={origin.visible}
+          dragRef={drag}
+          originWorld={originWorld}
+          setOrigin={setOrigin}
+          chromeCopy={chromeCopy}
+          onStart={(e, kind, handle) => start(e, kind, handle)}
+        />
         {spatialPivot && (cameraFreeFlag
           ? <g data-canvas-camera-pan="screen"><SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
               zoom={zoom} locale={locale} onStart={startSpatialGesture} /></g>
           : <SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
               zoom={zoom} locale={locale} onStart={startSpatialGesture} />)}
-        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
-          visibility={exactOverlayMatches || !!ownedDrag ? 'visible' : 'hidden'}>
-          {!hidePanChrome && vectorNode?.network && (
-            <g transform={matrixString(worldMatrix(state.doc, vectorNode.id))}>
-              {vectorNode.network.edges.map((edge) => (
-                <React.Fragment key={edge.id}>
-                  <path
-                    d={edgeD(vectorNode.network!, edge, false, true, vectorVertices)}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={12 / zoom}
-                    onPointerDown={(e) => {
-                      e.stopPropagation()
-                      if (!displayedSnapshot ||
-                          e.button !== 0 || !e.isPrimary || drag.current || pencil.current ||
-                          (e.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform))) return
-                      if (uiMode === 'sketch' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-                        if (exactOverlayMatches && !space.current &&
-                            insertSketchSegmentMidpoint(editor, state.doc.nodes[vectorNode.id], edge.id)) {
-                          e.preventDefault()
-                          host.current?.focus({ preventScroll: true })
-                        }
-                        return
-                      }
-                      if (e.altKey)
-                        editor.update(
-                          [vectorNode.id],
-                          (n) => {
-                            const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
-                            splitEdge(network, edge.id)
-                            if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
-                          },
-                          '分割路径段',
-                        )
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation()
-                      if (!displayedSnapshot ||
-                          e.button !== 0 || drag.current || pencil.current || !editor.topSelection().includes(vectorNode.id)) return
-                      editor.update(
-                        [vectorNode.id],
-                        (n) => {
-                          const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
-                          splitEdge(network, edge.id)
-                          if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
-                        },
-                        '分割路径段',
-                      )
-                    }}
-                  />
-                  {(['c1', 'c2'] as const).map((control) => {
-                    const anchorId = control === 'c1' ? edge.from : edge.to
-                    const selectedVertices = state.editingVertices?.length ? state.editingVertices : state.editingVertex ? [state.editingVertex] : null
-                    if (selectedVertices && !selectedVertices.includes(anchorId) && !(uiMode === 'sketch' && measureKeys.alt)) return null
-                    const p = edge[control],
-                      v = vectorNode.network!.vertices.find((v) => v.id === anchorId)!
-                    return (
-                      p && (
-                        <g key={control}>
-                          <line
-                            x1={v.x}
-                            y1={v.y}
-                            x2={p.x}
-                            y2={p.y}
-                            stroke="#99ceff"
-                            strokeWidth={1 / zoom}
-                          />
-                          <circle
-                            data-testid="vector-control"
-                            cx={p.x}
-                            cy={p.y}
-                            r={3.5 / zoom}
-                            fill="white"
-                            stroke={uiMode === 'sketch' ? selectionColor : '#0d99ff'}
-                            strokeWidth={1 / zoom}
-                            onPointerDown={(e) => {
-                              e.stopPropagation()
-                              start(
-                                e,
-                                'handle',
-                                undefined,
-                                vectorNode.id,
-                                undefined,
-                                edge.id,
-                                control,
-                              )
-                            }}
-                          />
-                        </g>
-                      )
-                    )
-                  })}
-                </React.Fragment>
-              ))}
-              {vectorNode.network.vertices.map((v) => {
-                const mode = explicitCurveMode(vectorNode.network!, v.id)
-                const degree = vectorDegrees?.get(v.id) ?? 0
-                const accent = selectionColor
-                return (
-                <React.Fragment key={v.id}>
-                {degree >= 3 && (
-                  <circle
-                    data-testid="vector-hub-ring"
-                    data-vertex-id={v.id}
-                    cx={v.x}
-                    cy={v.y}
-                    r={6.5 / zoom}
-                    fill="none"
-                    stroke={accent}
-                    strokeWidth={1 / zoom}
-                    strokeDasharray={`${2 / zoom} ${1.5 / zoom}`}
-                    pointerEvents="none"
-                  />
-                )}
-                <rect
-                  data-testid="vector-anchor"
-                  data-node-id={vectorNode.id}
-                  data-vertex-id={v.id}
-                  data-vertex-degree={degree}
-                  data-curve-mode={mode}
-                  x={v.x - 4 / zoom}
-                  y={v.y - 4 / zoom}
-                  width={8 / zoom}
-                  height={8 / zoom}
-                  fill={(state.editingVertices?.includes(v.id) || state.editingVertex === v.id) ? accent : 'white'}
-                  stroke={accent}
-                  strokeWidth={1 / zoom}
-                  shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined}
-                  onPointerEnter={() => setVectorAnchorHover(v.id)}
-                  onPointerLeave={() => setVectorAnchorHover(current => current === v.id ? null : current)}
-                  onPointerDown={(e) => {
-                    e.stopPropagation()
-                    start(e, 'vertex', undefined, vectorNode.id, v.id)
-                  }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation()
-                    if (!displayedSnapshot ||
-                        e.button !== 0 || drag.current || pencil.current || !editor.topSelection().includes(vectorNode.id)) return
-                    if (uiMode === 'sketch') {
-                      if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) editSketchAnchors([v.id], undefined, vectorNode.id)
-                      return
-                    }
-                    editor.update(
-                      [vectorNode.id],
-                      (n) => {
-                        const network = n.network ?? editablePointNetwork(n)
-                        toggleAnchorSmoothing(network, v.id)
-                        if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
-                      },
-                      '切换矢量锚点',
-                    )
-                  }}
-                >{mode && <title>{anchorModeLabels[mode][locale === 'en' ? 1 : 0]}</title>}</rect>
-                </React.Fragment>
-                )
-              })}
-            </g>
-          )}
-          {activeCropNode && cropFill?.image && cropImageTransform && (
-            <Suspense fallback={null}>
-              <InteractiveCropSvg
-                node={activeCropNode}
-                world={worldMatrix(state.doc, activeCropNode.id)}
-                zoom={zoom}
-                imageHref={cropFill.image}
-                transform={cropImageTransform}
-                viewport={{
-                  x: -displayView.x / zoom,
-                  y: -displayView.y / zoom,
-                  width: size.width / zoom,
-                  height: size.height / zoom,
-                }}
-                panActive={spaceHeld || state.tool === 'hand' || panning}
-                onTransform={next => { previewImageCrop(editor, activeCropNode.id, cropFill.id, next) }}
-                onGestureStart={() => { cropDragging.current = true }}
-                // Crop stays one live preview until Apply/outside-click; each
-                // pointer release must not become its own history entry.
-                onGestureEnd={() => { cropDragging.current = false }}
-                onApply={() => finishImageCropEdit(editor)}
-                screenToWorldPoint={(clientX, clientY) => {
-                  const r = host.current?.getBoundingClientRect()
-                  return screenToWorld(displayView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })
-                }}
-              />
-            </Suspense>
-          )}
-          {cropRect && drag.current?.kind === 'crop' && drag.current.node && state.doc.nodes[drag.current.node.id] && (
-            <g
-              data-testid="crop-overlay"
-              transform={matrixString(worldMatrix(state.doc, drag.current.node.id))}
-              pointerEvents="none"
-            >
-              <path
-                d={`M0 0H${state.doc.nodes[drag.current.node.id].width}V${state.doc.nodes[drag.current.node.id].height}H0Z M${cropRect.x} ${cropRect.y}h${cropRect.width}v${cropRect.height}h${-cropRect.width}Z`}
-                fillRule="evenodd"
-                fill="#00000066"
-              />
-              <rect {...cropRect} fill="none" stroke="#ffffff" strokeWidth={1 / zoom} />
-            </g>
-          )}
-          {marqueeChrome && <g data-testid="canvas-marquee-selection" pointerEvents="none">
-            {marqueeChrome.chosen.length > 1 && marqueeChrome.chosen.map((entry, index) => {
-              const corners = marqueeChrome.memberPoints[index]
-              if (!corners?.length) return null
-              const points = corners.map(point => `${point.x},${point.y}`).join(' ')
-              return <polygon key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} points={points}
-                fill="none" stroke={selectionColor} strokeWidth={SELECTION_MEMBER_STROKE_PX} vectorEffect="non-scaling-stroke"
-                shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} />
-            })}
-            <polygon data-testid="canvas-selection-outline" data-selection-role={marqueeChrome.chosen.length > 1 ? 'union' : 'object'}
-              points={marqueeChrome.corners.map(point => `${point.x},${point.y}`).join(' ')}
-              fill="none" stroke={selectionColor} strokeWidth={SELECTION_UNION_STROKE_PX} strokeLinejoin="miter"
-              vectorEffect="non-scaling-stroke" shapeRendering="crispEdges" />
-            {marqueeChrome.handles.map(handle => <SelectionResizeHandle key={handle.index} handle={handle}
-              zoom={zoom} figma={uiMode === 'figma'} />)}
-            <SelectionChromeChip testId="canvas-selection-size" centered tone="accent" opacity={1}
-              x={marqueeChrome.box.x + marqueeChrome.box.width / 2}
-              y={marqueeChrome.box.y + marqueeChrome.box.height + 21 / zoom}
-              text={marqueeChrome.size} size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />
-          </g>}
-          {rubber && (
-            <g>{creationGhost ? null : <>
-              <rect
-                {...rubber}
-                data-testid={drag.current?.kind === 'marquee' ? 'canvas-marquee' : undefined}
-                fill={drag.current?.kind === 'marquee' ? MARQUEE_FILL : 'none'}
-                stroke={drag.current?.kind === 'marquee' ? 'none' : SELECTION_BLUE}
-                strokeWidth={drag.current?.kind === 'marquee' ? undefined : 1 / zoom}
-                strokeDasharray={
-                  drag.current?.kind === 'marquee' || drag.current?.kind === 'create' ? undefined : `${4 / zoom} ${3 / zoom}`
-                }
-                pointerEvents="none"
-              />
-              {drag.current?.kind === 'marquee' && <path data-testid="canvas-marquee-border"
-                d={crispOutlinePath(boxPoints(rubber), displayView, SELECTION_UNION_STROKE_PX)}
-                fill={SELECTION_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />}
-            </>}{drag.current?.kind === 'create' && (() => {
-              const labelText = `${Number(rubber.width.toFixed(2))} × ${Number(rubber.height.toFixed(2))}`
-              const pillW = (labelText.length * 6.8 + 14) / zoom
-              const pillH = 20 / zoom
-              const viewMinX = (-displayView.x + 8) / zoom
-              const viewMaxX = (size.width - displayView.x - 8) / zoom
-              const viewMinY = (-displayView.y + 8) / zoom
-              const viewMaxY = (size.height - displayView.y - 8) / zoom
-              const rawCx = rubber.x + rubber.width / 2
-              const cx = viewMaxX - viewMinX > pillW ? Math.max(viewMinX + pillW / 2, Math.min(rawCx, viewMaxX - pillW / 2)) : rawCx
-              const belowY = rubber.y + rubber.height + 18 / zoom
-              const topY = belowY + 5 / zoom > viewMaxY
-                ? Math.max(viewMinY + pillH / 2, rubber.y - 10 / zoom)
-                : belowY
-              return <g pointerEvents="none">
-                <rect x={cx - pillW / 2} y={topY - pillH * 0.72} width={pillW} height={pillH} rx={4 / zoom} fill={selectionColor} />
-                <text x={cx} y={topY}
-                  textAnchor="middle" fontSize={11 / zoom} fill={SIZE_PILL_TEXT} pointerEvents="none" data-testid="creation-dimensions" data-width={rubber.width} data-height={rubber.height}>
-                  {labelText}
-                </text>
-              </g>
-            })()}</g>
-          )}
-          {!guides.surface && (['x', 'y'] as const).map(axis => {
-            const guide = guides[axis]
-            if (!guide) return null
-            const d = crispSegmentPath(
-              axis === 'x' ? { x: guide.position, y: guide.start } : { x: guide.start, y: guide.position },
-              axis === 'x' ? { x: guide.position, y: guide.end } : { x: guide.end, y: guide.position },
-              displayView, 1)
-            if (!d) return null
-            return <path key={axis} data-testid="canvas-alignment-guide" data-axis={axis} data-position={guide.position}
-              d={d} fill={ALIGNMENT_GUIDE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
-          })}
-          {guides.gaps && <MoveGapGuides gaps={guides.gaps} zoom={zoom} crisp={uiMode === 'figma'} color={uiMode === 'sketch' ? ALIGNMENT_GUIDE : SPACING_RED} />}
-          {guides.distances && <MoveDistanceGuides distances={guides.distances} zoom={zoom} crisp={uiMode === 'figma'} color={ALIGNMENT_GUIDE} />}
-          {guides.dimensions && <ResizeDimensionGuides dimensions={guides.dimensions} zoom={zoom} crisp={uiMode === 'figma'} color={ALIGNMENT_GUIDE} />}
-          {pen && (
-            <g
-              transform={pen.id ? matrixString(worldMatrix(state.doc, pen.id)) : undefined}
-              pointerEvents="none"
-              data-testid="pen-overlay"
-            >
-              <path d={networkD(pen.network)} fill="none" stroke={PEN_BLUE} strokeWidth={1.5 / zoom} />
-              {pen.network.vertices.map((v) => (
-                <rect
-                  key={v.id}
-                  data-testid="pen-anchor"
-                  data-pen-active={v.id === pen.last ? 'true' : undefined}
-                  x={v.x - 3.5 / zoom}
-                  y={v.y - 3.5 / zoom}
-                  width={7 / zoom}
-                  height={7 / zoom}
-                  fill={v.id === pen.last ? PEN_BLUE : 'white'}
-                  stroke={PEN_BLUE}
-                  strokeWidth={1 / zoom}
-                />
-              ))}
-              {affordance === 'close' && penLocalCursor && (
-                <circle cx={penLocalCursor.x} cy={penLocalCursor.y} r={7 / zoom} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
-              )}
-              {pen.outgoing && pen.last && (() => {
-                const from = pen.network.vertices.find(vertex => vertex.id === pen.last)
-                if (!from) return null
-                return (
-                  <g data-testid="pen-handle">
-                    <line x1={from.x} y1={from.y} x2={pen.outgoing.x} y2={pen.outgoing.y} stroke={PEN_BLUE} strokeWidth={1 / zoom} />
-                    <circle cx={pen.outgoing.x} cy={pen.outgoing.y} r={3.5 / zoom} fill="white" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
-                  </g>
-                )
-              })()}
-              {pen.last && penLocalCursor && (() => {
-                const from = pen.network.vertices.find((v) => v.id === pen.last)!
-                const aim = penKeys.shift ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, from), cursor!)) : penLocalCursor
-                return <path d={penCurvePath(from, pen.outgoing, aim)} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
-              })()}
-            </g>
-          )}
-          {textPathNode && (
-            <TextPathHandlesSvg
-              node={textPathNode}
-              matrix={worldMatrix(state.doc, textPathNode.id)}
-              zoom={zoom}
-              locale={locale}
-              onDragStartOffset={e => startTextPathHandleDrag(textPathNode.id, 'offset', e)}
-              onDragNormalOffset={e => startTextPathHandleDrag(textPathNode.id, 'normal', e)}
-              onFlipDirection={() => {
-                if (editor.interactionActive || !commitPendingEdits(editor)) return
-                editor.update([textPathNode.id], target => {
-                  if (target.textPath) target.textPath.reverse = !target.textPath.reverse
-                }, '翻转路径文字方向')
-              }}
-            />
-          )}
-          {hotspots.map(entry => <rect key={entry.id} data-testid="prototype-hotspot" transform={matrixString(entry.matrix)}
-              width={state.doc.nodes[entry.id].width} height={state.doc.nodes[entry.id].height} fill="none"
-              stroke="#0d99ff" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" />)}
-          {links.map(link => {
-            const interactiveLink = !spaceHeld && state.tool === 'select' && (figmaPrototype || sketchInteraction)
-            const activeLink = selectedLinkId === link.id || hoveredLinkId === link.id
-            const pathD = `M${link.from.x} ${link.from.y} C${link.c1.x} ${link.c1.y} ${link.c2.x} ${link.c2.y} ${link.to.x} ${link.to.y}`
-            return <g key={link.id} data-testid="prototype-link" data-link-id={link.id} data-off-page={link.offPage ? 'true' : 'false'}
-              data-selected={selectedLinkId === link.id ? 'true' : undefined} data-hovered={hoveredLinkId === link.id ? 'true' : undefined}>
-              {interactiveLink && <path d={pathD} fill="none" stroke="transparent" strokeWidth={12 / zoom}
-                pointerEvents="stroke" style={{ cursor: 'pointer' }}
-                onPointerEnter={() => setHoveredLinkId(link.id)}
-                onPointerLeave={() => setHoveredLinkId(prev => prev === link.id ? null : prev)}
-                onPointerDown={event => {
-                  if (event.button !== 0) return
-                  event.stopPropagation()
-                  const pt = world(event)
-                  if (hitPrototypeHead(link, pt, zoom)) {
-                    setSelectedLinkId(null)
-                    jumpToNode(editor, link.targetId, size)
-                  } else {
-                    editor.select([link.sourceId])
-                    setSelectedLinkId(link.id)
-                  }
-                }} />}
-              <path d={pathD} fill="none" stroke={selectionColor} strokeWidth={(activeLink ? 3 : 2) / zoom} pointerEvents="none" />
-              <polygon data-testid="prototype-link-arrow" points={prototypeArrowPoints(link.to, link.c2, zoom).map(point => `${point.x},${point.y}`).join(' ')} fill={selectionColor} pointerEvents="none" />
-              {link.label && <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill={selectionColor} pointerEvents="none">{link.label}</text>}
-            </g>
-          })}
-        </g>
+        <CanvasVectorAndPenSvg
+          panMarker={panMarker}
+          displayView={displayView}
+          zoom={zoom}
+          exactOverlayMatches={exactOverlayMatches}
+          ownedDrag={ownedDrag}
+          hidePanChrome={hidePanChrome}
+          vectorNode={vectorNode?.network ? (vectorNode as DesignNode & { network: Network }) : null}
+          vectorVertices={vectorVertices}
+          vectorDegrees={vectorDegrees}
+          displayedSnapshotPresent={!!displayedSnapshot}
+          dragRef={drag}
+          pencilActive={!!pencil.current}
+          uiMode={uiMode}
+          spaceHeldRef={space}
+          editor={editor}
+          state={state}
+          hostRef={host}
+          measureAlt={measureKeys.alt}
+          selectionColor={selectionColor}
+          locale={locale}
+          onSetVectorAnchorHover={setVectorAnchorHover}
+          onEditSketchAnchors={editSketchAnchors}
+          onStartHandleOrVertex={(e, kind, nodeId, vertex, edge, control) =>
+            start(e, kind, undefined, nodeId, vertex, edge, control)
+          }
+          activeCropNode={activeCropNode}
+          cropFill={cropFill}
+          cropImageTransform={cropImageTransform}
+          cropDraggingRef={cropDragging}
+          panActive={spaceHeld || state.tool === 'hand' || panning}
+          size={size}
+          cropRect={cropRect}
+          marqueeChrome={marqueeChrome}
+          rubber={rubber}
+          creationGhost={creationGhost}
+          guides={guides}
+          pen={pen}
+          affordance={affordance}
+          penLocalCursor={penLocalCursor}
+          penShift={penKeys.shift}
+          penMatrix={penMatrix}
+          cursor={cursor}
+          textPathNode={textPathNode}
+          onStartTextPathHandleDrag={startTextPathHandleDrag}
+          hotspots={hotspots}
+          links={links}
+          spaceHeld={spaceHeld}
+          figmaPrototype={figmaPrototype}
+          sketchInteraction={sketchInteraction}
+          selectedLinkId={selectedLinkId}
+          hoveredLinkId={hoveredLinkId}
+          onSetSelectedLinkId={setSelectedLinkId}
+          onSetHoveredLinkId={setHoveredLinkId}
+          world={world}
+        />
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <VectorPathHover editor={editor} hostRef={host} probeRef={hoverProbe} zoom={zoom} />
           <RotateCopiesCanvasPreview editor={editor} zoom={zoom} locale={locale}
