@@ -506,7 +506,16 @@ export function kernelPdfVector(
   try {
     return new Uint8Array(
       layoutEngine.export_pdf_vector(
-        JSON.stringify({ pageId, width, height, view: { x: 0, y: 0, zoom: 1 }, transparent, grid: false }),
+        JSON.stringify({
+          pageId,
+          width: Math.max(1, Math.ceil(width)),
+          height: Math.max(1, Math.ceil(height)),
+          pdfMediaWidth: width,
+          pdfMediaHeight: height,
+          view: { x: 0, y: 0, zoom: 1 },
+          transparent,
+          grid: false,
+        }),
       ),
     )
   } finally { restoreResidentLayoutScene(trackedFonts) }

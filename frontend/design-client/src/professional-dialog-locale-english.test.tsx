@@ -79,6 +79,30 @@ test('english catalog keeps unknown diagnostics and translates only known dialog
   expect(translateProfessional('作者保存', 'en')).toBe('作者保存')
 })
 
+test('Document Settings exposes a Fonts page with missing-font replacement (#2710)', async () => {
+  const label = node('text', 0, 0, 120, 24)
+  label.text = 'Font Proof 1213'
+  const doc = editor.state.doc
+  doc.nodes[label.id] = label
+  doc.pages[0].children = [label.id]
+  doc.schemaVersion = 4
+  doc.designSystem = {
+    collections: {}, variables: {}, activeModes: {}, styles: {}, libraries: {},
+    fontSources: { [label.id]: { style: 'FutureoxParifyMissingFont1213' } },
+  }
+  editor.dispose()
+  editor = new Editor(doc)
+  await act(async () => root.render(<ColorPanel editor={editor} onClose={() => {}} exports={new ExportOwner()} initialTab="fonts" />))
+  expect(text()).toContain('文档设置')
+  expect(text()).toContain('字体')
+  expect(text()).toContain('搜索文档字体')
+  expect(text()).toContain('FutureoxParifyMissingFont1213')
+  await locale('en')
+  expect(text()).toContain('Document Settings')
+  expect(text()).toContain('Fonts')
+  expect(text()).toContain('Search document fonts')
+})
+
 test('version history, color, library and batch rename follow the selected language without rewriting authored names', async () => {
   const layer = node('rectangle', 0, 0, 20, 20)
   layer.name = '作者红'

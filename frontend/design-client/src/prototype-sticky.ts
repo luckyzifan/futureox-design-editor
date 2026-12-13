@@ -1,4 +1,4 @@
-import { scene } from './geometry'
+import { allParents, inverse, scene, worldMatrix } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { prototypeFrameView } from './prototype'
 import { PROTOTYPE_SCROLL_BEHAVIOR_KEY } from './prototype-presentation'
@@ -111,15 +111,30 @@ export function prototypeStickySplit(doc: DesignDocument, baseMain: DesignDocume
 
 export function offsetStickyDocument(split: StickySplit, scrollX: number, scrollY: number, axes: { x: boolean; y: boolean }): DesignDocument {
   const nodes = { ...split.sticky.nodes }
+  const parents = allParents(split.sticky)
   for (const layer of split.layers) {
     const node = nodes[layer.id]
     if (!node) continue
-    const dx = axes.x ? stickyCameraDelta(layer.naturalX, layer.maxX, scrollX) : 0
-    const dy = axes.y ? stickyCameraDelta(layer.naturalY, layer.maxY, scrollY) : 0
-    if (!dx && !dy) continue
+    const worldDx = axes.x ? stickyCameraDelta(layer.naturalX, layer.maxX, scrollX) : 0
+    const worldDy = axes.y ? stickyCameraDelta(layer.naturalY, layer.maxY, scrollY) : 0
+    if (!worldDx && !worldDy) continue
+    // Sticky camera deltas are world-space. The transform translation is
+    // parent-local, so a scaleY=2 ancestor must not move it twice as far.
+    const parentId = parents.get(layer.id)
+    let localDx = worldDx
+    let localDy = worldDy
+    if (parentId && split.sticky.nodes[parentId]) {
+      try {
+        const inverseParent = inverse(worldMatrix(split.sticky, parentId, parents))
+        localDx = inverseParent[0] * worldDx + inverseParent[2] * worldDy
+        localDy = inverseParent[1] * worldDx + inverseParent[3] * worldDy
+      } catch {
+        // A singular ancestor cannot place content; leave the authored delta.
+      }
+    }
     const transform = node.transform.slice() as DesignNode['transform']
-    transform[4] += dx
-    transform[5] += dy
+    transform[4] += localDx
+    transform[5] += localDy
     nodes[layer.id] = { ...node, transform }
   }
   return { ...split.sticky, nodes }

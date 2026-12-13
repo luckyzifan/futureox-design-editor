@@ -182,6 +182,36 @@ test('#2620 bakes vector networks, curve geometry, layout metrics, sizing, side 
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
 })
 
+test('#2700 instance text and effect sentinels scale without leaking invalid geometry', () => {
+  const main = node('frame', 0, 0, 100, 50)
+  const label = node('text', 4, 4, 80, 20)
+  label.text = 'Label'
+  label.fontSize = 14
+  main.children = [label.id]
+  main.component = { variants: {}, properties: {} }
+  const instance = node('frame', 0, 0, 100, 50)
+  instance.instance = { componentId: main.id, overrides: {}, propertyValues: {} }
+  const shape = node('rectangle', 120, 0, 40, 40)
+  shape.sizing = { ...defaultSizing(), maxWidth: 1e7, maxHeight: 1e7 }
+  shape.effects = [{ ...effect('shadow'), radius: 600 }]
+  const doc = blank('Scale instance')
+  doc.nodes = { [main.id]: main, [label.id]: label, [instance.id]: instance, [shape.id]: shape }
+  doc.pages[0].children = [main.id, instance.id, shape.id]
+  const editor = new Editor(doc); editors.push(editor)
+  editor.select([instance.id])
+  expect(editor.scaleSelection(2)).toBe(true)
+  const overrides = editor.state.doc.nodes[instance.id].instance!.overrides
+  expect(overrides[label.id].fontSize).toBe(28)
+  expect(overrides[label.id].width).toBe(160)
+  editor.select([shape.id])
+  expect(editor.scaleSelection(2)).toBe(true)
+  const scaled = editor.state.doc.nodes[shape.id]
+  expect(scaled.effects[0].radius).toBe(1000)
+  expect(scaled.sizing!.maxWidth).toBe(1e7)
+  expect(scaled.sizing!.maxHeight).toBe(1e7)
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})
+
 test('#2620 fractional scaling keeps sizing admissible instead of writing sub-minimum constraints', () => {
   const shape = node('rectangle', 0, 0, 40, 40)
   shape.sizing = { ...defaultSizing(), minWidth: 0.01, minHeight: 0.02, maxWidth: 0.02, maxHeight: 0.02 }

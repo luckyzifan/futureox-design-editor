@@ -9,9 +9,12 @@ import { isPrototypeEasing, type PrototypeAction } from './prototype'
 export type Variable = DesignSystem['variables'][string]
 export type VariableKind = Variable['kind']
 export const variableKinds: VariableKind[] = ['color', 'number', 'boolean', 'string', 'timing', 'easing']
-export const colorVariableScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL', 'STROKE_COLOR', 'EFFECT_COLOR'] as const
-export const numberVariableScopes = ['TEXT_CONTENT', 'CORNER_RADIUS', 'WIDTH_HEIGHT', 'GAP', 'STROKE_FLOAT', 'EFFECT_FLOAT', 'OPACITY', 'COLOR_OPACITY', 'FONT_WEIGHT', 'FONT_SIZE', 'LINE_HEIGHT', 'LETTER_SPACING', 'PARAGRAPH_SPACING', 'PARAGRAPH_INDENT'] as const
-export const stringVariableScopes = ['TEXT_CONTENT', 'FONT_FAMILY', 'FONT_STYLE'] as const
+// Only scopes with at least one executable binding path are offered. Effect
+// and font-family scopes exist in imported FIG files but have no editable
+// consumer yet, so exposing them would create permanently unusable variables.
+export const colorVariableScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL', 'STROKE_COLOR'] as const
+export const numberVariableScopes = ['TEXT_CONTENT', 'CORNER_RADIUS', 'WIDTH_HEIGHT', 'GAP', 'STROKE_FLOAT', 'OPACITY', 'COLOR_OPACITY', 'FONT_WEIGHT', 'FONT_SIZE', 'LINE_HEIGHT', 'LETTER_SPACING', 'PARAGRAPH_SPACING', 'PARAGRAPH_INDENT'] as const
+export const stringVariableScopes = ['TEXT_CONTENT'] as const
 export function scopesForKind(kind: VariableKind): readonly string[] {
   if (kind === 'color') return colorVariableScopes
   if (kind === 'number') return numberVariableScopes

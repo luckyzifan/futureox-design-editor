@@ -101,6 +101,8 @@ fn options(profile: &str) -> (RenderOptions, String) {
         page_id: "p".into(),
         width: 320,
         height: 200,
+        pdf_media_width: None,
+        pdf_media_height: None,
         view: View {
             x: 0.,
             y: 0.,

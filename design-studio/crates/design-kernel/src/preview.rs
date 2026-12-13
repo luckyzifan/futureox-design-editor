@@ -61,6 +61,8 @@ pub fn plan(options: &RenderOptions) -> Result<Plan, String> {
             page_id: options.page_id.clone(),
             width: width as u32,
             height: height as u32,
+            pdf_media_width: None,
+            pdf_media_height: None,
             view: View {
                 x: -left,
                 y: -top,

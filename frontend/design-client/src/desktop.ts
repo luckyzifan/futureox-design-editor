@@ -55,6 +55,8 @@ export interface PluginBridge {
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
   onUiClosed(callback: () => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
+  /** Catalog rescans rotate grants; refresh cached plugin lists. */
+  onChanged?(callback: () => void): () => void
 }
 export type CatalogProject = { id: string; name: string; updatedAt: number }
 export type CatalogDirectory = { id: string; projectId: string; displayName: string; updatedAt: number; directoryHandle?: string; requiresReselection: boolean }
@@ -361,6 +363,8 @@ export type DesktopPrintRequest = {
   filename?: string
 }
 export interface DesktopBridge {
+  /** Presentation-only native chrome sync. The host validates the value. */
+  setAppearance?(appearance: 'light' | 'dark' | 'system'): Promise<DesktopResult>
   readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
   readonly designAgent?: {
     status(): Promise<DesktopResult<{

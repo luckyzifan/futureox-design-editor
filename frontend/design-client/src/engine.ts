@@ -4723,11 +4723,30 @@ export class Editor {
       position = Math.min(...ids.map((id) => siblings.indexOf(id)))
     }
     const parentMatrix = worldMatrix(d, parent, parents)
-    const outlineStyles = ids.flatMap((id) =>
-      d.nodes[id].strokes
+    // Figma Draw brush presets paint with the brush fill and hide the stroke.
+    // Outline still follows the brush's authored width, so synthesize the
+    // contour stroke the geometry kernel understands.
+    const brushOutline = new Map<string, DesignNode['strokes'][number]>()
+    const outlineStyles = ids.flatMap((id) => {
+      const node = d.nodes[id]
+      const strokes = node.strokes
         .filter((s) => s.visible && s.width > 0)
-        .map((s) => ({ node: d.nodes[id], paint: s.paint })),
-    )
+        .map((s) => ({ node, paint: s.paint }))
+      if (strokes.length || !node.vectorBrush) return strokes
+      const paint = node.fills.find((fill) => fill.visible)
+      if (!paint || node.vectorBrush.width <= 0) return []
+      brushOutline.set(id, {
+        id: 'outline-brush',
+        paint: cloneValue(paint),
+        width: node.vectorBrush.width,
+        align: 'center',
+        cap: 'round',
+        join: 'round',
+        dash: '',
+        visible: true,
+      })
+      return [{ node, paint }]
+    })
     if (operation === 'outline' && !outlineStyles.length) {
       this.notify('所选图层没有可轮廓化的描边')
       return
@@ -4739,7 +4758,11 @@ export class Editor {
       if (!current()) return
       const payload = {
         operation,
-        nodes: ids.map((id) => ({ ...d.nodes[id], transform: worldMatrix(d, id) })),
+        nodes: ids.map((id) => {
+          const node = d.nodes[id]
+          const brush = brushOutline.get(id)
+          return { ...node, ...(brush ? { strokes: [brush, ...node.strokes] } : {}), transform: worldMatrix(d, id) }
+        }),
       }
       const results = await this.runGeometry(payload)
       if (!current()) return

@@ -368,6 +368,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [lastDrawingTool, setLastDrawingTool] = useState<Tool>('pen')
   const [lastUtilityTool, setLastUtilityTool] = useState<Tool>('eraser')
   const [showColor, setShowColor] = useState(false)
+  const [colorPanelTab, setColorPanelTab] = useState<'color' | 'fonts'>('color')
   const [showExport, setShowExport] = useState(false)
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
@@ -376,6 +377,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [desktop] = useState(desktopBridge)
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
+  // #2696: Electron native chrome (titlebar, menus, system dialogs) follows
+  // the same Light/Dark/System choice as the Sketch editor.
+  const nativeAppearance = adaptivePanels.preferences.sketchAppearance
+  useEffect(() => {
+    if (!desktop?.setAppearance) return
+    void desktop.setAppearance(nativeAppearance).catch(() => {})
+  }, [desktop, nativeAppearance])
   const showLayers = adaptivePanels.leftOpen
   const setShowLayers = adaptivePanels.setLeftOpen
   const panelText = interfaceText[adaptivePanels.preferences.locale]
@@ -596,7 +604,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     else setShowExport(true)
   }, [source])
   const handleOpenDocumentColors = useCallback(() => {
-    if (commitPendingEdits(editor)) setShowColor(true)
+    if (commitPendingEdits(editor)) {
+      setColorPanelTab('color')
+      setShowColor(true)
+    }
+  }, [editor])
+  const handleOpenDocumentFonts = useCallback(() => {
+    if (commitPendingEdits(editor)) {
+      setColorPanelTab('fonts')
+      setShowColor(true)
+    }
   }, [editor])
   const handleOpenPageStyles = useCallback(() => {
     setShowTools('styles')
@@ -1975,7 +1992,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             modalOwnsKeyboard(document.activeElement) || !commitPendingEdits(editor)) return
         setMenu(false)
         if (name === 'sketch-open-workspace') openPersistentLibrary()
-        else if (!showHome) setShowColor(true)
+        else if (!showHome) { setColorPanelTab('fonts'); setShowColor(true) }
         return
       }
       if (name === 'command-search') { setMenu(false); requestCommandSearch(document.activeElement); return }
@@ -2745,6 +2762,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
+              onOpenDocumentFonts={sketchDocumentInspector ? handleOpenDocumentFonts : undefined}
               onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
               onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
               onRelaunchPlugin={handleRelaunchPlugin} />
@@ -3094,7 +3112,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             {uiCollapseButton}
             {workspaceStatus}
           </>}
-          <button type="button" role="menuitem" aria-pressed={showColor} onClick={() => setShowColor((v) => !v)}>
+          <button type="button" role="menuitem" aria-pressed={showColor} onClick={() => { setColorPanelTab('color'); setShowColor((v) => !v) }}>
             {menuText.colorHdr}
           </button>
           <button
@@ -3664,7 +3682,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           }} /></>}
         onClose={() => setShowSettings(false)} />}
       {showColor && (
-        <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}><ColorPanel editor={editor} onClose={() => setShowColor(false)} exports={exports} /></PendingEditContext.Provider>
+        <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}><ColorPanel editor={editor} onClose={() => setShowColor(false)} exports={exports} initialTab={colorPanelTab} /></PendingEditContext.Provider>
       )}
       {showCatalog && desktop && desktopSession && <DesktopCatalog bridge={desktop}
         disabled={!ready || desktopStatus.busy} suspended={!!desktopPrompt}

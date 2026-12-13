@@ -1,6 +1,6 @@
 import { emptySystem } from './design-system'
 import { snapshotParent, snapshotParents } from './page-edit-scope'
-import { scene, worldMatrix, apply, bounds, boxPoints, type SceneEntry } from './geometry'
+import { scene, worldMatrix, apply, bounds, boxPoints, intersectBounds, type SceneEntry } from './geometry'
 import { stablePixelEdge } from './commands/affine'
 import { kernelSpatialDocument, kernelTextLayout } from './kernel/picking'
 import { defaultLayerExportSetting, maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
@@ -519,6 +519,8 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
+  const slice = target.kind === 'slice' ? target.bounds : undefined
+  const inSlice = (bounds: Bounds) => !slice || intersectBounds(bounds, slice) !== null
   if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
@@ -602,6 +604,9 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   } else {
     for (const entry of scene(doc, pageId)) {
       if (selected && !selected.has(entry.id) && !entry.ancestors.some(id => selected.has(id))) continue
+      // A slice only owns the pixels inside its bounds; unrelated page layers
+      // must not force it to fall back to a raster PDF.
+      if (slice && !inSlice(entry.bounds)) continue
       const n = doc.nodes[entry.id]
       if (n.strokes.some(s=>s.visible && s.paint.visible && s.paint.colorInterpolation)) {
         // Selection export drops ancestors above the selected root.

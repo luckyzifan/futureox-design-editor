@@ -144,7 +144,7 @@ function detachEditedSharedStyles(node: DesignNode, before: SharedStyleSnapshot)
 
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -153,6 +153,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   allowSpatial?: boolean
   allowSourceCanvasColor?: boolean
   onOpenDocumentColors?: () => void
+  onOpenDocumentFonts?: () => void
   onPreviewSketchStart?: (id: string) => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
@@ -247,7 +248,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {sketchStyles && onOpenDocumentColors && <section data-property-section="document">
           <h3>{tr('文档')}
             <button type="button" title={`${locale === 'en' ? 'Document Settings' : '文档设置'} · ${formatShortcutCombo('Mod+Shift+,', shortcutPlatform())}`}
-              aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentColors}><DocumentSettings size={15}/></button>
+              aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentFonts ?? onOpenDocumentColors}><DocumentSettings size={15}/></button>
           </h3>
           <div className="sketch-document-field">
             <span>{tr('色彩配置文件')}</span>

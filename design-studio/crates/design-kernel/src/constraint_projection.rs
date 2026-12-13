@@ -24,7 +24,9 @@ pub fn normalize_unit(x: f64, y: f64) -> (f64, f64) {
 }
 
 pub fn axes_collinear(x1: f64, y1: f64, x2: f64, y2: f64) -> bool {
-    (x1 * y2 + x2 * y1).abs() < COLLINEAR_EPSILON
+    // Collinearity is a zero cross product. The old plus sign classified every
+    // 45° orthogonal basis as collinear.
+    (x1 * y2 - x2 * y1).abs() < COLLINEAR_EPSILON
 }
 
 pub fn basis_pair(u: (f64, f64), v: (f64, f64)) -> ((f64, f64), (f64, f64)) {
@@ -158,12 +160,13 @@ mod tests {
 
     #[test]
     fn collinearity_test_uses_a_strict_epsilon() {
-        // Formula |x1·y2 + x2·y1| < 1e-6: reflected pairs collapse to 0.
-        assert!(axes_collinear(1., 1., 1., -1.));
+        // Formula |x1·y2 − x2·y1| < 1e-6: parallel/anti-parallel pairs collapse.
+        assert!(!axes_collinear(1., 1., 1., -1.)); // 45° orthogonal basis
+        assert!(axes_collinear(1., 1., -1., -1.));
         assert!(axes_collinear(2., 0., 0., 0.)); // degenerate zero vector
-        assert!(!axes_collinear(1., 0., 0., 1.)); // |1·1 + 0·0| = 1
+        assert!(!axes_collinear(1., 0., 0., 1.)); // |1·1 − 0·0| = 1
         // Exact boundary: a formula value of exactly 1e-6 is NOT collinear
-        // (strict <): |1e-6·1 + 1·0| == 1e-6.
+        // (strict <): |1e-6·1 − 0·1| == 1e-6.
         assert!(!axes_collinear(1e-6, 0., 1., 1.));
         // Just inside the threshold is collinear.
         assert!(axes_collinear(9.99e-7, 0., 1., 1.));
@@ -173,7 +176,10 @@ mod tests {
     fn basis_pair_swaps_only_on_collinear_hits() {
         let (u, v) = ((1., 0.), (0., 1.));
         assert_eq!(basis_pair(u, v), (u, v));
+        // Orthogonal 45° axes must not swap; anti-parallel axes do.
         let (u, v) = ((1., 1.), (1., -1.));
+        assert_eq!(basis_pair(u, v), (u, v));
+        let (u, v) = ((1., 1.), (-1., -1.));
         assert_eq!(basis_pair(u, v), (v, u));
     }
 

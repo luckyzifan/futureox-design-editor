@@ -2307,10 +2307,19 @@ pub(super) fn import(
                             .into_iter()
                             .flatten()
                             .any(|reference| {
-                                !bool_of(reference, "isDeleted").unwrap_or(false)
-                                    && reference.get("defID").map(guid_string).as_ref()
-                                        == Some(&key)
-                                    && str_of(reference, "componentPropNodeField") == Some(field)
+                                if bool_of(reference, "isDeleted").unwrap_or(false)
+                                    || reference.get("defID").map(guid_string).as_ref()
+                                        != Some(&key)
+                                {
+                                    return false;
+                                }
+                                let referenced =
+                                    str_of(reference, "componentPropNodeField");
+                                referenced == Some(field)
+                                    // Figma 126 also spells the text ref as
+                                    // `CHARACTERS`; both name NodeChange.textData.
+                                    || (field == "TEXT_DATA"
+                                        && referenced == Some("CHARACTERS"))
                             })
                     })
                 })

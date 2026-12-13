@@ -254,6 +254,44 @@ fn position_key(idx: usize) -> String {
     format!("p{idx:06x}")
 }
 
+fn fig_key_code(key: &str) -> Option<u32> {
+    Some(match key {
+        "Enter" => 13,
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Escape" => 27,
+        "Space" => 32,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        key if key.chars().count() == 1 => key.chars().next()?.to_ascii_uppercase() as u32,
+        key if key.starts_with("Gamepad:") => key[8..].parse().ok()?,
+        _ => return None,
+    })
+}
+
+/// Import synthesizes maintained Hover/Press end actions. Re-export must accept
+/// those exact defaults without rejecting the whole document.
+fn synthesized_end_actions(inter: &Interaction) -> bool {
+    let Some(end) = inter.end_actions.as_ref().filter(|end| !end.is_empty()) else {
+        return true;
+    };
+    if !matches!(inter.trigger.as_str(), "while-hovering" | "while-pressing") || end.len() != 1 {
+        return false;
+    }
+    let kind = end[0].kind.as_str();
+    if inter.actions.iter().any(|action| action.kind == "overlay") {
+        kind == "close-overlay"
+    } else if inter.actions.iter().any(|action| action.kind == "navigate") {
+        kind == "back"
+    } else if inter.actions.iter().any(|action| action.kind == "change-to") {
+        kind == "change-to"
+    } else {
+        false
+    }
+}
+
 fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
     use crate::color::{ColorSpace, parse};
     let settings = doc.color_management.unwrap_or_default();
@@ -1170,7 +1208,7 @@ impl<'a> FigExporter<'a> {
                     "FIG export cannot preserve this progressive blur".into(),
                 ));
             };
-            if e.kind != "background-blur" || gb.sketch.is_some() {
+            if !matches!(e.kind.as_str(), "blur" | "background-blur") || gb.sketch.is_some() {
                 return Err(Error::Unsupported(
                     "FIG export cannot preserve this progressive blur".into(),
                 ));
@@ -1192,7 +1230,14 @@ impl<'a> FigExporter<'a> {
                     "FIG export cannot preserve this progressive blur".into(),
                 ));
             }
-            m.insert("type".into(), json!("BACKGROUND_BLUR"));
+            m.insert(
+                "type".into(),
+                json!(if e.kind == "background-blur" {
+                    "BACKGROUND_BLUR"
+                } else {
+                    "FOREGROUND_BLUR"
+                }),
+            );
             m.insert("blurOpType".into(), json!("PROGRESSIVE"));
             m.insert("startRadius".into(), json!(start_radius));
             m.insert("radius".into(), json!(end_radius));
@@ -1285,6 +1330,63 @@ impl<'a> FigExporter<'a> {
         Ok(Value::Object(m))
     }
 
+    /// Number variables consumed only by opacity are stored as FIG percent
+    /// values. Aliases transitively share the same unit contract.
+    fn opacity_percent_variables(&self) -> BTreeSet<String> {
+        let mut fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        {
+            let mut record = |field: &str, variable: &str| {
+                fields
+                    .entry(variable.to_string())
+                    .or_default()
+                    .insert(field.to_string());
+            };
+            for node in self.doc.nodes.values() {
+                for (field, variable) in &node.bindings {
+                    record(field, variable);
+                }
+                if let Some(instance) = &node.instance {
+                    for override_fields in instance.overrides.values() {
+                        if let Some(bindings) =
+                            override_fields.get("bindings").and_then(Value::as_object)
+                        {
+                            for (field, variable) in bindings {
+                                if let Some(variable) = variable.as_str() {
+                                    record(field, variable);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut opacity: BTreeSet<String> = fields
+            .iter()
+            .filter(|(_, used)| {
+                !used.is_empty()
+                    && used.iter().all(|field| {
+                        field == "opacity" || field.ends_with(".opacity")
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Some(ds) = &self.doc.design_system {
+            for (id, variable) in &ds.variables {
+                if !opacity.contains(id) {
+                    continue;
+                }
+                for value in variable.values.values() {
+                    if let Some(alias) = value.get("alias").and_then(Value::as_str)
+                        && ds.variables.get(alias).is_some_and(|target| target.kind == "number")
+                    {
+                        opacity.insert(alias.to_string());
+                    }
+                }
+            }
+        }
+        opacity
+    }
+
     fn build_variable_changes(
         &self,
         out: &mut Vec<Value>,
@@ -1294,6 +1396,7 @@ impl<'a> FigExporter<'a> {
         let Some(ds) = &self.doc.design_system else {
             return Ok(());
         };
+        let opacity_percent = self.opacity_percent_variables();
         let mut version_seq = 0usize;
         for (col_id, col) in &ds.collections {
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
@@ -1303,12 +1406,21 @@ impl<'a> FigExporter<'a> {
             *next_child += 1;
             let ver = format!("1:{version_seq}");
             version_seq += 1;
-            let modes: Vec<Value> = col
-                .modes
+            // FIG has no separate default-mode field: the first mode is the
+            // collection default. Reorder so a non-Light default survives.
+            let mut ordered_modes: Vec<&String> = col.modes.iter().collect();
+            if let Some(index) = ordered_modes
+                .iter()
+                .position(|mode| **mode == col.default_mode)
+            {
+                let default = ordered_modes.remove(index);
+                ordered_modes.insert(0, default);
+            }
+            let modes: Vec<Value> = ordered_modes
                 .iter()
                 .enumerate()
                 .filter_map(|(mi, mode)| {
-                    let &m_gid = self.var_mode_guids.get(&(col_id.clone(), mode.clone()))?;
+                    let &m_gid = self.var_mode_guids.get(&(col_id.clone(), (*mode).clone()))?;
                     Some(json!({
                         "id": guid_json(m_gid),
                         "name": mode,
@@ -1396,11 +1508,19 @@ impl<'a> FigExporter<'a> {
                             "resolvedDataType": "STRING",
                             "value": { "textValue": val.as_str().unwrap_or("") },
                         }),
-                        _ => json!({
-                            "dataType": "FLOAT",
-                            "resolvedDataType": "FLOAT",
-                            "value": { "floatValue": val.as_f64().unwrap_or(0.) },
-                        }),
+                        _ => {
+                            let value = val.as_f64().unwrap_or(0.);
+                            let value = if opacity_percent.contains(var_id) {
+                                value * 100.
+                            } else {
+                                value
+                            };
+                            json!({
+                                "dataType": "FLOAT",
+                                "resolvedDataType": "FLOAT",
+                                "value": { "floatValue": value },
+                            })
+                        }
                     }
                 };
                 entries.push(json!({
@@ -2222,10 +2342,14 @@ impl<'a> FigExporter<'a> {
         if !n.strokes.is_empty() {
             let mut stroke_paints = Vec::new();
             for (si, st) in n.strokes.iter().enumerate() {
-                let bound_key = format!("strokes.{si}.color");
+                // Bindings are authored at `strokes.N.paint.color`; older
+                // imports may still use `strokes.N.color`.
+                let bound_key = format!("strokes.{si}.paint.color");
+                let legacy_key = format!("strokes.{si}.color");
                 let bound = n
                     .bindings
                     .get(&bound_key)
+                    .or_else(|| n.bindings.get(&legacy_key))
                     .or_else(|| (si == 0).then(|| n.bindings.get("stroke")).flatten())
                     .map(String::as_str);
                 let mut sp = st.paint.clone();
@@ -3318,6 +3442,11 @@ impl<'a> FigExporter<'a> {
                 "textStyle.lineHeight" | "textStyle.lineHeightPixels" => "LINE_HEIGHT",
                 "textStyle.letterSpacing" => "LETTER_SPACING",
                 "textStyle.paragraphSpacing" => "PARAGRAPH_SPACING",
+                "textStyle.weight" => "FONT_WEIGHT",
+                "sizing.minWidth" => "MIN_WIDTH",
+                "sizing.maxWidth" => "MAX_WIDTH",
+                "sizing.minHeight" => "MIN_HEIGHT",
+                "sizing.maxHeight" => "MAX_HEIGHT",
                 "layout.gap" => "STACK_SPACING",
                 "layout.lineGap" => "STACK_COUNTER_SPACING",
                 "layout.padding.0" => "STACK_PADDING_TOP",
@@ -3525,9 +3654,14 @@ impl<'a> FigExporter<'a> {
     ) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for inter in interactions {
-            if inter.end_actions.as_ref().is_some_and(|a| !a.is_empty()) || inter.key.is_some() {
+            if !synthesized_end_actions(inter) {
                 return Err(Error::Unsupported(
-                    "FIG export cannot preserve this prototype key or end action".into(),
+                    "FIG export cannot preserve this prototype end action".into(),
+                ));
+            }
+            if inter.trigger == "key" && inter.key.is_none() {
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve a key trigger without a key".into(),
                 ));
             }
             let (itype, maintained) = match inter.trigger.as_str() {
@@ -3540,6 +3674,7 @@ impl<'a> FigExporter<'a> {
                 "mouse-down" => ("MOUSE_DOWN", false),
                 "mouse-up" => ("MOUSE_UP", false),
                 "drag" => ("DRAG", false),
+                "key" => ("ON_KEY_DOWN", false),
                 trigger => {
                     return Err(Error::Unsupported(format!(
                         "FIG export cannot preserve {trigger} trigger"
@@ -3550,6 +3685,21 @@ impl<'a> FigExporter<'a> {
             event.insert("interactionType".into(), json!(itype));
             if maintained {
                 event.insert("interactionMaintained".into(), json!(true));
+            }
+            if inter.trigger == "key"
+                && let Some(key) = inter.key.as_deref()
+            {
+                let code = fig_key_code(key).ok_or_else(|| {
+                    Error::Unsupported("FIG export cannot preserve this key".into())
+                })?;
+                let gamepad = key.starts_with("Gamepad:");
+                event.insert(
+                    "keyTrigger".into(),
+                    json!({
+                        "triggerDevice": if gamepad { "GAMEPAD" } else { "KEYBOARD" },
+                        "keyCodes": [code],
+                    }),
+                );
             }
             if inter.trigger == "after-delay" {
                 event.insert(
@@ -3812,7 +3962,19 @@ impl<'a> FigExporter<'a> {
                     let vdata = if let Some(expr) = &a.expression {
                         self.prototype_expr(expr).ok()?
                     } else {
-                        prototype_literal(a.value.as_ref()?)?
+                        let value = a.value.as_ref()?;
+                        let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
+                        if variable.kind == "color"
+                            && let Some(color) = value.as_str()
+                        {
+                            json!({
+                                "dataType": "COLOR",
+                                "resolvedDataType": "COLOR",
+                                "value": { "colorValue": color_json(parse_color_rgba(self.doc, color).ok()?) },
+                            })
+                        } else {
+                            prototype_literal(value)?
+                        }
                     };
                     m.insert("targetVariableData".into(), vdata);
                 } else {

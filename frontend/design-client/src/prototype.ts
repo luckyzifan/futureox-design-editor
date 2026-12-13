@@ -1183,7 +1183,7 @@ export function prototypeEvent(
         next.transitionMs = motion.durationMs
         next.transitionEasing = motion.easing
       }
-      const navigate = (target: string, style = a.transitionStyle) => {
+      const navigate = (target: string, style = a.transitionStyle, preserveScroll = false) => {
         const departing = next.current
         // Unwind any active transient hover/press holds before leaving so they
         // never leak onto the departing screen when returning via Back.
@@ -1207,7 +1207,7 @@ export function prototypeEvent(
         next.overlays = []; next.overlayPositions = []
         next.scrollTarget = undefined
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
-          preserveScroll: a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true }
+          preserveScroll: preserveScroll || (a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true) }
       }
       if (['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(a.kind) && !doc.nodes[a.target || ''])
         throw new Error('原型目标已删除')
@@ -1286,7 +1286,8 @@ export function prototypeEvent(
             const reverse: Partial<Record<PrototypeTransitionStyle,PrototypeTransitionStyle>> = {'slide-left':'slide-right','slide-right':'slide-left','slide-top':'slide-bottom','slide-bottom':'slide-top',none:'none',dissolve:'dissolve'}
             if (previous && a.durationMs === undefined) next.transitionMs=previous.duration
             if (previous && a.easingCurve === undefined) next.transitionEasing=previous.easing
-            navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined))
+            // Back is a return, not a fresh screen: keep the prior scroll.
+            navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined), true)
           }
           next.overlays = []
           next.overlayPositions = []

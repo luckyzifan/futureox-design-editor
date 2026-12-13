@@ -1841,7 +1841,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     n.visible = r.visible !== false
     n.locked = !!r.locked
     n.opacity = typeof r.opacity === 'number' && Number.isFinite(r.opacity) ? Math.max(0, Math.min(1, r.opacity)) : 1
-    const mappedBlend = figBlendMode(r.blendMode)
+    const defaultBlend = kind === 'frame' || kind === 'group' || kind === 'section' ? 'pass-through' : 'normal'
+    const mappedBlend = r.blendMode === undefined ? defaultBlend : figBlendMode(r.blendMode)
     if (mappedBlend) {
       n.blend = mappedBlend
     } else {
@@ -1867,7 +1868,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
             ? 'outline'
             : 'alpha'
     if (r.maskChain === 'BREAK' || r.maskChain === 'break') n.maskChain = 'break'
-    n.clip = kind === 'frame' && (typeof r.frameMaskDisabled === 'boolean' ? !r.frameMaskDisabled : r.clipsContent !== false)
+    n.clip = (kind === 'frame' || kind === 'section') && (typeof r.frameMaskDisabled === 'boolean' ? !r.frameMaskDisabled : r.clipsContent !== false)
     if ((kind === 'frame' || kind === 'section') && r.guides !== undefined) {
       const guides = figGuides(r, n.id)
       if (guides?.length) n.guides = guides
@@ -1945,11 +1946,13 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       ]
       if (!borders.every((value) => Math.abs(value - borders[0]) < 1e-9)) n.strokeWeights = borders
     }
+    const independentRadii = r.rectangleCornerRadiiIndependent !== false
+    const uniformRadius = clampRadius(r.cornerRadius ?? 0)
     n.radii = [
-      clampRadius(r.rectangleTopLeftCornerRadius ?? r.cornerRadius ?? 0),
-      clampRadius(r.rectangleTopRightCornerRadius ?? r.cornerRadius ?? 0),
-      clampRadius(r.rectangleBottomRightCornerRadius ?? r.cornerRadius ?? 0),
-      clampRadius(r.rectangleBottomLeftCornerRadius ?? r.cornerRadius ?? 0),
+      independentRadii ? clampRadius(r.rectangleTopLeftCornerRadius ?? r.cornerRadius ?? 0) : uniformRadius,
+      independentRadii ? clampRadius(r.rectangleTopRightCornerRadius ?? r.cornerRadius ?? 0) : uniformRadius,
+      independentRadii ? clampRadius(r.rectangleBottomRightCornerRadius ?? r.cornerRadius ?? 0) : uniformRadius,
+      independentRadii ? clampRadius(r.rectangleBottomLeftCornerRadius ?? r.cornerRadius ?? 0) : uniformRadius,
     ]
     n.smoothing = r.cornerSmoothing || 0
     n.effects = effectsOf(r, message => figNote(receipts, n.id, message), [n.width, n.height])

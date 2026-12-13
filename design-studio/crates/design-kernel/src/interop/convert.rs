@@ -405,6 +405,8 @@ fn rasterize_sketch_pdf_asset(bytes: &[u8]) -> Option<String> {
             page_id: page.id,
             width: px_w,
             height: px_h,
+            pdf_media_width: None,
+            pdf_media_height: None,
             view: crate::View { x: 0., y: 0., zoom },
             transparent: true,
             grid: false,

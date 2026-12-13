@@ -341,6 +341,12 @@ fn template_nodes<'a>(d: &'a Document, root: &'a str) -> Result<TemplateNodes<'a
     }
     let mut keys = BTreeMap::new();
     walk(d, root, true, &mut keys, 0)?;
+    // Node ids are aliases for their authored component keys, never the
+    // reverse. Keep both so imported properties survive later key stamping.
+    let authored: Vec<(&str, &str)> = keys.iter().map(|(k, id)| (*k, *id)).collect();
+    for (_, id) in authored {
+        keys.entry(id).or_insert(id);
+    }
     Ok(keys)
 }
 fn property_value(d: &Document, p: &Property, v: &Value) -> bool {
@@ -645,9 +651,23 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
         let mut value = serde_json::to_value(&*n).map_err(|e| e.to_string())?;
         let object = value.as_object_mut().unwrap();
         for (k, v) in fields {
-            if FIELDS.contains(&k.as_str()) {
-                object.insert(k.clone(), v.clone());
+            if !FIELDS.contains(&k.as_str()) {
+                continue;
             }
+            // Sizing overrides may be partial (for example only `width: fill`).
+            // Merge keys onto the template so height and min/max keep inheriting.
+            if k == "sizing"
+                && let (Some(current), Some(incoming)) = (
+                    object.get_mut("sizing").and_then(Value::as_object_mut),
+                    v.as_object(),
+                )
+            {
+                for (key, value) in incoming {
+                    current.insert(key.clone(), value.clone());
+                }
+                continue;
+            }
+            object.insert(k.clone(), v.clone());
         }
         let mut next =
             serde_json::from_value(value).map_err(|e| format!("Invalid instance override: {e}"))?;
@@ -728,10 +748,12 @@ fn merge(into: &mut Overrides, from: &Overrides) {
 }
 fn bound_overrides(
     d: &Document,
+    component_id: &str,
     component: &Component,
     values: &BTreeMap<String, Value>,
     prefix: &str,
 ) -> Result<Overrides, String> {
+    let template = template_nodes(d, component_id)?;
     let mut result = Overrides::new();
     for (id, p) in &component.properties {
         let v = values.get(id).unwrap_or(&p.default_value);
@@ -745,8 +767,16 @@ fn bound_overrides(
         };
         if p.unbound { continue; }
         for target in std::iter::once(&p.target_key).chain(&p.also_targets) {
+            // A FIG property may name the layer by node id while the template
+            // expansion keys it by its authored component key (or the reverse).
+            // Both spellings address the same override path.
+            let canonical = template
+                .get(target.as_str())
+                .and_then(|layer| d.nodes.get(*layer))
+                .map(key)
+                .unwrap_or(target);
             result
-                .entry(qualify(prefix, target))
+                .entry(qualify(prefix, canonical))
                 .or_default()
                 .insert(field.into(), v.clone());
         }
@@ -929,8 +959,13 @@ impl Builder<'_> {
                     .map_err(|e| e.to_string())?,
             )
         }
-        let mut overrides =
-            bound_overrides(self.source, component, &actual.property_values, prefix)?;
+        let mut overrides = bound_overrides(
+            self.source,
+            &spec.component_id,
+            component,
+            &actual.property_values,
+            prefix,
+        )?;
         let local: Overrides = actual
             .overrides
             .iter()

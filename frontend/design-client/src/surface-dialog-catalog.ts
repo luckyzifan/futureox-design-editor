@@ -54,6 +54,9 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "当前设计已保留": "The current design was kept",
 
   "色彩与 HDR": "Color and HDR",
+  "文档设置": "Document Settings",
+  "字体": "Fonts",
+  "关闭文档设置": "Close document settings",
   "关闭色彩面板": "Close color panel",
   "启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。": "Enabling this uses linear-light blending and gradients and keeps wide-gamut and HDR highlights. Existing overlaps and gradients may look different. Undo can restore them.",
   "启用广色域 / HDR": "Enable wide gamut / HDR",

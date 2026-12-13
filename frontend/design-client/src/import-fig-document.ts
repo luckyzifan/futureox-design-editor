@@ -318,24 +318,41 @@ export function figCollectionModes(record: FigRecord) {
   const modes: string[] = []
   const modeNames = new Map<string, string>()
   let duplicateNames = false
+  let explicitDefault = ''
   for (const mode of record.variableSetModes || []) {
     const name = typeof mode?.name === 'string' && mode.name ? mode.name : 'Mode'
     const modeId = figReferenceGuid(mode?.id)
     if (modeId) modeNames.set(modeId, name)
+    if (mode?.isDefault === true && !explicitDefault) explicitDefault = name
     if (modes.includes(name)) duplicateNames = true
     else modes.push(name)
   }
   if (!modes.length) modes.push('Default')
+  const defaultId = figReferenceGuid(
+    record.defaultModeID ?? record.defaultModeId ?? record.defaultMode ?? record.variableSetDefaultMode,
+  )
+  const defaultMode = modeNames.get(defaultId) || explicitDefault || modes[0]
   const truncated = modes.length > 32
-  return { modes: truncated ? modes.slice(0, 32) : modes, modeNames, truncated, duplicateNames }
+  return {
+    modes: truncated ? modes.slice(0, 32) : modes,
+    modeNames,
+    defaultMode: modes.includes(defaultMode) ? defaultMode : modes[0],
+    truncated,
+    duplicateNames,
+  }
 }
 
-function variableColor(color: any): string | undefined {
+function variableColor(color: any, documentP3 = false): string | undefined {
   const channel = (key: string) => color?.[key]
   const [r, g, b] = ['r', 'g', 'b'].map(channel)
   if ([r, g, b].some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) return
   const a = typeof color?.a === 'number' && Number.isFinite(color.a) ? color.a : 1
   if (a < 0 || a > 1) return
+  const declared = String(color?.colorSpace || color?.colorProfile || color?.space || '').toLowerCase()
+  const p3 = documentP3 || declared === 'display-p3' || declared === 'display_p3'
+  // A P3 channel value is not sRGB; keep the authored space instead of
+  // hard-converting #ff0000 (pure P3 red clips to a different sRGB color).
+  if (p3) return `color(display-p3 ${r} ${g} ${b} / ${a})`
   if (a === 1) return '#' + [r, g, b].map(value => Math.round(value * 255).toString(16).padStart(2, '0')).join('')
   return `color(srgb ${r} ${g} ${b} / ${a})`
 }
@@ -573,8 +590,8 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
     for (const [modeId, name] of parsed.modeNames) modeNames.set(modeId, name)
     collectionBySet.set(id, collectionId)
     if (typeof record.key === 'string' && record.key) collectionBySet.set(record.key, collectionId)
-    systemDoc.collections[collectionId] = { name: collectionName, modes: parsed.modes, defaultMode: parsed.modes[0] }
-    systemDoc.activeModes[collectionId] = parsed.modes[0]
+    systemDoc.collections[collectionId] = { name: collectionName, modes: parsed.modes, defaultMode: parsed.defaultMode }
+    systemDoc.activeModes[collectionId] = parsed.defaultMode
   }
   const keyToId = new Map<string, string>()
   const drafts: Array<[string, FigRecord]> = []
@@ -607,9 +624,13 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         continue
       }
       if (kind === 'color') {
-        const color = variableColor(raw?.colorValue)
+        const color = variableColor(
+          raw?.colorValue,
+          String((systemDoc.sketchContainers?.figDocument as FigRecord | undefined)?.colorProfile || '') === 'DISPLAY_P3',
+        )
         if (color) values[mode] = color
       } else if (kind === 'boolean' && typeof raw?.boolValue === 'boolean') values[mode] = raw.boolValue
+      else if (kind === 'string' && typeof raw?.textValue === 'string') values[mode] = raw.textValue
       else if (kind === 'string' && typeof raw?.textValue?.characters === 'string') values[mode] = raw.textValue.characters
       else if (kind === 'timing') {
         const millis = figTimingMillis(raw)

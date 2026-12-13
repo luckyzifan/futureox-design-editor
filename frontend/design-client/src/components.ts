@@ -113,7 +113,10 @@ export function templateMap(d: DesignDocument, root: string) {
   const visit = (id: string, key: string) => {
     const n = d.nodes[id]
     if (!n) return
+    // Component keys are authored aliases: imports that bound a property to a
+    // node id must keep resolving after `stampKeys` names the same layer.
     result.set(key, id)
+    result.set(id, id)
     if (!n.instance)
       for (const child of n.children) visit(child, d.nodes[child].componentKey || child)
   }
@@ -262,10 +265,21 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
         !Object.hasOwn(before.nodes[owner]?.instance?.overrides[key] || {}, 'variableModes') &&
         !Object.hasOwn(d.nodes[owner]?.instance?.overrides[key] || {}, 'variableModes') &&
         equivalentJson(Object.fromEntries(Object.entries(old.variableModes).map(([id, mode]) => [id, modeRenames.get(id)?.get(mode) ?? mode])), next.variableModes)) continue
-      if (!same(old[field], next[field]))
-        changed[field] = cloneValue(
-          next[field] ?? (['bindings', 'styleRefs', 'variableModes'].includes(field) ? {} : null),
-        )
+      if (!same(old[field], next[field])) {
+        if (field === 'sizing' && old.sizing && next.sizing) {
+          // Store only the sizing fields this edit actually changed. A whole
+          // snapshot would freeze the instance's other axis and prevent later
+          // master height/minHeight updates from being inherited (#2699).
+          const partial: Record<string, unknown> = {}
+          for (const key of new Set([...Object.keys(old.sizing), ...Object.keys(next.sizing)]))
+            if (!same((old.sizing as Record<string, unknown>)[key], (next.sizing as Record<string, unknown>)[key]))
+              partial[key] = (next.sizing as Record<string, unknown>)[key]
+          if (Object.keys(partial).length) changed.sizing = partial
+        } else
+          changed[field] = cloneValue(
+            next[field] ?? (['bindings', 'styleRefs', 'variableModes'].includes(field) ? {} : null),
+          )
+      }
     }
     if (Object.keys(changed).length) {
       const props = d.nodes[d.nodes[owner].instance!.componentId]?.component?.properties || {}
@@ -622,29 +636,30 @@ export function remapInstance(
       if (!matching) continue
       const from = layerKey(d, old.id, id),
         to = layerKey(d, target, matching)
-      if (sketch) keys.set(from,to)
+      keys.set(from,to)
       if (spec.overrides[from]) moves.push({ from, to, value: spec.overrides[from] })
     }
-    if (sketch) {
-      // A nested replacement projects a different template than the
-      // original master's preview. Its descendants belong to the explicitly
-      // chosen component. Rebase just the prefix and check the real keys.
-      for(const [key,fields] of Object.entries(spec.overrides)) {
-        const replacement=fields.swapComponent
-        if(typeof replacement!=='string' || !keys.has(key)) continue
-        if(!d.nodes[replacement]?.component)fail()
-        const paths=templateMap(d,replacement)
-        const prefix=key+'/'
-        for(const [from,value] of Object.entries(spec.overrides)) {
-          if(!from.startsWith(prefix))continue
-          const suffix=from.slice(prefix.length)
-          if(!paths.has(suffix))fail()
-          const to=keys.get(key)!+'/'+suffix
-          const previous=moves.find(move=>move.from===from)
-          if(previous) previous.to=to
-          else moves.push({from,to,value})
-        }
+    // A nested replacement projects a different template than the original
+    // master's preview. Its descendants belong to the explicitly chosen
+    // component, so rebase the whole prefix in both Figma and Sketch.
+    for(const [key,fields] of Object.entries(spec.overrides)) {
+      const replacement=fields.swapComponent
+      if(typeof replacement!=='string') continue
+      if(!d.nodes[replacement]?.component){ if(sketch) fail(); continue }
+      const paths=templateMap(d,replacement)
+      const prefix=key+'/'
+      const replacementKey=keys.get(key) ?? key
+      for(const [from,value] of Object.entries(spec.overrides)) {
+        if(!from.startsWith(prefix))continue
+        const suffix=from.slice(prefix.length)
+        if(!paths.has(suffix)){ if(sketch) fail(); continue }
+        const to=replacementKey+'/'+suffix
+        const previous=moves.find(move=>move.from===from)
+        if(previous) previous.to=to
+        else moves.push({from,to,value})
       }
+    }
+    if (sketch) {
       if (moves.length!==Object.keys(spec.overrides).length || new Set(moves.map(m=>m.to)).size!==moves.length)
         fail()
       for (const id of Object.keys(spec.slotContents ?? {})) {
@@ -928,12 +943,41 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   d.nodes[ownerId] = { ...d.nodes[ownerId], instance: remaining }
   return true
 }
+/** Every authored path that can carry an explicit override for this property.
+ * FIG may key a text override by node id, component key or a nested instance
+ * slot prefix; a stale copy would otherwise keep winning over the new property
+ * assignment during expansion. */
+function propertyOverrideKeys(d: DesignDocument, componentId: string, p: ComponentProperty) {
+  const keys = new Set<string>([p.targetKey, ...(p.alsoTargets ?? [])].filter(Boolean))
+  const targets = templateMap(d, componentId)
+  for (const key of [...keys]) {
+    const target = targetNode(d, targets, key)
+    if (!target) continue
+    keys.add(target.id)
+    if (target.componentKey) keys.add(target.componentKey)
+  }
+  return keys
+}
+function targetNode(d: DesignDocument, targets: Map<string, string>, key: string) {
+  const id = targets.get(key) ?? key
+  return d.nodes[id]
+}
+function clearPropertyField(overrides: ComponentInstance['overrides'], keys: Set<string>, field: string) {
+  for (const [path, fields] of Object.entries(overrides)) {
+    if (!fields || !Object.hasOwn(fields, field)) continue
+    if (!keys.has(path) && ![...keys].some(key => key && path.endsWith('/' + key))) continue
+    delete fields[field]
+    if (!Object.keys(fields).length) delete overrides[path]
+  }
+}
 export function setProperty(d: DesignDocument, id: string, key: string, value: string | boolean) {
   const n = d.nodes[id]
   if (!n.instance) throw new Error('请选择实例')
   const p = d.nodes[n.instance.componentId]?.component?.properties[key]
   if (!p) throw new Error('组件属性不存在')
+  if (p.unbound) throw new Error('组件属性没有可执行的目标图层')
   const field = p.kind === 'text' ? 'text' : p.kind === 'boolean' ? 'visible' : 'swapComponent'
+  const keys = propertyOverrideKeys(d, n.instance.componentId, p)
   if (n.instanceOrigin) {
     const o = n.instanceOrigin
     setOverride(d, o.owner, o.key, {
@@ -946,13 +990,17 @@ export function setProperty(d: DesignDocument, id: string, key: string, value: s
       },
     })
     editInstance(d, o.owner, (i) => {
-      const slot = `${o.key}/${p.targetKey}`
-      if (i.overrides[slot]) delete i.overrides[slot][field]
+      clearPropertyField(i.overrides, keys, field)
+      clearPropertyField(
+        i.overrides,
+        new Set([...keys].flatMap(target => [`${o.key}/${target}`, `${o.key}/$root/${target}`])),
+        field,
+      )
     })
   } else
     editInstance(d, id, (i) => {
       i.propertyValues[key] = value
-      if (i.overrides[p.targetKey]) delete i.overrides[p.targetKey][field]
+      clearPropertyField(i.overrides, keys, field)
     })
 }
 export function defineProperty(

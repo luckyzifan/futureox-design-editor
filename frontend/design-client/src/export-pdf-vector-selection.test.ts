@@ -260,13 +260,31 @@ async function vectorPdf(doc: DesignDocument, pageId: string, target: ExportTarg
   expect(pdf.paths).toBe(true)
   expect(asset.vector).toBe(true)
   expect(asset.fallback).toBeUndefined()
-  expect(pdf.media).toBe(`0 0 ${asset.width} ${asset.height}`)
+  // MediaBox tokens use the PDF writer's four-decimal number formatter while
+  // the asset keeps the exact logical bounds.
+  const mediaPoint = (value: number) => Number(value.toFixed(4))
+  expect(pdf.media).toBe(`0 0 ${mediaPoint(asset.width)} ${mediaPoint(asset.height)}`)
   const laid = kernelLayout(structuredClone(doc))
-  expect(asset.width).toBe(Math.round(targetBounds(laid, pageId, target).width))
-  expect(asset.height).toBe(Math.round(targetBounds(laid, pageId, target).height))
+  // MediaBox points keep four decimals instead of rounding a 0.4pt edge away.
+  expect(asset.width).toBeCloseTo(targetBounds(laid, pageId, target).width, 4)
+  expect(asset.height).toBeCloseTo(targetBounds(laid, pageId, target).height, 4)
   expect(asset.blob.size).toBeGreaterThan(100)
   return { asset, pdf, bytes }
 }
+
+test('fractional vector PDF MediaBox keeps sub-point thin lines', async () => {
+  const doc = blank('Thin vector PDF')
+  const page = doc.pages[0]
+  const thin = node('rectangle', 0, 0, 100.4, 0.4)
+  thin.fills = [paint(red)]
+  doc.nodes = { [thin.id]: thin }
+  page.children = [thin.id]
+  const { pdf, asset } = await vectorPdf(doc, page.id, { kind: 'selection', nodeIds: [thin.id] })
+  expect(asset.width).toBeCloseTo(100.4, 4)
+  expect(asset.height).toBeCloseTo(0.4, 4)
+  expect(pdf.media).toBe(`0 0 ${asset.width} ${asset.height}`)
+  expect(pdf.paths).toBe(true)
+})
 
 test('native admission still rejects a node the page cannot reach', () => {
   const doc = blank(), kept = node('rectangle', 0, 0, 10, 10), extra = node('rectangle', 30, 0, 10, 10)

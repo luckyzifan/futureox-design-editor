@@ -41,14 +41,14 @@ impl Fonts {
                 .iter()
                 .copied()
                 .find(|c| c.cluster <= utf16_offset && utf16_offset < c.cluster_end);
-            let x = if let Some(c) = covering {
-                c.leading_x()
-            } else if let Some(prev) = clusters
+            let previous = clusters
                 .iter()
                 .copied()
                 .filter(|c| c.cluster_end <= utf16_offset)
-                .max_by_key(|c| c.cluster_end)
-            {
+                .max_by_key(|c| c.cluster_end);
+            let x = if let Some(c) = covering {
+                c.leading_x()
+            } else if let Some(prev) = previous {
                 prev.trailing_x()
             } else if let Some(first) = clusters.iter().copied().min_by_key(|c| c.cluster) {
                 first.leading_x()
@@ -61,6 +61,24 @@ impl Fonts {
                     _ => 0.,
                 }
             };
+            let pose = covering
+                .and_then(|c| c.pose.map(|matrix| (matrix, c.baseline_y)))
+                .or_else(|| previous.and_then(|c| c.pose.map(|matrix| (matrix, c.baseline_y))))
+                .or_else(|| {
+                    clusters
+                        .iter()
+                        .min_by_key(|c| c.cluster)
+                        .and_then(|c| c.pose.map(|matrix| (matrix, c.baseline_y)))
+                });
+            if let Some((matrix, baseline_y)) = pose {
+                let p = matrix.point(crate::math::Point::new(x, baseline_y));
+                return Ok(Caret {
+                    x: p.x,
+                    y: p.y,
+                    height: line.height,
+                    tilt: true,
+                });
+            }
             return Ok(Caret {
                 x,
                 y: line.y,
@@ -143,6 +161,26 @@ impl Fonts {
             let clusters = line_caret_clusters(&glyphs);
             if clusters.is_empty() {
                 return Ok(line.start);
+            }
+            if clusters.iter().any(|c| c.pose.is_some()) {
+                // Compare both cluster edges in rendered path space. A click on
+                // the visible curve must not resolve against the flat baseline.
+                let mut best = (f64::INFINITY, line.end);
+                for c in &clusters {
+                    for (offset, edge) in
+                        [(c.cluster, c.leading_x()), (c.cluster_end, c.trailing_x())]
+                    {
+                        let p = c
+                            .pose
+                            .map(|matrix| matrix.point(crate::math::Point::new(edge, c.baseline_y)))
+                            .unwrap_or_else(|| crate::math::Point::new(edge, line.y));
+                        let distance = (p.x - x).hypot(p.y - y);
+                        if distance < best.0 {
+                            best = (distance, offset);
+                        }
+                    }
+                }
+                return Ok(best.1);
             }
             let mut inside: Option<(f64, usize)> = None;
             for c in &clusters {
@@ -655,6 +693,12 @@ pub(super) struct CaretCluster {
     pub(super) rtl: bool,
     pub(super) left: f64,
     pub(super) right: f64,
+    /// Baseline used by text-path carets; the path pose already cancels the
+    /// glyph baseline, so the top of the line box is not a valid path point.
+    pub(super) baseline_y: f64,
+    /// Text-path glyphs carry their path pose. Caret geometry and hit testing
+    /// must travel with the rendered glyphs instead of the flat flow line.
+    pub(super) pose: Option<crate::math::Transform>,
 }
 impl CaretCluster {
     pub(super) fn leading_x(self) -> f64 {
@@ -681,6 +725,8 @@ pub(super) fn line_caret_clusters(glyphs: &[&Glyph]) -> Vec<CaretCluster> {
                 rtl: glyph.rtl,
                 left: left.min(right),
                 right: left.max(right),
+                baseline_y: glyph.y,
+                pose: glyph.path_transform,
             });
         }
     }

@@ -1470,6 +1470,39 @@ pub(super) fn exported_override_path<'a>(
     Some(native.join("/"))
 }
 
+/// Resolve an authored override path to its master template layer. Used to
+/// preserve unmentioned style parts when Sketch replaces a whole layer style.
+fn override_target_node<'a>(doc: &'a Document, component: &str, path: &str) -> Option<&'a Node> {
+    let mut scope = component.to_owned();
+    let parts: Vec<_> = path.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        let mut pending = vec![scope.clone()];
+        let mut visited = BTreeSet::new();
+        let mut found = None;
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id.clone()) || visited.len() > 20000 {
+                return None;
+            }
+            let node = doc.nodes.get(&id)?;
+            if (index == 0 && *part == "$root" && id == scope)
+                || node.component_key.as_deref().unwrap_or(&node.id) == *part
+            {
+                found = Some(node);
+                break;
+            }
+            if id == scope || node.instance.is_none() {
+                pending.extend(node.children.iter().cloned());
+            }
+        }
+        let node = found?;
+        if index + 1 == parts.len() {
+            return Some(node);
+        }
+        scope = node.instance.as_ref()?.component_id.clone();
+    }
+    None
+}
+
 /// Sketch's frame/rotation/flips represent rigid local placement. Test only
 /// floating-point orthogonality here; never flatten scale/shear to identity.
 pub(super) fn sketch_placement(node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
@@ -2992,37 +3025,38 @@ pub(super) fn export_prepared_layer(
                             note_lossy(&mut lossy, "component-override-path-in-userInfo");
                             continue;
                         };
-                        let fills = parts
-                            .get("fills")
-                            .cloned()
-                            .and_then(|value| serde_json::from_value::<Vec<Paint>>(value).ok())
-                            .unwrap_or_default();
-                        let strokes = parts
-                            .get("strokes")
-                            .cloned()
-                            .and_then(|value| serde_json::from_value::<Vec<Stroke>>(value).ok())
-                            .unwrap_or_default();
-                        let effects = parts
-                            .get("effects")
-                            .cloned()
-                            .and_then(|value| serde_json::from_value::<Vec<Effect>>(value).ok())
-                            .unwrap_or_default();
-                        if parts.contains_key("fills")
-                            && parts.get("fills").is_some_and(|value| {
-                                serde_json::from_value::<Vec<Paint>>(value.clone()).is_err()
-                            })
-                            || parts.contains_key("strokes")
-                                && parts.get("strokes").is_some_and(|value| {
-                                    serde_json::from_value::<Vec<Stroke>>(value.clone()).is_err()
-                                })
-                            || parts.contains_key("effects")
-                                && parts.get("effects").is_some_and(|value| {
-                                    serde_json::from_value::<Vec<Effect>>(value.clone()).is_err()
-                                })
-                        {
+                        let Some(master) = override_target_node(doc, &inst.component_id, &path)
+                        else {
+                            note_lossy(&mut lossy, "component-override-path-in-userInfo");
+                            continue;
+                        };
+                        // Sketch replaces the entire layer style. Copy the
+                        // master parts that this override does not mention so
+                        // a fill-only override cannot erase borders/shadows.
+                        let fills = match parts.get("fills") {
+                            Some(value) => serde_json::from_value::<Vec<Paint>>(value.clone())
+                                .map_err(|_| ())
+                                .ok(),
+                            None => Some(master.fills.clone()),
+                        };
+                        let strokes = match parts.get("strokes") {
+                            Some(value) => serde_json::from_value::<Vec<Stroke>>(value.clone())
+                                .map_err(|_| ())
+                                .ok(),
+                            None => Some(master.strokes.clone()),
+                        };
+                        let effects = match parts.get("effects") {
+                            Some(value) => serde_json::from_value::<Vec<Effect>>(value.clone())
+                                .map_err(|_| ())
+                                .ok(),
+                            None => Some(master.effects.clone()),
+                        };
+                        let (Some(fills), Some(strokes), Some(effects)) =
+                            (fills, strokes, effects)
+                        else {
                             note_lossy(&mut lossy, "component-overrides-in-userInfo");
                             continue;
-                        }
+                        };
                         let has_shared_layer_style = inst
                             .overrides
                             .get(&path)
@@ -3083,6 +3117,72 @@ pub(super) fn export_prepared_layer(
                             "overrideName":format!("{native_path}_layerStyle"),
                             "value":{"_class":"style","fills":paints,"borders":borders,"shadows":shadows,"innerShadows":inner_shadows,"blur":blur,"borderOptions":border_options,"miterLimit":override_miter,"colorControls":override_controls}
                         }));
+                    }
+                    // Boolean and instance-swap component properties are real
+                    // Sketch overrides too. FIG property values otherwise
+                    // round-trip as text only and silently revert on reimport.
+                    if let Some(component) = doc
+                        .nodes
+                        .get(&inst.component_id)
+                        .and_then(|master| master.component.as_ref())
+                    {
+                        let mut emitted: BTreeSet<String> = values
+                            .iter()
+                            .filter_map(|entry| {
+                                entry
+                                    .get("overrideName")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .collect();
+                        for (id, property) in &component.properties {
+                            if property.unbound {
+                                continue;
+                            }
+                            let value = inst
+                                .property_values
+                                .get(id)
+                                .unwrap_or(&property.default_value);
+                            let (suffix, native) = match property.kind {
+                                crate::components::PropertyKind::Boolean => (
+                                    "isVisible",
+                                    Some(json!(value.as_bool().unwrap_or(false))),
+                                ),
+                                crate::components::PropertyKind::InstanceSwap => (
+                                    "symbolID",
+                                    value
+                                        .as_str()
+                                        .map(|swap| json!(exported_symbol_id(doc, swap))),
+                                ),
+                                crate::components::PropertyKind::Text => continue,
+                            };
+                            let Some(native) = native else {
+                                note_lossy(&mut lossy, "component-property-value-in-userInfo");
+                                continue;
+                            };
+                            for target in std::iter::once(&property.target_key)
+                                .chain(&property.also_targets)
+                            {
+                                let Some(native_path) = exported_override_path(
+                                    doc,
+                                    &inst.component_id,
+                                    target,
+                                    Some(n),
+                                ) else {
+                                    note_lossy(&mut lossy, "component-override-path-in-userInfo");
+                                    continue;
+                                };
+                                let name = format!("{native_path}_{suffix}");
+                                if !emitted.insert(name.clone()) {
+                                    continue;
+                                }
+                                values.push(json!({
+                                    "_class": "overrideValue",
+                                    "overrideName": name,
+                                    "value": native,
+                                }));
+                            }
+                        }
                     }
                     // Sketch draws instance text from stringValue. A caption
                     // that exists only as a component property has no such
