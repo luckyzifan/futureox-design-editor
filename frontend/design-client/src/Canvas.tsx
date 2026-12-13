@@ -103,6 +103,7 @@ import { kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, ker
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
+import type { AnimationSample } from './animation'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
 import { isOptInFlagEnabled } from './kernel/render-flag-policy'
@@ -169,10 +170,11 @@ import { CanvasMaterialAndShapeHandlesSvg } from './CanvasMaterialAndShapeHandle
 import { CanvasSceneAnnotationsSvg } from './CanvasSceneAnnotationsSvg'
 import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
+  animation?: AnimationSample
   checkVisual?: DesignCheckVisual
   editor: Editor; vectorToolbarDocked?: boolean; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   fitInitialSession?: number
@@ -421,6 +423,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const [size, setSize] = useState({ width: 1000, height: 800 })
   const sizeRef = useRef(size)
   sizeRef.current = size
+  useEffect(() => { editor.setViewportSize(size.width, size.height) }, [editor, size.width, size.height])
   // One derivation for the render and for the camera-free pan sync, so both
   // always agree on the overlay camera. referenceOverlayCamera is unchanged.
   const overlayInputs = useRef({ cpu: false, scopeMatches: false, editPreview: false })
@@ -6194,6 +6197,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         grid={state.grid && !hidePanChrome && uiMode !== 'sketch'}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
+        animation={animation}
       />)}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
         position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:`1px solid ${selectionColor}`,

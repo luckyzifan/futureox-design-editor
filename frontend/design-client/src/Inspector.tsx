@@ -22,6 +22,7 @@ import { propertyUnits, dashInUnits, styleUnitDescription } from './property-uni
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
+import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/plugin-data'
 import { setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
 import { requestCheckDesigns } from './check-designs-request'
@@ -143,7 +144,7 @@ function detachEditedSharedStyles(node: DesignNode, before: SharedStyleSnapshot)
 
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -155,6 +156,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   onPreviewSketchStart?: (id: string) => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
+  onRelaunchPlugin?: (request: { pluginId: string; command: string }) => void
 }) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const sketchStyles = uiMode === 'sketch'
@@ -204,6 +206,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   const [paintRow, setPaintRow] = useState<{ field: StyleField; id: string } | null>(null)
   useEffect(() => { setPaintRow(null) }, [n?.id])
+  const relaunchActions = useMemo(
+    () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
+    [s.doc, n, s.page],
+  )
   if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
@@ -285,6 +291,26 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </button>
           </h3>
         </section>}
+        {relaunchActions.length > 0 && (
+          <section data-property-section="relaunch" data-testid="inspector-relaunch-section">
+            <h3>{locale === 'en' ? 'Plugin relaunch' : '插件快捷操作'}</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {relaunchActions.map(action => (
+                <button
+                  key={`${action.pluginId}:${action.command}`}
+                  type="button"
+                  data-testid={`relaunch-btn-${action.pluginId}-${action.command}`}
+                  title={action.description || `${action.pluginId}: ${action.command}`}
+                  onClick={() => onRelaunchPlugin?.({ pluginId: action.pluginId, command: action.command })}
+                  style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 2 }}
+                >
+                  <span>{action.command}</span>
+                  {action.description && <span className="muted" style={{ fontSize: 11 }}>{action.description}</span>}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         </div>
       </aside>
     )
@@ -1655,6 +1681,26 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}
+        {relaunchActions.length > 0 && (
+          <section data-property-section="relaunch" data-testid="inspector-relaunch-section">
+            <h3>{locale === 'en' ? 'Plugin relaunch' : '插件快捷操作'}</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {relaunchActions.map(action => (
+                <button
+                  key={`${action.pluginId}:${action.command}`}
+                  type="button"
+                  data-testid={`relaunch-btn-${action.pluginId}-${action.command}`}
+                  title={action.description || `${action.pluginId}: ${action.command}`}
+                  onClick={() => onRelaunchPlugin?.({ pluginId: action.pluginId, command: action.command })}
+                  style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 2 }}
+                >
+                  <span>{action.command}</span>
+                  {action.description && <span className="muted" style={{ fontSize: 11 }}>{action.description}</span>}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
         {n.kind !== 'slice' && extraLayerControls}
         </fieldset>

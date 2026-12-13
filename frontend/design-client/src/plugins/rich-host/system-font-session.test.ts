@@ -53,7 +53,7 @@ describe('system font session', () => {
     expect(value.matchSystemFont(faces, 'Editor Sans', 'Bold')?.id).toBe('b')
     expect(value.matchSystemFont(faces, 'Editor Sans', 'Semi Bold')?.id).toBe('b')
     expect(value.matchSystemFont(faces, 'Editor Sans', 'Thin')?.id).toBe('a')
-    expect(value.matchSystemFont(faces, 'Editor Sans', 'Italic')).toBeNull()
+    expect(value.matchSystemFont(faces, 'Editor Sans', 'Italic')?.id).toBe('i')
     expect(value.matchSystemFont(faces, 'Missing Sans', 'Regular')).toBeNull()
   })
 })

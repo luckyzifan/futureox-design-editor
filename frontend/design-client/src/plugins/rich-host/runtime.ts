@@ -4,11 +4,11 @@ import { AutomationError } from '../../automation/types'
 import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } from './client-storage'
 import { PluginApiError, PluginClosed } from './errors'
 import { matchNetworkAccess, type PluginFetch } from './network'
-import { PLUGIN_LIMITS } from './limits'
+import { PLUGIN_LIMITS, type PluginHostLimitOverrides } from './limits'
 import { assertPluginBundle, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginEditorType, type PluginLaunchMode } from './manifest'
 import { PLUGIN_PRELUDE } from './prelude'
 import {
-  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginSystemFonts, type PluginUiState,
+  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptRequest, type PluginPromptResult, type PluginSystemFonts, type PluginUiState,
 } from './session'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
@@ -70,7 +70,15 @@ export type PluginHooks = {
   fileKey?: string | null
   /** Host operations this launch rejects before they touch the document. */
   rejectOps?: ReadonlySet<string>
+  /** Host-owned canvas viewport dimensions used for figma.viewport.center / zoom / scrollAndZoomIntoView. */
+  viewport?: { width: number; height: number } | (() => { width: number; height: number })
+  /** Optional host-only narrowing overrides for image / export / fetch byte caps (never widens). */
+  limits?: PluginHostLimitOverrides
+  /** Optional host-owned interactive prompt handler (used by Sketch UI.getInputFromUser). */
+  onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
 }
+
+const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
 
 export class PluginController {
   readonly notifications: readonly string[]
@@ -96,6 +104,7 @@ export class PluginController {
     private readonly systemFonts: PluginSystemFonts | undefined,
     private readonly signal: AbortSignal | undefined,
     private readonly onError: PluginHooks['onError'],
+    private readonly onPromptInput: PluginHooks['onPromptInput'],
   ) {
     this.runtime = runtime
     this.context = context
@@ -141,9 +150,12 @@ export class PluginController {
         fetch: hooks?.fetch,
         systemFonts: hooks?.systemFonts,
         fileKey: hooks?.fileKey ?? null,
+        viewport: hooks?.viewport,
+        limits: hooks?.limits,
+        onPromptInput: hooks?.onPromptInput,
         hooks,
       })
-      const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError)
+      const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
       release = () => { session.abandonTurn(); controller.release() }
       const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
       const host = context.newFunction('__host', (opHandle, payloadHandle) => {
@@ -151,7 +163,7 @@ export class PluginController {
           const op = context.getString(opHandle)
           if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
           const payloadText = context.getString(payloadHandle)
-          const limit = op === 'postMessage' ? postMessagePayloadCap : PLUGIN_LIMITS.payloadBytes
+          const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
           if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
           const payload = JSON.parse(payloadText) as unknown
           const result = session.call(op, payload)
@@ -232,6 +244,26 @@ export class PluginController {
     if (!this.context || this.session.closed || !this.session.listensToRun()) return
     const pending = this.evaluate('globalThis.__deliverPluginRun()')
     if (pending) await pending
+  }
+
+  /** Invoke registered figma.parameters.on('input', ...) handlers for quick-action parameter suggestions. */
+  suggestParameters(
+    key: string,
+    query: string,
+    parameters: Readonly<Record<string, string | boolean>> = {},
+  ): { suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null } {
+    if (!this.context || this.session.closed) return { suggestions: [], error: null, loadingMessage: null }
+    const handle = this.evalGuest(
+      `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, ${JSON.stringify(parameters)})`,
+      'plugin-parameters.js',
+    )
+    if (!handle) return { suggestions: [], error: null, loadingMessage: null }
+    try {
+      const text = this.context.getString(handle)
+      return JSON.parse(text) as { suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }
+    } finally {
+      handle.dispose()
+    }
   }
 
   deliver(message: unknown) {
@@ -322,7 +354,7 @@ export class PluginController {
       this.drain()
       this.observeIntervalResults()
       const waiting = this.completionPending(result)
-      if (!this.session.closed && (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasExportJobs() || this.session.hasTimers() || this.session.hasStorageJobs())) {
+      if (!this.session.closed && (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs())) {
         // Hold completion promises so an asynchronous throw reaches the
         // caller, and dispose them before closing a suspended QuickJS turn.
         this.asyncResults.add(result)
@@ -401,11 +433,37 @@ export class PluginController {
         this.drain()
         continue
       }
+      if (this.session.hasPromptJobs()) {
+        const promptJob = this.session.takePromptJob()
+        if (!promptJob) break
+        let payload: Record<string, unknown>
+        try {
+          if (!this.onPromptInput) {
+            payload = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
+          } else {
+            const response = await this.onPromptInput(promptJob.request)
+            if (response.cancelled) payload = { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
+            else payload = { ok: true, value: response.value }
+          }
+        } catch (error) {
+          payload = {
+            ok: false,
+            code: error instanceof PluginApiError ? error.code : 'prompt_failed',
+            message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+          }
+        }
+        // Waiting for a user prompt should not consume the guest's CPU budget.
+        deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
+        this.runtime?.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
+        this.inject(`globalThis.__finishPromptInput(${JSON.stringify(promptJob.id)}, ${JSON.stringify(payload)})`)
+        this.drain()
+        continue
+      }
       if (this.session.hasNetwork()) {
         const job = this.session.takeNetwork()
         if (!job) break
         let payload: Record<string, unknown>
-        try { payload = await performPluginFetch(job, this.fetchImpl, this.networkDomains) }
+        try { payload = await performPluginFetch(job, this.fetchImpl, this.networkDomains, this.session.limits.fetchResponseBytes) }
         catch (error) {
           payload = { ok: false, code: error instanceof PluginApiError ? error.code : 'network_denied', message: error instanceof Error ? error.message : String(error) }
         }
@@ -590,6 +648,7 @@ async function performPluginFetch(
   job: { url: string; method: string; headers: Record<string, string>; body: string | null },
   fetchImpl: PluginFetch | undefined,
   domains: readonly string[],
+  maxResponseBytes: number,
 ) {
   const initialDecision = matchNetworkAccess(job.url, domains)
   if (!initialDecision.ok) throw new PluginApiError('network_denied', initialDecision.reason)
@@ -606,7 +665,7 @@ async function performPluginFetch(
       }, domains)
   const decision = matchNetworkAccess(result.url, domains)
   if (!decision.ok) throw new PluginApiError('network_denied', 'Plugin fetch redirected outside declared domains')
-  if (result.body.byteLength > MAX_FETCH_BODY_BYTES) throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
+  if (result.body.byteLength > maxResponseBytes) throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
   return { ok: true, status: result.status, url: result.url, headers: result.headers, bodyBase64: bytesToBase64(result.body) }
 }
 

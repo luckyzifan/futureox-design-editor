@@ -219,6 +219,7 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { Layers, type LayerDisclosures } from './Layers'
 import { Inspector } from './Inspector'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
+import type { AnimationSample } from './animation'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
@@ -302,7 +303,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [pluginPanelMounted, setPluginPanelMounted] = useState(false)
   useEffect(() => { if (pluginPanelView === 'plugins') setPluginPanelMounted(true) }, [pluginPanelView])
   const [showAutomation, setShowAutomation] = useState(false)
-  const [pluginLaunch, setPluginLaunch] = useState<{ grant: string; token: number } | null>(null)
+  const [pluginLaunch, setPluginLaunch] = useState<{ grant?: string; pluginId?: string; command?: string; token: number } | null>(null)
   const pluginLaunchToken = useRef(0)
   const [sketchMode, setSketchMode] = useState<'inspect' | 'edit' | null>(null)
   const [largeDocument, setLargeDocumentState] = useState<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
@@ -369,6 +370,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
+  const [liveAnimation, setLiveAnimation] = useState<AnimationSample | null>(null)
   const [desktop] = useState(desktopBridge)
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
@@ -2707,7 +2709,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
-              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
+              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined}
+              onRelaunchPlugin={({ pluginId, command }) => {
+                pluginLaunchToken.current += 1
+                setPluginLaunch({ pluginId, command, token: pluginLaunchToken.current })
+                setPluginPanelView('plugins')
+              }} />
       </PendingEditContext.Provider>
   const exitVectorEdit = () => {
     void activateTool(editor, 'select').then(() => {
@@ -3484,6 +3491,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
           <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} cursorChats={localWindows.cursorChats} postCursorChat={localWindows.postCursorChat} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
+            animation={showAnimation ? liveAnimation ?? undefined : undefined}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} inspectorVisible={!chromeCollapsed && showInspector} checkVisual={checkVisual}
@@ -3576,7 +3584,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
-      {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => setShowAnimation(false)}><Suspense fallback={null}><AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} /></Suspense></ErrorBoundary>}
+      {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => { setLiveAnimation(null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={setLiveAnimation} onClose={() => { setLiveAnimation(null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onClose={() => setPluginPanelView(null)} />
