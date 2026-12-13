@@ -2,7 +2,7 @@ import { exportRasterBatch, filename } from './export'
 import { bytesToBase64 } from './shared/encoding'
 import { pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
 import { userPages } from './fig-document'
-import { inverse, multiply, scene, translate } from './geometry'
+import { inverse, scene } from './geometry'
 import { immutableDocument } from './immutable-document'
 import {
   kernelLayout,
@@ -130,10 +130,7 @@ export function collectExportablePdfFrames(
         } catch {
           blocked = 'inspection'
         }
-        const parentId = entry?.ancestors.at(-1)
-        const parentMatrix = parentId ? entries.get(parentId)?.matrix : undefined
-        const toPage = axes ? inverse(axes.transform) : translate(-bounds.x, -bounds.y)
-        const worldToPage = parentMatrix ? multiply(toPage, parentMatrix) : axes ? toPage : undefined
+        const worldToPage = axes ? inverse(axes.transform) : undefined
         collected.push({
           id,
           pageId: page.id,

@@ -4268,6 +4268,31 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert(SKETCH_TRIM_EXPORT.into(), "true".into());
         }
+        if let Some(layer_options) = layer
+            .pointer("/exportOptions/layerOptions")
+            .and_then(Value::as_u64)
+            .filter(|&v| v == 1 || v == 2)
+        {
+            node.bindings
+                .insert("sketchExportLayerOptions".into(), layer_options.to_string());
+        }
+        if let Some(included) = layer
+            .pointer("/exportOptions/includedLayerIds")
+            .and_then(Value::as_array)
+            .filter(|list| !list.is_empty())
+        {
+            let ids: Vec<String> = included
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            if !ids.is_empty() {
+                node.bindings.insert(
+                    "sketchExportIncludedLayerIds".into(),
+                    serde_json::to_string(&ids).unwrap(),
+                );
+            }
+        }
         if let Some(formats) = layer
             .get("exportOptions")
             .and_then(|e| e.get("exportFormats"))
@@ -5012,7 +5037,7 @@ fn overlay_sketch_page_metadata(doc: &Document, page_id: &str, page: &mut Map<St
 /// namespace instead. Fields without a kernel home are reported, not
 /// silently dropped.
 fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
-    if node.layout_grid.is_some() {
+    if node.layout_grid.is_some() || !node.layout_grids.is_empty() {
         return;
     }
     let notes = |lossy: &mut Vec<String>, note: &str| {
@@ -5020,6 +5045,7 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
             lossy.push(note.into());
         }
     };
+    let mut imported: Vec<crate::scene::LayoutGrid> = Vec::new();
     if let Some(lg) = layer.get("layout").filter(|g| bool_at(g, "isEnabled")) {
         let count = lg
             .get("numberOfColumns")
@@ -5086,7 +5112,7 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
         notes(lossy, "layout-grid-color-not-in-sketch-document");
         if draw_horizontal && draw_vertical {
             let row_gutter = f64_at(lg, "gutterHeight").max(0.);
-            let col_grid = crate::scene::LayoutGrid {
+            imported.push(crate::scene::LayoutGrid {
                 axis: "column".into(),
                 count,
                 gutter,
@@ -5096,8 +5122,8 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
                 opacity: 0.1,
                 alignment: None,
                 section_size: None,
-            };
-            let row_grid = crate::scene::LayoutGrid {
+            });
+            imported.push(crate::scene::LayoutGrid {
                 axis: "row".into(),
                 count,
                 gutter: row_gutter,
@@ -5107,25 +5133,22 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
                 opacity: 0.1,
                 alignment: None,
                 section_size: None,
-            };
-            node.layout_grids = vec![col_grid, row_grid].into();
+            });
         } else {
-            node.layout_grid = Some(
-                (crate::scene::LayoutGrid {
-                    axis: if row { "row".into() } else { "column".into() },
-                    count,
-                    gutter,
-                    margin,
-                    color: "#ff0000".into(),
-                    visible: true,
-                    opacity: 0.1,
-                    alignment: None,
-                    section_size: None,
-                })
-                .into(),
-            );
+            imported.push(crate::scene::LayoutGrid {
+                axis: if row { "row".into() } else { "column".into() },
+                count,
+                gutter,
+                margin,
+                color: "#ff0000".into(),
+                visible: true,
+                opacity: 0.1,
+                alignment: None,
+                section_size: None,
+            });
         }
-    } else if let Some(sg) = layer.get("grid").filter(|g| bool_at(g, "isEnabled")) {
+    }
+    if let Some(sg) = layer.get("grid").filter(|g| bool_at(g, "isEnabled")) {
         let cell = f64_at(sg, "gridSize").max(1.);
         let count = ((node.width.max(1.) / cell).floor() as u32).clamp(1, 64);
         let remainder = node.width - count as f64 * cell;
@@ -5134,20 +5157,22 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
         }
         notes(lossy, "simple-grid-thickGridTimes-omitted");
         notes(lossy, "layout-grid-color-not-in-sketch-document");
-        node.layout_grid = Some(
-            (crate::scene::LayoutGrid {
-                axis: "uniform".into(),
-                count,
-                gutter: 0.,
-                margin: (remainder / 2.).max(0.),
-                color: "#ff0000".into(),
-                visible: true,
-                opacity: 0.1,
-                alignment: None,
-                section_size: None,
-            })
-            .into(),
-        );
+        imported.push(crate::scene::LayoutGrid {
+            axis: "uniform".into(),
+            count,
+            gutter: 0.,
+            margin: (remainder / 2.).max(0.),
+            color: "#ff0000".into(),
+            visible: true,
+            opacity: 0.1,
+            alignment: None,
+            section_size: None,
+        });
+    }
+    if imported.len() == 1 {
+        node.layout_grid = Some(imported.pop().unwrap().into());
+    } else if imported.len() > 1 {
+        node.layout_grids = imported.into();
     }
 }
 

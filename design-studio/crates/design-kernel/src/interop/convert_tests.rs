@@ -4124,3 +4124,151 @@ fn ruler_guides_and_assets_round_trip() {
         1
     );
 }
+
+#[test]
+fn sketch_2026_angular_gradient_layout_grids_and_export_options_roundtrip() {
+    // 1) Importing Sketch angular gradient from="{0.5, 0.5}", to="{1, 0.5}" must center at (0.5, 0.5),
+    //    not (0.75, 0.5), and export must write from="{0.5, 0.5}", to="{1, 0.5}", not "{0, 0.5}".
+    let sketch_in = gap_test_files(
+        json!([{
+            "_class": "rectangle",
+            "do_objectID": "r1",
+            "name": "Ang",
+            "frame": {"_class": "rect", "x": 0, "y": 0, "width": 100, "height": 100},
+            "exportOptions": {
+                "_class": "exportOptions",
+                "includedLayerIds": ["11111111-1111-4111-8111-111111111111"],
+                "layerOptions": 2,
+                "shouldTrim": false,
+                "exportFormats": []
+            },
+            "style": {
+                "_class": "style",
+                "fills": [{
+                    "_class": "fill",
+                    "isEnabled": true,
+                    "fillType": 1,
+                    "gradient": {
+                        "_class": "gradient",
+                        "gradientType": 2,
+                        "from": "{0.5, 0.5}",
+                        "to": "{1, 0.5}",
+                        "elipseLength": 1,
+                        "stops": [
+                            {"_class": "gradientStop", "position": 0, "color": {"_class": "color", "red": 1, "green": 0, "blue": 0, "alpha": 1}},
+                            {"_class": "gradientStop", "position": 1, "color": {"_class": "color", "red": 0, "green": 0, "blue": 1, "alpha": 1}}
+                        ]
+                    }
+                }]
+            }
+        }]),
+        json!({}),
+    );
+    let imported = import_sketch(&sketch_in).unwrap();
+    let r1 = &imported.nodes["r1"];
+    let t = r1.fills[0].transform.expect("angular transform");
+    let center = t.point(crate::math::Point::new(0.5, 0.5));
+    let edge = t.point(crate::math::Point::new(1.0, 0.5));
+    assert!((center.x - 0.5).abs() < 1e-6 && (center.y - 0.5).abs() < 1e-6, "center={center:?}");
+    assert!((edge.x - 1.0).abs() < 1e-6 && (edge.y - 0.5).abs() < 1e-6, "edge={edge:?}");
+
+    // 2) Authored artboard with plural `layout_grids`, `jpeg` + `pdf-vector` presets,
+    //    preserved `layerOptions: 2`, and angular gradient must emit native Sketch fields.
+    let mut doc = sample_document();
+    doc.schema_version = 12;
+    let board = doc.nodes.get_mut("n1").unwrap();
+    board.width = 320.;
+    board.height = 240.;
+    board.layout_grid = None;
+    board.layout_grids = vec![
+        crate::scene::LayoutGrid {
+            axis: "column".into(),
+            count: 6,
+            gutter: 12.,
+            margin: 16.,
+            color: "#ff0000".into(),
+            visible: true,
+            opacity: 0.1,
+            alignment: None,
+            section_size: None,
+        },
+        crate::scene::LayoutGrid {
+            axis: "uniform".into(),
+            count: 0,
+            gutter: 0.,
+            margin: 0.,
+            color: "#0000ff".into(),
+            visible: true,
+            opacity: 0.1,
+            alignment: Some("start".into()),
+            section_size: Some(16.),
+        },
+    ]
+    .into();
+    board.export_settings = vec![
+        crate::scene::ExportSetting {
+            id: "e-jpg".into(),
+            format: "jpeg".into(),
+            scale: 2.,
+            suffix: "@2x".into(),
+            include_bounding_box: None,
+        },
+        crate::scene::ExportSetting {
+            id: "e-pdf".into(),
+            format: "pdf-vector".into(),
+            scale: 1.,
+            suffix: "".into(),
+            include_bounding_box: None,
+        },
+    ]
+    .into();
+    board.bindings.insert("sketchExportLayerOptions".into(), "2".into());
+    board.bindings.insert(
+        "sketchExportIncludedLayerIds".into(),
+        r#"["11111111-1111-4111-8111-111111111111"]"#.into(),
+    );
+    let mut ang = blank_paint("angular");
+    ang.stops = vec![
+        crate::scene::Stop { offset: 0., color: "#ff0000".into() },
+        crate::scene::Stop { offset: 1., color: "#0000ff".into() },
+    ];
+    board.fills = vec![ang];
+
+    let bytes = export_sketch(&doc).unwrap();
+    let files = read_zip(&bytes).unwrap();
+    let page = first_exported_page(&files);
+    let layer = &page["layers"][0];
+    assert_eq!(layer["style"]["fills"][0]["gradient"]["from"], "{0.5, 0.5}");
+    assert_eq!(layer["style"]["fills"][0]["gradient"]["to"], "{1, 0.5}");
+    assert_eq!(layer["layout"]["_class"], "layoutGrid");
+    assert_eq!(layer["layout"]["numberOfColumns"], 6);
+    assert_eq!(layer["grid"]["_class"], "simpleGrid");
+    assert_eq!(layer["grid"]["gridSize"], 16.);
+    assert_eq!(layer["exportOptions"]["layerOptions"], 2);
+    assert_eq!(
+        layer["exportOptions"]["includedLayerIds"],
+        json!(["11111111-1111-4111-8111-111111111111"])
+    );
+    let formats: Vec<&str> = layer["exportOptions"]["exportFormats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["fileFormat"].as_str().unwrap())
+        .collect();
+    assert_eq!(formats, vec!["jpg", "pdf"]);
+
+    // Verify native import works even if userInfo is stripped (not relying on userInfo fallback).
+    let mut stripped_files = files.clone();
+    let mut stripped_page = page.clone();
+    stripped_page["layers"][0].as_object_mut().unwrap().remove("userInfo");
+    let page_key = stripped_files
+        .keys()
+        .find(|k| k.starts_with("pages/"))
+        .unwrap()
+        .clone();
+    stripped_files.insert(page_key, serde_json::to_vec(&stripped_page).unwrap());
+    let stripped_zip = write_zip(&stripped_files.into_iter().collect::<Vec<_>>()).unwrap();
+    let native_back = import_sketch(&stripped_zip).unwrap();
+    let native_node = native_back.nodes.values().next().unwrap();
+    assert_eq!(native_node.layout_grids.len(), 2);
+}
