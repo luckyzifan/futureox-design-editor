@@ -135,20 +135,26 @@ pub fn exif_orientation(bytes: &[u8]) -> Result<image::metadata::Orientation, St
     Ok(orientation.unwrap_or(Orientation::NoTransforms))
 }
 
+enum IccTransform {
+    Rgba(std::sync::Arc<moxcms::TransformF32Executor>),
+    Gray(std::sync::Arc<moxcms::TransformF32Executor>),
+}
+
 /// Immutable source colour policy plus reusable per-row transform scratch.
 /// One instance belongs to one decoder; no profile or global cache authority
 /// is inferred from an image name or a document-controlled identifier.
 pub struct WorkingTransform {
     settings: ColorSettings,
     space: ColorSpace,
-    icc: Option<std::sync::Arc<moxcms::TransformF32Executor>>,
+    icc: Option<IccTransform>,
     row: Vec<f32>,
+    gray_in: Vec<f32>,
 }
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! { static ICC_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(any(test, feature = "test-support"))]
 pub fn icc_preparations() -> usize { ICC_PREPARATIONS.with(std::cell::Cell::get) }
-fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor>, String> {
+fn prepare_icc(icc: &[u8]) -> Result<IccTransform, String> {
     #[cfg(any(test, feature = "test-support"))] ICC_PREPARATIONS.with(|n|n.set(n.get()+1));
         use moxcms::{
             ColorProfile, DataColorSpace, Layout, ParsingOptions, ToneReprCurve, TransformOptions,
@@ -162,9 +168,11 @@ fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor
             },
         )
         .map_err(|e| format!("Invalid ICC profile: {e}"))?;
-        if source.color_space != DataColorSpace::Rgb {
-            return Err("ICC source must be RGB; CMYK/Gray need a matching decoder layout".into());
-        }
+        let is_gray = match source.color_space {
+            DataColorSpace::Rgb => false,
+            DataColorSpace::Gray => true,
+            _ => return Err("ICC source must be RGB or Gray; CMYK needs a matching decoder layout".into()),
+        };
         if source.cicp.is_some_and(|c| {
             matches!(
                 c.transfer_characteristics,
@@ -176,8 +184,9 @@ fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor
                     .into(),
             );
         }
-        // Guard pure-gamma source TRCs (`curv` count == 1 such as Generic RGB / Adobe RGB,
-        // or 1-parameter `para`) against `pxfm::f_powf(0.0, gamma) -> NaN` on zero channels.
+        // Guard pure-gamma source TRCs (`curv` count == 1 such as Generic RGB / Adobe RGB /
+        // Generic Gray Gamma 2.2, or 1-parameter `para`) against `pxfm::f_powf(0.0, gamma) -> NaN`
+        // on zero channels.
         let sanitize_pure_gamma = |trc: &mut Option<ToneReprCurve>| match trc {
             Some(ToneReprCurve::Lut(lut)) if lut.len() == 1 && lut[0] > 0 => {
                 let gamma = (f64::from(i32::from(lut[0])) / 256.0) as f32;
@@ -204,32 +213,53 @@ fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor
         target.green_trc = linear.clone();
         target.blue_trc = linear;
         target.cicp = None;
-        let transform = source
-            .create_transform_f32(
-                Layout::Rgba,
-                &target,
-                Layout::Rgba,
-                TransformOptions {
-                    prefer_fixed_point: false,
-                    allow_extended_range_rgb_xyz: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
-        Ok(transform)
+        let options = TransformOptions {
+            prefer_fixed_point: false,
+            allow_extended_range_rgb_xyz: true,
+            ..Default::default()
+        };
+        if is_gray {
+            let transform = source
+                .create_transform_f32(Layout::Gray, &target, Layout::Rgb, options)
+                .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
+            Ok(IccTransform::Gray(transform))
+        } else {
+            let transform = source
+                .create_transform_f32(Layout::Rgba, &target, Layout::Rgba, options)
+                .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
+            Ok(IccTransform::Rgba(transform))
+        }
 }
 impl WorkingTransform {
     pub fn new(settings: ColorSettings, space: Option<ColorSpace>, icc: Option<&[u8]>) -> Result<Self, String> {
         let transform = if space.is_none() { icc.map(prepare_icc).transpose()? } else { None };
-        Ok(Self { settings, space: space.unwrap_or(ColorSpace::Srgb), icc: transform, row: Vec::new() })
+        Ok(Self { settings, space: space.unwrap_or(ColorSpace::Srgb), icc: transform, row: Vec::new(), gray_in: Vec::new() })
     }
     pub fn apply(&mut self, image: &mut Rgba32FImage) -> Result<(), String> {
         if let Some(transform) = &self.icc {
-            let stride = image.width() as usize * 4;
-            self.row.resize(stride, 0.);
-            for pixels in image.as_mut().chunks_exact_mut(stride) {
-                transform.transform(pixels, &mut self.row).map_err(|e|e.to_string())?;
-                pixels.copy_from_slice(&self.row);
+            let width = image.width() as usize;
+            let stride = width * 4;
+            match transform {
+                IccTransform::Rgba(transform) => {
+                    self.row.resize(stride, 0.);
+                    for pixels in image.as_mut().chunks_exact_mut(stride) {
+                        transform.transform(pixels, &mut self.row).map_err(|e| e.to_string())?;
+                        pixels.copy_from_slice(&self.row);
+                    }
+                }
+                IccTransform::Gray(transform) => {
+                    self.gray_in.resize(width, 0.);
+                    self.row.resize(width * 3, 0.);
+                    for pixels in image.as_mut().chunks_exact_mut(stride) {
+                        for x in 0..width {
+                            self.gray_in[x] = pixels[x * 4];
+                        }
+                        transform.transform(&self.gray_in, &mut self.row).map_err(|e| e.to_string())?;
+                        for x in 0..width {
+                            pixels[x * 4..x * 4 + 3].copy_from_slice(&self.row[x * 3..x * 3 + 3]);
+                        }
+                    }
+                }
             }
             if self.settings.uses_encoded_p3() {
                 for p in image.pixels_mut() {

@@ -205,6 +205,7 @@ struct Writer {
     body: String,
     defs: String,
     gradient_counter: usize,
+    clip_counter: usize,
     element_counter: usize,
 }
 
@@ -212,6 +213,12 @@ impl Writer {
     fn gradient_id(&mut self) -> String {
         let id = format!("gradient{}", self.gradient_counter);
         self.gradient_counter += 1;
+        id
+    }
+
+    fn clip_id(&mut self) -> String {
+        let id = format!("clip{}", self.clip_counter);
+        self.clip_counter += 1;
         id
     }
 
@@ -327,12 +334,18 @@ impl Writer {
             let _ = write!(out, " stroke-miterlimit=\"{}\"", g6(stroke.miter_limit));
         }
         if !stroke.dash.trim().is_empty() {
-            let _ = write!(out, " stroke-dasharray=\"{}\"", stroke.dash);
+            let _ = write!(out, " stroke-dasharray=\"{}\"", escape_xml(&stroke.dash));
         }
         Ok(())
     }
 
-    fn write_shape(&mut self, node: &Node, path: &Path, emit_opacity: bool) -> Result<(), String> {
+    fn write_shape(
+        &mut self,
+        node: &Node,
+        path: &Path,
+        emit_opacity: bool,
+        emit_transform: bool,
+    ) -> Result<(), String> {
         let has_individual = node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node,s).is_some());
         let d = path_data(path);
         if d.is_empty() {
@@ -369,7 +382,9 @@ impl Writer {
             {
                 self.stroke_attrs(&mut out, stroke)?;
             }
-            if let Some(transform) = transform_attr(&node.transform) {
+            if emit_transform
+                && let Some(transform) = transform_attr(&node.transform)
+            {
                 let _ = write!(out, " transform=\"{transform}\"");
             }
             let _ = writeln!(out, "/>");
@@ -378,7 +393,12 @@ impl Writer {
         Ok(())
     }
 
-    fn write_individual_strokes(&mut self, node: &Node, emit_opacity: bool) -> Result<(), String> {
+    fn write_individual_strokes(
+        &mut self,
+        node: &Node,
+        emit_opacity: bool,
+        emit_transform: bool,
+    ) -> Result<(), String> {
         if !node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node, s).is_some()) {
             return Ok(());
         }
@@ -400,7 +420,8 @@ impl Writer {
                     weights,
                     &stroke.align,
                     &stroke.join,
-                    0., node.corner_style,
+                    0.,
+                    crate::individual_stroke::node_corner_styles(node),
                 );
                 path_data(&band)
             } else {
@@ -427,7 +448,9 @@ impl Writer {
             if opacity < 1. {
                 let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
             }
-            if let Some(transform) = transform_attr(&node.transform) {
+            if emit_transform
+                && let Some(transform) = transform_attr(&node.transform)
+            {
                 let _ = write!(out, " transform=\"{transform}\"");
             }
             let _ = writeln!(out, "/>");
@@ -436,7 +459,12 @@ impl Writer {
         Ok(())
     }
 
-    fn write_text(&mut self, node: &Node, emit_opacity: bool) -> Result<(), String> {
+    fn write_text(
+        &mut self,
+        node: &Node,
+        emit_opacity: bool,
+        emit_transform: bool,
+    ) -> Result<(), String> {
         if node.text.is_empty() {
             return Ok(());
         }
@@ -461,16 +489,27 @@ impl Writer {
         if !filled {
             let _ = write!(out, " fill=\"#000000\"");
         }
-        // Absolutely positioned first baseline; no text-anchor, matching
-        // the reference writer. Multi-run layout is a documented v1 gap.
-        let _ = write!(
-            out,
-            " x=\"{}\" y=\"{}\"",
-            g6(node.transform.0[4]),
-            g6(node.transform.0[5] + node.font_size)
-        );
-        if let Some(transform) = transform_attr(&node.transform) {
-            let _ = write!(out, " transform=\"{transform}\"");
+        // Pure translations go directly into x/y without a duplicate transform
+        // matrix; non-translation transforms position baseline at (0, fontSize)
+        // in local coordinates so the matrix translates once.
+        let pure_translation = node.transform.0[0] == 1.
+            && node.transform.0[1] == 0.
+            && node.transform.0[2] == 0.
+            && node.transform.0[3] == 1.;
+        if emit_transform && pure_translation {
+            let _ = write!(
+                out,
+                " x=\"{}\" y=\"{}\"",
+                g6(node.transform.0[4]),
+                g6(node.transform.0[5] + node.font_size)
+            );
+        } else {
+            let _ = write!(out, " x=\"0\" y=\"{}\"", g6(node.font_size));
+            if emit_transform
+                && let Some(transform) = transform_attr(&node.transform)
+            {
+                let _ = write!(out, " transform=\"{transform}\"");
+            }
         }
         let _ = writeln!(out, ">{}</text>", escape_xml(&node.text));
         self.body.push_str(&out);
@@ -484,30 +523,70 @@ impl Writer {
         if !node.visible || node.opacity <= 0. {
             return Ok(());
         }
-        // SVG group opacity multiplies the subtree once. Putting the same
-        // value on the parent shape as well would apply it twice.
+        // SVG group opacity/transform apply to the subtree once. Putting the
+        // same attributes on the parent shape as well would apply them twice.
         if node.sketch_fade.as_ref().is_some_and(|fade|fade.enabled) {
             return Err("Use PNG to preserve Sketch Fade".into());
         }
-        let group = node.opacity < 1. && !node.children.is_empty();
+        let has_children = !node.children.is_empty();
+        let group_opacity = has_children && node.opacity < 1.;
+        let group_transform = if has_children {
+            transform_attr(&node.transform)
+        } else {
+            None
+        };
+        let group = group_opacity || group_transform.is_some();
         if group {
-            let _ = writeln!(self.body, "  <g opacity=\"{}\">", g6(node.opacity));
+            let mut open = String::from("  <g");
+            if group_opacity {
+                let _ = write!(open, " opacity=\"{}\"", g6(node.opacity));
+            }
+            if let Some(transform) = &group_transform {
+                let _ = write!(open, " transform=\"{transform}\"");
+            }
+            open.push_str(">\n");
+            self.body.push_str(&open);
         }
+        let mut clip_path_data = None;
         if node.kind == "text" {
-            self.write_text(node, !group)?;
-        } else if let Ok((_fill_path, line_path)) = node.paths() {
+            self.write_text(node, !group_opacity, group_transform.is_none())?;
+        } else if let Ok((fill_path, line_path)) = node.paths() {
             let path = if node.kind == "line" || !node.fills.iter().any(|p| p.visible) {
                 &line_path
             } else {
-                &_fill_path
+                &fill_path
             };
-            self.write_shape(node, path, !group)?;
+            self.write_shape(node, path, !group_opacity, group_transform.is_none())?;
+            if has_children && node.clip {
+                let d = path_data(&fill_path);
+                if !d.is_empty() {
+                    clip_path_data = Some(d);
+                }
+            }
         }
+        let clipped = if let Some(d) = clip_path_data {
+            let cid = self.clip_id();
+            let rule = if node.fill_even_odd() {
+                " clip-rule=\"evenodd\""
+            } else {
+                ""
+            };
+            let _ = writeln!(self.defs, "  <clipPath id=\"{cid}\">");
+            let _ = writeln!(self.defs, "    <path d=\"{d}\"{rule}/>");
+            let _ = writeln!(self.defs, "  </clipPath>");
+            let _ = writeln!(self.body, "  <g clip-path=\"url(#{cid})\">");
+            true
+        } else {
+            false
+        };
         for child in &node.children {
             self.write_node(doc, child)?;
         }
+        if clipped {
+            self.body.push_str("  </g>\n");
+        }
         if node.kind != "text" {
-            self.write_individual_strokes(node, !group)?;
+            self.write_individual_strokes(node, !group_opacity, group_transform.is_none())?;
         }
         if group {
             self.body.push_str("  </g>\n");
@@ -556,7 +635,8 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
                     crate::individual_stroke::weights_for(node, s).unwrap_or([s.width; 4]),
                     &s.align,
                     &s.join,
-                    0., node.corner_style,
+                    0.,
+                    crate::individual_stroke::node_corner_styles(node),
                 );
                 if let Some(b) = bounds::path_bounds(&band, node.transform) {
                     min.0 = min.0.min(b.x);
@@ -578,6 +658,7 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
         body: String::new(),
         defs: String::new(),
         gradient_counter: 0,
+        clip_counter: 0,
         element_counter: 0,
     };
     for id in &page.children {
@@ -903,5 +984,85 @@ mod tests {
             stop1.contains("stop-opacity=\"0.501961\""),
             "stop 1 should carry only stop alpha (~0.501961), got: {stop1}"
         );
+    }
+
+    #[test]
+    fn text_does_not_double_translate_container_wraps_children_and_dash_is_escaped() {
+        // Pure-translated text must not emit both x/y offset and matrix translation.
+        let t_trans = node(
+            "text",
+            "Translated",
+            json!({
+                "text": "Hi", "fontSize": 16.,
+                "transform": [1., 0., 0., 1., 12., 20.],
+                "fills": [{"kind": "solid", "color": "#000000"}]
+            }),
+        );
+        let t_rot = node(
+            "text",
+            "Rotated",
+            json!({
+                "text": "Rot", "fontSize": 16.,
+                "transform": [0., 1., -1., 0., 30., 40.],
+                "fills": [{"kind": "solid", "color": "#000000"}]
+            }),
+        );
+        let svg_text = export_svg(&doc_with_page(vec![t_trans, t_rot]), "page").unwrap();
+        let line_trans = svg_text.lines().find(|l| l.contains("Translated")).unwrap();
+        assert!(line_trans.contains("x=\"12\" y=\"36\""), "{line_trans}");
+        assert!(!line_trans.contains("transform="), "{line_trans}");
+        let line_rot = svg_text.lines().find(|l| l.contains("Rotated")).unwrap();
+        assert!(line_rot.contains("x=\"0\" y=\"16\""), "{line_rot}");
+        assert!(line_rot.contains("transform=\"matrix(0 1 -1 0 30 40)\""), "{line_rot}");
+
+        // Transformed + clipped container wraps children in <g transform> + <g clip-path> without duplicating parent transform.
+        let child = node(
+            "rectangle",
+            "Inner",
+            json!({
+                "width": 20., "height": 20.,
+                "transform": [1., 0., 0., 1., 5., 6.],
+                "fills": [{"kind": "solid", "color": "#00ff00"}]
+            }),
+        );
+        let frame = node(
+            "frame",
+            "Host",
+            json!({
+                "width": 50., "height": 50., "clip": true,
+                "transform": [1., 0., 0., 1., 100., 200.],
+                "fills": [{"kind": "solid", "color": "#ffffff"}],
+                "children": [child.id]
+            }),
+        );
+        let mut container_doc = doc_with_page(vec![frame.clone(), child.clone()]);
+        container_doc.pages[0].children = vec![frame.id.clone()];
+        let svg_cont = export_svg(&container_doc, "page").unwrap();
+        assert!(svg_cont.contains("<g transform=\"matrix(1 0 0 1 100 200)\">"), "{svg_cont}");
+        assert!(svg_cont.contains("<clipPath id=\"clip0\">"), "{svg_cont}");
+        assert!(svg_cont.contains("<g clip-path=\"url(#clip0)\">"), "{svg_cont}");
+        let host_path = svg_cont.lines().find(|l| l.contains("frame0_Host")).unwrap();
+        assert!(!host_path.contains("transform="), "parent path must not duplicate group transform: {host_path}");
+
+        // stroke.dash must be XML-escaped and gradient paint.opacity must not apply twice.
+        let dashed_grad = node(
+            "rectangle",
+            "Esc",
+            json!({
+                "width": 40., "height": 40.,
+                "fills": [{
+                    "kind": "linear", "color": "#000000", "opacity": 0.5, "angle": 0.,
+                    "stops": [{"offset": 0., "color": "#ff0000"}, {"offset": 1., "color": "#0000ff"}]
+                }],
+                "strokes": [{
+                    "paint": {"kind": "solid", "color": "#000000"},
+                    "width": 2., "dash": "4\"<&>2"
+                }]
+            }),
+        );
+        let svg_esc = export_svg(&doc_with_page(vec![dashed_grad]), "page").unwrap();
+        assert!(svg_esc.contains("stroke-dasharray=\"4&quot;&lt;&amp;&gt;2\""), "{svg_esc}");
+        assert!(svg_esc.contains("fill-opacity=\"0.5\""), "{svg_esc}");
+        assert!(!svg_esc.contains("stop-opacity=\"0.5\""), "paint.opacity must not double-apply on stops: {svg_esc}");
     }
 }

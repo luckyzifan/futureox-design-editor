@@ -4693,7 +4693,7 @@ export class GpuRenderer {
       ? Math.max(0, Math.min(1, fx.opacity))
       : fx.opacity * this.alpha(fx.color)
     const secondaryRgb = np.secondaryColor ? this.color(np.secondaryColor) : [1, 1, 1]
-    const secondaryAlpha = np.secondaryColor ? this.alpha(np.secondaryColor) : 1
+    const secondaryAlpha = fx.opacity * (np.secondaryColor ? this.alpha(np.secondaryColor) : 1)
     const kind = np.mode === 'monotone' ? 1 : np.mode === 'duotone' ? 2 : 3
     const seed = (np.seed ?? 7) >>> 0
     const blendIndex = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
@@ -8065,19 +8065,26 @@ export class GpuRenderer {
         // Keeping them throughout both separable passes unnecessarily pins
         // four full effect-halo surfaces at high zoom.
         this.release(...planes)
-        const radius=fx.radius*Math.max(1,fx.gradientBlur?.startCount??1,fx.gradientBlur?.endCount??1)*sc
-        const full=(pendingSurfaceAdmission = this.foregroundBlur(resolved, n, fx, radius / 2), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission)
-        const blurred=await this.gradientBlur(resolved,full,n,fx)
-        if(blurred!==full && full!==resolved)this.release(full)
-        if (blurred !== resolved) this.release(resolved)
+        let blurred: Surface
+        if (fx.gradientBlur) {
+          blurred = await this.progressiveLayerBlur(resolved, n, fx)
+        } else {
+          const radius = fx.radius * sc
+          blurred = (pendingSurfaceAdmission = this.foregroundBlur(resolved, n, fx, radius / 2), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission)
+          if (blurred !== resolved) this.release(resolved)
+        }
         planes = [blurred, this.retain(blurred), this.retain(blurred), this.retain(blurred)]
         if (coverage.value) {
           const mask = this.run(23, n.rect, coverage.value)
           if (coverage.owned) this.release(...coverage.value)
-          const fullMask = (pendingSurfaceAdmission = this.foregroundBlur(mask, n, fx, radius / 2), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission),
-            filtered = await this.gradientBlur(mask,fullMask,n,fx)
-          if(filtered!==fullMask && fullMask!==mask)this.release(fullMask)
-          if (filtered !== mask) this.release(mask)
+          let filtered: Surface
+          if (fx.gradientBlur) {
+            filtered = await this.progressiveLayerBlur(mask, n, fx)
+          } else {
+            const radius = fx.radius * sc
+            filtered = (pendingSurfaceAdmission = this.foregroundBlur(mask, n, fx, radius / 2), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission)
+            if (filtered !== mask) this.release(mask)
+          }
           coverage.value = [filtered, this.retain(filtered), this.retain(filtered), this.retain(filtered)]
           coverage.owned = true
         }
@@ -8987,8 +8994,14 @@ export class GpuRenderer {
       this.release(sharp, blurred === sharp ? undefined : blurred)
     }
   }
+  private async progressiveLayerBlur(input: Surface, n: GpuNode, fx: Effect): Promise<Surface> {
+    if (!this.driver.managed) return this.variableTentBackdrop(input, n, fx, false)
+    if (!this.scene.integratedBlur && !this.scene.colorManagement)
+      return this.analyticGaussianBackdrop(input, n, fx)
+    return this.floatBackdropEndpoints(input, n, fx, false)
+  }
   /** Background progressive: one separable tent whose radius is the authored
-   * segment. Layer blur keeps the weight-curve composite. */
+   * segment. */
   private variableTentBackdrop(background: Surface, n: GpuNode, fx: Effect, cropped: boolean): Surface {
     const ramp = fx.gradientBlur!
     const factor = scale(n.matrix)
@@ -10200,11 +10213,13 @@ export class GpuRenderer {
         if(next!==layer)this.release(layer)
         layer=next
       } else if (fx.kind === 'blur') {
-        const full=(pendingSurfaceAdmission = this.foregroundBlur(layer, n, fx, (fx.radius*Math.max(1,fx.gradientBlur?.startCount??1,fx.gradientBlur?.endCount??1)*sc)/2), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission)
-        const next=await this.gradientBlur(layer,full,n,fx)
-        if(next!==full && full!==layer)this.release(full)
-        if(next!==layer)this.release(layer)
-        layer=next
+        if (fx.gradientBlur) {
+          layer = await this.progressiveLayerBlur(layer, n, fx)
+        } else {
+          const next = (pendingSurfaceAdmission = this.foregroundBlur(layer, n, fx, (fx.radius * sc) / 2), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission)
+          if (next !== layer) this.release(layer)
+          layer = next
+        }
       } else if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
         if (sharesShadowBasis && !shadowBasis) shadowBasis = this.retain(layer)
         const silhouette = shadowBasis ?? layer

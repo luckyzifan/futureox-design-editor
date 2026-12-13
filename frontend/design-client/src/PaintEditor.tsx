@@ -472,7 +472,7 @@ export function PaintEditor({
                   latestPaint.current.id === p.id && latestPaint.current.kind === 'image' &&
                   (!editor || (editor.sessionGeneration === generation && editor.state.page === page && pendingOperationEpoch(editor) === epoch))
                 try {
-                  const image = await imageData(f, maxImagePixels)
+                  const image = await imageData(f, maxImagePixels, editor?.state?.doc?.colorManagement)
                   if (!current()) return
                   setImageError('')
                   onChange({ ...stillPaint(latestPaint.current), image: image.data })

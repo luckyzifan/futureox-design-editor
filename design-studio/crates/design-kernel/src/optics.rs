@@ -26,7 +26,15 @@ pub struct GlassShape {
 }
 impl GlassShape {
     pub fn from_node(node: &Node) -> Option<Self> {
-        if node.network.is_some() || node.derived_path.is_some() || node.smoothing != 0. {
+        if node.network.is_some()
+            || node.derived_path.is_some()
+            || node.smoothing != 0.
+            || node.corner_style.is_some()
+            || node
+                .corner_styles
+                .as_deref()
+                .is_some_and(|styles| styles.iter().any(Option::is_some))
+        {
             return None;
         }
         let radii = if node.kind == "vector" {
@@ -78,17 +86,58 @@ impl GlassShape {
         }
         Ok(())
     }
-    fn quadrant_radius(self, point: [f64; 2]) -> f64 {
-        let Some(radii) = self.radii else {
-            return self.radius;
-        };
-        let index = match (point[0] >= 0., point[1] >= 0.) {
-            (false, false) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-            (false, true) => 3,
-        };
-        radii[index]
+    /// Exact C¹-continuous signed distance and outward normal for a rounded
+    /// rectangle with independent fitted corner radii `[tl, tr, br, bl]`.
+    /// Each corner arc owns its true geometric quadrant (rather than the box
+    /// midline), preventing seam discontinuities when any `r_i > min(w, h) / 2`.
+    fn mixed_rounded(self, point: [f64; 2], radii: [f64; 4], bevel: f64) -> (f64, [f64; 2]) {
+        let hw = self.size[0] * 0.5;
+        let hh = self.size[1] * 0.5;
+        let [x, y] = point;
+        let edges = [
+            (-hw - x, [-1., 0.]),
+            (x - hw, [1., 0.]),
+            (-hh - y, [0., -1.]),
+            (y - hh, [0., 1.]),
+        ];
+        let mut best_d = f64::NEG_INFINITY;
+        let mut best_n = [0., 0.];
+        let mut edge_tie = false;
+        let mut in_corner = false;
+        for (d, n) in edges {
+            if d > best_d {
+                best_d = d;
+                best_n = n;
+                edge_tie = false;
+            } else if d == best_d {
+                edge_tie = true;
+            }
+        }
+        let corners = [
+            (radii[0], -hw + radii[0], -hh + radii[0], x < -hw + radii[0] && y < -hh + radii[0]),
+            (radii[1], hw - radii[1], -hh + radii[1], x > hw - radii[1] && y < -hh + radii[1]),
+            (radii[2], hw - radii[2], hh - radii[2], x > hw - radii[2] && y > hh - radii[2]),
+            (radii[3], -hw + radii[3], hh - radii[3], x < -hw + radii[3] && y > hh - radii[3]),
+        ];
+        for (r, cx, cy, active) in corners {
+            if r <= 0. || !active {
+                continue;
+            }
+            let dx = x - cx;
+            let dy = y - cy;
+            let len = dx.hypot(dy);
+            let d = len - r;
+            if d > best_d || (d == best_d && !in_corner) {
+                best_d = d;
+                best_n = if len > 0. { [dx / len, dy / len] } else { [0., 0.] };
+                edge_tie = false;
+                in_corner = true;
+            }
+        }
+        if !in_corner && (edge_tie || best_d <= -bevel) {
+            best_n = [0., 0.];
+        }
+        (best_d, best_n)
     }
     fn geometry(self, point: [f64; 2], radius: f64, bevel: f64) -> (f64, [f64; 2]) {
         self.rounded(point, radius, bevel, true)
@@ -317,22 +366,46 @@ impl Geometry {
         software: bool,
     ) -> Result<Self, String> {
         shape.validate()?;
-        let rotation = (matrix.0[1] as f32).atan2(matrix.0[0] as f32);
-        // Read the hexadecimal binary64 constant, not a shortened decimal:
-        // it is standard binary64 pi.
+        let inverse = matrix.inverse_composed(rect)?;
         let authored = (f64::from(glass.light_angle.rem_euclid(360.) as f32) * std::f64::consts::PI
             / 180.) as f32;
-        let angle = authored - rotation + std::f32::consts::FRAC_PI_2;
-        let (sin, cos) = if software {
-            crate::software_raster::trigonometry::sin_cos(angle)
+        let det = matrix.0[0] * matrix.0[3] - matrix.0[1] * matrix.0[2];
+        let light = if det < 0. {
+            // Reflections flip orientation; map the world light direction back
+            // into local space via `M^{-1}` so `dot(n_local, L_local)` matches
+            // `dot(M^{-T} n_local, L_world)` instead of rotating 180°.
+            let world_angle = authored + std::f32::consts::FRAC_PI_2;
+            let (ws, wc) = if software {
+                crate::software_raster::trigonometry::sin_cos(world_angle)
+            } else {
+                world_angle.sin_cos()
+            };
+            let (wx, wy) = (f64::from(wc), f64::from(ws));
+            let lx = inverse.0[0] * wx + inverse.0[2] * wy;
+            let ly = inverse.0[1] * wx + inverse.0[3] * wy;
+            let len = lx.hypot(ly);
+            if len > 1e-12 {
+                [lx / len, ly / len]
+            } else {
+                [wx, wy]
+            }
         } else {
-            angle.sin_cos()
+            let rotation = (matrix.0[1] as f32).atan2(matrix.0[0] as f32);
+            // Read the hexadecimal binary64 constant, not a shortened decimal:
+            // it is standard binary64 pi.
+            let angle = authored - rotation + std::f32::consts::FRAC_PI_2;
+            let (sin, cos) = if software {
+                crate::software_raster::trigonometry::sin_cos(angle)
+            } else {
+                angle.sin_cos()
+            };
+            [f64::from(cos), f64::from(sin)]
         };
         Ok(Self {
             shape,
-            inverse: matrix.inverse_composed(rect)?,
+            inverse,
             matrix,
-            light: [f64::from(cos), f64::from(sin)],
+            light,
             offset: sample_offset(sample)?,
         })
     }
@@ -358,11 +431,16 @@ impl Geometry {
             let m=self.matrix.0; let z=-0.0_f64;
             return [(m[0]*z+m[2]*z) as f32,(m[1]*z+m[3]*z) as f32,(glass.light_intensity*0.) as f32,0.];
         }
-        let (distance, normal, bend_normal) = if self.shape.radii.is_some() {
-            let corner = self.shape.quadrant_radius(centered);
+        let (distance, normal, bend_normal) = if let Some(radii) = self.shape.radii {
             let bevel = glass.bevel_size();
-            let (distance, normal) = self.shape.rounded(centered, corner, bevel, false);
-            let (_, bend_normal) = self.shape.geometry(centered, corner.max(glass.depth).max(bevel), bevel);
+            let (distance, normal) = self.shape.mixed_rounded(centered, radii, bevel);
+            let min_bend = glass.depth.max(bevel);
+            let bend_radii = crate::rounded::fitted_radii(
+                self.shape.size[0],
+                self.shape.size[1],
+                radii.map(|r| r.max(min_bend)),
+            );
+            let (_, bend_normal) = self.shape.mixed_rounded(centered, bend_radii, bevel);
             (distance, normal, bend_normal)
         } else {
             let (distance, normal) = self.shape.geometry(centered, self.shape.radius, glass.bevel_size());
@@ -1169,6 +1247,69 @@ mod spectral_tests {
         assert!(
             nonzero_alpha_pixels > 50,
             "transparent PNG liquid glass must preserve bevel specular highlights, got {nonzero_alpha_pixels} visible pixels"
+        );
+    }
+
+    #[test]
+    fn styled_corners_route_to_contour_optics_mixed_radii_stay_smooth_and_mirrored_light_preserves_direction() {
+        use super::*;
+        // 1. corner_style and corner_styles must bypass analytic rounded-rect GlassShape.
+        let styled: Node = serde_json::from_value(serde_json::json!({
+            "id": "g1", "kind": "rectangle", "width": 100., "height": 100.,
+            "radii": [30., 30., 30., 30.], "cornerStyle": "inside-square"
+        }))
+        .unwrap();
+        assert!(GlassShape::from_node(&styled).is_none());
+        let per_corner: Node = serde_json::from_value(serde_json::json!({
+            "id": "g2", "kind": "rectangle", "width": 100., "height": 100.,
+            "radii": [30., 30., 30., 30.], "cornerStyles": [null, "angled", null, null]
+        }))
+        .unwrap();
+        assert!(GlassShape::from_node(&per_corner).is_none());
+
+        // 2. Mixed radii [60, 0, 0, 0] on 100x60 must have no midline discontinuity at x=49..50.
+        let mixed: Node = serde_json::from_value(serde_json::json!({
+            "id": "m", "kind": "rectangle", "width": 100., "height": 60.,
+            "radii": [60., 0., 0., 0.]
+        }))
+        .unwrap();
+        let shape = GlassShape::from_node(&mixed).expect("mixed rounded shape");
+        let glass: GlassParameters = serde_json::from_value(serde_json::json!({
+            "depth": 8., "bevelSize": 4., "refraction": 0.5, "dispersion": 0.3,
+            "lightAngle": 45., "lightIntensity": 0.8
+        }))
+        .unwrap();
+        let rect = Rect::new(0, 0, 100, 60);
+        let g = Geometry::new(rect, shape, Transform::default(), &glass, None).unwrap();
+        let left = g.at(49, 8, &glass);
+        let right = g.at(50, 8, &glass);
+        assert!(
+            (left[0] - right[0]).abs() < 0.75
+                && (left[1] - right[1]).abs() < 0.75
+                && (left[2] - right[2]).abs() < 0.12,
+            "midline discontinuity across x=49..50: left={left:?} right={right:?}"
+        );
+
+        // 3. Horizontally mirrored glass (scaleX = -1) must keep specular highlight at screen top-right.
+        let sq = GlassShape { size: [100., 100.], radius: 20., radii: None };
+        let rect_sq = Rect::new(0, 0, 100, 100);
+        let normal_g = Geometry::new(rect_sq, sq, Transform::default(), &glass, None).unwrap();
+        let mirrored_g = Geometry::new(
+            rect_sq,
+            sq,
+            Transform([-1., 0., 0., 1., 100., 0.]),
+            &glass,
+            None,
+        )
+        .unwrap();
+        // Compare screen top-right (93, 6) vs screen bottom-right (93, 93) light channel.
+        let normal_tr = normal_g.at(93, 6, &glass)[2];
+        let normal_br = normal_g.at(93, 93, &glass)[2];
+        let mirror_tr = mirrored_g.at(93, 6, &glass)[2];
+        let mirror_br = mirrored_g.at(93, 93, &glass)[2];
+        assert!(
+            (mirror_tr - normal_tr).abs() < 1e-4 && (mirror_br - normal_br).abs() < 1e-4,
+            "mirrored light flipped: normal=(TR:{normal_tr}, BR:{normal_br}) mirror=(TR:{mirror_tr}, BR:{mirror_br})"
         );
     }
 }

@@ -2424,6 +2424,33 @@ pub(crate) fn knock_out_shadow(shadow: &mut Surface, silhouette: &Surface, paint
     }
 }
 
+/// Knock out outer shadow behind a node's explicit geometric fill silhouette
+/// (for clipped frames, containers with children, and non-solid/gradient fills
+/// with `showShadowBehindNode: false`).
+pub(crate) fn knock_out_shadow_with_coverage(
+    shadow: &mut Surface,
+    basis: &Surface,
+    coverage_at: impl Fn(i32, i32) -> f32,
+) {
+    debug_assert_eq!(shadow.rect, basis.rect);
+    let rect = shadow.rect;
+    for y in rect.y..rect.bottom() {
+        for x in rect.x..rect.right() {
+            let i = rect.index(x, y).expect("knockout index");
+            let shape_a = basis.pixels[i].0[3];
+            let coverage = coverage_at(x, y).max(shape_a).clamp(0., 1.);
+            if !(coverage > 0.) {
+                continue;
+            }
+            if coverage >= 1. || shape_a >= 1. {
+                shadow.pixels[i] = Pixel::default();
+                continue;
+            }
+            shadow.pixels[i] = shadow.pixels[i].opacity((1. - coverage) / (1. - shape_a));
+        }
+    }
+}
+
 pub(crate) fn sketch_shadow_alpha(
     surface: &Surface, sigma: f64, spread: f64, opacity: f32,
 ) -> Result<Surface, String> {

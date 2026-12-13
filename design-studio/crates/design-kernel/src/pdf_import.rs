@@ -28,6 +28,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const MAX_PATH_COMMANDS: usize = 2_000_000;
 const MAX_NODES: u64 = 40_000;
+const MAX_GSTATE_DEPTH: usize = 256;
+const MAX_OPERANDS: usize = 65_536;
 /// Scene networks admit 10,000 vertices / 20,000 edges; chunk with headroom.
 const MAX_NETWORK_VERTICES: usize = 8000;
 
@@ -330,7 +332,12 @@ impl<'a, 'f> Runner<'a, 'f> {
                     }
                     operands.clear();
                 }
-                other => operands.push(to_operand(other)),
+                other => {
+                    if operands.len() >= MAX_OPERANDS {
+                        return Err("pdf operand budget exceeded".into());
+                    }
+                    operands.push(to_operand(other));
+                }
             }
         }
         Ok(())
@@ -339,7 +346,13 @@ impl<'a, 'f> Runner<'a, 'f> {
     fn execute(&mut self, op: &str, operands: &[Operand]) -> Result<(), String> {
         match op {
             // graphics state
-            "q" => self.stack.push(self.state.clone()),
+            "q" => {
+                self.path_command()?;
+                if self.stack.len() >= MAX_GSTATE_DEPTH {
+                    return Err("pdf graphics state stack too deep".into());
+                }
+                self.stack.push(self.state.clone());
+            }
             "Q" => {
                 if let Some(state) = self.stack.pop() {
                     self.state = state;
@@ -1676,7 +1689,12 @@ impl<'a, 'f> Runner<'a, 'f> {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         };
-        if width <= 0 || height <= 0 || width as u64 * height as u64 > 16_777_216 {
+        if width <= 0
+            || height <= 0
+            || (width as u64)
+                .checked_mul(height as u64)
+                .is_none_or(|pixels| pixels > 16_777_216)
+        {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         }
@@ -1787,7 +1805,9 @@ impl<'a, 'f> Runner<'a, 'f> {
         };
         let decoded =
             miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, MAX_STREAM_BYTES).ok()?;
-        let expected = width as usize * height as usize * components;
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(components)?;
         if decoded.len() != expected {
             return None;
         }
@@ -1935,4 +1955,81 @@ pub fn import_pdf_report(bytes: &[u8]) -> Result<PdfImportReport, String> {
         document: doc,
         warnings: builder.warnings.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod r10_pdf_import_tests {
+    use super::*;
+
+    fn assemble_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = vec![0usize];
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len())
+                .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn indirect_extgstate_and_xobject_resource_dicts_import_opacity_and_image() {
+        let content = b"/GS0 gs 1 0 0 rg 10 10 30 30 re f q 20 0 0 20 50 50 cm /Im0 Do Q\n";
+        let raw_rgb = vec![255u8, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+        let flate_rgb = miniz_oxide::deflate::compress_to_vec_zlib(&raw_rgb, 6);
+        let mut img_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+            flate_rgb.len()
+        )
+        .into_bytes();
+        img_obj.extend_from_slice(&flate_rgb);
+        img_obj.extend_from_slice(b"\nendstream");
+
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources 4 0 R /Contents 5 0 R >>".to_vec(),
+            b"<< /ExtGState 6 0 R /XObject 7 0 R >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), std::str::from_utf8(content).unwrap()).into_bytes(),
+            b"<< /GS0 8 0 R >>".to_vec(),
+            b"<< /Im0 9 0 R >>".to_vec(),
+            b"<< /ca 0.5 >>".to_vec(),
+            img_obj,
+        ]);
+        let doc = import_pdf(&pdf).unwrap();
+        let page = &doc.nodes[&doc.pages[0].children[0]];
+        assert_eq!(page.children.len(), 2, "expected both vector path and image XObject");
+        let path_node = &doc.nodes[&page.children[0]];
+        assert!((path_node.opacity - 0.5).abs() < 1e-6, "opacity={}", path_node.opacity);
+        let img_node = &doc.nodes[&page.children[1]];
+        assert_eq!(img_node.fills[0].kind, "image");
+        assert!(img_node.fills[0].image.as_deref().unwrap_or("").starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn deep_graphics_state_stack_fails_closed() {
+        let mut content = String::new();
+        for _ in 0..300 {
+            content.push_str("q ");
+        }
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        ]);
+        let err = import_pdf(&pdf).unwrap_err();
+        assert!(err.contains("graphics state stack too deep"), "{err}");
+    }
 }

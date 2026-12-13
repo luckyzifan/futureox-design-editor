@@ -93,8 +93,11 @@ fn configure_noise_uniforms(scene: &GpuScene, fx: &Effect, u: &mut [f32; 256]) -
         (fx.opacity as f32).clamp(0., 1.) * scene.colors.get(&fx.color).map_or(1., |c| c[3])
     };
     let (secondary_rgb, secondary_alpha) = match np.secondary_color.as_deref() {
-        Some(sc) => (rgb(scene, sc)?, scene.colors.get(sc).map_or(1., |c| c[3])),
-        None => ([1., 1., 1.], 1.),
+        Some(sc) => (
+            rgb(scene, sc)?,
+            fx.opacity as f32 * scene.colors.get(sc).map_or(1., |c| c[3]),
+        ),
+        None => ([1., 1., 1.], fx.opacity as f32),
     };
     let kind = match np.mode.as_str() {
         "monotone" => 1.,
@@ -1056,11 +1059,11 @@ impl Compositor<'_, '_, '_> {
                 let next=self.spatial_blur(layer,n,fx,false)?;
                 if next.id!=layer.id {self.frame.release(&[layer]);} layer=next;
             } else if fx.kind == "blur" {
-                let full = self.blur(layer, fx.blur_radius() * sc, false)?;
-                let next = self.gradient_blur(layer, full, n, fx)?;
-                if next.id != full.id && full.id != layer.id {
-                    self.frame.release(&[full]);
-                }
+                let next = if fx.gradient_blur.is_some() {
+                    self.progressive_layer_blur(layer, n, fx, sc)?
+                } else {
+                    self.blur(layer, fx.blur_radius() * sc, false)?
+                };
                 if next.id != layer.id {
                     self.frame.release(&[layer]);
                 }
@@ -3626,6 +3629,25 @@ impl Compositor<'_, '_, '_> {
         Ok(current)
     }
 
+    fn progressive_layer_blur(
+        &mut self,
+        input: Surface,
+        n: &GpuNode,
+        fx: &Effect,
+        sc: f64,
+    ) -> Result<Surface, String> {
+        let gradient = fx.gradient_blur.as_ref().expect("progressive layer blur");
+        let r0 = fx.radius * gradient.start_count * sc;
+        let r1 = fx.radius * gradient.end_count * sc;
+        if self.scene.float_compositing && !self.scene.integrated_blur && self.scene.color_management.is_none() {
+            self.progressive_gaussian(input, n.matrix, gradient, [r0, r1], [0., 0.])
+        } else if self.scene.float_compositing {
+            self.float_backdrop_endpoints(input, n.matrix, gradient, [r0, r1], [0., 0.], false)
+        } else {
+            self.progressive_tent(input, n, gradient, [r0, r1], false, [0., 0., 0., 0.])
+        }
+    }
+
     fn backdrop_blur(
         &mut self,
         input: Surface,
@@ -3905,20 +3927,20 @@ impl Compositor<'_, '_, '_> {
                 }
             } else if fx.kind == "blur" {
                 let resolved = self.frame.run(23., n.rect, &planes, |_| {})?;
-                let radius = fx.blur_radius() * sc;
-                let device_blur = n.device_layer_blurs.iter().copied().find(|(index, _, _)| {
-                    *index == effect_index && radius > 0. && self.scene.resolve.is_some()
-                        && !self.scene.float_compositing && self.frame.byte_targets()
-                });
-                let full = if let Some((_, plan, authored)) = device_blur {
-                    self.device_layer_blur(resolved, plan, authored)?
+                let blurred = if fx.gradient_blur.is_some() {
+                    self.progressive_layer_blur(resolved, n, fx, sc)?
                 } else {
-                    self.blur(resolved, radius, false)?
+                    let radius = fx.blur_radius() * sc;
+                    let device_blur = n.device_layer_blurs.iter().copied().find(|(index, _, _)| {
+                        *index == effect_index && radius > 0. && self.scene.resolve.is_some()
+                            && !self.scene.float_compositing && self.frame.byte_targets()
+                    });
+                    if let Some((_, plan, authored)) = device_blur {
+                        self.device_layer_blur(resolved, plan, authored)?
+                    } else {
+                        self.blur(resolved, radius, false)?
+                    }
                 };
-                let blurred = self.gradient_blur(resolved, full, n, fx)?;
-                if blurred.id != full.id && full.id != resolved.id {
-                    self.frame.release(&[full]);
-                }
                 self.frame.release(&planes);
                 if blurred.id != resolved.id {
                     self.frame.release(&[resolved]);
@@ -3926,12 +3948,17 @@ impl Compositor<'_, '_, '_> {
                 planes = vec![blurred; 4];
                 if let Some(old) = coverage {
                     let mask = self.frame.run(23., n.rect, old, |_| {})?;
-                    let mask_radius = device_blur.map_or(radius, |(_, plan, authored)| plan.radius(authored));
-                    let full_mask = self.blur(mask, mask_radius, false)?;
-                    let filtered = self.gradient_blur(mask, full_mask, n, fx)?;
-                    if filtered.id != full_mask.id && full_mask.id != mask.id {
-                        self.frame.release(&[full_mask]);
-                    }
+                    let filtered = if fx.gradient_blur.is_some() {
+                        self.progressive_layer_blur(mask, n, fx, sc)?
+                    } else {
+                        let radius = fx.blur_radius() * sc;
+                        let device_blur = n.device_layer_blurs.iter().copied().find(|(index, _, _)| {
+                            *index == effect_index && radius > 0. && self.scene.resolve.is_some()
+                                && !self.scene.float_compositing && self.frame.byte_targets()
+                        });
+                        let mask_radius = device_blur.map_or(radius, |(_, plan, authored)| plan.radius(authored));
+                        self.blur(mask, mask_radius, false)?
+                    };
                     self.frame.release(old);
                     if filtered.id != mask.id {
                         self.frame.release(&[mask]);

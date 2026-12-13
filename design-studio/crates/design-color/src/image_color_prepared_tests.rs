@@ -150,3 +150,47 @@ fn pure_gamma_icc_zero_channel_does_not_produce_nan() {
     assert!(raw.iter().all(|v| v.is_finite()), "pure-gamma ICC output must be finite: {raw:?}");
     assert_eq!(&raw[0..4], &[0.0, 0.0, 0.0, 1.0]);
 }
+
+#[test]
+fn gray_gamma_icc_decodes_cleanly_while_cmyk_icc_fails_closed() {
+    let settings = ColorSettings::default();
+    let mut gray_profile = moxcms::ColorProfile::new_gray_with_gamma(2.2);
+    gray_profile.cicp = None;
+    let gray_icc = gray_profile.encode().unwrap();
+    let mut image = Rgba32FImage::from_raw(
+        3,
+        1,
+        vec![
+            0.0, 0.0, 0.0, 1.0,
+            0.5, 0.5, 0.5, 0.5,
+            1.0, 1.0, 1.0, 0.25,
+        ],
+    )
+    .unwrap();
+    let mut prepared = WorkingTransform::new(settings, None, Some(gray_icc.as_slice())).unwrap();
+    prepared.apply(&mut image).unwrap();
+    let raw = image.as_raw();
+    assert!(raw.iter().all(|v| v.is_finite()), "gray ICC output must be finite: {raw:?}");
+    assert_eq!(&raw[0..4], &[0.0, 0.0, 0.0, 1.0]);
+    // 0.5^2.2 ≈ 0.2176 across R,G,B with alpha preserved at 0.5.
+    assert!((raw[4] - 0.2176).abs() < 0.02, "gray 0.5 -> {raw:?}");
+    assert!((raw[4] - raw[5]).abs() < 1e-4 && (raw[5] - raw[6]).abs() < 1e-4);
+    assert_eq!(raw[7], 0.5);
+    assert!((raw[8] - 1.0).abs() < 1e-3 && raw[11] == 0.25);
+
+    // Pure-gamma Lut(vec![563]) (2.2 in 8.8 fixed point, like macOS Generic Gray Gamma 2.2).
+    gray_profile.gray_trc = Some(moxcms::ToneReprCurve::Lut(vec![563]));
+    let gray_lut_icc = gray_profile.encode().unwrap();
+    let mut image2 = Rgba32FImage::from_raw(2, 1, vec![0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.5, 0.75]).unwrap();
+    WorkingTransform::new(settings, None, Some(gray_lut_icc.as_slice()))
+        .unwrap()
+        .apply(&mut image2)
+        .unwrap();
+    assert_eq!(&image2.as_raw()[0..4], &[0.0, 0.0, 0.0, 1.0]);
+    assert!((image2.as_raw()[4] - 0.2176).abs() < 0.02 && image2.as_raw()[7] == 0.75);
+
+    // CMYK ICC still fails closed explicitly.
+    let mut cmyk = moxcms::ColorProfile::new_srgb().encode().unwrap();
+    cmyk[16..20].copy_from_slice(b"CMYK");
+    assert!(WorkingTransform::new(settings, None, Some(cmyk.as_slice())).is_err());
+}

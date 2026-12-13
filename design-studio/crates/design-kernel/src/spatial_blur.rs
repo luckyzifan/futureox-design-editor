@@ -422,7 +422,7 @@ impl SketchMotion {
         } else {
             (target - variance - 1. / 12.) / (4. * stride * stride)
         };
-        push(stride, 1. - 2.5 * side, side, false);
+        push(stride, 1. - 2. * side - 2. * side * side, side, false);
         Ok(Self { passes })
     }
 
@@ -575,5 +575,27 @@ mod tests {
             .render(&opts)
             .expect("Engine::render must not fail for motion blur sigma=2000");
         assert_eq!(rgba.len(), 200 * 120 * 4);
+    }
+
+    #[test]
+    fn sketch_motion_final_pass_weights_sum_to_one_and_keep_opaque_interior() {
+        for radius in [0.6, 0.735, 2.0, 3.0] {
+            let motion = SketchMotion::new(radius, 0., Transform::default()).unwrap();
+            let last = motion.passes.last().expect("at least one pass");
+            let sum = last.weights[0] + 2. * last.weights[1] + 2. * last.weights[2];
+            assert!(
+                (sum - 1.0).abs() < 1e-5,
+                "SketchMotion(radius={radius}) weight sum={sum} weights={:?}",
+                last.weights
+            );
+            let mut input = Surface::new(Rect::new(0, 0, 64, 16)).unwrap();
+            input.pixels.fill(Pixel([1., 1., 1., 1.]));
+            let out = motion.apply(&input, input.rect).unwrap();
+            let center = out.at(32, 8);
+            assert!(
+                (center.0[3] - 1.0).abs() < 1e-4 && (center.0[0] - 1.0).abs() < 1e-4,
+                "SketchMotion(radius={radius}) eroded opaque interior: {center:?}"
+            );
+        }
     }
 }

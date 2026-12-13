@@ -419,6 +419,13 @@ fn push_line_if_distinct(
     }
 }
 
+pub(crate) fn node_corner_styles(node: &Node) -> [Option<CornerStyle>; 4] {
+    node.corner_styles
+        .as_deref()
+        .copied()
+        .unwrap_or([node.corner_style; 4])
+}
+
 /// Construct the exact vector `Path` for a solid individual-stroke band on a
 /// rectangular/container box `(width, height)` with corner `radii` and
 /// `smoothing`.
@@ -432,12 +439,169 @@ pub fn band_path(
     join: &str,
     dilation: f64,
 ) -> Path {
-    styled_band_path(width, height, radii, smoothing, weights, align, join, dilation, None)
+    styled_band_path(width, height, radii, smoothing, weights, align, join, dilation, [None; 4])
+}
+
+fn outer_inside_arc_piece(
+    c: usize,
+    width: f64,
+    height: f64,
+    ox: f64,
+    oy: f64,
+    rx: f64,
+    ry: f64,
+) -> CornerPiece {
+    let mut segs = Vec::with_capacity(3);
+    let push_line = |segs: &mut Vec<CornerSeg>, a: Point, b: Point| {
+        if (b - a).length() > 1e-10 {
+            segs.push(CornerSeg::Line(a, b));
+        }
+    };
+    let radius = Point::new(rx, ry);
+    match c {
+        0 => {
+            let entry = Point::new(-ox, ry);
+            let arc_start = Point::new(0., ry);
+            let arc_end = Point::new(rx, 0.);
+            let exit = Point::new(rx, -oy);
+            push_line(&mut segs, entry, arc_start);
+            segs.push(CornerSeg::Arc {
+                center: Point::new(0., 0.),
+                radius,
+                start: std::f64::consts::FRAC_PI_2,
+                sweep: -std::f64::consts::FRAC_PI_2,
+            });
+            push_line(&mut segs, arc_end, exit);
+            CornerPiece { entry, exit, segs }
+        }
+        1 => {
+            let entry = Point::new(width - rx, -oy);
+            let arc_start = Point::new(width - rx, 0.);
+            let arc_end = Point::new(width, ry);
+            let exit = Point::new(width + ox, ry);
+            push_line(&mut segs, entry, arc_start);
+            segs.push(CornerSeg::Arc {
+                center: Point::new(width, 0.),
+                radius,
+                start: std::f64::consts::PI,
+                sweep: -std::f64::consts::FRAC_PI_2,
+            });
+            push_line(&mut segs, arc_end, exit);
+            CornerPiece { entry, exit, segs }
+        }
+        2 => {
+            let entry = Point::new(width + ox, height - ry);
+            let arc_start = Point::new(width, height - ry);
+            let arc_end = Point::new(width - rx, height);
+            let exit = Point::new(width - rx, height + oy);
+            push_line(&mut segs, entry, arc_start);
+            segs.push(CornerSeg::Arc {
+                center: Point::new(width, height),
+                radius,
+                start: 3. * std::f64::consts::FRAC_PI_2,
+                sweep: -std::f64::consts::FRAC_PI_2,
+            });
+            push_line(&mut segs, arc_end, exit);
+            CornerPiece { entry, exit, segs }
+        }
+        _ => {
+            let entry = Point::new(rx, height + oy);
+            let arc_start = Point::new(rx, height);
+            let arc_end = Point::new(0., height - ry);
+            let exit = Point::new(-ox, height - ry);
+            push_line(&mut segs, entry, arc_start);
+            segs.push(CornerSeg::Arc {
+                center: Point::new(0., height),
+                radius,
+                start: std::f64::consts::TAU,
+                sweep: -std::f64::consts::FRAC_PI_2,
+            });
+            push_line(&mut segs, arc_end, exit);
+            CornerPiece { entry, exit, segs }
+        }
+    }
+}
+
+fn inner_inside_arc_piece(
+    c: usize,
+    width: f64,
+    height: f64,
+    in_box: [f64; 4],
+    inn_x: f64,
+    inn_y: f64,
+    rx: f64,
+    ry: f64,
+) -> CornerPiece {
+    let sharp = match c {
+        0 => Point::new(in_box[0], in_box[1]),
+        1 => Point::new(in_box[2], in_box[1]),
+        2 => Point::new(in_box[2], in_box[3]),
+        _ => Point::new(in_box[0], in_box[3]),
+    };
+    if rx <= 1e-9 || ry <= 1e-9 {
+        return CornerPiece::sharp(sharp);
+    }
+    let ux = (inn_x / rx).clamp(0., 1.);
+    let uy = (inn_y / ry).clamp(0., 1.);
+    if ux * ux + uy * uy >= 1. - 1e-9 {
+        return CornerPiece::sharp(sharp);
+    }
+    let a_v = ux.acos();
+    let a_h = uy.asin();
+    let span = a_v - a_h;
+    if span <= 1e-9 {
+        return CornerPiece::sharp(sharp);
+    }
+    let dx = rx * a_h.cos();
+    let dy = ry * a_v.sin();
+    let radius = Point::new(rx, ry);
+    match c {
+        0 => CornerPiece {
+            entry: Point::new(inn_x, dy),
+            exit: Point::new(dx, inn_y),
+            segs: vec![CornerSeg::Arc {
+                center: Point::new(0., 0.),
+                radius,
+                start: a_v,
+                sweep: -span,
+            }],
+        },
+        1 => CornerPiece {
+            entry: Point::new(width - dx, inn_y),
+            exit: Point::new(width - inn_x, dy),
+            segs: vec![CornerSeg::Arc {
+                center: Point::new(width, 0.),
+                radius,
+                start: std::f64::consts::PI - a_h,
+                sweep: -span,
+            }],
+        },
+        2 => CornerPiece {
+            entry: Point::new(width - inn_x, height - dy),
+            exit: Point::new(width - dx, height - inn_y),
+            segs: vec![CornerSeg::Arc {
+                center: Point::new(width, height),
+                radius,
+                start: std::f64::consts::PI + a_v,
+                sweep: -span,
+            }],
+        },
+        _ => CornerPiece {
+            entry: Point::new(dx, height - inn_y),
+            exit: Point::new(inn_x, height - dy),
+            segs: vec![CornerSeg::Arc {
+                center: Point::new(0., height),
+                radius,
+                start: std::f64::consts::TAU - a_h,
+                sweep: -span,
+            }],
+        },
+    }
 }
 
 pub(crate) fn styled_band_path(
     width: f64, height: f64, radii: [f64;4], smoothing: f64, weights: [f64;4],
-    align: &str, join: &str, dilation: f64, style: Option<CornerStyle>,
+    align: &str, join: &str, dilation: f64, styles: [Option<CornerStyle>; 4],
 ) -> Path {
     if width <= 0. || height <= 0. {
         return Path::default();
@@ -492,14 +656,55 @@ pub(crate) fn styled_band_path(
     ];
 
     let mut out_radii = [(0., 0.); 4];
+    let mut out_styles = styles;
     let mut bevel_sharp: [Option<(Point, Point)>; 4] = [None, None, None, None];
+    let mut outer_inside_arcs: [Option<(f64, f64, f64, f64)>; 4] = [None; 4];
     for c in 0..4 {
         let (h_side, v_side) = corner_sides[c];
         let oy = out[h_side];
         let ox = out[v_side];
+        let style = styles[c];
         if base_r[c] > 0. {
-            out_radii[c] = (base_r[c] + ox, base_r[c] + oy);
+            match style {
+                Some(CornerStyle::InsideSquare) => {
+                    // Notch edges face outward opposite to the outer box edges;
+                    // keeping `(base_r, base_r)` relative to `out_box` places the
+                    // outer notch corner at `(base_r - ox, base_r - oy)`.
+                    out_radii[c] = (base_r[c], base_r[c]);
+                }
+                Some(CornerStyle::InsideArc) => {
+                    let rx = base_r[c] - ox;
+                    let ry = base_r[c] - oy;
+                    if rx > 1e-9 && ry > 1e-9 {
+                        outer_inside_arcs[c] = Some((ox, oy, rx, ry));
+                    } else if ox > 0. && oy > 0. {
+                        // Outward offset swallows the concave cutout completely.
+                        out_styles[c] = None;
+                        if join == "round" {
+                            out_radii[c] = (ox, oy);
+                        } else if join == "bevel" {
+                            let pts = match c {
+                                0 => (Point::new(out_box[0], 0.), Point::new(0., out_box[1])),
+                                1 => (Point::new(width, out_box[1]), Point::new(out_box[2], 0.)),
+                                2 => (
+                                    Point::new(out_box[2], height),
+                                    Point::new(width, out_box[3]),
+                                ),
+                                _ => (
+                                    Point::new(0., out_box[3]),
+                                    Point::new(out_box[0], height),
+                                ),
+                            };
+                            bevel_sharp[c] = Some(pts);
+                        }
+                    }
+                }
+                _ => {
+                    out_radii[c] = (base_r[c] + ox, base_r[c] + oy);
+                }
+            }
         } else if ox > 0. && oy > 0. {
+            out_styles[c] = None;
             if join == "round" {
                 out_radii[c] = (ox, oy);
             } else if join == "bevel" {
@@ -520,7 +725,12 @@ pub(crate) fn styled_band_path(
         }
     }
 
-    let outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp, [style; 4]);
+    let mut outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp, out_styles);
+    for c in 0..4 {
+        if let Some((ox, oy, rx, ry)) = outer_inside_arcs[c] {
+            outer[c] = outer_inside_arc_piece(c, width, height, ox, oy, rx, ry);
+        }
+    }
     let outer_matches_fill = align == "inside" && dil == 0. && smoothing > 0.;
 
     // When the inner opening collapses along either axis, the entire outer
@@ -546,17 +756,73 @@ pub(crate) fn styled_band_path(
         return path;
     }
 
-    let in_radii: [(f64, f64); 4] = std::array::from_fn(|c| {
+    let in_w = (in_box[2] - in_box[0]).max(0.);
+    let in_h = (in_box[3] - in_box[1]).max(0.);
+    let mut in_radii = [(0., 0.); 4];
+    let mut in_styles = styles;
+    let mut inner_inside_arcs: [Option<(f64, f64, f64, f64)>; 4] = [None; 4];
+    for c in 0..4 {
         let (h_side, v_side) = corner_sides[c];
-        let rx = (base_r[c] - inn[v_side]).max(0.);
-        let ry = (base_r[c] - inn[h_side]).max(0.);
-        if rx <= 1e-9 || ry <= 1e-9 {
-            (0., 0.)
+        let iy = inn[h_side];
+        let ix = inn[v_side];
+        match styles[c] {
+            Some(CornerStyle::InsideSquare) if base_r[c] > 0. => {
+                // Relative to `in_box`, `(base_r, base_r)` places the inner
+                // notch corner at `(base_r + ix, base_r + iy)`.
+                in_radii[c] = (base_r[c], base_r[c]);
+            }
+            Some(CornerStyle::InsideArc) if base_r[c] > 0. => {
+                inner_inside_arcs[c] = Some((ix, iy, base_r[c] + ix, base_r[c] + iy));
+                in_styles[c] = None;
+            }
+            _ => {
+                let rx = (base_r[c] - ix).max(0.);
+                let ry = (base_r[c] - iy).max(0.);
+                in_radii[c] = if rx <= 1e-9 || ry <= 1e-9 { (0., 0.) } else { (rx, ry) };
+            }
+        }
+    }
+    let mut inner = build_box_corners(in_box, in_radii, smoothing, [None; 4], in_styles);
+    // Clamp concentric inward concave-arc radii so adjacent corners never cross on narrow inner boxes.
+    let ext_x: [f64; 4] = std::array::from_fn(|c| {
+        if let Some((ix, iy, rx, ry)) = inner_inside_arcs[c] {
+            let uy = (iy / ry).clamp(0., 1.);
+            if (ix / rx).powi(2) + uy * uy < 1. - 1e-9 {
+                (rx * (1. - uy * uy).sqrt() - ix).max(0.)
+            } else {
+                0.
+            }
         } else {
-            (rx, ry)
+            in_radii[c].0
         }
     });
-    let inner = build_box_corners(in_box, in_radii, smoothing, [None; 4], [style; 4]);
+    let ext_y: [f64; 4] = std::array::from_fn(|c| {
+        if let Some((ix, iy, rx, ry)) = inner_inside_arcs[c] {
+            let ux = (ix / rx).clamp(0., 1.);
+            if ux * ux + (iy / ry).powi(2) < 1. - 1e-9 {
+                (ry * (1. - ux * ux).sqrt() - iy).max(0.)
+            } else {
+                0.
+            }
+        } else {
+            in_radii[c].1
+        }
+    });
+    for c in 0..4 {
+        if let Some((ix, iy, mut rx, mut ry)) = inner_inside_arcs[c] {
+            let h_other = match c { 0 => 1, 1 => 0, 2 => 3, _ => 2 };
+            let v_other = 3 - c;
+            if ext_x[c] > 0. && ext_x[c] + ext_x[h_other] > in_w {
+                let limit = in_w * ext_x[c] / (ext_x[c] + ext_x[h_other]);
+                rx = rx.min(ix + limit);
+            }
+            if ext_y[c] > 0. && ext_y[c] + ext_y[v_other] > in_h {
+                let limit = in_h * ext_y[c] / (ext_y[c] + ext_y[v_other]);
+                ry = ry.min(iy + limit);
+            }
+            inner[c] = inner_inside_arc_piece(c, width, height, in_box, ix, iy, rx, ry);
+        }
+    }
 
     let mut path = Path::default();
     let mut biases = Vec::new();
@@ -664,7 +930,7 @@ fn dashed_band_contours(
     tolerance: f64,
     dilation: f64,
     band: Vec<Contour>,
-    style: Option<CornerStyle>,
+    styles: [Option<CornerStyle>; 4],
 ) -> Result<Vec<Contour>, String> {
     if band.is_empty() {
         return Ok(Vec::new());
@@ -689,12 +955,19 @@ fn dashed_band_contours(
     let corner_sides: [(usize, usize); 4] = [(0, 3), (0, 1), (2, 1), (2, 3)];
     let mid_radii: [(f64, f64); 4] = std::array::from_fn(|c| {
         let (h_side, v_side) = corner_sides[c];
-        (
-            (base_r[c] + mid_shift[v_side]).max(0.),
-            (base_r[c] + mid_shift[h_side]).max(0.),
-        )
+        match styles[c] {
+            Some(CornerStyle::InsideSquare) if base_r[c] > 0. => (base_r[c], base_r[c]),
+            Some(CornerStyle::InsideArc) if base_r[c] > 0. => (
+                (base_r[c] - mid_shift[v_side]).max(0.),
+                (base_r[c] - mid_shift[h_side]).max(0.),
+            ),
+            _ => (
+                (base_r[c] + mid_shift[v_side]).max(0.),
+                (base_r[c] + mid_shift[h_side]).max(0.),
+            ),
+        }
     });
-    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4], [style; 4]);
+    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4], styles);
 
     let mut guide = Path::default();
     let mut dummy = Vec::new();
@@ -775,6 +1048,7 @@ pub fn expand_node_stroke(
     {
         return Err("Invalid stroke expansion tolerance".into());
     }
+    let styles = node_corner_styles(node);
     let path = styled_band_path(
         node.width,
         node.height,
@@ -784,7 +1058,7 @@ pub fn expand_node_stroke(
         &stroke.align,
         &stroke.join,
         dilation,
-        node.corner_style,
+        styles,
     );
     if path.commands.is_empty() {
         return Ok(Some(Vec::new()));
@@ -803,7 +1077,8 @@ pub fn expand_node_stroke(
         stroke,
         tolerance,
         dilation,
-        contours, node.corner_style,
+        contours,
+        styles,
     )?))
 }
 
@@ -814,7 +1089,7 @@ pub(crate) fn device_outline(
 ) -> Result<Vec<Contour>, String> {
     if crate::stroke::pattern(&s.dash)?.is_empty() {
         let path = styled_band_path(
-            node.width, node.height, node.radii, node.smoothing, weights, &s.align, &s.join, 0., node.corner_style,
+            node.width, node.height, node.radii, node.smoothing, weights, &s.align, &s.join, 0., node_corner_styles(node),
         );
         let guard = Rect::new(-16_000_000, -16_000_000, 32_000_000, 32_000_000);
         let tolerance = if compatible { 0.0001220703125 } else { 0.015625 };
@@ -913,5 +1188,76 @@ mod tests {
     fn all_zero_weights_emit_empty_path() {
         let p = band_path(100., 80., [8.; 4], 0., [0., 0., 0., 0.], "inside", "miter", 0.);
         assert!(p.commands.is_empty());
+    }
+
+    #[test]
+    fn concave_and_per_corner_styles_stroke_without_inversion_or_missing_corners() {
+        let weights = [16., 12., 16., 12.];
+        // 1. InsideSquare outside (r=25): outer notch corner at (25 - 12, 25 - 16) = (13, 9),
+        //    inner notch corner at (25, 25) -> point (18, 18) lies inside the outside notch stroke.
+        let p_sq_out = styled_band_path(
+            120., 120., [25.; 4], 0., weights, "outside", "miter", 0.,
+            [Some(CornerStyle::InsideSquare); 4],
+        );
+        let cs_sq_out = p_sq_out.flatten(Transform::default(), 0.05).unwrap();
+        assert_eq!(winding(Point::new(18., 18.), &cs_sq_out), 1, "outside inside-square notch must have ink");
+        assert_eq!(winding(Point::new(5., 5.), &cs_sq_out), 0, "outside notch cutout must stay empty");
+        assert_eq!(winding(Point::new(60., 60.), &cs_sq_out), 0, "interior must stay empty");
+
+        // 2. InsideSquare inside (r=30): inner notch corner at (30 + 12, 30 + 16) = (42, 46),
+        //    outer boundary at (30, 30) -> (35, 38) lies inside the inside notch stroke.
+        let p_sq_in = styled_band_path(
+            120., 120., [30.; 4], 0., weights, "inside", "miter", 0.,
+            [Some(CornerStyle::InsideSquare); 4],
+        );
+        let cs_sq_in = p_sq_in.flatten(Transform::default(), 0.05).unwrap();
+        assert_eq!(winding(Point::new(35., 38.), &cs_sq_in), 1, "inside inside-square notch must have ink");
+        assert_eq!(winding(Point::new(15., 15.), &cs_sq_in), 0, "inside notch cutout must stay empty");
+
+        // 3. InsideArc outside & inside (r=30): base arc at distance 30 from (0,0).
+        //    Along diagonal (1,1)/sqrt(2): base point is ~(21.2, 21.2).
+        //    Outside band reaches closer to (0,0) (~11.3, 11.3..21.2, 21.2); inside band reaches further (~21.2..31.1).
+        let p_arc_out = styled_band_path(
+            120., 120., [30.; 4], 0., weights, "outside", "round", 0.,
+            [Some(CornerStyle::InsideArc); 4],
+        );
+        let cs_arc_out = p_arc_out.flatten(Transform::default(), 0.05).unwrap();
+        assert_eq!(winding(Point::new(16., 16.), &cs_arc_out), 1, "outside inside-arc notch must have ink");
+        assert_eq!(winding(Point::new(4., 4.), &cs_arc_out), 0, "outside inside-arc cutout must stay empty");
+
+        let p_arc_in = styled_band_path(
+            120., 120., [30.; 4], 0., weights, "inside", "round", 0.,
+            [Some(CornerStyle::InsideArc); 4],
+        );
+        let cs_arc_in = p_arc_in.flatten(Transform::default(), 0.05).unwrap();
+        assert_eq!(winding(Point::new(26., 26.), &cs_arc_in), 1, "inside inside-arc notch must have ink");
+        assert_eq!(winding(Point::new(10., 10.), &cs_arc_in), 0, "inside inside-arc cutout must stay empty");
+
+        // 4. Per-corner corner_styles via expand_node_stroke: TL InsideSquare, TR Angled, BR InsideArc, BL Round.
+        let node: Node = serde_json::from_value(serde_json::json!({
+            "id": "mixed",
+            "kind": "rectangle",
+            "width": 120.,
+            "height": 120.,
+            "radii": [30., 30., 30., 30.],
+            "cornerStyles": ["inside-square", "angled", "inside-arc", null],
+            "strokes": [{
+                "paint": {"kind": "solid", "color": "#ff0000"},
+                "width": 10.,
+                "sideWeights": [16., 12., 16., 12.],
+                "align": "inside",
+                "join": "miter"
+            }]
+        }))
+        .unwrap();
+        let cs = expand_node_stroke(&node, &node.strokes[0], 0.05, 0.)
+            .unwrap()
+            .unwrap();
+        // TL cutout (9,9) must NOT have ghost rounded arc stroke; TL inner notch (35,38) MUST have ink.
+        assert_eq!(winding(Point::new(9., 9.), &cs), 0, "TL inside-square cutout must not get ghost arc");
+        assert_eq!(winding(Point::new(35., 38.), &cs), 1, "TL inside-square notch must have ink");
+        // BR inside-arc inner notch ~(120-26, 120-26) = (94, 94) must have ink; (112, 112) cutout must be empty.
+        assert_eq!(winding(Point::new(94., 94.), &cs), 1, "BR inside-arc notch must have ink");
+        assert_eq!(winding(Point::new(112., 112.), &cs), 0, "BR inside-arc cutout must be empty");
     }
 }

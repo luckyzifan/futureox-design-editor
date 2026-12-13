@@ -416,13 +416,46 @@ export function unsupportedMaskBlend(doc: DesignDocument, n: DesignNode) {
   return siblings[offset - 1] !== mask.id || !!next && !next.mask && next.maskChain !== 'break'
 }
 
-function stopChannels(value: string, encodedP3: boolean) {
-  if (/^#[0-9a-f]{6}$/i.test(value)) {
-    const channels = [1,3,5].map(i => Math.fround(parseInt(value.slice(i,i+2),16) / 255))
-    return [encodedP3 ? 'display-p3' : 'srgb',...channels].join(' ')
+function parseStopColor(value: string, encodedP3: boolean): { channels: string; alpha: number } {
+  const trimmed = value.trim()
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+    const channels = [1, 3, 5].map(i => Math.fround(parseInt(trimmed.slice(i, i + 2), 16) / 255))
+    return { channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '), alpha: 1 }
   }
-  const [space,...channels] = value.slice(6,-1).split('/')[0].trim().split(/\s+/)
-  return [space,...channels.map(c => Math.fround(Number(c)))].join(' ')
+  if (/^#[0-9a-f]{8}$/i.test(trimmed)) {
+    const channels = [1, 3, 5].map(i => Math.fround(parseInt(trimmed.slice(i, i + 2), 16) / 255))
+    return {
+      channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '),
+      alpha: parseInt(trimmed.slice(7, 9), 16) / 255,
+    }
+  }
+  if (/^#[0-9a-f]{3,4}$/i.test(trimmed)) {
+    const expand = (index: number) => parseInt(trimmed[index] + trimmed[index], 16) / 255
+    const channels = [1, 2, 3].map(i => Math.fround(expand(i)))
+    return {
+      channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '),
+      alpha: trimmed.length === 5 ? expand(4) : 1,
+    }
+  }
+  const rgbMatch = /^rgba?\(\s*([^)]+)\)$/i.exec(trimmed)
+  if (rgbMatch) {
+    const [rgbPart, slashAlpha] = rgbMatch[1].split('/')
+    const parts = rgbPart.trim().split(/[\s,]+/).filter(Boolean)
+    const channels = parts.slice(0, 3).map(c => Math.fround(Number(c) / 255))
+    const rawAlpha = slashAlpha !== undefined ? slashAlpha.trim() : parts[3]
+    const alpha = rawAlpha === undefined ? 1 : Number(rawAlpha)
+    return {
+      channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '),
+      alpha: Number.isFinite(alpha) ? alpha : 1,
+    }
+  }
+  const [rgbPart, slashAlpha] = trimmed.slice(6, -1).split('/')
+  const [space, ...channels] = rgbPart.trim().split(/\s+/)
+  const alpha = slashAlpha === undefined ? 1 : Number(slashAlpha.trim())
+  return {
+    channels: [space, ...channels.map(c => Math.fround(Number(c)))].join(' '),
+    alpha: Number.isFinite(alpha) ? alpha : 1,
+  }
 }
 
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
@@ -433,7 +466,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const encodedP3 = doc.colorManagement?.compositingSpace === 'display-p3'
-  let opacityGroup = false, dependentBlend = false, transparentRamp = false, gradientStroke = false
+  let opacityGroup = false, dependentBlend = false, transparentRamp = false, premultipliedTransparentRamp = false, gradientStroke = false
   let rectangularBorder = false, maskOrFade = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
@@ -470,11 +503,21 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       if (n.width <= 0 || n.height <= 0) transparentRamp = true
       // Sketch's three explicit interpolation modes use independent alpha.
       if (p.colorInterpolation) continue
-      // Straight and premultiplied interpolation agree if either color
-      // or alpha is constant. This includes single-color alpha masks.
-      const alpha = new Set(p.stops.map(s => Number(/\/([^)]*)\)$/.exec(s.color)?.[1] ?? 1)))
-      if (alpha.size > 1 && new Set(p.stops.map(s => stopChannels(s.color, encodedP3))).size > 1)
-        transparentRamp = true
+      // Premultiplied interpolation agrees with PDF straight RGB + /SMask when
+      // either color or alpha is constant on a segment, or when one stop has
+      // zero alpha (so the premultiplied ratio keeps the non-zero stop color).
+      const parsed = p.stops
+        .map(s => ({ offset: s.offset, ...parseStopColor(s.color, encodedP3) }))
+        .sort((a, b) => a.offset - b.offset)
+      for (let s = 0; s + 1 < parsed.length; s++) {
+        const lo = parsed[s], hi = parsed[s + 1]
+        if (lo.offset === hi.offset) continue
+        if (lo.alpha > 0 && hi.alpha > 0 && Math.abs(lo.alpha - hi.alpha) > 1e-5 && lo.channels !== hi.channels) {
+          premultipliedTransparentRamp = true
+          transparentRamp = true
+          break
+        }
+      }
     }
     if (unsupportedMaskBlend(doc,n) || paints.some(p => p.visible && p.kind === 'mesh')) dependentBlend = true
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
@@ -505,7 +548,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     }
   }
   if (((opacityGroup || encodedP3) && gradientStroke) || (rectangularBorder && maskOrFade)) issues.add('渐变描边')
-  if ((opacityGroup || encodedP3) && transparentRamp) issues.add('透明渐变')
+  if (premultipliedTransparentRamp || ((opacityGroup || encodedP3) && transparentRamp)) issues.add('透明渐变')
   if (opacityGroup && dependentBlend) issues.add('蒙版混合效果')
   if (opacityGroup && doc.colorManagement && !encodedP3) issues.add('线性光广色域/HDR 合成')
   return [...issues]
