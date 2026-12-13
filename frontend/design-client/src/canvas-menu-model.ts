@@ -72,6 +72,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'sketch-detach-all-contents': sketchDetach,
     'copy-as-png': !!nodes.length,
     'copy-as-svg': !!nodes.length,
+    'copy-as-css': mode === 'figma' && !!nodes.length,
     'copy-properties': nodes.length === 1,
     'sketch-copy-css': mode === 'sketch' && !!nodes.length,
     'split-vector': splitVectorPaths(splitNode) !== null,

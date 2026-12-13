@@ -61,27 +61,49 @@ export function useModalOwnership(container: RefObject<HTMLElement | null>, focu
     }
     focusable().focus({ preventScroll: true })
     let retaining = false
+    let blurTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelPendingBlur = () => {
+      if (blurTimer !== null) {
+        clearTimeout(blurTimer)
+        blurTimer = null
+      }
+    }
+    const ownsNode = (node: EventTarget | null) =>
+      node instanceof Node && (
+        root.contains(node) ||
+        // Inline color dialogs are owned popovers rendered at body level.
+        (node instanceof Element && !!node.closest('.property-color-popover'))
+      )
     const retain = (event: FocusEvent) => {
-      if (retaining || !(event.target instanceof Node) || root.contains(event.target)) return
-      // Inline color dialogs are owned popovers rendered at body level.
-      if (event.target instanceof Element && event.target.closest('.property-color-popover')) return
+      if (retaining || !(event.target instanceof Node)) return
+      cancelPendingBlur()
+      if (ownsNode(event.target)) return
       home()
     }
-    // Disabling the focused control moves focus to BODY without a focusin
-    // target, so Escape would stop reaching the dialog. Re-home focus after
-    // the browser has applied the disabled state.
+    // Disabling or removing the focused control moves focus to BODY without a
+    // focusin target, so Escape would stop reaching the dialog. In Chromium/Blink
+    // focusout fires before document.activeElement updates and microtasks flush
+    // while activeElement is transiently BODY, so ignore transitions whose
+    // relatedTarget stays inside the modal and defer genuine blur recovery to a
+    // macrotask after Blink commits the next activeElement.
     const retainAfterBlur = (event: FocusEvent) => {
       if (retaining || !(event.target instanceof Node) || !root.contains(event.target)) return
-      queueMicrotask(() => {
+      if (ownsNode(event.relatedTarget)) {
+        cancelPendingBlur()
+        return
+      }
+      cancelPendingBlur()
+      blurTimer = setTimeout(() => {
+        blurTimer = null
         const active = document.activeElement
-        if (!root.isConnected || (active && active !== document.body && (root.contains(active) ||
-            active instanceof Element && active.closest('.property-color-popover')))) return
+        if (!root.isConnected || (active && active !== document.body && ownsNode(active))) return
         home()
-      })
+      }, 0)
     }
     document.addEventListener('focusin', retain)
     document.addEventListener('focusout', retainAfterBlur)
     return () => {
+      cancelPendingBlur()
       document.removeEventListener('focusin', retain)
       document.removeEventListener('focusout', retainAfterBlur)
       for (const { element, inert } of saved) {

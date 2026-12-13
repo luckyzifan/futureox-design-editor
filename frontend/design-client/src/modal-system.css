@@ -1085,6 +1085,14 @@ fieldset.dialog-card > legend + * {
   padding: 0;
 }
 
+:is(.modal-backdrop, .feature-backdrop) .check-row {
+  color: var(--workspace-muted, #5d6673);
+}
+
+.export-artboard-grid .check-row {
+  color: var(--workspace-text, #1c212b);
+}
+
 .export-artboard-grid ul {
   list-style: none;
   margin: 8px 0 0;

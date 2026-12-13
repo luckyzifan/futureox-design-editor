@@ -154,7 +154,7 @@ test('disabling the focused control keeps focus inside the modal and Escape work
   control.disabled = true
   control.dispatchEvent(new Event('focusout', { bubbles: true }))
   control.blur()
-  await act(async () => { await Promise.resolve() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   expect(document.activeElement).not.toBe(document.body)
   expect(dialog.contains(document.activeElement)).toBe(true)
   press(document.activeElement!, 'Escape')

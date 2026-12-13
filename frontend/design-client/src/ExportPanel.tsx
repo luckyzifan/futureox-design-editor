@@ -29,6 +29,7 @@ import {
   MOTION_PREVIEW_HEIGHT,
   MOTION_PREVIEW_WIDTH,
   MOTION_VIDEO_FPS_OPTIONS,
+  resolveMotionFpsForClip,
   useVideoEncodeAvailable,
 } from './motion-video'
 import { mixMotionAudio } from './motion-audio'
@@ -82,6 +83,26 @@ export function exportRequestKey(input: {
     svg: input.format === 'svg'
       ? [input.svgScale, input.svgPrecision, input.svgCompression, input.svgTextMode, input.svgEmbedFonts]
       : '',
+  })
+}
+
+/** Invalidation key for MP4/WebM motion exports, decoupled from still-image
+ * format selection so video downloads stay intact until the document, page,
+ * selected clip, or frame rate changes. */
+export function motionExportRequestKey(input: {
+  documentId: string
+  page: string
+  version: number
+  clipId: string
+  fps: number
+}): string {
+  return JSON.stringify({
+    mode: 'motion',
+    documentId: input.documentId,
+    page: input.page,
+    version: input.version,
+    clipId: input.clipId,
+    fps: input.fps,
   })
 }
 
@@ -153,8 +174,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const pageClip = pageClips.find(clip => clip.id === selectedClipId) || pageClips[0]
   const pageClipExportMs = pageClip ? motionClipExportDurationMs(pageClip) : 1000
   const [motionFps, setMotionFps] = useState(() => defaultMotionFps(pageClipExportMs))
+  const fpsChosenByUser = useRef(false)
   useEffect(() => {
-    setMotionFps(defaultMotionFps(pageClipExportMs))
+    setMotionFps(current => resolveMotionFpsForClip(current, pageClipExportMs, fpsChosenByUser.current))
   }, [pageClip?.id, pageClipExportMs])
   const close = useRef(onClose)
   close.current = onClose
@@ -194,14 +216,21 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     svgTextMode: textMode,
     svgEmbedFonts: embedFonts,
   })
+  const motionKey = motionExportRequestKey({
+    documentId: s.doc.id,
+    page: s.page,
+    version: s.version,
+    clipId: pageClip?.id ?? '',
+    fps: motionFps,
+  })
   useEffect(() => {
-    if (!assets.length || producedKey.current === requestKey) return
-    // Target, scale, range, color and document edits all invalidate old
-    // downloads. A link must describe the settings currently on screen.
+    if (!assets.length || producedKey.current === requestKey || producedKey.current === motionKey) return
+    // Target, scale, range, color, motion settings and document edits all
+    // invalidate old downloads. A link must describe the settings currently on screen.
     release()
     setAssets([])
     setStatus('')
-  }, [assets.length, release, requestKey])
+  }, [assets.length, motionKey, release, requestKey])
   // The vector option is gated on what the true-vector writer can preserve
   // for the currently chosen target; blocked targets fall back to bitmap PDF.
   const vectorIssues = useMemo(() => {
@@ -518,7 +547,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     }
     } finally { trace.finish() }
   }
-  async function exportPageMotion(format: 'mp4' | 'webm') {
+  async function exportPageMotion(videoFormat: 'mp4' | 'webm') {
     const bridge = desktopBridge()?.videoEncode
     const clipsOnPage = (editor.state.doc.animations || []).filter(item => item.pageId === editor.state.page)
     const clip = clipsOnPage.find(item => item.id === (pageClip?.id ?? selectedClipId)) || clipsOnPage[0]
@@ -535,7 +564,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     setAssets([])
     const client = new KernelClient()
     try {
-      const doc = editor.state.doc
+      const { doc, version } = editor.state
       const bounds = unionBounds(scene(doc, clip.pageId).map(entry => entry.bounds))
       const size = { width: MOTION_PREVIEW_WIDTH, height: MOTION_PREVIEW_HEIGHT }
       const view = fitBounds(bounds, size, { padding: 24, maxZoom: 2 })
@@ -557,34 +586,19 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (controller.signal.aborted || request.current !== controller) return
       const audio = await mixMotionAudio(clip, plan.durationMs)
       if (controller.signal.aborted || request.current !== controller) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: plan.fps, frames, ...(audio ? { audio } : {}) })
+      const encoded = await encodeDesktopFrames(bridge, { format: videoFormat, fps: plan.fps, frames, ...(audio ? { audio } : {}) })
       if (controller.signal.aborted || request.current !== controller) return
       const url = URL.createObjectURL(new Blob([encoded.bytes], { type: encoded.mime }))
       urls.current.push(url)
-      producedKey.current = exportRequestKey({
-        kind,
-        selection: editor.state.selection,
-        page: editor.state.page,
-        documentId: editor.state.doc.id,
-        version: editor.state.version,
-        format,
-        scales,
-        padding,
-        region,
-        gamut,
-        jpegQuality,
-        figmaTarget,
-        pngDepth,
-        exportArtboards: separateArtboardsActive,
-        chosenArtboards: separateArtboardsActive ? checkedArtboards : [],
-        svgScale,
-        svgPrecision: precision,
-        svgCompression: compression,
-        svgTextMode: textMode,
-        svgEmbedFonts: embedFonts,
+      producedKey.current = motionExportRequestKey({
+        documentId: doc.id,
+        page: clip.pageId,
+        version,
+        clipId: clip.id,
+        fps: plan.fps,
       })
       setAssets([{
-        name: motionFileName(clip.name, format),
+        name: motionFileName(clip.name, videoFormat),
         url,
         width: size.width,
         height: size.height,
@@ -592,7 +606,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         pdf: false,
         pdfVector: false,
       }])
-      setStatus(tx(`已生成 ${format.toUpperCase()} 动效预览。`, `Generated a ${format.toUpperCase()} motion preview.`))
+      setStatus(tx(`已生成 ${videoFormat.toUpperCase()} 动效预览。`, `Generated a ${videoFormat.toUpperCase()} motion preview.`))
     } catch (error) {
       if (!controller.signal.aborted && request.current === controller) {
         setStatus(error instanceof Error ? error.message : String(error))
@@ -950,7 +964,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <select
                   aria-label={tx('视频帧率', 'Video frame rate')}
                   value={motionFps}
-                  onChange={e => setMotionFps(Number(e.target.value))}
+                  onChange={e => {
+                    fpsChosenByUser.current = true
+                    setMotionFps(Number(e.target.value))
+                  }}
                 >
                   {MOTION_VIDEO_FPS_OPTIONS.map(fps => (
                     <option key={fps} value={fps}>{fps} fps</option>

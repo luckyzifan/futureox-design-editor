@@ -113,22 +113,45 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
   }, [returnFocus])
   // A disabled focused control drops focus to BODY. Re-home only that case;
-  // a deliberate canvas click focuses the canvas and must keep ownership.
+  // a deliberate canvas click or in-panel focus move must keep ownership.
+  // Defer blur recovery past Blink's focusout microtask checkpoint so moving
+  // between controls inside the panel never yanks focus back to Close.
   useEffect(() => {
     if (!open) return
     const root = backdrop.current
     if (!root) return
+    let blurTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelPendingBlur = () => {
+      if (blurTimer !== null) {
+        clearTimeout(blurTimer)
+        blurTimer = null
+      }
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Node && root.contains(event.target)) cancelPendingBlur()
+    }
     const retainAfterBlur = (event: FocusEvent) => {
       if (!(event.target instanceof Node) || !root.contains(event.target)) return
-      queueMicrotask(() => {
+      if (event.relatedTarget instanceof Node) {
+        cancelPendingBlur()
+        return
+      }
+      cancelPendingBlur()
+      blurTimer = setTimeout(() => {
+        blurTimer = null
         if (!root.isConnected) return
         const active = document.activeElement
         if (active && active !== document.body && root.contains(active)) return
-        if (document.activeElement === document.body) closeButton.current?.focus({ preventScroll: true })
-      })
+        if (active === document.body) closeButton.current?.focus({ preventScroll: true })
+      }, 0)
     }
+    document.addEventListener('focusin', onFocusIn)
     document.addEventListener('focusout', retainAfterBlur)
-    return () => document.removeEventListener('focusout', retainAfterBlur)
+    return () => {
+      cancelPendingBlur()
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusout', retainAfterBlur)
+    }
   }, [open])
   const archive = useRef<HTMLInputElement>(null)
   const launchSeen = useRef<number | null>(null)

@@ -89,7 +89,7 @@ export function buildApplicationMenuTemplate({
     },
     { label: 'Edit', submenu: [
       ...(platform !== 'darwin' ? [
-        { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
+        { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), registerAccelerator: false, click: () => sendCommand('settings') },
         { type: 'separator' },
       ] : []),
       { id: 'editor-undo', label: editHistory.undoLabel
@@ -110,7 +110,7 @@ export function buildApplicationMenuTemplate({
       ] : []),
       { id: 'editor-copy-as-svg', label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
       ...(figmaMenu ? [
-        { id: 'copy-as-css', label: 'Copy as CSS', click: () => sendCommand('copy-as-css') },
+        { id: 'editor-copy-as-css', label: 'Copy as CSS', click: () => sendCommand('copy-as-css') },
       ] : []),
       { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
       ...(!sketchMenu ? [
@@ -165,8 +165,8 @@ export function buildApplicationMenuTemplate({
       label: 'Object',
       submenu: [
         { label: 'Frame Selection', accelerator: 'CmdOrCtrl+Alt+G', registerAccelerator: false, click: () => sendCommand('frame-selection') },
-        { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
-        { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
+        { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: () => sendCommand('group') },
+        { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', registerAccelerator: false, click: () => sendCommand('ungroup') },
         { type: 'separator' },
         { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
         { id: 'editor-detach-instance', label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
@@ -191,8 +191,8 @@ export function buildApplicationMenuTemplate({
     }, ...buildFigmaSecondaryMenus(sendCommand, platform)] : [{
       label: 'Object',
       submenu: [
-        { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
-        { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
+        { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: () => sendCommand('group') },
+        { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', registerAccelerator: false, click: () => sendCommand('ungroup') },
       ],
     }]),
     ...buildTrailingMenus({

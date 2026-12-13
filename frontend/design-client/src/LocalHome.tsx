@@ -27,7 +27,42 @@ export function HomeCanvasGate({home,children}:{home:boolean;children:ReactNode}
 
 const RECENT_LIMIT = 48
 const PREVIEW_LIMIT = 12
+const MENU_VIEWPORT_PAD = 8
 const SECTIONS: HomeSection[] = ['recent','drafts','starred','projects','templates','libraries','trash']
+
+/** Clamp a floating menu box inside all four viewport edges, flipping above
+ * an anchor when requested and capping height when the menu is taller than the viewport. */
+export function clampFloatingMenuPosition(input: {
+  anchorX: number
+  anchorY: number
+  menuWidth: number
+  menuHeight: number
+  viewportWidth: number
+  viewportHeight: number
+  pad?: number
+  flipAboveY?: number
+}): { left: number; top: number; maxHeight?: number } {
+  const pad = input.pad ?? MENU_VIEWPORT_PAD
+  const { anchorX, anchorY, menuWidth, menuHeight, viewportWidth, viewportHeight, flipAboveY } = input
+  if (viewportWidth <= 0 || viewportHeight <= 0 || (menuWidth <= 0 && menuHeight <= 0)) {
+    return { left: anchorX, top: anchorY }
+  }
+  const availableHeight = Math.max(120, viewportHeight - pad * 2)
+  const needsScroll = menuHeight > availableHeight
+  const effectiveHeight = Math.min(menuHeight, availableHeight)
+  const maxLeft = Math.max(pad, viewportWidth - pad - menuWidth)
+  const left = Math.max(pad, Math.min(anchorX, maxLeft))
+  let top = anchorY
+  if (top + effectiveHeight > viewportHeight - pad) {
+    if (flipAboveY !== undefined && flipAboveY - effectiveHeight >= pad) {
+      top = flipAboveY - effectiveHeight
+    } else {
+      top = Math.max(pad, viewportHeight - pad - effectiveHeight)
+    }
+  }
+  top = Math.max(pad, top)
+  return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
+}
 
 export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onResume,onContinue,onNew,onNewSpecification,onOpenFile,onCreateTemplate,onSettings,onServerWorkspace}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
@@ -80,7 +115,40 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return()=>{background.forEach(({element,inert})=>inert===null?element.removeAttribute('inert'):element.setAttribute('inert',inert));if(previous instanceof HTMLElement&&previous.isConnected&&!previous.closest('[inert]'))previous.focus({preventScroll:true})}
  },[])
  useLayoutEffect(()=>{
-  if(menu)entryMenu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+  if(!menu)return
+  const el=entryMenu.current
+  if(el){
+   const rect=el.getBoundingClientRect()
+   const vw=typeof window==='undefined'?0:window.innerWidth
+   const vh=typeof window==='undefined'?0:window.innerHeight
+   if(menu.anchor==='cursor'){
+    if(rect.width>0||rect.height>0){
+     const clamped=clampFloatingMenuPosition({
+      anchorX:menu.x,anchorY:menu.y,menuWidth:rect.width,menuHeight:rect.height,
+      viewportWidth:vw,viewportHeight:vh,pad:MENU_VIEWPORT_PAD,
+     })
+     el.style.left=`${clamped.left}px`
+     el.style.top=`${clamped.top}px`
+     if(clamped.maxHeight!==undefined){el.style.maxHeight=`${clamped.maxHeight}px`;el.style.overflowY='auto'}
+    }
+   }else if(rect.width>0&&rect.height>0&&(rect.right>vw-MENU_VIEWPORT_PAD||rect.bottom>vh-MENU_VIEWPORT_PAD||rect.left<MENU_VIEWPORT_PAD||rect.top<MENU_VIEWPORT_PAD)){
+    const triggerRect=entryMenuTrigger.current?.getBoundingClientRect()
+    const clamped=clampFloatingMenuPosition({
+     anchorX:triggerRect?triggerRect.right-rect.width:rect.left,
+     anchorY:triggerRect?triggerRect.bottom+4:rect.top,
+     menuWidth:rect.width,menuHeight:rect.height,
+     viewportWidth:vw,viewportHeight:vh,pad:MENU_VIEWPORT_PAD,
+     flipAboveY:triggerRect?triggerRect.top-4:undefined,
+    })
+    el.style.position='fixed'
+    el.style.left=`${clamped.left}px`
+    el.style.top=`${clamped.top}px`
+    el.style.right='auto'
+    el.style.bottom='auto'
+    if(clamped.maxHeight!==undefined){el.style.maxHeight=`${clamped.maxHeight}px`;el.style.overflowY='auto'}
+   }
+   el.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})
+  }
  },[menu])
  const commitOrganization=(next:HomeOrganization)=>{
   setOrganization(next)
@@ -123,10 +191,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const newest=[...entries].filter(entry=>!entry.deleted).sort((a,b)=>b.updatedAt-a.updatedAt)[0]
   if(onContinue)void run(()=>onContinue(newest?.id));else onResume()
  }
- async function operate(work:()=>Promise<boolean>){
+ async function operate(work:()=>Promise<boolean|'handled'>){
   if(operation.current||busy||!ready)return
   operation.current=true;setWorking(true);setError('');setNotice('')
-  try{const ok=await work();if(alive.current&&!ok)setNotice('操作已取消或未完成，当前设计已保留。')}
+  try{const ok=await work();if(alive.current&&ok===false)setNotice('操作已取消或未完成，当前设计已保留。')}
   catch(e){if(alive.current)setError(e instanceof Error?e.message:'打开失败，当前设计已保留')}
   finally{operation.current=false;if(alive.current){setWorking(false);void refresh(true);if(sectionRef.current==='trash')void reloadDeleted()}}
  }
@@ -174,12 +242,24 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   event.preventDefault()
   if(renaming){setRenaming(null);return}
   if(menu){dismissEntryMenu(true);return}
-  if(folderDraft!==null){setFolderDraft(null);return}
+  if(folderDraft!==null){cancelNewFolder();return}
+  if(visibleSelected.length>0){setSelected([]);anchor.current=null;return}
   if(query){setQuery('');search.current?.focus();return}
   continueEditing()
  }
  const pool=section==='trash'&&source.listDeleted?deletedEntries:entries
  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
+ const orderedIds=ordered.map(entry=>entry.id)
+ const orderedIdsKey=orderedIds.join('\0')
+ const visibleSelected=selected.filter(id=>orderedIds.includes(id))
+ useEffect(()=>{
+  const visibleSet=new Set(orderedIds)
+  setSelected(current=>{
+   const next=current.filter(id=>visibleSet.has(id))
+   return next.length===current.length?current:next
+  })
+  if(anchor.current&&!visibleSet.has(anchor.current))anchor.current=null
+ },[orderedIdsKey])
  const newest=[...entries].filter(entry=>!entry.deleted).sort((a,b)=>b.updatedAt-a.updatedAt)[0]
  const continueName=onContinue&&newest?newest.name:currentName
  const continueLabel = locale === 'en' ? `Continue editing · ${continueName}` : `继续编辑 · ${continueName}`
@@ -215,26 +295,65 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return()=>{cancelled=true;clearTimeout(timer);clearInterval(interval)}
  },[previewKey,section])
  function chooseSort(next:HomeSortKey){setSort(next);setDirection(defaultHomeSortDirection(next));setMenu(null)}
- function chooseSection(next:HomeSection){setSection(next);setFolderId(null);setSelected([]);anchor.current=null;setMenu(null);setRenaming(null)}
+ function startNewFolder(){folderCommit.current=false;setFolderDraft('')}
+ function cancelNewFolder(){folderCommit.current=true;setFolderDraft(null)}
+ function submitNewFolder(rawValue:string){
+  if(folderCommit.current)return
+  folderCommit.current=true
+  const next=createHomeFolder(organization,rawValue,crypto.randomUUID())
+  if(rawValue.trim()&&next!==organization)commitOrganization(next)
+  setFolderDraft(null)
+ }
+ function chooseSection(next:HomeSection){
+  setSection(next);setFolderId(null);setQuery('');setFolderDraft(null);folderCommit.current=false
+  setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null)
+ }
+ function openFolder(id:string|null){
+  setFolderId(id);setQuery('');setFolderDraft(null);folderCommit.current=false
+  setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null)
+ }
  function toggleSelected(id:string,shiftKey:boolean){
-  const next=nextHomeSelection(selected,ordered.map(entry=>entry.id),id,shiftKey,anchor.current)
+  shift.current=false
+  const next=nextHomeSelection(visibleSelected,orderedIds,id,shiftKey,anchor.current)
   anchor.current=next.anchor
   setSelected(next.selected)
  }
  const fileSections: HomeSection[] = ['recent','drafts','starred','trash']
  const showFiles=fileSections.includes(section)||(section==='projects'&&!!folderId)
+ const showSearch=showFiles||section==='templates'||section==='libraries'
  const activeFolder=organization.folders.find(folder=>folder.id===folderId)
- async function trashIds(ids:string[],restore:boolean){
+ const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())||text[templateLabel(template.id)].toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+ const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+ async function trashIds(ids:string[],restore:boolean):Promise<boolean|'handled'>{
   const op=restore?latest.current.ops?.restore:latest.current.ops?.trash
-  if(!op)return false
-  for(const id of ids){
-   if(!restore&&latest.current.currentId===id)return false
-   const entry=[...entries,...deletedEntries].find(item=>item.id===id)
-   if(!entry)return false
-   if(!await op(id,entry.revision))return false
+  const targets=ids.filter(id=>orderedIds.includes(id))
+  if(!op||!targets.length)return false
+  // Atomic pre-validation (AGENTS.md Rule 3): fail closed BEFORE mutating any
+  // document if the selection contains the currently open design or a stale ID.
+  if(!restore&&targets.some(id=>latest.current.currentId===id)){
+   setNotice(text.trashCurrentDesignHint)
+   return 'handled'
   }
-  setSelected([])
-  return true
+  const allEntries=[...entries,...deletedEntries]
+  const resolved:HomeEntry[]=[]
+  for(const id of targets){
+   const entry=allEntries.find(item=>item.id===id&&Boolean(item.deleted)===restore)
+   if(!entry)return false
+   resolved.push(entry)
+  }
+  const completed=new Set<string>()
+  try{
+   for(const entry of resolved){
+    if(!await op(entry.id,entry.revision))return false
+    completed.add(entry.id)
+   }
+   setSelected([])
+   return true
+  }finally{
+   if(completed.size>0&&completed.size<resolved.length){
+    setSelected(current=>current.filter(id=>!completed.has(id)))
+   }
+  }
  }
  return <section ref={root} className="local-home" aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown}>
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
@@ -256,20 +375,20 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       onClick={() => void run(onNewSpecification)}><FileText size={17}/>{specificationText[locale].create}</button>}
     <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}><FolderOpen size={17}/>{text.openDesignFile}</button>
    </div>
-   {section==='templates'&&<div className="local-home-templates" aria-label={text.homeTemplates}>{homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())||text[templateLabel(template.id)].toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>)}</div>}
-   {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>{libraries.length?libraries.filter(library=>library.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(library=><div className="local-home-folder" key={library.id}><Library size={16}/><strong>{library.name}</strong></div>):<p className="local-home-empty">{text.homeLibrariesEmpty}</p>}</div>}
-   {section==='projects'&&!folderId&&<div className="local-home-folders" aria-label={text.homeProjects}>
-    <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} onClick={()=>setFolderDraft('')}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.repeat){e.preventDefault();folderCommit.current=true;const next=createHomeFolder(organization,e.currentTarget.value,crypto.randomUUID());if(next!==organization)commitOrganization(next);setFolderDraft(null)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();folderCommit.current=true;setFolderDraft(null)}}} onBlur={e=>{if(folderCommit.current){folderCommit.current=false;return}const next=createHomeFolder(organization,e.currentTarget.value,crypto.randomUUID());if(e.currentTarget.value.trim()&&next!==organization)commitOrganization(next);setFolderDraft(null)}}/>}</div>
-    {organization.folders.map(folder=><div className="local-home-folder" key={folder.id}><button type="button" onClick={()=>setFolderId(folder.id)}><Folder size={16}/>{folder.name}</button><button type="button" aria-label={`${text.homeDeleteFolder} · ${folder.name}`} onClick={()=>commitOrganization(deleteHomeFolder(organization,folder.id))}>{text.homeDeleteFolder}</button></div>)}
-    {!organization.folders.length&&<p className="local-home-empty">{text.homeEmptyProjects}</p>}
-   </div>}
    {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status">{shown(notice)}</p>}
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
-   {showFiles&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label><button type="button" disabled={loading||disabled} onClick={()=>void refresh()}>{text.refresh}</button><select aria-label={text.homeFormatFilter} value={format} onChange={e=>setFormat(e.target.value==='fd'||e.target.value==='fig'||e.target.value==='sketch'?e.target.value:'all')}><option value="all">{text.homeFormatAll}</option><option value="fd">.fd</option><option value="fig">.fig</option><option value="sketch">.sketch</option></select><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></div>}
-   {showFiles&&selected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${selected.length} selected`:`已选 ${selected.length}`}</span>{section==='trash'?<button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(selected,true))}>{text.homeBatchRestore}</button>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(selected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<select aria-label={text.homeMoveToFolder} defaultValue="" disabled={disabled} onChange={e=>{const value=e.target.value;e.currentTarget.value='';if(!value)return;commitOrganization(moveHomeEntries(organization,selected,value==='drafts'?null:value));setSelected([])}}><option value="">{text.homeMoveToFolder}</option><option value="drafts">{text.homeRemoveFromFolder}</option>{organization.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}</div>}
-   {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>setFolderId(null)}>{text.homeAllFolders}</button><span>{activeFolder.name}</span></p>}
+   {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void refresh()}>{text.refresh}</button><select aria-label={text.homeFormatFilter} value={format} onChange={e=>setFormat(e.target.value==='fd'||e.target.value==='fig'||e.target.value==='sketch'?e.target.value:'all')}><option value="all">{text.homeFormatAll}</option><option value="fd">.fd</option><option value="fig">.fig</option><option value="sketch">.sketch</option></select><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
+   {section==='templates'&&<div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
+   {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>{!libraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id}><Library size={16}/><strong>{library.name}</strong></div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
+   {section==='projects'&&!folderId&&<div className="local-home-folders" aria-label={text.homeProjects}>
+    <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} onClick={startNewFolder}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>submitNewFolder(e.currentTarget.value)}/>}</div>
+    {organization.folders.map(folder=><div className="local-home-folder" key={folder.id}><button type="button" onClick={()=>openFolder(folder.id)}><Folder size={16}/>{folder.name}</button><button type="button" aria-label={`${text.homeDeleteFolder} · ${folder.name}`} onClick={()=>commitOrganization(deleteHomeFolder(organization,folder.id))}>{text.homeDeleteFolder}</button></div>)}
+    {!organization.folders.length&&<p className="local-home-empty">{text.homeEmptyProjects}</p>}
+   </div>}
+   {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<select aria-label={text.homeMoveToFolder} defaultValue="" disabled={disabled} onChange={e=>{const value=e.target.value;e.currentTarget.value='';if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}}><option value="">{text.homeMoveToFolder}</option><option value="drafts">{text.homeRemoveFromFolder}</option>{organization.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}</div>}
+   {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>openFolder(null)}>{text.homeAllFolders}</button><span>{activeFolder.name}</span></p>}
    {showFiles&&listReady&&(loading&&!entries.length&&section!=='trash'?(ready&&<p className="activity-line" role="status">{shown("正在读取本机设计…")}<span className="activity-track" aria-hidden="true"><i/></span></p>):<div className={`local-home-files ${layout}`} aria-label={text.recentDesignList}>{ordered.map(entry=>{
-    const when = new Date(entry.updatedAt).toLocaleString()
+    const when = new Date(entry.updatedAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')
     const meta = locale === 'en' ? `Version ${entry.revision} · Updated ${when}` : `版本 ${entry.revision} · 更新于 ${when}`
     const editing = renaming?.id === entry.id ? renaming : null
     const current = source.currentId === entry.id
@@ -288,12 +407,16 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      </span></>
     const ops=latest.current.ops
     const starred=organization.starred.includes(entry.id)
-    return <div className="local-home-entry" key={entry.id} data-selected={selected.includes(entry.id)||undefined} onContextMenu={e=>{
+    return <div className="local-home-entry" key={entry.id} data-selected={visibleSelected.includes(entry.id)||undefined} onContextMenu={e=>{
       if(disabled)return
       e.preventDefault()
       openEntryMenu(entry.id,'cursor',e.clientX,e.clientY,e.currentTarget.querySelector<HTMLButtonElement>('.local-home-entry-menu'))
     }}>
-    <input className="local-home-select" type="checkbox" aria-label={`${text.homeSelectEntry} ${entry.name}`} checked={selected.includes(entry.id)} onMouseDown={e=>{shift.current=e.shiftKey}} onChange={()=>toggleSelected(entry.id,shift.current)}/>
+    <input className="local-home-select" type="checkbox" aria-label={`${text.homeSelectEntry} ${entry.name}`} checked={visibleSelected.includes(entry.id)}
+      onMouseDown={e=>{shift.current=e.shiftKey}}
+      onKeyDown={e=>{if(e.key===' '||e.key==='Enter')shift.current=e.shiftKey}}
+      onBlur={()=>{shift.current=false}}
+      onChange={()=>{const range=shift.current;shift.current=false;toggleSelected(entry.id,range)}}/>
     {editing ? <div className="local-home-file">{card}</div> :
       <button type="button" className="local-home-file" aria-current={current||undefined} disabled={disabled||entry.deleted} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey){e.preventDefault();toggleSelected(entry.id,e.shiftKey);return}if(!entry.deleted)void run(()=>latest.current.open(entry.id))}}>{card}</button>}
     {!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menu?.id===entry.id}
@@ -311,9 +434,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {!entry.deleted&&organization.membership[entry.id]&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],null))}}>{text.homeRemoveFromFolder}</button>}
      {ops?.exportFile&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.exportFile!(entry.id,entry.revision))}}>{text.homeExportEntry}</button>}
      {ops?.reveal&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.reveal!(entry.id);if(ok)setNotice(revealDone);return ok})}}>{revealLabel}</button>}
-     {entry.deleted&&ops?.restore&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.restore!(entry.id,entry.revision))}}>{text.homeRestoreEntry}</button>}
+     {entry.deleted&&ops?.restore&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.restore!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.homeRestoreEntry}</button>}
      {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.trashCurrentDesignHint:undefined} aria-description={current?text.trashCurrentDesignHint:undefined}
-      onClick={()=>{if(current)return;setMenu(null);void operate(()=>ops.trash!(entry.id,entry.revision))}}>{text.trashDesignEntry}</button>}
+      onClick={()=>{if(current)return;setMenu(null);void operate(async()=>{const ok=await ops.trash!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.trashDesignEntry}</button>}
     </div>}
    </div>})}{!ordered.length&&!partial&&ready&&<p className="local-home-empty">{query?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>}</div>)}
   </div>
