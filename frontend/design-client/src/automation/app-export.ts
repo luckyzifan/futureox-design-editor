@@ -29,6 +29,23 @@ function semanticMarkup(html: string, specs: Map<string, Semantic>) {
   })
 }
 
+/** Remove a host's authored children with div-depth tracking. A non-greedy
+ * regex would stop at the first nested </div> and leave orphan closers behind
+ * when component resolution materializes internal wrappers. */
+function clearHostChildren(html: string, hostId: string) {
+  const open = new RegExp(`<div id="${hostId}"[^>]*>`).exec(html)
+  if (!open) return html
+  const start = open.index + open[0].length
+  const token = /<div\b[^>]*>|<\/div>/g
+  token.lastIndex = start
+  let depth = 1
+  for (let match = token.exec(html); match; match = token.exec(html)) {
+    depth += match[0] === '</div>' ? -1 : 1
+    if (depth === 0) return html.slice(0, start) + html.slice(match.index)
+  }
+  return html
+}
+
 /** Read-only, deterministic app compiler. The closed declarative contract adds
  * explicit local behavior while leaving code.export's static CSP untouched. */
 export function exportRunnableApp(document: DesignDocument, input: AppExportOptions) {
@@ -96,7 +113,7 @@ export function exportRunnableApp(document: DesignDocument, input: AppExportOpti
   const sections = routeParts.map((part, index) => {
     const route = app.routes[index], rootId = id(route.nodeId)
     let content = part.html
-    for (const host of clearHosts) content = content.replace(new RegExp(`(<div id="${host}"[^>]*>)[\\s\\S]*?<\\/div>`, 'g'), '$1</div>')
+    for (const host of clearHosts) content = clearHostChildren(content, host)
     content = semanticMarkup(content, semantic)
     // Merge the collection class into the original class rather than duplicate it.
     content = content.replace(/class="([^"]*)"([^>]*?) class="app-collection"/g, 'class="$1 app-collection"$2')

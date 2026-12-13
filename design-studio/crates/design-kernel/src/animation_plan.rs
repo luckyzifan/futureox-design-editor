@@ -259,7 +259,7 @@ impl PlanTree {
                             && old.text_style == new.text_style
                             && old.text_runs == new.text_runs));
                 if compatible {
-                    crate::animation::interpolate(&a, &b, t, 0, doc.color_management)
+                    crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
                         .apply(output.nodes.get_mut(id).unwrap());
                     for child in &plan.children {
                         sample(child, doc, output, t, id);

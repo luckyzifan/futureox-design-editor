@@ -27,8 +27,8 @@ const LFH_SIG = 0x04034b50
 export function pluginRelativeParts(value, typeSource = false, sketchScript = false) {
   if (typeof value !== 'string' || value.length < 1 || value.length > 180) throw new Error('Invalid plugin file')
   if (value.includes('\\') || value.includes('\0') || path.isAbsolute(value)) throw new Error('Invalid plugin file')
-  const parts = value.split('/')
-  if (parts.some(part => part === '' || part === '.' || part === '..')) throw new Error('Invalid plugin file')
+  const parts = value.split('/').filter(part => part !== '.')
+  if (!parts.length || parts.some(part => part === '' || part === '..')) throw new Error('Invalid plugin file')
   const fileName = parts.at(-1)
   const dot = fileName.lastIndexOf('.')
   if (dot <= 0) throw new Error('Invalid plugin file')
@@ -130,7 +130,7 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
   const id = typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
     ? String(value.id) : requiredText(value.id, 128)
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) throw new Error('Invalid plugin manifest')
-  requiredText(value.api, 32)
+  if (value.api !== '1.0.0') throw new Error('Invalid plugin manifest')
   const main = pluginRelativeParts(value.main, true).join('/')
   const uiFiles = namedUiFiles(value.ui)
   const ui = uiFiles ? uiFiles.main : value.ui === undefined ? undefined : uiPath(value.ui)
@@ -797,7 +797,7 @@ export function createPluginDirectoryHost() {
     async read(id, paths) {
       const entry = grants.get(id)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
-      if (!Array.isArray(paths) || paths.length < 1 || paths.length > 2) throw new Error('Invalid plugin read')
+      if (!Array.isArray(paths) || paths.length < 1 || paths.length > NAMED_UI_LIMIT + 1) throw new Error('Invalid plugin read')
       const files = {}
       const readRoot = entry.sketchPrefix ? path.join(entry.root, entry.sketchPrefix) : entry.root
       for (const relative of paths) {

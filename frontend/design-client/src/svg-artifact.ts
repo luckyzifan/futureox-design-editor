@@ -19,7 +19,9 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
   let doc = kernelLayout(document)
   const entries = scene(doc,pageId).filter(e => target.kind !== 'selection' || target.nodeIds.some(id=>id === e.id || e.ancestors.includes(id)))
   const used = new Set(entries.filter(e=>doc.nodes[e.id].kind === 'text').flatMap(e => { const n=doc.nodes[e.id]; return [n.textStyle?.fontId || 'default', ...(n.textStyle?.fallbacks || []), ...(n.textRuns || []).map(r=>r.fontId || n.textStyle?.fontId || 'default')] }))
-  if (entries.some(e=>doc.nodes[e.id].kind === 'text')) used.add('default')
+  // The bundled default is the CJK fallback face. Latin-only documents using a
+  // local font never render it, so embedding 17.8 MiB here only wasted budget.
+  if (entries.some(e=>doc.nodes[e.id].kind === 'text' && /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(doc.nodes[e.id].text))) used.add('default')
   let embeddedFonts: DesignDocument['fonts']
   let decodedFontBytes = 0
   if (options.fontMode === 'embed') {

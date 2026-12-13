@@ -258,8 +258,9 @@ fn encode_plan_with_audio(request: &EncodePngSequence<'_>, audio: Option<&Path>)
             "0".into(),
             "-crf".into(),
             "34".into(),
+            // WebM carries alpha; yuva420p keeps transparent motion frames.
             "-pix_fmt".into(),
-            "yuv420p".into(),
+            "yuva420p".into(),
         ]),
     }
     if audio.is_some() {

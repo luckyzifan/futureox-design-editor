@@ -63,10 +63,12 @@ function pluginRelativeFile(value: unknown): string {
   const path = text(value, 'path', 180)
   if (path.includes('\\') || path.startsWith('/') || path.includes(':'))
     throw new PluginApiError('invalid_manifest', 'Plugin files must be relative paths inside the plugin folder')
-  const parts = path.split('/')
-  if (parts.some(part => !part || part === '.' || part === '..'))
+  // Figma manifests normally write `./dist/code.js`; `.` segments are inert and
+  // are normalized away instead of rejected.
+  const parts = path.split('/').filter(part => part !== '.')
+  if (!parts.length || parts.some(part => !part || part === '..'))
     throw new PluginApiError('invalid_manifest', 'Plugin files cannot climb out of the plugin folder')
-  return path
+  return parts.join('/')
 }
 export function pluginRelativePath(value: unknown, extension: string): string {
   const path = pluginRelativeFile(value)

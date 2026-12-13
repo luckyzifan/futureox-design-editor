@@ -144,3 +144,24 @@ test('instance width override preserves hug height, other instances, master and 
     e.redo(); expect(e.state.doc).toEqual(after)
   } finally { e.dispose() }
 })
+
+test('a 45° layer flipped through a diagonal selection axis keeps its size instead of collapsing', () => {
+  const n = node('rectangle', 0, 0, 100, 60)
+  const c = Math.SQRT1_2
+  n.transform = [c, c, -c, c, 10, 20]
+  // Reflection across the 45° diagonal: the authored-frame projection is zero.
+  const patch = resizedNode(n, multiply(n.transform, [0, 1, 1, 0, 0, 0]))
+  expect(patch.width).toBeCloseTo(100, 6)
+  expect(patch.height).toBeCloseTo(60, 6)
+  expect(patch.transform![0] * patch.transform![3] - patch.transform![1] * patch.transform![2]).toBeLessThan(0)
+})
+
+test('pulling a text handle through the opposite edge moves the origin without a mirror', () => {
+  const n = node('text', 100, 100, 100, 20)
+  const patch = resizedNode(n, multiply(n.transform, [-1, 0, 0, 1, 0, 0]), ['width'])
+  const t = patch.transform!
+  expect(t[0] * t[3] - t[1] * t[2]).toBeGreaterThan(0)
+  expect(patch.width).toBeCloseTo(100, 6)
+  expect(t[4]).toBeCloseTo(0, 6)
+  expect(t[5]).toBeCloseTo(100, 6)
+})

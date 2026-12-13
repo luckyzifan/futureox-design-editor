@@ -336,6 +336,9 @@ export type PrototypeState = {
   historyTransitions?: {style?: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing}[]
   overlays: string[]
   values: Record<string, string | number | boolean>
+  /** Collection mode active when each `values` entry was written. Without it,
+   * switching modes re-applied an old value to the new mode. */
+  valueModes?: Record<string, string>
   modeValues?: Record<string, Record<string, string | number | boolean>>
   /** Runtime collection mode overrides set by `SET_VARIABLE_MODE` (`set-variable`). */
   activeModes?: Record<string, string>
@@ -1135,7 +1138,22 @@ export function prototypeEvent(
     const ownerKeyForHold = resolveNodeInstanceOwnerKey(initialLiveDoc, id)
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
-      const read = (id: string) => variableValue(prototypeDocument(doc, next).designSystem!, id)
+      const read = (id: string) => {
+        // Runtime assignments are the authoritative value for expressions: an
+        // unscoped SET_VARIABLE is a session override even after a later mode
+        // switch (Figma counters keep incrementing across modes).
+        const direct = next.values[id]
+        if (direct !== undefined) return direct
+        const modes = next.modeValues?.[id]
+        if (modes) {
+          const system = prototypeDocument(doc, next).designSystem
+          const variable = system?.variables[id]
+          const mode = variable && (next.activeModes?.[variable.collection] ?? system!.activeModes[variable.collection] ??
+            system!.collections[variable.collection].defaultMode)
+          if (mode && modes[mode] !== undefined) return modes[mode]
+        }
+        return variableValue(prototypeDocument(doc, next).designSystem!, id)
+      }
       if (authored.kind === 'if') {
         if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) {
           applyPrototypeMediaCommand(doc, next, id, authored)
@@ -1439,7 +1457,17 @@ export function prototypeEvent(
             if (!doc.designSystem!.collections[v.collection].modes.includes(mode)) throw new Error('原型变量模式不存在')
             const modes = (next.modeValues ??= {})
             ;(modes[target] ??= {})[mode] = a.value
-          } else next.values[target] = a.value
+          } else {
+            // Remember the mode that was active for this write. A later mode
+            // switch must show that mode's own value, not re-apply this one.
+            const activeMode = next.activeModes?.[v.collection] ?? doc.designSystem?.activeModes[v.collection] ??
+              doc.designSystem!.collections[v.collection].defaultMode
+            const previousMode = next.valueModes?.[target]
+            if (previousMode && previousMode !== activeMode && next.values[target] !== undefined)
+              ((next.modeValues ??= {})[target] ??= {})[previousMode] = next.values[target]
+            ;(next.valueModes ??= {})[target] = activeMode
+            next.values[target] = a.value
+          }
           break
         }
       }
@@ -1502,16 +1530,20 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   if (hasVarOverrides && designSystem) {
     designSystem = structuredClone(designSystem)
     if (state.activeModes) Object.assign(designSystem.activeModes, state.activeModes)
-    for (const [id, value] of Object.entries(state.values)) {
-      const v = designSystem.variables[id]
-      if (!v) throw new Error('原型变量不存在')
-      const c = designSystem.collections[v.collection]
-      v.values[designSystem.activeModes[v.collection] || c.defaultMode] = value
-    }
+    // Mode-specific writes first; a later unscoped write targets only the mode
+    // it was recorded in and therefore wins for that mode without freezing.
     for (const [id, modes] of Object.entries(state.modeValues || {})) {
       const variable = designSystem.variables[id]
       if (!variable) throw new Error('原型变量不存在')
       Object.assign(variable.values, modes)
+    }
+    for (const [id, value] of Object.entries(state.values)) {
+      const v = designSystem.variables[id]
+      if (!v) throw new Error('原型变量不存在')
+      const c = designSystem.collections[v.collection]
+      const mode = state.valueModes?.[id] ?? designSystem.activeModes[v.collection] ?? c.defaultMode
+      if (!c.modes.includes(mode)) throw new Error('原型变量模式不存在')
+      v.values[mode] = value
     }
   }
   if (instanceEntries.length) {

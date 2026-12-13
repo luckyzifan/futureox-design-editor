@@ -1087,7 +1087,25 @@ export function PrototypePlayer({
     const nextIndex = currentFrameIndex < 0 ? 0 : Math.max(0, Math.min(steppableFrames.length - 1, currentFrameIndex + delta))
     const target = steppableFrames[nextIndex]
     if (!target || target.id === current) return false
-    restartFrom(target.id)
+    // Arrow-key screen stepping is navigation, not a restart: variables,
+    // modes and component states must survive the screen change.
+    const base = stateRef.current
+    const fresh = initialPrototype(snapshot.current, target.id, startPage, sketch)
+    setNestedOffsets({})
+    setVideoAsset(null)
+    setState({
+      ...fresh,
+      values: base.values,
+      ...(base.valueModes ? { valueModes: base.valueModes } : {}),
+      ...(base.modeValues ? { modeValues: base.modeValues } : {}),
+      ...(base.activeModes ? { activeModes: base.activeModes } : {}),
+      ...(base.instanceStates ? { instanceStates: base.instanceStates } : {}),
+      ...(base.layerVisibility ? { layerVisibility: base.layerVisibility } : {}),
+      ...(base.mediaRuntime ? { mediaRuntime: base.mediaRuntime } : {}),
+      history: [...base.history, base.current].slice(-256),
+      navigation: { serial: (base.navigation?.serial ?? 0) + 1, preserveScroll: true },
+    })
+    setError('')
     return true
   }
   const toggleFullscreen = () => {
@@ -1781,10 +1799,12 @@ export function PrototypePlayer({
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined)
             const authoredOverlayBackdrop = !sketch ? readAuthoredOverlayBackdropConfig(doc, doc.nodes[id]) : null
-            const closeOutside = sketch ? overlay?.interaction === 1 : (position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : !!authoredOverlayBackdrop?.closeOnOutsideClick)
+            // Absence of an authored backdrop keeps Figma's default (click
+            // outside closes); a deleted default binding must not disable it.
+            const closeOutside = sketch ? overlay?.interaction === 1 : (position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : (authoredOverlayBackdrop?.closeOnOutsideClick ?? true))
             const anchored = placed.find(p => p.layer.index === index)
             const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
-              ? frame.width * zoom - box.width * zoom - padding : (frame.width - box.width) * zoom / 2
+              ? width - box.width * zoom - padding : (width - box.width * zoom) / 2
             const top = anchored ? anchored.y * zoom : origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
               ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
             return (
@@ -1877,7 +1897,7 @@ export function PrototypePlayer({
         data-present-mode={presentMode ? 'true' : undefined}
         data-presentation={presentMode ? 'true' : undefined}
         data-presented-frame={presentMode ? current : undefined}
-        data-hotspot-hints={presentMode ? 'true' : undefined}
+        data-hotspot-hints={presentMode && showHotspotHints ? 'true' : undefined}
         data-inline-preview={inline ? 'true' : undefined}
         data-responsive={inline && responsive ? 'true' : undefined}
         data-follow-prototype={inline && followPrototype ? 'true' : undefined}

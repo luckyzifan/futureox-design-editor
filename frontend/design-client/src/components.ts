@@ -137,6 +137,23 @@ export function setOverride(
     i.overrides[key] = { ...i.overrides[key], ...cloneValue(values) }
   })
 }
+
+/** Binding a variable on an instance must remove the literal override for the
+ * same path; otherwise the explicit value keeps winning over the new binding. */
+export function clearBindingOverride(d: DesignDocument, id: string, path: string) {
+  const node = d.nodes[id]
+  const owner = node?.instanceOrigin?.owner ?? (node?.instance && !node.instanceOrigin ? id : undefined)
+  const key = node?.instanceOrigin?.key ?? '$root'
+  const instance = owner ? d.nodes[owner]?.instance : undefined
+  const fields = instance?.overrides?.[key]
+  if (!owner || !instance || !fields || !Object.hasOwn(fields, path)) return
+  const next = { ...fields }
+  delete next[path]
+  editInstance(d, owner, (i) => {
+    if (Object.keys(next).length) i.overrides[key] = next
+    else delete i.overrides[key]
+  })
+}
 export function stampKeys(d: DesignDocument, root: string) {
   const walk = (id: string, first = false) => {
     const n = d.nodes[id]
@@ -445,9 +462,16 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   const def = definitionOwner(d, allParents(d).get(id) || '')
   const prefix = def ? (root.componentKey || id) + '/' : ''
   for (const n of Object.values(d.nodes)) {
-    if (n.instanceOrigin?.owner === id) {
-      n.componentKey = prefix + n.instanceOrigin.key
-      delete n.instanceOrigin
+    if (n.instanceOrigin?.owner !== id) continue
+    n.componentKey = prefix + n.instanceOrigin.key
+    delete n.instanceOrigin
+    // A nested component instance stays a live, independently editable instance.
+    // Deleting `instance` here destroyed every nested button/icon; only children
+    // materialized from the outer definition become plain layers.
+    if (!n.instance) continue
+    if (!d.nodes[n.instance.componentId]?.component) {
+      // The nested definition was generated inside the outer instance and has no
+      // surviving master; keep the layers rather than a dangling instance.
       delete n.instance
     }
   }
@@ -511,6 +535,9 @@ export function detachMissing(before: DesignDocument, d: DesignDocument) {
       const keys = templateMap(d, n.id)
       let component: typeof n.component | undefined
       for (const [id, p] of Object.entries(n.component.properties)) {
+        // A kept-but-unbound FIG property has no layer target by design; an
+        // unrelated edit must not silently delete it.
+        if (p.unbound) continue
         const target = d.nodes[keys.get(p.targetKey) || '']
         if (
           !target ||
@@ -772,11 +799,22 @@ export function resetInstance(d: DesignDocument, id: string) {
   // A reset returns every assigned slot to its declared fallback. Assigned
   // content is preserved on the page rather than silently deleted.
   if (d.nodes[id]?.instance?.slotContents) releaseInstanceSlots(d, id)
+  // Nested instances carry their own propertyValues/overrides outside the
+  // owner's override table; reset must clear them or the old text re-appears.
+  const resetNested = (keepPrefix?: string) => {
+    for (const child of Object.values(d.nodes)) {
+      if (!child.instance || child.instanceOrigin?.owner !== owner) continue
+      const key = child.instanceOrigin.key
+      if (keepPrefix !== undefined && key !== keepPrefix && !key.startsWith(keepPrefix + '/')) continue
+      d.nodes[child.id] = { ...child, instance: { ...child.instance, propertyValues: {}, overrides: {} } }
+    }
+  }
   if (id === owner) {
     editInstance(d, owner, (i) => {
       i.overrides = {}
       i.propertyValues = {}
     })
+    resetNested()
     delete d.nodes[owner].variableModes
   } else {
     const prefix = n.instanceOrigin!.key
@@ -789,6 +827,7 @@ export function resetInstance(d: DesignDocument, id: string) {
             p.alsoTargets?.some(target => target === prefix || target.startsWith(prefix + '/')))
           delete i.propertyValues[key]
     })
+    resetNested(prefix)
   }
 }
 
@@ -867,7 +906,21 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     if (!Object.keys(remaining.overrides[key]).length) delete remaining.overrides[key]
   }
   if (!patches.size && !swaps.size) return false
-  for (const [targetId, patch] of patches) d.nodes[targetId] = { ...d.nodes[targetId], ...patch }
+  for (const [targetId, patch] of patches) {
+    // A shorter text value invalidates the old run ranges; the kernel rejects
+    // the whole document when a run extends past the new string.
+    if (typeof patch.text === 'string') {
+      const length = patch.text.length
+      const runs = (d.nodes[targetId].textRuns ?? [])
+        .filter(run => run.start < length)
+        .map(run => ({ ...run, end: Math.min(run.end, length) }))
+        .filter(run => run.end > run.start)
+      if (runs.length) patch.textRuns = runs
+      else if ('textRuns' in patch) delete patch.textRuns
+      else patch.textRuns = undefined
+    }
+    d.nodes[targetId] = { ...d.nodes[targetId], ...patch }
+  }
   for (const [targetId, replacement] of swaps) {
     if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
   }

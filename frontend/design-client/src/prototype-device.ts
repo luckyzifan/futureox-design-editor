@@ -34,8 +34,11 @@ export type PresentationBackdropId = typeof PRESENTATION_BACKDROPS[number]['id']
 
 export function resolveDeviceFrame(presetId: DeviceFramePresetId, frameWidth: number, frameHeight: number): DeviceFramePreset {
   if (presetId !== 'auto') return DEVICE_FRAME_PRESETS.find(preset => preset.id === presetId) ?? DEVICE_FRAME_PRESETS[0]
-  if (frameWidth <= 480 && frameHeight >= 560) return DEVICE_FRAME_PRESETS.find(preset => preset.id === 'iphone-16-pro')!
-  if (frameWidth <= 1024 && frameHeight >= 700) return DEVICE_FRAME_PRESETS.find(preset => preset.id === 'ipad-pro-11')!
+  // Auto device frames are orientation-independent: a landscape 852×393 phone
+  // and a landscape 1194×834 iPad must match their portrait presets.
+  const short = Math.min(frameWidth, frameHeight), long = Math.max(frameWidth, frameHeight)
+  if (short <= 480 && long >= 560) return DEVICE_FRAME_PRESETS.find(preset => preset.id === 'iphone-16-pro')!
+  if (short <= 1024 && long >= 700 && long <= 1300) return DEVICE_FRAME_PRESETS.find(preset => preset.id === 'ipad-pro-11')!
   if (frameWidth >= 1100) return DEVICE_FRAME_PRESETS.find(preset => preset.id === 'macbook-pro-14')!
   return DEVICE_FRAME_PRESETS[0]
 }

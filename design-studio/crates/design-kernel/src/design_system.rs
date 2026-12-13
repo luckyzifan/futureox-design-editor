@@ -764,6 +764,12 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
         }
     }
+    // A cycle may close only when two non-default modes are active together,
+    // which the per-variable sweep below never samples. Reject any alias cycle
+    // in the graph before a saved document can crash the editor.
+    if alias_cycle(s) {
+        return Err("Variable alias cycle or depth exceeded".into());
+    }
     for style in s.styles.values() {
         if style.sketch_corners.as_ref().is_some_and(|corners| {
             doc.schema_version < 38 || style.kind != "paint" || !corners.valid()
@@ -820,6 +826,38 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     }
     Ok(())
 }
+fn alias_cycle(system: &DesignSystem) -> bool {
+    fn visit<'a>(
+        system: &'a DesignSystem,
+        id: &'a str,
+        colors: &mut BTreeMap<&'a str, u8>,
+        depth: usize,
+    ) -> bool {
+        if depth > 64 {
+            return true;
+        }
+        match colors.get(id) {
+            Some(1) => return true,
+            Some(2) => return false,
+            _ => {}
+        }
+        colors.insert(id, 1);
+        if let Some(variable) = system.variables.get(id) {
+            for value in variable.values.values() {
+                if let Some(alias) = value.get("alias").and_then(Value::as_str) {
+                    if system.variables.contains_key(alias) && visit(system, alias, colors, depth + 1) {
+                        return true;
+                    }
+                }
+            }
+        }
+        colors.insert(id, 2);
+        false
+    }
+    let mut colors = BTreeMap::new();
+    system.variables.keys().any(|id| visit(system, id, &mut colors, 0))
+}
+
 pub(crate) fn validate_modes(
     s: &DesignSystem,
     modes: &BTreeMap<String, String>,
@@ -1028,12 +1066,26 @@ pub(crate) fn resolve_node(
             }
         }
     }
+    // An explicit override blocks a binding only on the same path or an
+    // ancestor of it. Treating the top-level field (`fills`, `layout`) as the
+    // override unit silently froze `fills.0.color` after editing
+    // `fills.0.opacity` on the same instance.
+    let field_overridden = |field: &str| {
+        let mut current = Some(field);
+        while let Some(path) = current {
+            if overridden(path) {
+                return true;
+            }
+            current = path.rfind('.').map(|at| &path[..at]);
+        }
+        false
+    };
     for (field, id) in n
         .bindings
         .iter()
         .filter(|(field, _)| !field.starts_with("strokeWeights."))
     {
-        if !overridden(field.split('.').next().unwrap()) {
+        if !field_overridden(field) {
             let mut resolved = value_in(s, id, modes)?;
             if field == "text" {
                 if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {

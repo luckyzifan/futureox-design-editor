@@ -41,12 +41,20 @@ export function createAutomationSettingsAdapter(editor: Editor, options: {
   const subscriptions = [editor.subscribe(refresh), canvas.subscribe(refresh), onKeyboard(() => { keyboardProfile = readKeyboard(); refresh() })]
   let receiptOwner: string | undefined
   const receipts = new Map<string, { fingerprint: string; result: AutomationSettingsResult }>()
-  const stored = (key: string, value: string) => { try { return storage()?.getItem(key) === value } catch { return false } }
+  const stored = (key: string, value: string, absentAvailable: boolean) => {
+    try {
+      const raw = storage()?.getItem(key)
+      // A key that was never written carries the built-in default, not a failed
+      // write: a fresh launch must not report that preference as session-only.
+      return raw === null ? absentAvailable : raw === value
+    } catch { return false }
+  }
   const get = (): AutomationSettingsResult => {
     if (disposed) return fail('SESSION_CLOSED', 'The settings adapter was disposed')
     keyboardProfile = readKeyboard(); refresh()
-    const persistenceByGroup = { canvas: canvas.getPersistenceSnapshot(), keyboard: (options.keyboard ? stored(SHORTCUT_PROFILE_KEY, snapshot.shortcutProfile) : interfacePreference.getPersistenceSnapshot()) ? 'available' as const : 'session-only' as const,
-      wheel: stored('forma-scroll-wheel-zoom', String(snapshot.scrollWheelZoom)) ? 'available' as const : 'session-only' as const }
+    const persistenceByGroup = { canvas: canvas.getPersistenceSnapshot(),
+      keyboard: (options.keyboard ? stored(SHORTCUT_PROFILE_KEY, snapshot.shortcutProfile, snapshot.shortcutProfile === 'figma-like') : interfacePreference.getPersistenceSnapshot()) ? 'available' as const : 'session-only' as const,
+      wheel: stored('forma-scroll-wheel-zoom', String(snapshot.scrollWheelZoom), !snapshot.scrollWheelZoom) ? 'available' as const : 'session-only' as const }
     return { settingsRevision: revision, values: { ...snapshot }, persistence: Object.values(persistenceByGroup).every(value => value === 'available') ? 'available' : 'session-only', persistenceByGroup, atomicDurability: false }
   }
   return {

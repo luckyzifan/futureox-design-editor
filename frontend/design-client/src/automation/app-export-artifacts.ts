@@ -34,9 +34,13 @@ export function sandboxedAppPreview(result: AppBundle): { srcDoc: string; sandbo
   const css = result.css.replace(/</g, '\\3c ')
   const javascript = result.javascript.replace(/<\/script/gi, '<\\/script')
   const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src '${integrity(javascript)}'; style-src '${integrity(css)}'; img-src data:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">`
+  // Inline classic scripts ignore `defer`; keep the runtime out of <head> so the
+  // document body exists before the interpreter binds its authored elements.
   const srcDoc = result.html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/gi, '')
     .replace('<link rel="stylesheet" href="styles.css">', () => `<style>${css}</style>`)
-    .replace('<script src="app.js" defer></script>', () => `<script>${javascript}</script>`)
+    .replace('<script src="app.js" defer></script>', '')
+    .replace('</body>', () => `<script>${javascript}</script></body>`)
     .replace('<head>', () => `<head>${policy}`)
+  if (!srcDoc.includes('<script>') || srcDoc.lastIndexOf('<script>') < srcDoc.indexOf('<body>')) throw new Error('Sandboxed preview could not be assembled')
   return { srcDoc, sandbox: 'allow-scripts', storage: 'memory-only-in-sandbox' }
 }

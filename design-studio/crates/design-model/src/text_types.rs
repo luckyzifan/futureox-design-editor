@@ -17,6 +17,9 @@ pub struct TextStyle {
     pub font_id: String,
     pub fallbacks: Vec<String>,
     pub weight: f32,
+    /// Layer-level italic for text without per-range overrides.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
     pub line_height: f64,
     /// An explicitly fixed line height remains in pixels when the font size changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +118,7 @@ impl Default for TextStyle {
             font_id: "default".into(),
             fallbacks: vec![],
             weight: 400.,
+            italic: false,
             line_height: 1.35,
             line_height_pixels: None,
             line_box_baseline: String::new(),

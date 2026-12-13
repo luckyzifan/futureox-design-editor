@@ -10,6 +10,7 @@ type ModeToken = {
   value: unknown
   description?: string
   codeSyntax?: VariableCodeSyntax
+  scopes?: string[]
   variableId?: string
 }
 const unsafe = new Set(['__proto__', 'constructor', 'prototype'])
@@ -36,6 +37,7 @@ export function exportVariableModeTokens(doc: DesignDocument, collectionId: stri
     const extensions: Record<string, unknown> = { 'com.figma.variableId': id }
     const syntax = codeSyntaxRecord(variable.codeSyntax)
     if (syntax) extensions['com.figma.codeSyntax'] = syntax
+    if (variable.scopes?.length) extensions['com.figma.scopes'] = [...variable.scopes]
     token.$extensions = extensions
     insertToken(root, tokenParts(variable.name), token)
   }
@@ -118,6 +120,10 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
         variable.codeSyntax = item.token.codeSyntax
       else delete variable.codeSyntax
     }
+    const scopes = (item.token as { scopes?: unknown }).scopes
+    if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
+      variable.scopes = scopes.slice(0, 16) as typeof variable.scopes
+    else if (scopes === undefined) delete variable.scopes
   }
 }
 
@@ -188,6 +194,9 @@ function walkTokens(node: unknown, prefix: string[], out: ModeToken[]) {
       const variableId = safeId(extra['com.figma.variableId'])
       if (variableId) token.variableId = variableId
       if ('com.figma.codeSyntax' in extra) token.codeSyntax = readCodeSyntax(extra['com.figma.codeSyntax'])
+      const scopes = extra['com.figma.scopes']
+      if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
+        token.scopes = scopes.slice(0, 16) as string[]
     }
     out.push(token)
     return
@@ -267,13 +276,26 @@ function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken
   }
   if (token.kind === 'number' && typeof token.value === 'number' && Number.isFinite(token.value) && Math.abs(token.value) <= 1e7) return token.value
   if (token.kind === 'boolean' && typeof token.value === 'boolean') return token.value
-  if (token.kind === 'color' && validColor(token.value, !!managed)) return token.value as string
+  if (token.kind === 'color') {
+    const color = dtcgColor(token.value) ?? token.value
+    if (typeof color === 'string' && validColor(color, !!managed)) return color
+  }
   if (token.kind === 'string' && typeof token.value === 'string' && new TextEncoder().encode(token.value).length <= 100000) return token.value
   throw new Error(`变量「${token.name}」的值无效`)
 }
 
+/** Reverse `tokenParts(name).join('.')`. Blind dot→slash replacement broke
+ * authored names that already contain a decimal point (`spacing/0.5`). */
+function findDotted(system: DesignSystem, collectionId: string, body: string) {
+  const hits = Object.entries(system.variables)
+    .filter(([, variable]) => variable.collection === collectionId && tokenParts(variable.name).join('.') === body)
+    .map(([id]) => id)
+  if (hits.length > 1) throw new Error(`集合内有多个令牌路径为「${body}」的变量`)
+  return hits[0]
+}
+
 function resolveAlias(system: DesignSystem, collectionId: string, body: string, index?: VariableNameIndex) {
-  const direct = findByName(system, collectionId, body, index) || findByName(system, collectionId, body.replaceAll('.', '/'), index)
+  const direct = findByName(system, collectionId, body, index) || findDotted(system, collectionId, body)
   if (direct) return direct
   const dot = body.indexOf('.')
   if (dot <= 0) return
@@ -281,5 +303,29 @@ function resolveAlias(system: DesignSystem, collectionId: string, body: string, 
   const rest = body.slice(dot + 1)
   const collection = Object.entries(system.collections).find(([, value]) => value.name === collectionName)?.[0]
   if (!collection) return
-  return findByName(system, collection, rest, index) || findByName(system, collection, rest.replaceAll('.', '/'), index)
+  return findByName(system, collection, rest, index) || findDotted(system, collection, rest)
+}
+
+/** W3C DTCG 2025.10 and Figma 126 native color values. */
+function dtcgColor(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const record = value as Record<string, unknown>
+  if (typeof record.hex === 'string' && /^#[0-9a-f]{6,8}$/i.test(record.hex)) return record.hex
+  const components = Array.isArray(record.components) ? record.components : undefined
+  if (!components || components.length !== 3) return
+  const channel = (item: unknown): number | undefined => {
+    if (typeof item === 'number' && Number.isFinite(item)) return item
+    if (item && typeof item === 'object' && typeof (item as { value?: unknown }).value === 'number')
+      return (item as { value: number }).value
+    return undefined
+  }
+  const rgb = components.map(channel)
+  if (rgb.some(item => item === undefined)) return
+  const alpha = typeof record.alpha === 'number' && Number.isFinite(record.alpha) ? Math.max(0, Math.min(1, record.alpha)) : 1
+  const space = String(record.colorSpace || 'srgb').toLowerCase()
+  if (space === 'display-p3' || space === 'p3')
+    return `color(display-p3 ${rgb.map(item => Math.round(item! * 1e6) / 1e6).join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
+  if (space !== 'srgb' && space !== 'rgb') return
+  const hex = rgb.map(item => Math.round(Math.max(0, Math.min(1, item!)) * 255).toString(16).padStart(2, '0')).join('')
+  return alpha === 1 ? `#${hex}` : `#${hex}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`
 }

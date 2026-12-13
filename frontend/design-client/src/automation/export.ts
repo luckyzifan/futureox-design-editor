@@ -40,11 +40,14 @@ const px = (value: number) => `${number(value)}px`
 const TRANSPARENT_GRADIENT = 'linear-gradient(transparent,transparent)'
 // True in the engines that fade a single background layer; false in Firefox.
 const CROSS_FADE = 'background-image:-webkit-cross-fade(url(a.png),url(b.png),0%)'
+const NAMED_COLORS = new Set('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen currentcolor transparent'.split(' '))
+// rgb()/hsl() channel values may use exponent notation, e.g. 1e2 or 1e-2.
+const CSS_NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?%?'
 function cssColor(value: string): string | undefined {
   if (/^#[\da-f]{3,4}$/i.test(value) || /^#(?:[\da-f]{6}|[\da-f]{8})$/i.test(value)) return value.toLowerCase()
-  if (/^(?:transparent|black|white|red|green|blue|gray|grey|currentcolor)$/i.test(value)) return value.toLowerCase()
-  if (/^(?:rgb|rgba|hsl|hsla)\([\d.,%+\-\s/]+\)$/i.test(value)) return value
-  if (/^color\((?:srgb|display-p3)\s+[\d.%+\-\s/]+\)$/i.test(value)) return value
+  if (NAMED_COLORS.has(value.toLowerCase())) return value.toLowerCase()
+  if (new RegExp(`^(?:rgb|rgba|hsl|hsla)\\(\\s*${CSS_NUMBER}(?:[\\s,]+${CSS_NUMBER}){2,3}\\s*(?:/\\s*${CSS_NUMBER}\\s*)?\\)$`, 'i').test(value)) return value
+  if (/^color\((?:srgb|display-p3)\s+[\d.eE+\-\s/]+\)$/.test(value)) return value
   return undefined
 }
 function stableJson(value: unknown): string {
@@ -195,7 +198,15 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   }
   const paintOpacityColor = (color: string, opacity: number, percent?: string) => {
     const alpha = Math.max(0, Math.min(1, opacity))
-    return alpha === 1 ? color : `color-mix(in srgb, ${color} ${percent ?? `${number(alpha * 100)}%`}, transparent)`
+    if (alpha === 1) return color
+    // `color-mix(in srgb, …)` clamps wide-gamut paints to sRGB. Compose alpha in
+    // the authored color space instead so Display-P3 keeps its gamut.
+    const p3 = /^color\(\s*display-p3\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/.exec(color)
+    if (p3) {
+      const composed = alpha * (p3[4] === undefined ? 1 : Number(p3[4]))
+      return `color(display-p3 ${p3[1]} ${p3[2]} ${p3[3]} / ${number(Math.round(composed * 1e6) / 1e6)})`
+    }
+    return `color-mix(in srgb, ${color} ${percent ?? `${number(alpha * 100)}%`}, transparent)`
   }
   const scssSession = options.syntax === 'scss' ? createScssColorSession(resolved, cssColor, {
     colorMismatch: () => warn('SCSS_COLOR_MISMATCH', 'A bound fill color did not match its resolved variable, so that declaration stayed a CSS literal.'),
@@ -302,13 +313,18 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   // parents require world composition, so explicitly report this limitation.
   if (new Set(entries.filter(e => rootSet.has(e.node.id)).map(e => e.parentId)).size > 1)
     warn('MULTIPLE_PARENT_SPACES', 'Selected roots have different parent spaces; each root keeps its local transform. Export a common ancestor for a spatially aligned composition.')
-  const effectDeclarations = (effects: Effect[], nodeId: string, emitWarnings: boolean) => {
+  const effectDeclarations = (effects: Effect[], nodeId: string, emitWarnings: boolean, text = false) => {
     const shadows: string[] = [], filters: string[] = [], backdrop: string[] = []
     for (const effect of effects.filter(item => item.visible)) {
       if (effect.kind === 'shadow' || effect.kind === 'inner-shadow') {
         const color = safeColor(effect.color, nodeId)
-        if (color) shadows.push(`${effect.kind === 'inner-shadow' ? 'inset ' : ''}${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} ${px(effect.spread)} color-mix(in srgb, ${color} ${number(effect.opacity * 100)}%, transparent)`)
-        if (emitWarnings) warn('EFFECT_APPROXIMATION', 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
+        if (color) {
+          const lit = `${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} ${px(effect.spread)} color-mix(in srgb, ${color} ${number(effect.opacity * 100)}%, transparent)`
+          // Text shadows are glyph shadows, never box shadows around the text box.
+          if (text) shadows.push(`${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} color-mix(in srgb, ${color} ${number(effect.opacity * 100)}%, transparent)`)
+          else shadows.push(`${effect.kind === 'inner-shadow' ? 'inset ' : ''}${lit}`)
+        }
+        if (emitWarnings) warn('EFFECT_APPROXIMATION', text ? 'CSS text-shadow approximates the glyph shadow; spread and inner shadows are not representable.' : 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
       } else if ((effect.kind === 'blur' || effect.kind === 'gaussian-blur' || effect.kind === 'background-blur') && !effect.gradientBlur) {
         ;(effect.kind === 'background-blur' ? backdrop : filters).push(`blur(${px(effect.radius)})`)
         if (emitWarnings) warn('EFFECT_APPROXIMATION', 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
@@ -326,7 +342,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       } else if (emitWarnings) warn('UNSUPPORTED_EFFECT', `${effect.kind}${effect.gradientBlur ? ' with gradient blur' : ''} is omitted; native material parameters remain in semantic context and canonical export.`, nodeId)
     }
     const decls: string[] = []
-    if (shadows.length) decls.push(`box-shadow:${shadows.join(',')}`)
+    if (shadows.length) decls.push(`${text ? 'text-shadow' : 'box-shadow'}:${shadows.join(',')}`)
     if (filters.length) decls.push(`filter:${filters.join(' ')}`)
     if (backdrop.length) decls.push(`backdrop-filter:${backdrop.join(' ')}`)
     return decls
@@ -363,6 +379,36 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     if (style?.direction && style.direction !== 'auto') parts.push({ css: `direction:${style.direction}`, scss: `direction:${style.direction}` })
     if (style?.writingMode === 'vertical') parts.push({ css: 'writing-mode:vertical-rl', scss: 'writing-mode:vertical-rl' })
+    if (style?.italic) parts.push({ css: 'font-style:italic', scss: 'font-style:italic' })
+    if (style?.verticalAlign && style.verticalAlign !== 'top') {
+      const vertical = { center: 'center', bottom: 'end' }[style.verticalAlign]
+      parts.push({ css: `align-content:${vertical}`, scss: `align-content:${vertical}` })
+    }
+    if (style?.truncation === 'ending') {
+      const lines = style.maxLines ?? 1
+      if (lines > 1) parts.push({ css: `display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${Math.round(lines)};overflow:hidden`, scss: `display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${Math.round(lines)};overflow:hidden` })
+      else parts.push({ css: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap', scss: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' })
+    }
+    if (style?.paragraphIndent) parts.push({ css: `text-indent:${px(style.paragraphIndent)}`, scss: `text-indent:${px(style.paragraphIndent)}` })
+    if (style?.list) parts.push({ css: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}`, scss: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}` })
+    if (style?.features?.length) {
+      const features = style.features.slice(0, 32).map(feature => {
+        const tag = /^[-+]?([A-Za-z0-9]{4})$/.exec(feature)
+        return tag ? `"${tag[1]}" ${feature.startsWith('-') ? 0 : 1}` : undefined
+      }).filter(Boolean)
+      if (features.length) {
+        const value = `font-feature-settings:${features.join(',')}`
+        parts.push({ css: value, scss: value })
+      }
+    }
+    if (style?.variations?.length) {
+      const variations = style.variations.slice(0, 32).filter(axis => /^[A-Za-z0-9]{4}$/.test(axis.tag) && Number.isFinite(axis.value))
+      if (variations.length) {
+        const value = `font-variation-settings:${variations.map(axis => `"${axis.tag}" ${number(axis.value)}`).join(',')}`
+        parts.push({ css: value, scss: value })
+      }
+    }
+    if (style?.paragraphSpacing && node) warn('TEXT_PARAGRAPH_SPACING', 'Paragraph spacing has no CSS text declaration; the exported fragment uses line-height only.', node.id)
     if (style?.textCase && style.textCase !== 'original') {
       const transform = bindNumbers && node ? textTransform(style.textCase, node.id) : textTransformCss(style.textCase)
       parts.push({ css: transform, scss: transform })
@@ -386,6 +432,13 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     declPair(`width:${px(n.width)}`, `width:${lengthToken('width', n.width, 'px')}`)
     declPair(`height:${px(n.height)}`, `height:${lengthToken('height', n.height, 'px')}`)
+    if (n.sizing) {
+      // 1e7 is the no-limit sentinel; only authored bounds become declarations.
+      if (n.sizing.minWidth > 0.01) declPair(`min-width:${px(n.sizing.minWidth)}`, `min-width:${lengthToken('sizing.minWidth', n.sizing.minWidth, 'px')}`)
+      if (n.sizing.minHeight > 0.01) declPair(`min-height:${px(n.sizing.minHeight)}`, `min-height:${lengthToken('sizing.minHeight', n.sizing.minHeight, 'px')}`)
+      if (n.sizing.maxWidth < 1e7) declPair(`max-width:${px(n.sizing.maxWidth)}`, `max-width:${lengthToken('sizing.maxWidth', n.sizing.maxWidth, 'px')}`)
+      if (n.sizing.maxHeight < 1e7) declPair(`max-height:${px(n.sizing.maxHeight)}`, `max-height:${lengthToken('sizing.maxHeight', n.sizing.maxHeight, 'px')}`)
+    }
     declPair(`opacity:${number(n.opacity)}`, `opacity:${lengthToken('opacity', n.opacity, 'none')}`)
     if (!n.visible || n.kind === 'slice') decl('display:none')
     if (scssSession && n.bindings?.visible) scssSession.boolean(n, 'visible')
@@ -398,7 +451,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (n.sizing?.width === 'fill' && parent!.layout!.mode === 'horizontal') decl('flex:1 1 0', 'min-width:0')
       if (n.sizing?.height === 'fill' && parent!.layout!.mode === 'vertical') decl('flex:1 1 0', 'min-height:0')
       if (n.sizing?.alignSelf) decl(`align-self:${align[n.sizing.alignSelf]}`)
-      if (parent!.layout!.mode === 'grid') decl(`grid-column:span ${number(n.sizing?.columnSpan ?? 1)}`, `grid-row:span ${number(n.sizing?.rowSpan ?? 1)}`)
+      if (parent!.layout!.mode === 'grid') decl(
+        `grid-column:${n.sizing?.columnStart ? `${number(n.sizing.columnStart)} / ` : ''}span ${number(n.sizing?.columnSpan ?? 1)}`,
+        `grid-row:${n.sizing?.rowStart ? `${number(n.sizing.rowStart)} / ` : ''}span ${number(n.sizing?.rowSpan ?? 1)}`,
+      )
     }
     // Flex order changes paint order too. Keep the authored order across all
     // direct children, including the absolute children that skip flex layout.
@@ -408,12 +464,20 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     const spatialPose = n.spatial?.pose?.visible ? n.spatial.pose : undefined
     if (spatialPose) {
       const parts = [`matrix(${matrix.map(number).join(',')})`]
-      if (spatialPose.depth) parts.push(`translateZ(${px(spatialPose.depth)})`)
-      if (spatialPose.rotateX) parts.push(`rotateX(${number(spatialPose.rotateX)}deg)`)
-      if (spatialPose.rotateY) parts.push(`rotateY(${number(spatialPose.rotateY)}deg)`)
-      if (spatialPose.rotateZ) parts.push(`rotateZ(${number(spatialPose.rotateZ)}deg)`)
+      const poseParts: string[] = []
+      if (spatialPose.depth) poseParts.push(`translateZ(${px(spatialPose.depth)})`)
+      if (spatialPose.rotateX) poseParts.push(`rotateX(${number(spatialPose.rotateX)}deg)`)
+      if (spatialPose.rotateY) poseParts.push(`rotateY(${number(spatialPose.rotateY)}deg)`)
+      if (spatialPose.rotateZ) poseParts.push(`rotateZ(${number(spatialPose.rotateZ)}deg)`)
+      if (poseParts.length) {
+        // The kernel applies the 2D matrix about the local origin and the 3D
+        // pose about the authored box center. CSS has one transform-origin, so
+        // keep it at 0 0 and translate around the center explicitly.
+        const originX = spatialPose.origin[0] * n.width, originY = spatialPose.origin[1] * n.height
+        parts.push(`translate(${px(originX)},${px(originY)})`, ...poseParts, `translate(${px(-originX)},${px(-originY)})`)
+      }
       decl(`transform:${parts.join(' ')}`)
-      decl(`transform-origin:${number(spatialPose.origin[0] * 100)}% ${number(spatialPose.origin[1] * 100)}%`)
+      decl('transform-origin:0 0')
       if (!spatialPose.backfaceVisible) decl('backface-visibility:hidden')
     } else {
       decl(`transform:matrix(${matrix.map(number).join(',')})`)
@@ -504,15 +568,22 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (color.css) {
         const strokeIndex = n.strokes.indexOf(stroke)
         const widthCss = px(stroke.width)
-        const weights = individualStrokeWeights(n, stroke)
-        if (weights && weights.some(value => value > 0)) {
+        const weights = n.kind === 'text' ? undefined : individualStrokeWeights(n, stroke)
+        if (n.kind === 'text') {
+          // Text ink is stroked along glyph outlines; a box border or outline
+          // would frame the text box instead of the glyphs.
+          const token = color.scss ?? color.css
+          declPair(`-webkit-text-stroke:${widthCss} ${color.css}`, `-webkit-text-stroke:${lengthToken(`strokes.${strokeIndex}.width`, stroke.width, 'px')} ${token}`)
+          if (stroke.align !== 'center') warn('STROKE_ALIGNMENT_TEXT', 'Glyph strokes are centered; outside text stroke alignment is approximated.', n.id)
+        } else if (weights && weights.some(value => value > 0)) {
           // Individual side weights are CSS border widths in top/right/bottom/left order.
           const sideCss = weights.map(px).join(' ')
           const sideScss = weights.map((value, index) => lengthToken(`strokeWeights.${index}`, value, 'px')).join(' ')
           declPair('border-style:solid', 'border-style:solid')
           declPair(`border-color:${color.css}`, `border-color:${color.scss ?? color.css}`)
           declPair(`border-width:${sideCss}`, `border-width:${sideScss}`)
-          border = `border-style:solid;border-color:${color.css};border-width:${sideCss}`
+          // The declarations above already carry the whole-block border; passing
+          // a second shorthand to Copy as CSS duplicated every border property.
           warn('STROKE_SIDES', 'Individual side widths use CSS border widths; joins and alignment remain approximate.', n.id)
         } else {
           border = `border:${widthCss} solid ${color.css}`
@@ -534,11 +605,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       }
     }
     if (strokes.length) warn('STROKE_APPROXIMATION', 'CSS border approximates strokes; alignment, multiple strokes, dashes, joins, markers and width profiles may differ.', n.id)
-    const effectCss = effectDeclarations(n.effects, n.id, true)
+    const effectCss = effectDeclarations(n.effects, n.id, true, n.kind === 'text')
     let effectScss = effectCss
     if (scssSession && n.styleRefs?.effects) {
       const shared = resolved.designSystem?.styles[n.styleRefs.effects]
-      if (shared?.kind === 'effect' && Array.isArray(shared.value)) effectScss = scssSession.effectScss(n.styleRefs.effects, shared.name, effectDeclarations(shared.value as Effect[], n.id, false), effectCss)
+      if (shared?.kind === 'effect' && Array.isArray(shared.value)) effectScss = scssSession.effectScss(n.styleRefs.effects, shared.name, effectDeclarations(shared.value as Effect[], n.id, false, n.kind === 'text'), effectCss)
     }
     for (const css of effectCss) declarations.push(css)
     if (scssSession) for (const piece of effectScss) scssDeclarations.push(piece)
@@ -547,6 +618,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const reverse = reversesFlex(l)
       if (l.wrap && (l.align === 'unsafe-center' || l.align === 'unsafe-end')) decl('align-content:' + align[l.align])
       else if (l.wrap && reverse) decl('align-content:start')
+      else if (l.wrap && l.alignContent === 'space-between') decl('align-content:space-between')
       const mainValue = l.mode === 'vertical' ? l.gap : l.lineGap
       const crossValue = l.mode === 'vertical' ? l.lineGap : l.gap
       const mainPath = l.mode === 'vertical' ? 'layout.gap' : 'layout.lineGap'
