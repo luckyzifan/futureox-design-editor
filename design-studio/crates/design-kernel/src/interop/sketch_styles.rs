@@ -84,6 +84,12 @@ pub(super) fn sketch_artboard_style_background(fill: Option<&Value>) -> Option<V
     fill.get("color").filter(|color| color.is_object()).cloned()
 }
 
+pub(super) fn sketch_first_enabled_artboard_background(style: Option<&Value>) -> Option<Value> {
+    let fills = style?.get("fills")?.as_array()?;
+    let first_enabled = fills.iter().find(|fill| bool_at(fill, "isEnabled"))?;
+    sketch_artboard_style_background(Some(first_enabled))
+}
+
 pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
     let pointer = format!("/userInfo/com.futureox.design-kernel/{SKETCH_FRAME_BACKGROUND_MIRROR}");
     if layer.pointer(&pointer).and_then(Value::as_bool) != Some(true) {
@@ -95,13 +101,7 @@ pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
     else {
         return false;
     };
-    let Some(fill) = layer.pointer("/style/fills/0") else {
-        return false;
-    };
-    bool_at(fill, "isEnabled")
-        && fill.get("image").is_none()
-        && fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) == 0
-        && fill.get("color") == Some(background)
+    sketch_first_enabled_artboard_background(layer.get("style")).as_ref() == Some(background)
 }
 /// Sketch stores side *insets* relative to the border thickness. These
 /// belong to the border, unlike Figma's one set of weights for the layer.

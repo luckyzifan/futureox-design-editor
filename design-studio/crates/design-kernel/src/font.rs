@@ -26,6 +26,7 @@ pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
     TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
 };
+pub(crate) use crate::text_model::validate_node_with_color;
 use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
 
 /// Parse OpenType `fvar` axes and named instances from a TTF/OTF font buffer.
@@ -2024,6 +2025,9 @@ impl Fonts {
             .ok()?;
         face.borrow_face()
             .glyph_hor_advance(futureox_design_text::GlyphId16(glyph.id))
+    }
+    pub(crate) fn glyph_has_variations(glyph: &Glyph) -> bool {
+        !glyph.vars.is_empty()
     }
     /// Returns true when PDF 1.7 Type0/CIDFont text operators cannot reproduce
     /// this glyph exactly (TTC collections, CFF2 outlines, non-default variable

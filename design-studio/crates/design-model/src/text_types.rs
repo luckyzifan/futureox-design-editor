@@ -338,22 +338,11 @@ impl TextStyle {
             || !["auto", "ltr", "rtl"].contains(&self.direction.as_str())
             || !["horizontal", "vertical"].contains(&self.writing_mode.as_str())
             || self.features.len() > 16
-            || self.variations.len() > 16
+            || !valid_run_variations(&self.variations)
             || self
                 .features
                 .iter()
-                .any(|f| f.len() > 32 || f.chars().any(|c| !c.is_ascii_graphic()))
-            || self.variations.iter().any(|v| {
-                v.tag.len() != 4
-                    || v.tag.chars().any(|c| !c.is_ascii_alphanumeric())
-                    || v.tag == "wght"
-                    || !v.value.is_finite()
-                    || v.value.abs() > 10_000.
-            })
-            || self
-                .features
-                .iter()
-                .any(|f| futureox_design_text::Feature::from_str(f).is_err())
+                .any(|f| f.len() > 32 || f.chars().any(|c| !c.is_ascii_graphic()) || futureox_design_text::Feature::from_str(f).is_err())
             || !valid_list(&self.list, self.list_level, false)
             || !["", "standard", "cap-height"].contains(&self.leading_trim.as_str())
         {

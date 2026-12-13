@@ -33,13 +33,24 @@ export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
     }
     roots.forEach(visit)
     roots.forEach((id) => {
-      nodes[id].transform = worldMatrix(source, id)
+      nodes[id].transform = worldMatrix(source, id, parents)
     })
+    let byOriginOwner: Map<string, DesignNode[]> | undefined
     for (const root of roots) {
       const original = nodes[root],
         origin = original.instanceOrigin
       if (!origin) continue
       if (original.instance) {
+        if (!byOriginOwner) {
+          byOriginOwner = new Map()
+          for (const n of Object.values(nodes)) {
+            const owner = n.instanceOrigin?.owner
+            if (!owner) continue
+            const bucket = byOriginOwner.get(owner)
+            if (bucket) bucket.push(n)
+            else byOriginOwner.set(owner, [n])
+          }
+        }
         // A generated nested root includes template/override modes. On lifting
         // it to an authored root retain only its source placement selections;
         // the instance specification and lifted overrides supply the defaults.
@@ -57,7 +68,7 @@ export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
               ...cloneValue(v),
             }
         delete original.instanceOrigin
-        for (const n of Object.values(nodes))
+        for (const n of byOriginOwner.get(origin.owner) || [])
           if (
             n.instanceOrigin?.owner === origin.owner &&
             n.instanceOrigin.key.startsWith(origin.key + '/')

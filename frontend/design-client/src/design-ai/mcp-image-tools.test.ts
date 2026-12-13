@@ -20,12 +20,14 @@ afterEach(() => {
 
 /** Minimal PNG header: jsdom cannot decode images, but IHDR is all the importer reads. */
 function pngHeaderUri(width: number, height: number) {
-  const bytes = new Uint8Array(24)
+  const bytes = new Uint8Array(33)
   bytes.set([137, 80, 78, 71, 13, 10, 26, 10], 0)
   bytes.set([0, 0, 0, 13], 8)
   bytes.set([73, 72, 68, 82], 12)
   new DataView(bytes.buffer).setUint32(16, width)
   new DataView(bytes.buffer).setUint32(20, height)
+  bytes[24] = 8
+  bytes[25] = 6
   return `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`
 }
 

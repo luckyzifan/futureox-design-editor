@@ -189,6 +189,10 @@ name = "layer_blur_threshold"
 path = "tests/layer_blur_threshold.rs"
 
 [[test]]
+name = "historical_bug_properties_and_invariants"
+path = "tests/historical_bug_properties_and_invariants.rs"
+
+[[test]]
 name = "sketch_override_admission"
 path = "tests/sketch_override_admission.rs"
 

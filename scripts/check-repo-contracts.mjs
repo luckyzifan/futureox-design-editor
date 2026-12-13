@@ -12,7 +12,6 @@ const CLIENT_NODE_ALLOWLIST = new Set([
   'frontend/design-client/src/kernel/gpu/renderer-test-plan.mjs',
   'frontend/design-client/src/kernel/gpu/renderer-test-types.mjs',
   'frontend/design-client/src/kernel/gpu/translation-regression-cases.ts',
-  'frontend/design-client/src/kernel/pan-zoom-retained-swap.preload.mjs',
   'frontend/design-client/src/kernel/pointer-up-e2e-bench.measure.ts',
   'frontend/design-client/src/test-setup.ts',
 ])

@@ -67,6 +67,13 @@ pub fn sketch_source_names_by_node(document: &Document) -> BTreeMap<String, Sket
 }
 
 pub fn validate_node(node: &Node) -> Result<(), String> {
+    validate_node_with_color(node, None)
+}
+
+pub(crate) fn validate_node_with_color(
+    node: &Node,
+    color_management: Option<crate::color::ColorSettings>,
+) -> Result<(), String> {
     if let Some(style) = &node.text_style {
         style.validate()?;
     }
@@ -101,9 +108,10 @@ pub fn validate_node(node: &Node) -> Result<(), String> {
             || run
                 .color
                 .as_ref()
-                .is_some_and(|c| crate::color::parse(c, Default::default()).is_err())
+                .is_some_and(|c| crate::color::pixel(color_management, c, 1.).is_err())
             || run.link.as_ref().is_some_and(|s| {
                 s.len() > 4096
+                    || s.bytes().any(|b| b < 0x20 || b == 0x7f)
                     || !(s.starts_with("https://")
                         || s.starts_with("http://")
                         || s.starts_with("mailto:"))

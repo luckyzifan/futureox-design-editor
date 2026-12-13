@@ -942,7 +942,22 @@ fn write_text_operators(
     let fonts = &portable;
     let layout = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
     let all_glyphs = || layout.glyphs.iter().chain(layout.list_marker_glyphs.iter());
-    if all_glyphs().any(|g| g.path_transform.is_some() || fonts.glyph_needs_outline_for_pdf(g)) {
+    let mut outline_memo: std::collections::HashMap<(&str, u32, u64, bool), bool> =
+        std::collections::HashMap::new();
+    if all_glyphs().any(|g| {
+        if g.path_transform.is_some() {
+            return true;
+        }
+        let key = (
+            g.font_id.as_str(),
+            g.weight.to_bits(),
+            g.size.to_bits(),
+            Fonts::glyph_has_variations(g),
+        );
+        *outline_memo
+            .entry(key)
+            .or_insert_with(|| fonts.glyph_needs_outline_for_pdf(g))
+    }) {
         return Ok(false);
     }
     // Glyph ids, per-instance advances, and fallback Unicode slices (for

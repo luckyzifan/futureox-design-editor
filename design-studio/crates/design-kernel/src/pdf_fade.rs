@@ -9,9 +9,9 @@ use std::{collections::BTreeSet, fmt::Write};
 
 fn alpha_function(paint: &Paint) -> Result<String, String> {
     let mut stops = Vec::with_capacity(paint.stops.len() + 2);
-    for stop in &paint.stops {
+    for stop in crate::gradient_color::sorted_stops(&paint.stops) {
         let alpha = crate::color::parse(&stop.color, crate::color::ColorSpace::Srgb)?.2;
-        stops.push((stop.offset, [alpha]));
+        stops.push((stop.offset + 0.0, [alpha]));
     }
     function(stops)
 }

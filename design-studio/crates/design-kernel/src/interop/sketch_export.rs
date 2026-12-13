@@ -4424,9 +4424,7 @@ pub(super) fn export_prepared_layer(
         // After swatches and adaptable colors, style.fills[0] is final.
         // Figma Desktop reads the artboard background fields, not this fill.
         if class == "artboard"
-            && let Some(color) = layer
-                .get("style")
-                .and_then(|style| sketch_artboard_style_background(style.pointer("/fills/0")))
+            && let Some(color) = super::sketch_styles::sketch_first_enabled_artboard_background(layer.get("style"))
         {
             layer.insert("hasBackgroundColor".into(), json!(true));
             layer.insert("backgroundColor".into(), color);

@@ -1,4 +1,4 @@
-import { layerExportTarget, rasterExportBounds } from './export'
+import { layerExportTarget, rasterExportBounds, type ExportSceneCache } from './export'
 import { assetPathSegments, filename, safeAssetRelativePath } from './export-names'
 import { kernelExportPlan } from './kernel/picking'
 import { SKETCH_EPS_REASON, formatLayerExportStem, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
@@ -75,7 +75,7 @@ export function allAssetPath(
   return segments.join('/')
 }
 
-function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, index: number, size: SketchExportSize, hidden: boolean, figmaMode: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
+function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, index: number, size: SketchExportSize, hidden: boolean, figmaMode: boolean, sessionScenes?: ExportSceneCache): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
   if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
@@ -85,7 +85,7 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
     const target = (!rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
       ? layerExportTarget(doc, pageId, node, index)
       : layerPresetTarget(doc, node, setting, figmaMode)
-    const bounds = rasterExportBounds(doc, pageId, target, setting.format)
+    const bounds = rasterExportBounds(doc, pageId, target, setting.format, sessionScenes)
     const scale = sketchExportScale(size, bounds)
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
     const raster = RASTER.has(setting.format) ? kernelExportPlan(bounds, scale) : undefined
@@ -99,7 +99,7 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   }
 }
 
-function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], figmaMode: boolean, selected?: ReadonlySet<string>) {
+function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], figmaMode: boolean, sessionScenes: ExportSceneCache, selected?: ReadonlySet<string>) {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return
   const visit = (id: string, hidden: boolean) => {
@@ -116,7 +116,7 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
         : setting
       const path = allAssetPath(node.name, pathSetting, readSketchExportAffixMode(doc, node, index))
       const classified = nextHidden || safeAssetRelativePath(path)
-        ? classify(doc, pageId, node, setting, index, size, nextHidden, figmaMode)
+        ? classify(doc, pageId, node, setting, index, size, nextHidden, figmaMode, sessionScenes)
         : { executable: false, blockReason: ALL_ASSETS_PATH_REASON, pixelCount: 0 }
       into.push({
         id: `${pageId}:${node.id}:${index}:${setting.id}`,
@@ -173,7 +173,8 @@ export function planAllAssets(doc: DesignDocument, input: {
   const pages = input.scope === 'document' ? doc.pages : doc.pages.filter(page => page.id === input.pageId)
   const selected = input.scope === 'selection' ? new Set(input.nodeIds) : undefined
   const figmaMode = input.figmaMode === true
-  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, figmaMode, selected)
+  const sessionScenes: ExportSceneCache = new WeakMap()
+  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, figmaMode, sessionScenes, selected)
   if (input.scope === 'document') disambiguateDocumentPaths(tasks)
   return { documentId: doc.id, revision: input.revision, scope: input.scope, pageId: input.pageId, tasks }
 }

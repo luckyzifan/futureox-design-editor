@@ -809,8 +809,15 @@ export function siblingIntervalClip(document: DesignDocument, pageId: string, id
     if (hasRoundedClip(anc)) return undefined
     const box = axisAlignedParent(ancEntry.matrix, anc.width, anc.height)
     if (!box) return undefined
-    clip = clip ? intersectBounds(clip, box) : box
-    if (!clip) return undefined
+    if (!clip) {
+      clip = box
+    } else {
+      const x0 = Math.max(clip.x, box.x)
+      const y0 = Math.max(clip.y, box.y)
+      const x1 = Math.min(clip.x + clip.width, box.x + box.width)
+      const y1 = Math.min(clip.y + clip.height, box.y + box.height)
+      clip = { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) }
+    }
   }
   return clip
 }

@@ -859,11 +859,41 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
             }
         }
     }
-    let mut line_cross: Vec<f64> = lines
+    let sketch_lines = l.sketch_wrap_alignment.filter(|_| l.wrap && l.align_content.is_none());
+    let fill_lines: Vec<bool> = lines
         .iter()
         .map(|line| {
             line.iter()
-                .map(|c| metrics(&doc.nodes[c], outset(c))[cross + 2])
+                .any(|child| mode(&doc.nodes[child].sizing_value(), cross) == SizeMode::Fill)
+        })
+        .collect();
+    let wrapped_cross_fill = lines.len() > 1
+        && sketch_lines.is_none()
+        && l.align_content.is_none()
+        && mode(&doc.nodes[id].sizing_value(), cross) != SizeMode::Hug
+        && !relative_axes[cross]
+        && fill_lines.iter().any(|&has_fill| has_fill);
+    let mut line_cross: Vec<f64> = lines
+        .iter()
+        .enumerate()
+        .map(|(row, line)| {
+            let row_fills = wrapped_cross_fill && fill_lines[row];
+            line.iter()
+                .map(|c| {
+                    let node = &doc.nodes[c];
+                    let border = outset(c);
+                    let s = node.sizing_value();
+                    let cross_mode = mode(&s, cross);
+                    let align = s.align_self.unwrap_or(l.align);
+                    if row_fills
+                        && (cross_mode == SizeMode::Fill
+                            || (align == Align::Stretch && cross_mode != SizeMode::Relative))
+                    {
+                        limits(node, cross, border).0
+                    } else {
+                        metrics(node, border)[cross + 2]
+                    }
+                })
                 .fold(0., f64::max)
         })
         .collect();
@@ -917,26 +947,27 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
         doc.nodes[id].height
     };
     let cross_capacity = (cross_extent - pad_start[cross] - pad_end[cross]).max(0.);
-    let sketch_lines = l.sketch_wrap_alignment.filter(|_| l.wrap && l.align_content.is_none());
     if lines.len() == 1 && sketch_lines.is_none() {
         line_cross[0] = cross_capacity;
-    } else if lines.len() > 1
-        && l.align_content.is_none()
-        && mode(&doc.nodes[id].sizing_value(), cross) != SizeMode::Hug
-        && !relative_axes[cross]
-        && cross_capacity > intrinsic_cross
-        && lines.iter().flatten().any(|child| {
-            mode(&doc.nodes[child].sizing_value(), cross) == SizeMode::Fill
-        })
-    {
-        // A fixed-height wrapped stack distributes its remaining cross space
-        // evenly so `height: fill` children can stretch across multiple lines.
-        let extra = (cross_capacity - intrinsic_cross) / lines.len() as f64;
-        for span in &mut line_cross {
-            *span += extra;
+    } else if wrapped_cross_fill && cross_capacity > intrinsic_cross {
+        // A fixed-cross wrapped stack distributes its remaining cross space
+        // evenly across lines carrying `cross: fill` children so they stretch
+        // idempotently without feeding previous stretched dimensions back in.
+        let fill_line_count = fill_lines.iter().filter(|&&has_fill| has_fill).count();
+        let extra = (cross_capacity - intrinsic_cross) / fill_line_count as f64;
+        for (span, &has_fill) in line_cross.iter_mut().zip(&fill_lines) {
+            if has_fill {
+                *span += extra;
+            }
         }
     }
-    let free = cross_capacity - intrinsic_cross;
+    let occupied_cross =
+        line_cross.iter().sum::<f64>() + l.line_gap * lines.len().saturating_sub(1) as f64;
+    let free = if sketch_lines.is_some() || l.align_content.is_some() {
+        cross_capacity - intrinsic_cross
+    } else {
+        cross_capacity - occupied_cross
+    };
     let (line_offset, effective_line_gap) = if let Some(alignment) = sketch_lines {
         // 238420 centers or trails the whole block even on overflow.
         // Distribution adds positive slack to the authored cross-axis gap.
@@ -3079,6 +3110,64 @@ mod measured_truth_tests {
             (doc.nodes["f"].height - 141.).abs() < 1e-9,
             "fixed height must not be re-hugged"
         );
+    }
+
+    #[test]
+    fn wrapped_cross_fill_is_idempotent_and_reversible_on_shrink() {
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 38,
+            "id": "d",
+            "name": "wrap-fill",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["f"]}],
+            "nodes": {
+                "f": {
+                    "id": "f",
+                    "name": "Wrap",
+                    "kind": "frame",
+                    "width": 200.0,
+                    "height": 400.0,
+                    "sizing": {"width": "fixed", "height": "fixed"},
+                    "layout": {
+                        "mode": "horizontal",
+                        "wrap": true,
+                        "gap": 10.0,
+                        "lineGap": 0.0,
+                        "padding": [0.0, 0.0, 0.0, 0.0]
+                    },
+                    "children": ["w1", "w2"]
+                },
+                "w1": {
+                    "id": "w1",
+                    "name": "Row1",
+                    "kind": "rectangle",
+                    "width": 120.0,
+                    "height": 40.0,
+                    "sizing": {"width": "fixed", "height": "fill"}
+                },
+                "w2": {
+                    "id": "w2",
+                    "name": "Row2",
+                    "kind": "rectangle",
+                    "width": 120.0,
+                    "height": 20.0,
+                    "sizing": {"width": "fixed", "height": "fill"}
+                }
+            }
+        }))
+        .unwrap();
+        let fonts = crate::font::Fonts::default();
+        resolve(&mut doc, &fonts).unwrap();
+        assert_eq!((doc.nodes["w1"].height, doc.nodes["w2"].height), (200.0, 200.0));
+        let once = doc.clone();
+        resolve(&mut doc, &fonts).unwrap();
+        assert_eq!(doc, once);
+
+        doc.nodes.get_mut("f").unwrap().height = 240.0;
+        resolve(&mut doc, &fonts).unwrap();
+        assert_eq!((doc.nodes["w1"].height, doc.nodes["w2"].height), (120.0, 120.0));
+        let shrunk = doc.clone();
+        resolve(&mut doc, &fonts).unwrap();
+        assert_eq!(doc, shrunk);
     }
 }
 

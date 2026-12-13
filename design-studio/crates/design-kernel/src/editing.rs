@@ -214,7 +214,7 @@ impl DocumentPatch {
             document.nodes.set(id, node);
         }
         let changed = self.nodes.keys().cloned().collect();
-        document.validate_scoped_edit(&changed).map_err(|e| error("invalid_document", e))?;
+        document.validate_local_property_edit(before, &changed).map_err(|e| error("invalid_document", e))?;
         crate::capacity::check_document_bytes(bytes).map_err(|e| error("document_budget", e))?;
         Ok(Some(AppliedDocument { document, serialized_bytes: bytes,
             local_nodes: Some(self.nodes.keys().cloned().collect()), stable_images }))
@@ -482,7 +482,10 @@ impl DocumentEditor {
                 .map_err(|e| error("serialization", e.to_string()))?;
             let new = serialized_size(n.as_ref().unwrap())
                 .map_err(|e| error("serialization", e.to_string()))?;
-            size = size - old + new;
+            size = size
+                .checked_sub(old)
+                .and_then(|s| s.checked_add(new))
+                .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
         }
         crate::capacity::check_document_bytes(size).map_err(|e| error("document_budget", e))?;
         let bytes = serialized_size(&forward)
@@ -492,17 +495,18 @@ impl DocumentEditor {
         if bytes > crate::capacity::expanded_value_limit() {
             return Err(error("history_budget", "Edit exceeds undo budget"));
         }
-        self.document
-            .validate_nodes(
-                forward
-                    .nodes
-                    .iter()
-                    .map(|(id, n)| (id, n.as_ref().unwrap())),
-            )
-            .map_err(|e| error("invalid_document", e))?;
+        let mut candidate = self.document.clone();
         for (id, n) in &forward.nodes {
-            self.document.nodes.set(id, n.clone().unwrap());
+            let mut next = n.clone().unwrap();
+            next.compact_storage();
+            candidate.nodes.set(id, next);
         }
+        let changed: std::collections::BTreeSet<String> = forward.nodes.keys().cloned().collect();
+        candidate
+            .validate_local_property_edit(&self.document, &changed)
+            .map_err(|e| error("invalid_document", e))?;
+        candidate.nodes.share();
+        self.document = candidate;
         self.retained_bytes -= self.redo.iter().map(|e| e.bytes).sum::<usize>();
         self.redo.clear();
         while self.undo.len() >= 80 || self.retained_bytes + bytes > crate::capacity::expanded_value_limit() {

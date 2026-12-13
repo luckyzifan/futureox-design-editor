@@ -328,9 +328,12 @@ fn inherited_cross_collection_alias_cycle_rejects_resolution() {
         .unwrap()
         .values
         .insert("dark".into(), json!({"alias":"alias"}));
-    // Each document-default single-collection mode is valid. Their combination
-    // selected on an ancestor forms a cycle and must not use stale template data.
-    d.validate().unwrap();
+    // Each document-default single-collection mode is valid on its own, while
+    // their cross-collection combination forms a cycle and must fail closed both
+    // during document validation and during component resolution without using
+    // stale template data.
+    let val_err = d.validate().unwrap_err();
+    assert!(val_err.contains("cycle"), "expected cycle rejection, got: {val_err}");
     d.nodes
         .get_mut("dark")
         .unwrap()

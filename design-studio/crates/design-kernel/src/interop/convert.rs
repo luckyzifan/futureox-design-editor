@@ -3066,11 +3066,13 @@ impl<'a> Importer<'a> {
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(bg) = layer.get("backgroundColor")
                 {
-                    // A Futureox export mirrors style.fills[0] into backgroundColor
-                    // for Figma. The style fill is already the editable paint.
-                    let carried = !node.fills.is_empty()
-                        && node.fills[0].visible
-                        && node.fills[0].kind == "solid"
+                    // A Futureox export mirrors the first enabled opaque solid fill
+                    // into backgroundColor for Figma. The style fill is already the editable paint.
+                    let carried = node
+                        .fills
+                        .iter()
+                        .find(|f| f.visible)
+                        .is_some_and(|f| f.kind == "solid")
                         && sketch_frame_background_already_in_style(layer);
                     if !carried {
                         node.fills

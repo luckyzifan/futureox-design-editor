@@ -21,6 +21,8 @@ function makePngDataUrl(width: number, height: number): string {
   const view = new DataView(bytes.buffer)
   view.setUint32(16, width, false)
   view.setUint32(20, height, false)
+  bytes[24] = 8
+  bytes[25] = 6
   let binary = ''
   for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i])
   return `data:image/png;base64,${btoa(binary)}`
