@@ -1583,7 +1583,7 @@ export class Editor {
   private certifiedGesturePose(base: DesignDocument, patches: Record<string,Partial<DesignNode>>, reuseOwnedPose = false) {
     if (!this.publicationValid(base)) return
     const ids=Object.keys(patches)
-    if (!ids.length || ids.length>movePreviewPoseLimit(import.meta.env.VITE_DESIGN_WIDE_MOVE_PREVIEW) || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
+    if (!ids.length || ids.length>movePreviewPoseLimit(import.meta.env?.VITE_DESIGN_WIDE_MOVE_PREVIEW) || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
     const key=JSON.stringify(ids),epoch=pickingGeometryEpoch()
     const reusePlan = this.posePreview && this.posePreview.epoch === epoch && this.posePreview.key === key &&
       (this.posePreview.base === base || (this.posePreview.allowed && poseDocumentSource(this.posePreview.base, base)))

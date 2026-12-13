@@ -56,7 +56,7 @@ export function producePoseDocument(before: DesignDocument, patches: Readonly<Re
         return currentPreview
     }
   }
-  const owned = immutableDocument(base) && Object.keys(combined).length <= movePreviewPoseLimit(import.meta.env.VITE_DESIGN_WIDE_MOVE_PREVIEW)
+  const owned = immutableDocument(base) && Object.keys(combined).length <= movePreviewPoseLimit(import.meta.env?.VITE_DESIGN_WIDE_MOVE_PREVIEW)
     ? produceBoundedPose(base,Object.fromEntries(Object.entries(combined).map(([id,transform])=>[id,{transform}])),true)
     : undefined
   const doc = owned ?? produceDocumentDraft(base,draft=>{
@@ -80,7 +80,7 @@ export function retirePoseDocument(document: DesignDocument) {
   const source = activePose(document)
   if (!source) return
   const ids = Object.keys(source.transforms)
-  if (ids.length <= movePreviewPoseLimit(import.meta.env.VITE_DESIGN_WIDE_MOVE_PREVIEW)) sources.set(document, { before: source.before, ids })
+  if (ids.length <= movePreviewPoseLimit(import.meta.env?.VITE_DESIGN_WIDE_MOVE_PREVIEW)) sources.set(document, { before: source.before, ids })
   else sources.delete(document)
 }
 
