@@ -46,6 +46,11 @@ int futureox_shm_read_bytes(
 // Silicon macOS, 4096 on x86_64 Linux/Windows).
 size_t futureox_os_page_size(void);
 
+// Returns detected physical performance-core count (Apple Silicon P-cores via
+// `hw.perflevel0.physicalcpu`, Intel macOS physical cores via `hw.physicalcpu`,
+// POSIX online processors on Linux/Unix, or 0 if unavailable).
+size_t futureox_host_perf_core_count(void);
+
 #ifdef __cplusplus
 }
 #endif

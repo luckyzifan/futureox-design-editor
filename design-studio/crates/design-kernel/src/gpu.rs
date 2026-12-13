@@ -4242,6 +4242,19 @@ impl Engine {
             })?;
             Some(visible.iter().enumerate()
                 .filter_map(|(index, visible)| visible.then_some(index)).collect())
+        } else if pose_leaf_plan.is_none()
+            && !self.has_sketch_masks()
+            && analytic.is_none()
+            && stages.is_none()
+            && backdrop_outputs.is_empty()
+            && shadow_outputs.is_empty()
+            && !gaussian_regions
+            && !source_filter_fields
+            && wide_image_gaussians.is_empty()
+            && !retain_fragments
+            && let Some(ws) = world_support.as_deref()
+        {
+            ws.visible_root_indices(&page.children, camera, extent.union(tile_guard))?
         } else { None };
         let analytic_extra_nodes = analytic.as_ref().map(|plan| plan.extra_nodes.clone()).unwrap_or_default();
         if tile_demand.is_some() && (doc.color_management.is_some() || properties.has_zoom ||
@@ -4308,7 +4321,7 @@ impl Engine {
         } else {
             match &survivors {
                 Some(indices) => for &index in indices {
-                    compiler.node(&page.children[index], camera, None)?;
+                    compiler.node(&page.children[index], camera, regional_foreground.then_some(viewport))?;
                 },
                 None => for root in &page.children {
                     compiler.node(root, camera, regional_foreground.then_some(viewport))?;

@@ -74,6 +74,24 @@ impl BranchColumns {
 }
 
 impl RootIndex {
+    pub(crate) fn root_count(&self) -> usize {
+        self.ranks.len().saturating_add(self.fallback.len())
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.ranks
+            .capacity()
+            .saturating_add(self.fallback.capacity())
+            .saturating_mul(size_of::<usize>())
+            .saturating_add(self.nodes.links.capacity().saturating_mul(size_of::<Branch>()))
+            .saturating_add(
+                self.nodes
+                    .support
+                    .capacity()
+                    .saturating_mul(size_of::<ProjectionBlock>()),
+            )
+    }
+
     pub(crate) fn build(
         support: &WorldSupport,
         roots: &[String],

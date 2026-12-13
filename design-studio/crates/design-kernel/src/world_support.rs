@@ -5,9 +5,7 @@ use crate::{font::Fonts,math::{Point,Rect,Transform},path::{Command,Path},scene:
 mod columns;
 use columns::WorldEntries;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod root_index;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use root_index::RootIndex;
 
 const LIMIT:usize=64*1024*1024;
@@ -294,13 +292,23 @@ fn eval_subtree_output(
     }
     unreachable!("non-empty stack must return via root pop")
 }
-pub(crate) struct WorldSupport {entries:WorldEntries,bytes:usize}
+pub(crate) struct WorldSupport {
+    entries: WorldEntries,
+    bytes: usize,
+    root_index: Option<RootIndex>,
+    root_index_retired: std::sync::atomic::AtomicBool,
+}
 impl WorldSupport {
+    pub(crate) fn retire_root_index(&self) {
+        self.root_index_retired
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     /// Validated leaf transforms change only their own support and ancestor
     /// unions. Remove those optional culling certificates; unchanged siblings
     /// keep their exact original bounds. Missing entries use ordinary geometry
     /// preparation, never the old position. No replacement cache is allocated.
     pub(crate) fn invalidate_leaf_transforms<'a>(&mut self,ids:impl Iterator<Item=&'a String>,parents:&impl crate::render_index::ParentLookup) {
+        self.retire_root_index();
         for id in ids {
             self.entries.retire(id);
             parents.for_each_ancestor(id,|ancestor|{self.entries.retire(ancestor);});
@@ -316,6 +324,7 @@ impl WorldSupport {
         ids: impl Iterator<Item = &'a String>,
         parents: &impl crate::render_index::ParentLookup,
     ) {
+        self.retire_root_index();
         for id in ids {
             self.invalidate_leaf_transforms(std::iter::once(id), parents);
             if let Some(node) = doc.nodes.get(id) {
@@ -325,6 +334,7 @@ impl WorldSupport {
     }
     /// Walk the same render children used when building the index.
     pub(crate) fn invalidate_subtrees<'a>(&mut self, doc: &'a Document, roots: impl Iterator<Item = &'a str>) {
+        self.retire_root_index();
         let mut pending: Vec<_> = roots.collect();
         while let Some(id) = pending.pop() {
             self.entries.retire(id);
@@ -335,7 +345,7 @@ impl WorldSupport {
     }
     /// Remember a declined optional allocation for this exact revision/page.
     /// A new camera must not rebuild the same over-budget index on every tile.
-    pub(crate) fn disabled()->Self{Self{entries:WorldEntries::default(),bytes:0}}
+    pub(crate) fn disabled()->Self{Self{entries:WorldEntries::default(),bytes:0,root_index:None,root_index_retired:std::sync::atomic::AtomicBool::new(false)}}
     pub(crate) fn has_certificates(&self) -> bool { !self.entries.is_empty() }
     pub(crate) fn build(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize)->Result<Option<Self>,String>{
         Self::build_mode(doc,roots,fonts,budget,false)
@@ -365,7 +375,7 @@ impl WorldSupport {
             return Ok(None);
         }
         if !stage_node.visible || roots.is_empty() {
-            return Ok(Some(Self { entries: WorldEntries::default(), bytes: 0 }));
+            return Ok(Some(Self::disabled()));
         }
         let stage_matrix = Transform::default().concat(stage_node.transform);
         let stage_abs = absolute_concat(Transform::default(), stage_node.transform);
@@ -452,7 +462,12 @@ impl WorldSupport {
         if bytes > limit {
             return Ok(None);
         }
-        Ok(Some(Self { entries, bytes }))
+        Ok(Some(Self {
+            entries,
+            bytes,
+            root_index: None,
+            root_index_retired: std::sync::atomic::AtomicBool::new(false),
+        }))
     }
     #[cfg(all(not(target_arch="wasm32"),feature="mapped-source-snapshot"))]
     pub(crate) fn build_source_roots(doc:&Document,stage:&str,roots:&[String],budget:usize,cancel:&std::sync::atomic::AtomicBool)->Result<Option<Self>,String> {
@@ -470,6 +485,8 @@ impl WorldSupport {
     }
     #[cfg(test)]
     pub(crate) fn retain_roots(&mut self,roots:&[String]) {
+        self.retire_root_index();
+        self.root_index = None;
         let mut kept = WorldEntries::with_capacity(roots.len());
         for id in roots {
             if let Some(entry) = self.entries.get(id) {
@@ -522,7 +539,72 @@ impl WorldSupport {
             for child in n.render_children().iter().rev(){stack.push((child,matrix,absolute,depth.saturating_add(1),false))}
         }
         let bytes = entries.bytes();
-        Ok(Some(Self{entries,bytes}))
+        let mut support = Self {
+            entries,
+            bytes,
+            root_index: None,
+            root_index_retired: std::sync::atomic::AtomicBool::new(false),
+        };
+        if !output_only && roots.len() > 8 {
+            if let Some(index) = RootIndex::build(&support, roots, limit, || {
+                crate::render_cancellation::checkpoint()?;
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                    Err("Scene support publication cancelled".into())
+                } else {
+                    Ok(())
+                }
+            })? {
+                let total = support.bytes.saturating_add(index.bytes());
+                if total <= limit {
+                    support.bytes = total;
+                    support.root_index = Some(index);
+                }
+            }
+        }
+        Ok(Some(support))
+    }
+
+    /// Broad-phase painter-ordered root indices intersecting `guard` via `RootIndex` BVH
+    /// (active on both native and `wasm32` targets). Returns `Ok(None)` when fewer than
+    /// 9 roots exist, the BVH was retired by an in-place transform/reorder edit, or
+    /// the camera is non-uniform/rotated.
+    pub(crate) fn visible_root_indices(
+        &self,
+        roots: &[String],
+        camera: Transform,
+        guard: Rect,
+    ) -> Result<Option<Vec<usize>>, String> {
+        if self
+            .root_index_retired
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(None);
+        }
+        let Some(index) = &self.root_index else {
+            return Ok(None);
+        };
+        if index.root_count() != roots.len() {
+            return Ok(None);
+        }
+        let m = camera.0;
+        if m[1] != 0.
+            || m[2] != 0.
+            || m[0] != m[3]
+            || !(0.001..=crate::renderer::MAX_CANVAS_SAMPLE_SCALE).contains(&m[0])
+            || !m[4].is_finite()
+            || !m[5].is_finite()
+        {
+            return Ok(None);
+        }
+        index
+            .visible(
+                self,
+                |rank| &roots[rank],
+                camera,
+                guard,
+                crate::render_cancellation::checkpoint,
+            )
+            .map(Some)
     }
     #[cfg(test)]
     pub(crate) fn known_output(&self,id:&str)->bool{self.entries.get(id).is_some_and(|e|!matches!(e.bounds,Bounds::Unknown))}
@@ -696,7 +778,7 @@ mod tests {
             let mut actual=crate::Engine::new();actual.load_document(&serde_json::to_string(&d).unwrap()).unwrap();
             for zoom in [1.,2.,0.125,4.,1.] {
                 let mut reference=crate::Engine::new();reference.load_document(&serde_json::to_string(&d).unwrap()).unwrap();reference.resolve_layout().unwrap();
-                reference.world_support=Some(Cache{revision:reference.geo_revision,page:"p".into(),quantized:false,index:std::sync::Arc::new(WorldSupport{entries:WorldEntries::default(),bytes:0}),margin:None,properties:crate::gpu::PageProperties::build(&d,&d.pages[0].children)});
+                reference.world_support=Some(Cache{revision:reference.geo_revision,page:"p".into(),quantized:false,index:std::sync::Arc::new(WorldSupport::disabled()),margin:None,properties:crate::gpu::PageProperties::build(&d,&d.pages[0].children)});
                 let options:crate::RenderOptions=serde_json::from_value(json!({"pageId":"p","width":64,"height":64,"view":{"x":0.25,"y":0.375,"zoom":zoom},"rasterProfile":"figmaSubpixel"})).unwrap();
                 assert_eq!(serde_json::to_value(actual.compile_gpu(&options).unwrap()).unwrap(),serde_json::to_value(reference.compile_gpu(&options).unwrap()).unwrap(),"mode {mode} zoom {zoom}");
             }
@@ -1011,6 +1093,63 @@ mod tests {
         assert!(!support.known_output("root"));
         assert!(!support.culls("leaf", Transform::default(), Rect::new(0, 0, 64, 64)));
         assert!(!support.culls("root", Transform::default(), Rect::new(0, 0, 64, 64)));
+    }
+
+    #[test]
+    fn root_index_bvh_matches_linear_cull_and_retires_cleanly_on_mutation() {
+        let mut nodes = serde_json::Map::new();
+        let mut roots = Vec::new();
+        for i in 0..32 {
+            let id = format!("r-{i}");
+            roots.push(id.clone());
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id": id,
+                    "kind": "rectangle",
+                    "width": 24,
+                    "height": 18,
+                    "transform": [1.0, 0.0, 0.0, 1.0, (i as f64) * 200.0, (i as f64) * 50.0],
+                    "fills": [{"kind": "solid", "color": "#2266dd"}]
+                }),
+            );
+        }
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 20,
+            "id": "bvh-test",
+            "name": "bvh-test",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": roots}],
+            "nodes": nodes
+        }))
+        .unwrap();
+        let page_roots = &doc.pages[0].children;
+        let mut support = WorldSupport::build(&doc, page_roots, &Fonts::new(), LIMIT)
+            .unwrap()
+            .unwrap();
+        let camera = Transform([1.25, 0.0, 0.0, 1.25, -450.0, -100.0]);
+        let guard = Rect::new(0, 0, 320, 200);
+        let bvh_visible = support
+            .visible_root_indices(page_roots, camera, guard)
+            .unwrap()
+            .expect("RootIndex BVH must be active for >8 roots");
+        let linear_visible: Vec<usize> = page_roots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, id)| (!support.culls(id, camera, guard)).then_some(idx))
+            .collect();
+        assert_eq!(bvh_visible, linear_visible);
+        assert!(bvh_visible.len() < page_roots.len());
+
+        let bytes_before = support.bytes();
+        support.invalidate_subtrees(&doc, std::iter::once("r-2"));
+        assert_eq!(support.bytes(), bytes_before);
+        assert!(
+            support
+                .visible_root_indices(page_roots, camera, guard)
+                .unwrap()
+                .is_none(),
+            "retired RootIndex must fall back cleanly after subtree invalidation"
+        );
     }
 
 }

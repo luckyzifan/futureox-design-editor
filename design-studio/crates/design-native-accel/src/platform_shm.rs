@@ -32,6 +32,7 @@ unsafe extern "C" {
         len: usize,
     ) -> i32;
     fn futureox_os_page_size() -> usize;
+    fn futureox_host_perf_core_count() -> usize;
 }
 
 /// Virtual memory page granularity in bytes (65536 on `wasm32`).
@@ -45,6 +46,23 @@ pub fn os_page_size() -> usize {
     #[cfg(target_arch = "wasm32")]
     {
         65_536
+    }
+}
+
+/// Physical performance-core count on Apple Silicon (`hw.perflevel0.physicalcpu`,
+/// falling back to `hw.physicalcpu` on Intel Macs) or online CPU count on other
+/// native hosts. Returns `None` on `wasm32` or if the OS query returns `0`.
+#[inline]
+pub fn host_perf_core_count() -> Option<usize> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: Thread-safe read-only OS CPU topology query with no pointer arguments.
+        let n = unsafe { futureox_host_perf_core_count() };
+        (n > 0).then_some(n)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
     }
 }
 

@@ -27,7 +27,7 @@ pub use pixel_simd::{
     quantize_pixels_rgba8, quantize_rgba8_f32x4, rgba8_to_premul_f32, scale_f32x4, scale_pixels,
     straight_rgba8_to_pixels,
 };
-pub use platform_shm::os_page_size;
+pub use platform_shm::{host_perf_core_count, os_page_size};
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
 pub use sha256_hw::{digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported};

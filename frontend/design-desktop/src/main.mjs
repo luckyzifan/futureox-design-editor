@@ -95,6 +95,7 @@ import {
   selectGpuColdStartPrograms,
   selectGpuColdStartReference,
   selectGpuPreference,
+  selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
 import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
@@ -164,8 +165,13 @@ let pushEditorDisplayFrequency = () => {}
 
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
+const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const smoke = process.argv.includes('--desktop-smoke')
-const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
+const linuxNoHardwareGpu = selectLinuxNoHardwareGpuFallback(process.env.CORE_LINUX_GPU_PRECHECK, {
+  platform: process.platform,
+  gpuPreference,
+})
+const cpuOnly = process.argv.includes('--core-cpu-only') || smoke || linuxNoHardwareGpu
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
 const gpuBudgetSetting = process.env.CORE_GPU_WORKING_BUDGET_MIB
 const gpuBudgetHost = { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY }
@@ -186,7 +192,6 @@ const guiTest = process.argv.includes('--desktop-gui-test')
 // the scripted GUI test menu or touching a developer's regular profile.
 const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
-const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
 // Trusted host pin for the tile scheduler's frame time budget (A/B only).
 // Without it the budget derives from the window display's refresh rate that

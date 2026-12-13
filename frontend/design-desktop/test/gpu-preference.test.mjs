@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   DEFAULT_NATIVE_RENDER_TIMEOUT_MS, GPU_COLD_START_PROGRAMS, GPU_COLD_START_REFERENCE, GPU_PREFERENCES,
-  GPU_SHADER_CACHE_FEATURES, GPU_SHADER_CACHE_LIMITS, MAX_GPU_COLD_START_FALLBACK_MS, MAX_NATIVE_RENDER_TIMEOUT_MS,
-  MIN_NATIVE_RENDER_TIMEOUT_MS, applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, parseGpuColdStartFallbackMs,
-  parseGpuColdStartPrograms, parseGpuColdStartReference, parseGpuPreference, parseNativeRenderTimeoutMs,
+  GPU_SHADER_CACHE_FEATURES, GPU_SHADER_CACHE_LIMITS, LINUX_GPU_PRECHECK, MAX_GPU_COLD_START_FALLBACK_MS,
+  MAX_NATIVE_RENDER_TIMEOUT_MS, MIN_NATIVE_RENDER_TIMEOUT_MS, applyWindowsShaderCacheFeatures,
+  detectLinuxHardwareGpu, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuColdStartPrograms,
+  parseGpuColdStartReference, parseGpuPreference, parseLinuxGpuPrecheck, parseNativeRenderTimeoutMs,
   selectGpuColdStartFallbackMs, selectGpuColdStartPrograms, selectGpuColdStartReference, selectGpuPreference,
-  selectNativeRenderTimeoutMs,
+  selectLinuxNoHardwareGpuFallback, selectNativeRenderTimeoutMs,
 } from '../src/gpu-preference.mjs'
 
 test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
@@ -181,4 +182,56 @@ test('main forwards the configured native render bound to every bridge request',
   assert.match(main, /const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs\(process\.env\.CORE_NATIVE_RENDER_TIMEOUT_MS, \{ platform: process\.platform \}\)/)
   assert.ok(main.indexOf('const nativeRenderTimeoutMs = ') < main.indexOf('.whenReady()'), 'The bound is fixed before the first window')
   assert.match(main, /registerNativeRender\(ipcMain, \{\s*resourcesRoot: [^\n]*\n\s*cpuOnly,\s*\n\s*timeoutMs: nativeRenderTimeoutMs,/)
+})
+
+test('Linux hardware GPU precheck fast-routes headless no-GPU Electron hosts to CPU without stalling on SwiftShader', () => {
+  assert.deepEqual([...LINUX_GPU_PRECHECK], ['auto', 'on', 'off'])
+  assert.equal(parseLinuxGpuPrecheck(undefined), 'auto')
+  assert.equal(parseLinuxGpuPrecheck('auto'), 'auto')
+  assert.equal(parseLinuxGpuPrecheck('on'), 'on')
+  assert.equal(parseLinuxGpuPrecheck('off'), 'off')
+  assert.throws(() => parseLinuxGpuPrecheck('1'), /CORE_LINUX_GPU_PRECHECK/)
+
+  assert.equal(detectLinuxHardwareGpu({
+    readdirSync: () => ['renderD128', 'card0'],
+    existsSync: () => false,
+  }), true)
+  assert.equal(detectLinuxHardwareGpu({
+    readdirSync: () => { throw new Error('ENOENT') },
+    existsSync: candidate => candidate === '/dev/dxg',
+  }), true)
+  assert.equal(detectLinuxHardwareGpu({
+    readdirSync: () => { throw new Error('ENOENT') },
+    existsSync: () => false,
+  }), false)
+
+  // Real Electron on Linux with no GPU nodes falls back immediately.
+  assert.equal(selectLinuxNoHardwareGpuFallback(undefined, {
+    platform: 'linux',
+    electronVersion: '35.0.0',
+    detectGpu: () => false,
+  }), true)
+  // Real Electron on Linux with DRI / WSLg / NVIDIA nodes keeps hardware GPU enabled.
+  assert.equal(selectLinuxNoHardwareGpuFallback(undefined, {
+    platform: 'linux',
+    electronVersion: '35.0.0',
+    detectGpu: () => true,
+  }), false)
+  // Explicit CORE_GPU_PREFERENCE or non-Linux platforms or CORE_LINUX_GPU_PRECHECK=off never force CPU fallback.
+  assert.equal(selectLinuxNoHardwareGpuFallback(undefined, {
+    platform: 'linux',
+    electronVersion: '35.0.0',
+    gpuPreference: 'discrete',
+    detectGpu: () => false,
+  }), false)
+  assert.equal(selectLinuxNoHardwareGpuFallback('off', {
+    platform: 'linux',
+    electronVersion: '35.0.0',
+    detectGpu: () => false,
+  }), false)
+  assert.equal(selectLinuxNoHardwareGpuFallback('on', {
+    platform: 'darwin',
+    electronVersion: '35.0.0',
+    detectGpu: () => false,
+  }), false)
 })

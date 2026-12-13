@@ -2084,6 +2084,7 @@ impl Engine {
             if let Some(support) = &mut self.world_support
                 && support.revision == prior_revision
             {
+                support.index.retire_root_index();
                 support.revision = self.geo_revision;
             }
             if let Some(pcache) = &mut self.page_support
@@ -4110,7 +4111,7 @@ impl Engine {
             self.cpu_geometry = cache;
         }
     }
-    fn has_sketch_masks(&self) -> bool {
+    pub(crate) fn has_sketch_masks(&self) -> bool {
         self.render_index
             .as_ref()
             .is_some_and(|index| !index.sketch_mask_owners.is_empty())

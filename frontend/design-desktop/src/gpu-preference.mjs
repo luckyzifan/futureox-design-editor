@@ -1,7 +1,10 @@
+import fs from 'node:fs'
+
 // Launch-only GPU policy for the Chromium GPU process. A renderer cannot
 // steer it: on Windows requestAdapter() ignores powerPreference, so the
 // canvas WebGPU device follows whichever adapter the GPU process chose.
 export const GPU_PREFERENCES = Object.freeze(['auto', 'integrated', 'discrete'])
+export const LINUX_GPU_PRECHECK = Object.freeze(['auto', 'on', 'off'])
 const SWITCHES = Object.freeze({ integrated: 'force_low_power_gpu', discrete: 'force_high_performance_gpu' })
 
 export function parseGpuPreference(value) {
@@ -20,6 +23,61 @@ export function selectGpuPreference(value) {
 export function gpuPreferenceSwitches(preference) {
   if (preference === undefined || preference === 'auto') return []
   return [SWITCHES[preference]]
+}
+
+export function parseLinuxGpuPrecheck(value) {
+  if (value === undefined || value === 'auto') return 'auto'
+  if (typeof value !== 'string' || !LINUX_GPU_PRECHECK.includes(value)) {
+    throw new TypeError('CORE_LINUX_GPU_PRECHECK must be auto, on or off')
+  }
+  return value
+}
+
+/** Fast (<1 ms) Linux kernel GPU device-node probe covering DRM/KMS (`/dev/dri/renderD*`,
+ * `/dev/dri/card*`), WSL2 D3D12 paravirtualization (`/dev/dxg`), and proprietary NVIDIA
+ * containers (`/dev/nvidiactl`, `/dev/nvidia0`). */
+export function detectLinuxHardwareGpu({
+  existsSync = fs.existsSync,
+  readdirSync = fs.readdirSync,
+  driDir = '/dev/dri',
+  deviceNodes = ['/dev/dxg', '/dev/nvidiactl', '/dev/nvidia0'],
+} = {}) {
+  try {
+    const entries = readdirSync(driDir)
+    if (Array.isArray(entries) && entries.some(name => /^(?:renderD|card)[0-9]+$/.test(String(name)))) {
+      return true
+    }
+  } catch {
+    // Missing or unreadable /dev/dri falls through to alternative kernel nodes.
+  }
+  for (const node of deviceNodes) {
+    try {
+      if (existsSync(node)) return true
+    } catch {
+      // Unreadable device node is treated as absent.
+    }
+  }
+  return false
+}
+
+/** Decide whether a Linux launch without any hardware GPU device nodes should
+ * fast-route straight to exact CPU presentation (`cpuOnly = true`) instead of
+ * waiting up to 30 seconds for Chromium / SwiftShader software WebGPU failure.
+ * Under `auto`, activates only in real Electron runtime on Linux when no explicit
+ * `CORE_GPU_PREFERENCE` (`integrated` / `discrete`) was requested. */
+export function selectLinuxNoHardwareGpuFallback(
+  value,
+  {
+    platform = process.platform,
+    electronVersion = process.versions?.electron,
+    gpuPreference = undefined,
+    detectGpu = detectLinuxHardwareGpu,
+  } = {},
+) {
+  const setting = parseLinuxGpuPrecheck(value)
+  if (platform !== 'linux' || setting === 'off') return false
+  if (setting === 'auto' && (!electronVersion || gpuPreference !== undefined)) return false
+  return !detectGpu()
 }
 
 export const GPU_SHADER_CACHE_FEATURES = Object.freeze(['AggressiveShaderCacheLimits'])

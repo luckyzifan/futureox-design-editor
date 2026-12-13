@@ -59,24 +59,26 @@ pub fn workers() -> usize {
     {
         1
     }
-    // Windows desktops are commonly 16-24 logical cores, but this pool was
-    // capped at four threads. Rows are independent (blur/present reduce to the
-    // same bytes as the serial path), and `worth` still keeps small regions on
-    // the caller, so the cap follows the machine. Other platforms keep their
-    // measured four-thread cap.
-    #[cfg(all(not(target_arch = "wasm32"), windows))]
+    // Apple Silicon / macOS hosts bind the persistent scanline pool to physical
+    // performance cores (`hw.perflevel0.physicalcpu` -> `hw.physicalcpu`), avoiding
+    // E-core stragglers while unlocking 8-12 P-core desktops. Windows and Linux
+    // scale up to 16 independent row workers.
+    #[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "ios")))]
+    {
+        futureox_design_native_accel::host_perf_core_count()
+            .or_else(|| std::thread::available_parallelism().ok().map(|count| count.get()))
+            .unwrap_or(1)
+            .clamp(1, 12)
+    }
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        not(any(target_os = "macos", target_os = "ios"))
+    ))]
     {
         std::thread::available_parallelism()
             .map(|count| count.get())
             .unwrap_or(1)
             .clamp(1, 16)
-    }
-    #[cfg(all(not(target_arch = "wasm32"), not(windows)))]
-    {
-        std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1)
-            .clamp(1, 4)
     }
 }
 
@@ -220,10 +222,12 @@ mod tests {
     fn worker_count_respects_platform_cap() {
         let count = workers();
         assert!(count >= 1);
-        #[cfg(windows)]
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(count, 1);
+        #[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "ios")))]
+        assert!(count <= 12);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios")))]
         assert!(count <= 16);
-        #[cfg(not(any(windows, target_arch = "wasm32")))]
-        assert!(count <= 4);
     }
 
     fn row_value(y: usize, x: usize) -> Pixel {

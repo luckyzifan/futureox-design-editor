@@ -79,3 +79,26 @@ test('without the presentation opt-in a discrete host requests exactly one adapt
     expect(requests, 'DEFAULT_MUST_REQUEST_ONE_ADAPTER').toEqual([{ powerPreference: 'high-performance' }])
   } finally { await finish(boundary) }
 })
+
+test('rejects a software fallback primary WebGPU adapter immediately without requesting a device', async () => {
+  const boundary = deviceBoundary('off', false)
+  const requestDevice = vi.fn()
+  vi.stubGlobal('navigator', {
+    gpu: {
+      requestAdapter: async () => ({
+        info: { isFallbackAdapter: true, description: 'Google SwiftShader' },
+        features: new Set(),
+        limits: {},
+        requestDevice,
+      }),
+    },
+  })
+  try {
+    await expect(WebGpuDriver.create(true, false, true, false, false)).rejects.toThrow(
+      /GPU_UNAVAILABLE:.*fallback adapter rejected/,
+    )
+    expect(requestDevice).not.toHaveBeenCalled()
+  } finally {
+    await finish(boundary)
+  }
+})

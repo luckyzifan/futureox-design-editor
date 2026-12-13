@@ -82,7 +82,7 @@ export class ColorPresenter {
       throw new FloatDisplayError('显示端无 WebGPU，使用 sRGB SDR 预览', 'webgpu-unavailable')
     const powerPreference = adapterPowerPreference(gpuAdapterPreference)
     const adapter = await navigator.gpu.requestAdapter(powerPreference === undefined ? undefined : { powerPreference })
-    if (!adapter)
+    if (!adapter || adapter.info?.isFallbackAdapter === true)
       throw new FloatDisplayError('显示端无 GPU 适配器，使用 sRGB SDR 预览', 'adapter-unavailable')
     const device = await adapter.requestDevice()
     try {

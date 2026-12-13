@@ -45,10 +45,19 @@ size_t futureox_os_page_size(void) {
     return info.dwPageSize > 0 ? (size_t)info.dwPageSize : 4096u;
 }
 
+size_t futureox_host_perf_core_count(void) {
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwNumberOfProcessors > 0 ? (size_t)info.dwNumberOfProcessors : 0u;
+}
+
 #else // POSIX (macOS / Linux)
 
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 void* futureox_shm_map_fd_rw(int fd, size_t length) {
     if (fd < 0 || length == 0) {
@@ -70,6 +79,23 @@ void futureox_shm_unmap_rw(void* addr, size_t length) {
 size_t futureox_os_page_size(void) {
     const long ps = sysconf(_SC_PAGESIZE);
     return ps > 0 ? (size_t)ps : 4096u;
+}
+
+size_t futureox_host_perf_core_count(void) {
+#if defined(__APPLE__)
+    int32_t count = 0;
+    size_t len = sizeof(count);
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &count, &len, NULL, 0) == 0 && count > 0) {
+        return (size_t)count;
+    }
+    count = 0;
+    len = sizeof(count);
+    if (sysctlbyname("hw.physicalcpu", &count, &len, NULL, 0) == 0 && count > 0) {
+        return (size_t)count;
+    }
+#endif
+    const long online = sysconf(_SC_NPROCESSORS_ONLN);
+    return online > 0 ? (size_t)online : 0u;
 }
 
 #endif

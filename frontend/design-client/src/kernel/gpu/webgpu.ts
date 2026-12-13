@@ -899,6 +899,9 @@ private queuedNativeInteractionPresentation = false
     const adapter = await navigator.gpu.requestAdapter(adapterOptions)
       .catch(error => { throw new Error(`GPU_UNAVAILABLE: ${String(error)}`, { cause: error }) })
     if (!adapter) throw new Error('没有可用的 WebGPU 适配器')
+    if (adapter.info?.isFallbackAdapter === true) {
+      throw new Error('GPU_UNAVAILABLE: Hardware WebGPU adapter unavailable (fallback adapter rejected)')
+    }
     // Explicit profiling builds only; normal development/release builds do not
     // request timestamps or change their pass ordering.
     const timing = import.meta.env.VITE_DESIGN_GPU_TIMINGS === '1'
