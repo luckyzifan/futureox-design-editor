@@ -41,6 +41,8 @@ import {
   compactLlmMessages,
   estimateMessageTokens,
   runStreamingAgentTurn,
+  sanitizeLlmMessages,
+  sliceRecentLlmMessages,
   type AgentToolRecord,
   type ContextCompactionInfo,
   type LlmMessage,
@@ -169,11 +171,17 @@ function loadStoredSessions(): SavedSession[] {
     if (!Array.isArray(parsed)) return []
     // A stored conversation without a document owner cannot be assigned to a
     // file safely. Drop it instead of showing another file's chat in this one.
-    return parsed.filter((entry): entry is SavedSession => Boolean(
-      entry && typeof entry === 'object' &&
-      typeof entry.id === 'string' && typeof entry.documentId === 'string' && entry.documentId.length > 0 &&
-      Array.isArray(entry.rows) && Array.isArray(entry.llmMessages),
-    )).slice(0, MAX_STORED_SESSIONS)
+    return parsed
+      .filter((entry): entry is SavedSession => Boolean(
+        entry && typeof entry === 'object' &&
+        typeof entry.id === 'string' && typeof entry.documentId === 'string' && entry.documentId.length > 0 &&
+        Array.isArray(entry.rows) && Array.isArray(entry.llmMessages),
+      ))
+      .slice(0, MAX_STORED_SESSIONS)
+      .map(entry => ({
+        ...entry,
+        llmMessages: sanitizeLlmMessages(entry.llmMessages),
+      }))
   } catch {
     return []
   }
@@ -189,7 +197,7 @@ function saveStoredSessions(sessions: SavedSession[]) {
         images: undefined,
         tools: r.tools?.map(t => ({ ...t, images: undefined, output: t.output?.slice(0, 600) })),
       })),
-      llmMessages: s.llmMessages.slice(-24).map(m => ({ ...m, images: undefined })),
+      llmMessages: sliceRecentLlmMessages(s.llmMessages, 24).map(m => ({ ...m, images: undefined })),
     }))
     window.localStorage?.setItem(SESSION_STORAGE_KEY, JSON.stringify(compact))
   } catch {}

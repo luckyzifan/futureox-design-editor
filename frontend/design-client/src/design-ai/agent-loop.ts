@@ -34,18 +34,131 @@ export function estimateMessageTokens(messages: LlmMessage[]): number {
 }
 
 /**
+ * Drops orphan `tool` messages (with no immediately preceding `assistant`
+ * carrying matching `toolCalls`) and strips dangling `toolCalls` that have no
+ * matching `tool` replies so serialized histories never trigger HTTP 400 from
+ * OpenAI / Anthropic / Gemini APIs.
+ */
+export function sanitizeLlmMessages(messages: LlmMessage[]): LlmMessage[] {
+  const out: LlmMessage[] = []
+  let i = 0
+  while (i < messages.length) {
+    const msg = messages[i]
+    if (!msg || typeof msg !== 'object') {
+      i += 1
+      continue
+    }
+    if (msg.role === 'tool') {
+      i += 1
+      continue
+    }
+    if (msg.role === 'assistant' && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+      const callIds = new Set(msg.toolCalls.map(tc => tc.id))
+      const toolReplies: LlmMessage[] = []
+      let j = i + 1
+      while (j < messages.length && messages[j]?.role === 'tool') {
+        const reply = messages[j]
+        if (!reply.toolCallId || callIds.has(reply.toolCallId)) {
+          toolReplies.push(reply)
+        }
+        j += 1
+      }
+      const matchedIds = new Set(toolReplies.map(r => r.toolCallId).filter(Boolean))
+      const allMatched = msg.toolCalls.every(tc => matchedIds.has(tc.id))
+      if (toolReplies.length > 0 && allMatched) {
+        out.push(msg, ...toolReplies)
+      } else if (toolReplies.length > 0) {
+        const keptCalls = msg.toolCalls.filter(tc => matchedIds.has(tc.id))
+        if (keptCalls.length > 0) {
+          const keptIds = new Set(keptCalls.map(tc => tc.id))
+          out.push(
+            { ...msg, toolCalls: keptCalls },
+            ...toolReplies.filter(r => r.toolCallId && keptIds.has(r.toolCallId)),
+          )
+        } else if (msg.content.trim() || msg.reasoning?.trim()) {
+          const { toolCalls: _drop, ...rest } = msg
+          out.push(rest)
+        }
+      } else if (msg.content.trim() || msg.reasoning?.trim()) {
+        const { toolCalls: _drop, ...rest } = msg
+        out.push(rest)
+      }
+      i = j
+      continue
+    }
+    out.push(msg)
+    i += 1
+  }
+  return out
+}
+
+/**
+ * Slices the tail of an LLM message array without ever splitting an atomic
+ * `assistant(toolCalls)` + `tool` reply group.
+ */
+export function sliceRecentLlmMessages(messages: LlmMessage[], maxMessages: number): LlmMessage[] {
+  const clean = sanitizeLlmMessages(messages)
+  if (maxMessages <= 0) return []
+  if (clean.length <= maxMessages) return clean
+  let start = clean.length - maxMessages
+  if (clean[start]?.role === 'tool') {
+    let afterGroup = start
+    while (afterGroup < clean.length && clean[afterGroup]?.role === 'tool') {
+      afterGroup += 1
+    }
+    if (afterGroup < clean.length) {
+      start = afterGroup
+    } else {
+      let owner = start
+      while (owner > 0 && clean[owner]?.role === 'tool') {
+        owner -= 1
+      }
+      start = owner
+    }
+  }
+  return sanitizeLlmMessages(clean.slice(start))
+}
+
+/**
  * Compacts older conversation turns into a concise structured summary while
  * preserving the most recent turns verbatim (adapted from nomi-ai compact).
+ * Never splits an `assistant(toolCalls)` / `tool` pair across the boundary.
  */
 export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
   messages: LlmMessage[]
   info: ContextCompactionInfo
 } | null {
-  if (messages.length <= keepRecent + 2) return null
-  const beforeTokens = estimateMessageTokens(messages)
-  const splitIdx = Math.max(2, messages.length - keepRecent)
-  const older = messages.slice(0, splitIdx)
-  const recent = messages.slice(splitIdx)
+  const clean = sanitizeLlmMessages(messages)
+  if (clean.length <= keepRecent + 2) return null
+  const beforeTokens = estimateMessageTokens(clean)
+  const rawSplit = Math.max(2, clean.length - keepRecent)
+  let splitIdx = rawSplit
+
+  if (clean[splitIdx]?.role === 'tool') {
+    // First try stepping backward to include the owning assistant(toolCalls) in `recent`.
+    let back = splitIdx
+    while (back > 0 && clean[back]?.role === 'tool') {
+      back -= 1
+    }
+    if (back >= 2) {
+      splitIdx = back
+    } else {
+      // Otherwise advance past the entire tool-call reply group so it is summarized in `older`.
+      let fwd = splitIdx
+      while (fwd < clean.length && clean[fwd]?.role === 'tool') {
+        fwd += 1
+      }
+      if (fwd >= 2 && fwd < clean.length) {
+        splitIdx = fwd
+      } else {
+        return null
+      }
+    }
+  }
+
+  const older = clean.slice(0, splitIdx)
+  const recent = sanitizeLlmMessages(clean.slice(splitIdx))
+  if (older.length < 2 || recent.length === 0) return null
 
   const bullets: string[] = []
   for (const msg of older) {
@@ -72,7 +185,7 @@ export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
   return {
     messages: compacted,
     info: {
-      beforeMessages: messages.length,
+      beforeMessages: clean.length,
       afterMessages: compacted.length,
       beforeTokens,
       afterTokens,
@@ -499,17 +612,22 @@ export async function runStreamingAgentTurn(opts: {
         return { ok: false, text: combinedText, reasoning: combinedReasoning, tools: allTools, messages, usage: totalUsage, provider: providerName, model: modelName, fallbackFrom, redactedCount, changes: allChanges, cancelled: true }
       }
 
+      const isSafeAutoSpec = (spec: ReturnType<DesignMcpBridge['findTool']>): boolean => {
+        if (spec?.readOnly !== true) return false
+        if (spec.source !== 'external-mcp') return true
+        // External MCP read-only tools are auto-approved ONLY when untainted AND
+        // explicitly trusted at `read-auto` or `auto` (unknown/ask fails closed).
+        return !sessionTainted && (spec.trustLevel === 'read-auto' || spec.trustLevel === 'auto')
+      }
+
       const firstSpec = bridge.findTool(stepResult.toolCalls[cursor].name)
-      const firstIsSafeAuto =
-        firstSpec?.readOnly === true &&
-        (firstSpec.source !== 'external-mcp' || firstSpec.trustLevel !== 'ask')
+      const firstIsSafeAuto = isSafeAutoSpec(firstSpec)
 
       if (firstIsSafeAuto) {
         const batch: typeof stepResult.toolCalls = []
         while (cursor < stepResult.toolCalls.length) {
           const spec = bridge.findTool(stepResult.toolCalls[cursor].name)
-          const safeAuto = spec?.readOnly === true && (spec.source !== 'external-mcp' || spec.trustLevel !== 'ask')
-          if (!safeAuto) break
+          if (!isSafeAutoSpec(spec)) break
           batch.push(stepResult.toolCalls[cursor])
           cursor += 1
         }
@@ -567,15 +685,12 @@ export async function runStreamingAgentTurn(opts: {
         allTools.push(rec)
         callbacks.onToolUpdate?.({ ...rec })
 
-        // Permission check (plan / ask / auto + external MCP taint escalation)
-        const isExternalDangerous = spec?.source === 'external-mcp' && (!spec.readOnly || spec.trustLevel === 'ask')
-        const requiresPrompt =
-          !spec?.readOnly &&
-          (opts.permissionMode === 'ask' ||
-            (isExternalDangerous && spec.trustLevel !== 'auto') ||
-            (sessionTainted && isExternalDangerous))
+        // Fail-closed permission gate (plan / ask / auto + external MCP + prompt-injection taint escalation)
+        const isReadOnly = spec?.readOnly === true
+        const isExternal = spec?.source === 'external-mcp'
+        const externalTrust = isExternal ? spec?.trustLevel : undefined
 
-        if (!spec?.readOnly && opts.permissionMode === 'plan') {
+        if (!isReadOnly && opts.permissionMode === 'plan') {
           rec.status = 'denied'
           rec.durationMs = Math.max(1, Date.now() - rec.startedAt)
           rec.error = '当前为规划（只读）模式，已阻止画布写入操作。'
@@ -585,23 +700,59 @@ export async function runStreamingAgentTurn(opts: {
           continue
         }
 
-        if (requiresPrompt && !sessionApproved && callbacks.requestPermission) {
-          const decision = await callbacks.requestPermission({
-            id: call.id,
-            toolName: call.name,
-            server: rec.server,
-            arguments: call.arguments,
-            reason: isExternalDangerous
-              ? `外部 MCP 服务器「${rec.server}」请求执行操作`
-              : '助手请求修改当前设计画布',
-            expiresAt: Date.now() + 60_000,
-          })
-          if (decision === 'allow-session' && !isExternalDangerous) {
-            sessionApproved = true
-          } else if (decision === 'deny') {
+        // External MCP requires confirmation if:
+        // - trustLevel is 'ask' or missing/unknown (even for read-only tools),
+        // - it is non-readOnly and trustLevel !== 'auto', OR
+        // - the session is tainted by prior external untrusted output.
+        const externalRequiresPrompt =
+          isExternal &&
+          (externalTrust === 'ask' ||
+            (externalTrust !== 'read-auto' && externalTrust !== 'auto') ||
+            (!isReadOnly && externalTrust !== 'auto') ||
+            sessionTainted)
+        // Internal mutating tools require confirmation in `ask` mode or once the session is tainted.
+        const writeRequiresPrompt = !isReadOnly && (opts.permissionMode === 'ask' || sessionTainted)
+        const requiresPrompt = externalRequiresPrompt || writeRequiresPrompt
+        // `sessionApproved` (Allow for this session) ONLY covers untainted internal writes;
+        // external MCP tools and tainted sessions must always confirm explicitly.
+        const canBypassWithSessionApproval = !isExternal && !sessionTainted && sessionApproved
+
+        if (requiresPrompt && !canBypassWithSessionApproval) {
+          // Fail closed when no permission callback is supplied by the host UI.
+          if (typeof callbacks.requestPermission !== 'function') {
             rec.status = 'denied'
             rec.durationMs = Math.max(1, Date.now() - rec.startedAt)
-            rec.error = '用户拒绝了此写入操作。'
+            rec.error = '缺少权限确认回调，已按 fail-closed 策略拒绝执行此操作。'
+            rec.output = JSON.stringify({ ok: false, denied: true, reason: rec.error })
+            callbacks.onToolUpdate?.({ ...rec })
+            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output })
+            continue
+          }
+          let decision: 'allow' | 'allow-session' | 'deny'
+          try {
+            decision = await callbacks.requestPermission({
+              id: call.id,
+              toolName: call.name,
+              server: rec.server,
+              arguments: call.arguments,
+              reason: isExternal
+                ? sessionTainted
+                  ? `当前会话已受外部数据影响，外部 MCP 服务器「${rec.server}」请求执行操作`
+                  : `外部 MCP 服务器「${rec.server}」请求执行操作`
+                : sessionTainted
+                  ? '当前会话已受外部数据影响，助手请求修改当前设计画布'
+                  : '助手请求修改当前设计画布',
+              expiresAt: Date.now() + 60_000,
+            })
+          } catch {
+            decision = 'deny'
+          }
+          if (decision === 'allow-session' && !isExternal && !sessionTainted) {
+            sessionApproved = true
+          } else if (decision !== 'allow' && decision !== 'allow-session') {
+            rec.status = 'denied'
+            rec.durationMs = Math.max(1, Date.now() - rec.startedAt)
+            rec.error = '用户拒绝了此操作。'
             rec.output = JSON.stringify({ ok: false, denied: true, reason: rec.error })
             callbacks.onToolUpdate?.({ ...rec })
             messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output })

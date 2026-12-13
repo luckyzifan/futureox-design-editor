@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, RwLock};
 
 use crate::presets::ProviderQuirks;
-use crate::privacy::{is_local_url, mask_text, restore_full, PrivacyConfig, StreamRestorer};
+use crate::privacy::{is_local_url, mask_json_value, mask_text, restore_full, restore_json_value, PrivacyConfig, StreamRestorer};
 use crate::providers::{
     anthropic_url_opts, chat_url_opts, gemini_url, responses_url, Provider, ProviderKind, Wire,
 };
@@ -272,38 +272,42 @@ fn mask_request_for_cloud(
     let mut redacted_count = 0usize;
     let mut blocked_kinds: Vec<String> = Vec::new();
 
-    let mut apply = |s: &mut String| -> bool {
-        if s.len() < 8 {
-            return false;
-        }
-        let out = mask_text(s, cfg, known_secrets, salt);
-        if !out.hits.is_empty() {
-            *s = out.text;
-            redacted_count += out.hits.len();
-            restore_map.extend(out.restore_map);
-            for k in out.blocked_kinds {
-                if !blocked_kinds.contains(&k) {
-                    blocked_kinds.push(k);
+    {
+        let mut apply = |s: &mut String| {
+            if s.len() < 8 {
+                return;
+            }
+            let out = mask_text(s, cfg, known_secrets, salt);
+            if !out.hits.is_empty() {
+                *s = out.text;
+                redacted_count += out.hits.len();
+                restore_map.extend(out.restore_map);
+                for k in out.blocked_kinds {
+                    if !blocked_kinds.contains(&k) {
+                        blocked_kinds.push(k);
+                    }
                 }
             }
-            return true;
-        }
-        false
-    };
+        };
 
-    apply(&mut masked.system);
-    for msg in &mut masked.messages {
-        apply(&mut msg.content);
-        if let Some(ref mut r) = msg.reasoning {
-            apply(r);
-        }
-        for tc in &mut msg.tool_calls {
-            let mut raw = tc.arguments.to_string();
-            if apply(&mut raw) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                    tc.arguments = parsed;
-                }
+        apply(&mut masked.system);
+        for msg in &mut masked.messages {
+            apply(&mut msg.content);
+            if let Some(ref mut r) = msg.reasoning {
+                apply(r);
             }
+        }
+    }
+    for msg in &mut masked.messages {
+        for tc in &mut msg.tool_calls {
+            redacted_count += mask_json_value(
+                &mut tc.arguments,
+                cfg,
+                known_secrets,
+                salt,
+                &mut restore_map,
+                &mut blocked_kinds,
+            );
         }
     }
     (masked, restore_map, redacted_count, blocked_kinds)
@@ -360,15 +364,43 @@ pub async fn run_routed_stream_step(
 
         let started = Instant::now();
         let fallback_from = if cand_idx > 0 { Some(primary_name.clone()) } else { None };
-        let is_local_target = candidate.kind == ProviderKind::Local
-            || (config.privacy.skip_localhost && is_local_url(&candidate.base_url));
+        let (resolved_candidate, via_proxy) = if candidate.kind == ProviderKind::CcSwitch {
+            let resolved_list = crate::ccswitch::candidate_providers_with_meta(&candidate, &switch_db).await;
+            match resolved_list.into_iter().next() {
+                Some(entry) => (entry.provider, entry.via_proxy),
+                None => {
+                    let msg = "未找到可用的 CC Switch 上游配置（需要有效的地址和密钥）。".to_string();
+                    if cand_idx + 1 < total_candidates && !cancel.load(Ordering::Relaxed) {
+                        cooldowns.write().await.mark(&candidate.id, config.cooldown_secs, msg);
+                        continue;
+                    }
+                    let _ = emit_sse(&tx, &StreamEvent::Error {
+                        code: "not_configured".into(),
+                        status: None,
+                        message: msg,
+                    }).await;
+                    return;
+                }
+            }
+        } else {
+            (candidate.clone(), false)
+        };
+
+        let effective_base = resolved_candidate.base_for_wire(resolved_candidate.wire);
+        let is_local_target = resolved_candidate.kind == ProviderKind::Local
+            || (!via_proxy && config.privacy.skip_localhost && is_local_url(effective_base));
 
         let (effective_req, restore_map, redacted_count) = if config.privacy.enabled && !is_local_target {
             // Secret-redaction scanning is CPU-heavy (it walks every outbound
             // string); run it on the blocking pool, off the async workers.
             let req = Arc::clone(&request);
             let cfg = config.privacy.clone();
-            let secrets = known_secrets.clone();
+            let mut secrets = known_secrets.clone();
+            for s in resolved_candidate.effective_secrets() {
+                if s.len() >= 8 && !secrets.iter().any(|existing| existing == &s) {
+                    secrets.push(s);
+                }
+            }
             let masked = tokio::task::spawn_blocking(move || {
                 mask_request_for_cloud(&req, &cfg, &secrets, privacy_salt)
             })
@@ -393,10 +425,10 @@ pub async fn run_routed_stream_step(
                     id: uuid::Uuid::new_v4().to_string(),
                     at_ms: now_ms(),
                     provider_id: candidate.id.clone(),
-                    provider_name: candidate.name.clone(),
-                    model: request.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| candidate.model.clone()),
-                    wire: candidate.wire,
-                    coding_plan: candidate.coding_plan,
+                    provider_name: resolved_candidate.name.clone(),
+                    model: request.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| resolved_candidate.model.clone()),
+                    wire: resolved_candidate.wire,
+                    coding_plan: resolved_candidate.coding_plan,
                     input_tokens: 0,
                     output_tokens: 0,
                     cache_read_tokens: 0,
@@ -423,7 +455,7 @@ pub async fn run_routed_stream_step(
 
         let (inner_tx, mut inner_rx) = mpsc::channel::<StreamEvent>(64);
         let http_clone = http.clone();
-        let cand_clone = candidate.clone();
+        let cand_clone = resolved_candidate.clone();
         let cancel_clone = Arc::clone(&cancel);
         let db_clone = switch_db.clone();
         tokio::spawn(async move {
@@ -435,7 +467,7 @@ pub async fn run_routed_stream_step(
         let mut pending_meta: Option<StreamEvent> = None;
         let mut emitted_content = false;
         let mut final_usage: Option<StreamUsage> = None;
-        let mut used_model = request.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| candidate.model.clone());
+        let mut used_model = request.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| resolved_candidate.model.clone());
         let mut step_failed: Option<(String, Option<u16>, String)> = None;
 
         while let Some(ev) = inner_rx.recv().await {
@@ -468,18 +500,15 @@ pub async fn run_routed_stream_step(
                     emitted_content = true;
                     let _ = emit_sse(&tx, &StreamEvent::Reasoning { text }).await;
                 }
-                StreamEvent::ToolCall { id, name, arguments } => {
+                StreamEvent::ToolCall { id, name, mut arguments } => {
                     if let Some(meta) = pending_meta.take() {
                         let _ = emit_sse(&tx, &meta).await;
                     }
                     emitted_content = true;
-                    let restored_args = if should_restore {
-                        let raw = restore_full(&arguments.to_string(), &restore_map);
-                        serde_json::from_str(&raw).unwrap_or(arguments)
-                    } else {
-                        arguments
-                    };
-                    let _ = emit_sse(&tx, &StreamEvent::ToolCall { id, name, arguments: restored_args }).await;
+                    if should_restore {
+                        restore_json_value(&mut arguments, &restore_map);
+                    }
+                    let _ = emit_sse(&tx, &StreamEvent::ToolCall { id, name, arguments }).await;
                 }
                 StreamEvent::Usage { usage } => {
                     final_usage = Some(usage.clone());
@@ -503,8 +532,7 @@ pub async fn run_routed_stream_step(
                         tool_calls
                             .into_iter()
                             .map(|mut tc| {
-                                let raw = restore_full(&tc.arguments.to_string(), &restore_map);
-                                tc.arguments = serde_json::from_str(&raw).unwrap_or(tc.arguments);
+                                restore_json_value(&mut tc.arguments, &restore_map);
                                 tc
                             })
                             .collect()
@@ -641,7 +669,7 @@ async fn run_provider_events(
         provider
     };
 
-    if resolved.kind == ProviderKind::Local || resolved.base_url.trim().is_empty() {
+    if resolved.kind == ProviderKind::Local || resolved.base_for_wire(resolved.wire).trim().is_empty() {
         let _ = emit(&tx, &StreamEvent::Error {
             code: "local_mode".into(),
             status: None,
@@ -2126,12 +2154,14 @@ mod tests {
             items: vec![provider],
             active: "multi".into(),
         });
+        let auth_token = core.auth_token().to_string();
         let agent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let agent_addr = agent_listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(agent_listener, core.router()).await.unwrap() });
 
         let resp = reqwest::Client::new()
             .post(format!("http://{agent_addr}/v1/chat/stream"))
+            .bearer_auth(&auth_token)
             .json(&json!({
                 "sessionId": req.session_id,
                 "system": req.system,
@@ -2218,12 +2248,14 @@ mod tests {
             items: vec![provider],
             active: "ant".into(),
         });
+        let auth_token = core.auth_token().to_string();
         let agent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let agent_addr = agent_listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(agent_listener, core.router()).await.unwrap() });
 
         let resp = reqwest::Client::new()
             .post(format!("http://{agent_addr}/v1/chat/stream"))
+            .bearer_auth(&auth_token)
             .json(&json!({
                 "sessionId": req.session_id,
                 "system": req.system,

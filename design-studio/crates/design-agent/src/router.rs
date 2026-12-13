@@ -162,8 +162,8 @@ pub fn resolve_candidates(
                 continue;
             }
             if p.kind != ProviderKind::Local
-                && !p.base_url.trim().is_empty()
-                && (p.kind == ProviderKind::CcSwitch || !p.effective_secrets().is_empty() || crate::privacy::is_local_url(&p.base_url))
+                && !p.base_for_wire(p.wire).trim().is_empty()
+                && (p.kind == ProviderKind::CcSwitch || !p.effective_secrets().is_empty() || crate::privacy::is_local_url(p.base_for_wire(p.wire)))
             {
                 ordered.push(p.clone());
             }

@@ -60,6 +60,12 @@ const termsOf = text => tokenizeTextTerms(text)
 export function createDesignKnowledgeHost({ storePath } = {}) {
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
   let cache = null
+  let tail = Promise.resolve()
+  const enqueue = task => {
+    const run = tail.then(task, task)
+    tail = run.then(() => undefined, () => undefined)
+    return run
+  }
 
   async function load() {
     if (cache) return cache
@@ -128,76 +134,89 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
     },
 
     async add(value) {
-      try {
-        const state = await load()
-        if (state.docs.length >= MAX_DOCS) {
-          return fail(new Error(`本地知识库最多保存 ${MAX_DOCS} 篇规范文档`), 'KB_LIMIT')
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          if (state.docs.length >= MAX_DOCS) {
+            return fail(new Error(`本地知识库最多保存 ${MAX_DOCS} 篇规范文档`), 'KB_LIMIT')
+          }
+          const title = String(value?.title || '').trim().slice(0, 120)
+          const content = String(value?.content || '').trim()
+          if (!title) return fail(new Error('请填写文档标题'), 'KB_INVALID')
+          if (!content || content.length > MAX_DOC_CHARS) {
+            return fail(new Error(`文档内容不能为空且不超过 ${MAX_DOC_CHARS} 字符`), 'KB_INVALID')
+          }
+          const tags = Array.isArray(value?.tags)
+            ? value.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 12)
+            : String(value?.tags || '').split(/[,，\s]+/).map(t => t.trim()).filter(Boolean).slice(0, 12)
+          const chunks = chunkMarkdown(title, content)
+          const doc = {
+            id: randomUUID(),
+            title,
+            tags,
+            content,
+            chunks,
+            charCount: content.length,
+            enabled: true,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          }
+          const nextState = { ...state, docs: [doc, ...state.docs] }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', doc: viewDoc(doc), stats: statsOf(nextState) }
+        } catch (err) {
+          return fail(err)
         }
-        const title = String(value?.title || '').trim().slice(0, 120)
-        const content = String(value?.content || '').trim()
-        if (!title) return fail(new Error('请填写文档标题'), 'KB_INVALID')
-        if (!content || content.length > MAX_DOC_CHARS) {
-          return fail(new Error(`文档内容不能为空且不超过 ${MAX_DOC_CHARS} 字符`), 'KB_INVALID')
-        }
-        const tags = Array.isArray(value?.tags)
-          ? value.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 12)
-          : String(value?.tags || '').split(/[,，\s]+/).map(t => t.trim()).filter(Boolean).slice(0, 12)
-        const chunks = chunkMarkdown(title, content)
-        const doc = {
-          id: randomUUID(),
-          title,
-          tags,
-          content,
-          chunks,
-          charCount: content.length,
-          enabled: true,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        }
-        state.docs.unshift(doc)
-        await persist(state)
-        return { status: 'ok', doc: viewDoc(doc), stats: statsOf(state) }
-      } catch (err) {
-        return fail(err)
-      }
+      })
     },
 
     async update(value) {
-      try {
-        const state = await load()
-        const id = String(value?.id || '')
-        const doc = state.docs.find(d => d.id === id)
-        if (!doc) return fail(new Error('未找到该知识库文档'), 'KB_NOT_FOUND')
-        if (value?.title !== undefined) {
-          const title = String(value.title).trim().slice(0, 120)
-          if (title) doc.title = title
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          const id = String(value?.id || '')
+          const idx = state.docs.findIndex(d => d.id === id)
+          if (idx < 0) return fail(new Error('未找到该知识库文档'), 'KB_NOT_FOUND')
+          const updated = { ...state.docs[idx] }
+          if (value?.title !== undefined) {
+            const title = String(value.title).trim().slice(0, 120)
+            if (title) updated.title = title
+          }
+          if (value?.enabled !== undefined) updated.enabled = Boolean(value.enabled)
+          if (value?.content !== undefined) {
+            const content = String(value.content).trim()
+            if (!content || content.length > MAX_DOC_CHARS) return fail(new Error('文档内容不合法'), 'KB_INVALID')
+            updated.content = content
+            updated.charCount = content.length
+            updated.chunks = chunkMarkdown(updated.title, content)
+          }
+          updated.updatedAt = Date.now()
+          const nextDocs = state.docs.slice()
+          nextDocs[idx] = updated
+          const nextState = { ...state, docs: nextDocs }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', doc: viewDoc(updated), stats: statsOf(nextState) }
+        } catch (err) {
+          return fail(err)
         }
-        if (value?.enabled !== undefined) doc.enabled = Boolean(value.enabled)
-        if (value?.content !== undefined) {
-          const content = String(value.content).trim()
-          if (!content || content.length > MAX_DOC_CHARS) return fail(new Error('文档内容不合法'), 'KB_INVALID')
-          doc.content = content
-          doc.charCount = content.length
-          doc.chunks = chunkMarkdown(doc.title, content)
-        }
-        doc.updatedAt = Date.now()
-        await persist(state)
-        return { status: 'ok', doc: viewDoc(doc), stats: statsOf(state) }
-      } catch (err) {
-        return fail(err)
-      }
+      })
     },
 
     async remove(value) {
-      try {
-        const state = await load()
-        const id = String(value?.id || '')
-        state.docs = state.docs.filter(d => d.id !== id)
-        await persist(state)
-        return { status: 'ok', stats: statsOf(state) }
-      } catch (err) {
-        return fail(err)
-      }
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          const id = String(value?.id || '')
+          const nextState = { ...state, docs: state.docs.filter(d => d.id !== id) }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', stats: statsOf(nextState) }
+        } catch (err) {
+          return fail(err)
+        }
+      })
     },
 
     async search(value) {

@@ -22,6 +22,12 @@ const tokenize = text => new Set(tokenizeTextTerms(text, { includeCjkUnigrams: t
 export function createDesignMemoryHost({ storePath } = {}) {
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
   let cache = null
+  let tail = Promise.resolve()
+  const enqueue = task => {
+    const run = tail.then(task, task)
+    tail = run.then(() => undefined, () => undefined)
+    return run
+  }
 
   async function load() {
     if (cache) return cache
@@ -57,6 +63,26 @@ export function createDesignMemoryHost({ storePath } = {}) {
     await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
   }
 
+  function evictUnpinnedOverflow(items, maxItems = MAX_ITEMS) {
+    if (items.length <= maxItems) return items
+    const next = [...items]
+    let overflow = next.length - maxItems
+    // Evict oldest unpinned entries first (from tail to head), never silently evicting pinned items.
+    for (let i = next.length - 1; i >= 0 && overflow > 0; i -= 1) {
+      if (!next[i]?.pinned) {
+        next.splice(i, 1)
+        overflow -= 1
+      }
+    }
+    if (next.length > maxItems) {
+      throw Object.assign(
+        new Error(`已达到置顶记忆数量上限（${maxItems}），请先取消部分置顶或删除旧记忆后再添加。`),
+        { code: 'MEMORY_LIMIT' },
+      )
+    }
+    return next
+  }
+
   function statsOf(state) {
     const enabledCount = state.items.filter(i => i.enabled !== false).length
     const pinnedCount = state.items.filter(i => i.pinned).length
@@ -68,100 +94,119 @@ export function createDesignMemoryHost({ storePath } = {}) {
     async list() {
       try {
         const state = await load()
-        return { status: 'ok', enabled: state.enabled, items: state.items, stats: statsOf(state) }
+        return { status: 'ok', enabled: state.enabled, items: state.items.map(i => ({ ...i })), stats: statsOf(state) }
       } catch (err) {
         return fail(err)
       }
     },
 
     async setEnabled(value) {
-      try {
-        const state = await load()
-        state.enabled = value?.enabled !== false
-        await persist(state)
-        return { status: 'ok', enabled: state.enabled }
-      } catch (err) {
-        return fail(err)
-      }
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          const nextState = { ...state, enabled: value?.enabled !== false }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', enabled: nextState.enabled }
+        } catch (err) {
+          return fail(err)
+        }
+      })
     },
 
     async add(value) {
-      try {
-        const state = await load()
-        const content = String(value?.content || '').trim()
-        if (!content || content.length > 800) {
-          return fail(new Error('记忆内容需为 1–800 个字符'), 'MEMORY_INVALID')
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          const content = String(value?.content || '').trim()
+          if (!content || content.length > 800) {
+            return fail(new Error('记忆内容需为 1–800 个字符'), 'MEMORY_INVALID')
+          }
+          if (SECRET_LEAK_RE.test(content)) {
+            return fail(new Error('检测到疑似 API 密钥或私钥，已拒绝写入长期记忆'), 'MEMORY_SECRET')
+          }
+          const category = CATEGORIES.has(value?.category) ? value.category : 'preference'
+          // Deduplicate exact content
+          const dup = state.items.find(i => i.content === content)
+          if (dup) return { status: 'ok', item: { ...dup }, deduplicated: true }
+          const item = {
+            id: randomUUID(),
+            content,
+            category,
+            pinned: Boolean(value?.pinned),
+            enabled: true,
+            source: value?.source === 'agent' ? 'agent' : 'user',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          }
+          const nextItems = evictUnpinnedOverflow([item, ...state.items], MAX_ITEMS)
+          const nextState = { ...state, items: nextItems }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', item: { ...item }, stats: statsOf(nextState) }
+        } catch (err) {
+          return fail(err)
         }
-        if (SECRET_LEAK_RE.test(content)) {
-          return fail(new Error('检测到疑似 API 密钥或私钥，已拒绝写入长期记忆'), 'MEMORY_SECRET')
-        }
-        const category = CATEGORIES.has(value?.category) ? value.category : 'preference'
-        // Deduplicate exact content
-        const dup = state.items.find(i => i.content === content)
-        if (dup) return { status: 'ok', item: dup, deduplicated: true }
-        const item = {
-          id: randomUUID(),
-          content,
-          category,
-          pinned: Boolean(value?.pinned),
-          enabled: true,
-          source: value?.source === 'agent' ? 'agent' : 'user',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        }
-        state.items.unshift(item)
-        if (state.items.length > MAX_ITEMS) state.items = state.items.slice(0, MAX_ITEMS)
-        await persist(state)
-        return { status: 'ok', item, stats: statsOf(state) }
-      } catch (err) {
-        return fail(err)
-      }
+      })
     },
 
     async update(value) {
-      try {
-        const state = await load()
-        const id = String(value?.id || '')
-        const item = state.items.find(i => i.id === id)
-        if (!item) return fail(new Error('未找到该记忆条目'), 'MEMORY_NOT_FOUND')
-        if (value?.content !== undefined) {
-          const content = String(value.content).trim()
-          if (!content || content.length > 800) return fail(new Error('记忆内容需为 1–800 个字符'), 'MEMORY_INVALID')
-          if (SECRET_LEAK_RE.test(content)) return fail(new Error('检测到疑似密钥，已拒绝保存'), 'MEMORY_SECRET')
-          item.content = content
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          const id = String(value?.id || '')
+          const idx = state.items.findIndex(i => i.id === id)
+          if (idx < 0) return fail(new Error('未找到该记忆条目'), 'MEMORY_NOT_FOUND')
+          const updated = { ...state.items[idx] }
+          if (value?.content !== undefined) {
+            const content = String(value.content).trim()
+            if (!content || content.length > 800) return fail(new Error('记忆内容需为 1–800 个字符'), 'MEMORY_INVALID')
+            if (SECRET_LEAK_RE.test(content)) return fail(new Error('检测到疑似密钥，已拒绝保存'), 'MEMORY_SECRET')
+            updated.content = content
+          }
+          if (value?.category !== undefined && CATEGORIES.has(value.category)) updated.category = value.category
+          if (value?.pinned !== undefined) updated.pinned = Boolean(value.pinned)
+          if (value?.enabled !== undefined) updated.enabled = Boolean(value.enabled)
+          updated.updatedAt = Date.now()
+          const nextItems = state.items.slice()
+          nextItems[idx] = updated
+          const nextState = { ...state, items: nextItems }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', item: { ...updated }, stats: statsOf(nextState) }
+        } catch (err) {
+          return fail(err)
         }
-        if (value?.category !== undefined && CATEGORIES.has(value.category)) item.category = value.category
-        if (value?.pinned !== undefined) item.pinned = Boolean(value.pinned)
-        if (value?.enabled !== undefined) item.enabled = Boolean(value.enabled)
-        item.updatedAt = Date.now()
-        await persist(state)
-        return { status: 'ok', item, stats: statsOf(state) }
-      } catch (err) {
-        return fail(err)
-      }
+      })
     },
 
     async remove(value) {
-      try {
-        const state = await load()
-        const id = String(value?.id || '')
-        state.items = state.items.filter(i => i.id !== id)
-        await persist(state)
-        return { status: 'ok', stats: statsOf(state) }
-      } catch (err) {
-        return fail(err)
-      }
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          const id = String(value?.id || '')
+          const nextState = { ...state, items: state.items.filter(i => i.id !== id) }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', stats: statsOf(nextState) }
+        } catch (err) {
+          return fail(err)
+        }
+      })
     },
 
     async clear() {
-      try {
-        const state = await load()
-        state.items = []
-        await persist(state)
-        return { status: 'ok', stats: statsOf(state) }
-      } catch (err) {
-        return fail(err)
-      }
+      return enqueue(async () => {
+        try {
+          const state = await load()
+          const nextState = { ...state, items: [] }
+          await persist(nextState)
+          cache = nextState
+          return { status: 'ok', stats: statsOf(nextState) }
+        } catch (err) {
+          return fail(err)
+        }
+      })
     },
 
     async search(value) {

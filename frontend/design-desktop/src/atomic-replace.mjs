@@ -28,6 +28,7 @@ export async function writeFileAtomic(targetPath, data, { mode, platform = proce
   const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`)
   await writeFile(tmp, data, mode !== undefined ? { mode } : undefined)
   try {
+    if (mode !== undefined) await chmod(tmp, mode).catch(() => {})
     await renameWithRetry(tmp, targetPath, { platform })
     if (mode !== undefined) await chmod(targetPath, mode).catch(() => {})
   } catch (error) {

@@ -281,18 +281,41 @@ pub fn select_profile<'a>(catalog: &'a Catalog, profile_id: &str) -> Option<&'a 
         .find(|profile| profile.current && profile.routed())
 }
 
-pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> {
+/// Resolved upstream candidate from CC Switch plus whether it falls back to
+/// the local CC Switch forwarding proxy (`via_proxy = true`, which still relays
+/// traffic to remote cloud models and must never skip outbound privacy checks).
+#[derive(Clone)]
+pub struct ResolvedSwitchCandidate {
+    pub provider: Provider,
+    pub via_proxy: bool,
+}
+
+pub async fn candidate_providers_with_meta(active: &Provider, db: &Path) -> Vec<ResolvedSwitchCandidate> {
     let catalog = load_catalog(db).await;
     if let Some(profile) = select_profile(&catalog, &active.profile_id) {
-        return vec![profile.as_provider()];
+        return vec![ResolvedSwitchCandidate {
+            provider: profile.as_provider(),
+            via_proxy: false,
+        }];
     }
     if active.profile_id.is_empty() && !active.base_url.is_empty() && !active.secret.is_empty() {
-        return vec![Provider {
-            kind: ProviderKind::Api,
-            ..active.clone()
+        return vec![ResolvedSwitchCandidate {
+            provider: Provider {
+                kind: ProviderKind::Api,
+                ..active.clone()
+            },
+            via_proxy: true,
         }];
     }
     Vec::new()
+}
+
+pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> {
+    candidate_providers_with_meta(active, db)
+        .await
+        .into_iter()
+        .map(|entry| entry.provider)
+        .collect()
 }
 
 async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {

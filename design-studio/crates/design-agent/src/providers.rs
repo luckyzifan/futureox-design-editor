@@ -98,7 +98,39 @@ pub struct Provider {
     pub headers: HashMap<String, String>,
 }
 
+/// Extracts canonical `(scheme, host, port)` origin tuple from an `http(s)` URL.
+/// Rejects URLs carrying `userinfo@` so stored credentials are never matched
+/// against ambiguous authorities.
+pub fn url_origin_key(raw: &str) -> Option<(String, String, u16)> {
+    let parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
 impl Provider {
+    /// Returns true if `target_url` has the exact same `(scheme, host, port)`
+    /// origin as this provider's saved `base_url` or one of its saved `urls`.
+    pub fn matches_saved_origin(&self, target_url: &str) -> bool {
+        let Some(target) = url_origin_key(target_url) else {
+            return false;
+        };
+        if url_origin_key(&self.base_url).as_ref() == Some(&target) {
+            return true;
+        }
+        self.urls
+            .values()
+            .filter(|u| !u.trim().is_empty())
+            .any(|u| url_origin_key(u).as_ref() == Some(&target))
+    }
+
     /// Returns all non-empty API keys in priority order. If no key is set (e.g. Ollama / LM Studio),
     /// returns a single empty string so keyless requests still execute once.
     pub fn effective_secrets(&self) -> Vec<String> {
@@ -306,7 +338,21 @@ impl ProviderSet {
         }
         let id = provider.id.clone();
         if let Some(existing) = self.items.iter_mut().find(|item| item.id == id) {
-            if provider.secret.is_empty() && provider.secrets.is_empty() {
+            let omitting_secret = provider.secret.trim().is_empty()
+                && provider.secrets.iter().all(|s| s.trim().is_empty());
+            if omitting_secret && existing.has_any_secret() && provider.kind != ProviderKind::Local {
+                let base_matches = existing.matches_saved_origin(&provider.base_url);
+                let urls_match = provider
+                    .urls
+                    .values()
+                    .filter(|u| !u.trim().is_empty())
+                    .all(|u| existing.matches_saved_origin(u));
+                if !base_matches || !urls_match {
+                    return Err("修改接口地址源站时必须重新提供密钥，不能沿用原源站保存的密钥。".into());
+                }
+                provider.secret = existing.secret.clone();
+                provider.secrets = existing.secrets.clone();
+            } else if omitting_secret {
                 provider.secret = existing.secret.clone();
                 provider.secrets = existing.secrets.clone();
             }
@@ -407,8 +453,21 @@ pub fn validate(provider: &Provider) -> Result<(), String> {
     }
     if provider.kind != ProviderKind::Local {
         let url = &provider.base_url;
-        if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > 360 || url.chars().any(|ch| ch.is_control()) {
+        if !(url.starts_with("http://") || url.starts_with("https://"))
+            || url.len() > 360
+            || url.chars().any(|ch| ch.is_control())
+            || reqwest::Url::parse(url.trim()).is_err()
+        {
             return Err("base URL must be an http(s) URL".into());
+        }
+        for u in provider.urls.values().filter(|u| !u.trim().is_empty()) {
+            if !(u.starts_with("http://") || u.starts_with("https://"))
+                || u.len() > 360
+                || u.chars().any(|ch| ch.is_control())
+                || reqwest::Url::parse(u.trim()).is_err()
+            {
+                return Err("protocol override URL must be an http(s) URL".into());
+            }
         }
     }
     Ok(())
@@ -416,6 +475,7 @@ pub fn validate(provider: &Provider) -> Result<(), String> {
 
 /// OpenAI Chat Completions endpoint resolution.
 /// Preserves versioned paths like `/api/paas/v4`, `/api/v3`, `/compatible-mode/v1`, `/v1`.
+#[cfg(test)]
 pub fn chat_url(base: &str) -> String {
     chat_url_opts(base, false)
 }
@@ -444,6 +504,7 @@ pub fn responses_url(base: &str, full_url: bool) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn anthropic_url(base: &str) -> String {
     anthropic_url_opts(base, false)
 }
@@ -680,16 +741,41 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
         .base_url
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| fallback_provider.map(|p| p.base_url.as_str()))
+        .or_else(|| fallback_provider.map(|p| p.base_for_wire(req.wire.unwrap_or(p.wire))))
         .unwrap_or("")
         .trim();
-    let secret = req
+    let explicit_secret = req
         .secret
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| fallback_provider.map(|p| p.secret.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let using_saved_secret = explicit_secret.is_none()
+        && fallback_provider.is_some_and(|p| p.has_any_secret());
+    if using_saved_secret {
+        let saved = fallback_provider.expect("checked is_some_and");
+        if !saved.matches_saved_origin(base) {
+            return ProbeResponse {
+                ok: false,
+                recommended_wire: None,
+                detected_urls: HashMap::new(),
+                results: vec![],
+                models: vec![],
+                detail: "拒绝向偏离已存源站的地址发送已保存的密钥，请重新填写密钥。".into(),
+            };
+        }
+    }
+    let secret = explicit_secret
+        .or_else(|| {
+            fallback_provider.and_then(|p| {
+                let s = p.secret.trim();
+                if !s.is_empty() {
+                    Some(s)
+                } else {
+                    p.secrets.iter().map(String::as_str).map(str::trim).find(|k| !k.is_empty())
+                }
+            })
+        })
         .unwrap_or("")
-        .trim()
         .to_string();
     let preset = req
         .preset_id
@@ -710,9 +796,16 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
 
     let mut candidates: Vec<(Wire, String)> = Vec::new();
     let mut add_candidate = |wire: Wire, base_candidate: String| {
-        if !base_candidate.trim().is_empty() && !candidates.iter().any(|(w, _)| *w == wire) {
-            candidates.push((wire, base_candidate));
+        if base_candidate.trim().is_empty() || candidates.iter().any(|(w, _)| *w == wire) {
+            return;
         }
+        // When reusing a saved secret, never probe a preset/candidate URL on a different origin.
+        if using_saved_secret
+            && !fallback_provider.is_some_and(|saved| saved.matches_saved_origin(&base_candidate))
+        {
+            return;
+        }
+        candidates.push((wire, base_candidate));
     };
     if let Some(w) = req.wire {
         add_candidate(w, base.to_string());
