@@ -243,6 +243,7 @@ const catalog: readonly Spec[] = [
   { command: 'place-image', zh: '置入图片', en: 'Place image', group: 'edit', aliases: ['image', 'place image', '置入图片', '批量置入图片'] },
   { command: 'toggle-text-underline', layout: 'sketch', zh: '下划线', en: 'Underline', group: 'typography' },
   { command: 'toggle-rulers', zh: '显示/隐藏标尺', en: 'Toggle Rulers', group: 'view', aliases: ['rulers', '标尺', '参考线'] },
+  { command: 'sketch-hide-grids', layout: 'sketch', zh: '隐藏所有网格和布局', en: 'Hide All Grids and Layouts', group: 'view' },
   { command: 'toggle-layout-grids', zh: '显示/隐藏布局网格', en: 'Toggle Layout Grids', group: 'view', aliases: ['layout grid', '布局网格', '布局辅助线', '网格'] },
   { command: 'toggle-outlines', zh: '显示轮廓', en: 'Show Outlines', group: 'view', aliases: ['outlines', 'wireframe', '轮廓', '线框'] },
   { command: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', aliases: ['pixel grid', '像素网格'] },
@@ -409,6 +410,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (context.uiMode === 'sketch' && isTypographyCommand(command))
     return nodes.some(node => node.kind === 'text') ? mutable() : phrase(locale, '请选择文本图层', 'Select text layers')
+  if (command === 'sketch-grid-settings' || command === 'sketch-layout-settings' || command === 'sketch-hide-grids')
+    return undefined
   if (command === 'make-grid') return canMakeSketchGrid(editor) ? undefined :
     phrase(locale, '请选择同一容器内可移动且已排齐的图层', 'Select movable, aligned layers in the same container')
   if (command === 'close-path') return canCloseSelectionPath(editor) ? undefined :

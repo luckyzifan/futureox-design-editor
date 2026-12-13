@@ -1,0 +1,41 @@
+.sketch-grid-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 30%);
+  z-index: 150;
+}
+.sketch-grid-dialog {
+  width: min(480px, calc(100vw - 30px));
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  padding: 16px;
+  border-radius: 10px;
+  color: var(--workspace-text);
+  background: var(--workspace-panel);
+  border: 1px solid var(--workspace-border);
+  box-shadow: 0 14px 40px rgb(0 0 0 / 28%);
+}
+.sketch-grid-dialog :is(header, footer) { display: flex; align-items: center; gap: 8px; }
+.sketch-grid-dialog header { justify-content: space-between; }
+.sketch-grid-dialog h2 { margin: 0; font-size: 16px; }
+.sketch-grid-dialog .sketch-grid-target { margin: 4px 0 12px; color: var(--workspace-muted); overflow-wrap: anywhere; }
+.sketch-grid-dialog fieldset { margin: 8px 0; padding: 8px; border: 1px solid var(--workspace-border); border-radius: 6px; }
+.sketch-grid-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.sketch-grid-field { display: flex; align-items: center; justify-content: space-between; gap: 5px; min-width: 0; }
+.sketch-grid-field input[type="number"] { width: 5em; text-align: right; }
+.sketch-grid-check { display: inline-flex; align-items: center; gap: 5px; margin-right: 6px; }
+.sketch-grid-dialog :is(button, input[type="number"]) {
+  color: inherit;
+  background: var(--workspace-control, var(--workspace-panel));
+  border: 1px solid var(--workspace-border);
+  min-height: 25px;
+  border-radius: 5px;
+}
+.sketch-grid-dialog :focus-visible { outline: 2px solid var(--workspace-accent, #0d99ff); outline-offset: 2px; }
+.sketch-grid-dialog button:not(:disabled) { cursor: pointer; }
+.sketch-grid-dialog button:disabled { opacity: .45; }
+.sketch-grid-dialog footer { justify-content: flex-end; margin-top: 13px; }
+.sketch-grid-dialog footer button:first-child { margin-right: auto; }
+.sketch-grid-dialog footer button:last-child:not(:disabled) { color: white; background: #0b73c9; }

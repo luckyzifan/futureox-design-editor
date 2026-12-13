@@ -15,6 +15,7 @@ import { requestLayoutSuggestion } from './layout-suggestion-request'
 import { requestExportSelected } from './export-request'
 import { requestCheckDesigns } from './check-designs-request'
 import { rememberDetachedLibraryComponents } from './design-system'
+import { requestSketchGridDialog, sketchLayoutShown } from './sketch-canvas-grids'
 import { detach, pushInstanceChanges, resetInstance } from './components'
 import { requestRotateCopies } from './sketch-rotate-copies'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
@@ -81,7 +82,6 @@ import {
   editSketchTypography, isSketchTypographyCommand, isTypographyCommand, requestInlineTypography,
   requestTypographyInspector, sketchTypographyCommands, type SketchTypographyCommand,
 } from './sketch-typography'
-import { requestSketchCanvasGridSheet } from './SketchCanvasGridDialog'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
 import type { ShortcutProfile } from './shortcut-profiles'
@@ -198,6 +198,7 @@ const sketchMenuCommands = [
   'rename-all',
   'rename-with-last-format',
   'sketch-grid-settings',
+  'sketch-hide-grids',
   'sketch-layout-settings',
   'text-align-bottom',
   'text-align-middle',
@@ -464,7 +465,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-layout-grids' || command === 'toggle-layout-guides') {
-    if (!editor.interactionActive) editor.set({ showAuthoredLayout: editor.state.showAuthoredLayout === false })
+    if (!editor.interactionActive) editor.set({ showAuthoredLayout: interfacePreference.getSnapshot().uiMode === 'sketch'
+      ? !sketchLayoutShown(editor) : editor.state.showAuthoredLayout === false })
     return
   }
   if (command === 'figma-show-comments') {
@@ -479,6 +481,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   }
   if (command === 'toggle-rulers') {
     if (!editor.interactionActive) editor.set({ rulers: !editor.state.rulers })
+    return
+  }
+  if (command === 'sketch-hide-grids' || command === 'sketch-grid-settings' || command === 'sketch-layout-settings') {
+    const { uiMode, locale } = interfacePreference.getSnapshot()
+    if (uiMode !== 'sketch' || editor.state.busy || editor.interactionActive) return
+    if (command === 'sketch-hide-grids') editor.set({ grid: false, showAuthoredLayout: false })
+    else if (commitPendingEdits(editor) && !requestSketchGridDialog(editor, command === 'sketch-grid-settings' ? 'square' : 'layout'))
+      editor.notify(locale === 'en' ? 'Select the page or a single top-level frame.' : '请选择页面或一个顶层画框。')
     return
   }
   if (command === 'undo' && editor.propertyPreviewActive) { editor.undo(); action.result(ActionOutcome.cancelled, ActionReason.escape); return }
@@ -1013,28 +1023,6 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
         if (!textIds.length) break
         editor.updateProperties(textIds, n => applyWholeTextStyle(n, { direction: n.textStyle?.direction === 'rtl' ? 'ltr' : 'rtl' }), '切换书写方向')
-        break
-      }
-      case 'sketch-grid-settings':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') requestSketchCanvasGridSheet()
-        break
-      case 'sketch-layout-settings': {
-        if (interfacePreference.getSnapshot().uiMode !== 'sketch' || typeof document === 'undefined') break
-        const frameId = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
-        if (!frameId || editor.state.doc.nodes[frameId]?.kind !== 'frame') {
-          // Sketch also has page-level layout settings; until the page model
-          // carries layout grids, say so instead of opening nothing.
-          editor.notify(interfacePreference.getSnapshot().locale === 'en'
-            ? 'Select a frame to edit layout settings'
-            : '请选择一个画框以编辑布局设置')
-          break
-        }
-        document.getElementById('design-properties-tab')?.click()
-        requestAnimationFrame(() => {
-          const heading = document.getElementById('layout-grid-settings')
-          heading?.scrollIntoView({ block: 'nearest' })
-          heading?.focus({ preventScroll: true })
-        })
         break
       }
       case 'toggle-overview':

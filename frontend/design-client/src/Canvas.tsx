@@ -20,6 +20,8 @@ import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVe
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
+import { SketchCanvasGuides } from './SketchCanvasGuides'
+import { sketchGridFor, sketchGridMap, sketchLayoutShown } from './sketch-canvas-grids'
 import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
@@ -84,8 +86,6 @@ import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboa
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
-import { SketchCanvasGrid } from './SketchCanvasGrid'
-import { useCanvasGridSettings } from './canvas-grid-preference'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
 import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
@@ -651,7 +651,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder } = useInterfacePreferences()
-  const canvasGridSettings = useCanvasGridSettings()
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const selectionColor = selectionStroke(uiMode)
@@ -2792,7 +2791,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       const mod = e.metaKey || e.ctrlKey
       if (shortcutContext.uiMode === 'sketch' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyL' && !drag.current) {
         e.preventDefault()
-        if (!e.repeat) editor.set({ showAuthoredLayout: editor.state.showAuthoredLayout === false })
+        if (!e.repeat) editor.set({ showAuthoredLayout: !sketchLayoutShown(editor) })
         return
       }
       if (shortcutContext.uiMode === 'sketch' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyM' && !drag.current) {
@@ -6053,7 +6052,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>
-      {uiMode === 'sketch' && state.grid && !hidePanChrome && <SketchCanvasGrid view={display} settings={canvasGridSettings} />}
       <CanvasGuides editor={editor} view={display} size={size} entries={entries} guidesHidden={hidePanChrome || (uiMode === 'sketch' && !sketchGuides)} onGuideMeasure={onGuideMeasure} intercept={(() => {
         interceptGuideRef.current = e => {
           if(!showTransformHandles||e.button!==0)return false
@@ -6252,6 +6250,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           '--canvas-chrome-zoom': displayView.zoom,
         } as React.CSSProperties}
       >
+        {uiMode === 'sketch' && !hidePanChrome && !nativeSource && !openingSource &&
+          (state.grid || state.showAuthoredLayout !== false && (state.showAuthoredLayout === true || !!sketchGridMap(state.doc))) &&
+          <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+            <SketchCanvasGuides doc={state.doc} pageId={state.page} parents={editor.parentMap(state.doc)}
+              viewport={{ x: -displayView.x / zoom, y: -displayView.y / zoom, width: size.width / zoom, height: size.height / zoom }}
+              zoom={zoom} dark={paper === '#121212'} squareVisible={state.grid}
+              layoutVisible={state.showAuthoredLayout !== false} useDefaultLayout={state.showAuthoredLayout === true} />
+          </g>}
         {pixelGridPath && (!gpuOverlay||presented?.gpuPixelGrid===false) && (
           <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
             {/* Camera chrome, not presented-pixel content: the pixel grid
@@ -6463,6 +6469,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
             if (hidePanChrome || selection.size !== 1) return null
             const frame = state.doc.nodes[[...selection][0]]
             if (!frame || frame.kind !== 'frame' || state.showAuthoredLayout === false) return null
+            if (uiMode === 'sketch' && sketchGridFor(sketchGridMap(state.doc), frame.id).layout) return null
             const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
             return grids.flatMap((grid, index) => {
               if (!grid.visible) return []

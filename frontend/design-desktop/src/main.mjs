@@ -98,7 +98,8 @@ let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
-let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false, renameFormat:false }
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false, renameFormat:false,
+  grid:false, rulers:false, layout:false, minimap:false }
 let sketchFrameOrder='ltr'
 let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
@@ -718,11 +719,11 @@ register('set-editor-menu-state', value => {
 }, false)
 register('set-sketch-view-options', value => {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
+  const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap']
   if (!value || typeof value.commandBar !== 'string' ||
       !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
       !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
-      (value.prototyping !== undefined && typeof value.prototyping !== 'boolean') ||
-      (value.renameFormat !== undefined && typeof value.renameFormat !== 'boolean'))
+      !optionalBooleans.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
@@ -740,6 +741,10 @@ register('set-sketch-view-options', value => {
     comments: value.comments,
     resolved: value.resolved,
     prototyping,
+    grid: value.grid ?? sketchView.grid,
+    rulers: value.rulers ?? sketchView.rulers,
+    layout: value.layout ?? sketchView.layout,
+    minimap: value.minimap ?? sketchView.minimap,
   }
   if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => nextView[key] !== sketchView[key])) {
     sketchFrameOrder = frameOrder

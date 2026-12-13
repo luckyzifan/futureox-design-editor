@@ -1,0 +1,193 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { Editor } from './engine'
+import { useInterfacePreferences } from './interface-preference'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import type { DesignDocument } from './model'
+import { commitPendingEdits } from './pending-edits'
+import {
+  bindSketchGridDialog, layoutColumnWidth, setSketchGridDefault, sketchGridDefaults, sketchGridFor, sketchGridMap,
+  sketchGridTarget, validSketchLayout, validSquareGrid, writeSketchGrid, type SketchGridDialog, type SketchLayoutGrid,
+} from './sketch-canvas-grids'
+import './sketch-grid-settings.css'
+
+type OwnedDialog = SketchGridDialog & { document: DesignDocument; session: number }
+
+export function SketchGridSettingsDialog({ editor, available }: { editor: Editor; available: boolean }) {
+  const [active, setActive] = useState<OwnedDialog>()
+  useEffect(() => {
+    if (!available) { setActive(undefined); return }
+    return bindSketchGridDialog(editor, request => {
+      if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+      setActive({ ...request, document: editor.state.doc, session: editor.sessionGeneration })
+    })
+  }, [editor, available])
+  return available && active && <GridSettings key={`${active.session}:${active.target.id}:${active.kind}`}
+    editor={editor} active={active} close={() => setActive(undefined)} />
+}
+
+function asDraft(active: OwnedDialog) {
+  const defaults = sketchGridDefaults()
+  const existing = sketchGridFor(sketchGridMap(active.document), active.target.id)
+  const frame = active.target.frame
+  const grids = frame?.layoutGrids ?? (frame?.layoutGrid ? [frame.layoutGrid] : [])
+  const uniform = grids.find(grid => grid.axis === 'uniform')
+  const column = grids.find(grid => grid.axis === 'column')
+  const row = grids.find(grid => grid.axis === 'row')
+  const square = existing.square ?? (uniform && frame ? {
+    ...defaults.square,
+    blockSize: Math.max(1, Math.min(1024, uniform.sectionSize ?? (frame.width - uniform.margin * 2) / Math.max(1, uniform.count))),
+  } : defaults.square)
+  let layout = existing.layout ?? defaults.layout
+  if (frame && !existing.layout && (column || row)) {
+    let width = column?.sectionSize === undefined ? frame.width - (column?.margin ?? 0) * 2
+      : Math.max(1, column.count) * column.sectionSize + Math.max(0, column.count - 1) * column.gutter
+    if (width <= 0) width = frame.width
+    const migrated = {
+      ...defaults.layout, columnsEnabled: !!column?.visible, rowsEnabled: !!row?.visible,
+      totalWidth: width, offset: column?.margin ?? 0, columns: column?.count || defaults.layout.columns,
+      gutterWidth: column?.gutter ?? 0, outsideGutter: false,
+      rowHeight: Math.max(1, row?.sectionSize ?? (row ? (frame.height - 2 * row.margin - Math.max(0, row.count - 1) * row.gutter) / Math.max(1, row.count) : defaults.layout.rowHeight)),
+      gutterHeight: row?.gutter ?? defaults.layout.gutterHeight,
+      light: column?.color ?? row?.color ?? defaults.layout.light,
+      dark: column?.color ?? row?.color ?? defaults.layout.dark,
+    }
+    if (validSketchLayout(migrated)) layout = migrated
+  }
+  if (!existing.layout && !column && !row && frame && frame.width < layout.totalWidth) {
+    const totalWidth = Math.max(frame.width, 1)
+    layout = { ...layout, totalWidth, gutterWidth: Math.min(layout.gutterWidth, totalWidth / (layout.columns * 2)) }
+  }
+  return { square, layout }
+}
+
+function GridSettings({ editor, active, close }: { editor: Editor; active: OwnedDialog; close: () => void }) {
+  const { locale } = useInterfacePreferences()
+  const en = locale === 'en'
+  const t = (zh: string, english: string) => en ? english : zh
+  const initial = asDraft(active)
+  const [square, setSquare] = useState(initial.square)
+  const [layout, setLayout] = useState(initial.layout)
+  const [message, setMessage] = useState('')
+  const dialog = useRef<HTMLDivElement>(null)
+  const first = useRef<HTMLInputElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const id = useId()
+  const isSquare = active.kind === 'square'
+  useModalOwnership(dialog, isSquare ? first : closeButton, active.opener)
+  const title = isSquare ? t('网格设置', 'Grid settings') : t('布局设置', 'Layout settings')
+  const valid = isSquare ? validSquareGrid(square) : validSketchLayout(layout)
+  const target = active.target
+  const save = () => {
+    if (!valid) return
+    const latest = sketchGridTarget(editor)
+    if (editor.sessionGeneration !== active.session || editor.state.doc !== active.document ||
+        latest?.pageId !== target.pageId || latest.id !== target.id || editor.state.busy || editor.interactionActive) {
+      setMessage(t('目标已更改。请关闭后重新打开设置。', 'The target changed. Close and reopen settings.'))
+      return
+    }
+    const result = editor.change(title, draft => {
+      if (isSquare) writeSketchGrid(draft, target.id, 'square', square)
+      else writeSketchGrid(draft, target.id, 'layout', layout)
+    })
+    if (result.status !== 'committed' && result.status !== 'unchanged') {
+      setMessage(t('无法保存网格设置。', 'The grid settings could not be saved.'))
+      return
+    }
+    if (isSquare) editor.set({ grid: true })
+    else editor.set({ showAuthoredLayout: true })
+    close()
+  }
+  const setDefault = () => {
+    if (!valid) return
+    try {
+      if (isSquare) setSketchGridDefault('square', square)
+      else setSketchGridDefault('layout', layout)
+      setMessage(t('已保存默认设置。', 'Default settings saved.'))
+    } catch { setMessage(t('无法保存默认设置。', 'The default settings could not be saved.')) }
+  }
+  const update = (patch: Partial<SketchLayoutGrid>) => setLayout(current => ({ ...current, ...patch }))
+  const center = () => {
+    const frameWidth = target.frame?.width
+    if (frameWidth !== undefined) update({ offset: (frameWidth - layout.totalWidth) / 2 })
+    else {
+      const width = document.querySelector<HTMLElement>('[data-testid="canvas"]')?.clientWidth
+      const view = editor.effectiveView()
+      if (width) update({ offset: (width / 2 - view.x) / view.zoom - layout.totalWidth / 2 })
+    }
+  }
+  const number = (name: string, label: string, value: number, min: number, max: number,
+    onChange: (value: number) => void, integer = false, focus = false) =>
+    <label className="sketch-grid-field"><span>{label}</span>
+      <input ref={focus ? first : undefined} type="number" name={name} value={Number.isFinite(value) ? value : ''}
+        min={min} max={max} step={integer ? '1' : 'any'} onChange={event => onChange(event.target.valueAsNumber)} />
+    </label>
+  const check = (label: string, checked: boolean, onChange: (value: boolean) => void) =>
+    <label className="sketch-grid-check"><input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />{label}</label>
+  const field = (key: 'totalWidth' | 'offset' | 'columns' | 'gutterWidth' | 'rowHeight' | 'gutterHeight',
+    label: string, min: number, max: number, integer = false) =>
+    number(key, label, layout[key], min, max, value => update({ [key]: value }), integer)
+  const palette = isSquare ? square : layout
+  return createPortal(<div className="sketch-grid-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) close() }}>
+    <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1}
+      className="sketch-grid-dialog" data-testid={isSquare ? 'sketch-grid-settings' : 'sketch-layout-settings'}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && valid && event.target instanceof HTMLInputElement && event.target.type === 'number') {
+          event.preventDefault(); save()
+        }
+        modalKeyDown(event, close)
+      }}>
+      <header><h2 id={id}>{title}</h2><button type="button" ref={closeButton} aria-label={t('关闭', 'Close')} onClick={close}>×</button></header>
+      <p className="sketch-grid-target">{target.frame?.name ?? active.document.pages.find(page => page.id === target.pageId)?.name}</p>
+      {isSquare ? <div className="sketch-grid-fields">
+        {number('blockSize', t('网格块尺寸 (px)', 'Grid block size (px)'), square.blockSize, 1, 1024,
+          value => setSquare(previous => ({ ...previous, blockSize: value })), false, true)}
+        {number('thickEvery', t('粗线间隔（格）', 'Thick lines every (blocks)'), square.thickEvery, 1, 64,
+          value => setSquare(previous => ({ ...previous, thickEvery: value })), true)}
+      </div> : <>
+        <fieldset>
+          <legend>{check(t('列', 'Columns'), layout.columnsEnabled, columnsEnabled => update({ columnsEnabled }))}</legend>
+          <div className="sketch-grid-fields">
+            {field('totalWidth', t('总宽度', 'Total width'), 1, 1e6)}
+            {field('offset', t('偏移', 'Offset'), -1e7, 1e7)}
+            <button type="button" onClick={center}>{t('居中', 'Center')}</button>
+            {field('columns', t('列数', 'Number of columns'), 1, 64, true)}
+            {field('gutterWidth', t('槽宽', 'Gutter width'), 0, 1e5)}
+            {number('columnWidth', t('列宽', 'Column width'), Number(layoutColumnWidth(layout).toFixed(4)), .01, 1e6,
+              width => update({ totalWidth: width * layout.columns + layout.gutterWidth * (layout.columns - Number(!layout.outsideGutter)) }))}
+            {check(t('外侧槽宽', 'Gutter on outside'), layout.outsideGutter, outsideGutter => update({ outsideGutter }))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>{check(t('行', 'Rows'), layout.rowsEnabled, rowsEnabled => update({ rowsEnabled }))}</legend>
+          <div className="sketch-grid-fields">
+            {field('rowHeight', t('行高', 'Row height'), 1, 1e5)}
+            {field('gutterHeight', t('行间距', 'Gutter height'), 0, 1e5)}
+            {check(t('绘制所有水平线', 'Draw all horizontal lines'), layout.horizontalLines, horizontalLines => update({ horizontalLines }))}
+          </div>
+        </fieldset>
+        <fieldset><legend>{t('显示样式', 'Visuals')}</legend>
+          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="fill" checked={layout.style === 'fill'} onChange={() => update({ style: 'fill' })} />{t('填充网格', 'Fill grid')}</label>
+          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="outline" checked={layout.style === 'outline'} onChange={() => update({ style: 'outline' })} />{t('描边轮廓', 'Stroke outline')}</label>
+        </fieldset>
+      </>}
+      <fieldset><legend>{t('颜色', 'Colors')}</legend>
+        <div className="sketch-grid-fields">{(['light', 'dark'] as const).map(role =>
+          <label className="sketch-grid-field" key={role}><span>{role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}</span>
+            <input type="color" value={palette[role]} name={role} onChange={event => {
+              const value = event.target.value
+              if (isSquare) setSquare(previous => ({ ...previous, [role]: value }))
+              else update({ [role]: value })
+            }} />
+          </label>)}</div>
+      </fieldset>
+      {!valid && <p role="alert">{t('请检查尺寸范围，布局列宽必须大于零。', 'Check the input ranges and keep the column width positive.')}</p>}
+      {message && <p role="status">{message}</p>}
+      <footer>
+        <button type="button" disabled={!valid} onClick={setDefault}>{t('设为默认设置', 'Make default settings')}</button>
+        <button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
+        <button type="button" disabled={!valid} onClick={save}>{t('应用', 'Apply')}</button>
+      </footer>
+    </div>
+  </div>, document.body)
+}
