@@ -264,7 +264,12 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let scale = matrix.max_scale().max(1e-6);
     if early && !paths.contains_key(id) {
         if let Some(bounds) = crate::geometry_support::leaf_control_bounds(n,matrix) {
-            let halo = n.effect_outset(scale);
+            let halo = if compatible {
+                n.effect_outset(scale)
+                    + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, matrix, scale)
+            } else {
+                crate::spatial_blur::read_outset(doc, n, matrix, scale)
+            };
             let stroke = n.strokes.iter().filter(|s|s.visible)
                 .map(|s|crate::individual_stroke::node_max_stroke_width(n,s)*stroke::allowance_scale(s)*scale).fold(0.,f64::max);
             if halo.is_finite() && halo.ceil() <= 16_000_000. && stroke.is_finite() {

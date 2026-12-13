@@ -3,7 +3,7 @@ import { equalValue, peekChangedNodes } from './document-patch'
 import { emptySystem } from './design-system'
 import { sketchPageColor } from './sketch-page-color'
 import { remapInstance } from './components'
-import { sketchExportPresetBindings } from './sketch-node-bindings'
+import { sketchInheritedCopyBindings } from './sketch-node-bindings'
 
 export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string}}
 // This is a transport proof, not a second mutation implementation. The native
@@ -38,10 +38,22 @@ export function sourceNodeEdit(before:DesignNode,after:DesignNode):SourceNodeEdi
   return {patch}
 }
 
-type Metadata = Record<string,{bindings?:Record<string,string>}>
+type NodeMetadataEntry = { bindings?: Record<string, string>; styleRefs?: Record<string, string>; [key: string]: unknown }
+type Metadata = Record<string, NodeMetadataEntry>
 type Header = Omit<DesignDocument,'nodes'>
 type PageColors = Record<string,{canvasColor?:ReturnType<typeof sketchPageColor>}>
 const colors = (header:Header) => header.designSystem?.sketchContainers?.sketchPageMetadata as PageColors | undefined
+function normalizeSchemaVersion<T extends { schemaVersion: number }>(a: T, b: T): [T, T] {
+  if (
+    Number.isInteger(a.schemaVersion) && a.schemaVersion >= 1 &&
+    Number.isInteger(b.schemaVersion) && b.schemaVersion >= 1 &&
+    a.schemaVersion !== b.schemaVersion
+  ) {
+    const version = Math.max(a.schemaVersion, b.schemaVersion)
+    return [{ ...a, schemaVersion: version }, { ...b, schemaVersion: version }]
+  }
+  return [a, b]
+}
 function withoutPageColor(header:Header, pageId:string) {
   const system = header.designSystem ?? emptySystem()
   const containers = {...system.sketchContainers}
@@ -145,25 +157,135 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
   }
   const page = after.pages[0], a=colors(old)?.[page.id]?.canvasColor, b=colors(next)?.[page.id]?.canvasColor
   if (before.pages[0].background !== page.background || !equalValue(a,b)) {
-    if (!equalValue(withoutPageColor(old,page.id), withoutPageColor(next,page.id))) throw Error(structureError)
+    const [oldNorm, nextNorm] = normalizeSchemaVersion(withoutPageColor(old, page.id), withoutPageColor(next, page.id))
+    if (!equalValue(oldNorm, nextNorm)) throw Error(structureError)
     const value = sketchPageColor(after,page)
     return { nodes: changes, pageColor:{ pageId:page.id, background:page.background, value:b || value.enabled ? value : null } }
   }
-  if (!equalValue(old,next) && JSON.stringify(old)!==JSON.stringify(next)) throw Error(structureError)
+  const [oldNorm, nextNorm] = normalizeSchemaVersion(old, next)
+  if (!equalValue(oldNorm,nextNorm) && JSON.stringify(oldNorm)!==JSON.stringify(nextNorm)) throw Error(structureError)
   return changes
 }
 
 
+/** Identify ephemeral generated nodes materialized inside resolved
+ * symbolInstances. Authored slot children (without `instanceOrigin`) or
+ * orphaned `instanceOrigin` nodes remain intact so validation fails closed. */
+function materializedInstanceNodes(doc: DesignDocument): Set<string> {
+  const generated = new Set<string>()
+  const visited = new Set<string>()
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.instance || node.instanceOrigin) continue
+    const owner = node.id
+    const subtree: string[] = []
+    let pure = true
+    const walk = (ids: readonly string[]) => {
+      for (const cid of ids) {
+        if (visited.has(cid)) { pure = false; return }
+        const child = doc.nodes[cid]
+        if (!child || !child.instanceOrigin || child.instanceOrigin.owner !== owner) {
+          pure = false
+          return
+        }
+        visited.add(cid)
+        subtree.push(cid)
+        walk(child.children)
+        if (!pure) return
+      }
+    }
+    walk(node.children)
+    if (pure) {
+      for (const cid of subtree) generated.add(cid)
+    }
+  }
+  return generated
+}
+
+function authoredNodeView(
+  doc: DesignDocument,
+  node: DesignNode,
+  generated: Set<string>,
+  normalizeNewInstance: boolean,
+): DesignNode {
+  if (!node.instance || node.instanceOrigin) return node
+  const children = node.children.filter(cid => !generated.has(cid))
+  if (!normalizeNewInstance) {
+    return children.length === node.children.length ? node : { ...node, children }
+  }
+  const normalized: DesignNode = { ...node, children }
+  const template = doc.nodes[node.instance.componentId]
+  const rootOverrides = node.instance.overrides?.$root as Record<string, unknown> | undefined
+  if (template?.component) {
+    const fills = normalized.fills.filter(
+      p => p.id !== 'sketch-master-style-fill' && p.id !== 'sketch-symbol-background',
+    )
+    if (fills.length !== normalized.fills.length) normalized.fills = fills
+    if (!rootOverrides?.clip && normalized.clip === template.clip) normalized.clip = false
+    if (!rootOverrides?.smoothing && normalized.smoothing === template.smoothing) normalized.smoothing = 0
+    if (!rootOverrides?.radii) normalized.radii = [0, 0, 0, 0]
+    if (!rootOverrides?.strokes && equalValue(normalized.strokes, template.strokes)) normalized.strokes = []
+    const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
+    if (
+      !rootOverrides?.exportSettings &&
+      !metadata?.[node.id] &&
+      equalValue(normalized.exportSettings, template.exportSettings)
+    ) {
+      normalized.exportSettings = []
+    }
+  }
+  return normalized
+}
+
+function copiedInheritedBindings(entry: NodeMetadataEntry | undefined): Record<string, string> | undefined {
+  if (!entry?.bindings || typeof entry.bindings !== 'object' || Array.isArray(entry.bindings)) return undefined
+  for (const key of Object.keys(entry)) {
+    if (key === 'bindings') continue
+    if (key === 'styleRefs') {
+      const refs = entry.styleRefs
+      if (refs && typeof refs === 'object' && !Array.isArray(refs) && Object.keys(refs).length === 0) continue
+    }
+    return undefined
+  }
+  const keys = Object.keys(entry.bindings)
+  if (!keys.length) return undefined
+  if (!keys.every(key => sketchInheritedCopyBindings.some(allowed => allowed === key))) return undefined
+  return entry.bindings
+}
+
+function stripHeaderNodeMetadata(header: Header, removeIds: readonly string[]) {
+  const current = header.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
+  if (!current) return
+  const remaining = { ...current }
+  for (const id of removeIds) delete remaining[id]
+  const sketchContainers = { ...header.designSystem!.sketchContainers }
+  if (Object.keys(remaining).length) sketchContainers.nodeMetadata = remaining
+  else delete sketchContainers.nodeMetadata
+  header.designSystem = { ...header.designSystem!, sketchContainers }
+}
+
 /** Structural saves contain changed authored nodes from the current view.
  * A page edit also carries the order of roots owned by that window. */
-export function sourceSubtreeEdits(before: DesignDocument, after: DesignDocument, root: string, page = false) {
+export function sourceSubtreeEdits(
+  before: DesignDocument,
+  after: DesignDocument,
+  root: string,
+  page = false,
+  sessionMetadata?: Metadata,
+) {
   const oldRoots = before.pages[0]?.children
   const nextRoots = after.pages[0]?.children
   if (!oldRoots || !nextRoots || (!page && (oldRoots.length !== 1 || oldRoots[0] !== root)))
     return undefined
+  const beforeGenerated = materializedInstanceNodes(before)
+  const afterGenerated = materializedInstanceNodes(after)
   const changes = peekChangedNodes(before, after)
+  const authoredChanges = Object.entries(changes).filter(([id, next]) => {
+    const oldInGen = before.nodes[id] ? beforeGenerated.has(id) : true
+    const nextInGen = next ? afterGenerated.has(id) : true
+    return !(oldInGen && nextInGen)
+  })
   const changedRoots = page && !equalValue(oldRoots, nextRoots)
-  if (!changedRoots && !Object.entries(changes).some(([id, node]) => !node || !before.nodes[id]))
+  if (!changedRoots && !authoredChanges.some(([id, node]) => !node || !before.nodes[id]))
     return undefined
   const { nodes: omittedBefore, ...beforeHeader } = before
   const { nodes: omittedAfter, ...afterHeader } = after
@@ -174,21 +296,31 @@ export function sourceSubtreeEdits(before: DesignDocument, after: DesignDocument
   const subtree: typeof changes = Object.create(null)
   const nodePatches: Record<string, { set: Record<string, unknown>; remove?: string[] }> = Object.create(null)
   const copiedExportMetadata: Record<string, Record<string, string>> = Object.create(null)
+  const restoredNodeMetadata: Record<string, NodeMetadataEntry> = Object.create(null)
+  const deletedIds: string[] = []
   const metadata = afterHeader.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
-  for (const [id, next] of Object.entries(changes)) {
+  for (const [id, next] of authoredChanges) {
     const previous = before.nodes[id]
     if (!previous || !next) {
-      subtree[id] = next
-      const entry = next && metadata?.[id]
-      if (entry?.bindings && Object.keys(entry).length === 1 &&
-          Object.keys(entry.bindings).every(key => sketchExportPresetBindings.some(allowed => allowed === key)))
-        copiedExportMetadata[id] = entry.bindings
+      if (!next) {
+        subtree[id] = null
+        deletedIds.push(id)
+        continue
+      }
+      subtree[id] = authoredNodeView(after, next, afterGenerated, true)
+      const entry = metadata?.[id]
+      if (entry) {
+        const inherited = copiedInheritedBindings(entry)
+        if (inherited) copiedExportMetadata[id] = inherited
+        else if (sessionMetadata?.[id] && equalValue(entry, sessionMetadata[id]))
+          restoredNodeMetadata[id] = entry
+      }
       continue
     }
     // Keep the native record's untouched fields, including values that
     // received different serialization defaults in the working editor.
-    const oldFields = previous as Record<string, unknown>
-    const fields = next as Record<string, unknown>
+    const oldFields = authoredNodeView(before, previous, beforeGenerated, false) as Record<string, unknown>
+    const fields = authoredNodeView(after, next, afterGenerated, false) as Record<string, unknown>
     const set: Record<string, unknown> = Object.create(null)
     const remove: string[] = []
     for (const field of new Set([...Object.keys(oldFields), ...Object.keys(fields)])) {
@@ -200,17 +332,17 @@ export function sourceSubtreeEdits(before: DesignDocument, after: DesignDocument
       nodePatches[id] = { set, ...(remove.length ? { remove } : {}) }
   }
   const copiedIds = Object.keys(copiedExportMetadata)
-  if (copiedIds.length) {
-    const baselineMetadata = beforeHeader.designSystem?.sketchContainers?.nodeMetadata
-    const remainingMetadata = { ...metadata }
-    for (const id of copiedIds) delete remainingMetadata[id]
-    const sketchContainers = { ...afterHeader.designSystem!.sketchContainers }
-    if (baselineMetadata || Object.keys(remainingMetadata).length) sketchContainers.nodeMetadata = remainingMetadata
-    else delete sketchContainers.nodeMetadata
-    afterHeader.designSystem = { ...afterHeader.designSystem!, sketchContainers }
+  const restoredIds = Object.keys(restoredNodeMetadata)
+  stripHeaderNodeMetadata(beforeHeader, deletedIds)
+  stripHeaderNodeMetadata(afterHeader, [...copiedIds, ...restoredIds])
+  if (!beforeHeader.designSystem && afterHeader.designSystem && equalValue(afterHeader.designSystem, emptySystem())) {
+    delete afterHeader.designSystem
   }
-  if (!equalValue(beforeHeader, afterHeader))
+  const [oldNorm, nextNorm] = normalizeSchemaVersion(beforeHeader, afterHeader)
+  if (!equalValue(oldNorm, nextNorm))
     throw Error('请在当前源对象内编辑图层，保留页面设置。')
   return { subtree, ...(Object.keys(nodePatches).length ? { nodePatches } : {}),
-    ...(copiedIds.length ? { copiedExportMetadata } : {}), ...(page ? { pageRoots: nextRoots } : {}) }
+    ...(copiedIds.length ? { copiedExportMetadata } : {}),
+    ...(restoredIds.length ? { restoredNodeMetadata } : {}),
+    ...(page ? { pageRoots: nextRoots } : {}) }
 }

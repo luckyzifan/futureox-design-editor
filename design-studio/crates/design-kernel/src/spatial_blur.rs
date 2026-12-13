@@ -189,7 +189,8 @@ pub(crate) fn read_outset(doc: &Document, node: &Node, matrix: Transform, scale:
 }
 
 pub(crate) fn world_read_outset(doc: &Document, node: &Node, matrix: Transform, scale: f64) -> f64 {
-    let outset = node.effect_outset(scale);
+    let outset = node.effect_outset(scale)
+        + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, matrix, scale);
     // This index is reused across cameras. A linear bound encloses all
     // terminal-stride changes as the device scale crosses a power of two.
     sketch_effect(doc, node, matrix).filter(|effect| effect.radius >= 0.5)

@@ -635,16 +635,34 @@ fn source_layer_views(
     session: &Session,
     baseline: &Document,
     edited: &Document,
+    retained_links: &interop::SketchImageLinks,
     cancel: &AtomicBool,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
-    let links = super::bitmaps::existing_links(session, baseline, cancel)?;
+    let mut links = retained_links.clone();
+    links.extend(super::bitmaps::existing_links(session, baseline, cancel)?);
     let before = interop::export_sketch_source_layers(baseline, &links).map_err(issue)?;
     check_cancel(cancel).map_err(issue)?;
     let after = interop::export_sketch_source_layers(edited, &links).map_err(issue)?;
-    let before_refs = report_image_links(&before);
+    let mut allowed_refs = report_image_links(&before);
+    allowed_refs.extend(links.values().map(|(member, _)| member.as_str()));
     let after_refs = report_image_links(&after);
-    if !after_refs.is_subset(&before_refs) {
+    if !after_refs.is_subset(&allowed_refs) {
         return Err(issue("New Sketch image references require a source asset transaction"));
+    }
+    if !after_refs.is_empty() {
+        let linked_members: HashSet<&str> =
+            links.values().map(|(member, _)| member.as_str()).collect();
+        if after_refs.iter().any(|reference| !linked_members.contains(reference)) {
+            let archive_members = super::bitmaps::archive_image_members(session, cancel)?;
+            if after_refs
+                .iter()
+                .any(|reference| !archive_members.contains(*reference))
+            {
+                return Err(issue(
+                    "New Sketch image references require a source asset transaction",
+                ));
+            }
+        }
     }
     Ok((before, after))
 }
@@ -690,19 +708,28 @@ pub(super) fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
 }
 fn raw_paints(original: &str, before: &[Value], after: &[Value]) -> Result<String> {
     let originals: Vec<Box<RawValue>> = serde_json::from_str(original).map_err(issue)?;
-    let active: Vec<usize> = originals
-        .iter()
-        .enumerate()
-        .filter_map(|(i, raw)| {
-            let value: Value = serde_json::from_str(raw.get()).ok()?;
-            (value.get("isEnabled") != Some(&Value::Bool(false))).then_some(i)
-        })
-        .collect();
-    if active.len() != before.len() {
-        return Err(issue(
-            "Source paint mapping is ambiguous; edit these properties through JSON",
-        ));
-    }
+    let slots: Vec<usize> = if originals.len() == before.len() {
+        (0..originals.len()).collect()
+    } else {
+        let active: Vec<usize> = originals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, raw)| {
+                let value: Value = serde_json::from_str(raw.get()).ok()?;
+                (value.get("isEnabled") != Some(&Value::Bool(false))).then_some(i)
+            })
+            .collect();
+        if active.len() != before.len()
+            || before
+                .iter()
+                .any(|item| item.get("isEnabled") == Some(&Value::Bool(false)))
+        {
+            return Err(issue(
+                "Source paint mapping is ambiguous; edit these properties through JSON",
+            ));
+        }
+        active
+    };
     let mut used = HashSet::new();
     let mut replacements = Vec::new();
     for (position, value) in after.iter().enumerate() {
@@ -714,7 +741,7 @@ fn raw_paints(original: &str, before: &[Value], after: &[Value]) -> Result<Strin
             .or_else(|| (position < before.len() && !used.contains(&position)).then_some(position));
         let bytes = if let Some(i) = matched {
             used.insert(i);
-            raw_object(originals[active[i]].get().as_bytes(), &before[i], value)?
+            raw_object(originals[slots[i]].get().as_bytes(), &before[i], value)?
         } else {
             serde_json::to_vec(value).map_err(issue)?
         };
@@ -722,10 +749,10 @@ fn raw_paints(original: &str, before: &[Value], after: &[Value]) -> Result<Strin
     }
     let mut replacement = replacements.into_iter();
     let mut items = Vec::new();
-    let mut active = active.into_iter().peekable();
+    let mut slots = slots.into_iter().peekable();
     for (i, raw) in originals.into_iter().enumerate() {
-        if active.peek() == Some(&i) {
-            active.next();
+        if slots.peek() == Some(&i) {
+            slots.next();
             if let Some(value) = replacement.next() {
                 items.push(value);
             }
@@ -1237,13 +1264,20 @@ fn reconcile_layers(
 }
 
 fn validate_topology_changes(
-    s: &Session, baseline: &Document, edited: &Document, cancel: &AtomicBool,
+    s: &Session,
+    baseline: &Document,
+    edited: &Document,
+    retained_links: &interop::SketchImageLinks,
+    retained_presets: &[interop::SketchExportPreset],
+    cancel: &AtomicBool,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
     if s.format != "sketch" || !s.state.group_placements.is_empty() {
         return Err(issue("This source object does not support a structure commit"));
     }
     preserve_dependency_scope(baseline, edited)?;
     edited.validate().map_err(issue)?;
+    let mut links = retained_links.clone();
+    links.extend(super::bitmaps::existing_links(s, baseline, cancel)?);
     let mut owned = HashSet::new();
     let mut todo: Vec<_> = edited.pages[0].children.iter().map(String::as_str).collect();
     while let Some(id) = todo.pop() {
@@ -1259,13 +1293,20 @@ fn validate_topology_changes(
         if let Some(old) = baseline.nodes.get(id) {
             if !std::ptr::eq(old, node) && old != node {
                 preserve_point_order(old, node)?;
-                interop::export_sketch_layer_edit(baseline, edited, id).map_err(issue)?;
+                interop::export_sketch_layer_edit_with_links(baseline, edited, id, Some(&links))
+                    .map_err(issue)?;
             }
         } else {
             if !owned.contains(id.as_str()) || !new.insert(id.to_ascii_uppercase()) {
                 return Err(issue("New Sketch layer is outside the selected subtree or has an ambiguous identity"));
             }
-            interop::validate_sketch_new_layer_in_source(node, baseline, edited).map_err(issue)?;
+            interop::validate_sketch_new_layer_in_source_with_presets(
+                node,
+                baseline,
+                edited,
+                retained_presets,
+            )
+            .map_err(issue)?;
         }
     }
     if s.parts.iter().flat_map(|part| &part.index.entries)
@@ -1273,11 +1314,17 @@ fn validate_topology_changes(
     {
         return Err(issue("New working node conflicts with an unloaded source node"));
     }
-    source_layer_views(s, baseline, edited, cancel)
+    source_layer_views(s, baseline, edited, retained_links, cancel)
 }
 
 pub(super) fn commit_scene_subtree(
-    s: &mut Session, key: &str, baseline: &Document, edited: &Document, cancel: &AtomicBool,
+    s: &mut Session,
+    key: &str,
+    baseline: &Document,
+    edited: &Document,
+    retained_links: &interop::SketchImageLinks,
+    retained_presets: &[interop::SketchExportPreset],
+    cancel: &AtomicBool,
 ) -> Result<(String, Value)> {
     use serde_json::value::RawValue;
     let (p, n) = location(s, Some(key))?;
@@ -1290,7 +1337,8 @@ pub(super) fn commit_scene_subtree(
     if edited.pages[0].children != baseline.pages[0].children {
         return Err(issue("Keep the selected source root while editing its descendants"));
     }
-    let (before, after) = validate_topology_changes(s, baseline, edited, cancel)?;
+    let (before, after) =
+        validate_topology_changes(s, baseline, edited, retained_links, retained_presets, cancel)?;
     if before.len() != 1 || after.len() != 1 {
         return Err(issue("Keep the selected Sketch object as the working root"));
     }
@@ -1323,8 +1371,14 @@ pub(super) fn commit_scene_subtree(
 /// Save just the checked page window. Cold layer bodies and their delimiters
 /// keep their original ownership, including after a window becomes empty.
 pub(super) fn commit_scene_page_window(
-    s: &mut Session, key: &str, window: &super::scene::PageRange,
-    baseline: &Document, edited: &Document, cancel: &AtomicBool,
+    s: &mut Session,
+    key: &str,
+    window: &super::scene::PageRange,
+    baseline: &Document,
+    edited: &Document,
+    retained_links: &interop::SketchImageLinks,
+    retained_presets: &[interop::SketchExportPreset],
+    cancel: &AtomicBool,
 ) -> Result<(String, super::scene::PageRange, Value)> {
     use serde_json::value::RawValue;
     let (p, n) = location(s, Some(key))?;
@@ -1345,7 +1399,8 @@ pub(super) fn commit_scene_page_window(
     {
         return Err(issue("Source page edit identities changed"));
     }
-    let (before, after) = validate_topology_changes(s, baseline, edited, cancel)?;
+    let (before, after) =
+        validate_topology_changes(s, baseline, edited, retained_links, retained_presets, cancel)?;
     if old.iter().map(|entry| entry.span.end - entry.span.start).sum::<u64>()
         > futureox_design_kernel::capacity::document_byte_limit() as u64
     {
@@ -1429,6 +1484,7 @@ pub(super) fn commit_canvas(
     futureox_design_kernel::validate_document_json(text).map_err(issue)?;
     let document: Document = serde_json::from_str(text).map_err(issue)?;
     if s.format == "sketch" {
+        let links = super::bitmaps::existing_links(s, &projection.document, cancel)?;
         // Check every new ID, including descendants, before the existing-node
         // encoder, any source serialization, index construction or mutation.
         for (id, node) in &document.nodes {
@@ -1440,8 +1496,13 @@ pub(super) fn commit_canvas(
             if let Some(node) = document.nodes.get(id) {
                 preserve_point_order(old, node)?;
                 if old != node {
-                    interop::export_sketch_layer_edit(&projection.document, &document, id)
-                        .map_err(issue)?;
+                    interop::export_sketch_layer_edit_with_links(
+                        &projection.document,
+                        &document,
+                        id,
+                        Some(&links),
+                    )
+                    .map_err(issue)?;
                 }
             }
         }
@@ -1473,7 +1534,9 @@ pub(super) fn commit_canvas(
                 "New working node conflicts with an unloaded source node",
             ));
         }
-        let (before, after) = source_layer_views(s, &projection.document, &document, cancel)?;
+        let empty_links = BTreeMap::new();
+        let (before, after) =
+            source_layer_views(s, &projection.document, &document, &empty_links, cancel)?;
         let ([before], [after]) = (before.as_slice(), after.as_slice()) else {
             return Err(issue("Keep the selected working root; edit its descendants inside it"));
         };

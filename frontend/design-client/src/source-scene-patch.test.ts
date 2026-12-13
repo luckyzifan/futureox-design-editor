@@ -5,6 +5,7 @@ import {sourceNodeEdit} from './source-scene-patch'
 import { sourceSubtreeEdits } from './source-scene-patch'
 import { duplicateGraph } from './duplicate-graph'
 import { setSketchNodeBinding } from './sketch-node-bindings'
+import { emptySystem } from './design-system'
 
 test('a copied layer carries only its native export bindings in the source edit', () => {
   const before = blank('Source')
@@ -186,4 +187,225 @@ test('a complete source root emits insert and delete deltas without page metadat
     nodePatches: { [root.id]: { set: { children: [added.id] } } },
   })
   expect(sourceSubtreeEdits(before, after, old.id)).toBeUndefined()
+})
+
+test('duplicating Sketch bitmap and hotspot layers preserves sketchSourceBitmap and sketchSourceHotspot', () => {
+  const before = blank('Source')
+  const root = node('group'), bitmap = node('rectangle'), hotspot = node('rectangle')
+  setSketchNodeBinding(before, bitmap, 'sketchSourceBitmap', 'true')
+  setSketchNodeBinding(before, bitmap, 'sketchTrimTransparentPixels', 'true')
+  setSketchNodeBinding(before, hotspot, 'sketchSourceHotspot', 'true')
+  before.nodes[root.id] = root
+  before.nodes[bitmap.id] = bitmap
+  before.nodes[hotspot.id] = hotspot
+  root.children = [bitmap.id, hotspot.id]
+  before.pages[0].children = [root.id]
+  const after = structuredClone(before)
+  const [bitmapCopy] = duplicateGraph(after, {
+    nodes: { [bitmap.id]: bitmap }, roots: [bitmap.id], document: before,
+  }).roots
+  const [hotspotCopy] = duplicateGraph(after, {
+    nodes: { [hotspot.id]: hotspot }, roots: [hotspot.id], document: before,
+  }).roots
+  expect(sourceSubtreeEdits(before, after, root.id)).toMatchObject({
+    copiedExportMetadata: {
+      [bitmapCopy]: { sketchSourceBitmap: 'true', sketchTrimTransparentPixels: 'true' },
+      [hotspotCopy]: { sketchSourceHotspot: 'true' },
+    },
+  })
+})
+
+test('sourceSubtreeEdits strips materialized instanceOrigin children on symbolInstance delete and duplicate', async () => {
+  const { matchingVariantFixture, variantId: id } = await import('../scripts/ghent-variant-fixture')
+  const { import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  const { Editor } = await import('./engine')
+  const doc = JSON.parse(import_sketch_json(matchingVariantFixture())).document
+  doc.rasterProfile = 'analytic'
+  // Add a wrapper container root around the symbolInstance so single-object structural edits apply.
+  const instId = id(8)
+  const wrapper = node('frame', 0, 0, 300, 300)
+  wrapper.children = [...doc.pages[0].children]
+  doc.nodes[wrapper.id] = wrapper
+  doc.pages[0].children = [wrapper.id]
+  const editor = new Editor(doc)
+  try {
+    const initial = editor.authoredDocument
+    const materializedChild = initial.nodes[instId].children[0]
+    expect(materializedChild).toBeTruthy()
+    expect(initial.nodes[materializedChild].instanceOrigin?.owner).toBe(instId)
+
+    // Delete symbolInstance: subtree must omit materialized instanceOrigin children.
+    editor.select([instId])
+    editor.remove()
+    const deleted = editor.authoredDocument
+    const deleteWire = sourceSubtreeEdits(initial, deleted, wrapper.id)
+    expect(deleteWire).toBeDefined()
+    expect(deleteWire!.subtree).toEqual({ [instId]: null })
+    expect(deleteWire!.subtree[materializedChild]).toBeUndefined()
+    expect(deleteWire!.nodePatches).toEqual({
+      [wrapper.id]: { set: { children: initial.nodes[wrapper.id].children.filter(c => c !== instId) } },
+    })
+
+    // Undo and duplicate symbolInstance: subtree must contain only the normalized instance with children: [].
+    editor.undo()
+    editor.select([instId])
+    editor.duplicate()
+    const duplicated = editor.authoredDocument
+    const copyId = editor.state.selection[0]
+    expect(copyId).not.toBe(instId)
+    expect(duplicated.nodes[copyId].children.length).toBeGreaterThan(0)
+    const dupWire = sourceSubtreeEdits(initial, duplicated, wrapper.id)
+    expect(dupWire).toBeDefined()
+    expect(Object.keys(dupWire!.subtree)).toEqual([copyId])
+    expect(dupWire!.subtree[copyId]?.children).toEqual([])
+    expect(dupWire!.subtree[copyId]?.clip).toBe(false)
+    expect(dupWire!.subtree[copyId]?.radii).toEqual([0, 0, 0, 0])
+  } finally {
+    editor.dispose()
+  }
+})
+
+test('delete -> autosave -> undo cleans and restores Sketch nodeMetadata cleanly', async () => {
+  const { Editor } = await import('./engine')
+  const before = blank('UndoMeta')
+  before.schemaVersion = 8
+  const root = node('frame', 0, 0, 200, 200)
+  const bitmap = node('rectangle', 10, 10, 40, 40)
+  bitmap.exportSettings = [{ id: 'p1', format: 'png', scale: 2, suffix: '@2x' }]
+  const formatFields = JSON.stringify([{ index: 0, fields: { visibleScaleType: 1 } }])
+  before.nodes[root.id] = root
+  before.nodes[bitmap.id] = bitmap
+  root.children = [bitmap.id]
+  before.pages[0].children = [root.id]
+  before.designSystem = {
+    ...emptySystem(),
+    sketchContainers: {
+      nodeMetadata: {
+        [bitmap.id]: {
+          bindings: {
+            sketchSourceBitmap: 'true',
+            sketchExportFormatFields: formatFields,
+            sketchTrimTransparentPixels: 'true',
+            sketchUserDescription: 'original note',
+          },
+          styleRefs: {},
+        },
+      },
+    },
+  }
+  const editor = new Editor(before)
+  try {
+    const initial = editor.authoredDocument
+    const sessionMetadata = structuredClone(
+      initial.designSystem!.sketchContainers!.nodeMetadata as Record<string, { bindings?: Record<string, string>; styleRefs?: Record<string, string> }>,
+    )
+    editor.select([bitmap.id])
+    editor.remove()
+    const afterDelete = editor.authoredDocument
+    expect((afterDelete.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined)?.[bitmap.id]).toBeUndefined()
+    const deleteWire = sourceSubtreeEdits(initial, afterDelete, root.id, false, sessionMetadata)
+    expect(deleteWire).toEqual({
+      subtree: { [bitmap.id]: null },
+      nodePatches: { [root.id]: { set: { children: [] } } },
+    })
+
+    // Autosave completed: baseline is now afterDelete. Press undo (Cmd+Z).
+    editor.undo()
+    const afterUndo = editor.authoredDocument
+    const restoreWire = sourceSubtreeEdits(afterDelete, afterUndo, root.id, false, sessionMetadata)
+    expect(restoreWire).toMatchObject({
+      subtree: { [bitmap.id]: { id: bitmap.id } },
+      nodePatches: { [root.id]: { set: { children: [bitmap.id] } } },
+      restoredNodeMetadata: { [bitmap.id]: sessionMetadata[bitmap.id] },
+    })
+  } finally {
+    editor.dispose()
+  }
+})
+
+test('automatic schemaVersion promotion succeeds in sourceSceneEdits and sourceSubtreeEdits', async () => {
+  const { sourceSceneEdits } = await import('./source-scene-patch')
+  const { Editor } = await import('./engine')
+  const doc = blank('SchemaUpgrade')
+  doc.schemaVersion = 4
+  const frame = node('frame', 0, 0, 200, 200)
+  const rect = node('rectangle', 10, 10, 80, 40)
+  rect.strokes = [{ id: 's1', width: 2, align: 'center', cap: 'butt', join: 'miter', miterLimit: 4, dash: '', dashOffset: 0, visible: true, paint: { id: 'p1', kind: 'solid', color: '#000000', opacity: 1, visible: true, blend: 'normal', angle: 0, stops: [], fit: 'cover' } }]
+  frame.children = [rect.id]
+  doc.nodes[frame.id] = frame
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc)
+  try {
+    const v4 = editor.authoredDocument
+    expect(v4.schemaVersion).toBe(4)
+    editor.change('Side weights', d => {
+      d.nodes[rect.id].strokes[0].sideWeights = [1, 2, 3, 4]
+    })
+    const v38 = editor.authoredDocument
+    expect(v38.schemaVersion).toBe(38)
+    expect(sourceSceneEdits(v4, v38)).toMatchObject({
+      [rect.id]: { patch: { strokes: [{ sideWeights: [1, 2, 3, 4] }] } },
+    })
+    // Undo back to v4 must also be accepted by sourceSceneEdits.
+    editor.undo()
+    expect(sourceSceneEdits(v38, editor.authoredDocument)).toMatchObject({
+      [rect.id]: { patch: { strokes: expect.any(Array) } },
+    })
+    // Structural edit with schema promotion must also pass sourceSubtreeEdits.
+    editor.change('Add individual-stroke sibling', d => {
+      const sibling = node('rectangle', 20, 20, 40, 40)
+      sibling.strokes = [{ ...rect.strokes[0], id: 's2', sideWeights: [2, 2, 2, 2] }]
+      d.nodes[sibling.id] = sibling
+      d.nodes[frame.id].children.push(sibling.id)
+    })
+    const withNew = editor.authoredDocument
+    expect(withNew.schemaVersion).toBe(38)
+    expect(sourceSubtreeEdits(v4, withNew, frame.id)).toBeDefined()
+  } finally {
+    editor.dispose()
+  }
+})
+
+test('Editor.paste inherits Sketch export presets and bitmap metadata and stays inside the active container', async () => {
+  const { Editor } = await import('./engine')
+  const doc = blank('PasteInArtboard')
+  doc.schemaVersion = 8
+  const art1 = node('frame', 100, 50, 300, 300)
+  const r1 = node('rectangle', 20, 30, 60, 40)
+  r1.exportSettings = [{ id: 'exp1', format: 'png', scale: 2, suffix: '@2x' }]
+  const fields = JSON.stringify([{ index: 0, fields: { visibleScaleType: 0 } }])
+  setSketchNodeBinding(doc, r1, 'sketchExportFormatFields', fields)
+  setSketchNodeBinding(doc, r1, 'sketchTrimTransparentPixels', 'true')
+  setSketchNodeBinding(doc, r1, 'sketchSourceBitmap', 'true')
+  art1.children = [r1.id]
+  doc.nodes[art1.id] = art1
+  doc.nodes[r1.id] = r1
+  doc.pages[0].children = [art1.id]
+  const editor = new Editor(doc)
+  try {
+    const before = editor.authoredDocument
+    editor.select([r1.id])
+    editor.copy()
+    editor.paste()
+    const after = editor.authoredDocument
+    const pastedId = editor.state.selection[0]
+    expect(pastedId).toBeTruthy()
+    expect(pastedId).not.toBe(r1.id)
+    expect(after.pages[0].children).toEqual([art1.id])
+    expect(after.nodes[art1.id].children).toEqual([r1.id, pastedId])
+    const wire = sourceSubtreeEdits(before, after, art1.id)
+    expect(wire).toMatchObject({
+      subtree: { [pastedId]: { exportSettings: r1.exportSettings } },
+      copiedExportMetadata: {
+        [pastedId]: {
+          sketchExportFormatFields: fields,
+          sketchTrimTransparentPixels: 'true',
+          sketchSourceBitmap: 'true',
+        },
+      },
+    })
+  } finally {
+    editor.dispose()
+  }
 })

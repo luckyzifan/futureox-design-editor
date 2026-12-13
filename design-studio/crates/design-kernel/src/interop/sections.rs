@@ -314,6 +314,16 @@ pub fn sketch_variant_source_changes(
     after: &Document,
     set_id: &str,
 ) -> Result<BTreeMap<String, (Value, Value)>> {
+    sketch_variant_source_changes_with_links(before, after, set_id, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sketch_variant_source_changes_with_links(
+    before: &Document,
+    after: &Document,
+    set_id: &str,
+    source_links: Option<&super::SketchImageLinks>,
+) -> Result<BTreeMap<String, (Value, Value)>> {
     let invalid =
         || Error::Unsupported("Edit a complete existing variant set in its source page.".into());
     let owner = |doc: &Document| {
@@ -344,7 +354,7 @@ pub fn sketch_variant_source_changes(
     let (new_properties, new_specs) = catalog(after, b)?;
     let mut changes = BTreeMap::new();
     if a != b || old_properties != new_properties {
-        let (mut old, mut new) = super::sketch_layer_edit(before, after, set_id, false)?;
+        let (mut old, mut new) = super::sketch_layer_edit(before, after, set_id, false, source_links)?;
         old["variantProperties"] = old_properties;
         new["variantProperties"] = new_properties;
         changes.insert(set_id.into(), (old, new));
@@ -359,7 +369,7 @@ pub fn sketch_variant_source_changes(
         if Some(permitted) != new.component {
             return Err(invalid());
         }
-        let (mut x, mut y) = super::sketch_layer_edit(before, after, id, true)?;
+        let (mut x, mut y) = super::sketch_layer_edit(before, after, id, true, source_links)?;
         for (layer, specs) in [(&mut x, &old_specs), (&mut y, &new_specs)] {
             if let Some(spec) = specs.get(id).filter(|v| !v.is_null()) {
                 layer["variantSpecs"] = spec.clone();

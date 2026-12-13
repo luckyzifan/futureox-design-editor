@@ -49,6 +49,7 @@ import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScale, prepareSelectionScaleBake } from './selection-scale'
 import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
+import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
 import { cloneValue, produceDraft } from './draft'
@@ -360,9 +361,12 @@ class GeometryCancelled extends Error {}
 export type EditorEditEvent = { documentId: string; session: number; revision: number; source: 'user' | 'automation'; kind: 'edit' | 'undo' | 'redo'; summary: string }
 export class Editor {
   private mutationRestriction?:string
+  private pasteRootContainer?:string
   /** A navigation-only view may share camera/chrome without pretending that
    * its small UI document owns every cold source node. */
   setMutationRestriction(message?:string){this.mutationRestriction=message}
+  /** Single-object source editing keeps page-root paste inside the edited container. */
+  setPasteRootContainer(id?:string){this.pasteRootContainer=id}
   private publishedScene?: CanvasSceneBorrow
   /** Borrow Canvas's two existing slots; no extra geometry/history cache. */
   bindPublishedScene(borrow: CanvasSceneBorrow | undefined) {
@@ -1983,6 +1987,7 @@ export class Editor {
     if (this.disposed) return false
     this.clearDeferredPanelCommit()
     if (!this.settleOwnedPropertyPreview('navigation') || !commitPendingEdits(this)) return false
+    this.pasteRootContainer = undefined
     const previous=this.state
     const previousView = this.temporaryZoom?.view ?? this.effectiveView()
     const prepared = ensurePreparedDocument(value), encoding = preparedDocumentEncoding(prepared)
@@ -2416,9 +2421,13 @@ export class Editor {
       label,
       (d) => {
         const parents = allParents(d)
+        const rawMetadata = d.designSystem?.sketchContainers?.nodeMetadata
+        const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
+          ? (rawMetadata as Record<string, unknown>) : undefined
         const del = (id: string) => {
           d.nodes[id]?.children.forEach(del)
           delete d.nodes[id]
+          if (nodeMetadata && id in nodeMetadata) delete nodeMetadata[id]
         }
         for (const id of ids) {
           let blocked = !d.nodes[id] || d.nodes[id].locked
@@ -3259,6 +3268,10 @@ export class Editor {
       const n = cloneValue(original)
       Components.remapReferences(n, dependencies.nodeIds, content.document)
       remapDesignDependencies(n, dependencies.designSystem)
+      for (const key of sketchInheritedCopyBindings) {
+        const binding = readSketchNodeBinding(content.document, original, key)
+        if (binding !== undefined) setSketchNodeBinding(document, n, key, binding)
+      }
       document.nodes[id] = n
     }
     document.pages[0].children = [...content.roots]
@@ -3495,6 +3508,31 @@ export class Editor {
     if (!n || n.locked || n.instance || n.instanceOrigin || !container(n)) return undefined
     return ids[0]
   }
+  private activePasteContainer(copiedRoots: readonly string[], copiedNodes: Record<string, DesignNode>): string | undefined {
+    const doc = this.state.doc, parents = allParents(doc), selected = this.topSelection()
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const valid = (target: string | undefined): string | undefined => {
+      if (!target || copiedRoots.includes(target)) return undefined
+      const node = doc.nodes[target]
+      if (!node || !container(node)) return undefined
+      if (sketch && !canNestSketchRoots(node, copiedRoots.map(id => copiedNodes[id]).filter(Boolean))) return undefined
+      for (let id: string | undefined = target; id && doc.nodes[id]; id = parents.get(id)) {
+        const n = doc.nodes[id]
+        if (n.locked || n.instance || n.instanceOrigin) return undefined
+      }
+      return target
+    }
+    if (selected.length === 1) {
+      const direct = valid(selected[0])
+      if (direct) return direct
+    }
+    if (selected.length) {
+      const shared = selected.every(id => parents.get(id) === parents.get(selected[0])) ? parents.get(selected[0]) : undefined
+      const parent = valid(shared)
+      if (parent) return parent
+    }
+    return valid(this.pasteRootContainer)
+  }
   private figmaPasteFrame(point: Point): string | undefined {
     const { doc, page } = this.state
     const frame = canvasDropFrame(doc, page, [], point)
@@ -3525,7 +3563,11 @@ export class Editor {
     const content = this.clipboard
     const placeIn = position && nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma'
       ? this.figmaPasteFrame(position)
-      : inPlace && !position && nestInSelection ? this.openContainerSelection() : undefined
+      : inPlace && !position && nestInSelection
+        ? (this.openContainerSelection() ?? (this.pasteRootContainer ? this.activePasteContainer(content.roots, content.nodes) : undefined))
+        : !inPlace && !position && nestInSelection
+          ? this.activePasteContainer(content.roots, content.nodes)
+          : undefined
     // Mac Paste Over Selection / paste-in-place keeps a multi-parent copy
     // under each source frame. A single selected container still receives it.
     if (inPlace && !position && nestInSelection && !placeIn && this.pasteUnderSourceParents(content, this.state.doc, 0, false)) return
@@ -3596,6 +3638,10 @@ export class Editor {
               translate(delta.x, delta.y),
               n.transform,
             )
+          for (const key of sketchInheritedCopyBindings) {
+            const binding = readSketchNodeBinding(content.document, source, key)
+            if (binding !== undefined) setSketchNodeBinding(d, n, key, binding)
+          }
           d.nodes[n.id] = n
         }
         const page = d.pages.find((p) => p.id === this.state.page)!

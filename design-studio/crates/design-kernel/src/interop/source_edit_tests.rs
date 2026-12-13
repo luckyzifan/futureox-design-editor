@@ -331,3 +331,56 @@ fn sketch_outline_masks_use_unpainted_geometry_and_round_trip_both_modes(){
         assert_eq!(mask.mask_chain,Some(crate::scene::MaskChain::Break));
     }
 }
+
+#[test]
+fn export_sketch_layer_edit_with_source_links_preserves_file_backed_image_fills_and_tiling() {
+    let uri = "design-app://app/source-image/session-1/abcd-64x32.png";
+    let links = SketchImageLinks::from([(uri.to_owned(), ("images/photo.png".to_owned(), [64, 32]))]);
+    let mut before: Document = serde_json::from_value(json!({
+        "schemaVersion": 15,
+        "id": "source-links-test",
+        "name": "source-links-test",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": [RECT]}],
+        "nodes": {
+            RECT: {
+                "id": RECT,
+                "kind": "rectangle",
+                "width": 128,
+                "height": 64,
+                "fills": [{
+                    "kind": "image",
+                    "color": "",
+                    "image": uri,
+                    "fit": "cover",
+                    "opacity": 1.0,
+                    "blend": "normal",
+                    "visible": true
+                }]
+            }
+        }
+    }))
+    .unwrap();
+    let mut after = before.clone();
+    after.nodes.get_mut(RECT).unwrap().fills[0].opacity = 0.5;
+    after.nodes.get_mut(RECT).unwrap().fills[0].blend = "multiply".into();
+    after.nodes.get_mut(RECT).unwrap().fills[0].fit = "contain".into();
+    after.nodes.get_mut(RECT).unwrap().fills[0].tile = Some(serde_json::from_value(json!({
+        "mode": "grid",
+        "size": [32.0, 16.0],
+        "offset": [0.0, 0.0],
+        "alignment": ["start", "start"]
+    })).unwrap());
+    let (old_fields, new_fields) =
+        export_sketch_layer_edit_with_links(&before, &after, RECT, Some(&links)).unwrap();
+    assert_eq!(old_fields["style"]["fills"][0]["image"]["_ref"], "images/photo.png");
+    assert_eq!(new_fields["style"]["fills"][0]["image"]["_ref"], "images/photo.png");
+    assert_eq!(new_fields["style"]["fills"][0]["patternFillType"], 0);
+    assert_eq!(new_fields["style"]["fills"][0]["patternTileScale"], 0.5);
+    assert_eq!(new_fields["style"]["fills"][0]["contextSettings"]["opacity"], 0.5);
+
+    // Unmapped inline data URI must fail closed under source_links instead of fabricating images/<sha1>.
+    before.nodes.get_mut(RECT).unwrap().fills[0].image =
+        Some("data:image/png;base64,iVBORw0KGgo=".into());
+    let err = export_sketch_layer_fields_with_links(&before, RECT, Some(&links)).unwrap_err();
+    assert!(err.to_string().contains("source asset transaction"));
+}

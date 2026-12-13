@@ -1971,3 +1971,370 @@ fn ghent_source_swap_rebases_nested_overrides_only_with_locally_owned_dependenci
     assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);
     for i in [0,2,3,4,5]{assert_eq!(saved["layers"][i],page["layers"][i]);}
 }
+
+#[test]
+fn duplicate_inline_jpeg_and_small_png_keeps_exact_archive_ref_and_bitmap_class() {
+    use base64::Engine as _;
+    const GROUP: &str = "10000000-0000-4000-8000-000000000040";
+    const JPG_LAYER: &str = "10000000-0000-4000-8000-000000000041";
+    const JPG_COPY: &str = "10000000-0000-4000-8000-000000000042";
+    const PNG_LAYER: &str = "10000000-0000-4000-8000-000000000043";
+    const PNG_COPY: &str = "10000000-0000-4000-8000-000000000044";
+    const JPG_MEMBER: &str = "images/photo.jpg";
+    const PNG_MEMBER: &str = "images/small.png";
+    let jpg = base64::engine::general_purpose::STANDARD
+        .decode("/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A+mKKKK/Kz/QA/9k=")
+        .unwrap();
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[10, 20, 30, 255].repeat(4)).unwrap();
+        writer.finish().unwrap();
+    }
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    page["layers"][0] = json!({
+        "_class": "group", "do_objectID": GROUP, "name": "inline bitmaps",
+        "frame": {"x": 0, "y": 0, "width": 64, "height": 64},
+        "layers": [
+            {
+                "_class": "bitmap", "do_objectID": JPG_LAYER, "name": "jpeg photo",
+                "frame": {"x": 0, "y": 0, "width": 32, "height": 32},
+                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": JPG_MEMBER}
+            },
+            {
+                "_class": "bitmap", "do_objectID": PNG_LAYER, "name": "small png",
+                "frame": {"x": 32, "y": 0, "width": 32, "height": 32},
+                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": PNG_MEMBER}
+            }
+        ]
+    });
+    let (fixture, status) = Fixture::with_assets(
+        &page.to_string(),
+        br#"{"version":136}"#,
+        BTreeMap::from([(JPG_MEMBER.into(), jpg.clone()), (PNG_MEMBER.into(), png.clone())]),
+    );
+    let working_key = fixture.key(GROUP);
+    fixture.call(&status, "large.scene", json!({"key": working_key})).unwrap();
+    let (mut children, mut jpg_dup, mut png_dup) = {
+        let lock = fixture.sessions.current.lock().unwrap();
+        let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
+        assert!(doc.nodes[JPG_LAYER].fills[0].image.as_deref().unwrap().starts_with("data:image/jpeg;base64,"));
+        assert!(doc.nodes[PNG_LAYER].fills[0].image.as_deref().unwrap().starts_with("data:image/png;base64,"));
+        (doc.nodes[GROUP].children.clone(), doc.nodes[JPG_LAYER].clone(), doc.nodes[PNG_LAYER].clone())
+    };
+    jpg_dup.id = JPG_COPY.into();
+    jpg_dup.transform.0[5] = 32.;
+    png_dup.id = PNG_COPY.into();
+    png_dup.transform.0[5] = 32.;
+    children.push(JPG_COPY.into());
+    children.push(PNG_COPY.into());
+
+    // Brand-new inline data URI not present in the archive must fail closed.
+    let mut forged = png_dup.clone();
+    forged.fills[0].image = Some(futureox_design_kernel::interop::image_data_uri_public(&[1, 2, 3, 4]).into());
+    let before = fixture.snapshot();
+    assert!(fixture.call(&status, "large.sceneCommit", json!({
+        "key": working_key, "requestId": "forged-inline-image",
+        "json": json!({
+            "subtree": { PNG_COPY: forged },
+            "nodePatches": { GROUP: { "set": { "children": [JPG_LAYER, PNG_LAYER, PNG_COPY] } } },
+            "copiedExportMetadata": { PNG_COPY: { "sketchSourceBitmap": "true" } }
+        }).to_string()
+    })).is_err());
+    assert_eq!(fixture.snapshot(), before);
+
+    let committed = fixture.call(&status, "large.sceneCommit", json!({
+        "key": working_key, "requestId": "dup-inline-bitmaps",
+        "json": json!({
+            "subtree": { JPG_COPY: jpg_dup, PNG_COPY: png_dup },
+            "nodePatches": { GROUP: { "set": { "children": children } } },
+            "copiedExportMetadata": {
+                JPG_COPY: { "sketchSourceBitmap": "true" },
+                PNG_COPY: { "sketchSourceBitmap": "true" }
+            }
+        }).to_string()
+    })).unwrap();
+    let exported_path = fixture.root.join("dup-inline.sketch");
+    fixture.call(&committed, "large.export", json!({"path": exported_path})).unwrap();
+    let members = fixture.export_members(&committed, "dup-inline-check.sketch");
+    let exported_page: Value = serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let layers = exported_page["layers"][0]["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 4);
+    assert_eq!(layers[2]["_class"], "bitmap");
+    assert_eq!(layers[2]["image"]["_ref"], JPG_MEMBER);
+    assert_eq!(layers[3]["_class"], "bitmap");
+    assert_eq!(layers[3]["image"]["_ref"], PNG_MEMBER);
+    assert!(members.contains_key(JPG_MEMBER));
+    assert!(members.contains_key(PNG_MEMBER));
+
+    // Reopening the exported .sketch archive must succeed with zero missing ZIP members.
+    let reopen_sessions = Sessions::new(fixture.root.join("reopen-cache"));
+    let reopened = reopen_sessions
+        .open(
+            Open {
+                opening_preview: false,
+                path: exported_path,
+                document_id: "reopen-inline".into(),
+                session_epoch: 1,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let reopen_key = {
+        let slot = reopen_sessions.current.lock().unwrap();
+        let s = slot.as_ref().unwrap();
+        s.parts
+            .iter()
+            .enumerate()
+            .flat_map(|(p, part)| {
+                part.index
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.id == GROUP)
+                    .map(move |(n, _)| format!("{p}:{n}"))
+            })
+            .next()
+            .unwrap()
+    };
+    reopen_sessions
+        .dispatch(
+            "large.scene",
+            Fixture::request(&reopened, json!({"key": reopen_key})),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+}
+
+#[test]
+fn property_edits_on_file_backed_image_fills_and_disabled_paints_succeed_losslessly() {
+    const MEMBER: &str = "images/hero.png";
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 4, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[25, 100, 200, 255].repeat(8)).unwrap();
+        writer.finish().unwrap();
+    }
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    page["layers"][0]["style"] = json!({
+        "fills": [
+            {
+                "_class": "fill", "isEnabled": true, "fillType": 4,
+                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": MEMBER},
+                "patternFillType": 1, "patternTileScale": 1.0,
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1.0},
+                "vendorTag": "keep-me"
+            },
+            {
+                "_class": "fill", "isEnabled": false, "fillType": 0,
+                "color": {"_class": "color", "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0},
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1.0},
+                "vendorDisabled": "preserved"
+            }
+        ]
+    });
+    let (fixture, status) = Fixture::with_assets(
+        &page.to_string(),
+        br#"{"version":136}"#,
+        BTreeMap::from([
+            (MEMBER.into(), png.clone()),
+            ("images/cold-large.bin".into(), vec![0x55; 17 * 1024 * 1024]),
+        ]),
+    );
+    let key = fixture.key(RECT);
+    fixture.call(&status, "large.scene", json!({"key": key})).unwrap();
+    let mut fills = {
+        let lock = fixture.sessions.current.lock().unwrap();
+        let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
+        assert!(doc.nodes[RECT].fills[0].image.as_deref().unwrap().starts_with("design-app://app/source-image/"));
+        assert!(!doc.nodes[RECT].fills[1].visible);
+        doc.nodes[RECT].fills.clone()
+    };
+
+    // Edit opacity, blend, tiling on file-backed image fill + enable the disabled fill + stack a new solid fill.
+    fills[0].opacity = 0.5;
+    fills[0].blend = "multiply".into();
+    fills[0].tile = Some(serde_json::from_value(json!({
+        "mode": "grid", "size": [2.0, 1.0], "offset": [0.0, 0.0], "alignment": ["start", "start"]
+    })).unwrap());
+    fills[1].visible = true;
+    fills.push(serde_json::from_value(json!({
+        "kind": "solid", "color": "#00ff00", "opacity": 1.0, "visible": true, "blend": "normal"
+    })).unwrap());
+    let saved1 = fixture.call(&status, "large.sceneCommit", json!({
+        "key": key, "requestId": "edit-file-backed-fill",
+        "json": json!({ RECT: { "patch": { "fills": fills } } }).to_string()
+    })).unwrap();
+    assert_eq!(saved1["revision"], 1);
+
+    // Disable fill 1, commit, then re-enable fill 1 (uncheck -> autosave -> undo).
+    fills[1].visible = false;
+    let saved2 = fixture.call(&saved1, "large.sceneCommit", json!({
+        "key": saved1["key"], "requestId": "disable-fill",
+        "json": json!({ RECT: { "patch": { "fills": fills } } }).to_string()
+    })).unwrap();
+    fills[1].visible = true;
+    let saved3 = fixture.call(&saved2, "large.sceneCommit", json!({
+        "key": saved2["key"], "requestId": "reenable-fill",
+        "json": json!({ RECT: { "patch": { "fills": fills } } }).to_string()
+    })).unwrap();
+
+    let members = fixture.export_members(&saved3, "edited-file-backed.sketch");
+    let exported_page: Value = serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let exported_fills = exported_page["layers"][0]["style"]["fills"].as_array().unwrap();
+    assert_eq!(exported_fills.len(), 3);
+    assert_eq!(exported_fills[0]["image"]["_ref"], MEMBER);
+    assert_eq!(exported_fills[0]["vendorTag"], "keep-me");
+    assert_eq!(exported_fills[0]["patternFillType"], 0);
+    assert_eq!(exported_fills[0]["patternTileScale"], 0.5);
+    assert_eq!(exported_fills[0]["contextSettings"]["opacity"], 0.5);
+    assert_eq!(exported_fills[1]["isEnabled"], true);
+    assert_eq!(exported_fills[1]["vendorDisabled"], "preserved");
+}
+
+#[test]
+fn delete_autosave_undo_restores_bitmaps_presets_and_updates_undo_indexed_objects() {
+    const GROUP: &str = "10000000-0000-4000-8000-000000000050";
+    const MEMBER: &str = "images/undo-photo.png";
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[99, 120, 140, 255]).unwrap();
+        writer.finish().unwrap();
+    }
+    let bitmap_options = json!({"_class":"exportOptions","shouldTrim":true,"exportFormats":[{
+        "_class":"exportFormat","fileFormat":"png","scale":2.0,"name":"@2x","vendorFlag":99
+    }]});
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    page["layers"][0] = json!({
+        "_class": "group", "do_objectID": GROUP, "name": "undo group",
+        "frame": {"x": 0, "y": 0, "width": 32, "height": 32},
+        "layers": [{
+            "_class": "bitmap", "do_objectID": RECT, "name": "bitmap to delete",
+            "frame": {"x": 0, "y": 0, "width": 32, "height": 32},
+            "exportOptions": bitmap_options,
+            "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": MEMBER}
+        }]
+    });
+    let (fixture, status) = Fixture::with_assets(
+        &page.to_string(),
+        br#"{"version":136}"#,
+        BTreeMap::from([
+            (MEMBER.into(), png.clone()),
+            ("images/cold-pad.bin".into(), vec![0x33; 17 * 1024 * 1024]),
+        ]),
+    );
+    let initial_indexed = status["indexedObjects"].as_u64().unwrap();
+    let working_key = fixture.key(GROUP);
+    fixture.call(&status, "large.scene", json!({"key": working_key})).unwrap();
+    let (original_node, original_meta) = {
+        let lock = fixture.sessions.current.lock().unwrap();
+        let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
+        let meta = doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"][RECT].clone();
+        (doc.nodes[RECT].clone(), meta)
+    };
+
+    // Delete bitmap and autosave.
+    let deleted = fixture.call(&status, "large.sceneCommit", json!({
+        "key": working_key, "requestId": "delete-bitmap",
+        "json": json!({
+            "subtree": { RECT: null },
+            "nodePatches": { GROUP: { "set": { "children": [] } } }
+        }).to_string()
+    })).unwrap();
+    let deleted_indexed = deleted["indexedObjects"].as_u64().unwrap();
+    assert!(deleted_indexed < initial_indexed);
+
+    // Forged restoredNodeMetadata must fail closed.
+    let mut forged_meta = original_meta.clone();
+    forged_meta["bindings"]["sketchTrimTransparentPixels"] = json!("false");
+    assert!(fixture.call(&deleted, "large.sceneCommit", json!({
+        "key": deleted["key"], "requestId": "forged-restore",
+        "json": json!({
+            "subtree": { RECT: original_node },
+            "nodePatches": { GROUP: { "set": { "children": [RECT] } } },
+            "restoredNodeMetadata": { RECT: forged_meta }
+        }).to_string()
+    })).is_err());
+
+    // Canvas Cmd+Z restore -> autosave succeeds with retained links, presets, and nodeMetadata.
+    let restored = fixture.call(&deleted, "large.sceneCommit", json!({
+        "key": deleted["key"], "requestId": "undo-restore-bitmap",
+        "json": json!({
+            "subtree": { RECT: original_node },
+            "nodePatches": { GROUP: { "set": { "children": [RECT] } } },
+            "restoredNodeMetadata": { RECT: original_meta }
+        }).to_string()
+    })).unwrap();
+    let members = fixture.export_members(&restored, "restored.sketch");
+    let exported_page: Value = serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let restored_layer = &exported_page["layers"][0]["layers"][0];
+    assert_eq!(restored_layer["_class"], "bitmap");
+    assert_eq!(restored_layer["image"]["_ref"], MEMBER);
+    assert_eq!(restored_layer["exportOptions"]["shouldTrim"], true);
+    assert_eq!(restored_layer["exportOptions"]["exportFormats"][0]["vendorFlag"], 99);
+
+    // large.undo must immediately report updated indexedObjects (matching post-delete count).
+    let undone = fixture.call(&restored, "large.undo", json!({})).unwrap();
+    assert_eq!(undone["indexedObjects"].as_u64().unwrap(), deleted_indexed);
+    let redone = fixture.call(&undone, "large.redo", json!({})).unwrap();
+    assert_eq!(redone["indexedObjects"], restored["indexedObjects"]);
+}
+
+#[test]
+fn stage_subtree_promotes_schema_version_and_rejects_materialized_instance_origin() {
+    const GROUP: &str = "10000000-0000-4000-8000-000000000060";
+    const ADDED: &str = "10000000-0000-4000-8000-000000000061";
+    const SYNTH: &str = "10000000-0000-4000-8000-000000000062";
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    let child = page["layers"][0].take();
+    page["layers"][0] = json!({
+        "_class": "group", "do_objectID": GROUP, "name": "schema group",
+        "frame": {"x": 0, "y": 0, "width": 100, "height": 80},
+        "layers": [child]
+    });
+    let (fixture, status) = Fixture::new(&page.to_string());
+    let key = fixture.key(GROUP);
+    fixture.call(&status, "large.scene", json!({"key": key})).unwrap();
+
+    // Materialized instanceOrigin node must be rejected fail-closed in subtree commits.
+    let synth_node = json!({
+        "id": SYNTH, "kind": "rectangle", "name": "synthetic", "width": 10, "height": 10,
+        "instanceOrigin": { "owner": RECT, "source": RECT, "key": RECT }
+    });
+    assert!(fixture.call(&status, "large.sceneCommit", json!({
+        "key": key, "requestId": "reject-instance-origin",
+        "json": json!({
+            "subtree": { SYNTH: synth_node },
+            "nodePatches": { GROUP: { "set": { "children": [RECT, SYNTH] } } }
+        }).to_string()
+    })).is_err());
+
+    // Adding a node with schema-38 individual stroke sideWeights must promote schema_version automatically.
+    let side_weight_rect = json!({
+        "id": ADDED, "kind": "rectangle", "name": "individual border", "width": 20, "height": 20,
+        "strokes": [{
+            "id": "s1", "width": 2.0, "sideWeights": [1.0, 2.0, 3.0, 4.0],
+            "paint": { "kind": "solid", "color": "#112233", "opacity": 1.0, "visible": true, "blend": "normal" }
+        }]
+    });
+    let saved = fixture.call(&status, "large.sceneCommit", json!({
+        "key": key, "requestId": "promote-schema-38",
+        "json": json!({
+            "subtree": { ADDED: side_weight_rect },
+            "nodePatches": { GROUP: { "set": { "children": [RECT, ADDED] } } }
+        }).to_string()
+    })).unwrap();
+    assert_eq!(saved["revision"], 1);
+    let lock = fixture.sessions.current.lock().unwrap();
+    assert!(lock.as_ref().unwrap().scene.as_ref().unwrap().document.schema_version >= 38);
+}

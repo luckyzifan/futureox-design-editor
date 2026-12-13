@@ -27,7 +27,7 @@ import { BufferedAutosave } from './buffered-autosave'
 const admitted=<T,>(result:DesktopResult<T>):T=>{if(result.status!=='ok')throw Error(result.status==='cancelled'?'操作已取消':result.message);return result as T}
 const PREPARING_NOTICE='正在准备这个素材的原始图层…'
 const sameSource=(a:LargeDocumentStatus|null,b:LargeDocumentStatus|null)=>!!a&&!!b&&a.owner.documentId===b.owner.documentId&&a.owner.sessionEpoch===b.owner.sessionEpoch&&a.revision===b.revision
-type CanvasSelection=LargeDocumentRow&{afterLoad?:(id:string)=>void;catalogueMaterial?:boolean;sceneOffset?:number;sceneLimit?:number;previousRanges?:{offset:number;limit:number}[];pageId?:string}
+type CanvasSelection=LargeDocumentRow&{afterLoad?:(id:string)=>void;catalogueMaterial?:boolean;sceneOffset?:number;sceneLimit?:number;previousRanges?:{offset:number;limit:number}[];pageDirection?:'next'|'previous';pageId?:string}
 const sceneRequest=(row:CanvasSelection)=>({key:row.key,...(row.sceneOffset?{offset:row.sceneOffset}:{}),...(row.sceneLimit===undefined?{}:{limit:row.sceneLimit})})
 export type SourceFailureStage = 'directory' | 'preview' | 'refine' | 'edit'
 export type SourceStageStatus = 'idle' | 'ready' | 'partial' | 'rejected'
@@ -65,6 +65,9 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const [rows,setRows]=useState<LargeDocumentRow[]>([]),[parents,setParents]=useState<LargeDocumentRow[]>([]),[offset,setOffset]=useState(0),[total,setTotal]=useState(0)
   const [query,setQuery]=useState(''),[filter,setFilter]=useState(''),[active,setActive]=useState<CanvasSelection|null>(null)
   const [pageRange,setPageRange]=useState<LargeDocumentPageRange|null>(null)
+  const pageRangeRef=useRef<LargeDocumentPageRange|null>(null)
+  const updatePageRange=(next:LargeDocumentPageRange|null)=>{pageRangeRef.current=next;setPageRange(next)}
+  const initialNodeMetadataRef=useRef<Record<string,{bindings?:Record<string,string>;styleRefs?:Record<string,string>;[key:string]:unknown}>|undefined>(undefined)
   const [nativeSnapshot,setNativeSnapshot]=useState<SourceCanvasSnapshot|null>(null),[catalogue,setCatalogue]=useState<SourceCanvasItem[]>([]),[overview,setOverview]=useState(false)
   const [openingGeneration,setOpeningGeneration]=useState<number|undefined>(0)
   const openingSerial=useRef(0), exactView=useRef<{x:number;y:number;zoom:number}|undefined>(undefined)
@@ -210,7 +213,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const invalidateCanvas=()=>{
     // Call only after saving/dirty checks. Keep the Editor and its history in
     // memory; a new source selection is required before any further source edit.
-    baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);setViewTab('source')
+    baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);setViewTab('source')
     setNotice('源文件版本已变化。请重新选择页面或对象，避免使用旧的源对象位置。')
   }
   const materialRows=catalogue.length?catalogue:(opening?.items??[])
@@ -293,7 +296,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(!automatic&&(editor.authoredDocument!==current||hasPendingEdits(editor)))throw Error('编辑仍在进行，自动保存完成后可切换。')
       return
     }
-    const subtree=sourceSubtreeEdits(original,current,row.id,row.kind==='page'&&pageRange!==null)
+    const subtree=sourceSubtreeEdits(original,current,row.id,row.kind==='page'&&pageRangeRef.current!==null,initialNodeMetadataRef.current)
     const properties=subtree?undefined:sourceSceneEdits(original,current)
     const json=JSON.stringify(subtree??properties)
     if(new TextEncoder().encode(json).length>2*1024**2)throw Error('本次修改超过 2 MiB，请减少同时修改的图层。')
@@ -307,9 +310,11 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         if (!Number.isSafeInteger(range.offset) || !Number.isSafeInteger(range.end) || !Number.isSafeInteger(range.totalRoots)
           || range.offset < 0 || range.end < range.offset || range.totalRoots < range.end
           || range.nextOffset !== (range.end < range.totalRoots ? range.end : null)) throw Error('无效的源页面窗口回执')
-        setPageRange(range)
+        updatePageRange(range)
       }
-      updateStatus(next,editedKeys.length?editedKeys:undefined);const rebound={...row,key:next.key};activeRef.current=rebound;setActive(rebound)
+      updateStatus(next,editedKeys.length?editedKeys:undefined)
+      const rebound:CanvasSelection={...row,key:next.key,...(range&&range.totalRoots===0?{sceneOffset:0,sceneLimit:undefined,previousRanges:undefined}:{})}
+      activeRef.current=rebound;setActive(rebound)
     }
     baseline.current=current
     if(!automatic&&(editor.authoredDocument!==current||hasPendingEdits(editor)))throw Error('编辑仍在进行，自动保存完成后可切换。')
@@ -337,18 +342,63 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         if(!item)throw Error('该素材已不在当前源文件中')
         itemsForSnapshot.current=items;catalogueStatus.current=current;setCatalogue(items);row={...row,key:item.key}
       }
-      // Property-only source saves keep page-root order. A paging request for
-      // that same active page can use its new native key receipt immediately.
-      else if(row.sceneOffset!==undefined&&row.kind==='page'&&selectedPage?.key===row.key&&selectedPage.id===row.id&&rebound?.id===row.id&&selectedSource&&current&&selectedSource.owner.documentId===current.owner.documentId&&selectedSource.owner.sessionEpoch===current.owner.sessionEpoch)
+      // Property-only or structural page-window saves return an updated key and
+      // range receipt. Rebind the active page before resolving the target range.
+      else if((row.sceneOffset!==undefined||row.pageDirection!==undefined)&&row.kind==='page'&&selectedPage?.key===row.key&&selectedPage.id===row.id&&rebound?.id===row.id&&selectedSource&&current&&selectedSource.owner.documentId===current.owner.documentId&&selectedSource.owner.sessionEpoch===current.owner.sessionEpoch)
         row={...row,key:rebound.key}
       else throw Error('修改已保存，源对象位置已更新。请从刷新后的列表重新选择页面或对象。')
+    }
+    if(row.pageDirection){
+      const liveRange=pageRangeRef.current
+      const currentRow=activeRef.current
+      const history=currentRow?.previousRanges??row.previousRanges??[]
+      if(row.pageDirection==='next'){
+        if(!liveRange||liveRange.nextOffset===null){
+          setNotice('当前已是最后一部分。')
+          return
+        }
+        const previousRanges=liveRange.end>liveRange.offset
+          ?[...history,{offset:liveRange.offset,limit:liveRange.end-liveRange.offset}]
+          :history
+        row={
+          ...row,
+          key:currentRow?.id===row.id?currentRow.key:row.key,
+          sceneOffset:liveRange.nextOffset,
+          sceneLimit:currentRow?.sceneLimit,
+          previousRanges:previousRanges.length?previousRanges:undefined,
+          pageDirection:undefined,
+        }
+      }else{
+        if(!history.length&&(!liveRange||liveRange.offset===0))return
+        const target=history.at(-1)??{offset:0,limit:undefined}
+        const totalRoots=liveRange?.totalRoots
+        const clampedOffset=totalRoots===undefined
+          ?target.offset
+          :totalRoots===0
+            ?0
+            :Math.max(0,Math.min(target.offset,totalRoots-1))
+        const clampedLimit=target.limit!==undefined&&totalRoots!==undefined&&totalRoots>0
+          ?Math.max(1,Math.min(target.limit,totalRoots-clampedOffset))
+          :target.limit
+        const nextHistory=history.slice(0,-1)
+        row={
+          ...row,
+          key:currentRow?.id===row.id?currentRow.key:row.key,
+          sceneOffset:clampedOffset,
+          sceneLimit:totalRoots===0?undefined:clampedLimit,
+          previousRanges:nextHistory.length?nextHistory:undefined,
+          pageDirection:undefined,
+        }
+      }
     }
     const previous=editor.authoredDocument
     const previousRow=activeRef.current
     const owner=request();setNotice(`正在准备 ${row.name}…`);preparingSource.current=true
+    let nativeLoaded=false
     try {
     for (;;) {
     const result=admitted(await bridge.scene({...owner,...sceneRequest(row)}))
+    nativeLoaded=true
     if(!alive.current)return
     if(queuedLoad.current||navigationIntent.current!==intent)throw new DOMException('源对象请求已过期','AbortError')
     const controller=new AbortController();abort.current=controller
@@ -376,9 +426,15 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       throw Error(editor.state.message||'页面未能进入画布')
     }
     setOverview(false)
-    const {afterLoad,...loaded}=row
-    baseline.current=editor.authoredDocument;activeRef.current=loaded;setActive(loaded);setViewTab('source')
-    setPageRange(result.pageRange??null)
+    const {afterLoad,pageDirection:_dir,...loaded}=row
+    editor.setPasteRootContainer(loaded.kind!=='page'?loaded.id:undefined)
+    baseline.current=editor.authoredDocument
+    const loadedMetadata=editor.authoredDocument.designSystem?.sketchContainers?.nodeMetadata
+    initialNodeMetadataRef.current=loadedMetadata&&typeof loadedMetadata==='object'&&!Array.isArray(loadedMetadata)
+      ?structuredClone(loadedMetadata as Record<string,{bindings?:Record<string,string>;styleRefs?:Record<string,string>;[key:string]:unknown}>)
+      :undefined
+    activeRef.current=loaded;setActive(loaded);setViewTab('source')
+    updatePageRange(result.pageRange??null)
     const range=result.pageRange,partial=range&&(range.offset>0||range.end<range.totalRoots)
     setWarnings(result.warnings);setStageRejection(current=>({...current,edit:undefined}));setFailureStage(stage=>stage==='edit'?undefined:stage);setNotice(partial?`${row.name}：已载入第 ${range.offset+1}–${range.end} 个画板 / 对象，共 ${range.totalRoots} 个。可切换上一部分 / 下一部分；完整导出包含全部内容。`:`${row.kind==='page'?'完整页面':'当前画板 / 对象'}已载入：${result.nodes.toLocaleString()} 个场景节点。`)
     requestAnimationFrame(fit)
@@ -391,9 +447,18 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(!/取消|cancel|abort/i.test(failed))failureStageRef.current='edit'
       // Native preparation stages its source baseline before the WASM/UI gate.
       // A failed admission must leave the displayed canvas saveable as well.
-      if(previousRow&&alive.current&&statusRef.current?.owner===owner.owner&&statusRef.current.revision===owner.expectedRevision){
-        try{admitted(await bridge.scene({...owner,...sceneRequest(previousRow)}))}
-        catch(restoreError){throw Error(`${error instanceof Error?error.message:String(error)}；原画布仍保留，但保存基线恢复失败，请重新载入原页面：${restoreError instanceof Error?restoreError.message:String(restoreError)}`)}
+      if(nativeLoaded&&previousRow&&alive.current&&statusRef.current?.owner===owner.owner&&statusRef.current.revision===owner.expectedRevision){
+        const liveRange=pageRangeRef.current
+        const prevOffset=previousRow.sceneOffset??0
+        if(previousRow.kind==='page'&&liveRange&&liveRange.totalRoots===0){
+          try{admitted(await bridge.scene({...owner,key:previousRow.key}))}
+          catch(restoreError){throw Error(`${failed}；原画布仍保留，但保存基线恢复失败，请重新载入原页面：${restoreError instanceof Error?restoreError.message:String(restoreError)}`)}
+        }else if(previousRow.kind==='page'&&liveRange&&prevOffset>=liveRange.totalRoots){
+          throw Error(`${failed}；当前分段已清空，请切换到其他分段或重新载入页面。`)
+        }else{
+          try{admitted(await bridge.scene({...owner,...sceneRequest(previousRow)}))}
+          catch(restoreError){throw Error(`${failed}；原画布仍保留，但保存基线恢复失败，请重新载入原页面：${restoreError instanceof Error?restoreError.message:String(restoreError)}`)}
+        }
       }
       throw error
     }finally{preparingSource.current=false;abort.current=null}
@@ -458,7 +523,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(activeRef.current && !editor.load(blank(),true))throw Error('画布未能准备完成')
     editor.setMutationRestriction('双击画板即可直接编辑原始图层。')
     editor.set({tool:'hand',selection:[],...(keepView?{view:keepView}:{})})
-    baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);setOverview(true);setViewTab('source')
+    baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);setOverview(true);setViewTab('source')
     setNativeRenderStatus(snapshot?{phase:'loading',done:0,total:0}:undefined);setWarnings(snapshot?.warnings??[])
     const pageItems=nextPage?items.filter(item=>item.pageId===nextPage):items
     setNotice(`共 ${pageItems.length} 个画板。可切换页面、缩放查看细节，或双击画板进入编辑。`)
@@ -749,7 +814,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(statusRef.current)admitted(await bridge.close(request()))
     if(!/\.(json|sketch)$/i.test(file.name)){flushSync(()=>onExit(file));return}
     admittedOpen.current=null;openOutcome.current='pending';rebindTried.current=false
-    baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);itemsForSnapshot.current=[]
+    baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);itemsForSnapshot.current=[]
     editor.setMutationRestriction(undefined);editor.load(blank(),true);editor.setMutationRestriction('正在准备源文件，暂时只能浏览。');editor.set({tool:'hand',selection:[]})
     setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;statusRef.current=null;setStatus(null);setFailureStage(undefined);failureStageRef.current=undefined;setStageRejection({});reportedWindow.current=''
     nativeSnapshotRef.current=null;setNativeSnapshot(null);setCatalogue([]);setOverview(false);setSourcePage('')
@@ -768,7 +833,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       return
     }
     if(!alive.current){admittedOpen.current=next;return}
-    baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);nativeSnapshotRef.current=null;setNativeSnapshot(null);setCatalogue([]);setOverview(false);admittedOpen.current=next;openOutcome.current='ok';updateStatus(next)
+    baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);nativeSnapshotRef.current=null;setNativeSnapshot(null);setCatalogue([]);setOverview(false);admittedOpen.current=next;openOutcome.current='ok';updateStatus(next)
     if(next.saveWarning)setNotice(next.saveWarning)
     await openInitialCanvas()
   },true)
@@ -940,7 +1005,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       })}{!busy&&rows.length===0&&<p className="source-list-empty">{tr(filter?'没有匹配的页面或画板':'没有可显示的页面或画板')}</p>}</div>
       {total>100&&<div className="source-list-paging"><button aria-label={tr('上一页')} disabled={busy||offset===0} onClick={()=>setOffset(Math.max(0,offset-100))}><ChevronLeft size={14}/></button><span>{offset+1}–{Math.min(offset+100,total)} / {total}</span><button aria-label={tr('下一页')} disabled={busy||offset+100>=total} onClick={()=>setOffset(offset+100)}><ChevronRight size={14}/></button></div>}
     </>}
-    {active&&pageRange&&(pageRange.offset>0||pageRange.nextOffset!==null)&&<nav className="source-page-range" aria-label={tr('页面分段')}><span title={active.name}>{pageRange.end>pageRange.offset?tr(`内容 ${pageRange.offset+1}–${pageRange.end} / ${pageRange.totalRoots}`):tr('当前分段无图层')}</span><button aria-label={tr('上一部分')} title={tr('上一部分')} disabled={busy||!active.previousRanges?.length} onClick={()=>{const previous=active.previousRanges!,range=previous.at(-1)!;requestLoad({...active,sceneOffset:range.offset,sceneLimit:range.limit,previousRanges:previous.slice(0,-1)})}}><ChevronLeft size={14}/></button><button aria-label={tr('下一部分')} title={tr('下一部分')} disabled={busy||pageRange.nextOffset===null} onClick={()=>requestLoad({...active,sceneOffset:pageRange.nextOffset!,previousRanges:pageRange.end>pageRange.offset?[...(active.previousRanges??[]),{offset:pageRange.offset,limit:pageRange.end-pageRange.offset}]:active.previousRanges})}><ChevronRight size={14}/></button></nav>}
+    {active&&pageRange&&(pageRange.offset>0||pageRange.nextOffset!==null)&&<nav className="source-page-range" aria-label={tr('页面分段')}><span title={active.name}>{pageRange.end>pageRange.offset?tr(`内容 ${pageRange.offset+1}–${pageRange.end} / ${pageRange.totalRoots}`):tr('当前分段无图层')}</span><button aria-label={tr('上一部分')} title={tr('上一部分')} disabled={busy||pageRange.offset===0||!active.previousRanges?.length} onClick={()=>requestLoad({...active,pageDirection:'previous'})}><ChevronLeft size={14}/></button><button aria-label={tr('下一部分')} title={tr('下一部分')} disabled={busy||pageRange.nextOffset===null} onClick={()=>requestLoad({...active,pageDirection:'next'})}><ChevronRight size={14}/></button></nav>}
     <footer className="source-history"><span>{tr('全部内容随文件导出')}</span><button aria-label={tr('撤销已保存修改')} title={tr('撤销已保存修改')} disabled={busy||!status?.undoCount} onClick={()=>void history('undo')}><Undo2 size={14}/></button><button aria-label={tr('重做已保存修改')} title={tr('重做已保存修改')} disabled={busy||!status?.redoCount} onClick={()=>void history('redo')}><Redo2 size={14}/></button></footer>
   </section>
   const earlyDisplay=!active && !nativeSnapshot && focusedMaterial!==undefined &&
