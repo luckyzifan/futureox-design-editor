@@ -7,6 +7,46 @@ import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 
 export type ColorChoice = { color: string; opacity: number; variable?: string }
+export type DocumentColorChoice = { key: string; color: string; label: string; variable?: string }
+
+/** Colors a person can pick in Find & Replace: color variables, then colors
+ * already used on non-library pages. Hidden and locked layers stay included. */
+export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[] {
+  const system = doc.designSystem
+  const choices: DocumentColorChoice[] = []
+  const seen = new Set<string>()
+  if (system) {
+    for (const [id, variable] of Object.entries(system.variables)) {
+      if (variable.kind !== 'color') continue
+      let color = ''
+      try { color = String(variableValue(system, id)) } catch { continue }
+      if (!color) continue
+      const collection = system.collections[variable.collection]?.name
+      const label = collection ? `${collection} / ${variable.name}` : variable.name
+      const key = `var:${id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      choices.push({ key, color, variable: id, label })
+    }
+  }
+  const libraryPages = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.pageId ? [library.pageId] : []))
+  const add = (color: string | undefined) => {
+    if (!color) return
+    const normalized = /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color
+    const key = `color:${normalized}`
+    if (seen.has(key)) return
+    seen.add(key)
+    choices.push({ key, color: normalized, label: normalized })
+  }
+  const visit = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node || node.instance || node.instanceOrigin) return
+    slots(node, (_path, slot) => add(slot.color))
+    node.children.forEach(visit)
+  }
+  for (const page of doc.pages) if (!libraryPages.has(page.id)) page.children.forEach(visit)
+  return choices
+}
 export type FindColorOptions = {
   create?: string
   find: ColorChoice; replace: ColorChoice; allOpacities:boolean; preserveOpacity:boolean

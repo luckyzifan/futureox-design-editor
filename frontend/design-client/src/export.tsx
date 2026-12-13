@@ -666,6 +666,8 @@ export type ExportImageAsset = {
 
 export type FigmaPngTarget = 'browser' | 'mcp'
 
+export const MAX_RASTER_BATCH_PIXELS = 64e6
+
 export type ExportSession = {
   exportImage: (
     pageId: string,
@@ -686,6 +688,7 @@ export type ExportSession = {
     format?: RasterExportFormat,
     pageRegion?: Bounds,
     figmaTarget?: FigmaPngTarget,
+    pngDepth?: 8 | 16,
   ) => Promise<RasterExportAsset[]>
   dispose: () => void
 }
@@ -780,6 +783,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     format = 'png',
     pageRegion,
     figmaTarget,
+    pngDepth,
   ) => {
     if (format !== 'png' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
       throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
@@ -829,7 +833,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         throw new Error('导出倍率必须在 0.001–128 之间')
       return kernelExportPlan(box, scale)
     })
-    if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > 64e6)
+    if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > MAX_RASTER_BATCH_PIXELS)
       throw new Error('批量导出总尺寸超过 6400 万像素，请拆分批次')
     // Read the authored policy before repeat or material projection can
     // remove the selected ID. Composite selections keep their full bounds.
@@ -855,6 +859,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
             scale,
             ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
+            ...(isPng && pngDepth ? { bitDepth: pngDepth } : {}),
           },
           transparent: true,
           grid: false,
@@ -1046,10 +1051,11 @@ export async function exportRasterBatch(
   format: RasterExportFormat = 'png',
   pageRegion?: Bounds,
   figmaTarget?: FigmaPngTarget,
+  pngDepth?: 8 | 16,
 ) {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion, figmaTarget)
+    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion, figmaTarget, pngDepth)
   } finally {
     session.dispose()
   }

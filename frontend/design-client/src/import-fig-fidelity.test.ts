@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync, unzipSync, strFromU8 } from 'fflate'
 import { decodeFig, figArchive, importFig } from './import-fig'
-import { blank, defaultTextStyle, node, uid, validateDocument, type TextStyle } from './model'
+import { blank, defaultLayout, defaultTextStyle, node, uid, validateDocument, type TextStyle } from './model'
 import { emptySystem } from './design-system'
 import { kernelSvgPaths, prepareDocumentForEditing } from './kernel/picking'
 import { edit_vector_corners_json, export_sketch_json, import_sketch_json, forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
@@ -1205,6 +1205,22 @@ test('FIG separates an explicit numeric wght from named Bold and stores no dupli
   expect(exported().textData.styleOverrideTable[0].fontName?.postscript).not.toBe(bold.postscript)
   doc.designSystem!.fontSources![n.id].resolved = [bold.postscript]
   expect(exported().fontName).not.toEqual({...bold,style:'Regular'})
+})
+
+test('FIG exports and reopens the authored Borders take space setting', () => {
+  const doc = blank()
+  doc.schemaVersion = 30
+  const frame = node('frame', 0, 0, 200, 120)
+  frame.name = 'Stack with borders'
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', bordersAffectLayout: true }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
+  const entry = decodeFig(bytes).data.nodeChanges.find((item: { name?: string }) => item.name === frame.name)
+  expect(entry).toMatchObject({ bordersTakeSpace: true })
+  const reopened = importFig(bytes).document
+  const imported = Object.values(reopened.nodes).find(item => item.name === frame.name)
+  expect(imported?.layout?.bordersAffectLayout).toBe(true)
 })
 
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {

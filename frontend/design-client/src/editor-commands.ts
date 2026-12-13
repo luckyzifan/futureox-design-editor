@@ -427,8 +427,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   // The canvas rich-text editor keeps an unsaved draft and its own toolbar
   // transactions. Native webContents.undo() cannot see either, so route the
   // native Edit-menu chord back through that textarea's own handler.
-  if ((command === 'undo' || command === 'redo') && active instanceof HTMLElement &&
-      active.closest('[data-canvas-text-editor]')) {
+  if ((command === 'undo' || command === 'redo') && active?.closest('[data-canvas-text-editor]')) {
     active.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'z', code: 'KeyZ', bubbles: true, cancelable: true,
       metaKey: shortcutPlatform() === 'mac', ctrlKey: shortcutPlatform() !== 'mac',

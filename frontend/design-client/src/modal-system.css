@@ -1054,6 +1054,67 @@ fieldset.dialog-card > legend + * {
   gap: 12px;
 }
 
+.export-live-preview {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  margin: 0;
+}
+
+.export-live-preview img,
+.export-live-preview-empty {
+  width: 160px;
+  height: 120px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px;
+}
+
+.export-live-preview figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-artboard-grid {
+  margin: 10px 0 0;
+  border: 0;
+  padding: 0;
+}
+
+.export-artboard-grid ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.export-artboard-grid li label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.export-artboard-grid li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-artboard-grid small {
+  margin-left: auto;
+  color: var(--workspace-muted, #666);
+  font-variant-numeric: tabular-nums;
+}
+
 .export-assets-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));

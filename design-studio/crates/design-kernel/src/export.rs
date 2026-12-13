@@ -151,25 +151,127 @@ struct ImageRegion {
     trim_transparent_pixels: bool,
     #[serde(default)]
     fit_trimmed: Option<trim::Fit>,
+    /// 8 or 16. Absent keeps the encoder's current depth: unmanaged PNG stays
+    /// 8-bit and a color-managed document stays 16-bit, byte for byte.
+    #[serde(default)]
+    bit_depth: Option<u8>,
     #[serde(flatten)]
     region: RegionRequest,
+}
+
+fn png_ihdr_depth(bytes: &[u8]) -> Option<u8> {
+    if bytes.len() >= 25 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        Some(bytes[24])
+    } else {
+        None
+    }
+}
+
+/// Change PNG channel depth only when the caller asked for the other one.
+/// A matching request returns the original bytes, including compression.
+fn rewrite_png_depth(bytes: Vec<u8>, requested: Option<u8>) -> Result<Vec<u8>, String> {
+    let Some(depth) = requested else {
+        return Ok(bytes);
+    };
+    if depth != 8 && depth != 16 {
+        return Err("PNG color depth must be 8 or 16".into());
+    }
+    let current = png_ihdr_depth(&bytes).ok_or("PNG export is missing an IHDR bit depth")?;
+    if current == depth {
+        return Ok(bytes);
+    }
+    transcode_png_depth(&bytes, depth)
+}
+
+fn transcode_png_depth(bytes: &[u8], depth: u8) -> Result<Vec<u8>, String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::IDENTITY);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut info = reader.info().clone();
+    if info.color_type != png::ColorType::Rgba || info.interlaced {
+        return Err("PNG depth conversion requires non-interlaced RGBA".into());
+    }
+    let wide = depth == 16;
+    let (source_depth, target_depth) = if wide {
+        (png::BitDepth::Eight, png::BitDepth::Sixteen)
+    } else {
+        (png::BitDepth::Sixteen, png::BitDepth::Eight)
+    };
+    if info.bit_depth != source_depth {
+        return Err("Unexpected input channel depth".into());
+    }
+    let height = info.height;
+    let mut converted = Vec::with_capacity(info.width as usize * if wide { 8 } else { 4 });
+    info.bit_depth = target_depth;
+    // Setting `srgb` makes the encoder drop a companion ICC profile. Keep the
+    // profile and write the one-byte sRGB chunk after the header instead.
+    let srgb = info.srgb.take();
+    let cicp = info.coding_independent_code_points.take();
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::with_info(&mut output, info).map_err(|e| e.to_string())?;
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    if let Some(intent) = srgb {
+        writer
+            .write_chunk(png::chunk::ChunkType(*b"sRGB"), &[intent as u8])
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(tag) = cicp {
+        writer
+            .write_chunk(
+                png::chunk::ChunkType(*b"cICP"),
+                &[
+                    tag.color_primaries,
+                    tag.transfer_function,
+                    tag.matrix_coefficients,
+                    u8::from(tag.is_video_full_range_image),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    let mut rows = writer.stream_writer().map_err(|e| e.to_string())?;
+    for _ in 0..height {
+        let row = reader
+            .next_row()
+            .map_err(|e| e.to_string())?
+            .ok_or("Incomplete export row")?;
+        converted.clear();
+        if wide {
+            // The byte-based renderer supplies the authoritative samples for
+            // unmanaged documents. Expand their storage without recoloring.
+            for &channel in row.data() {
+                converted.extend_from_slice(&(u16::from(channel) * 257).to_be_bytes());
+            }
+        } else {
+            converted.extend(row.data().chunks_exact(2).map(|pair| {
+                ((u32::from(u16::from_be_bytes([pair[0], pair[1]])) * 255 + 32767) / 65535) as u8
+            }));
+        }
+        rows.write_all(&converted).map_err(|e| e.to_string())?;
+    }
+    rows.finish().map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(output)
 }
 
 impl Engine {
     /// Shared wire entry point for the browser and native preparation worker.
     pub(crate) fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
         let request: ImageRegion = serde_json::from_str(request).map_err(|e| e.to_string())?;
-        if request.trim_transparent_pixels
-            && let Some(fit) = request.fit_trimmed
-        {
-            return trim::fit(self, request.region, fit);
+        if request.bit_depth.is_some_and(|depth| depth != 8 && depth != 16) {
+            return Err("PNG color depth must be 8 or 16".into());
         }
-        let bytes = self.render_region_png(&request.region)?;
-        if request.trim_transparent_pixels {
-            trim::transparent_edges(bytes)
+        let bytes = if request.trim_transparent_pixels && let Some(fit) = request.fit_trimmed {
+            trim::fit(self, request.region, fit)?
         } else {
-            Ok(bytes)
-        }
+            let bytes = self.render_region_png(&request.region)?;
+            if request.trim_transparent_pixels {
+                trim::transparent_edges(bytes)?
+            } else {
+                bytes
+            }
+        };
+        rewrite_png_depth(bytes, request.bit_depth)
     }
 
     /// Standalone CPU PNG export, without editor, browser or platform state.
@@ -3498,5 +3600,31 @@ mod tests {
             &expected_noise,
             "noise region PNG 1x"
         );
+    }
+}
+
+#[cfg(test)]
+mod png_depth {
+    use super::{encode_rgba, rewrite_png_depth};
+
+    #[test]
+    fn matching_depth_keeps_the_original_bytes() {
+        let png = encode_rgba(1, 1, &[10, 20, 30, 255]).unwrap();
+        assert_eq!(rewrite_png_depth(png.clone(), None).unwrap(), png);
+        assert_eq!(rewrite_png_depth(png.clone(), Some(8)).unwrap(), png);
+        let wide = rewrite_png_depth(png, Some(16)).unwrap();
+        assert_ne!(wide, encode_rgba(1, 1, &[10, 20, 30, 255]).unwrap());
+        assert_eq!(wide[24], 16);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&wide)).read_info().unwrap();
+        let mut pixels = [0; 8];
+        assert_eq!(reader.next_frame(&mut pixels).unwrap().bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(u16::from_be_bytes([pixels[0], pixels[1]]), 10 * 257);
+        assert_eq!(u16::from_be_bytes([pixels[6], pixels[7]]), 255 * 257);
+        let back = rewrite_png_depth(wide, Some(8)).unwrap();
+        assert_eq!(back[24], 8);
+        let mut narrow = png::Decoder::new(std::io::Cursor::new(&back)).read_info().unwrap();
+        let mut restored = [0; 4];
+        narrow.next_frame(&mut restored).unwrap();
+        assert_eq!(restored, [10, 20, 30, 255]);
     }
 }

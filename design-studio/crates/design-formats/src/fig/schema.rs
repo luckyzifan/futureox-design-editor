@@ -41,6 +41,7 @@ struct ExportSchemaFeatures {
     dynamic_stroke: bool,
     variable_width: bool,
     slots: bool,
+    borders_take_space: bool,
 }
 
 fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
@@ -54,6 +55,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         dynamic_stroke,
         variable_width,
         slots,
+        borders_take_space,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1257,10 +1259,6 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("prototypeInteractions", "PrototypeInteraction", true),
                 ("backgroundEnabled", "bool", false),
                 ("backgroundOpacity", "float", false),
-                // Native FIG "Borders take space": include the largest
-                // protruding stroke in stack layout. Appended so every existing
-                // ordinal (and native file compatibility) stays unchanged.
-                ("bordersTakeSpace", "bool", false),
             ],
         ),
         (
@@ -1567,6 +1565,13 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("ComponentPropNodeField schema");
         pfields.push(("SLOT_CONTENT_ID", "", false));
     }
+    if borders_take_space {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("bordersTakeSpace", "bool", false));
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -1774,6 +1779,7 @@ pub fn encode_snapshot(
                     })
                 })
     });
+    let borders_take_space = node_changes.iter().any(|n| n.get("bordersTakeSpace").is_some());
     let types = build_export_schema(ExportSchemaFeatures {
         extended_text,
         open_type,
@@ -1784,6 +1790,7 @@ pub fn encode_snapshot(
         dynamic_stroke,
         variable_width,
         slots,
+        borders_take_space,
     });
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
@@ -1816,6 +1823,7 @@ mod schema_ordinals {
             dynamic_stroke: true,
             variable_width: true,
             slots: true,
+            borders_take_space: true,
         });
         types
             .iter()
@@ -1902,6 +1910,7 @@ mod schema_ordinals {
             dynamic_stroke: true,
             variable_width: true,
             slots: true,
+            borders_take_space: true,
         }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();

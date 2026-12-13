@@ -6,7 +6,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
-import { colorPlan, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
+import { colorPlan, documentColorChoices, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
 import { selectionColors } from './selection-colors'
 import './sketch-variants.css'
 
@@ -27,6 +27,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   const [error,setError]=useState(false)
   const system=doc.designSystem
   const vars=useMemo(()=>Object.entries(system?.variables??{}).filter(([,v])=>v.kind==='color'),[system])
+  const palette=useMemo(()=>documentColorChoices(doc),[doc])
   const options=useMemo(()=>{
     function choice({value,percent,variable}:Draft):ColorChoice {
       return {color:variable?String(variableValue(system!,variable)):/^[0-9a-f]{6}$/i.test(value)?'#'+value:value,
@@ -52,6 +53,19 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
         <input aria-label={caption+label('不透明度',' opacity')} value={draft.percent} inputMode="decimal"
           disabled={search?all:preserve} onChange={e=>patch({percent:e.target.value.replace(/%$/,'')})}/><span>%</span>
       </div>
+      {!!palette.length && (search || create===undefined) && <select aria-label={caption+label('文档颜色',' document color')}
+        value={(() => {
+          const key = draft.variable ? `var:${draft.variable}` : `color:${/^[0-9a-f]{6}$/i.test(draft.value) ? '#' + draft.value.replace(/^#/, '').toLowerCase() : draft.value}`
+          return palette.some(item => item.key === key) ? key : ''
+        })()}
+        onChange={e=>{
+          const choice=palette.find(item=>item.key===e.target.value)
+          if (!choice) { patch({variable:''}); return }
+          patch({value:choice.color, variable:choice.variable??''})
+        }}>
+        <option value="">{label('自定义颜色','Custom color')}</option>
+        {palette.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
+      </select>}
       {!!vars.length && (search || create===undefined) && <select aria-label={caption+label('变量',' variable')} value={draft.variable}
         onChange={e=>patch({variable:e.target.value})}>
         <option value="">{label('自定义颜色','Custom Color')}</option>
