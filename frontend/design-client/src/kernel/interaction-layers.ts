@@ -118,7 +118,7 @@ export class InteractionLayerPlanner {
   }
 }
 
-function clipInteractionLayers(plan: InteractionPlan | null, viewport?: Bounds): InteractionPlan | null {
+export function clipInteractionLayers(plan: InteractionPlan | null, viewport?: Bounds): InteractionPlan | null {
   if (!plan) return null
   const layers: InteractionLayer[] = []
   for (const layer of plan.layers) {
@@ -231,6 +231,7 @@ function buildInteractionLayers(document: DesignDocument, pageId: string, ids: r
   append(stationary)
   const extents = layers.map(() => ({ x: Infinity, y: Infinity, right: -Infinity, bottom: -Infinity, count: 0 }))
   const parentIds = new Set(parents.values()), parentMatrices = new Map<string, number[]>()
+  const clipBounds = new Map<string, Bounds>()
   // Check all visible effects, including descendants of isolated roots, while
   // accumulating each entry exactly once in its painter interval. Preserve
   // unionBounds' original padded-edge arithmetic (no repeated pairwise union).
@@ -244,10 +245,14 @@ function buildInteractionLayers(document: DesignDocument, pageId: string, ids: r
       if (index !== undefined) break
     }
     if (index === undefined) continue
-    const scale = Math.max(Math.hypot(e.matrix[0], e.matrix[1]), Math.hypot(e.matrix[2], e.matrix[3]))
-    const pad = Math.max(0, ...n.strokes.filter(s => s.visible).map(s => s.width * 4),
-      ...n.effects.filter(f => f.visible).map(f => f.radius * 3 + Math.abs(f.spread || 0) + Math.abs(f.x || 0) + Math.abs(f.y || 0))) * scale + 2
-    const x = e.bounds.x - pad, y = e.bounds.y - pad, width = e.bounds.width + pad * 2, height = e.bounds.height + pad * 2
+    let box: Bounds | null = paddedEntry(document, e)
+    for (const ancId of e.ancestors) {
+      const clip = clipBounds.get(ancId)
+      if (clip) { box = intersectBounds(box, clip); if (!box) break }
+    }
+    if (!box) continue
+    if (isSimpleClipFrame(n)) clipBounds.set(e.id, box)
+    const { x, y, width, height } = box
     const b = extents[index]
     b.x = Math.min(b.x, x, x + width); b.y = Math.min(b.y, y, y + height)
     b.right = Math.max(b.right, x, x + width); b.bottom = Math.max(b.bottom, y, y + height); b.count++
@@ -301,6 +306,19 @@ function paintIndependent(document: DesignDocument, id: string, seen = new Set<s
     n.children.every(child => paintIndependent(document, child, seen, false))
 }
 
+function intersectBounds(a: Bounds, b: Bounds): Bounds | null {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null
+}
+
+function isSimpleClipFrame(node: DesignDocument['nodes'][string] | undefined): boolean {
+  return !!node?.clip && (node.kind === 'frame' || node.kind === 'section') &&
+    node.width > 0 && node.height > 0 &&
+    !node.network && !node.vectorGeometry && !node.booleanOperation && !node.textPath && !node.pathOffset && !node.spatial
+}
+
 function paddedEntry(document: DesignDocument, entry: SceneEntry): Bounds {
   const n = document.nodes[entry.id]
   const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
@@ -350,42 +368,116 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
       page.children.some(child => document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType)) return null
   if (!page.children.every(child => paintIndependent(document, child, new Set(), true)) || !paintIndependent(document, id)) return null
   const byId = new Map(entries.map(item => [item.id, item]))
-  const boundsFor = (childIds: readonly string[], includeFrame: boolean) => {
+  const clipFrame: Bounds = { x: frame.x - 2, y: frame.y - 2, width: frame.width + 4, height: frame.height + 4 }
+  const boundsFor = (childIds: readonly string[], includeFrame: boolean, clipToFrame = false) => {
     const childSet = new Set(childIds)
     const subtreeEntries = childSet.size
       ? entries.filter(item => !item.hidden && (childSet.has(item.id) || item.ancestors.some(ancestor => childSet.has(ancestor))))
       : []
-    const boxes = subtreeEntries.map(childEntry => paddedEntry(document, childEntry))
+    const localClips = new Map<string, Bounds>()
+    const boxes: Bounds[] = []
+    for (const childEntry of subtreeEntries) {
+      let box: Bounds | null = paddedEntry(document, childEntry)
+      if (clipToFrame) box = intersectBounds(box, clipFrame)
+      if (box) {
+        for (const ancId of childEntry.ancestors) {
+          const clip = localClips.get(ancId)
+          if (clip) { box = intersectBounds(box, clip); if (!box) break }
+        }
+      }
+      if (!box) continue
+      if (isSimpleClipFrame(document.nodes[childEntry.id])) localClips.set(childEntry.id, box)
+      boxes.push(box)
+    }
     if (includeFrame) boxes.push(frame)
     return boxes.length ? unionBounds(boxes) : null
   }
   const interval = (start: number, end: number, paintParent: boolean, clipChildren: boolean, moving?: string, clip?: Bounds): InteractionLayer | null => {
     const roots = parent.children.slice(start, end).filter(child => document.nodes[child]?.visible)
     if (!roots.length && !paintParent) return null
-    const bounds = boundsFor(roots, paintParent)
+    const bounds = boundsFor(roots, paintParent, !moving && parent.clip && clipChildren)
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
     return {
       document, roots: roots.length ? roots : [parentId], bounds, ...(moving ? { moving } : {}), ...(clip ? { clip } : {}),
       interval: { parent: parentId, start, end, paintParent, clipChildren },
     }
   }
+  // Split sparse stationary sibling intervals (e.g. a top header + bottom
+  // footer separated by a large empty middle) into up to 4 contiguous
+  // paint-order sub-intervals so empty gaps do not exhaust the Retina pixel
+  // budget. Exact paint order and full child coverage are preserved.
+  const sparseIntervals = (start: number, end: number, paintParent: boolean, clipChildren: boolean): InteractionLayer[] => {
+    const whole = interval(start, end, paintParent, clipChildren)
+    if (!whole) return []
+    if (paintParent || end - start < 2) return [whole]
+    const visibleItems: { index: number; bounds: Bounds }[] = []
+    for (let i = start; i < end; i++) {
+      const child = parent.children[i]
+      if (!document.nodes[child]?.visible) continue
+      const b = boundsFor([child], false, parent.clip && clipChildren)
+      if (b && b.width > 0 && b.height > 0) visibleItems.push({ index: i, bounds: b })
+    }
+    if (visibleItems.length < 2) return [whole]
+    const area = (b: Bounds) => b.width * b.height
+    const runs: { start: number; end: number; bounds: Bounds }[] = [
+      { start, end: visibleItems[0].index + 1, bounds: visibleItems[0].bounds },
+    ]
+    for (let k = 1; k < visibleItems.length; k++) {
+      const cur = runs[runs.length - 1]
+      const item = visibleItems[k]
+      const merged = unionBounds([cur.bounds, item.bounds])
+      const waste = area(merged) - (area(cur.bounds) + area(item.bounds))
+      if (runs.length < 4 && waste > 200_000 && area(merged) > (area(cur.bounds) + area(item.bounds)) * 1.5) {
+        runs.push({ start: item.index, end: item.index + 1, bounds: item.bounds })
+      } else {
+        cur.end = item.index + 1
+        cur.bounds = merged
+      }
+    }
+    if (runs.length < 2) return [whole]
+    runs[runs.length - 1].end = end
+    const splitArea = runs.reduce((sum, run) => sum + area(run.bounds), 0)
+    if (splitArea >= area(whole.bounds) * 0.72) return [whole]
+    const result: InteractionLayer[] = []
+    for (const run of runs) {
+      const layer = interval(run.start, run.end, false, clipChildren)
+      if (layer) result.push(layer)
+    }
+    return result.length ? result : [whole]
+  }
   const layers: InteractionLayer[] = []
   const moving = interval(index, index + 1, false, false, id, parent.clip ? frame : undefined)
   if (!moving) return null
-  const below = interval(0, index, parent.fills.some(paint => paint.visible && paint.opacity > 0), true)
-  const above = interval(index + 1, parent.children.length, false, true)
+  const belowLayers = sparseIntervals(0, index, parent.fills.some(paint => paint.visible && paint.opacity > 0), true)
+  const aboveLayers = sparseIntervals(index + 1, parent.children.length, false, true)
   for (const root of page.children) {
     if (!document.nodes[root]?.visible) continue
     if (root === parentId) {
-      if (below) layers.push(below)
-      layers.push(moving)
-      if (above) layers.push(above)
+      layers.push(...belowLayers, moving, ...aboveLayers)
       continue
     }
+    const rootNode = document.nodes[root]
     const rootEntry = byId.get(root)
-    const descendants = entries.filter(item => !item.hidden && (item.id === root || item.ancestors.includes(root)))
-    const bounds = unionBounds((descendants.length ? descendants : rootEntry ? [rootEntry] : []).map(item => paddedEntry(document, item)))
-    if (bounds.width <= 0 || bounds.height <= 0) return null
+    let bounds: Bounds | null
+    if (rootEntry && isSimpleClipFrame(rootNode)) {
+      bounds = paddedEntry(document, rootEntry)
+    } else {
+      const descendants = entries.filter(item => !item.hidden && (item.id === root || item.ancestors.includes(root)))
+      const rootClips = new Map<string, Bounds>()
+      const boxes: Bounds[] = []
+      for (const item of descendants.length ? descendants : rootEntry ? [rootEntry] : []) {
+        let box: Bounds | null = paddedEntry(document, item)
+        for (const ancId of item.ancestors) {
+          const clip = rootClips.get(ancId)
+          if (clip) { box = intersectBounds(box, clip); if (!box) break }
+        }
+        if (!box) continue
+        if (isSimpleClipFrame(document.nodes[item.id])) rootClips.set(item.id, box)
+        boxes.push(box)
+      }
+      bounds = boxes.length ? unionBounds(boxes) : null
+    }
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
     layers.push({ document, roots: [root], bounds })
   }
   if (!layers.some(layer => layer.moving === id)) return null

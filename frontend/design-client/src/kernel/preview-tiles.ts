@@ -84,7 +84,7 @@ export async function renderPreviewRegions(
     !Number.isSafeInteger(height) ||
     width < 1 ||
     height < 1 ||
-    width * height > 4_100_000 ||
+    width * height > 8_388_608 ||
     !Number.isSafeInteger(side) ||
     side < 64 ||
     side > MAX_PREVIEW_TILE_SIDE

@@ -10,6 +10,7 @@ import type { PreparedImportFormat, PreparedImportResult } from './import-file-w
 import type { ImportedDesign } from './import-svg'
 import { figConversionKey, readFigConversion } from './fig-conversion-cache'
 import { uid, validateDocument, type DesignDocument } from './model'
+import { nodeFromKernel } from './document-patch'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string }
@@ -118,6 +119,8 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const { import_sketch_json, import_sketch_library_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
       result = JSON.parse(format==='sketch-library' ? import_sketch_library_json(bytes) : import_sketch_json(bytes))
+      for (const [id, value] of Object.entries(result.document.nodes))
+        result.document.nodes[id] = nodeFromKernel(value)
       if (format !== 'sketch-library') result.document.id = uid()
       result.document.name = name || result.document.name
     } else if (format === 'pdf') {
@@ -130,7 +133,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       // tree host-independent UUIDs before shared document admission.
       const ids = new Map<string, string>(Object.keys(document.nodes).map(id => [id, uid()]))
       document.nodes = Object.fromEntries(Object.entries(document.nodes).map(([id, value]) => {
-        const node = value as DesignDocument['nodes'][string]
+        const node = nodeFromKernel(value as DesignDocument['nodes'][string])
         const next = { ...node, id: ids.get(id)!, children: node.children.map(child => ids.get(child)!) }
         return [next.id, next]
       }))

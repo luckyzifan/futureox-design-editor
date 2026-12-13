@@ -61,7 +61,10 @@ let dom:JSDOM,root:Root,frames:Map<number,FrameRequestCallback>,sequence:number,
 const source:SourceCanvasSnapshot={owner:{documentId:'source',sessionEpoch:1},revision:0,token:'source-token',bytes:1000,nodes:20,roots:4,pageId:'page',stageId:'stage',bounds:{x:0,y:0,width:2000,height:2000},warnings:[],rasterProfile:'figma',colorManaged:true}
 // Tests on either side of the 32 ms input boundary must not depend on
 // host load. Advance timers and the clock used by the production scheduler.
-const pause = async (ms = 5) => { await vi.advanceTimersByTimeAsync(ms) }
+const pause = async (ms = 5) => {
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(ms)
+  else await new Promise(resolve => setTimeout(resolve, ms))
+}
 const draw=(view={x:0,y:0,zoom:1},snapshot=source)=>act(async()=>{root.render(<NativeSourceSurface source={snapshot} view={view} width={800} height={700} onStatus={value=>statuses.push(value)}/>);await pause()})
 const deliver=(job:Job,index:number,id:number)=>job.receive({...job.options.tileViewport![index],gpuTile:id} as TileResult)
 const paint=()=>{const pending=[...frames.values()];frames.clear();pending.forEach(fn=>fn(performance.now()))}
@@ -406,8 +409,8 @@ test('a seeded zoom-out still presents an already resident sharper viewport befo
  vi.stubGlobal('OffscreenCanvas',class {});vi.stubGlobal('ImageBitmapRenderingContext',class {})
  Object.defineProperty(dom.window.HTMLCanvasElement.prototype,'getContext',{configurable:true,value:()=>({transferFromImageBitmap(){}})})
  const material={...source,materialKeys:['a']}
- const drawWheel=(view:{x:number;y:number;zoom:number},wheel=false)=>act(async()=>{
-  root.render(<NativeSourceSurface source={material} view={view} wheelView={wheel?view:undefined} width={4000} height={3000} onStatus={value=>statuses.push(value)}/>);await pause()
+ const drawWheel=(view:{x:number;y:number;zoom:number},wheel=false,flush=pause)=>act(async()=>{
+  root.render(<NativeSourceSurface source={material} view={view} wheelView={wheel?view:undefined} width={4000} height={3000} onStatus={value=>statuses.push(value)}/>);await flush()
  })
  const deliverLarge=(job:Job,id:number)=>{
   const tile=job.options.tileViewport![id],index=Number(tile.key.split(':').at(-1))
@@ -423,14 +426,21 @@ test('a seeded zoom-out still presents an already resident sharper viewport befo
  expect(retained).toHaveLength(2)
  const ids=retained?.map(tile=>tile.gpuTile)
  const jobs=state.jobs.length
- await drawWheel({x:0,y:0,zoom:28},true)
- await act(async()=>{paint();await pause()})
- expect(seed).toHaveBeenCalledWith(14,28)
- if(state.jobs.length>jobs)expect(state.jobs.at(-1)?.options.view.zoom).toBe(14)
- expect(state.frames.at(-1)?.view.zoom).toBe(28)
- expect(state.frames.at(-1)?.items.map(item=>item.tile.gpuTile)).toEqual(ids)
- expect(statuses.at(-1)?.phase).toBe('refining')
- seed.mockRestore()
+ // Freeze setTimeout so SOURCE_QUIET_MS (32ms) cannot fire under slow CI
+ // scheduling while inspecting the immediate seeded zoom-out job.
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+ try {
+  await drawWheel({x:0,y:0,zoom:28},true,async()=>{await vi.advanceTimersByTimeAsync(5)})
+  await act(async()=>{paint();await vi.advanceTimersByTimeAsync(5)})
+  expect(seed).toHaveBeenCalledWith(14,28)
+  if(state.jobs.length>jobs)expect(state.jobs.at(-1)?.options.view.zoom).toBe(14)
+  expect(state.frames.at(-1)?.view.zoom).toBe(28)
+  expect(state.frames.at(-1)?.items.map(item=>item.tile.gpuTile)).toEqual(ids)
+  expect(statuses.at(-1)?.phase).toBe('refining')
+ } finally {
+  vi.useRealTimers()
+  seed.mockRestore()
+ }
 })
 
 test.each([20, 4000])('a large pan after zoom-out replaces stale work for a source with %i nodes',async nodes=>{

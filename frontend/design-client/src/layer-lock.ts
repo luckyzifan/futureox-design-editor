@@ -8,10 +8,15 @@ export function hasLockedAncestor(doc: DesignDocument, id: string, parents?: Par
   const map = parents ?? allParents(doc)
   const parent = map.get(id)
   if (!parent || !doc.nodes[parent]) return false
-  const seen = new Set<string>([id])
+  let seen: Set<string> | undefined
+  let steps = 0
   for (let current: string | undefined = parent; current && doc.nodes[current]; current = map.get(current)) {
-    if (seen.has(current)) return true
-    seen.add(current)
+    if (current === id) return true
+    if (++steps > 8) {
+      seen ??= new Set<string>([id])
+      if (seen.has(current)) return true
+      seen.add(current)
+    }
     if (doc.nodes[current].locked) return true
   }
   return false
@@ -26,10 +31,15 @@ export function hasHiddenAncestor(doc: DesignDocument, id: string, parents?: Par
   const map = parents ?? allParents(doc)
   const parent = map.get(id)
   if (!parent || !doc.nodes[parent]) return false
-  const seen = new Set<string>([id])
+  let seen: Set<string> | undefined
+  let steps = 0
   for (let current: string | undefined = parent; current && doc.nodes[current]; current = map.get(current)) {
-    if (seen.has(current)) return true
-    seen.add(current)
+    if (current === id) return true
+    if (++steps > 8) {
+      seen ??= new Set<string>([id])
+      if (seen.has(current)) return true
+      seen.add(current)
+    }
     if (!doc.nodes[current].visible) return true
   }
   return false

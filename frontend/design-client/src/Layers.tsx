@@ -1011,10 +1011,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         }}
       >
         <div ref={innerList} style={{ height: rows.length * rowHeight, position: 'relative' }}>
-          {rows.slice(start, end).map(({ id, depth }, offset) => {
+          {(() => {
+            const layerParents = editor.parentMap(s.doc)
+            const sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? new Set(sweepView.ids) : null
+            return rows.slice(start, end).map(({ id, depth }, offset) => {
             const n = s.doc.nodes[id],
-              layerParents = editor.parentMap(s.doc),
-              sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? new Set(sweepView.ids) : null,
               ownLocked = sweepView?.kind === 'locked' && sweepView.ids.includes(id) ? sweepView.value : n.locked,
               inheritedLocked = !ownLocked && (hasLockedAncestor(s.doc, id, layerParents) || (!!sweepLockSet && hasAncestorIn(id, sweepLockSet, layerParents))),
               shownLocked = ownLocked || inheritedLocked,
@@ -1274,7 +1275,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 </button>
               </div>
             )
-          })}
+          })})()}
         </div>
       </div>}
       </div>
