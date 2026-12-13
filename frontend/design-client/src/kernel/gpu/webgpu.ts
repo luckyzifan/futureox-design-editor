@@ -2450,7 +2450,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.solidRanges.clear()
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
-    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms):undefined)
+    const gpuValidWords = this.programGpuValid && this.curves ? (this.curveCapacity >>> 2) : 0
+    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords):undefined)
     this.programOffsets=programs?.offsets
     this.programHits=programs?.hits||0;this.programHitBytes=programs?.hitBytes||0
     if(!programs&&this.programArenaActive){this.programArena.reset();this.curveMirror.reset()}
@@ -2477,10 +2478,22 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       previous?.destroy()
       this.renderBundles.clear()
     }
-    const curveUpdate=programs
-      ?this.programGpuValid?programs.upload:{offset:0,data:programs.words}
-      :this.curveMirror.update(curves.byteLength ? curves : new Float32Array(4))
-    if(curveUpdate){this.device.queue.writeBuffer(this.curves,curveUpdate.offset,curveUpdate.data);this.geometryUploadBytes+=curveUpdate.data.byteLength}
+    let curveUploadedBytes = 0
+    if (programs) {
+      const uploads = this.programGpuValid
+        ? (programs.uploads ?? (programs.upload ? [programs.upload] : []))
+        : (programs.words.byteLength ? [{ offset: 0, data: programs.words }] : [])
+      for (const span of uploads) {
+        this.device.queue.writeBuffer(this.curves, span.offset, span.data)
+        curveUploadedBytes += span.data.byteLength
+      }
+    } else {
+      curveUploadedBytes = this.curveMirror.uploadPages(
+        curves.byteLength ? curves : new Float32Array(4),
+        (offset, data) => this.device.queue.writeBuffer(this.curves!, offset, data),
+      )
+    }
+    this.geometryUploadBytes += curveUploadedBytes
     if(programs)this.programGpuValid=true
     if ((this.sampleOnlyRequested && this.sampleOnlyCoverageEnabled && this.sampleOnlyScalarPipeline ||
         this.opaqueSolidRequested && this.opaqueSolidPipeline) && programs && this.curves)

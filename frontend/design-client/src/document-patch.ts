@@ -87,7 +87,7 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
 // hints (selection/draft IDs) are deliberately not accepted. Weak references
 // retain neither old documents nor resource payloads; traversal and metadata
 // are bounded, with an unconditional full-diff fallback when proof is absent.
-const MAX_TRANSITION_IDS = 4096
+export const MAX_TRANSITION_IDS = 4096
 const MAX_TRANSITION_HOPS = 32
 const documentTransitions = new WeakMap<DesignDocument, {
   before: WeakRef<DesignDocument>; ids: readonly string[]; structural: boolean; references: boolean

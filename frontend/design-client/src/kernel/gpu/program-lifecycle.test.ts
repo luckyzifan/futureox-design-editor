@@ -36,3 +36,47 @@ test('GPU arena growth copies before destruction and survives shrink, reset and 
     verify(15,true);verify(16)
   } finally {vi.unstubAllGlobals()}
 })
+
+test('ResidentPrograms retains >8192 paths on 20k-node scenes and skips clean pages on arena reset',()=>{
+  const arena=new ResidentPrograms()
+  const count=12_000
+  const curves=Float32Array.from({length:count*4},(_,i)=>i+0.5)
+  const paths=Array.from({length:count},(_,i)=>({first:i,count:1,fingerprint:[i+1,42] as [number,number]}))
+  const first=arena.plan(curves,paths,0)
+  expect(first).toBeDefined()
+  expect(first!.hits).toBe(0)
+  expect(first!.uploads?.reduce((s,u)=>s+u.data.byteLength,0)).toBe(curves.byteLength)
+
+  // Warm revisit of 12,000 paths uploads 0 bytes (previously fell back above 8,192 entries).
+  const second=arena.plan(curves,paths,curves.length)
+  expect(second).toBeDefined()
+  expect(second!.hits).toBe(count)
+  expect(second!.uploads).toEqual([])
+
+  // Bounded arena eviction diffs against already-resident GPU words by 4 KiB pages.
+  const bounded=new ResidentPrograms(4096,3)
+  const blockA=Float32Array.from({length:2048},(_,i)=>i+1.25)
+  const blockB=Float32Array.from({length:2048},(_,i)=>i+9.75)
+  const frame1=new Float32Array(4096);frame1.set(blockA,0);frame1.set(blockB,2048)
+  const p1=bounded.plan(frame1,[
+    {first:0,count:512,fingerprint:[10,1]},
+    {first:512,count:512,fingerprint:[20,1]},
+  ],0)!
+  const gpuDevice=new Uint32Array(4096)
+  for(const u of p1.uploads!)gpuDevice.set(u.data,u.offset/4)
+
+  // Exceed maxEntries=3 while keeping the first 2048 words identical at offset 0.
+  const blockC=Float32Array.from({length:1024},(_,i)=>i+55.5)
+  const blockD=Float32Array.from({length:1024},(_,i)=>i+77.5)
+  const frame2=new Float32Array(4096);frame2.set(blockA,0);frame2.set(blockC,2048);frame2.set(blockD,3072)
+  const p2=bounded.plan(frame2,[
+    {first:0,count:512,fingerprint:[10,1]},
+    {first:512,count:256,fingerprint:[30,1]},
+    {first:768,count:256,fingerprint:[40,1]},
+  ],4096,1024)!
+  const uploadedBytes=p2.uploads!.reduce((s,u)=>s+u.data.byteLength,0)
+  // First two 1024-word pages (blockA = 8192 bytes) are clean on GPU and skipped!
+  expect(uploadedBytes).toBe(8192)
+  for(const u of p2.uploads!)gpuDevice.set(u.data,u.offset/4)
+  expect(gpuDevice.subarray(0,4096)).toEqual(new Uint32Array(frame2.buffer))
+})

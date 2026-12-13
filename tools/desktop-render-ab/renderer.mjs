@@ -83,7 +83,7 @@ if (process.argv[2] === 'stage') {
           const boundary = 'this.device.queue.writeBuffer(this.vertices!, offset, data))'
           return replaceOnce(code, boundary, boundary + `
             const counts = (globalThis as any).__vertexAB
-            counts.curveBytes += curveUpdate?.data.byteLength ?? 0
+            counts.curveBytes += curveUploadedBytes
             counts.withCurves += Number(curves.byteLength > 0)`)
         }
         if (!id.endsWith('/kernel/gpu/resident-geometry.ts')) return

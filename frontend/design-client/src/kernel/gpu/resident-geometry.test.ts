@@ -59,3 +59,48 @@ test('sparse uploads preserve every word, bound writes and invalidate a partial 
   expect(mirror.bytes).toBe(0)
   expect(submit()).toEqual([values.byteLength])
 })
+
+test('paged curve uploads skip clean 4 KiB pages, coalesce adjacent dirty pages and stay bit-identical', () => {
+  const mirror = new ResidentGeometry()
+  // 262,144 floats = 1 MiB (256 x 4 KiB pages).
+  const values = Float32Array.from({ length: 262_144 }, (_, i) => i * 0.125 + 0.5)
+  const bits = new Uint32Array(values.buffer)
+  const device = new Uint32Array(values.length)
+  const submit = (data = values) => {
+    const writes: [number, number][] = []
+    const bytes = mirror.uploadPages(data, (offset, words) => {
+      device.set(words, offset / 4)
+      writes.push([offset, words.byteLength])
+    })
+    expect(bytes).toBe(writes.reduce((sum, [, len]) => sum + len, 0))
+    const expected = new Uint32Array(data.buffer, data.byteOffset, data.length)
+    expect(device.subarray(0, data.length)).toEqual(expected)
+    return { bytes, writes }
+  }
+
+  expect(submit().bytes).toBe(values.byteLength)
+  expect(submit().bytes).toBe(0)
+
+  // Mutate two distant words (page 0 and page 255): 8 bytes uploaded instead of 1 MiB.
+  bits[17] = 0x80000000 // -0.0
+  bits[bits.length - 9] = 0x7fc00123 // custom NaN payload
+  const distant = submit()
+  expect(distant.writes).toEqual([[17 * 4, 4], [(bits.length - 9) * 4, 4]])
+  expect(distant.bytes).toBe(8)
+
+  // Mutate words in two adjacent 1024-word pages (page 10 and page 11): coalesced into 1 write.
+  values[10 * 1024 + 500] = -77.25
+  values[11 * 1024 + 25] = 88.75
+  const coalesced = submit()
+  expect(coalesced.writes).toEqual([[(10 * 1024 + 500) * 4, (11 * 1024 + 26 - (10 * 1024 + 500)) * 4]])
+
+  // Partial write failure invalidates the mirror so the next frame heals completely.
+  values[0] = 1234.5
+  values[200 * 1024] = -5678.5
+  expect(() => mirror.uploadPages(values, (offset, words) => {
+    if (offset > 0) throw new Error('curve page write failed')
+    device.set(words, 0)
+  })).toThrow('curve page write failed')
+  expect(mirror.bytes).toBe(0)
+  expect(submit().bytes).toBe(values.byteLength)
+})
