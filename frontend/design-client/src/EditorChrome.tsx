@@ -86,8 +86,45 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
         lastCapsuleSize = { width: Math.round(capsuleBox.width), height: Math.round(capsuleBox.height) }
       }
 
+      // In narrow viewports (<=900px), layers and properties panels overlay the
+      // canvas workspace instead of occupying separate grid tracks. Measure any
+      // overlaying drawer intersecting the bottom toolbar band and center the
+      // toolbar and floating view capsule inside the unobstructed horizontal span.
+      let safeLeft = 0
+      let safeRight = canvasBox.width
+      if (figma && canvasBox.width > 0 && toolBox.height > 0) {
+        const layersEl = shell.querySelector<HTMLElement>('.adaptive-layers-shell')
+        const propsEl = shell.querySelector<HTMLElement>('.properties-workspace')
+        const bottomBandTop = toolBox.top - 56
+        if (layersEl && !shell.classList.contains('chrome-hide-layers')) {
+          const lb = layersEl.getBoundingClientRect()
+          if (lb.width > 0 && lb.height > 0 && lb.right > canvasBox.left + 1 && lb.left < canvasBox.right - 1 && lb.bottom > bottomBandTop) {
+            safeLeft = Math.max(safeLeft, Math.min(canvasBox.width, lb.right - canvasBox.left))
+          }
+        }
+        if (propsEl && !shell.classList.contains('chrome-hide-inspector')) {
+          const pb = propsEl.getBoundingClientRect()
+          if (pb.width > 0 && pb.height > 0 && pb.left < canvasBox.right - 1 && pb.right > canvasBox.left + 1 && pb.bottom > bottomBandTop) {
+            safeRight = Math.min(safeRight, Math.max(0, pb.left - canvasBox.left))
+          }
+        }
+      }
+      const hasOverlayInset = safeLeft > 0 || safeRight < canvasBox.width
+      const availWidth = Math.max(0, safeRight - safeLeft)
+
       const half = toolBox.width / 2
-      const centerPx = Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))
+      const preferredCenter = hasOverlayInset
+        ? safeLeft + availWidth / 2
+        : window.innerWidth / 2 - canvasBox.left
+      const minCenter = hasOverlayInset && toolBox.width + 16 <= availWidth
+        ? safeLeft + half + 8
+        : half + 8
+      const maxCenter = hasOverlayInset && toolBox.width + 16 <= availWidth
+        ? safeRight - half - 8
+        : canvasBox.width - half - 8
+      const centerPx = maxCenter >= minCenter
+        ? Math.max(minCenter, Math.min(preferredCenter, maxCenter))
+        : Math.max(half + 8, Math.min(preferredCenter, canvasBox.width - half - 8))
       const left = `${centerPx}px`
       const clearance = figma ? figmaStatusClearance(toolbarBottom, toolBox.height) : 0
       const moved = toolbar.style.left !== left
@@ -101,11 +138,23 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
             height: toolBox.height,
           }
         : toolBox
+      const safeCanvasBox = hasOverlayInset && availWidth >= 64
+        ? {
+            left: canvasBox.left + safeLeft,
+            top: canvasBox.top,
+            right: canvasBox.left + safeRight,
+            bottom: canvasBox.bottom,
+            width: availWidth,
+            height: canvasBox.height,
+          }
+        : canvasBox
       const helpBtn = figma && capsule ? canvas.querySelector<HTMLElement>(':scope > .figma-help-trigger') : null
       const helpBox = helpBtn?.getBoundingClientRect()
-      const rightReserve = helpBox && helpBox.width > 0 ? Math.ceil(canvasBox.right - helpBox.left + 8) : 0
+      const rightReserve = helpBox && helpBox.width > 0 && helpBox.right <= safeCanvasBox.right + 1
+        ? Math.ceil(safeCanvasBox.right - helpBox.left + 8)
+        : 0
       const offset = figma && capsule && capsuleBox
-        ? figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox, 16, 12, rightReserve,
+        ? figmaViewCapsuleOffset(safeCanvasBox, effectiveToolBox, capsuleBox, 16, 12, rightReserve,
             shell.classList.contains('design-agent-open') || toolbar.querySelector('.draw-pencil-tools') ? 'corner' : 'above')
         : null
 
@@ -137,6 +186,10 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     }
     const observer = new ResizeObserver(schedulePlace)
     observer.observe(toolbar); observer.observe(canvas)
+    const layersShell = shell.querySelector<HTMLElement>('.adaptive-layers-shell')
+    const propsShell = shell.querySelector<HTMLElement>('.properties-workspace')
+    if (layersShell) observer.observe(layersShell)
+    if (propsShell) observer.observe(propsShell)
     const observeCapsule = () => {
       const next = toolbar.querySelector<HTMLElement>(':scope > .figma-view-tools')
       if (next === capsule) return
@@ -148,11 +201,13 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     observeCapsule()
     const mutations = typeof MutationObserver === 'function' ? new MutationObserver(observeCapsule) : null
     mutations?.observe(toolbar, { childList: true })
+    const shellMutations = typeof MutationObserver === 'function' ? new MutationObserver(() => schedulePlace()) : null
+    shellMutations?.observe(shell, { attributes: true, attributeFilter: ['class', 'data-ui-mode', 'style'] })
     window.addEventListener('resize', place)
     place()
     return () => {
       if (pendingPlace && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pendingPlace)
-      observer.disconnect(); mutations?.disconnect(); window.removeEventListener('resize', place)
+      observer.disconnect(); mutations?.disconnect(); shellMutations?.disconnect(); window.removeEventListener('resize', place)
       shell?.style.removeProperty('--floating-toolbar-status-clearance')
     }
   }, [])

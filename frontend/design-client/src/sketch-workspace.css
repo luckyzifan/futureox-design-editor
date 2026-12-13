@@ -221,8 +221,29 @@
     background: var(--workspace-field); border: 0; border-radius: 8px; height: var(--sketch-row);
   }
   .inspector .number-field { padding-inline: 7px; gap: 2px; }
-  .inspector .number-field input { text-align: right; font-size: 11.5px; }
+  .inspector .number-field input { height: 100%; padding-block: 0; line-height: normal; box-sizing: border-box; text-align: right; font-size: 11.5px; }
   .inspector .number-field:focus-within { outline: 2px solid var(--workspace-accent); box-shadow: none; background: #fff; }
+  /* Custom 4-side Sketch borders stack the label below the value input and must
+     grow vertically instead of being clamped to the single-line 25px row height. */
+  .inspector .sketch-border-controls .sketch-border-weights .number-field {
+    height: auto; min-height: 0; padding: 3px 2px; gap: 2px;
+  }
+  .inspector .sketch-border-controls .sketch-border-weights .number-field input {
+    height: 20px; padding: 0 2px; line-height: 20px; text-align: center; flex: 0 0 auto;
+  }
+  .inspector .sketch-corner-controls .number-field-with-slider {
+    grid-template-columns: minmax(76px, 1fr) minmax(88px, 1.1fr);
+    gap: 6px;
+  }
+  .inspector .sketch-corner-controls .number-field-with-slider .number-field > .number-scrub {
+    flex: none; min-width: max-content; overflow: visible; text-overflow: clip;
+  }
+  .inspector .sketch-corner-controls .number-field-with-slider .number-field input {
+    min-width: 28px; flex: 1 1 28px;
+  }
+  .inspector .text-paragraph-fields.field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   /* The border weight capsule shares its row with the position select. Keep the
      full 粗细 label and let the editable value take the remaining width. */
   .inspector .sketch-border-main .number-field { gap: 4px; }
@@ -374,6 +395,15 @@
     .editor-header .header-right { padding-inline: 3px; }
     .sketch-window-tools .tool-group.sketch-object-style { display: none; }
     .editor-header .header-right .workspace-actions-menu { position: fixed; top: 52px; right: 6px; }
+    .editor-header .sketch-window-zoom .view-menu-body {
+      position: fixed;
+      top: 52px;
+      right: 8px;
+      bottom: auto;
+      max-height: calc(100dvh - 60px);
+      overflow-y: auto;
+      z-index: 820;
+    }
   }
 }
 .editor-shell[data-ui-mode="sketch"] .sketch-page-properties {
@@ -436,9 +466,13 @@
 .editor-shell .sketch-selection-opacity:focus-within { outline: 2px solid var(--workspace-accent); }
 
 /* Keep the inspector header and alignment bar pinned while the property
-   sections scroll with a stable scrollbar gutter. */
+   sections scroll with a stable scrollbar gutter. Never override the docked AI
+   assistant's hidden state on .properties-content. */
+.editor-shell[data-ui-mode="sketch"].design-agent-open :is(.properties-tabs, .properties-content, .properties-content:has(> .inspector)) {
+  display: none;
+}
 .editor-shell[data-ui-mode="sketch"] {
-  .properties-content:has(> .inspector) {
+  &:not(.design-agent-open) .properties-content:has(> .inspector) {
     display: flex; flex-direction: column; overflow: hidden;
   }
   .properties-content > .inspector {
@@ -519,6 +553,7 @@
     --workspace-accent: #8586ff;
     --workspace-selected: var(--sketch-selected);
     --workspace-selected-ink: var(--sketch-link);
+    --inspector-field: var(--sketch-field);
     --editor-chrome-fill: var(--sketch-panel);
     --editor-chrome-divider: var(--sketch-line);
     --rail-heading: var(--sketch-panel);
@@ -565,10 +600,12 @@
     .layers-panel .page.active, .layers-panel .page-row :is(.page-options,.page-ai),
     .layers-panel .sketch-layer-search .layer-search,
     .properties-content .inspector :is(.number-field,.geometry-proportion,.sketch-constraint-box,.style-row,.field,select),
-    .properties-content .inspector :is(input[type=text],input[type=number],textarea):not(.number-field input) {
+    .properties-content .inspector :is(input[type=text],input[type=number],input[type=search],input:not([type]),textarea):not(.number-field input) {
       background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
     }
+    .properties-content .inspector .number-field:focus-within { background: var(--sketch-field); }
     .properties-content .inspector .number-field input, .layers-panel .layer-search input { color: var(--sketch-ink); background: transparent; }
+    .component-asset { background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line); }
     .properties-content .inspector .number-scrub, .properties-content .inspector .number-unit { color: var(--sketch-secondary); }
     .layers-panel .workspace-tab.active button[role=tab] { color: var(--sketch-link); }
     .editor-header .ui-mode-switch > button:not([aria-pressed=true]) { color: #b4b4ba; }
@@ -907,6 +944,16 @@
 .editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields {
   grid-template-columns: minmax(0, 1fr);
 }
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-field-with-slider {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-field-with-slider > .number-field {
+  grid-row: 1;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-field-with-slider > input[type="range"] {
+  grid-row: 2;
+}
 .editor-shell[data-ui-mode="sketch"] .properties-content .effect-fields .number-field {
   display: flex;
   flex-direction: row;
@@ -977,6 +1024,7 @@
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1 { display: none; }
 }
 @container (width < 410px) {
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-group[data-sketch-tools="create"],
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-4,
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-2,

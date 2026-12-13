@@ -50,6 +50,7 @@ export function ModelPickerPopover({
   disabled,
   onSelect,
   onOpenSettings,
+  active = true,
 }: {
   providers: PickerProvider[]
   activeProvider?: PickerProvider
@@ -57,6 +58,7 @@ export function ModelPickerPopover({
   disabled?: boolean
   onSelect: (providerId: string, model: string) => void
   onOpenSettings: () => void
+  active?: boolean
 }) {
   const { locale, tr } = useAgentText()
   const en = locale === 'en'
@@ -67,6 +69,10 @@ export function ModelPickerPopover({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!active) setOpen(false)
+  }, [active])
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current
@@ -107,21 +113,23 @@ export function ModelPickerPopover({
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
         e.stopPropagation()
         setOpen(false)
+        triggerRef.current?.focus({ preventScroll: true })
       }
     }
     window.addEventListener('resize', onResize)
     document.addEventListener('scroll', onScroll, true)
     document.addEventListener('pointerdown', onDown, true)
     document.addEventListener('mousedown', onDown, true)
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('resize', onResize)
       document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('pointerdown', onDown, true)
       document.removeEventListener('mousedown', onDown, true)
-      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey, true)
     }
   }, [open, updatePosition])
 
@@ -145,7 +153,7 @@ export function ModelPickerPopover({
         })
         return {
           provider: p,
-          models: filteredModels.length ? filteredModels : (!q ? [p.model || '默认'] : []),
+          models: filteredModels.length ? filteredModels : (!q ? [p.model || (en ? 'Default' : '默认')] : []),
         }
       })
       .filter(g => g.models.length > 0)
@@ -156,7 +164,18 @@ export function ModelPickerPopover({
     : tr('本机模式')
 
   return (
-    <div className="nomi-model-picker" ref={rootRef}>
+    <div
+      className="nomi-model-picker"
+      ref={rootRef}
+      onKeyDown={e => {
+        if (open && e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          setOpen(false)
+          triggerRef.current?.focus({ preventScroll: true })
+        }
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -172,13 +191,21 @@ export function ModelPickerPopover({
         <ChevronDown size={11} />
       </button>
 
-      {open && createPortal(
+      {open && active && createPortal(
         <div
           ref={popoverRef}
           className="nomi-model-popover"
           role="dialog"
           aria-label={tr("选择模型与供应商")}
           style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              setOpen(false)
+              triggerRef.current?.focus({ preventScroll: true })
+            }
+          }}
         >
           <div className="nomi-model-popover-search">
             <Search size={12} />

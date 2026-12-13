@@ -1591,8 +1591,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   return (
     <aside className="design-agent-panel" aria-label={tr('设计助手')} onKeyDown={event => {
       if (event.key !== 'Escape' || settingsOpen || lightboxSrc || event.defaultPrevented) return
-      // Escape inside an open slash/@ palette closes only that palette.
+      // Escape inside an open slash/@ palette or child popover closes only that overlay.
       if (slashMatches.length > 0 || mentionMatches.length > 0) return
+      if (document.querySelector('.nomi-model-popover, .nomi-ctx-ring-tip')) return
       event.preventDefault()
       event.stopPropagation()
       dismissEntry()
@@ -1632,7 +1633,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       </header>
 
       {visibleSessions.length > 1 && (
-        <div className="nomi-session-bar" aria-label="历史对话">
+        <div className="nomi-session-bar" aria-label={locale === 'en' ? 'Recent chats' : '历史对话'}>
           {visibleSessions.slice(0, 6).map(item => (
             <button
               key={item.id}
@@ -1886,7 +1887,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           <button type="button" disabled={busy} onClick={() => submitComposer(input.trim() || tr('细节调整：把这一页的标题对比加强，圆角 20'))}>{tr('细节调整')}</button>
           {activeSkillNote && (
             <button type="button" className="nomi-pill-btn is-active" onClick={() => setActiveSkillNote('')}>
-              技能：{activeSkillNote} ×
+              {locale === 'en' ? `Skill: ${activeSkillNote} ×` : `技能：${activeSkillNote} ×`}
             </button>
           )}
         </div>
@@ -1932,7 +1933,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           }}
         >
           {slashMatches.length > 0 && !busy && (
-            <div className="nomi-slash-palette" role="listbox" aria-label="斜杠命令">
+            <div className="nomi-slash-palette" role="listbox" aria-label={locale === 'en' ? 'Slash commands' : '斜杠命令'}>
               {slashMatches.map((cmd, idx) => (
                 <button
                   key={cmd.name}
@@ -2011,11 +2012,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             <div className="nomi-attach-row">
               {attachments.map((img, idx) => (
                 <div key={idx} className="nomi-attach-item">
-                  <img src={img.data} alt={`附件 ${idx + 1}`} className="nomi-attach-thumb" onClick={() => setLightboxSrc(img.data)} />
+                  <img src={img.data} alt={locale === 'en' ? `Attachment ${idx + 1}` : `附件 ${idx + 1}`} className="nomi-attach-thumb" onClick={() => setLightboxSrc(img.data)} />
                   <button
                     type="button"
                     className="nomi-attach-remove"
-                    aria-label="移除图片"
+                    aria-label={locale === 'en' ? 'Remove image' : '移除图片'}
                     onClick={() => setAttachments(prev => prev.filter((_, i) => i !== idx))}
                   >
                     <X size={10} />
@@ -2059,6 +2060,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             }}
             onKeyDown={event => {
               if (event.key === 'Escape' && slashMatches.length === 0 && mentionMatches.length === 0) {
+                if (document.querySelector('.nomi-model-popover, .nomi-ctx-ring-tip')) return
                 event.preventDefault()
                 event.stopPropagation()
                 dismissEntry()
@@ -2216,6 +2218,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   activeProvider={activeProvider}
                   selectedModel={selectedModel}
                   disabled={busy}
+                  active={active}
                   onSelect={(pid, m) => void selectProviderAndModel(pid, m)}
                   onOpenSettings={() => setSettingsOpen('models')}
                 />
@@ -2230,6 +2233,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 model={selectedModel || activeProvider?.model}
                 autoCompactTokens={autoCompactTokens}
                 canCompact={!busy && llmMessages.current.length > 4}
+                active={active}
                 onCompact={() => void executeSlashCommand('/compact')}
               />
               {busy ? (
@@ -2282,7 +2286,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
       </form>
 
-      {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
+      {lightboxSrc && <ImageLightbox src={lightboxSrc} locale={locale} onClose={() => setLightboxSrc(null)} />}
 
       {settingsOpen && (
         <AgentSettingsModal section={settingsOpen} editor={editor} locale={locale} onClose={() => setSettingsOpen(null)} />
@@ -2327,14 +2331,14 @@ function AgentSettingsModal({ section, editor, locale, onClose }: {
 }
 
 /** Image lightbox uses the same modal keyboard contract: Escape closes, focus stays inside. */
-function ImageLightbox({ src, onClose }: { src: string; onClose(): void }) {
+function ImageLightbox({ src, locale, onClose }: { src: string; locale: 'zh-CN' | 'en'; onClose(): void }) {
   const dialog = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   useModalOwnership(dialog, closeButton)
-  return <div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" tabIndex={-1}
+  return <div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Image preview' : '图片预览'} tabIndex={-1}
     onKeyDown={event => modalKeyDown(event, onClose)}
     onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-    <img src={src} alt="大图预览" />
-    <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label="关闭图片预览" onClick={onClose}>×</button>
+    <img src={src} alt={locale === 'en' ? 'Full-size preview' : '大图预览'} />
+    <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label={locale === 'en' ? 'Close image preview' : '关闭图片预览'} onClick={onClose}>×</button>
   </div>
 }

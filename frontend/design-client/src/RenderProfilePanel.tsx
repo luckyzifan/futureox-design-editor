@@ -1,11 +1,21 @@
-import { useEffect, useState } from 'react'
-import { modalOwnsKeyboard } from './modal-keyboard'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { modalKeyDown, modalOwnsKeyboard } from './modal-keyboard'
 import { interfacePreference } from './interface-preference'
 import { profileBars, renderProfile, type RenderProfileSample } from './kernel/render-profile'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { shortcutPlatform } from './shortcut-profiles'
 
 const isMacSketch = () => interfacePreference.getSnapshot().uiMode === 'sketch' && shortcutPlatform() === 'mac'
+
+const actionButtonStyle: React.CSSProperties = {
+  background: '#253047',
+  color: '#eef2f9',
+  border: '1px solid #3c4a66',
+  borderRadius: 6,
+  padding: '4px 10px',
+  fontSize: 12,
+  cursor: 'pointer',
+}
 
 /** Diagnostic UI only: closed = no recording, no polling, no React updates. */
 export function RenderProfilePanel() {
@@ -14,18 +24,45 @@ export function RenderProfilePanel() {
   const [samples, setSamples] = useState<RenderProfileSample[]>([])
   const [paused, setPaused] = useState(false)
   const [selection, setSelection] = useState<number | null>(null)
+  const panelRef = useRef<HTMLElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (open && e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !document.querySelector('[aria-modal="true"]')) {
+        e.preventDefault()
+        e.stopPropagation()
+        setOpen(false)
+        return
+      }
       const sketch = isMacSketch() && e.metaKey && !e.ctrlKey
       // Sketch owns Shift-Command-P for Round to Pixel. Option keeps the
       // diagnostics reachable with the same physical key.
       const matchesKey = sketch ? e.altKey && e.code === 'KeyP' : e.key.toLowerCase() === 'p'
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || !e.shiftKey || !matchesKey || modalOwnsKeyboard(e.target)) return
+      const insideSelf = e.target instanceof Node && !!panelRef.current?.contains(e.target)
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || !e.shiftKey || !matchesKey || (!insideSelf && modalOwnsKeyboard(e.target))) return
       e.preventDefault(); setOpen(v => !v)
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [])
+  }, [open])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    openerRef.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null
+    ;(closeButtonRef.current ?? panelRef.current)?.focus({ preventScroll: true })
+    return () => {
+      const opener = openerRef.current
+      openerRef.current = null
+      if (opener?.isConnected && opener !== document.body && !opener.closest('[inert]')) {
+        opener.focus({ preventScroll: true })
+      }
+    }
+  }, [open])
+
   useEffect(() => {
     if (!open) return
     renderProfile.start(); setPaused(false); setSelection(null); setSamples([])
@@ -45,18 +82,31 @@ export function RenderProfilePanel() {
     const a = document.createElement('a'); a.href = url; a.download = 'render-profile.json'; a.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
-  return <aside aria-label={tr('渲染性能火焰图')} style={{position:'fixed',zIndex:1100,bottom:16,left:16,width:'min(760px, calc(100vw - 32px))',background:'#171d29',color:'#eef2f9',padding:16,borderRadius:10,boxShadow:'0 6px 30px #0005',fontSize:12}}>
+  return <aside
+    ref={panelRef}
+    className="render-profile-panel"
+    role="dialog"
+    tabIndex={-1}
+    aria-label={tr('渲染性能火焰图')}
+    onKeyDown={e => modalKeyDown(e, () => setOpen(false))}
+    style={{position:'fixed',zIndex:1100,bottom:16,left:16,width:'min(760px, calc(100vw - 32px))',background:'#171d29',color:'#eef2f9',border:'1px solid #33405a',padding:16,borderRadius:10,boxShadow:'0 6px 30px #0005',fontSize:12,colorScheme:'dark'}}
+  >
     <div style={{display:'flex',gap:12,alignItems:'center',marginBottom:10}}>
       <strong style={{flex:1}}>{tr('渲染性能 · 阶段火焰图')}</strong>
-      <button onClick={() => { if (paused) { renderProfile.start(); setSelection(null) } else renderProfile.pause(); setPaused(!paused); setSamples(renderProfile.snapshot()) }}>{tr(paused?'重新录制':'暂停')}</button>
-      <button onClick={exportTrace} disabled={!samples.length && !renderProfile.diagnostics().samples.length}>{tr('导出 JSON')}</button>
-      <button aria-label={tr('关闭渲染性能火焰图')} onClick={() => setOpen(false)}>{tr('关闭')}</button>
+      <button type="button" style={actionButtonStyle} onClick={() => { if (paused) { renderProfile.start(); setSelection(null) } else renderProfile.pause(); setPaused(!paused); setSamples(renderProfile.snapshot()) }}>{tr(paused?'重新录制':'暂停')}</button>
+      <button type="button" style={actionButtonStyle} onClick={exportTrace} disabled={!samples.length && !renderProfile.diagnostics().samples.length}>{tr('导出 JSON')}</button>
+      <button type="button" ref={closeButtonRef} style={actionButtonStyle} aria-label={tr('关闭渲染性能火焰图')} onClick={() => setOpen(false)}>{tr('关闭')}</button>
     </div>
     <p>{isMacSketch() ? '⌥⇧⌘P' : '⌘ / Ctrl ⇧ P'} · {tr('最多保留 512 次结果。横宽表示阶段耗时，子层包含在父层内；不是调用栈采样或时间轴。')}</p>
     <p>{tr('诊断日志记录缩放、DPR、请求与发布采样密度、缓存命中和错误分类；不记录文档内容、图片地址或原始错误文本。关闭面板即停止记录。')}</p>
-    <select aria-label={tr('渲染样本')} value={selection ?? ''} onChange={e=>setSelection(e.target.value===''?null:Number(e.target.value))} style={{width:'100%',marginBottom:10}}>
-      <option value="">{tr('跟随最新结果')}</option>
-      {samples.map((s,i)=><option key={`${s.at}-${i}`} value={i}>{i+1} · {s.kind} · {s.total.toFixed(1)} ms</option>)}
+    <select
+      aria-label={tr('渲染样本')}
+      value={selection ?? ''}
+      onChange={e=>setSelection(e.target.value===''?null:Number(e.target.value))}
+      style={{width:'100%',marginBottom:10,background:'#222b3d',color:'#eef2f9',border:'1px solid #3c4a66',borderRadius:6,padding:'5px 8px',fontSize:12}}
+    >
+      <option value="" style={{background:'#222b3d',color:'#eef2f9'}}>{tr('跟随最新结果')}</option>
+      {samples.map((s,i)=><option key={`${s.at}-${i}`} value={i} style={{background:'#222b3d',color:'#eef2f9'}}>{i+1} · {s.kind} · {s.total.toFixed(1)} ms</option>)}
     </select>
     {sample ? <>
       <div>{locale === 'en' ? 'This' : '本次'} {sample.kind}: {sample.total.toFixed(2)} ms · {sample.drawCalls ?? '—'} {locale === 'en' ? 'draws' : '次绘制'} · {sample.passPixels?.toLocaleString() ?? '—'} pass {locale === 'en' ? 'pixels' : '像素'}</div>

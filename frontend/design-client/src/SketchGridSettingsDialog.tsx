@@ -194,7 +194,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       <footer>
         <button type="button" disabled={!valid} onClick={setDefault}>{t('设为默认设置', 'Make default settings')}</button>
         <button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
-        <button type="button" disabled={!valid} onClick={save}>{t('应用', 'Apply')}</button>
+        <button type="button" className="primary" disabled={!valid} onClick={save}>{t('应用', 'Apply')}</button>
       </footer>
     </div>
   </div>, document.body)

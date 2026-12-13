@@ -56,8 +56,8 @@ export type AgentSettingsSectionId =
   | 'memory'
   | 'knowledge'
 
-function refused(result: Exclude<DesktopResult, { status: 'ok' }>) {
-  return result.status === 'cancelled' ? '已取消' : result.message
+function refused(result: Exclude<DesktopResult, { status: 'ok' }>, en: boolean) {
+  return result.status === 'cancelled' ? (en ? 'Cancelled' : '已取消') : result.message
 }
 
 type ProviderView = {
@@ -95,6 +95,7 @@ export function AgentSettings({
   editor?: Editor
 } = {}) {
   const { locale, tr } = useProfessionalDialogText()
+  const en = locale === 'en'
   const desktop = desktopBridge()
   const normalizeSection = (value: AgentSettingsSectionId): Exclude<AgentSettingsSectionId, 'image'> =>
     value === 'image' ? 'images' : value
@@ -104,7 +105,7 @@ export function AgentSettings({
   const [selectedPresetId, setSelectedPresetId] = useState('custom')
   const [kind, setKind] = useState<'api' | 'token_plan' | 'ccswitch'>('api')
   const [wire, setWire] = useState<ProviderWire>('openai_chat')
-  const [name, setName] = useState('我的 API')
+  const [name, setName] = useState(() => (locale === 'en' ? 'My API' : '我的 API'))
   const [baseUrl, setBaseUrl] = useState('')
   const [fullUrl, setFullUrl] = useState(false)
   const [model, setModel] = useState('')
@@ -149,7 +150,7 @@ export function AgentSettings({
       return null
     }
     const status = await desktop.designAgent.status()
-    if (status.status !== 'ok') { setTone('error'); setMessage(refused(status)); return null }
+    if (status.status !== 'ok') { setTone('error'); setMessage(refused(status, en)); return null }
     const availability = agentAvailability(status)
     if (announce) { setTone(availability.tone); setMessage(availability.text) }
     const next = status.providers || []
@@ -183,15 +184,17 @@ export function AgentSettings({
   const useSwitch = async (provider: { id: string; app_type: string; name: string }) => {
     if (!desktop?.designAgent) { setTone('error'); setMessage('请在桌面版里选择 CC Switch 供应商。'); return }
     const result = await desktop.designAgent.activate({ id: 'ccswitch', profile_id: `${provider.app_type}:${provider.id}` })
-    if (result.status !== 'ok') { setTone('error'); setMessage(refused(result)); return }
+    if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
     if (!await refresh()) return
     setTone('status')
-    setMessage(`已改用 CC Switch 的「${provider.name}」。密钥仍留在 CC Switch 数据库里。`)
+    setMessage(en
+      ? `Switched to CC Switch “${provider.name}”. Secrets remain in the CC Switch database.`
+      : `已改用 CC Switch 的「${provider.name}」。密钥仍留在 CC Switch 数据库里。`)
   }
 
   const probeCurrent = async () => {
     if (!desktop?.designAgent?.probe || pendingRef.current) return
-    pendingRef.current = 'probe'; setPending('probe'); setProbeDetail('正在并行探测多协议端点与拉取模型…')
+    pendingRef.current = 'probe'; setPending('probe'); setProbeDetail(en ? 'Probing protocol endpoints and fetching models…' : '正在并行探测多协议端点与拉取模型…')
     try {
       const res = await desktop.designAgent.probe({
         presetId: selectedPresetId !== 'custom' ? selectedPresetId : undefined,
@@ -201,7 +204,7 @@ export function AgentSettings({
         model: model.trim() || undefined,
         fullUrl,
       })
-      if (res.status !== 'ok') { setProbeDetail(refused(res)); return }
+      if (res.status !== 'ok') { setProbeDetail(refused(res, en)); return }
       const probe = res.probe as {
         ok?: boolean
         recommendedWire?: ProviderWire
@@ -214,13 +217,13 @@ export function AgentSettings({
         setFetchedModels(ids)
         if (!model.trim()) setModel(ids[0])
       }
-      setProbeDetail(probe.detail || (probe.ok ? '探测通过' : '探测未通过'))
+      setProbeDetail(probe.detail || (probe.ok ? (en ? 'Probe succeeded' : '探测通过') : (en ? 'Probe failed' : '探测未通过')))
     } finally { pendingRef.current = ''; setPending('') }
   }
 
   const fetchModelsNow = async () => {
     if (!desktop?.designAgent?.models || pendingRef.current) return
-    pendingRef.current = 'models'; setPending('models'); setProbeDetail('正在拉取上游模型列表…')
+    pendingRef.current = 'models'; setPending('models'); setProbeDetail(en ? 'Fetching upstream model list…' : '正在拉取上游模型列表…')
     try {
       const res = await desktop.designAgent.models({
         baseUrl: baseUrl.trim(),
@@ -228,11 +231,13 @@ export function AgentSettings({
         wire,
         fullUrl,
       })
-      if (res.status !== 'ok') { setProbeDetail(refused(res)); return }
+      if (res.status !== 'ok') { setProbeDetail(refused(res, en)); return }
       const ids = (res.models || []).map(m => m.id)
       setFetchedModels(ids)
       if (ids.length && !model.trim()) setModel(ids[0])
-      setProbeDetail(ids.length ? `已拉取 ${ids.length} 个模型，点击下方标签即可填入。` : '接口未返回模型列表，可手动输入模型 ID。')
+      setProbeDetail(ids.length
+        ? (en ? `Fetched ${ids.length} models. Click a chip below to fill it in.` : `已拉取 ${ids.length} 个模型，点击下方标签即可填入。`)
+        : (en ? 'No models returned by the endpoint. Enter a model ID manually.' : '接口未返回模型列表，可手动输入模型 ID。'))
     } finally { pendingRef.current = ''; setPending('') }
   }
 
@@ -266,11 +271,11 @@ export function AgentSettings({
     if (candidateModels.length) payload.models = candidateModels.slice(0, 40)
 
     const result = await desktop.designAgent.upsert(payload)
-    if (result.status !== 'ok') { setTone('error'); setMessage(refused(result)); return }
+    if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
     setSecret('')
     setExtraSecrets('')
     const activated = await desktop.designAgent.activate({ id })
-    if (activated.status !== 'ok') { setTone('error'); setMessage(refused(activated)); await refresh(); return }
+    if (activated.status !== 'ok') { setTone('error'); setMessage(refused(activated, en)); await refresh(); return }
     if (!await refresh()) return
     setTone('status')
     setMessage('已保存到本机助手，密钥不会出现在列表里。')
@@ -281,7 +286,7 @@ export function AgentSettings({
     pendingRef.current = 'local'; setPending('local')
     try {
       const result = await desktop.designAgent.activate({ id: 'local' })
-      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result)); return }
+      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
       if (!await refresh()) return
       setTone('local'); setMessage('已改用本机模式。不需要外部模型密钥，一键出图由本机规则直接改画布。')
     } finally { pendingRef.current = ''; setPending('') }
@@ -293,10 +298,12 @@ export function AgentSettings({
     setPending(provider.id)
     try {
       const result = await desktop.designAgent.activate({ id: provider.id })
-      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result)); await refresh(); return }
+      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); await refresh(); return }
       if (!await refresh()) return
       setTone('status')
-      setMessage(`已改用「${provider.name}」。下一轮设计对话会打到这条连接。`)
+      setMessage(en
+        ? `Switched to “${provider.name}”. The next design chat will use this connection.`
+        : `已改用「${provider.name}」。下一轮设计对话会打到这条连接。`)
     } catch (error) {
       setTone('error')
       setMessage(error instanceof Error ? error.message : '切换连接失败')
@@ -309,14 +316,16 @@ export function AgentSettings({
     setPending(provider.id)
     try {
       const result = await desktop.designAgent.remove({ id: provider.id })
-      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result)); await refresh(); return }
+      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); await refresh(); return }
       const next = await refresh()
       if (!next) return
       const current = next.find(item => item.active)
       setTone('status')
       setMessage(provider.active
-        ? `已删除「${provider.name}」。当前使用「${current?.name || '本机助手'}」。`
-        : `已删除「${provider.name}」。`)
+        ? (en
+            ? `Deleted “${provider.name}”. Now using “${current?.name || 'Local assistant'}”.`
+            : `已删除「${provider.name}」。当前使用「${current?.name || '本机助手'}」。`)
+        : (en ? `Deleted “${provider.name}”.` : `已删除「${provider.name}」。`))
     } catch (error) {
       setTone('error')
       setMessage(error instanceof Error ? error.message : '删除连接失败')
@@ -326,6 +335,7 @@ export function AgentSettings({
   const codingPlanCount = PROVIDER_PRESETS.filter(p => p.codingPlan).length
 
   const navGroups: ReadonlyArray<{
+    id: string
     group: string
     items: ReadonlyArray<{
       id: AgentSettingsSectionId
@@ -335,35 +345,38 @@ export function AgentSettings({
     }>
   }> = [
     {
-      group: '模型与网关',
+      id: 'models-gateway',
+      group: en ? 'Models & Gateway' : '模型与网关',
       items: [
-        { id: 'models', label: '模型与套餐', icon: Cpu, badge: providers.length ? String(providers.length) : undefined },
-        { id: 'routing', label: '路由与隐私', icon: Shield },
-        { id: 'usage', label: '用量统计', icon: BarChart3 },
+        { id: 'models', label: en ? 'Models & Plans' : '模型与套餐', icon: Cpu, badge: providers.length ? String(providers.length) : undefined },
+        { id: 'routing', label: en ? 'Routing & Privacy' : '路由与隐私', icon: Shield },
+        { id: 'usage', label: en ? 'Usage & Cost' : '用量统计', icon: BarChart3 },
       ],
     },
     {
-      group: '能力扩展',
+      id: 'extensions',
+      group: en ? 'Extensions' : '能力扩展',
       items: [
-        { id: 'mcp', label: 'MCP 服务器', icon: Plug, badge: mcpServers.length ? `${mcpServers.filter(s => s.connected).length}/${mcpServers.length}` : undefined },
-        { id: 'skills', label: '设计技能', icon: Sparkles, badge: skills.length ? String(skills.filter(s => s.enabled).length) : undefined },
-        { id: 'images', label: '图像生成', icon: ImageIcon },
+        { id: 'mcp', label: en ? 'MCP Servers' : 'MCP 服务器', icon: Plug, badge: mcpServers.length ? `${mcpServers.filter(s => s.connected).length}/${mcpServers.length}` : undefined },
+        { id: 'skills', label: en ? 'Design Skills' : '设计技能', icon: Sparkles, badge: skills.length ? String(skills.filter(s => s.enabled).length) : undefined },
+        { id: 'images', label: en ? 'Image AI' : '图像生成', icon: ImageIcon },
       ],
     },
     {
-      group: '本地知识',
+      id: 'local-knowledge',
+      group: en ? 'Local Knowledge' : '本地知识',
       items: [
-        { id: 'memory', label: '设计记忆', icon: Brain },
-        { id: 'knowledge', label: '规范知识库', icon: BookOpen },
+        { id: 'memory', label: en ? 'Design Memory' : '设计记忆', icon: Brain },
+        { id: 'knowledge', label: en ? 'Knowledge Base' : '规范知识库', icon: BookOpen },
       ],
     },
   ]
 
   return (
     <div className="agent-settings nomi-settings-shell">
-      <nav className="nomi-settings-nav" aria-label="AI 助手设置导航">
+      <nav className="nomi-settings-nav" aria-label={en ? 'AI assistant settings navigation' : 'AI 助手设置导航'}>
         {navGroups.map(grp => (
-          <div key={grp.group} className="nomi-nav-group">
+          <div key={grp.id} className="nomi-nav-group">
             <div className="nomi-nav-group-label">{grp.group}</div>
             {grp.items.map(item => {
               const Icon = item.icon
@@ -438,34 +451,62 @@ export function AgentSettings({
             )}
 
             <div className="settings-card">
-              <h3>{tr('模型连接')}（支持 {PROVIDER_PRESETS.length - 1} 种官方预设与 {codingPlanCount} 种 Coding Plan 套餐）</h3>
+              <h3>
+                {en
+                  ? `${tr('模型连接')} (${PROVIDER_PRESETS.length - 1} official presets & ${codingPlanCount} Coding Plans)`
+                  : `${tr('模型连接')}（支持 ${PROVIDER_PRESETS.length - 1} 种官方预设与 ${codingPlanCount} 种 Coding Plan 套餐）`}
+              </h3>
 
               <div className="nomi-preset-toolbar">
-                <div className="nomi-preset-tabs" role="tablist" aria-label="预设分类">
-                  <button type="button" className={`nomi-preset-tab${presetFilter === 'all' ? ' is-active' : ''}`} onClick={() => setPresetFilter('all')}>
-                    全部 ({PROVIDER_PRESETS.length})
+                <div className="nomi-preset-tabs" role="tablist" aria-label={en ? 'Preset categories' : '预设分类'}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={presetFilter === 'all'}
+                    className={`nomi-preset-tab${presetFilter === 'all' ? ' is-active' : ''}`}
+                    onClick={() => setPresetFilter('all')}
+                  >
+                    {en ? `All (${PROVIDER_PRESETS.length})` : `全部 (${PROVIDER_PRESETS.length})`}
                   </button>
-                  <button type="button" className={`nomi-preset-tab${presetFilter === 'coding_plan' ? ' is-active' : ''}`} onClick={() => setPresetFilter('coding_plan')}>
-                    Coding Plan 套餐 ({codingPlanCount})
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={presetFilter === 'coding_plan'}
+                    className={`nomi-preset-tab${presetFilter === 'coding_plan' ? ' is-active' : ''}`}
+                    onClick={() => setPresetFilter('coding_plan')}
+                  >
+                    {en ? `Coding Plans (${codingPlanCount})` : `Coding Plan 套餐 (${codingPlanCount})`}
                   </button>
-                  <button type="button" className={`nomi-preset-tab${presetFilter === 'vendor' ? ' is-active' : ''}`} onClick={() => setPresetFilter('vendor')}>
-                    模型厂商
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={presetFilter === 'vendor'}
+                    className={`nomi-preset-tab${presetFilter === 'vendor' ? ' is-active' : ''}`}
+                    onClick={() => setPresetFilter('vendor')}
+                  >
+                    {en ? 'Model Vendors' : '模型厂商'}
                   </button>
-                  <button type="button" className={`nomi-preset-tab${presetFilter === 'platform' ? ' is-active' : ''}`} onClick={() => setPresetFilter('platform')}>
-                    聚合 / 本地
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={presetFilter === 'platform'}
+                    className={`nomi-preset-tab${presetFilter === 'platform' ? ' is-active' : ''}`}
+                    onClick={() => setPresetFilter('platform')}
+                  >
+                    {en ? 'Gateways / Local' : '聚合 / 本地'}
                   </button>
                 </div>
                 <input
                   type="search"
                   className="nomi-preset-search"
-                  aria-label="搜索供应商预设"
-                  placeholder="搜索 GLM / 百炼 / DeepSeek / Kimi / Ollama…"
+                  aria-label={en ? 'Search provider presets' : '搜索供应商预设'}
+                  placeholder={en ? 'Search GLM / Bailian / DeepSeek / Kimi / Ollama…' : '搜索 GLM / 百炼 / DeepSeek / Kimi / Ollama…'}
                   value={presetQuery}
                   onChange={event => setPresetQuery(event.target.value)}
                 />
               </div>
 
-              <div className="nomi-preset-grid" aria-label="供应商与套餐预设">
+              <div className="nomi-preset-grid" aria-label={en ? 'Provider and plan presets' : '供应商与套餐预设'}>
                 {visiblePresets.map(preset => (
                   <button
                     key={preset.id}
@@ -477,9 +518,9 @@ export function AgentSettings({
                     <span className="nomi-preset-head">
                       <span>{locale === 'en' ? preset.nameEn : preset.name}</span>
                       {preset.codingPlan ? (
-                        <span className="nomi-preset-badge">套餐</span>
+                        <span className="nomi-preset-badge">{en ? 'Plan' : '套餐'}</span>
                       ) : !preset.requiresApiKey && preset.id !== 'custom' ? (
-                        <span className="nomi-preset-badge">本地</span>
+                        <span className="nomi-preset-badge">{en ? 'Local' : '本地'}</span>
                       ) : null}
                     </span>
                     {preset.hint && <span className="nomi-preset-hint">{locale === 'en' ? (preset.hintEn || preset.hint) : preset.hint}</span>}
@@ -506,7 +547,7 @@ export function AgentSettings({
                   </select>
                 </label>
                 <label>{tr('模型')}
-                  <input aria-label={tr('模型名')} placeholder="如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5" value={model} onChange={event => setModel(event.target.value)} />
+                  <input aria-label={tr('模型名')} placeholder={en ? 'e.g. glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5' : '如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5'} value={model} onChange={event => setModel(event.target.value)} />
                 </label>
                 <label className="is-wide">{tr('地址')}
                   <input aria-label={tr('接口地址')} placeholder={kind === 'ccswitch' ? 'http://127.0.0.1:15721/v1' : 'https://…/v1'} value={baseUrl} onChange={event => setBaseUrl(event.target.value)} />
@@ -518,13 +559,13 @@ export function AgentSettings({
               </div>
 
               {candidateModels.length > 0 && (
-                <div className="nomi-model-chips" aria-label="推荐与已拉取模型">
+                <div className="nomi-model-chips" aria-label={en ? 'Recommended and fetched models' : '推荐与已拉取模型'}>
                   {candidateModels.slice(0, 16).map(m => {
                     const meta = findModelMeta(selectedPresetId, m)
                     const tags = [
                       meta?.ctx ? formatTokenCount(meta.ctx) : '',
-                      meta?.vision ? '视觉' : '',
-                      meta?.reasoning ? '思考' : '',
+                      meta?.vision ? (en ? 'Vision' : '视觉') : '',
+                      meta?.reasoning ? (en ? 'Reasoning' : '思考') : '',
                     ].filter(Boolean).join('·')
                     return (
                       <button
@@ -541,17 +582,17 @@ export function AgentSettings({
               )}
 
               <details className="dialog-details" style={{ marginTop: 8 }}>
-                <summary>高级选项（多 Key 自动轮询 / 完整 URL）</summary>
+                <summary>{en ? 'Advanced options (multi-key rotation / full URL)' : '高级选项（多 Key 自动轮询 / 完整 URL）'}</summary>
                 <div className="dialog-details-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <label className="nomi-inline-check">
                     <input type="checkbox" checked={fullUrl} onChange={event => setFullUrl(event.target.checked)} />
-                    <span>完整 URL 模式（原样发送接口地址，不再自动拼接 /chat/completions 或 /v1/messages）</span>
+                    <span>{en ? 'Full URL mode (send the endpoint verbatim without appending /chat/completions or /v1/messages)' : '完整 URL 模式（原样发送接口地址，不再自动拼接 /chat/completions 或 /v1/messages）'}</span>
                   </label>
                   <label>
-                    备用 API Key 池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）
+                    {en ? 'Backup API key pool (one per line; silently rotates before first token on 401/402/403/429)' : '备用 API Key 池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）'}
                     <textarea
-                      aria-label="备用密钥池"
-                      placeholder="可选：每行填一个备用 Key"
+                      aria-label={en ? 'Backup key pool' : '备用密钥池'}
+                      placeholder={en ? 'Optional: enter one backup key per line' : '可选：每行填一个备用 Key'}
                       value={extraSecrets}
                       onChange={event => setExtraSecrets(event.target.value)}
                     />
@@ -614,13 +655,13 @@ export function AgentSettings({
         {section === 'images' && (
           <div className="nomi-sec-stack">
             <div className="settings-card">
-              <h3>{tr('图像生成与图层分解（火山方舟 Seedream）')}</h3>
+              <h3>{en ? 'Image Generation & Layer Decomposition (Volcengine Seedream)' : '图像生成与图层分解（火山方舟 Seedream）'}</h3>
               {editor ? (
                 <DesignImageAssistant editor={editor} bridge={desktop?.designAi} />
               ) : (
-                <p role="status" className="settings-help">{tr('请在桌面版设计中打开此设置，以便把图像服务连接到当前画布。')}</p>
+                <p role="status" className="settings-help">{en ? 'Open these settings in the desktop app to connect the image service to the active canvas.' : '请在桌面版设计中打开此设置，以便把图像服务连接到当前画布。'}</p>
               )}
-              <p className="settings-help">{tr('密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。')}</p>
+              <p className="settings-help">{en ? 'API keys remain only in desktop host settings and are never saved into documents; generated layers commit atomically with ⌘Z undo.' : '密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。'}</p>
             </div>
           </div>
         )}

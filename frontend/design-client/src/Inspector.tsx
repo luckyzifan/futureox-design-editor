@@ -468,10 +468,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     label={uiMode === 'figma' && locale === 'en' ? 'Ratio' : tr('内半径 %')}
     value={n.innerRadius * 100} min={0} max={100}
     onChange={value => update(node => { node.innerRadius = value / 100 })} />
-  const primitiveCorner = primitiveShape && !n.network && <UnitNumberField unitDescription={styleDescription}
+  const primitiveCorner = primitiveShape && !n.network && <div className="geometry-primitive-corner"><UnitNumberField unitDescription={styleDescription}
     historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={units.style}
     label={uiMode === 'figma' && locale === 'en' ? 'Corner radius' : tr('顶点圆角')} min={0} value={n.cornerRadius ?? 0}
-    onChange={value => update(node => { node.cornerRadius = value })} />
+    onChange={value => update(node => { node.cornerRadius = value })} /></div>
   const dimensions = <>
     <div className="geometry-dimensions">
       {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="width" kinds={['number']}

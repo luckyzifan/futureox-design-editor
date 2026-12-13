@@ -461,6 +461,37 @@
   min-height: 28px;
   border-radius: 6px;
 }
+/* Effect popovers (Glass & Progressive Blur) stack scrub label above the input
+   on 2 rows; restore auto height so inputs never overflow into the next row. */
+.editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field {
+  height: auto;
+  min-height: 0;
+  padding: 5px 7px;
+  gap: 2px 4px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field input {
+  height: 22px;
+  min-height: 22px;
+  min-width: 0;
+  padding: 1px 0;
+  line-height: 1.2;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .blur-settings-body > .number-field {
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .blur-settings-body > .number-field input {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 7px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .blur-coordinates .number-field {
+  margin-top: 5px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .blur-coordinates .check-row {
+  margin-top: 8px;
+}
 .editor-shell[data-ui-mode="figma"] .inspector .geometry-actions button {
   height: 28px;
 }
@@ -1147,7 +1178,7 @@
   text-overflow: clip;
 }
 .editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field > span {
-  max-width: 56px;
+  max-width: none;
   overflow: visible;
   text-overflow: clip;
 }
@@ -1207,6 +1238,33 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 26px;
   gap: 5px;
   align-items: center;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-appearance-row .number-field {
+  padding-inline: 5px 4px;
+  gap: 3px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-appearance-row .number-field > .number-scrub {
+  flex: 0 0 auto;
+  min-width: max-content;
+  overflow: visible;
+  text-overflow: clip;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-appearance-row .number-field input {
+  min-width: 26px;
+  flex: 1 1 26px;
+  padding-inline: 1px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-appearance-row .number-field > .number-unit {
+  margin-right: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .labeled-select {
+  gap: 6px;
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .labeled-select select {
+  min-width: 0;
+  flex: 1 1 72px;
+  max-width: 100%;
 }
 .figma-appearance-row .layer-opacity-field {
   margin-bottom: 0;

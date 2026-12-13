@@ -66,7 +66,7 @@ const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status
   (result.status === 'conflict' || ['INVALID_REQUEST', 'WORKSPACE_CONFLICT', 'WORKSPACE_LOCKED', 'WORKSPACE_MUTATION_CONFLICT', 'WORKSPACE_STORAGE_FULL', 'WORKSPACE_WRITE_FAILED', 'WORKSPACE_MIGRATION'].includes(result.code))
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
-export type WorkspaceTab = { id: string; name: string; persisted: boolean }
+export type WorkspaceTab = { id: string; name: string; persisted: boolean; dirty?: boolean }
 type WorkspaceText = { bytes: number; read(): DocumentText | Promise<DocumentText> }
 type WorkspaceCacheEntry = {
   revision: number; name: string; hash: string; updatedAt: number; bytes: number
@@ -1528,10 +1528,24 @@ export class DesktopSession {
         this.editor.notify(`桌面关闭保护同步失败：${String(error)}`)
       })
     }
-    const currentTab = { id: this.currentDocument.id, name: this.currentDocument.name, persisted: this.workspaceHeads.has(this.currentDocument.id) }
+    const currentDirty = (this.dirty && !this.isPristineBlank) || this.sourceDirty
+    const currentTab: WorkspaceTab = {
+      id: this.currentDocument.id,
+      name: this.currentDocument.name,
+      persisted: this.workspaceHeads.has(this.currentDocument.id),
+      dirty: currentDirty,
+    }
     const existing = this.tabsValue.find(t => t.id === currentTab.id)
-    if (!existing || existing.name !== currentTab.name || existing.persisted !== currentTab.persisted) {
-      this.tabsValue = existing ? this.tabsValue.map(t => t.id === currentTab.id ? currentTab : t) : [...this.tabsValue, currentTab]
+    const dirtyChanged = this.tabsValue.some(t => {
+      const nextDirty = t.id === currentTab.id ? currentDirty : this.tabNeedsConfirmation(t.id)
+      return Boolean(t.dirty) !== nextDirty
+    })
+    if (!existing || existing.name !== currentTab.name || existing.persisted !== currentTab.persisted || Boolean(existing.dirty) !== currentDirty || dirtyChanged) {
+      const base = existing ? this.tabsValue.map(t => t.id === currentTab.id ? currentTab : t) : [...this.tabsValue, currentTab]
+      this.tabsValue = base.map(t => ({
+        ...t,
+        dirty: t.id === currentTab.id ? currentDirty : this.tabNeedsConfirmation(t.id),
+      }))
       this.tabListeners.forEach(listener => listener())
     }
     // Property preview pixels never become recovery snapshots. Identical status

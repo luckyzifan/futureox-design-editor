@@ -260,9 +260,17 @@ export function LocalWindowControl({
       setOpen(false)
       trigger.current?.focus({ preventScroll: true })
     }
+    // If hosted inside Sketch's `.workspace-actions` <details>, close the portal
+    // automatically if the parent disclosure closes so it never floats orphaned.
+    const parentDetails = trigger.current?.closest('details')
+    const onDetailsToggle = () => {
+      if (parentDetails && !parentDetails.open) setOpen(false)
+    }
+    parentDetails?.addEventListener('toggle', onDetailsToggle)
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown)
     return () => {
+      parentDetails?.removeEventListener('toggle', onDetailsToggle)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown)
     }
@@ -277,21 +285,77 @@ export function LocalWindowControl({
       const result = await bridge!.openWindow({ id: editor.state.doc.id })
       if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
       setOpen(false)
+      const parentDetails = trigger.current?.closest('details')
+      if (parentDetails) parentDetails.open = false
     } catch (e) {
       setError(cleanCaughtError(e))
     } finally {
       setBusy(false)
     }
   }
+  const focusPopoverItem = (which: 'first' | 'last') => {
+    const popover = document.querySelector<HTMLElement>('.local-window-popover')
+    if (!popover) return
+    const buttons = [...popover.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    if (!buttons.length) return
+    ;(which === 'first' ? buttons[0] : buttons[buttons.length - 1])?.focus({ preventScroll: true })
+  }
+  const onPopoverKeyDown: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(false)
+      trigger.current?.focus({ preventScroll: true })
+      return
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    if (!buttons.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    const active = document.activeElement as HTMLButtonElement | null
+    const idx = active ? buttons.indexOf(active) : -1
+    const next = event.key === 'Home' ? 0
+      : event.key === 'End' ? buttons.length - 1
+      : idx < 0
+        ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1)
+        : (idx + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+    buttons[next]?.focus({ preventScroll: true })
+  }
   const rawAlert = error || (live.multiWindowActive ? live.error : '')
   const alertText = rawAlert ? localLinkStatus(rawAlert, locale) : ''
   return (
     <div className="local-window-control" data-local-peers={live.peers.length}>
-      <button ref={trigger} type="button" aria-label={tr('本机窗口')} title={localWindowTitle(live.peers.length + 1, locale)} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button
+        ref={trigger}
+        type="button"
+        aria-label={tr('本机窗口')}
+        title={localWindowTitle(live.peers.length + 1, locale)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={event => {
+          event.stopPropagation()
+          setOpen(v => !v)
+        }}
+        onKeyDown={event => {
+          if (!open) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            setOpen(false)
+            return
+          }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            event.stopPropagation()
+            focusPopoverItem(event.key === 'ArrowDown' ? 'first' : 'last')
+          }
+        }}
+      >
         <Users size={16} aria-hidden="true"/><span>{live.peers.length + 1}</span>
       </button>
       {open && createPortal(
-        <AnchoredMenu anchor={trigger.current} className="local-window-popover" prefer="below" role="dialog" label={tr('本机多窗口')}>
+        <AnchoredMenu anchor={trigger.current} className="local-window-popover" prefer="below" role="dialog" label={tr('本机多窗口')} onKeyDown={onPopoverKeyDown}>
           <div className="local-window-popover-header">
             <strong>{tr('本机窗口')}</strong>
             <button type="button" className="dialog-close-btn" style={{ width: 22, height: 22, minWidth: 22, fontSize: 14 }} aria-label={tr('关闭')} onClick={() => setOpen(false)}>×</button>

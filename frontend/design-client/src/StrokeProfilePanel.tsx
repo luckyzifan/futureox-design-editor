@@ -269,7 +269,7 @@ export function StrokeProfilePanel({
             <div className="profile-point" key={`${i}-${p.position}`}>
               <div className="field-grid">
                 <NumberField
-                  label={`位置 ${i + 1} (%)`}
+                  label={locale === 'en' ? `Position ${i + 1} (%)` : `位置 ${i + 1} (%)`}
                   value={p.position * 100}
                   min={i ? ps[i - 1].position * 100 + 0.001 : 0}
                   max={i + 1 < ps.length ? ps[i + 1].position * 100 - 0.001 : 100}
@@ -277,7 +277,7 @@ export function StrokeProfilePanel({
                   onChange={(v) => change(i, { position: v / 100 })}
                 />
                 <NumberField
-                  label={`左宽 ${i + 1}`}
+                  label={locale === 'en' ? `Left width ${i + 1}` : `左宽 ${i + 1}`}
                   value={p.left}
                   min={0}
                   max={4}
@@ -285,7 +285,7 @@ export function StrokeProfilePanel({
                   onChange={(v) => change(i, { left: v })}
                 />
                 <NumberField
-                  label={`右宽 ${i + 1}`}
+                  label={locale === 'en' ? `Right width ${i + 1}` : `右宽 ${i + 1}`}
                   value={p.right}
                   min={0}
                   max={4}

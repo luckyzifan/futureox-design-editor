@@ -235,7 +235,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     const key = event.key
     if (event.repeat && ['Enter', ' ', 'Escape', 'Tab'].includes(key)) { event.preventDefault(); return }
-    if ((key === 'ArrowLeft' || key === 'Escape' && child) && (child || !figma && !layerPickerOnly && branch)) {
+    if ((key === 'ArrowLeft' || key === 'Escape') && (child || (!layerPickerOnly && branch))) {
       event.preventDefault()
       closeBranch(true)
       return
